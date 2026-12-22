@@ -19,6 +19,7 @@ import {
   relatedTests,
   releaseGatesHeadroom,
   runTriggeredGuard,
+  selectiveTypecheck,
   sqlAdmit,
   testDiscoveryVerdict,
   typecheck,
@@ -47,6 +48,7 @@ import {
   runCheckWaves,
 } from "./exec.ts";
 import { checkMigrationManifestAndInventory, inventory, migrationManifestGuard } from "./inventory.ts";
+import { withStaticStageCache } from "./static-cache.ts";
 import {
   elapsed,
   lastLine,
@@ -271,7 +273,8 @@ export async function checkPreflight(started: number, timings: CheckTiming[], to
       parallel: true,
       checks: [
         ["eslint changed", () => eslintChanged(changes)],
-        ["ast-grep", () => astGrep()],
+        ["ast-grep", () => withStaticStageCache("ast-grep", () => astGrep())],
+        ["typecheck", () => selectiveTypecheck(changes, built)],
         ["related tests", () => relatedTests(changes, built)],
       ],
     },
@@ -366,12 +369,12 @@ export async function defaultPreflight(
     {
       parallel: true,
       checks: [
-        ["ast-grep", () => astGrep()],
-        ["ast-grep hygiene", () => astGrepHygiene()],
-        ["neutrality", () => neutrality(base)],
-        ...(affected ? [["publication policy", () => command("publication policy", "npm", [
+        ["ast-grep", () => withStaticStageCache("ast-grep", () => astGrep())],
+        ["ast-grep hygiene", () => withStaticStageCache("ast-grep hygiene", () => astGrepHygiene())],
+        ["neutrality", () => withStaticStageCache("neutrality", () => neutrality(base), { baseSha: base })],
+        ...(affected ? [["publication policy", () => withStaticStageCache("publication policy", () => command("publication policy", "npm", [
           "run", "oss:published-tree", "--", "--policy", ...publicationBaseArgs(() => base),
-        ])] as const] : []),
+        ]), { baseSha: processEnvironment.OPENLUP_STACK_BASE ?? base, stackBaseSensitive: true })] as const] : []),
         ["fragments", () => fragments(changes)],
         ["settings-candidates", () => settingsCandidateGuard(base, changes, new Set(untrackedPaths))],
         ["test lines", () => {
@@ -415,7 +418,7 @@ export async function defaultPreflight(
       checks: [
         ["typecheck", async () => {
           if (!built) return { check: "typecheck", status: "SKIP", detail: "package build (npm run prelint) failed" };
-          const result = await typecheck();
+          const result = await withStaticStageCache("typecheck", () => typecheck());
           typecheckPassed = result.status === "PASS";
           return result;
         }],

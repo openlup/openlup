@@ -29,6 +29,7 @@ const SCRUBBED_WITNESS_ENV = [
   "AI_RESOURCE_GATE_RESOURCE",
   "OPENLUP_VITEST_EXCLUDE_FILE",
   "OPENLUP_VITEST_FAST_UNIT",
+  "OPENLUP_VITEST_TOTAL_MEM_BYTES",
   "OPENLUP_DISABLE_RESOURCE_GATE",
   "OPENLUP_COVERAGE_WAIT",
   "OPENLUP_COVERAGE_RESOURCE",
@@ -229,3 +230,57 @@ it("supports --unit fast-unit mode, clears inherited fast-unit env on normal run
   expect(refused.status).toBe(2);
   expect(refused.stderr).toContain("run-vitest --unit is honoured only by the repository root vitest.config.ts");
 });
+
+it("caps local workers on <=16 GiB hosts while preserving >16 GiB, CI, and explicit pins", () => {
+  const GiB = 1024 ** 3;
+  const cores = Math.max(1, availableParallelism());
+  const lowMem = String(16 * GiB);
+  const highMem = String(32 * GiB);
+
+  const plainLow = Number(run({ OPENLUP_VITEST_TOTAL_MEM_BYTES: lowMem }).workers);
+  expect(plainLow).toBeGreaterThanOrEqual(1);
+  expect(plainLow).toBeLessThanOrEqual(Math.min(cores, 2));
+
+  const coverageLow = Number(run({ OPENLUP_VITEST_TOTAL_MEM_BYTES: lowMem }, ["run", "--coverage"]).workers);
+  expect(coverageLow).toBe(Math.max(1, Math.min(2, cores, Math.round(cores * 0.25))));
+
+  const heavyLow = Number(run({
+    OPENLUP_VITEST_TOTAL_MEM_BYTES: lowMem,
+    OPENLUP_HEAVY_ACTIVE: scratch,
+    AI_RESOURCE_GATE_CPU_TOKENS: "16",
+  }).workers);
+  expect(heavyLow).toBeLessThanOrEqual(Math.min(cores, 2));
+
+  // Explicit pins and CI bypass the RAM cap.
+  expect(run({ OPENLUP_VITEST_TOTAL_MEM_BYTES: lowMem, VITEST_MAX_WORKERS: "4" }).workers).toBe("4");
+  expect(run({ OPENLUP_VITEST_TOTAL_MEM_BYTES: lowMem, OPENLUP_VITEST_MAX_WORKERS: "3" }).workers).toBe("3");
+  expect(run({ OPENLUP_VITEST_TOTAL_MEM_BYTES: lowMem, CI: "true" }).workers).toBeUndefined();
+
+  // >16 GiB and invalid overrides fall back cleanly without capping plain runs to 2 on multi-core hosts.
+  const expectedHighPlain = String(Math.max(1, Math.min(cores, 6, Math.max(2, Math.round(cores * 0.375)))));
+  const fakeEmptyLocks = join(scratch, "no-active-locks");
+  mkdirSync(fakeEmptyLocks, { recursive: true });
+  expect(run({ OPENLUP_VITEST_TOTAL_MEM_BYTES: highMem, AI_RESOURCE_GATE_LOCK_DIR: fakeEmptyLocks }).workers).toBe(
+    Number(run({ AI_RESOURCE_GATE_LOCK_DIR: fakeEmptyLocks }).workers) <= 2 ? run({ AI_RESOURCE_GATE_LOCK_DIR: fakeEmptyLocks }).workers : expectedHighPlain,
+  );
+  for (const invalid of ["0", "-1024", "not-a-number", "Infinity"]) {
+    expect(run({ OPENLUP_VITEST_TOTAL_MEM_BYTES: invalid, AI_RESOURCE_GATE_LOCK_DIR: fakeEmptyLocks }).workers).toBe(
+      run({ AI_RESOURCE_GATE_LOCK_DIR: fakeEmptyLocks }).workers,
+    );
+  }
+
+  // vitest.config.ts shares the same decision owner when vitest is invoked directly.
+  const loadConfigWorkers = (overrides: NodeJS.ProcessEnv) => {
+    const env: NodeJS.ProcessEnv = { ...processEnvironment };
+    for (const name of ["CI", "VITEST_MAX_WORKERS", "OPENLUP_VITEST_MAX_WORKERS", "OPENLUP_VITEST_TOTAL_MEM_BYTES"]) delete env[name];
+    const output = spawnSync(process.execPath, ["--input-type=module", "-e",
+      "import { loadConfigFromFile } from 'vite'; const { config } = await loadConfigFromFile({ command: 'serve', mode: 'test' }, 'vitest.config.ts'); console.log(JSON.stringify({ workers: config.test.maxWorkers ?? null }));"],
+    { cwd: resolve("."), env: { ...env, ...overrides }, encoding: "utf8", timeout: 30_000 });
+    expect(output.status, output.stderr).toBe(0);
+    return JSON.parse(output.stdout.trim().split("\n").at(-1)!).workers;
+  };
+  expect(loadConfigWorkers({ OPENLUP_VITEST_TOTAL_MEM_BYTES: lowMem })).toBe(String(Math.min(cores, 2)));
+  expect(loadConfigWorkers({ OPENLUP_VITEST_TOTAL_MEM_BYTES: highMem })).toBe("37.5%");
+  expect(loadConfigWorkers({ OPENLUP_VITEST_TOTAL_MEM_BYTES: lowMem, CI: "true" })).toBeNull();
+  expect(loadConfigWorkers({ OPENLUP_VITEST_TOTAL_MEM_BYTES: lowMem, OPENLUP_VITEST_MAX_WORKERS: "5" })).toBe("5");
+}, 60_000);

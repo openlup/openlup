@@ -6,7 +6,12 @@ import { availableParallelism, cpus, loadavg, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
 import { coverageArtifactWaitMs, readCoverageStageBinding, readValidatedCoverageSidecar } from "./coverage-summary-protocol.ts";
-import { findResourceGateBinary } from "./resource-gate.mjs";
+import {
+  LOW_MEMORY_THRESHOLD_BYTES,
+  findResourceGateBinary,
+  resolveLocalVitestMaxWorkers,
+  resolveVitestTotalMemBytes,
+} from "./resource-gate.mjs";
 
 // Vitest's optional dependency preflight can try to read parent package.json
 // files outside the sandbox even when jsdom is installed locally. Keep the
@@ -124,26 +129,27 @@ if (isCoverageRun && env.AI_RESOURCE_GATE_CPU_TOKENS && !env.VITEST_MAX_WORKERS)
 // broker's coverage lane. Its CPU accounting includes the main process and
 // child compilers, so leave one token for those instead of treating every token
 // as another worker. Explicit machine/caller pins still take precedence.
+const totalMemBytes = resolveVitestTotalMemBytes(env);
+const lowMem = totalMemBytes <= LOW_MEMORY_THRESHOLD_BYTES;
 if (!isCoverageRun && env.CI !== "true" && !env.VITEST_MAX_WORKERS
   && (env.OPENLUP_HEAVY_ACTIVE || env.AI_RESOURCE_GATE_ACTIVE === "1")) {
   const tokens = Number(env.AI_RESOURCE_GATE_CPU_TOKENS);
   const available = Number.isInteger(tokens) && tokens > 0 ? Math.max(1, tokens - 1) : 4;
-  env.VITEST_MAX_WORKERS = String(Math.max(1, Math.min(4, cpus().length, available)));
+  const cap = lowMem ? 2 : 4;
+  env.VITEST_MAX_WORKERS = String(Math.max(1, Math.min(cap, cpus().length, available)));
 }
-if (!env.VITEST_MAX_WORKERS && process.env.CI !== "true") {
+if (!env.VITEST_MAX_WORKERS && env.CI !== "true") {
   const cores = Math.max(1, cpus().length);
   const highLoad = loadavg()[0] > cores;
   const heavyLaneActive = hasAnyActiveLane(["docker-heavy", "supabase-db", "coverage"]);
-  if (isCoverageRun) {
-    env.VITEST_MAX_WORKERS = highLoad || heavyLaneActive ? "40%" : "50%";
-  } else {
-    // Align ungated local plain runs with vitest.config.ts's measured 37.5%
-    // sweet spot (capped at 6 workers) so local runs do not under-utilize
-    // multi-core hosts while staying below host overload. Explicit pins still win.
-    const ungatedCap = Math.max(1, Math.min(cores, 6, Math.max(2, Math.round(cores * 0.375))));
-    const effective = highLoad || heavyLaneActive ? Math.min(cores, 2) : ungatedCap;
-    env.VITEST_MAX_WORKERS = String(Math.max(1, effective));
-  }
+  env.VITEST_MAX_WORKERS = resolveLocalVitestMaxWorkers({
+    env,
+    cores,
+    isCoverageRun,
+    highLoad,
+    heavyLaneActive,
+    totalMemBytes,
+  });
 }
 
 // Vitest reads VITEST_MAX_WORKERS with parseInt, so "50%" would mean 50 workers.

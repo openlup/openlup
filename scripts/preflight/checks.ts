@@ -6,6 +6,7 @@ import { env as processEnvironment } from "node:process";
 
 import { findAffectedTests } from "../affected-tests.mjs";
 import { TOOLING_INPUTS, excludedToolingTests } from "../ci-test-scope.mjs";
+import { runPublicTypecheckProjects } from "../oss-public-typecheck.ts";
 import { SCRIPT, isTestEntry, sqlTreeChanges } from "./diff-checks.ts";
 import { execute, executeAsync, git } from "./exec.ts";
 import { lastLine, tail, type AffectedSelectionMeta, type Change, type CheckResult, type FanOutCulprit, type Outcome, type SeparateTest, type TestSelection } from "./types.ts";
@@ -15,6 +16,126 @@ export const GUIDE_TRIGGER = /^(?:AGENTS\.md$|CONTRIBUTING\.md$|packages\/[^/]+\
 export const PACKAGE_MANIFEST_TRIGGER = /^(?:packages\/[^/]+\/package\.json|config\/openlup-packages\.json)$/u;
 export const CLIENT_SECRET_BOUNDARY_TRIGGER = /^(?:src\/|server\/|api\/|config\/environment-variables\.json$|scripts\/check-client-secret-boundary\.ts$)/u;
 export const SITE_ROUTES_TRIGGER = /^(?:config\/site-routes\.json$|config\/public-reference-site-routes\.json$|scripts\/site-routes)/u;
+
+export const ROOT_TYPECHECK_PROJECTS = [
+  "tsconfig.app.json",
+  "tsconfig.node.json",
+  "tsconfig.api.json",
+  "tsconfig.mcp.json",
+  "tsconfig.tests.json",
+] as const;
+
+const CODE_OR_JSON = /\.(?:[cm]?[jt]sx?|json)$/u;
+const GLOBAL_TYPECHECK_TRIGGER = /^(?:tsconfig.*\.json$|package\.json$|package-lock\.json$|config\/openlup-source-release-contract\.json$|config\/.*\.json$|packages\/[^/]+\/(?:src\/|package\.json$|tsconfig.*\.json$))/u;
+const TESTS_TSCONFIG_EXTRA_FILES = new Set([
+  "packages/platform/test/catalog/catalogPackTypes.test.ts",
+  "packages/platform/test/subscriptions/retentionBrowser.test.ts",
+  "packages/platform/test/operations/fixtures/settings-guide/owned/settings-host.ts",
+  "scripts/packages/fixtures/settings-upgrade-host.ts",
+  "src/test/setup.ts",
+  "src/test/vitestProvidedContext.d.ts",
+  "src/vite-env.d.ts",
+]);
+const TESTS_TAX_CLIENT_TYPES = /^packages\/platform\/test\/tax\/[^/]+\/clientTypes\.test\.ts$/u;
+const SRC_OVERLAY_DISCLOSURE_TEST = /^src\/overlays\/[^/]+\/tests\/starterDisclosureNavigation\.test\.tsx$/u;
+
+/** Pure mapping from changed repository paths to affected root `tsconfig.*.json` projects (fail-closed). */
+export function selectTypecheckProjects(changes: readonly Change[]): string[] {
+  const selected = new Set<string>();
+  const addAll = () => {
+    for (const project of ROOT_TYPECHECK_PROJECTS) selected.add(project);
+  };
+  for (const { path: rawPath } of changes) {
+    const path = rawPath.replace(/\\/gu, "/").replace(/^\.\//u, "");
+    if (GLOBAL_TYPECHECK_TRIGGER.test(path)) {
+      addAll();
+      break;
+    }
+    if (!CODE_OR_JSON.test(path)) continue;
+    if (path.startsWith("docs/") || path.startsWith(".github/")) continue;
+    if (path === "src/vite-env.d.ts") {
+      addAll();
+      break;
+    }
+    if (path === "src/test/setup.ts" || path === "src/test/vitestProvidedContext.d.ts") {
+      selected.add("tsconfig.app.json");
+      selected.add("tsconfig.tests.json");
+      continue;
+    }
+    if (TESTS_TSCONFIG_EXTRA_FILES.has(path) || TESTS_TAX_CLIENT_TYPES.test(path) || path.startsWith("tests/")) {
+      selected.add("tsconfig.tests.json");
+      if (path.startsWith("scripts/")) selected.add("tsconfig.node.json");
+      continue;
+    }
+    if (path.startsWith("src/")) {
+      if (SRC_OVERLAY_DISCLOSURE_TEST.test(path)) {
+        selected.add("tsconfig.app.json");
+        selected.add("tsconfig.tests.json");
+      } else if (isTestEntry(path)) {
+        selected.add("tsconfig.app.json");
+      } else {
+        addAll();
+        break;
+      }
+      continue;
+    }
+    if (path.startsWith("api/") || path.startsWith("server/")) {
+      selected.add("tsconfig.api.json");
+      if (!isTestEntry(path)) {
+        selected.add("tsconfig.mcp.json");
+        selected.add("tsconfig.node.json");
+        selected.add("tsconfig.tests.json");
+      }
+      continue;
+    }
+    if (path.startsWith("mcp/")) {
+      selected.add("tsconfig.mcp.json");
+      if (!isTestEntry(path)) selected.add("tsconfig.tests.json");
+      continue;
+    }
+    if (path === "vite.config.ts") {
+      selected.add("tsconfig.node.json");
+      continue;
+    }
+    if (path.startsWith("scripts/")) {
+      if (/\.test\.ts$/u.test(path)) continue;
+      selected.add("tsconfig.node.json");
+      selected.add("tsconfig.api.json");
+      selected.add("tsconfig.tests.json");
+      continue;
+    }
+    if (path.startsWith("packages/")) continue;
+    addAll();
+    break;
+  }
+  return ROOT_TYPECHECK_PROJECTS.filter((project) => selected.has(project));
+}
+
+export async function selectiveTypecheck(changes: readonly Change[], built: boolean): Promise<CheckResult> {
+  const selected = selectTypecheckProjects(changes);
+  if (selected.length === 0) {
+    return { check: "typecheck", status: "SKIP", detail: "no root tsconfig project affected" };
+  }
+  if (!built) {
+    return { check: "typecheck", status: "SKIP", detail: "package build failed" };
+  }
+  const started = performance.now();
+  const { positioned, unpositioned } = await runPublicTypecheckProjects(process.cwd(), selected);
+  const elapsedSeconds = Math.round((performance.now() - started) / 1000);
+  if (unpositioned.length === 0 && positioned.length === 0) {
+    return { check: "typecheck", status: "PASS", detail: `${selected.length} project(s) passed incremental tsc (${selected.join(", ")}) (${elapsedSeconds} s)` };
+  }
+  const notes = [
+    ...unpositioned,
+    ...positioned.map((diagnostic) => `${diagnostic.file}(${diagnostic.line},1): error ${diagnostic.code}: ${diagnostic.message}`),
+  ];
+  return {
+    check: "typecheck",
+    status: "FAIL",
+    detail: `incremental tsc failed in ${selected.join(", ")} (${positioned.length} diagnostic(s), ${unpositioned.length} unpositioned) (${elapsedSeconds} s)`,
+    notes: notes.slice(0, 40),
+  };
+}
 
 export async function typecheck(): Promise<CheckResult> {
   const result = await executeAsync("npm", ["run", "oss:published-tree", "--", "--typecheck"]);
