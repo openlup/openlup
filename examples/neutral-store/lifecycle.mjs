@@ -1217,7 +1217,7 @@ function parseFixtureProofArgs(argv) {
   return { scenario, width, targetUrl, allowLocalTarget };
 }
 
-async function runPublishGate({ verdictDirectory, verdictFiles, identity, configuration, tier, scenarioId, widths }) {
+async function runPublishGate({ targetUrl, proofFile, verdictDirectory, verdictFiles, identity, configuration, tier, scenarioId, widths }) {
   const { evaluateStorefrontPublishGate, storefrontFlows, storefrontScenarioResult } = await import('@openlup/platform/lifecycle');
   const verdicts = await Promise.all(verdictFiles.map(async file =>
     JSON.parse(await readFile(resolve(root, verdictDirectory, file), 'utf8'))));
@@ -1258,6 +1258,11 @@ async function runPublishGate({ verdictDirectory, verdictFiles, identity, config
       first?.cause ?? starterGuidance('starter_publish_gate_refused').cause,
       first?.fix ?? starterGuidance('starter_publish_gate_refused').fix,
       first?.recheck ?? starterGuidance('starter_publish_gate_refused').recheck);
+  }
+  if (proofFile.host?.requiredOperations !== undefined) {
+    const { checkRequiredStoreOperations } = await import('./browser/storefront-proof-kit.ts');
+    const finding = await checkRequiredStoreOperations(proofFile.host.requiredOperations, { targetUrl, tier, clients: identity.build.clients });
+    if (finding) throw refusal('starter_publish_gate_refused', finding.file, finding.observed, finding.cause, finding.fix, finding.recheck);
   }
   process.stdout.write(`Publish gate (${tier}): admitted (${configuration})\n`);
 }
@@ -1365,6 +1370,7 @@ async function storefrontProofFixture(argv) {
     process.exitCode = await completeStorefrontProof(kit.verdictDirectory, tag, reports);
     if (targetUrl && process.exitCode === 0) {
       await runPublishGate({
+        targetUrl, proofFile: proof.proofFile,
         verdictDirectory: kit.verdictDirectory,
         verdictFiles: reports.flatMap(report => report.verdictFiles),
         identity,
@@ -1570,6 +1576,7 @@ async function storefrontProofPostgres(argv) {
   if (targetUrl && process.exitCode === 0) {
     try {
       await runPublishGate({
+        targetUrl, proofFile: proof.proofFile,
         verdictDirectory: kit.verdictDirectory,
         verdictFiles: reports.flatMap(report => report.verdictFiles),
         identity,

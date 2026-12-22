@@ -1,15 +1,17 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { ReadinessInput, StorefrontReadinessObservation } from '@openlup/core/readiness';
 import { parseStorefrontVerdict, type CheckoutGoal, type StorefrontVerdict } from '@openlup/platform/lifecycle';
 import { storefrontScenarios } from '@openlup/platform/storefront/testing';
 import {
-  expectedStorefrontResult, fixtureOutcomes, fixtureRecheck,
+  checkRequiredStoreOperations, expectedStorefrontResult, fixtureOutcomes, fixtureRecheck,
   judgeStorefrontVerdict, observeStorefrontBuild, positiveStorefrontVerdict, proofPath, readStorefrontProof, readStorefrontRunContexts,
   postgresProofOutcomes, proofOwnsCheckout, storefrontProofWidths, summaryClientDigest, verdictDirectory,
 } from './browser/storefront-proof-kit.ts';
 import { applicationRoot } from './client-unit.mjs';
 import { pendingBindings, type ApplicationBindings } from './host/bindings.ts';
+import { composeStoreOperations, loadStoreOperations, storeMountPath } from './host/store-operations.ts';
 import { configurations, defaultConfigurationId } from './owned/store.config.ts';
 import { installationFinding } from './shared/refusals.ts';
 import { checkoutSubscriptionOfferVersion, validateCart, validateCheckoutCart } from './shared/offer.ts';
@@ -120,7 +122,7 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
   const declaration: {
     proof?: Awaited<ReturnType<typeof readStorefrontProof>>;
     proofFileRefusal?: StorefrontReadinessObservation['proofFileRefusal'];
-  } = await readStorefrontProof(root).then(proof => ({ proof }), (error: unknown) => {
+  } = await readStorefrontProof(root, undefined, undefined, '').then(proof => ({ proof }), (error: unknown) => {
     const refusal = installationFinding(error);
     if (!refusal || refusal.code === 'starter_storefront_proof_file_unreadable') throw error;
     return { proofFileRefusal: {
@@ -128,7 +130,13 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
       recheck: 'Correct the proof file and run ./lifecycle verify.',
     } };
   });
-  const { proof, proofFileRefusal } = declaration;
+  const { proof } = declaration;
+  const proofFileRefusal = declaration.proofFileRefusal ?? await checkRequiredStoreOperations(
+    proof?.proofFile.host?.requiredOperations, async () => {
+      const mount = await loadStoreOperations(pathToFileURL(join(root, storeMountPath)));
+      return composeStoreOperations(mount, bindings.actions).names;
+    },
+  );
   const [identity, retained] = await Promise.all([
     observeStorefrontBuild(root, proof?.digest ?? null, undefined, undefined, proof?.client), readVerdicts(root),
   ]);

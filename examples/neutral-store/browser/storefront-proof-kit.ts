@@ -30,6 +30,7 @@ import { applicationRoot, managedRoot, parseClientUnit, proofPath, type ClientUn
 import { assertSurfaceClients, inspectClientBuild, inspectClientBuilds, proofClientForPath, surfaceClient } from '../host/client-builds.ts';
 import { fixtureObserverAddress, fixtureScenarioAddress } from '../host/fixture-states.ts';
 import { installationFinding, isLocalOrPrivateTargetHost, parseTargetOriginUrl, refusal } from '../shared/refusals.ts';
+import { statusWire } from '../shared/application-status.ts';
 import { actionPath } from '../shared/action-path.ts';
 import { buildSelectionEntryPath, isConfigurationId, isRecord, isStoreOperation, purchaseRecordKey, routes, sandboxOutcomeAttribute } from '../shared/route-table.ts';
 import type { Operation } from '../shared/api.ts';
@@ -103,6 +104,63 @@ function isValidTargetStoreConfig(value: unknown): value is StoreConfig {
   return true;
 }
 
+async function proofTargetOrigin(targetUrl: string, allowLocal: boolean) {
+  const targetRefusal = (code: string, observed: string, causeText: string, fix: string) =>
+    refusal(code, targetUrl, observed, causeText, fix, 'Run the external storefront proof again.');
+  const parsedOrigin = parseTargetOriginUrl(targetUrl, { allowLocal });
+  if (!parsedOrigin.ok) {
+    if (parsedOrigin.reason === 'local_or_private') {
+      throw targetRefusal(
+        'starter_proof_target_url_private',
+        `The target URL ${JSON.stringify(targetUrl)} points to a local or private host.`,
+        'An external storefront proof refuses loopback, link-local, or RFC1918 private target hosts by default to prevent SSRF.',
+        'Use a public preview origin, or pass --allow-local-target explicitly for a local development host.',
+      );
+    }
+    throw targetRefusal(
+      'starter_proof_target_url_invalid',
+      `The target URL ${JSON.stringify(targetUrl)} is not a canonical HTTP or HTTPS origin.`,
+      'An external storefront proof requires a clean HTTP or HTTPS origin URL without credentials, query parameters, or path suffixes.',
+      'Pass --target-url with a canonical origin such as http://127.0.0.1:4321 or https://preview.example.com.',
+    );
+  }
+  if (!allowLocal && !parsedOrigin.isIpLiteral) {
+    const resolved = await lookup(parsedOrigin.hostname, { all: true }).catch((): readonly { address: string }[] => []);
+    if (resolved.some(entry => isLocalOrPrivateTargetHost(entry.address))) {
+      throw targetRefusal(
+        'starter_proof_target_url_private',
+        `The target host ${parsedOrigin.hostname} resolved to a local or private address.`,
+        'An external storefront proof refuses loopback, link-local, or RFC1918 private target hosts by default to prevent SSRF.',
+        'Use a public preview origin, or pass --allow-local-target explicitly for a local development host.',
+      );
+    }
+  }
+  return parsedOrigin;
+}
+
+async function targetBytes(response: Response, maxBytes: number) {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  if (response.body) {
+    const reader = response.body.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          return undefined;
+        }
+        chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 /**
  * Loads active store configurations either from a running target host (`/api/config`, importing zero merchant code)
  * or from the local store configuration when running in non-isolated starter checks.
@@ -118,34 +176,7 @@ export async function loadProofConfigurations(
     const maxBytes = options?.maxBytes ?? 1024 * 1024;
     const targetRefusal = (code: string, observed: string, causeText: string, fix: string) =>
       refusal(code, targetUrl, observed, causeText, fix, 'Run the external storefront proof again.');
-    const parsedOrigin = parseTargetOriginUrl(targetUrl, { allowLocal });
-    if (!parsedOrigin.ok) {
-      if (parsedOrigin.reason === 'local_or_private') {
-        throw targetRefusal(
-          'starter_proof_target_url_private',
-          `The target URL ${JSON.stringify(targetUrl)} points to a local or private host.`,
-          'An external storefront proof refuses loopback, link-local, or RFC1918 private target hosts by default to prevent SSRF.',
-          'Use a public preview origin, or pass --allow-local-target explicitly for a local development host.',
-        );
-      }
-      throw targetRefusal(
-        'starter_proof_target_url_invalid',
-        `The target URL ${JSON.stringify(targetUrl)} is not a canonical HTTP or HTTPS origin.`,
-        'An external storefront proof requires a clean HTTP or HTTPS origin URL without credentials, query parameters, or path suffixes.',
-        'Pass --target-url with a canonical origin such as http://127.0.0.1:4321 or https://preview.example.com.',
-      );
-    }
-    if (!allowLocal && !parsedOrigin.isIpLiteral) {
-      const resolved = await lookup(parsedOrigin.hostname, { all: true }).catch((): readonly { address: string }[] => []);
-      if (resolved.some(entry => isLocalOrPrivateTargetHost(entry.address))) {
-        throw targetRefusal(
-          'starter_proof_target_url_private',
-          `The target host ${parsedOrigin.hostname} resolved to a local or private address.`,
-          'An external storefront proof refuses loopback, link-local, or RFC1918 private target hosts by default to prevent SSRF.',
-          'Use a public preview origin, or pass --allow-local-target explicitly for a local development host.',
-        );
-      }
-    }
+    const parsedOrigin = await proofTargetOrigin(targetUrl, allowLocal);
     let response: Response;
     try {
       response = await fetch(`${parsedOrigin.origin}/api/config`, {
@@ -168,41 +199,25 @@ export async function loadProofConfigurations(
         'Ensure the target storefront responds HTTP 200 on /api/config.',
       );
     }
-    const chunks: Buffer[] = [];
-    let totalBytes = 0;
-    if (response.body) {
-      const reader = response.body.getReader();
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          totalBytes += value.byteLength;
-          if (totalBytes > maxBytes) {
-            await reader.cancel().catch(() => undefined);
-            throw targetRefusal(
-              'starter_target_config_too_large',
-              `GET ${parsedOrigin.origin}/api/config exceeded ${maxBytes} bytes.`,
-              'Fetching /api/config from --target-url exceeded the maximum permitted response size (1 MiB).',
-              'Ensure /api/config returns a compact configuration JSON payload under 1 MiB.',
-            );
-          }
-          chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
-        }
-      } catch (error) {
-        if (isRecord(error) && error.code === 'starter_target_config_too_large') throw error;
-        throw targetRefusal(
-          'starter_target_config_unavailable',
-          `GET ${parsedOrigin.origin}/api/config stream failed (${error instanceof Error ? error.message : String(error)}).`,
-          'Fetching /api/config from --target-url failed or returned a non-success HTTP status.',
-          'Ensure the target storefront responds HTTP 200 on /api/config.',
-        );
-      } finally {
-        reader.releaseLock();
-      }
+    const bytes = await targetBytes(response, maxBytes).catch((error: unknown) => {
+      throw targetRefusal(
+        'starter_target_config_unavailable',
+        `GET ${parsedOrigin.origin}/api/config stream failed (${error instanceof Error ? error.message : String(error)}).`,
+        'Fetching /api/config from --target-url failed or returned a non-success HTTP status.',
+        'Ensure the target storefront responds HTTP 200 on /api/config.',
+      );
+    });
+    if (bytes === undefined) {
+      throw targetRefusal(
+        'starter_target_config_too_large',
+        `GET ${parsedOrigin.origin}/api/config exceeded ${maxBytes} bytes.`,
+        'Fetching /api/config from --target-url exceeded the maximum permitted response size (1 MiB).',
+        'Ensure /api/config returns a compact configuration JSON payload under 1 MiB.',
+      );
     }
     let payload: unknown;
     try {
-      payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      payload = JSON.parse(bytes);
     } catch {
       throw targetRefusal(
         'starter_target_config_invalid',
@@ -223,6 +238,58 @@ export async function loadProofConfigurations(
     return { [config.id]: config };
   }
   return await readLocalStoreConfigurations();
+}
+
+type GateTarget = { targetUrl: string; tier: ProofTier; clients: StorefrontVerdict['build']['clients'] };
+
+async function targetOperations({ targetUrl, tier, clients }: GateTarget) {
+  const { origin } = await proofTargetOrigin(targetUrl, env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET === '1');
+  const response = await fetch(origin + actionPath('application.status'), {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
+    headers: { origin, 'content-type': 'application/json', 'x-starter-request': '1', [starterStorefrontKeyHeader]: randomUUID() },
+    body: '{}',
+  });
+  const bytes = await targetBytes(response, 1024 * 1024);
+  if (response.status !== 200 || !bytes) return;
+  const payload: unknown = JSON.parse(bytes);
+  if (!isRecord(payload) || payload.ok !== true) return;
+  const parsed = statusWire.safeParse(payload.value, { jitless: true });
+  if (!parsed.success) return;
+  const { dataMode, clients: observed, bindings } = parsed.data;
+  if (dataMode !== (tier === 'fixture_preview' ? 'fixture' : 'database') || !clients.length
+    || observed.length !== clients.length || observed.some((item, index) =>
+      item.name !== clients[index]?.name || item.digest !== clients[index]?.digest)
+    || new Set(bindings.map(row => row.operation)).size !== bindings.length) return;
+  const bound = bindings.filter(row => row.bound).map(row => row.operation);
+  return bound.includes('application.status') ? bound : undefined;
+}
+
+/** The proof declares requirements independently of the local or running host's registrations. */
+export async function checkRequiredStoreOperations(required: unknown, source: GateTarget | (() => Promise<readonly string[]>)) {
+  if (required === undefined) return;
+  const local = typeof source === 'function';
+  const recheck = local ? 'Run ./lifecycle verify --json.' : 'Rerun the same external proof against the restarted host.';
+  const path = `${proofPath}#host.requiredOperations`;
+  if (!Array.isArray(required) || required.some(name => typeof name !== 'string' || !isStoreOperation(name))
+    || new Set(required).size !== required.length) {
+    return { file: path, observed: `${path} is invalid.`, cause: 'The proof must identify the required store actions.',
+      fix: 'List distinct store.* names in an array.', recheck };
+  }
+  if (!required.length) return;
+  const file = 'owned/host-mount.ts';
+  const mounted = await (local ? source() : targetOperations(source)).catch(() => undefined);
+  if (!mounted) return {
+    file, observed: `Could not confirm registration of ${required.join(', ')}.`,
+    cause: local ? 'The local store mount could not be composed.' : 'application.status did not confirm the expected mode, client build and bindings.',
+    fix: local ? `Check storeOperations and its imports in ${file}.` : 'Start the selected target with the proof build and data mode. Check application.status.',
+    recheck,
+  };
+  const missing = required.filter(name => !mounted.includes(name));
+  if (missing.length) return {
+    file, observed: `Missing registration for ${missing.join(', ')} on the ${local ? 'local' : 'running'} host.`,
+    cause: `${path} requires these operations.`,
+    fix: `Register ${missing.join(', ')} in the storeOperations array in ${file} and restart the host.`, recheck,
+  };
 }
 
 const minimalShippedProof: StorefrontProofFile = deepFreeze({

@@ -220,6 +220,7 @@
     "shared/operator-catalogue-operation-schemas.ts",
     "shared/operator-operation-schemas.ts",
     "shared/api.ts",
+    "shared/application-status.ts",
     "shared/cart-draft.ts",
     "shared/catalogue-presentation.ts",
     "shared/catalogue-products.ts",

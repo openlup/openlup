@@ -9,7 +9,8 @@ import { env } from 'node:process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
-import { loadProofConfigurations, readStorefrontProof, startFixtureHost } from '../browser/storefront-proof-kit.ts';
+import { checkRequiredStoreOperations, loadProofConfigurations, readStorefrontProof, startFixtureHost, storefrontBuildIdentity } from '../browser/storefront-proof-kit.ts';
+import { createVerificationInput } from '../verification-input.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -53,7 +54,7 @@ async function writeBrowserlessPlaywrightCliShim(targetCliJs: string): Promise<v
     "  const expected = kit.expectedStorefrontResult(scenario, kit.fixtureOutcomes);",
     "  const proof = await kit.readStorefrontProof(appRoot, 'fixture_preview', undefined, targetUrl);",
     "  const identity = await kit.storefrontBuildIdentity(appRoot, proof, undefined, 'fixture_preview');",
-    "  const runId = 'browserless-gate-' + scenarioId;",
+    "  const runId = 'browserless-gate-' + env.OPENLUP_STOREFRONT_PROOF_RUN;",
     "  const verdict = {",
     "    formatVersion: 1, runId, completedAt: '2029-01-15T00:00:00.000Z',",
     "    scenario: scenarioId, tier: 'fixture_preview', profile: proof.configuration, channel: 'browser_ui', width,",
@@ -155,6 +156,58 @@ test('external gate V8 loader guard blocks ESM and CJS merchant imports when OPE
   assert.equal(probe.status, 0, `${probe.stdout}\n${probe.stderr}`);
 });
 
+test('registration checks distinguish missing actions from an invalid declaration or inconclusive status', async t => {
+  const operation = 'store.packContents';
+  const required = [operation];
+  const clients = [{ name: 'managed', digest: 'current' }, { name: 'owned', digest: 'another' }];
+  const target = { targetUrl: 'http://127.0.0.1:4321', tier: 'fixture_preview' as const, clients };
+  const binding = { operation, declared: true, bound: true, checked: false, path: 'owned/host-mount.ts' };
+  const self = { ...binding, operation: 'application.status' };
+  const status = { artifact: 'local-candidate', installation: 'unknown', risk: 'off', dataMode: 'fixture',
+    clients, bindings: [self, binding] };
+  let reply = () => Response.json({ ok: true, value: status });
+  const fetchStatus = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, target.targetUrl + '/api/actions/application.status');
+    assert.equal(init.redirect, 'error');
+    assert.ok(init.signal);
+    return reply();
+  });
+  const previous = env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET;
+  t.after(() => {
+    if (previous === undefined) delete env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET;
+    else env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET = previous;
+  });
+  env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET = '1';
+  const local = t.mock.fn(async () => [operation]);
+  for (const source of [local, target]) {
+    for (const empty of [undefined, []]) assert.equal(await checkRequiredStoreOperations(empty, source), undefined);
+    for (const invalid of [null, operation, [null], [operation, operation], ['checkout.create'], ['store.']]) {
+      assert.match((await checkRequiredStoreOperations(invalid, source))!.file, /host\.requiredOperations/u);
+    }
+  }
+  assert.equal(fetchStatus.mock.callCount(), 0);
+  assert.equal(local.mock.callCount(), 0);
+  assert.equal(await checkRequiredStoreOperations(required, target), undefined);
+  const two = await checkRequiredStoreOperations([operation, 'store.second'], target);
+  assert.match(two!.observed, /Missing registration for store\.second/u);
+  assert.doesNotMatch(two!.observed, /packContents/u);
+  reply = () => Response.json({ ok: true, value: { ...status, bindings: [self, { ...binding, bound: false }] } });
+  assert.match((await checkRequiredStoreOperations(required, target))!.observed, /Missing registration/u);
+  for (const value of [null, { ...status, dataMode: 'preview' }, { ...status, clients: clients.toReversed() },
+    { ...status, clients: [clients[0], { name: 'owned', digest: 'stale' }] }, { ...status, bindings: [binding] },
+    { ...status, bindings: [self, binding, binding] }, { ...status, bindings: [self, { ...binding, checked: true }] }]) {
+    reply = () => Response.json({ ok: true, value });
+    assert.match((await checkRequiredStoreOperations(required, target))!.observed, /Could not confirm/u);
+  }
+  for (reply of [() => Response.json({ ok: true, value: status }, { status: 503 }),
+    () => Response.json({ ok: true, value: status, padding: 'x'.repeat(1_100_000) }),
+    () => new Response('bad status payload'), () => { throw new Error('private timeout details'); }]) {
+    const finding = await checkRequiredStoreOperations(required, target);
+    assert.match(finding!.observed, /Could not confirm/u);
+    assert.doesNotMatch(JSON.stringify(finding), /private timeout|bad status payload/u);
+  }
+});
+
 test('external --target-url fixture gate proves a live running host even when runner owned modules are poisoned', async () => {
   const temp = await mkdtemp(join(tmpdir(), 'openlup-external-gate-'));
   const runnerApp = join(temp, 'runner-store');
@@ -182,6 +235,70 @@ test('external --target-url fixture gate proves a live running host even when ru
       const rootModules = existsSync(join(root, 'node_modules', 'pg')) ? join(root, 'node_modules') : resolve(root, '../../node_modules');
       const useBrowser = hasPlaywrightChromium();
       await linkRunnerNodeModules(rootModules, runnerApp, !useBrowser);
+
+      const proofPath = join(runnerApp, 'owned', 'storefront-proof.json');
+      const originalProof = await readFile(proofPath, 'utf8');
+      const requiredProof = JSON.stringify({ ...JSON.parse(originalProof), host: { requiredOperations: ['store.packContents'] } });
+      const verifyMount = (...args: string[]) => {
+        const result = spawnSync(process.execPath, ['lifecycle.mjs', 'verify', '--json', ...args],
+          { cwd: runnerApp, encoding: 'utf8', timeout: 15_000 });
+        assert.equal(result.status, 2, result.stderr);
+        const report = JSON.parse(result.stdout);
+        assert.equal(report.state, 'unknown');
+        assert.equal(report.candidate.database, 'unobserved');
+        return report.storefront.flows[0].proven;
+      };
+      await writeFile(proofPath, JSON.stringify({ ...JSON.parse(originalProof), host: { requiredOperations: null } }));
+      assert.match(JSON.stringify(verifyMount().findings), /host\.requiredOperations/u);
+      await writeFile(proofPath, requiredProof);
+      const missing = verifyMount();
+      const mountPath = join(runnerApp, 'owned', 'host-mount.ts');
+      const dispatched = join(temp, 'handler-called');
+      await writeFile(mountPath, `import { writeFileSync } from 'node:fs';
+        export const storeOperations = [{
+          name: 'store.packContents', admission: 'public', parseInput: value => value,
+          handler() { writeFileSync(${JSON.stringify(dispatched)}, 'called'); }
+        }];`);
+      const restored = verifyMount();
+      // The verification module belongs to another application, whose own mount is empty.
+      assert.equal((await createVerificationInput(runnerApp)).storefront?.proofFileRefusal, undefined);
+      const mounted = await startFixtureHost(runnerApp, 'supplements');
+      try {
+        const prove = (origin: string) => spawnSync(process.execPath, [
+          'lifecycle.mjs', 'proof', 'fixture', '--scenario', 'stale_quote', '--width', '1280',
+          '--target-url', origin, '--allow-local-target',
+        ], { cwd: runnerApp, env: { ...env, OPENLUP_STOREFRONT_BUILD_SOURCE: 'ci' }, encoding: 'utf8', timeout: 120_000 });
+        // The runner's own mount cannot stand in for the selected target.
+        const denied = prove(host.origin);
+        assert.equal(denied.status, 1, denied.stdout + denied.stderr);
+        assert.match(denied.stderr, /starter_publish_gate_refused[\s\S]*store\.packContents[\s\S]*owned\/host-mount\.ts/u);
+        assert.doesNotMatch(denied.stdout, /Publish gate .*admitted/u);
+        await writeFile(mountPath, "throw new Error('external runner must not import the mount');");
+        const accepted = prove(mounted.origin);
+        assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
+        assert.match(accepted.stdout, /Publish gate .*admitted/u);
+        const failed = JSON.stringify(verifyMount().findings);
+        assert.match(failed, /could not be composed/u);
+        assert.doesNotMatch(failed, /external runner must not import/u);
+        await writeFile(mountPath, 'export const storeOperations = [];');
+        await writeFile(join(runnerApp, 'goal.json'), JSON.stringify({ configuration: 'supplements', client: 'managed',
+          lines: [{ sku: 'ASTER-DAWN-60', quantity: 1, mode: 'one_time' }] }));
+        const retained = verifyMount('--checkout', 'goal.json');
+        assert.equal(retained.state, 'unmet');
+        assert.match(JSON.stringify(retained.findings), /Missing registration for store\.packContents/u);
+        await writeFile(mountPath, `import { z } from 'zod';
+          export const storeOperations = [{ name: 'store.packContents', admission: 'public',
+            input: z.object({}), result: z.object({}), handler() { throw new Error('must not dispatch'); } }];`);
+        assert.doesNotMatch(JSON.stringify(verifyMount().findings), /store\.packContents/u);
+      } finally {
+        await mounted.close();
+      }
+      assert.equal(existsSync(dispatched), false);
+      assert.equal(missing.state, 'unmet');
+      assert.match(JSON.stringify(missing.findings), /store\.packContents[\s\S]*owned\/host-mount\.ts/u);
+      assert.doesNotMatch(JSON.stringify(restored.findings), /store\.packContents/u);
+      await writeFile(proofPath, originalProof);
+      await rm(join(runnerApp, '.context/storefront-verdicts'), { recursive: true, force: true });
 
       const poison = "throw new Error('poisoned_merchant_code_imported');\n";
       for (const file of ['store.config.ts', 'market.config.ts', 'acquisition-addresses.ts', 'copy.ts', 'payment-rail.ts']) {
@@ -301,7 +418,14 @@ test('external proof postgres creates .context when absent and ships full routes
   const runnerApp = join(temp, 'clean-runner');
   const stubBin = join(temp, 'bin');
   let mode: 'ok' | 'http500' | 'badpayload' | 'redirect' | 'hang' | 'oversized' = 'ok';
+  let status: unknown;
+  let probes = 0;
   const server = createServer((req, res) => {
+    if (req.url === '/api/actions/application.status') {
+      probes++;
+      res.writeHead(200).end(JSON.stringify({ ok: true, value: status }));
+      return;
+    }
     if (req.url === '/api/config') {
       if (mode === 'http500') { res.writeHead(500).end(); return; }
       if (mode === 'badpayload') { res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ config: { id: 'supplements' } })); return; }
@@ -399,14 +523,14 @@ test('external proof postgres creates .context when absent and ships full routes
       "const expected = kit.expectedStorefrontResult(scenario, Object.keys(kit.starterSandboxOutcomes));",
       "const proof = await kit.readStorefrontProof(cwd(), 'postgres_sandbox', undefined, runnerEnv.OPENLUP_STOREFRONT_TARGET_URL);",
       "const identity = await kit.storefrontBuildIdentity(cwd(), proof, undefined, 'postgres_sandbox');",
-      "const runId = 'claimed-source-gate-refusal';",
+      "const runId = runnerEnv.OPENLUP_STOREFRONT_PROOF_RUN;",
       "const verdict = {",
       "  formatVersion: 1, runId, completedAt: '2029-01-15T00:00:00.000Z',",
       "  scenario: 'lost_response_reload', tier: 'postgres_sandbox', profile: 'supplements', channel: 'browser_ui', width: 1280,",
       "  result: expected.result,",
       "  control: { kind: scenario.control.kind, ...(scenario.control.kind === 'omit_action' ? { action: scenario.control.action } : {}), negates: scenario.control.negates ?? null, applied: scenario.control.kind !== 'none' },",
       "  stimulus: {}, steps: [], findings: [],",
-      "  build: { ...identity.build, source: 'claimed' },",
+      "  build: identity.build,",
       "  harness: { runnerVersion: identity.harness.runnerVersion, catalogueVersion: 1, adapter: { kind: 'default', fields: [], digest: null }, autoProgress: [], observer: 'package', declaredOutcomes: expected.declared },",
       "  durations: { totalMs: 10, byPhase: {} },",
       "};",
@@ -417,25 +541,52 @@ test('external proof postgres creates .context when absent and ships full routes
     await writeFile(join(stubBin, 'npx'),
       `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} --experimental-strip-types ${JSON.stringify(stubRunner)}\n`,
       { mode: 0o755 });
-    const pgRun = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolveRun, rejectRun) => {
+    const runGate = (source: 'claimed' | 'ci') => new Promise<{ status: number | null; stdout: string; stderr: string }>((resolveRun, rejectRun) => {
       const child = spawn(process.execPath, [
         'lifecycle.mjs', 'proof', 'postgres',
         '--scenario', 'lost_response_reload',
         '--target-url', origin,
         '--allow-local-target',
         '--database-url', 'postgresql://u@127.0.0.1:5432/db',
-      ], { cwd: runnerApp, env: { ...env, PATH: `${stubBin}:${env.PATH ?? ''}` }, stdio: ['ignore', 'pipe', 'pipe'] });
+      ], { cwd: runnerApp, env: { ...env, OPENLUP_STOREFRONT_BUILD_SOURCE: source, PATH: `${stubBin}:${env.PATH ?? ''}` }, stdio: ['ignore', 'pipe', 'pipe'] });
       let stdout = '', stderr = '';
       child.stdout.on('data', chunk => { stdout += String(chunk); });
       child.stderr.on('data', chunk => { stderr += String(chunk); });
       child.on('error', rejectRun);
       child.on('close', status => resolveRun({ status, stdout, stderr }));
     });
+    const pgRun = await runGate('claimed');
     assert.equal(pgRun.status, 1, `${pgRun.stdout}\n${pgRun.stderr}`);
     assert.doesNotMatch(pgRun.stderr, /ENOENT/u);
     assert.match(pgRun.stderr, /^starter_publish_gate_refused/u);
     assert.equal((await readFile(capturedFile, 'utf8')).trim(), 'postgresql://u@127.0.0.1:5432/db');
     assert.equal(existsSync(join(runnerApp, '.context')), true);
+    assert.equal(probes, 0);
+
+    // Drive the PostgreSQL CLI gate with a synthetic package verdict, varying only the advertised registration.
+    const { build } = await storefrontBuildIdentity(runnerApp, absentProof);
+    const binding = { operation: 'application.status', declared: true, bound: true, checked: false };
+    const database = { artifact: 'local-candidate', installation: 'unknown', risk: 'off', dataMode: 'database', clients: build.clients };
+    const proofFile = join(runnerApp, 'owned/storefront-proof.json');
+    await writeFile(proofFile, JSON.stringify({ ...absentProof.proofFile, host: { requiredOperations: ['store.packContents'] } }));
+    status = { ...database, bindings: [binding] };
+    const missing = await runGate('ci');
+    assert.equal(missing.status, 1, missing.stdout + missing.stderr);
+    assert.match(missing.stderr, /starter_publish_gate_refused[\s\S]*Missing registration for store\.packContents/u);
+    status = { ...database, bindings: [binding, { ...binding, operation: 'store.packContents' }] };
+    const accepted = await runGate('ci');
+    assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
+    assert.match(accepted.stdout, /Publish gate \(postgres_sandbox\): admitted/u);
+    assert.equal(probes, 2);
+    const untrusted = await runGate('claimed');
+    assert.equal(untrusted.status, 1);
+    assert.match(untrusted.stderr, /recorded build\.source=claimed/u);
+    assert.equal(probes, 2);
+    await writeFile(proofFile, JSON.stringify({ ...absentProof.proofFile, host: { requiredOperations: null } }));
+    const invalid = await runGate('ci');
+    assert.equal(invalid.status, 1);
+    assert.match(invalid.stderr, /starter_publish_gate_refused[\s\S]*host\.requiredOperations/u);
+    assert.equal(probes, 2);
   } finally {
     if (priorAllowLocal === undefined) delete env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET;
     else env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET = priorAllowLocal;
