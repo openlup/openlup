@@ -5,6 +5,19 @@ import type { ReturnStockBinding } from './return-stock.ts';
 type Review = NonNullable<OperationValue<'operator.returnInspect'>['review']>;
 type Position = Review['positions'][number];
 
+// Refund summaries identify a source ordinal, not a physical item. A subset
+// of a split ordinal could belong to a different paid item. Return NULL for
+// the entire match in that case, including when checking a buyer notice.
+export const returnQuantities = `(
+  SELECT CASE WHEN bool_and(items=1 OR qty=paid) THEN jsonb_object_agg(ordinal,qty) END
+  FROM (
+    SELECT coalesce(i.source_line_ordinal,i.line_ordinal) AS ordinal, count(*) AS items,
+      sum(i.quantity) AS paid, sum((l->>'quantity')::int) AS qty
+    FROM public.commerce_order_items i
+    LEFT JOIN jsonb_array_elements(contents->'lines') l ON i.id=(l->>'orderItemId')::uuid
+    WHERE i.order_id=o.id GROUP BY 1 HAVING count(l)>0
+  ) positions)`;
+
 // Both the queue and the detail must agree on when money is reconciled.
 // A matching amount or a refunded order status alone cannot identify a return.
 export function receivedReturns(forOrder = false) {
@@ -25,10 +38,7 @@ export function receivedReturns(forOrder = false) {
       public.payment_order_refunds(o.id) AS refunds, public.payment_order_refund_balance(o.id) AS balance,
       (SELECT jsonb_object_agg(i.id,i.quantity) FROM public.commerce_order_items i WHERE i.order_id=o.id)
         = (SELECT jsonb_object_agg(l->>'orderItemId',l->'quantity') FROM jsonb_array_elements(contents->'lines') l) AS whole_order,
-      (SELECT jsonb_object_agg(ordinal,qty) FROM (
-        SELECT coalesce(i.source_line_ordinal,i.line_ordinal) AS ordinal,sum((l->>'quantity')::int) AS qty
-        FROM jsonb_array_elements(contents->'lines') l JOIN public.commerce_order_items i ON i.id=(l->>'orderItemId')::uuid
-        WHERE i.order_id=o.id GROUP BY 1) positions) AS quantities
+      ${returnQuantities} AS quantities
     FROM public.commerce_return_requests r JOIN public.commerce_orders o ON o.id=r.order_id
     CROSS JOIN LATERAL public.commerce_return_contents(r.id) contents
     WHERE r.status='approved' AND r.refund_mode IN ('partial','full') AND contents->>'receivedAt' IS NOT NULL
@@ -72,15 +82,13 @@ export async function inspectReturn(pool: Pool, returnRef: string, connected: bo
     : full && ['paid', 'fulfilled', 'fulfillment_pending'].includes(row.order_status)
       && !row.balance && !row.refunds?.length ? 'request_remaining' : 'review';
 
-  // Recover a lost reply only from one matching whole-order receipt. A
-  // cumulative balance cannot identify which transfer was requested.
+  // A full pending reservation or settled transfer blocks a fresh payout.
+  // Only the payment owner can check the original command key for replay.
   const receipt = full && row.matches_receipt && row.refunds?.length === 1 ? row.refunds[0] : null;
-  const replay = receipt && receipt.currency === row.currency_code && receipt.amountMinor === Number(row.refund_amount_minor)
+  const checkReplay = Boolean(receipt && receipt.currency === row.currency_code && receipt.amountMinor === Number(row.refund_amount_minor)
     && ((receipt.status === 'pending' && row.balance?.status === 'payment_pending')
-      || (receipt.status === 'settled' && decision === 'settled'))
-    ? { returnRequestId: row.id, status: receipt.status, refundedAmountMinor: receipt.status === 'settled' ? receipt.amountMinor : null }
-    : null;
-  return { row, approved, decision, replay };
+      || (receipt.status === 'settled' && decision === 'settled')));
+  return { row, approved, decision, checkReplay };
 }
 
 export async function inspectPositions(owner: ReturnStockBinding | undefined, request: string,

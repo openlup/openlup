@@ -122,11 +122,15 @@ not authorize a payment or end the subscription.
 For a partial approval enter the amount in the order currency's minor units.
 Use the Finance reference, owner and deadline on the received case. Compare
 the approved lines, quantities and amount with payment evidence. Keep an
-unmatched or uncertain transfer open. The built-in payment action is limited
+unmatched or uncertain transfer open. When a discount splits one source line
+across paid items, a refund for part of that line cannot identify which
+item was returned. Finance keeps the case open and the store withholds the
+return-specific refund notice. The built-in payment action is limited
 to an eligible whole-order return on a supported rail outside renewal.
 A manual order status is never a payment receipt.
 
-Check tax reversal, correction document, delivery and notice separately in
-the order tools. A settled balance does not prove document delivery. Compare
-the buyer's order settlement after refresh. That balance covers the whole
-order, including refunds for other items.
+Check tax reversal, correction document and delivery separately in the
+order tools. A settled balance does not prove document delivery. For buyer
+notices, open Communications, choose Order and enter the order UUID. Missing
+history leaves delivery unknown. Compare the buyer's order settlement after
+refresh. That balance covers the whole order, including refunds for other items.

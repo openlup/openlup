@@ -1402,12 +1402,10 @@ test('return inspection keeps paid positions distinct and separates approval, wa
     balance: { status: 'payment_pending', currency: 'EUR', remainingMinor: null, groups: [] } });
   assert.deepEqual(await pay(), { ok: false, code: 'return_refund_review_required' });
   Object.assign(row, { matches_receipt: true });
-  assert.deepEqual(await pay(), { ok: true, replayed: true, value: {
-    returnRequestId: reference, status: 'pending', refundedAmountMinor: null } });
+  assert.deepEqual(await pay(), { ok: false, code: 'return_refund_review_required' });
   Object.assign(row, { settled: true, refunds: [{ ...refund, status: 'settled' }],
     balance: { status: 'confirmed', currency: 'EUR', remainingMinor: 0, groups: [] } });
-  assert.deepEqual(await pay(), { ok: true, replayed: true, value: {
-    returnRequestId: reference, status: 'settled', refundedAmountMinor: 300 } });
+  assert.deepEqual(await pay(), { ok: false, code: 'return_refund_review_required' });
   const reconciled = await inspect();
   assert.equal(reconciled.review?.decision, 'settled');
   assert.equal(reconciled.review?.finance, null);

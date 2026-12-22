@@ -65,7 +65,9 @@ export function composeAdminPortalActions(input: {
   // Only enqueue after subscription_retry_prepare grants execute for this key.
   retryDunning?: (input: { operationId: string; prepareKey: string; expectedAttempt?: number; reason?: string }) => Promise<{ ok: true; status: string; queued: boolean } | { ok: false; code: string }>;
   decideReturnStock?: ReturnStockBinding;
-  issueReturnRefund?: (input: { returnRef: string; reason: string; amountMinor?: number }) => Promise<{ ok: true; status: string; refundedAmountMinor: number | null } | { ok: false; code: string }>;
+  // Only a binding that verifies the canonical return key may recover a lost reply.
+  supportsReturnRefundReplay?: true;
+  issueReturnRefund?: (input: { returnRef: string; reason: string; amountMinor?: number }) => Promise<{ ok: true; status: string; replayed?: boolean; refundedAmountMinor: number | null } | { ok: false; code: string }>;
   approvePrivacyExport?: (input: { requestId: string; reason?: string; operatorPrincipalId: string }) => Promise<{ ok: true; status: string; completedAt: string } | { ok: false; code: string }>;
   executePrivacyErasure?: (input: { requestId: string; reason?: string; operatorPrincipalId: string }) => Promise<{ ok: true; status: string; completedAt: string } | { ok: false; code: string }>;
   capabilities?: {
@@ -672,7 +674,7 @@ export function composeAdminPortalActions(input: {
       const inspection = await inspectReturn(pool, parsed.data.returnRef, Boolean(input.issueReturnRefund));
       if (!inspection) return refused('starter_return_not_found');
       const { row, approved, decision } = inspection;
-      let finance = null;
+      let finance: NonNullable<OperationValue<'operator.returnInspect'>['review']>['finance'] = null;
       if (decision === 'review' || decision === 'request_remaining') {
         const reference = 'refund:' + row.id;
         const page = await readExceptions(pool, { scope: { kind: 'order', id: row.order_id }, limit: 1 },
@@ -740,13 +742,14 @@ export function composeAdminPortalActions(input: {
       const inspection = await inspectReturn(pool, parsed.data.returnRef, true);
       if (!inspection?.approved) return refused('starter_return_refused');
       if (parsed.data.amountMinor !== undefined) return refused('return_refund_review_required');
-      if (inspection.replay) return success(inspection.replay, true);
-      if (inspection.decision !== 'request_remaining') return refused('return_refund_review_required');
+      if (inspection.decision !== 'request_remaining' && !(inspection.checkReplay && input.supportsReturnRefundReplay))
+        return refused('return_refund_review_required');
       const { row } = inspection;
       const res = await input.issueReturnRefund({ returnRef: String(row.id), reason: parsed.data.reason });
-      return res.ok
-        ? success({ returnRequestId: String(row.id), status: res.status, refundedAmountMinor: res.refundedAmountMinor })
-        : refused(res.code);
+      if (!res.ok) return refused(res.code);
+      if (inspection.checkReplay && !res.replayed) return refused('return_refund_review_required');
+      return success({ returnRequestId: String(row.id), status: res.status, refundedAmountMinor: res.refundedAmountMinor },
+        res.replayed);
     },
 
     'operator.commsHistory': async (payload, context) => {
