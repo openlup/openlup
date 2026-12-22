@@ -776,15 +776,24 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
   it("reports why a server entry does not load, without trusting its exit code or the caller's loader", async () => {
     const recipeDir = await makeTempDir("openlup-recipe-native-load-");
     await fs.mkdir(join(recipeDir, "server"));
-    const load = async (source: string) => {
+    const load = async (source: string, options = {}) => {
       await fs.writeFile(join(recipeDir, "server/index.ts"), source, "utf8");
-      return runRecipeNativeLoad(recipeDir, {});
+      return runRecipeNativeLoad(recipeDir, {}, options);
     };
     expect(await load("export const ready = true; setInterval(() => {}, 1000);\n")).toMatchObject({ state: "loads" });
     expect(await load('import "./missing.js";\n')).toMatchObject({ state: "failed", reason: expect.stringContaining("missing.js") });
-    expect(await load("process.exit(0);\n")).toMatchObject({ state: "failed", reason: expect.stringContaining("before the import finished") });
-    expect(await load('throw "initialization failure";\n')).toMatchObject({ state: "failed", reason: "initialization failure" });
-    expect(await load("await new Promise(() => {});\n")).toMatchObject({ state: "failed", reason: expect.stringContaining("unsettled top-level await") });
+    await fs.mkdir(join(recipeDir, "server/folder.ts"));
+    expect(await load('import "./folder.js";\n')).toMatchObject({ state: "failed" });
+    for (const code of [0, 13, 86]) {
+      expect(await load(`process.exit(${code});\n`)).toMatchObject({ state: "failed" });
+    }
+    expect(await load("process.exit(0);\n")).toMatchObject({ reason: expect.stringContaining("before the import finished") });
+    expect(await load('console.warn("starting adapter"); throw "initialization failure";\n')).toMatchObject({ state: "failed", reason: "initialization failure" });
+    expect(await load("await new Promise(() => {});\n")).toMatchObject({ state: "failed", reason: expect.stringContaining("never settles") });
+    expect(await load("setInterval(() => {}, 1000); await new Promise(() => {});\n", { timeoutMs: 1500 })).toMatchObject({
+      state: "failed",
+      reason: "Loading did not finish within 1.5 seconds.",
+    });
     const hook = join(recipeDir, "hook.mjs");
     await fs.writeFile(hook, `import { registerHooks } from "node:module";
 registerHooks({ resolve: (specifier, context, next) => next(specifier.replace(/adapter\\.js$/u, "adapter.ts"), context) });\n`, "utf8");

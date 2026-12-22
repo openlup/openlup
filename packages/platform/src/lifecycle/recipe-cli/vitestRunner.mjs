@@ -1,10 +1,10 @@
 // Offline Stages 1-3 Vitest runner and isolated TypeScript typecheck runner for `openlup recipe verify`.
 import { spawn } from "node:child_process";
-import { existsSync, promises as fs } from "node:fs";
+import { promises as fs, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { MAX_VITEST_STDERR_BYTES, NATIVE_LOADED_EXIT_CODE, NATIVE_LOAD_TIMEOUT_MS, TSC_TIMEOUT_MS, VITEST_TIMEOUT_MS } from "./constants.mjs";
+import { MAX_VITEST_STDERR_BYTES, NATIVE_LOAD_TIMEOUT_MS, TSC_TIMEOUT_MS, VITEST_TIMEOUT_MS } from "./constants.mjs";
 import { isContained, statOrNull } from "./fsUtils.mjs";
 
 export const VITEST_MISSING_MESSAGE = "Local vitest binary (node_modules/vitest/vitest.mjs) was not found in the workspace.";
@@ -417,41 +417,45 @@ export default {
  * Load the server entry in plain Node, as the starter host does. Vitest maps `.js` imports to `.ts`, so its
  * suites pass even when Node cannot resolve them. The result is advisory: a bundled application can still use the recipe.
  */
-export async function runRecipeNativeLoad(recipeDir, manifest) {
+export async function runRecipeNativeLoad(recipeDir, manifest, { timeoutMs = NATIVE_LOAD_TIMEOUT_MS } = {}) {
   const serverEntry = manifest.files?.serverEntry ?? "server/index.ts";
   const entryUrl = pathToFileURL(join(recipeDir, ...serverEntry.split("/"))).href;
-  const outputState = { chunks: [], total: 0, truncated: false };
-  // A recipe that ends the process itself exits with another code, so only a completed import counts.
-  const program = `await import(${JSON.stringify(entryUrl)}); process.exit(${NATIVE_LOADED_EXIT_CODE});`;
+  // The child reports the outcome on its own channel, because a recipe can exit early or write to stderr while it loads.
+  const program = `import { writeSync } from "node:fs";
+const finish = (outcome) => { writeSync(3, JSON.stringify(outcome)); process.exit(0); };
+const fail = (error) => finish({ reason: error instanceof Error ? error.name + ": " + error.message : String(error) });
+process.once("uncaughtException", fail);
+try { await import(${JSON.stringify(entryUrl)}); } catch (error) { fail(error); }
+finish({ loaded: true });`;
   const env = { ...process.env };
   delete env.NODE_OPTIONS; // A loader from the caller's shell would hide what the host sees.
-  let timedOut = false;
-  const exitCode = await new Promise((resolveCode) => {
+  const outcome = await new Promise((resolveOutcome) => {
     const child = spawn(process.execPath, ["--experimental-strip-types", "--input-type=module", "--eval", program], {
       cwd: recipeDir,
       env,
-      stdio: ["ignore", "ignore", "pipe"],
+      stdio: ["ignore", "ignore", "ignore", "pipe"],
     });
-    child.stderr?.on("data", (chunk) => appendCappedBuffer(outputState, chunk, MAX_VITEST_STDERR_BYTES));
+    let report = "";
+    child.stdio[3].setEncoding("utf8").on("data", (chunk) => (report += chunk));
     const timer = setTimeout(() => {
-      timedOut = true;
       child.kill("SIGKILL");
-    }, NATIVE_LOAD_TIMEOUT_MS);
-    child.on("error", () => {
+      resolveOutcome({ reason: `Loading did not finish within ${timeoutMs / 1000} seconds.` });
+    }, timeoutMs);
+    child.on("error", (error) => {
       clearTimeout(timer);
-      resolveCode(74);
+      resolveOutcome({ reason: error.message });
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      resolveCode(code ?? 1);
+      if (report) resolveOutcome(JSON.parse(report));
+      else if (code === 13) resolveOutcome({ reason: "A top-level await in the recipe never settles." });
+      else resolveOutcome({ reason: `The recipe ended the process with code ${code} before the import finished.` });
     });
   });
-  if (exitCode === NATIVE_LOADED_EXIT_CODE) return { state: "loads", serverEntry };
-  const reason = timedOut
-    ? `Loading did not finish within ${NATIVE_LOAD_TIMEOUT_MS / 1000} seconds.`
-    : (nativeLoadReason(finalizeCappedText(outputState)) ?? `Node exited with code ${exitCode} before the import finished.`);
+  if (outcome.loaded) return { state: "loads", serverEntry };
+  const reason = outcome.reason.split("\n").find((line) => line.trim()) ?? "The recipe threw an empty value.";
   const missing = /Cannot find module '(.+)\.js' imported from/u.exec(reason)?.[1];
-  if (missing && existsSync(`${missing}.ts`)) {
+  if (missing && statSync(`${missing}.ts`, { throwIfNoEntry: false })?.isFile()) {
     return {
       state: "bundler-only",
       serverEntry,
@@ -465,10 +469,4 @@ export async function runRecipeNativeLoad(recipeDir, manifest) {
     reason,
     fix: "Install the packages and restore the files this recipe imports, or fix the error above, then rerun verification.",
   };
-}
-
-/** The error line, or the first line that is not a Node source frame, for thrown strings and Node warnings. */
-function nativeLoadReason(stderr) {
-  const lines = stderr.split("\n").map((line) => line.trimEnd());
-  return lines.find((line) => /^\w*Error\b/u.test(line)) ?? lines.find((line) => line && !/^(?:\s|node:|file:|\(|Node\.js v)/u.test(line));
 }
