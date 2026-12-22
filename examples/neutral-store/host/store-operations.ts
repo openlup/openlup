@@ -9,7 +9,7 @@ import type { StoreConfig } from '../shared/config.ts';
 import { isRecord } from '../shared/offer.ts';
 import { isOperationValue, operationTypes, type OperationInput, type OperationValue } from '../shared/operation-types.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
-import { starterDiagnostic, starterDiagnosticCode } from '../shared/refusals.ts';
+import { starterDiagnostic, starterDiagnosticCode, unusedSeamCodes, unusedSeamGuidance } from '../shared/refusals.ts';
 import { actionAdmission, dispatchAction, hostFailure, inspectActionEnvelope, prepareActionSuccess, type ActionAdmissionClasses, type ActionContext, type ApplicationBindings } from './bindings.ts';
 
 type ReadonlyData<T> = T extends object ? { readonly [K in keyof T]: ReadonlyData<T[K]> } : T;
@@ -81,6 +81,17 @@ function mountRefusal(code: keyof typeof mountGuidance | 'starter_store_mount_in
 
 function invalidMount(explanation: string, fix: string, subject?: string, cause?: unknown) {
   return mountRefusal('starter_store_mount_invalid', subject, { cause: explanation, fix }, cause);
+}
+
+/** This host has no consumer for these seams. Accepting an adapter would look like a working integration. */
+export function refuseUnusedProviderSeams(
+  mounted: Readonly<Record<keyof typeof unusedSeamCodes, boolean>>,
+) {
+  for (const seam of ['fulfillment', 'email', 'invoicing'] as const) {
+    if (!mounted[seam]) continue;
+    const code = unusedSeamCodes[seam];
+    throw starterDiagnostic(code, undefined, { path: storeMountPath, fix: unusedSeamGuidance[code].fix });
+  }
 }
 
 const webhookPathPattern = /^\/api\/webhooks\/[a-z0-9][a-z0-9_-]*$/u;
