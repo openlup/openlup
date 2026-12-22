@@ -609,6 +609,11 @@ export interface CheckoutFlowOptions {
   revalidateOneTime?: boolean;
   /** The view's live consent control; without it the flow keeps the assent `setConsent` recorded. */
   readConsent?(): boolean;
+  /**
+   * The order placed from this tab reads as paid: `cart` is the one it was placed from. Called once. A view that keeps
+   * a cart empties it here if it still holds that selection.
+   */
+  onPaid?(cart: CheckoutSelection): void;
 }
 
 export interface CheckoutFlow {
@@ -651,11 +656,40 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
   const actWithNewKey = async (operation: Operation, input: ActionInput, timeoutMs?: number): Promise<ActionResult> => {
     const key = options.nextId();
     return key === undefined ? { ok: false, code: browserIdentifierUnavailable }
-      : timeoutMs === undefined ? options.transport(operation, input, key) : options.transport(operation, input, key, timeoutMs);
+      : timeoutMs === undefined ? observed(operation, input, key) : observed(operation, input, key, timeoutMs);
+  };
+  // The cart an order was placed from, kept in the tab. It is recorded only from the answer to the request that carried
+  // it, so no order can ever be tied to a cart it was not placed from. Without that answer the cart simply stays.
+  const orderedCartName = `neutral-store:ordered-cart:v1:${configuration}`;
+  function rememberOrderedCart(body: ActionInput, answer: ActionResult) {
+    const { cart } = body as { cart?: CheckoutSelection };
+    const value = answer.ok && isRecord(answer.value) ? answer.value : null;
+    if (!cart || typeof value?.orderRef !== 'string') return;
+    try { options.tabStorage().setItem(orderedCartName, JSON.stringify({ orderRef: value.orderRef, cart })); }
+    catch { /* The cart stays. */ }
+    releaseOrderedCart(answer);
+  }
+  /** Every host answer passes here, so whichever page first reads the order as paid releases its cart, once. */
+  function releaseOrderedCart(answer: ActionResult) {
+    const value = answer.ok && isRecord(answer.value) ? answer.value : null;
+    if (!value || ![value.status, value.terminalStatus].some(status => paidStatuses.includes(status))) return;
+    try {
+      const storage = options.tabStorage();
+      const stored: unknown = JSON.parse(storage.getItem(orderedCartName) ?? 'null');
+      if (!isRecord(stored) || !isRecord(stored.cart)
+        || !(sameOrderRef(stored.orderRef, value.orderRef) || sameOrderRef(stored.orderRef, value.originalOrderRef))) return;
+      storage.removeItem(orderedCartName);
+      options.onPaid?.(stored.cart as unknown as CheckoutSelection);
+    } catch { /* Damaged or unavailable tab storage never empties a cart. */ }
+  }
+  const observed: CheckoutAct = async (...args) => {
+    const answer = await options.transport(...args);
+    if (!disposed) releaseOrderedCart(answer);
+    return answer;
   };
   const bindingsOver = (storage: CheckoutStorage, onContinuationAnswer?: (answer: ActionResult, reading: StatusReading | null) => void) =>
     createCheckoutBindings({
-      configuration, storage, act: options.transport, now: () => options.timers.now(), nextId: () => options.nextId(),
+      configuration, storage, act: observed, onCreated: rememberOrderedCart, now: () => options.timers.now(), nextId: () => options.nextId(),
       token: () => options.credentials.current(configuration)?.token ?? null, locale: () => options.locale,
       ...(onContinuationAnswer ? { onContinuationAnswer } : {}),
     });

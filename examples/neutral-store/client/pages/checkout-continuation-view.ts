@@ -4,6 +4,8 @@ import { el, button } from '../dom.ts';
 import type { CheckoutContinuationText } from '../purchase.ts';
 import { isOfferQuoteView } from '../live-quote.ts';
 import { isPolish, routes } from '../../shared/routes.ts';
+import { emptyCart } from '../../shared/offer.ts';
+import { sameCart } from '../../shared/cart-draft.ts';
 import { createCheckoutFlow } from '../checkout-wiring.ts';
 import {
   attachPaymentElement, storefrontAnchor, type PaymentElementBinding, type PaymentElementHandle, type PaymentElementView,
@@ -124,6 +126,10 @@ export function pageFlow(context: PageContext, entry: CheckoutFlowOptions['entry
     sandboxPayments: true,
     isQuote: isOfferQuoteView,
     ...(readConsent ? { readConsent } : {}),
+    // A paid order leaves the cart it came from; a cart changed since the order stays.
+    onPaid: ordered => {
+      if (sameCart(context.getCart(), ordered)) context.setCart(emptyCart(context.config));
+    },
   });
 }
 
