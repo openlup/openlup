@@ -15,7 +15,7 @@ import type { EditorCandidate, EditorSubscription } from '../shared/subscription
 import type { ActionContext, ApplicationBindings, VerifiedActor } from './bindings.ts';
 import { isRecord } from '../shared/offer.ts';
 import { editorProducts } from './editor-catalogue.ts';
-import { editorQuotePorts, sizedHostPorts } from './editor-ports.ts';
+import { editorOffer, editorQuotePorts, sizedHostPorts } from './editor-ports.ts';
 
 const success = (value: unknown) => ({ ok: true as const,value });
 const refused = (code: string, status: 400 | 403 | 409 | 503 = 409) => ({ ok: false as const,code,status });
@@ -216,19 +216,23 @@ export function composeSubscriptionEditors(pool: Pool, keyring?: PromotionAccept
       try {
         return await withConnection(async db => {
           const binding = requireBinding(await owned(db,context,id)), editor = compose(db,context,id);
-          const products = editorProducts(context.config);
-          const name = (sku: string) => products.find(product => product.sku === sku)?.name ?? { en: sku,pl: sku };
           if (mode === 'classic') {
             if (binding !== 'classic') return refused('subscription_reprice_configured_offer_action_mismatch',400);
-            const candidates: EditorCandidate[] = (await editor.ports.quoteCatalogReadPort.listQuoteCatalogItems())
-              .filter(item => item.sellability.subscription && products.some(product => product.sku === item.skuCode
-                && product.isAddon === item.isAddon && product.permittedPurchaseModes.includes('subscription'))).map(item => ({ variantId: item.variantId,sku: item.skuCode,
-                groupId: products.find(product => product.sku === item.skuCode)?.groupKey ?? item.productSlug,name: name(item.skuCode),
-                isAddon: item.isAddon,sellable: true,selectable: true,physicalSize: item.netWeightG,demandPerUnit: 0,sellableNow: null }));
+            const items = (await editor.ports.quoteCatalogReadPort.listQuoteCatalogItems()).filter(item => item.sellability.subscription);
+            const { products } = await editorOffer(db, context.config, mode, items.map(item => item.skuCode));
+            const candidates: EditorCandidate[] = items.flatMap(item => {
+              const product = products.get(item.skuCode);
+              if (!product || product.variantId !== item.variantId || product.isAddon !== item.isAddon) return [];
+              return [{ ...product, sku: item.skuCode,
+                sellable: true, selectable: true, physicalSize: item.netWeightG,
+                demandPerUnit: 0, sellableNow: null }];
+            });
             // Keep the existing base candidate order for clients that append a base line.
             return success({ candidates: candidates.sort((a, b) => Number(a.isAddon) - Number(b.isAddon)) });
           }
           if (binding === 'classic' && optIn !== true) return refused('subscription_reprice_configured_offer_action_mismatch',400);
+          const products = editorProducts(context.config);
+          const name = (sku: string) => products.find(product => product.sku === sku)?.name ?? { en: sku,pl: sku };
           const result = await editor.sized.candidates(actor(context),id,optIn === true);
           return success({ context: result.context,candidates: result.catalog.map(item => ({ ...item,name: name(item.sku) })) });
         });

@@ -1,6 +1,6 @@
 import type { IncomingMessage } from 'node:http';
 import { commerceQuoteV2Schema } from '@openlup/platform/pricing';
-import { catalogDraftPageSchema, catalogDraftPayloadV3Schema, catalogDraftPublicationStoredRecordSchema,
+import { type CatalogSkuRevisionRef, catalogDraftPageSchema, catalogDraftPayloadV3Schema, catalogDraftPublicationStoredRecordSchema,
   catalogDraftPayloadV4Schema, catalogDraftSummarySchema } from '@openlup/platform/catalog';
 import { createHash } from 'node:crypto';
 import type { ZodType } from 'zod';
@@ -9,7 +9,7 @@ import { managedOperations, operations } from '../shared/operation-types.ts';
 import { actionAdmissionDocs } from './origin-policy.ts';
 import type { ActionInput, ActionResult, ManagedOperation, Operation } from '../shared/api.ts';
 import { operationLimits } from '../shared/limits.ts';
-import { evaluateOffer, isRecord, parseCheckoutCart, unsupportedCartField, validateCheckoutCart } from '../shared/offer.ts';
+import { bindCatalogueOffers, evaluateOffer, isRecord, parseCheckoutCart, unsupportedCartField, validateCheckoutCart } from '../shared/offer.ts';
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
 import type { PersonalDataContributorRegistry } from '@openlup/platform/identity';
 import type { PgQueryExecutor } from '@openlup/platform/data';
@@ -46,6 +46,7 @@ export interface ActionContext {
   requestCookie?: string;
   actor: VerifiedActor;
   config: StoreConfig;
+  recurringRevisions?: Record<string, CatalogSkuRevisionRef> | undefined;
   quoteProducts?: readonly StarterCatalogueItem[];
   resolveCheckoutCatalogue?: ApplicationBindings['resolveCatalogue'];
   setCookie?: (cookie: string) => void;
@@ -284,7 +285,7 @@ export function prepareActionSuccess(operation: ManagedOperation, result: Succes
     if (!isRecord(value)) return;
     if (operation === 'operator.catalogDrafts') {
       const field = input.action === 'example' && !catalogDraftPayloadV3Schema.safeParse(value).success ? 'value'
-        : (input.action === 'build' || input.action === 'activation') && !catalogDraftPayloadV4Schema.safeParse(value).success ? 'value'
+        : (input.action === 'build' || input.action === 'activation' || input.action === 'successor') && !catalogDraftPayloadV4Schema.safeParse(value).success ? 'value'
         : value.outcome === 'listed' && !catalogDraftPageSchema.safeParse(value.page).success ? 'value.page'
         : value.record !== undefined && value.record !== null && !catalogDraftPublicationStoredRecordSchema.safeParse(value.record).success
           && !governedDraftRecord.safeParse(value.record).success
@@ -367,7 +368,8 @@ export async function dispatchAction(
     if (resolve) {
       const result = await resolve(context.config);
       if (!result.ok) return result;
-      context = { ...context, quoteProducts: result.value.products };
+      context = { ...context, config: bindCatalogueOffers(context.config, result.value.products),
+        recurringRevisions: result.recurringRevisions, quoteProducts: result.value.products };
       if (operation === 'offer.validate') input = { ...input, cart: preCheck.selection ?? preCheck.cart };
     }
     if (bindings.resolveBundleCards && preCheck.selection?.lines.some(line => line.bundle)) {

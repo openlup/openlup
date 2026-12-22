@@ -1483,8 +1483,9 @@ category. A registered tax class override needs the full editor.
 Select **Save product draft**. Keep the draft ID and revision. Saving reserves
 the SKU code without adding warehouse stock or listing the product.
 **Preview saved revision** checks that exact revision. Use `openlup:g` for
-net mass in whole grams. You can save a count in `starter:each`, but the
-preview requires net mass even if you enter gross weight.
+net mass from 1 to 2147483647 whole grams. Gross weight must equal or
+exceed net mass. You can save a count in `starter:each` on the first draft,
+but the preview requires net mass even if you enter gross weight.
 If an upgrade retains a type without size choices, the form reports
 `starter_catalogue_declaration_required`. Use the full editor until you
 install a catalogue type with size choices.
@@ -1506,6 +1507,89 @@ then choose **Save activation draft**. Check publication again, review
 the activation and approve that revision before choosing **Activate sale**.
 The panel checks a fresh one-time quote. Reopen the same draft after a lost
 response and repeat only the missing step.
+
+### Sell a second size and manage each SKU
+
+In the tax-inclusive starter with **Add size**, keep the original draft open.
+The simple form supports one extra size for one-time sale. Both sizes share
+the product names, slug, image and default tax category. Use the full editor
+under **Bundle administration** for additional variants or other draft fields.
+
+1. With the first SKU active, choose **Check publication → Add size**. Select
+   a different size. Enter an unused SKU, a distinct unit GTIN and its issuer,
+   net mass, gross weight and warehouse reference. **Variant name (all languages)**
+   sets one title for the new size across all locales. This size requires
+   `openlup:g`. Enter 1 to 2147483647 whole grams net and at least that many
+   grams gross. If the form refuses a weight, correct it and retry on the same
+   revision.
+2. Choose **Save new size**. Repeat the release, price, stock and activation
+   steps above for this SKU. Review **Other size** before each approval.
+3. In the storefront catalogue, follow the new size's link. Verify the SKU
+   and price, choose **Add to cart** and complete a one-time demo purchase.
+   Keep the order ID and the link with `?sku=` to check withdrawal.
+
+You can correct the second size only before **Release without sale** succeeds.
+If review or release fails, reopen the draft and
+choose **Check publication → Correct new size**. Keep the reserved SKU.
+For a duplicate GTIN, verify the barcode and issuer against the packaging.
+Enter the corrected values, choose **Save new size** and review the new
+revision before approving it. The original size remains on sale.
+
+For each change below, choose **Check publication** on the same draft and
+use the control beside the intended SKU. After saving or preparing, choose
+**Check publication** again. Review the saved revision and the other size,
+then choose **Approve saved revision** before publishing.
+
+- **Change a warehouse reference.** Verify the new reference with the
+  warehouse for that active SKU. Edit **Warehouse reference**, choose
+  **Save mapping**, compare the old and new values and choose **Publish mapping**.
+  Check the published reference. The form cannot verify the warehouse's records.
+- **Reverse the latest mapping change.** While that publication is current,
+  **Prepare correction** retrieves the previous reference for the same SKU.
+  Confirm it with the warehouse before **Publish correction**. This issues a
+  compensating publication and preserves both receipts. After a later publication,
+  use **Save mapping** with a verified reference if the SKU is active.
+- **Stop new sales of one size.** Keep another size active. If necessary,
+  activate or restore another size first. Choose **Prepare withdrawal** for
+  the target SKU, then **Withdraw this size**.
+  Reopen the saved link and check that the buyer sees a support link and
+  cannot buy that SKU. Remove it from any saved cart before checkout. Verify
+  the other active size still accepts a quote. To service a past purchase,
+  search **Orders** by order ID and open the original order.
+- **Resume sales.** Choose **Prepare restoration**. After checking publication,
+  verify the current gross price and fresh positive stock for the withdrawn SKU.
+  Choose **Review activation**, approve, then choose **Restore this size**.
+  Check the new one-time quote. A stock sync alone cannot restore a size.
+
+To stop all sales of the product, use the full editor to prepare a version 4
+product withdrawal. Set `set_product_lifecycle` to `withdrawn` with the current
+product state and every SKU in `children`, sorted by SKU code with its current
+`expectedState`. Review and [publish the advanced draft](#publish-a-saved-catalogue-draft).
+
+### Offer a size by subscription
+
+Use an active, individually sellable SKU in the tax-inclusive starter. Check
+its recurring price and stock, and connect a payment method that supports
+unattended renewals. A one-time sale alone does not enable subscriptions.
+
+1. Choose **Check publication → Review subscription** beside the exact SKU.
+   Check publication again. Compare the SKU, quantities and delivery intervals
+   with the installed classic offer. Choose **Approve saved revision**, then
+   **Allow new subscriptions**.
+2. In the storefront builder, select subscription, an offered interval and an
+   allowed quantity. Check the first payment, later amounts, renewal dates
+   and change deadline before accepting. A changed offer needs a fresh quote.
+3. After a successful test purchase, open the agreement in the account and
+   preview a quantity change. Verify the selected size and its next price.
+4. To stop new subscriptions, choose **Review removal** beside that SKU.
+   Check publication, approve and choose **Stop new subscriptions**. Check
+   that a fresh one-time purchase is still available. Existing agreements
+   retain their terms. Use the account editor for a separately agreed change.
+
+The published `starter-classic-v1` membership uses the installed classic
+rules without rebuilding for each new SKU. Keep explicit per-SKU rules in
+the store configuration for custom constraints. This form does not configure
+sized boxes or change their contents.
 
 ### Publish a saved catalogue draft
 
@@ -1535,16 +1619,19 @@ UUID for each new request unless retrying a command.
    distinct key. Keep the request body and its key until you have the receipt.
    Choose the body that matches the saved draft.
 
-   - For a release without sale or an advanced draft, send
+   - For a release without sale, a mapping change, its correction or an advanced draft, send
      `{action: "publish", productId, candidateRef, candidateDigest, expectedHead, changes: []}`.
      Advanced drafts can include lifecycle assertions in `changes`. **Load
      draft example** returns a release payload that omits `grossMass` and
      `logisticsRef`. Supply both for each SKU before building the release and
      activation as shown in the [product authoring recipe](../extend/catalogue-extension.md#author-a-product).
-   - For an activation saved by the single-SKU product form, send
+   - For withdrawal in the simple form, send
+     `{action: "publish", productId, candidateRef, candidateDigest, expectedHead, changes: [{variantId, expectedRevision, state: "withdrawn"}]}`.
+     Identify the target SKU as described below.
+   - For activation or restoration in the simple form, send
      `{action: "publish", productId, candidateRef, candidateDigest, expectedHead, changes: [{variantId, expectedRevision, state: "active"}], price: {priceListId, policyRevisionId, entryId, unitPriceMinor}}`.
      Use `{action: "exact", head: expectedHead, cursor: null}` to read the
-     released SKU's `reference.skuId` and `reference.revision` for `variantId`
+     target SKU's `reference.skuId` and `reference.revision` for `variantId`
      and `expectedRevision`. Read `priceListId` and `policy.revisionId` with
      `{action: "price-target"}`. Use the latter as `policyRevisionId`. Review
      `priceSetup.current` from `{action: "price-preview", variantId, priceListId}`
@@ -1556,7 +1643,7 @@ UUID for each new request unless retrying a command.
    result is `found` with the full receipt or `absent`. Retry with the same
    issuing administrator, original publish body and original header key. A
    committed command returns the same receipt with `replayed: true`.
-   The starter checks `price` only when issuing the activation. It is outside
+   The starter checks `price` when issuing an activation or restoration. It is outside
    the native command fingerprint. Changing only that field on a replay
    returns the original receipt and cannot change the price.
 5. Use `{action: "current", productId}` to read the current head. Send

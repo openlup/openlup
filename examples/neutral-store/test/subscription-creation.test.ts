@@ -74,6 +74,27 @@ function paidInput(promotion: boolean, channel = 'demo-provider') {
   };
 }
 
+test('delayed capture uses the accepted edit window for ordinary and introductory subscriptions', async () => {
+  const hours: unknown[] = [];
+  const db = { async query(sql: string, values?: unknown[]) {
+    if (sql.includes('SELECT cadence_days')) return { rows: [{ cadence_days: 56 }] };
+    if (sql.includes('SELECT i.channel_key')) return { rows: [{ channel_key: 'sandbox', client_id: clientId }] };
+    if (sql.includes('captured_payment_with_edit_window')) hours.push(values?.[3]);
+    if (sql.includes('subscription_terms_acceptance_record')) return { rows: [{ row: { clientId, orderId, subscriptionId, ...disclosure } }] };
+    if (sql.includes('SELECT sku.id')) return { rows: [] };
+    return { rows: [{ response: { subscriptionId } }] };
+  } } as unknown as Pool;
+  const activation = createInitialPurchaseActivation(db);
+  for (const promo of [false, true]) {
+    const input = { ...paidInput(promo, 'sandbox'), editWindowHours: 24 };
+    Object.assign(input.acceptedQuote.quote.context!, { recurringReview: { editWindowHours: 48 } });
+    await activation.activate(input);
+    Object.assign(input.acceptedQuote.quote.context!, { recurringReview: {} });
+    await assert.rejects(activation.activate(input), /starter_quote_refresh_required/);
+  }
+  assert.deepEqual(hours, [48, 48]);
+});
+
 for (const promo of [true, false]) for (const channel of ['demo-provider', 'sandbox']) {
   test(`paid activation preserves channel and consent before completion: promo=${promo} channel=${channel}`, async () => {
     const seen: string[] = [];
@@ -131,14 +152,16 @@ test('a provider without unattended payments refuses a fresh subscription before
       capabilities: { providerKind: 'demo-provider', supportedCurrencies: ['XTS'], unattended: 'unsupported' },
     } } as never,
   });
-  const result = await actions['checkout.create']!({
-    locale: config.market.defaultLocale, configuration: config.id, email: 'test@example.invalid', firstName: 'Example', lastName: 'Buyer',
-    country: config.market.country, line1: '1 Example Lane', city: 'Example', postalCode: '00000', phone: '00000',
-    termsAccepted: true, termsRevision: config.legal.revision, acquisitionCapability: 'subscription-acquisition.v1',
-    cart: { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays,
-      lines: [{ sku: config.offer.products[0]!.sku, quantity: 1 }] },
-  }, { config, actor: { customerRef: null, operatorRef: null }, commandKey: 'fixture-no-automatic-payments' });
-  assert.deepEqual(result, { ok: false, code: 'purchase_mode_unavailable' });
+  for (const sku of [config.offer.products[0]!.sku, 'NEW-GOVERNED-SIZE']) {
+    const result = await actions['checkout.create']!({
+      locale: config.market.defaultLocale, configuration: config.id, email: 'test@example.invalid', firstName: 'Example', lastName: 'Buyer',
+      country: config.market.country, line1: '1 Example Lane', city: 'Example', postalCode: '00000', phone: '00000',
+      termsAccepted: true, termsRevision: config.legal.revision, acquisitionCapability: 'subscription-acquisition.v1',
+      cart: { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays,
+        lines: [{ sku, quantity: 6 }] },
+    }, { config, actor: { customerRef: null, operatorRef: null }, commandKey: 'fixture-no-automatic-payments-' + sku });
+    assert.deepEqual(result, { ok: false, code: 'purchase_mode_unavailable' });
+  }
   assert.equal(writes, 0);
 });
 

@@ -131,6 +131,9 @@ function Summary({ quote, products, locale, cadenceDays }: {
       {regular && <div data-regular-charge=""><dt>{pl ? 'Od trzeciej dostawy' : 'From delivery 3'}</dt>
         <dd>{money(schedule.regularTotalMinor)}{taxNote}</dd></div>}
     </dl>
+    {quote.oneTimeSubtotalMinor !== undefined && <p data-one-time-subtotal="">{pl
+      ? `Przy zakupie jednorazowym te produkty kosztują ${money(quote.oneTimeSubtotalMinor)} przed rabatami i doliczeniem dostawy.`
+      : `A one-time purchase of these items costs ${money(quote.oneTimeSubtotalMinor)} before shipping and promotions.`}</p>}
   </section>;
 }
 

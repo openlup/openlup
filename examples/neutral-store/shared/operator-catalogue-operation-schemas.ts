@@ -133,17 +133,24 @@ export const productFields = z.strictObject({
 });
 const formInput = z.strictObject({ action: z.literal('form'), draftId: id.optional(), locale });
 const activationDraft = z.strictObject({ action: z.literal('activation'), draftId: id, expectedRevision: revision, locale });
+const successor = activationDraft.extend({ action: z.literal('successor'), change: z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('add'), fields: productFields }),
+  z.strictObject({ kind: z.literal('edit'), sku: code, logisticsRef: productFields.shape.logisticsRef }),
+  z.strictObject({ kind: z.enum(['withdraw', 'restore', 'compensate', 'subscribe', 'remove_recurring']), sku: code }),
+]) });
+export type ProductChange = z.output<typeof successor>['change'];
 const buildInput = z.strictObject({ action: z.literal('build'), type, fields: productFields, locale });
 const formResult = z.strictObject({ type, units: z.array(namespacedKey).nonempty(), sizes: z.array(text.min(1)).nonempty(),
   saved: z.strictObject({ draftId: id, revision, status: z.enum(['open', 'abandoned']), fields: productFields,
-    productId: uuid, variantId: uuid, stage: z.enum(['release', 'activate']) }).nullable() });
+    productId: uuid, variantId: uuid, stage: z.enum(['release', 'activate', 'add', 'edit', 'withdraw', 'restore', 'compensate', 'subscribe', 'remove_recurring']),
+    sourceRevision: revision.nullable(), skus: z.array(z.strictObject({ fields: productFields, variantId: uuid })).min(1).max(2) }).nullable() });
 export type ProductForm = z.output<typeof formResult>;
 export type ProductFields = z.output<typeof productFields>;
 // The native draft parser checks the authoritative V1–V4 grammar after the
 // authorized placeholder lookup. The JSON payload here retains its original bytes.
 export const draftInput = z.union([
   z.strictObject({ action: z.undefined().optional(), locale }),
-  z.strictObject({ action: z.literal('example'), locale }), draftGet, prepareInput, draftCommand, formInput, buildInput, activationDraft,
+  z.strictObject({ action: z.literal('example'), locale }), draftGet, prepareInput, draftCommand, formInput, buildInput, activationDraft, successor,
 ]);
 
 const product = z.object({ id, type, slug: code.optional(), primarySkuId: id.optional(), dimensions: z.array(dimensions).max(16),
@@ -247,6 +254,14 @@ export const draftWire = (input: Record<string, unknown>, context?: ReceiptConte
     }
     case 'form': return formResult.refine(({ saved }) => saved?.draftId === input.draftId);
     case 'activation': return payloadV4;
+    case 'successor': {
+      const request = successor.safeParse(input);
+      if (!request.success) return z.never();
+      const { change } = request.data;
+      const sku = change.kind === 'add' ? change.fields.sku : change.sku;
+      return payloadV4.refine(({ skus, publication }) => skus.some(row => row.code === sku)
+        && publication.operations.length > 0 && publication.operations.every(op => 'skuCode' in op && op.skuCode === sku));
+    }
     case 'build': {
       const request = buildInput.safeParse(input);
       if (!request.success) return z.never();

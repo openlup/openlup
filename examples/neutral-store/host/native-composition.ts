@@ -481,13 +481,13 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   } });
   const asCustomer = <T>(principalId: string, work: (db: PgGatewayClient) => Promise<T>) =>
     gateway.asActor({ role: 'authenticated', sub: principalId }, db => work(db as PgGatewayClient));
-  const runtimeLane = publication && createPostgresRoleFreeTransactionLane<PgQueryExecutor>({ connectionString }, { pool });
+  const runtimeLane = createPostgresRoleFreeTransactionLane<PgQueryExecutor>({ connectionString }, { pool });
   const boxCommands = createPostgresRoleFreeTransactionLane<PgGatewayClient>({ connectionString }, { pool });
   const capabilities = composeExistingCapabilities({ executor: pool, customerSupportPool: pool, connectionString,
     publication, runtimeLane, boxCommands, asOperator: asCustomer });
   const contacts = createPostgresContactClientRegistrar({ connectionString });
   const checkoutRecoveryTokenLane = createPostgresRoleFreeTransactionLane({ connectionString });
-  const storefront = composeCatalogueStorefront(createPostgresRoleFreeTransactionLane<PgQueryExecutor>({ connectionString }, { pool }));
+  const storefront = composeCatalogueStorefront(runtimeLane);
   const recovery = {
     tokens: createPostgresCheckoutRecoveryTokenPort(checkoutRecoveryTokenLane),
     deliver: async (input: Parameters<ReturnType<typeof createCheckoutRecoveryDelivery>>[0]) => {

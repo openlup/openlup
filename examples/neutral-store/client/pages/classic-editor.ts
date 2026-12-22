@@ -8,7 +8,7 @@ import { routes } from '../../shared/routes.ts';
 import { classicDraft, classicChanged, classicRequest, changeClassicQuantity, removeClassicLine, addClassicLine,
   distributeClassic, toggleClassicAddon, validClassic, units, type ClassicDraft } from '../editors/classic-model.ts';
 import { currentPackage, savePackage, appendBundleTaxNotice, editorAction, editorAccount, text, notice, control, date, quoteRows, key, replaceEditor } from '../editors/view.ts';
-import { isRecord } from '../../shared/offer.ts';
+import { bindRecurringVariants, isRecord } from '../../shared/offer.ts';
 
 export function classicEditorPage(context: PageContext): HTMLElement {
   const root = el('div',{},el('h1',{},text(context,'classic')),el('p',{ role: 'status' },text(context,'loading')));
@@ -20,12 +20,20 @@ export function classicEditorPage(context: PageContext): HTMLElement {
   let preview: (NonNullable<PackageEditPreview['packageEdit']> & { cutoff: string | null }) | null = null, previewing = false, applying = false;
   let error = '', lineError: { id: string; message: string } | null = null;
   const id = context.query.get('subscription') ?? '';
-  const label = (variantId: string) => catalog.find(product => product.variantId === variantId)?.name[context.locale]
-    ?? subscription.lines.find(line => line.variantId === variantId)?.title ?? variantId;
-  const offer = context.config.subscriptionOffers.classic;
+  const label = (variantId: string) => {
+    const item = catalog.find(product => product.variantId === variantId);
+    if (!item) return subscription.lines.find(line => line.variantId === variantId)?.title ?? variantId;
+    return item.minQuantity ? `${item.name[context.locale]} · ${item.sku}` : item.name[context.locale];
+  };
+  let offer = context.config.subscriptionOffers.classic;
   const eligible = (sku: string) => quantityChoices(offer,sku,draft.planDays);
   const admitted = (value = draft) => validClassic(value,offer,catalog.filter(item => item.sellable && item.selectable));
-  const quantity = (id: string, direction: -1 | 1) => changeClassicQuantity(draft,id,direction,values.minimumBaseUnits,values.maximumQuantity,offer,catalog);
+  const quantity = (id: string, direction: -1 | 1) => {
+    // A published first order can grow towards the edit minimum. Review still checks the full set.
+    const minimum = catalog.find(item => item.variantId === id)?.minQuantity
+      ? Math.min(units(draft.base), values.minimumBaseUnits) : values.minimumBaseUnits;
+    return changeClassicQuantity(draft,id,direction,minimum,values.maximumQuantity,offer,catalog);
+  };
   const changed = () => classicChanged(baseline,draft);
   function change(next: ClassicDraft) { draft = next; preview = null; error = ''; lineError = null; render(); }
   function render() {
@@ -74,7 +82,7 @@ export function classicEditorPage(context: PageContext): HTMLElement {
       lines.append(control(text(context,'distribute'),() => change(distributeClassic(draft)),previewing || !admitted(distributeClassic(draft))));
       const candidates = el('fieldset',{},el('legend',{},text(context,'candidates')));
       for (const item of catalog.filter(product => product.selectable && product.sellable && eligible(product.sku).length > 0 && !product.isAddon && !draft.base.some(line => line.variantId === product.variantId))) {
-        const add = control(text(context,'add',{ name: item.name[context.locale] }),() => change(addClassicLine(draft,item.variantId,values.maximumBaseLines,eligible(item.sku)[0]!)),previewing || draft.base.length >= values.maximumBaseLines);
+        const add = control(text(context,'add',{ name: label(item.variantId) }),() => change(addClassicLine(draft,item.variantId,values.maximumBaseLines,eligible(item.sku)[0]!)),previewing || draft.base.length >= values.maximumBaseLines);
         add.setAttribute('data-variant',item.variantId);
         candidates.append(el('div',{},add,el('span',{ class: 'small' },text(context,'sizeValue',{ size: item.physicalSize }))));
       }
@@ -156,6 +164,8 @@ export function classicEditorPage(context: PageContext): HTMLElement {
         const result = await editorAction('subscription.catalog',{ subscriptionRef: id,mode: 'classic' });
         if (!isRecord(result) || !Array.isArray(result.candidates)) throw new Error('catalog_unavailable');
         catalog = result.candidates as EditorCandidate[];
+        offer = bindRecurringVariants(context.config, catalog.flatMap(({ sku, minQuantity }) =>
+          minQuantity === undefined ? [] : [{ sku, minQuantity }])).subscriptionOffers.classic;
       } catch { catalogFailed = true; }
       catalogLoading = false; render();
     } catch (caught) { root.replaceChildren(el('h1',{},text(context,'classic')),el('p',{ role: 'alert' },

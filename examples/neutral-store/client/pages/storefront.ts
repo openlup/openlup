@@ -5,7 +5,7 @@ import { quantityChoices } from '../../shared/subscription-offer.ts';
 import type { PageContext } from '../context.ts';
 import type { Cart, CheckoutSelection, OfferIssue, OfferResult } from '../../shared/offer.ts';
 import { addBundle, addProduct, bundleCards, bundleChoices, bundleSlots, editableCart, lineProductLabel, selectionLineLabel, lineActions, lineCadence, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan } from '../../shared/cart-draft.ts';
-import { emptyCart, validateCart, validateCheckoutCart } from '../../shared/offer.ts';
+import { bindCatalogueOffers, emptyCart, validateCart, validateCheckoutCart } from '../../shared/offer.ts';
 import { nativeUnitPrice, refreshLiveQuote, clearLiveQuote } from '../live-quote.ts';
 import { isPolish, productPath, routes } from '../../shared/routes.ts';
 import { resolveProp65Warning } from '../../shared/config.ts';
@@ -119,7 +119,7 @@ export function productPage(context: PageContext): HTMLElement {
   const product = selections.length <= 1 ? selectCatalogueProduct(context.catalogueProducts, slug, selections[0] ?? null) : undefined;
   if (!product) return el('section', {}, el('h1', {}, context.t('notFound')),
     context.catalogueError ? refusal(context, context.catalogueError, context.t('applicationUnavailable')) : null,
-    link(context.t('catalog'), routes.catalog[context.locale]));
+    link(context.t('catalog'), routes.catalog[context.locale]), ' · ', link(context.t('support'), routes.support[context.locale]));
   // The ordinary detail view can default to a first variant. Never guess a bundle placement.
   const unambiguous = selections.length === 1 || context.catalogueProducts.filter(item => item.slug === slug).length === 1;
   const codes = context.catalogueSettled !== false && !context.catalogueError && unambiguous
@@ -169,7 +169,7 @@ export function productPage(context: PageContext): HTMLElement {
 }
 
 export function builderPage(context: PageContext): HTMLElement {
-  const config = context.config;
+  const config = bindCatalogueOffers(context.config, context.catalogueProducts);
   if (context.catalogueSettled === false) return el('p', { role: 'status' }, context.t('loading'));
   if (context.catalogueError) return refusal(context, context.catalogueError, context.t('applicationUnavailable'));
   const products = context.catalogueProducts;

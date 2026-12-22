@@ -26,3 +26,44 @@ test('starter editor cadence configuration uses number representation bounds ins
     config.planDays = [days]; assert.throws(() => assertEditorConfig(config), /starter_subscription_configuration_invalid/u);
   }
 });
+
+test('classic edits require the current template and the issued variant, even in a mixed package', async () => {
+  const { configurations } = await import('../owned/store.config.ts');
+  const { demoIdentifier } = await import('../host/editor-catalogue.ts');
+  const { starterTermsAdmission } = await import('../host/editor-ports.ts');
+  const { recurringTemplateVersion } = await import('../shared/subscription-offer.ts');
+  const config = configurations.supplements!, seed = config.offer.products[0]!.sku;
+  const sku = 'ARTICLE-TWO', skuId = '00000000-0000-4000-8000-000000000001';
+  const productId = '00000000-0000-4000-8000-000000000002', digest = 'a'.repeat(64);
+  const member = { skuId, skuCode: sku, productId, productSlug: 'article', netWeightG: 100,
+    sellableStandalone: true, sellableInSubscription: true, presentation: { title: 'Article' }, logisticsRef: null,
+    head: { publicationId: productId, revision: 1, documentDigest: digest },
+    document: { id: productId, productId, revisionNo: 1, schemaId: 'test:doc', documentRef: 'test:doc', sourceRef: 'test:source', digest },
+    skuRevision: { skuId, revisionId: skuId, revision: 1, digest } };
+  let template = [member];
+  const db = { async query(sql: string, values?: unknown[]) {
+    assert.match(sql.trim(), /^SELECT /u);
+    if (sql.includes('catalog_offer_memberships_page')) {
+      const items = values?.[0] === recurringTemplateVersion ? template : [member];
+      return { rows: [{ result: { kind: 'page', value: { protocol: 'governed', headDigest: digest, items, nextCursor: null } } }] };
+    }
+    if (sql.includes('min_order_qty')) return { rows: [{ id: skuId, sku, min_order_qty: 2 }] };
+    assert.match(sql, /subscription_minimum_base_units/u);
+    return { rows: [{ value_text: '6' }] };
+  } };
+  const admit = starterTermsAdmission(db, config, 'classic');
+  const issued = { sku, variantId: skuId, qty: 2 }, seeded = { sku: seed, variantId: demoIdentifier(config,'sku',seed), qty: 6 };
+  const terms = { subscriptionId: 'fixture', nominalPlanDays: 28, cadenceDays: 28, base: [seeded, issued], addons: [] };
+  await admit(terms);
+  const refused = /subscription_reprice_terms_not_admitted/u;
+  for (const invalid of [{ ...issued, variantId: demoIdentifier(config,'sku',sku) }, { ...issued, qty: 1 }])
+    await assert.rejects(async () => admit({ ...terms, base: [seeded, invalid] }), refused);
+  await assert.rejects(async () => admit({ ...terms, cadenceDays: 33 }), refused);
+  await assert.rejects(async () => admit({ ...terms, base: [seeded], addons: [issued] }), refused);
+  await assert.rejects(async () => starterTermsAdmission(db, config, 'sized')(terms), refused);
+  template = [{ ...member, skuRevision: { ...member.skuRevision, revision: 2 } }];
+  await assert.rejects(async () => admit(terms), refused);
+  template = [];
+  await assert.rejects(async () => admit(terms), refused);
+  await admit({ ...terms, base: [seeded] });
+});

@@ -96,6 +96,7 @@ const offerRequest = z.object({ ...offerInput.shape, cart: requestCart, promoCod
   checkoutScope: z.unknown().optional(), acquisitionCapability: z.unknown().optional() });
 
 const quoteEstimate = z.object({
+  oneTimeSubtotalMinor: minor.optional(),
   purchaseSelection: selectionV2.optional(),
   lines: z.array(selectionLine.extend({ lineKey: id.optional(), mode: mode.optional(),
     bundleLineKey: id.optional(), bundleRevision: id.optional(), bundleIndex: count.optional(), baseUnitMinor: minor, unitMinor: minor, lineMinor: minor })).min(1),
@@ -104,6 +105,7 @@ const quoteEstimate = z.object({
   mode, cadenceDays: cadence, acquisitionTerms: acquisitionTermsSchema.optional(), secondTotalMinor: minor.optional(),
   renewalNotice: z.strictObject({ disclosureVersion: id.max(128), renderedDisclosure: id.max(65536) }).optional(),
   renewalSchedule: z.strictObject({
+    editWindowHours: count.max(720).optional(),
     version: z.literal(1), revision: z.string().regex(/^[a-f0-9]{64}$/u),
     changesAfterSecond: z.boolean(), nextTotalMinor: minor, nextShippingMinor: minor, regularTotalMinor: minor,
     regularShippingMinor: minor, regularCadenceDays: count,
@@ -591,10 +593,12 @@ export function readCheckoutQuote(value: unknown) {
   return result.success ? result.data : null;
 }
 
+const signedOffer = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/u;
+
 /** Review the host's checkout total, scope and acquisition-acceptance lifetime together. */
 export function checkoutQuoteReview(quote: {
   totalMinor: number; currency: string; expectedTotal?: unknown; quoteAcceptance?: unknown;
-  mode?: unknown; taxIncluded?: unknown; discountMinor?: unknown;
+  mode?: unknown; taxIncluded?: unknown; discountMinor?: unknown; renewalSchedule?: unknown; renewalNotice?: unknown;
   checkoutScope?: unknown; acquisitionTerms?: unknown; validUntil?: unknown; secondTotalMinor?: unknown; purchaseSelection?: unknown;
 }) {
   const total = quote.expectedTotal;
@@ -605,17 +609,24 @@ export function checkoutQuoteReview(quote: {
     ? Date.parse(quote.validUntil)
     : Date.now() + 15 * 60_000;
   if (!Number.isFinite(validUntil) || validUntil <= Date.now()) return;
-  if (policy ? !policy.success || typeof acceptance !== 'string' || !acceptance.trim()
-    || typeof quote.secondTotalMinor !== 'number' || !Number.isSafeInteger(quote.secondTotalMinor) || quote.secondTotalMinor < 0
-    : quote.purchaseSelection !== undefined
-      ? !isPurchaseSelection(quote.purchaseSelection) || typeof acceptance !== 'string' || !acceptance.trim()
-      // A scripted discount can have no token. Native checkout independently
-      // requires a valid signature when it evaluates a discounted order.
-      : acceptance !== null && quote.mode === 'one_time' && typeof quote.discountMinor === 'number' && quote.discountMinor > 0
-        ? typeof acceptance !== 'string' || (quote.taxIncluded === true
-          ? !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/u.test(acceptance)
-          : quote.taxIncluded !== false || !/^us-order-v1\.[a-f0-9]{64}$/.test(acceptance))
-        : acceptance !== null) return;
+  if (policy) {
+    if (!policy.success || typeof acceptance !== 'string' || !acceptance.trim()
+      || typeof quote.secondTotalMinor !== 'number' || !Number.isSafeInteger(quote.secondTotalMinor) || quote.secondTotalMinor < 0) return;
+  } else if (quote.purchaseSelection !== undefined) {
+    if (!isPurchaseSelection(quote.purchaseSelection) || typeof acceptance !== 'string' || !acceptance.trim()) return;
+  } else if (acceptance !== null) {
+    if (typeof acceptance !== 'string') return;
+    if (quote.mode === 'subscription') {
+      // Published classic offers retain a signed review even without an introductory discount.
+      if (quote.taxIncluded === false || !isRecord(quote.renewalSchedule) || typeof quote.renewalSchedule.editWindowHours !== 'number'
+        || !isRecord(quote.renewalNotice) || !signedOffer.test(acceptance)) return;
+    } else {
+      // Scripted discounts can omit a token. Native checkout verifies the signature.
+      if (quote.mode !== 'one_time' || typeof quote.discountMinor !== 'number' || !(quote.discountMinor > 0)) return;
+      if (quote.taxIncluded === true ? !signedOffer.test(acceptance)
+        : quote.taxIncluded !== false || !/^us-order-v1\.[a-f0-9]{64}$/.test(acceptance)) return;
+    }
+  }
   return { acceptance: typeof acceptance === 'string' ? acceptance : null, validUntil,
     terms: policy?.data, total: { amountMinor: quote.totalMinor, currency: quote.currency },
     checkoutScope: typeof quote.checkoutScope === 'string' ? quote.checkoutScope : undefined };

@@ -126,7 +126,7 @@ export function buildRoscaDisclosure(input: {
       : `Today's payment includes ${money(taxMinor)} tax. We add applicable tax at each renewal to the listed net amounts based on the delivery address.`)
     : (pl ? 'Kwoty zawierają podatek.' : 'Prices include tax.');
   const once = summary('one_time');
-  const renderedDisclosure = independent ? (pl
+  const billingTerms = independent ? (pl
     ? `Dziś płacisz łącznie ${charge(quote.totalMinor, quote.shippingMinor)}. Wszystkie produkty wyślemy razem.${once ? ' Tylko dziś kupujesz ' + once + '.' : ''} `
       + `Zgadzasz się na osobne automatyczne obciążenia${pricingMode === 'net_fixed' ? ' karty' : ''} i dostawy do anulowania. ${independent} ${groupTax} `
       + `Opóźniona dostawa może przesunąć kolejny termin. Każdą subskrypcję możesz anulować przed następnym obciążeniem na stronie ${cancelPath}.`
@@ -138,6 +138,10 @@ export function buildRoscaDisclosure(input: {
       ? `Dziś płacisz ${money(quote.totalMinor)}. Tylko dziś kupujesz ${summary('one_time')}. W każdej dostawie otrzymasz ${summary('subscription')}. `
       : `You pay ${money(quote.totalMinor)} today. Today only — ${summary('one_time')}. Every delivery — ${summary('subscription')}. `) + terms
     : terms;
+  const hours = schedule?.editWindowHours;
+  const renderedDisclosure = hours === undefined ? billingTerms : billingTerms + (pl
+    ? ` Zawartość kolejnej dostawy możesz zmienić najpóźniej na ${hours} godz. przed planowanym odnowieniem. Po aktywacji sprawdź na koncie dokładny termin odnowienia i zmian.`
+    : ` Changes to the next delivery close ${hours} ${hours === 1 ? 'hour' : 'hours'} before the scheduled renewal. After activation, check your account for the exact renewal date and edit deadline.`);
   const byteLength = utf8ByteLength(renderedDisclosure);
   if (byteLength < 1 || byteLength > MAX_DISCLOSURE_BYTES) {
     throw new Error('subscription_disclosure_too_large');

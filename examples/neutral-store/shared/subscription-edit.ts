@@ -42,6 +42,7 @@ export interface EditorSubscription {
 }
 export interface EditorCandidate {
   variantId: string; sku: string; groupId: string; name: Localized;
+  minQuantity?: number;
   isAddon: boolean; sellable: boolean; selectable: boolean;
   physicalSize: number; demandPerUnit: number; sellableNow: number | null;
 }
