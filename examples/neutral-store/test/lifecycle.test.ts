@@ -243,13 +243,13 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
     const presentation = 'renewal.subscriptionCare.retention.offerPresentation';
     for (const [overrides, expectedId, code, path, fix] of [
       ['legal: { ...config.legal, demoOnly: false }', defaultConfigurationId, 'starter_configuration_invalid', 'legal.demoOnly',
-        'Set legal.demoOnly to true. This starter runs only as a demonstration.'],
+        'legal.demoOnly must be true. This starter runs only as a demonstration.'],
       ["market: { ...config.market, currency: 'usd' }", defaultConfigurationId, 'starter_market_invalid', 'market.currency',
-        'Set market.currency to a three-letter uppercase currency code, such as USD.'],
-      ['id: 42', '', 'starter_configuration_invalid', 'id', 'Set id to 1 to 80 characters: groups of lowercase letters and digits, separated by single hyphens.'],
-      ['id: 123', '', 'starter_configuration_invalid', 'id', 'Set id to 1 to 80 characters: groups of lowercase letters and digits, separated by single hyphens.'],
+        'market.currency must be a three-letter uppercase currency code, such as USD.'],
+      ['id: 42', '', 'starter_configuration_invalid', 'id', 'id must be 1 to 80 characters: groups of lowercase letters and digits, separated by single hyphens.'],
+      ['id: 123', '', 'starter_configuration_invalid', 'id', 'id must be 1 to 80 characters: groups of lowercase letters and digits, separated by single hyphens.'],
       // The report carries the ID, so an invalid one is reported before any other field.
-      ["id: 'bad--id', market: { ...config.market, country: 'usa' }", '', 'starter_configuration_invalid', 'id', 'Set id to 1 to 80 characters: groups of lowercase letters and digits, separated by single hyphens.'],
+      ["id: 'bad--id', market: { ...config.market, country: 'usa' }", '', 'starter_configuration_invalid', 'id', 'id must be 1 to 80 characters: groups of lowercase letters and digits, separated by single hyphens.'],
       ['recovery: {}', defaultConfigurationId, 'starter_recovery_configuration_invalid', '/configuration'],
       [`renewal: { ...config.renewal, subscriptionCare: {
         ...config.renewal.subscriptionCare, retention: { ...config.renewal.subscriptionCare.retention, offerPresentation: 'always' },
@@ -363,6 +363,7 @@ test('physical findings precede Docker, bootstrap, runtime connection and key pr
           assert.equal(Object.getPrototypeOf(error), Error.prototype);
           assert.deepEqual(Reflect.ownKeys(error).filter(key => key !== 'stack'), ['message']);
           assert.equal(error.message, ${JSON.stringify(code)});
+          assert.doesNotMatch(error.stack, /^Path: /mu);
           assert.deepEqual(readStarterDiagnostic(error), ${JSON.stringify({ code, guidance: { path, fix, subject } })});
           return true;
         });
@@ -382,7 +383,7 @@ test('physical findings precede Docker, bootstrap, runtime connection and key pr
     const loaded = spawnSync(process.execPath, ['lifecycle.mjs', 'install'], { cwd: app, env, encoding: 'utf8', timeout: 10_000 });
     assert.match(loaded.stderr, /^starter_configuration_invalid\nPath: legal\.demoOnly\nFix: /u);
     writeFileSync(owner, original + '\nselectConfiguration().legal.demoOnly = false;\n');
-    const located = 'starter_configuration_invalid\nPath: legal.demoOnly\nFix: Set legal.demoOnly to true. This starter runs only as a demonstration.';
+    const located = 'starter_configuration_invalid\nPath: legal.demoOnly\nFix: legal.demoOnly must be true. This starter runs only as a demonstration.';
     for (const [command, status] of [[['lifecycle.mjs', 'install'], 2], [['lifecycle.mjs', 'serve-demo'], 2],
       [['--experimental-strip-types', 'host/server.ts'], 1]] as const) {
       const run = spawnSync(process.execPath, command, { cwd: app, env, encoding: 'utf8', timeout: 10_000 });
@@ -467,7 +468,7 @@ test('every_thrown_starter_code_is_in_the_refusal_table and discovery needs no c
     const bytes = path === 'host/server.ts' ? body.slice(body.indexOf('const publicationPasswordFile ='))
       : path === 'host/native-composition.ts' ? body.slice(body.indexOf('export async function composeNativeBindings'), body.indexOf('const customer = resolved.binding'))
       : path === 'shared/renewal-config.ts' ? body.replace(/export function admitCareCommand[\s\S]+?(?=\nexport )/u, '') : body;
-    const matches = [...bytes.matchAll(/(?:Error|refusal|buildRefusal|fixtureRefusal|starterDiagnostic)\(['`"(](starter_[a-z_]+)|\bthrow (?:[a-zA-Z]+)\(['"](starter_[a-z_]+)/gu),
+    const matches = [...bytes.matchAll(/(?:Error|refusal|buildRefusal|fixtureRefusal|starterDiagnostic|requireFields)\(['`"(](starter_[a-z_]+)|\bthrow (?:[a-zA-Z]+)\(['"](starter_[a-z_]+)/gu),
       ...bytes.matchAll(mapped),
       ...bytes.matchAll(/assertChoice\([^;]*, '(starter_[a-z_]+)'\);/gu)];
     for (const [, first, second] of matches) assert.ok(Object.hasOwn(table, (first ?? second)!), path + ' ' + (first ?? second));

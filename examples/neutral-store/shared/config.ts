@@ -218,7 +218,7 @@ const minor = (min: number) => `a whole amount in minor units from ${min} to ${M
 /** The rules run in order and stop at the first broken one, so the rule that refuses is also the one that names the field. */
 function requireFields(code: string, rules: Iterable<FieldRule>): void {
   for (const [valid, path, expected] of rules) {
-    if (!valid) throw starterDiagnostic(code, undefined, { path, fix: `Set ${path} to ${expected}.` });
+    if (!valid) throw starterDiagnostic(code, undefined, { path, fix: `${path} must be ${expected}.` });
   }
 }
 
@@ -226,6 +226,14 @@ function requireFields(code: string, rules: Iterable<FieldRule>): void {
 export function assertConfigurationId(id: unknown): asserts id is string {
   requireFields('starter_configuration_invalid', [[isConfigurationId(id), 'id',
     '1 to 80 characters: groups of lowercase letters and digits, separated by single hyphens']]);
+}
+
+function* protectionRules(protection: StoreConfig['inventory']['renewalProtection']): Generator<FieldRule> {
+  const at = 'inventory.renewalProtection';
+  yield [Boolean(protection) && Object.keys(protection).sort().join(',') === 'renewalProtectionDays,revision', at, 'an object with only revision and renewalProtectionDays'];
+  const { revision, renewalProtectionDays: days } = protection;
+  yield [typeof revision === 'string' && Boolean(revision.trim()), `${at}.revision`, 'text that is not blank'];
+  yield [Number.isInteger(days) && days >= 1 && days <= 3660, `${at}.renewalProtectionDays`, 'a whole number from 1 to 3660'];
 }
 
 function* marketRules({ country, currency, timezone }: StoreConfig['market']): Generator<FieldRule> {
@@ -244,12 +252,12 @@ function* demonstrationRules({ legal, brand, features }: StoreConfig): Generator
 
 function* offerAmountRules(offer: StoreConfig['offer']): Generator<FieldRule> {
   for (const [key, expected] of [
-    ['minUnits', `a whole number from 1 to ${MAX_STARTER_OFFER_UNITS}, not above offer.maxUnits`], ['maxUnits', `a whole number from 1 to ${MAX_STARTER_OFFER_UNITS}, not below offer.minUnits`],
+    ['minUnits', `a whole number from 1 to ${MAX_STARTER_OFFER_UNITS}`], ['maxUnits', `a whole number from 1 to ${MAX_STARTER_OFFER_UNITS}`],
     ['shippingMinor', minor(0)], ['freeShippingFromMinor', minor(0)], ['subscriptionDiscountBps', 'a whole number from 0 to 10000'],
     ['subscriptionRoundingQuantumMinor', 'a whole number of minor units from 1'],
   ] as const) yield [isWhole(offer[key]) && offer[key] >= 0, `offer.${key}`, expected];
   yield [offer.savedCartDays === undefined || (isWhole(offer.savedCartDays) && offer.savedCartDays >= 0 && offer.savedCartDays <= 365),
-    'offer.savedCartDays', 'a whole number from 0 to 365, or omit it'];
+    'offer.savedCartDays', 'a whole number from 0 to 365, or omitted'];
 }
 
 function* offerRangeRules(offer: StoreConfig['offer']): Generator<FieldRule> {
@@ -258,9 +266,9 @@ function* offerRangeRules(offer: StoreConfig['offer']): Generator<FieldRule> {
   yield [offer.shippingMinor <= MAX_INT32, 'offer.shippingMinor', minor(0)];
   yield [offer.freeShippingFromMinor <= MAX_INT32, 'offer.freeShippingFromMinor', minor(0)];
   yield [offer.subscriptionRoundingQuantumMinor >= 1, 'offer.subscriptionRoundingQuantumMinor', 'a whole number of minor units from 1'];
-  yield [offer.minUnits >= 1, 'offer.minUnits', `a whole number from 1 to ${MAX_STARTER_OFFER_UNITS}, not above offer.maxUnits`];
-  yield [offer.minUnits <= MAX_STARTER_OFFER_UNITS, 'offer.minUnits', `a whole number from 1 to ${MAX_STARTER_OFFER_UNITS}, not above offer.maxUnits`];
-  yield [offer.maxUnits >= offer.minUnits, 'offer.maxUnits', `a whole number from 1 to ${MAX_STARTER_OFFER_UNITS}, not below offer.minUnits`];
+  yield [offer.minUnits >= 1, 'offer.minUnits', `a whole number from 1 to ${MAX_STARTER_OFFER_UNITS}`];
+  yield [offer.minUnits <= MAX_STARTER_OFFER_UNITS, 'offer.minUnits', `a whole number from 1 to ${MAX_STARTER_OFFER_UNITS}`];
+  yield [offer.maxUnits >= offer.minUnits, 'offer.maxUnits', 'at least offer.minUnits'];
   yield [offer.subscriptionDiscountBps <= 10000, 'offer.subscriptionDiscountBps', 'a whole number from 0 to 10000'];
   yield [offer.cadenceDays.some(validDay), ...cadence];
   yield [offer.cadenceDays.includes(offer.defaultCadenceDays) && validDay(offer.defaultCadenceDays), 'offer.defaultCadenceDays',
@@ -269,14 +277,14 @@ function* offerRangeRules(offer: StoreConfig['offer']): Generator<FieldRule> {
 }
 
 function* purchaseRules(purchase: StoreConfig['purchase']): Generator<FieldRule> {
-  yield [Boolean(purchase), 'purchase', 'the purchase section of the selected configuration'];
+  yield [Boolean(purchase), 'purchase', 'present'];
   const { attemptLimits: limits, inputLimits: inputs, tax, stock, sandbox } = purchase, slug = /^[a-z0-9-]+$/;
-  yield [purchase.deliveryAlignment === undefined || purchase.deliveryAlignment === 'auto_align', 'purchase.deliveryAlignment', 'auto_align, or omit it'];
+  yield [purchase.deliveryAlignment === undefined || purchase.deliveryAlignment === 'auto_align', 'purchase.deliveryAlignment', 'auto_align, or omitted'];
   yield [isWhole(purchase.responseFloorMs) && purchase.responseFloorMs >= 0, 'purchase.responseFloorMs', 'a whole number of milliseconds from 0'];
   yield [Boolean(purchase.contact.acquisitionSource.trim()) && purchase.contact.acquisitionSource.length <= 100, 'purchase.contact.acquisitionSource', 'at most 100 characters that are not all blank'];
   yield [['lead', 'customer', 'inactive'].includes(purchase.contact.lifecycleStage), 'purchase.contact.lifecycleStage', 'lead, customer or inactive'];
   for (const [key, value] of Object.entries(limits)) yield [isWhole(value) && value >= 1, `purchase.attemptLimits.${key}`, 'a whole number from 1'];
-  yield [!(limits.retentionMs < limits.windowMs), 'purchase.attemptLimits.retentionMs', 'at least the value of purchase.attemptLimits.windowMs'];
+  yield [!(limits.retentionMs < limits.windowMs), 'purchase.attemptLimits.retentionMs', 'at least purchase.attemptLimits.windowMs'];
   const inputMaximums = { text: 200, postalCode: 32, email: 160, name: 80, phone: 64 } as const;
   for (const key of ['text', 'postalCode', 'email', 'name', 'phone'] as const) {
     yield [!(inputs[key] > inputMaximums[key]), `purchase.inputLimits.${key}`, `a whole number from 1 to ${inputMaximums[key]}`];
@@ -295,8 +303,8 @@ function* purchaseRules(purchase: StoreConfig['purchase']): Generator<FieldRule>
   yield [slug.test(sandbox.recoveryTemplateSlug), 'purchase.sandbox.recoveryTemplateSlug', 'lowercase letters, digits and hyphens'];
   yield [/^\/[a-zA-Z0-9/_-]+$/.test(sandbox.recoveryUrlPath), 'purchase.sandbox.recoveryUrlPath', 'an absolute path with letters, digits, hyphens, underscores and slashes, such as /recovery'];
   yield [Number.isFinite(Date.parse(stock.collectedAt)), 'purchase.stock.collectedAt', 'an ISO date and time'];
-  yield [Number.isFinite(Date.parse(stock.staleAfter)) && !(Date.parse(stock.staleAfter) <= Date.parse(stock.collectedAt)),
-    'purchase.stock.staleAfter', 'an ISO date and time after purchase.stock.collectedAt'];
+  yield [Number.isFinite(Date.parse(stock.staleAfter)), 'purchase.stock.staleAfter', 'an ISO date and time'];
+  yield [Date.parse(stock.staleAfter) > Date.parse(stock.collectedAt), 'purchase.stock.staleAfter', 'later than purchase.stock.collectedAt'];
 }
 
 const purchaseModes = 'a list with one_time, subscription or both';
@@ -331,16 +339,16 @@ function* bundleRules(config: StoreConfig, at: string, card: NonNullable<StoreCo
   yield [skus.length === new Set(skus).size, contents, 'entries that name each SKU once'];
   yield [!skus.some(sku => !seen.has(sku)), contents, 'entries with SKUs from offer.products only'];
   yield [card.fixtureTargetMinor === undefined || (isWhole(card.fixtureTargetMinor) && card.fixtureTargetMinor >= 1), `${at}.fixtureTargetMinor`,
-    'a whole amount in minor units from 1, or omit it'];
+    'a whole amount in minor units from 1, or omitted'];
   const versions = card.nativeVersions;
   if (versions === undefined) return;
-  const omit = `, or omit ${at}.nativeVersions`;
-  yield [Array.isArray(versions) && versions.length > 0, `${at}.nativeVersions`, 'a list with at least one version code, or omit it'];
-  yield [grouped, `${at}.contents`, `an object with groups${omit}`];
-  yield [offer.purchaseSelectionVersion === 2, 'offer.purchaseSelectionVersion', `2${omit}`];
-  yield [config.purchase.taxBasis !== 'tax_exclusive', 'purchase.taxBasis', `tax_inclusive${omit}`];
-  yield [!config.features.acquisition, 'features.acquisition', `false${omit}`];
-  yield [!config.quote.acquisition.enabled, 'quote.acquisition.enabled', `false${omit}`];
+  const withVersions = ` because ${at}.nativeVersions is set`;
+  yield [Array.isArray(versions) && versions.length > 0, `${at}.nativeVersions`, 'a list with at least one version code, or omitted'];
+  yield [grouped, `${at}.contents`, `an object with groups${withVersions}`];
+  yield [offer.purchaseSelectionVersion === 2, 'offer.purchaseSelectionVersion', `2${withVersions}`];
+  yield [config.purchase.taxBasis !== 'tax_exclusive', 'purchase.taxBasis', `tax_inclusive${withVersions}`];
+  yield [!config.features.acquisition, 'features.acquisition', `false${withVersions}`];
+  yield [!config.quote.acquisition.enabled, 'quote.acquisition.enabled', `false${withVersions}`];
   yield [!versions.some(code => typeof code !== 'string' || !/^[A-Za-z0-9._:-]{1,120}$/.test(code) || cards.has(code)), `${at}.nativeVersions`,
     'version codes of 1 to 120 letters, digits, dots, underscores, colons and hyphens that no earlier offer or version uses'];
   yield [new Set(versions).size === versions.length, `${at}.nativeVersions`, 'version codes without duplicates'];
@@ -367,15 +375,12 @@ export function assertConfig(config: StoreConfig): void {
     if (waves.at(-1)?.stage !== 'last') throw starterDiagnostic(scheduleCode);
   }
   const protection = config.inventory?.renewalProtection;
-  requireFields('inventory_renewal_protection_policy_invalid', [[Boolean(protection) && Object.keys(protection).sort().join(',') === 'renewalProtectionDays,revision'
-    && typeof protection.revision === 'string' && Boolean(protection.revision.trim()) && Number.isInteger(protection.renewalProtectionDays)
-    && protection.renewalProtectionDays >= 1 && protection.renewalProtectionDays <= 3660,
-  'inventory.renewalProtection', 'only revision, text that is not blank, and renewalProtectionDays, a whole number from 1 to 3660']]);
+  requireFields('inventory_renewal_protection_policy_invalid', protectionRules(protection));
   const editWindowHours = config.subscriptionCreation?.editWindowHours;
   requireFields('starter_subscription_creation_invalid', [[Number.isInteger(editWindowHours) && editWindowHours >= 1 && editWindowHours <= 720,
     'subscriptionCreation.editWindowHours', 'a whole number from 1 to 720']]);
   requireFields('starter_configuration_invalid', [[config.policyAuthority === undefined || config.policyAuthority === 'repo' || config.policyAuthority === 'database',
-    'policyAuthority', 'repo or database, or omit it']]);
+    'policyAuthority', 'repo or database, or omitted']]);
   assertRenewalConfig(config.renewal, config.market.locales);
   assertRetention(config.renewal.subscriptionCare);
   for (const offer of Object.values(config.subscriptionOffers)) assertSubscriptionOffer(offer, config.subscriptionEditing.catalogue.map(product => product.sku));
@@ -394,7 +399,7 @@ export function assertConfig(config: StoreConfig): void {
   requireFields('starter_theme_invalid', Object.entries(config.theme).map(([name, token]): FieldRule =>
     [/^#[0-9a-f]{6}$/i.test(token), `theme.${name}`, 'a six-digit hex colour, such as #1a2b3c']));
   requireFields('starter_offer_invalid', offerAmountRules(offer));
-  requireFields('starter_units_above_representation', [[offer.maxUnits <= MAX_STARTER_OFFER_UNITS, 'offer.maxUnits', `a whole number from 1 to ${MAX_STARTER_OFFER_UNITS}, not below offer.minUnits`]]);
+  requireFields('starter_units_above_representation', [[offer.maxUnits <= MAX_STARTER_OFFER_UNITS, 'offer.maxUnits', `a whole number from 1 to ${MAX_STARTER_OFFER_UNITS}`]]);
   requireFields('starter_offer_invalid', offerRangeRules(offer));
   const purchase = config.purchase;
   requireFields('starter_purchase_configuration_invalid', purchaseRules(purchase));
@@ -423,16 +428,16 @@ export function assertConfig(config: StoreConfig): void {
       `purchase.stock.quantities.${product.sku}`, `a whole number from 0 to ${MAX_INT32}`]]);
     for (const mode of product.permittedPurchaseModes) {
       const amount = estimateOffer(config, mode, [{ sku: product.sku, quantity: 1 }]).lines[0]!.unitMinor;
-      if (amount < 1 || amount > MAX_INT32) throw starterDiagnostic('starter_product_invalid', undefined, { path: at,
-        fix: `Change its price, offer.subscriptionDiscountBps or offer.subscriptionRoundingQuantumMinor. The discounted and rounded price of ${product.sku} is ${amount} and must be ${minor(1)}.` });
+      if (amount < 1 || amount > MAX_INT32) throw starterDiagnostic('starter_product_invalid', undefined, { path: `${at}.unitPrice.amountMinor`,
+        fix: `The price of ${product.sku} must be ${minor(1)} after offer.subscriptionDiscountBps and offer.subscriptionRoundingQuantumMinor. It is ${amount}.` });
     }
     seen.add(product.sku);
     slugs.add(product.slug);
   }
   const { independentRenewals, bundleSales } = offer;
   requireFields('starter_configuration_invalid', [
-    [independentRenewals === undefined || typeof independentRenewals === 'boolean', 'offer.independentRenewals', 'true or false, or omit it'],
-    [bundleSales === undefined || typeof bundleSales === 'boolean', 'offer.bundleSales', 'true or false, or omit it'],
+    [independentRenewals === undefined || typeof independentRenewals === 'boolean', 'offer.independentRenewals', 'true or false, or omitted'],
+    [bundleSales === undefined || typeof bundleSales === 'boolean', 'offer.bundleSales', 'true or false, or omitted'],
   ]);
   const cards = new Set<string>();
   for (const [index, card] of (offer.bundleOffers ?? []).entries()) {
@@ -441,7 +446,7 @@ export function assertConfig(config: StoreConfig): void {
     cards.add(card.code);
   }
   requireFields('starter_purchase_configuration_invalid', Object.keys(purchase.stock.quantities).map((sku): FieldRule =>
-    [seen.has(sku), 'purchase.stock.quantities', `entries for offer.products only. Remove ${JSON.stringify(sku)}, or add its product`]));
+    [seen.has(sku), 'purchase.stock.quantities', `a list of SKUs from offer.products only. ${JSON.stringify(sku)} is not one of them`]));
 }
 
 /** One validator for the optional public contact; no URL or HTML is accepted. */

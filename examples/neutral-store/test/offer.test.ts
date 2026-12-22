@@ -469,7 +469,8 @@ test('a refused configuration names the rejected field and keeps its code', () =
     ['starter_configuration_invalid', 'id', ['id', 'bad--id']],
     ['starter_configuration_invalid', 'legal.revision', ['legal.revision', ' r1'], ['brand.name', undefined]],
     ['starter_subscription_creation_invalid', 'subscriptionCreation.editWindowHours', ['subscriptionCreation.editWindowHours', 0]],
-    ['inventory_renewal_protection_policy_invalid', 'inventory.renewalProtection', ['inventory.renewalProtection.renewalProtectionDays', 0]],
+    ['inventory_renewal_protection_policy_invalid', 'inventory.renewalProtection.renewalProtectionDays', ['inventory.renewalProtection.renewalProtectionDays', 0]],
+    ['inventory_renewal_protection_policy_invalid', 'inventory.renewalProtection.revision', ['inventory.renewalProtection.revision', ' ']],
     ['starter_configuration_invalid', 'legal.revision', ['legal.revision', ' r1']],
     ['starter_configuration_invalid', 'features.risk', ['features.risk', true]],
     ['starter_configuration_invalid', 'offer.bundleSales', ['offer.bundleSales', 'yes']],
@@ -503,7 +504,7 @@ test('a refused configuration names the rejected field and keeps its code', () =
     assert.throws(() => assertConfig(changed(...edits)), error => {
       const diagnostic = readStarterDiagnostic(error);
       assert.deepEqual([diagnostic?.code, diagnostic?.guidance?.path], [code, path]);
-      assert.ok(diagnostic?.guidance?.fix.startsWith(`Set ${path} to `));
+      assert.ok(diagnostic?.guidance?.fix.startsWith(`${path} must be `));
       return true;
     }, path);
   }
@@ -513,32 +514,37 @@ test('a refused configuration names the rejected field and keeps its code', () =
     try { assertConfig(changed(...edits)); } catch (error) { return readStarterDiagnostic(error); }
     return undefined;
   };
-  // Each fix gives a complete rule, so a value that follows it is accepted.
-  for (const [path, value, expected, accepted] of [
-    ['offer.minUnits', 101, /^Set offer\.minUnits to a whole number from 1 to 100, not above offer\.maxUnits\.$/u, 12],
-    ['offer.minUnits', -1, /^Set offer\.minUnits to a whole number from 1 to 100, not above offer\.maxUnits\.$/u, 12],
-    ['offer.cadenceDays', [0], /, at least one\.$/u, [configurations.supplements!.offer.defaultCadenceDays]],
-    ['offer.cadenceDays', [], /^Set offer\.cadenceDays to a list with only whole numbers of days from 1 to 3660, at least one\.$/u, [configurations.supplements!.offer.defaultCadenceDays]],
-    ['purchase.contact.acquisitionSource', ' ', /not all blank/u, 'site'],
-    ['purchase.tax.legalBasis', '\t', /not counting blanks/u, 'basis'],
-    ['market.timezone', 'CET', /^Set market\.timezone to UTC or a time zone with a region and a city/u, 'UTC'],
-    ['market.locales', [], /^Set market\.locales to a list with market\.defaultLocale\. Use only the languages en and pl, and name each one once\.$/u, ['en']],
-    ['market.locales', Array(1), /^Set market\.locales to a list/u, ['en']],
-    ['market.defaultLocale', 'de', /^Set market\.defaultLocale to one of the values in market\.locales: /u, 'en'],
+  // Each message quotes its rule. A value that follows the rule, and any rule that links it to another field, is accepted.
+  const { offer, purchase } = configurations.supplements!;
+  for (const [path, value, rule, accepted] of [
+    ['offer.minUnits', 101, 'must be a whole number from 1 to 100.', 12],
+    ['offer.minUnits', -1, 'must be a whole number from 1 to 100.', 12],
+    ['offer.maxUnits', 0, 'must be at least offer.minUnits.', 1],
+    ['offer.shippingMinor', -1, 'must be a whole amount in minor units from 0 to 2147483647.', 0],
+    ['offer.cadenceDays', [0], 'must be a list with only whole numbers of days from 1 to 3660, at least one.', [offer.defaultCadenceDays]],
+    ['purchase.contact.acquisitionSource', ' ', 'must be at most 100 characters that are not all blank.', 'site'],
+    ['purchase.tax.legalBasis', '\t', 'must be 1 to 200 characters, not counting blanks at either end.', 'basis'],
+    ['purchase.stock.staleAfter', 'soon', 'must be an ISO date and time.', purchase.stock.staleAfter],
+    ['purchase.stock.staleAfter', purchase.stock.collectedAt, 'must be later than purchase.stock.collectedAt.', purchase.stock.staleAfter],
+    ['market.timezone', 'CET', 'must be UTC or a time zone with a region and a city in the IANA spelling, such as America/New_York.', 'UTC'],
+    ['market.locales', [], 'must be a list with at least one language, each named once.', ['en']],
+    ['market.locales', Array(1), 'must have only the languages en and pl.', ['en']],
+    ['market.defaultLocale', 'de', `must be one of the values in market.locales: ${configurations.supplements!.market.locales.join(' or ')}.`, 'en'],
   ] as const) {
-    const fix = refusal([path, value])?.guidance?.fix ?? '';
-    assert.match(fix, expected, path);
+    assert.equal(refusal([path, value])?.guidance?.fix, `${path} ${rule}`);
     assert.equal(refusal([path, accepted]), undefined, path);
   }
-  assert.ok(refusal(['purchase.stock.quantities', { ...configurations.supplements!.purchase.stock.quantities, 'A\nB': 1 }])?.guidance?.fix.includes('Remove "A\\nB"'));
+  assert.ok(refusal(['purchase.stock.quantities', { ...configurations.supplements!.purchase.stock.quantities, 'A\nB': 1 }])?.guidance?.fix.endsWith('"A\\nB" is not one of them.'));
   // Two broken rules are named one after the other.
   assert.equal(refusal(['offer.shippingMinor', 0], ['offer.minUnits', 0])?.guidance?.path, 'offer.minUnits');
-  for (const edits of [[['offer.subscriptionDiscountBps', 10000]], [['offer.subscriptionRoundingQuantumMinor', 2147483648]],
-    [['offer.products.0.unitPrice.amountMinor', 1]]] as [string, unknown][][]) {
-    const guidance = refusal(...edits)?.guidance;
-    assert.match(guidance?.path ?? '', /^offer\.products\[\d\]$/u);
-    assert.match(guidance?.fix ?? '', /^Change its price, offer\.subscriptionDiscountBps or offer\.subscriptionRoundingQuantumMinor\. The discounted and rounded price of ASTER-\S+ is 0 and must be a whole amount/u);
+  for (const edit of [['offer.subscriptionDiscountBps', 10000], ['offer.subscriptionRoundingQuantumMinor', 2147483648],
+    ['offer.products.0.unitPrice.amountMinor', 1]] as [string, unknown][]) {
+    const guidance = refusal(edit)?.guidance;
+    assert.match(guidance?.path ?? '', /^offer\.products\[\d\]\.unitPrice\.amountMinor$/u);
+    assert.match(guidance?.fix ?? '', /^The price of ASTER-\S+ must be a whole amount in minor units from 1 to 2147483647 after offer\.subscriptionDiscountBps and offer\.subscriptionRoundingQuantumMinor\. It is 0\.$/u);
   }
+  // A long unsupported language still has a code that the refusal catalogue knows.
+  assert.equal(refusal(['market.locales', ['en', 'a'.repeat(33)]])?.code, 'starter_locale_unsupported: invalid');
   // An empty slot in the cadence list was accepted before and stays accepted.
   assert.doesNotThrow(() => assertConfig(changed(['offer.cadenceDays', Object.assign(Array(2), { 1: 30 })], ['offer.defaultCadenceDays', 30])));
   // Naming the field must not change what is accepted.
