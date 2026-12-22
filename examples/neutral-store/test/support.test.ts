@@ -58,3 +58,28 @@ test('shipment support accepts a topic and exact cycle, never an agreement edit 
     assert.equal(supportResult.safeParse({ next: null, requests: [{ ...row, ...change }] }).success, false);
   }
 });
+
+test('only a forwarded date request carries a suggestion and its slide requires a buyer revision', async () => {
+  const { customerSupportInput, describeRequest, operatorSupportInput, supportResult } = await import('../shared/support.ts');
+  const { lifecycleInput } = await import('../shared/account-operation-schemas.ts');
+  const requestId = '11111111-1111-4111-8111-111111111111', subscriptionRef = '12345678-1234-4567-89ab-123456789abc';
+  const suggestedAt = '2027-01-08T12:00:00.000Z', nextCycleAt = '2027-01-01T10:00:00.123456+00:00';
+  const forward = { action: 'forwarded', requestId, suggestedAt };
+  assert.ok(operatorSupportInput.safeParse(forward).success);
+  assert.ok(!operatorSupportInput.safeParse({ ...forward, action: 'declined' }).success);
+  assert.ok(!operatorSupportInput.safeParse({ ...forward, suggestedAt: '2027-01-08' }).success);
+  assert.ok(!customerSupportInput.safeParse({ action: 'shipment', subscriptionId: subscriptionRef, nextCycleAt,
+    topic: 'date', suggestedAt }).success);
+  const receipt = { requestId, entityId: subscriptionRef, kind: 'shipment', topic: 'date', nextCycleAt,
+    suggestedAt, requestedAt: '2026-12-01T12:00:00Z', status: 'forwarded', actor: 'operator' };
+  assert.ok(describeRequest(supportResult.parse({ next: null, requests: [receipt] }).requests[0]!, false).includes(suggestedAt));
+  for (const change of [{ topic: 'item' }, { status: 'pending' }, { status: 'declined' }])
+    assert.ok(!supportResult.safeParse({ next: null, requests: [{ ...receipt, ...change }] }).success);
+  const input = { action: 'slide', subscriptionRef, newNextCycleAt: suggestedAt };
+  assert.ok(lifecycleInput.safeParse(input).success);
+  const slide = { ...input, shipmentRequestId: requestId };
+  assert.ok(!lifecycleInput.safeParse(slide).success);
+  const reviewed = { ...slide, careRevision: 'a'.repeat(64) };
+  assert.ok(lifecycleInput.safeParse(reviewed).success);
+  assert.ok(!lifecycleInput.safeParse({ ...reviewed, action: 'skip' }).success);
+});

@@ -1,3 +1,4 @@
+import type { DateSuggestion } from '../../shared/support.ts';
 import { shipmentRequestPanel } from './support.ts';
 import { act, actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction } from '../api.ts';
 import { careAvailability, type CareAction, type PortalSubscription } from '../../shared/renewal-config.ts';
@@ -139,6 +140,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     }
     notice.textContent = target && !cards.get(target)?.present ? context.t('careNotFound')
       : cards.size ? '' : context.t('careMissing');
+    return true;
   }
   function patchCard(card: ReturnType<typeof makeCard>) {
     const { row, evidence, actions } = card;
@@ -146,7 +148,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     evidence.replaceChildren(el('p', { 'data-care-state': row.status }, `${context.t('careStatus')}: ${row.status}`));
     if (row.status === 'active' && row.nextCycleAt) {
       append(evidence, el('p', {}, `${context.t('careNext')}: ${date(context, row.nextCycleAt)}`));
-      const help = shipmentRequestPanel(context, row);
+      const help = shipmentRequestPanel(context, row, suggestion => void reviewDate(card, suggestion));
       if (help) append(evidence, help);
     }
     for (const text of renewalFacts(row, context.locale)) append(evidence, el('p', {}, text));
@@ -319,12 +321,30 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     return { name: 'pausePreset', label: 'careDuration', type: 'select', ...(presets.default && { value: presets.default }),
       options: presets.allowed.map(value => ({ value, text: text[value] })) };
   }
-  function openAction(card: ReturnType<typeof makeCard>, action: CareAction) {
+  async function reviewDate(card: ReturnType<typeof makeCard>, suggestion: DateSuggestion) {
+    if (!await refresh() || !card.present) return;
     const { row } = card;
-    if (card.pending.has('subscription.command')) return;
+    if (row.subscriptionId !== suggestion.entityId || row.nextCycleAt !== suggestion.nextCycleAt
+      || !row.careRevision || careAvailability(row, 'slide', care)) {
+      card.message = careRefusal('starter_subscription_stale');
+      renderCare(card);
+      return;
+    }
+    openAction(card, 'slide', suggestion);
+  }
+  function openAction(card: ReturnType<typeof makeCard>, action: CareAction, suggestion?: DateSuggestion) {
+    const { row } = card;
+    if (card.pending.has('subscription.command') || section.querySelector('dialog')) return;
     const dialog = el('dialog', { 'aria-label': context.t(labels[action]) }, el('h2', {}, context.t(labels[action])));
     const now = Date.now();
-    append(dialog, el('p', {}, careEffect(row, action, context.locale, now)));
+    if (suggestion) {
+      const { requestId, entityId, nextCycleAt, suggestedAt } = suggestion;
+      append(dialog, el('p', {}, isPolish(context.locale)
+        ? 'Przenieś najbliższe odnowienie. Dotychczasowe zamówienia i częstotliwość pozostają bez zmian.'
+        : 'Move the next renewal. Existing orders and the renewal frequency stay the same.'),
+        el('p', {}, entityId + ' · ' + requestId), el('p', {}, nextCycleAt + ' → ' + suggestedAt));
+      for (const fact of renewalFacts(row, context.locale)) append(dialog, el('p', {}, fact));
+    } else append(dialog, el('p', {}, careEffect(row, action, context.locale, now)));
     const close = () => { dialog.close(); dialog.remove(); };
     const fields: FieldSpec[] = [];
     if (requiresChargeTimingConfirmation(row, action)) {
@@ -334,7 +354,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       fields.push({ name: 'confirmedChargeTiming', label: 'careConfirmed', type: 'checkbox' });
     }
     if (action === 'pause') fields.push(duration());
-    if (action === 'slide') fields.push({ name: 'newNextCycleAt', label: 'careNext', type: 'date' });
+    if (action === 'slide' && !suggestion) fields.push({ name: 'newNextCycleAt', label: 'careNext', type: 'date' });
     const form = actionForm(context, { send: formSend(card, 'subscription.command'), submit: labels[action], fields,
       answerView(result) {
         if (result && (result.ok || uncertainAction(result))) { close(); return null; }
@@ -342,6 +362,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       },
       transform(values) {
         const common = { ...careTarget(row), action, ...values };
+        if (suggestion) return { ...common, shipmentRequestId: suggestion.requestId, newNextCycleAt: suggestion.suggestedAt };
         if (action === 'slide') return { ...common, newNextCycleAt: renewalDateTarget(String(values.newNextCycleAt)) };
         if (action === 'pause') return { ...common, reason: `pause_duration=${String(values.pausePreset)}` };
         return common;
@@ -351,7 +372,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     section.append(dialog); dialog.showModal();
     dialog.addEventListener('cancel', () => dialog.remove());
   }
-  append(section, button(context.t('careRead'), refresh, 'secondary'), notice, output);
+  append(section, button(context.t('careRead'), () => void refresh(), 'secondary'), notice, output);
   void refresh(initialAccount);
   return section;
 }

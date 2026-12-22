@@ -18411,12 +18411,12 @@
     },
     {
       "path": "db/platform/migrations/20261219231814_customer_shipment_requests.sql",
-      "sha256": "d7bf64c5423fd9844d0334bf6dec762bb67a39d0930a95f0a9d60d3ab28d14bb",
+      "sha256": "80e96825530755a8aa4f181f1a7cbc46ffbe26e969b779c7af7aeb4166bf70c5",
       "functions": [
         {
           "signature": "public.customer_shipment_requests()",
           "beforeSha256": null,
-          "afterSha256": "e964d6d7a862b1871a69287532f6e4db44ff85ae800602b398d4e8ca52e9eb43"
+          "afterSha256": "7cf47ebc64cb189561a5775870e490f373d87891749db519c2ca1acefac63d8e"
         }
       ]
     }

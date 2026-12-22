@@ -124,9 +124,16 @@ shipment is still eligible. A handoff makes no change to products, dates,
 money or addresses. If the cycle has moved, review the new shipment with
 the buyer. Never use an agreement-wide edit to promise a one-off exception.
 
-The buyer separately confirms supported changes in the account. A package
-review shows the original and proposed amounts, difference, effective
-cycle and edit deadline. The editor checks the cycle and deadline again at
+For a date request staff can suggest a date when forwarding. In the account
+open **Review suggested date** on that shipment. Check the original cycle,
+new date and current agreement. Only buyer confirmation can reschedule the
+renewal. A suggestion for a different cycle cannot be applied to this one.
+Other topics remain requests for help.
+
+The buyer separately confirms supported changes in the account. Classic
+and sized line reviews show the original and proposed amounts, difference,
+effective cycle and edit deadline. The separate checkout bundle review
+shows the renewal date and totals. The editor checks the cycle and deadline again at
 confirmation. A quote made before this update can require a fresh review.
 A completed command keeps its original receipt. Additional classic units
 require current availability. An unchanged or reduced quantity does not

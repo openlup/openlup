@@ -1,5 +1,6 @@
-import { createElement as h, useEffect, useRef, useState } from 'react';
+import { createElement as h, type FormEvent, useEffect, useRef, useState } from 'react';
 import { describeRequest, supportResult, type SupportCursor, type SupportRequest } from '../../shared/support.ts';
+import { renewalDateTarget } from '../../shared/account-client.ts';
 import { callAdminOp } from './api.ts';
 
 export function SupportRequests({ pl, onUnauthorized, busy, setBusy, refreshPrivacy }: {
@@ -11,12 +12,12 @@ export function SupportRequests({ pl, onUnauthorized, busy, setBusy, refreshPriv
   const [error, setError] = useState<string | null>(null);
   const current = useRef<AbortController | null>(null);
   const search = useRef<HTMLInputElement>(null);
-  async function run(action: 'list' | 'declined' | 'forwarded', requestId?: string, initial = false, after?: SupportCursor) {
+  async function run(action: 'list' | 'declined' | 'forwarded', requestId?: string, initial = false, after?: SupportCursor, suggestedAt?: string) {
     current.current?.abort();
     const controller = current.current = new AbortController();
     setBusy(true);
     setError(null);
-    const response = await callAdminOp('operator.support', after ? { action, after } : { action, requestId }, { signal: controller.signal });
+    const response = await callAdminOp('operator.support', after ? { action, after } : { action, requestId, suggestedAt }, { signal: controller.signal });
     if (controller.signal.aborted) return;
     // A lost decision reply can still mean the outstanding list changed.
     if (!initial && !after && (response.ok || response.code !== 'operator_required')) await refreshPrivacy();
@@ -31,7 +32,11 @@ export function SupportRequests({ pl, onUnauthorized, busy, setBusy, refreshPriv
           'Shipment unavailable. Check the renewal date before recording a refusal.');
         return;
       }
-      if (!after) { setRows([]); setNext(null); }
+      if (suggestedAt && !response.ok && response.code === 'starter_input_invalid') {
+        setError(pl ? 'Wybierz dozwolony termin odnowienia.' : 'Choose an allowed renewal date.');
+        return;
+      }
+      if (!after && !suggestedAt) { setRows([]); setNext(null); }
       setError(pl ? 'Nie potwierdzono. Sprawdź numer i odśwież.' : 'Unconfirmed. Check the reference and refresh.');
       return;
     }
@@ -63,8 +68,15 @@ export function SupportRequests({ pl, onUnauthorized, busy, setBusy, refreshPriv
         ? h('a', { href: '?orderTools=' + row.invoiceOrderRef + '#orders' },
           pl ? 'Sprawdź fakturę i płatność' : 'Review invoice and payment')
         : h('span', null, pl ? ' Sprawdź dokument ręcznie.' : ' Check the document manually.')),
-      row.status === 'pending' && h('button', { type: 'button', disabled: busy,
-        onClick: () => void run('forwarded', row.requestId) }, pl ? 'Zapisz przekazanie' : 'Record handoff'),
+      row.status === 'pending' && h('form', { onSubmit(event: FormEvent<HTMLFormElement>) {
+        event.preventDefault();
+        const day = new FormData(event.currentTarget).get('date');
+        void run('forwarded', row.requestId, false, undefined, day ? renewalDateTarget(String(day)) : undefined);
+      } },
+        row.kind === 'shipment' && row.topic === 'date' && h('label', null,
+          pl ? 'Proponowany termin (opcjonalnie, południe czasu lokalnego)' : 'Suggested date (optional, local noon)',
+          h('input', { type: 'date', name: 'date', disabled: busy })),
+        h('button', { type: 'submit', disabled: busy }, pl ? 'Zapisz przekazanie' : 'Record handoff')),
       row.status === 'pending' && h('button', { type: 'button', disabled: busy,
         onClick: () => void run('declined', row.requestId) }, pl ? 'Zapisz odmowę' : 'Record refusal')))),
     next && h('button', { type: 'button', disabled: busy, onClick: () => void run('list', undefined, false, next) },

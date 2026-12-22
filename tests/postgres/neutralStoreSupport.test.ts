@@ -316,6 +316,8 @@ it('tracks one owned renewal through handoff and refusal without changing an agr
   const forward = { action: 'forwarded', requestId };
   expect(await queue({ ...forward, subscriptionId }, operator)).toMatchObject({ code: 'starter_input_invalid' });
   expect(await queue(forward, buyer)).toMatchObject({ code: 'operator_required' });
+  const suggestedAt = new Date(Date.now() + 14 * 86400000).toISOString();
+  expect(await queue({ ...forward, suggestedAt }, operator)).toMatchObject({ code: 'starter_input_invalid' });
   const result = await queue(forward, operator);
   expect(page(result).requests).toMatchObject([{ requestId, status: 'forwarded', actor: 'operator' }]);
   expect(await submit(list, buyer)).toEqual(result);
@@ -334,4 +336,35 @@ it('tracks one owned renewal through handoff and refusal without changing an agr
   ]);
   await db.owner.query("UPDATE public.subscriptions SET status='paused' WHERE id=$1", [sibling]);
   expect(await submit({ ...request, subscriptionId: sibling }, fresh())).toEqual(unavailable);
+});
+
+it('refuses fresh shipment help on a planned cycle linked to a paid order while replaying earlier receipts', async () => {
+  const { submit, queue } = supportActions();
+  const buyer = await seedCustomer(), subscriptionId = randomUUID();
+  const { rows: [row] } = await db.owner.query(`INSERT INTO public.subscriptions(id,client_id,status,cadence_days,next_cycle_at)
+    VALUES ($1,$2,'active',28,now()+interval '10 days') RETURNING to_jsonb(next_cycle_at) AS due`,
+  [subscriptionId, buyer.actor.customerRef]);
+  const request = { action: 'shipment', subscriptionId, nextCycleAt: row.due, topic: 'date' };
+  const pending = page(await submit(request, buyer)).requests[0]!;
+  const suggestedAt = new Date(Date.now() + 14 * 86400000).toISOString();
+  const forward = { action: 'forwarded', requestId: pending.requestId, suggestedAt };
+  const result = await queue(forward, operator);
+  expect(page(result).requests).toEqual([{ ...pending, status: 'forwarded', actor: 'operator', suggestedAt }]);
+  expect(await queue({ ...forward, suggestedAt: row.due.slice(0, 10) + 'T12:00:00.000Z' }, operator))
+    .toMatchObject({ code: 'starter_support_conflict' });
+  const fresh = () => ({ ...buyer, commandKey: randomUUID() });
+  const second = page(await submit({ ...request, topic: 'item' }, fresh())).requests[0]!;
+  await db.owner.query(`WITH planned AS (
+    INSERT INTO public.subscription_cycles(subscription_id,scheduled_at,status) VALUES($1,$2,'planned') RETURNING id
+  ), paid AS (
+    INSERT INTO public.commerce_orders(client_id,subscription_cycle_id,status,currency_code,total_amount_minor,paid_at)
+    SELECT $3,id,'paid','XXX',100,now() FROM planned RETURNING id
+  ) INSERT INTO public.commerce_order_items(order_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor)
+    SELECT id,1,1,100,100 FROM paid`, [subscriptionId, row.due, buyer.actor.customerRef]);
+  const unavailable = { ok: false, code: 'starter_shipment_review_unavailable' };
+  expect(await submit(request, fresh())).toEqual(unavailable);
+  expect(await queue({ action: 'forwarded', requestId: second.requestId }, operator)).toEqual(unavailable);
+  expect(await queue(forward, operator)).toEqual(result);
+  expect(await submit(request, buyer)).toEqual(result);
+  expect(await queue({ action: 'declined', requestId: second.requestId }, operator)).toMatchObject({ ok: true });
 });

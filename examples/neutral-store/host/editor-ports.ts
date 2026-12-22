@@ -55,9 +55,18 @@ export function editorQuotePorts(db: SubscriptionQueryExecutor, config: StoreCon
       const increase = line.qty - (prior.get(line.variantId) ?? 0);
       if (increase > 0) demand.set(line.sku, increase);
     }
+    if (!demand.size) return;
+    const sourceKey = `starter-demo:${config.id}`, skus = [...demand.keys()];
+    // Match the allocator's lock order. Availability needs a new statement
+    // snapshot after waiting for another agreement to commit its demand.
+    const locked = await db.query(`SELECT sku FROM public.fulfillment_stock_current
+      WHERE source_key=$1 AND sku=ANY($2::text[])
+        AND current_setting('transaction_isolation') IN ('read committed','read uncommitted')
+      ORDER BY sku FOR UPDATE`, [sourceKey, skus]);
+    if (locked.rows.length !== skus.length) throw new Error('subscription_edit_inventory_unavailable');
     const stock = await createPostgresStockAvailability(db, {
-      sourceKey: `starter-demo:${config.id}`, now: () => new Date().toISOString(),
-    }).readInstalled([...demand.keys()]);
+      sourceKey, now: () => new Date().toISOString(),
+    }).readInstalled(skus);
     for (const [sku, quantity] of demand) {
       const reading = stock.get(sku);
       if (!reading || reading.stale || (reading.availableForNewPurchases ?? 0) < quantity)

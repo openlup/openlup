@@ -3,7 +3,7 @@ import { z } from "zod";
 import { quoteExactEdit } from "./exactEditQuote.js";
 import type { ExactSubscriptionEditAction, ExactSubscriptionEditQuote, ExactSubscriptionEditRequest, SubscriptionEditRequest } from "./contracts/exactEdit.js";
 import { classicPackageRepricer } from "./classicPackageQuote.js";
-import { activePurchaseGroup, bindEditCycle, createPostgresPackageEditReadPort, previewShipping, readGroupEditPricing } from "./packageEditRead.js";
+import { activePurchaseGroup, assertEditDeadline, bindEditCycle, editDeadline, createPostgresPackageEditReadPort, previewShipping, readGroupEditPricing } from "./packageEditRead.js";
 import { subscriptionRecord, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 import type { PackageEditActor, PackageEditApplyResult, PackageEditBlockedReason, PackageEditPreview,
   PackageEditQuote, PackageEditRequest, PackageEditorOptions } from "./packageEditContracts.js";
@@ -58,9 +58,6 @@ export function createPostgresPackageEditor(options: PackageEditorOptions) {
     assertPostgresEditResultIdentity(result, prior.status, action, id.toLowerCase());
     return resultSchema.parse({ ...result, status: "replayed", originalStatus: prior.status });
   }
-  function editDeadline(next: string | null, hours: unknown) {
-    return next ? new Date(Date.parse(next) - Number(hours) * 3_600_000).toISOString() : null;
-  }
   async function quoteFor(db: SubscriptionQueryExecutor, request: ReturnType<typeof parse>, row: Record<string, unknown>) {
     const group = await readGroupEditPricing(db, request.subscriptionId, row);
     const deps = { ...options, readPort: createPostgresPackageEditReadPort(db) };
@@ -83,7 +80,7 @@ export function createPostgresPackageEditor(options: PackageEditorOptions) {
       return options.withTransaction(async db => {
         const row = await owned(db, actor, request.subscriptionId), next = stamp(row.next_cycle_at);
         const now = options.now(), expires = new Date(Date.parse(now) + quoteTtlMinutes * 60_000).toISOString();
-        const cutoff = editDeadline(next, row.edit_window_hours);
+        const cutoff = editDeadline(row);
         // The shared blocker wins before ordinary edit eligibility; cycle lock precedes method/cutoff.
         const reason: PackageEditBlockedReason | null = row.payment_blocked ? "payment_blocked" : row.status !== "active" ? "not_active"
           : row.cycle_locked ? "cycle_locked" : !row.method_healthy ? "missing_payment_method"
@@ -126,13 +123,13 @@ export function createPostgresPackageEditor(options: PackageEditorOptions) {
         const row = await owned(db, actor, subscriptionId, true);
         const stored = await replay(db, actor, subscriptionId, idempotencyKey, raw, action);
         if (stored) return stored;
+        if (request.expectedTemplateVersion !== undefined && request.expectedTemplateVersion !== Number(row.template_version))
+          throw new Error("subscription_edit_stale_template");
         assertRequestLimits(request);
         const { quote } = await quoteFor(db, request, row);
         if (quote && request.acceptedQuoteHash !== quote.quoteHash) throw new Error("subscription_reprice_quote_not_accepted");
-        // Preview and confirmation close at the same instant, even if pricing
-        // crosses the deadline. Completed commands have already replayed.
-        const now = options.now(), cutoff = editDeadline(stamp(row.next_cycle_at), row.edit_window_hours);
-        if (cutoff && Date.parse(cutoff) <= Date.parse(now)) throw new Error("subscription_edit_window_closed");
+        const now = options.now();
+        assertEditDeadline(row, now);
         const enriched = { ...raw, request: raw, ...(quote ? evidence(request, quote) : {}) };
         const value = subscriptionRecord((await (action === "update_package_template"
           ? db.query("SELECT public.subscription_package_edit_apply($1::uuid,$2::uuid,$3::text,$4::uuid,$5::jsonb,$6::timestamptz) AS response",

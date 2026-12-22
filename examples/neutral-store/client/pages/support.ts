@@ -1,11 +1,12 @@
 import { watchAccountSession } from '../../shared/account-client.ts';
-import { describeRequest, shipmentTopic, shipmentTopics, type SupportRequest } from '../../shared/support.ts';
+import { describeRequest, shipmentTopic, shipmentTopics, type DateSuggestion, type SupportRequest } from '../../shared/support.ts';
 import { isPolish, routes } from '../../shared/routes.ts';
 import type { PageContext } from '../context.ts';
 import { act, actWithNewKey, createBrowserIdentifier, isOperationValue, type OperationInput } from '../api.ts';
 import { append, button, el, link } from '../dom.ts';
 
-export function shipmentRequestPanel(context: PageContext, row: { subscriptionId: string; nextCycleAt: string | null }) {
+type ReviewDate = (suggestion: DateSuggestion) => void;
+export function shipmentRequestPanel(context: PageContext, row: { subscriptionId: string; nextCycleAt: string | null }, review: ReviewDate) {
   const { subscriptionId, nextCycleAt } = row;
   if (!nextCycleAt) return null;
   const pl = isPolish(context.locale);
@@ -14,8 +15,9 @@ export function shipmentRequestPanel(context: PageContext, row: { subscriptionId
   // An account can display many agreements. Load only the shipment the buyer opens.
   panel.addEventListener('toggle', () => {
     if (panel.open && panel.childElementCount === 1)
-      append(panel, supportPanel(context, undefined, { subscriptionId, nextCycleAt }));
+      append(panel, supportPanel(context, undefined, { subscriptionId, nextCycleAt }, review));
   });
+  if (context.query.get('sub') === subscriptionId && context.query.has('shipmentRequest')) panel.open = true;
   return panel;
 }
 
@@ -25,7 +27,7 @@ export function requestPanel(context: PageContext, orderRef?: string) {
   return panel;
 }
 
-function supportPanel(context: PageContext, orderRef?: string, shipment?: { subscriptionId: string; nextCycleAt: string }) {
+function supportPanel(context: PageContext, orderRef?: string, shipment?: { subscriptionId: string; nextCycleAt: string }, review?: ReviewDate) {
   const pl = isPolish(context.locale);
   const output = el('div', { role: 'status' });
   const actions = el('fieldset');
@@ -41,10 +43,14 @@ function supportPanel(context: PageContext, orderRef?: string, shipment?: { subs
         'These are requests for review. The store must verify your identity before acting.')),
     output, actions);
   function description(row: SupportRequest) {
-    return el('p', {}, describeRequest(row, pl),
-      row.kind === 'shipment' && row.status === 'forwarded' && link(
-        pl ? ' Sprawdź aktualne warunki subskrypcji' : ' Review current subscription terms',
-        routes.account[context.locale] + '?sub=' + row.entityId));
+    const receipt = el('p', {}, describeRequest(row, pl));
+    if (row.kind === 'shipment' && row.suggestedAt) {
+      const { requestId, entityId, nextCycleAt, suggestedAt } = row;
+      const label = pl ? 'Sprawdź proponowany termin' : 'Review suggested date';
+      append(receipt, review ? button(label, () => review({ requestId, entityId, nextCycleAt, suggestedAt }))
+        : link(label, routes.account[context.locale] + '?' + new URLSearchParams({ sub: entityId, shipmentRequest: requestId })));
+    }
+    return receipt;
   }
   function add(input: Exclude<OperationInput<'account.support'>, { action: 'list' }>, label: string) {
     const key = createBrowserIdentifier();
@@ -77,6 +83,10 @@ function supportPanel(context: PageContext, orderRef?: string, shipment?: { subs
     }
     const rows = result.value.requests.filter(r => !orderRef || r.entityId === orderRef.toLowerCase());
     output.replaceChildren(...rows.map(description));
+    const requested = shipment && context.query.get('sub') === shipment.subscriptionId && context.query.get('shipmentRequest');
+    if (requested && !rows.some(row => row.requestId === requested)) {
+      output.prepend(el('p', {}, pl ? 'Propozycja nie dotyczy obecnej przesyłki.' : 'The suggestion does not apply to this shipment.'));
+    }
     const open = (kind: string) => rows.some(r => r.kind === kind && r.status !== 'declined');
     if (shipment) {
       const topics = shipmentTopics(pl);

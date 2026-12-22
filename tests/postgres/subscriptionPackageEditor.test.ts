@@ -412,6 +412,7 @@ it("refuses full classic terms atomically and preserves a completed receipt unde
   allowed = false; await refuses(() => editor.apply(actor, "withdrawn-classic-terms", accepted), "subscription_reprice_terms_not_admitted");
   allowed = true;
   expect(preview.preview.editCutoffAt).toBe(cutoff);
+  await refuses(() => editor.apply(actor, "wrong-revision-classic", { ...accepted, expectedTemplateVersion: 10 }), "subscription_edit_stale_template");
   await owner.query('UPDATE public.subscriptions SET edit_window_hours=edit_window_hours-1 WHERE id=$1', [f.subscription]);
   await refuses(() => editor.apply(actor, "changed-cutoff-terms", accepted), "subscription_reprice_quote_not_accepted");
   await owner.query('UPDATE public.subscriptions SET edit_window_hours=edit_window_hours+1 WHERE id=$1', [f.subscription]);
