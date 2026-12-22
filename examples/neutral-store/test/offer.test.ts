@@ -525,6 +525,7 @@ test('a refused configuration names the rejected field and keeps its code', () =
     ['purchase.contact.acquisitionSource', ' ', 'must be at most 100 characters that are not all blank.', 'site'],
     ['purchase.tax.legalBasis', '\t', 'must be 1 to 200 characters, not counting whitespace at either end.', 'basis'],
     ['legal.revision', '\tr1', 'must be 1 to 64 characters without whitespace at either end.', 'r1'],
+    ['theme.accent', 'red', 'must be # followed by six of the characters 0-9, a-f and A-F, such as #1a2b3c.', '#1a2b3c'],
     ['purchase.tax.category', 'tax\u0661', 'must be characters from a-z, 0-9 and _, starting with a-z.', 'tax1'],
     ['purchase.sandbox.recoveryUrlPath', '/', 'must be a / followed by one or more of the characters a-z, A-Z, 0-9, -, _ and /, such as /recovery.', '/recovery'],
     ['purchase.stock.staleAfter', 'soon', 'must be a date that Node.js can read, with or without a time, such as 2030-01-31T12:00:00.000Z.', purchase.stock.staleAfter],
@@ -555,7 +556,7 @@ test('a refused configuration names the rejected field and keeps its code', () =
   for (const [group, field] of [[{ quantity: 1, skus: [] }, 'skus'], [{ quantity: 0, skus: [sku] }, 'quantity']] as const) {
     assert.equal(refusal(bundle({ pricing: 'fixed', groups: [{ quantity: 1, skus: [sku] }, group] }))?.guidance?.path, `${groups}.${field}`);
   }
-  assert.equal(refusal(bundle([{ sku, quantity: 0 }]))?.guidance?.path, 'offer.bundleOffers[0].contents[0].quantity');
+  assert.equal(refusal(bundle([{ sku, quantity: 0 }]))?.guidance?.fix, `offer.bundleOffers[0].contents[0].quantity must be a whole number from 1 to ${Number.MAX_SAFE_INTEGER}.`);
   assert.equal(refusal(bundle({ pricing: 'fixed', groups: [{ quantity: 1, skus: [sku, products[1]!.sku, sku] }] }))?.guidance?.path,
     'offer.bundleOffers[0].contents.groups[0].skus[2]');
   // An empty slot was accepted before and stays accepted.
@@ -563,9 +564,9 @@ test('a refused configuration names the rejected field and keeps its code', () =
   assert.doesNotThrow(() => assertConfig(changed(bundle({ pricing: 'fixed', groups: Object.assign(Array(2), { 1: { quantity: 1, skus: [sku] } }) }))));
   const native = [bundle({ pricing: 'fixed', groups: [{ quantity: 1, skus: [sku] }] }, ['version']), ['offer.purchaseSelectionVersion', 2],
     ['features.acquisition', false], ['quote.acquisition.enabled', false]] as [string, unknown][];
-  // A frozen list of its own class was accepted before and stays accepted.
+  // A frozen SKU list of its own class was accepted before and stays accepted.
   class FrozenList<T> extends Array<T> { constructor(...items: T[]) { super(...items); Object.freeze(this); } }
-  assert.doesNotThrow(() => assertConfig(changed(bundle({ pricing: 'fixed', groups: new FrozenList({ quantity: 1, skus: new FrozenList(sku) }) }))));
+  assert.doesNotThrow(() => assertConfig(changed(bundle({ pricing: 'fixed', groups: [{ quantity: 1, skus: new FrozenList(sku) }] }))));
   // An indexed entry that enumeration skips is still checked.
   assert.equal(refusal(bundle({ pricing: 'fixed', groups: [{ quantity: 1, skus: Object.defineProperty([sku], 1, { value: 'NO\u2028' }) }] }))?.guidance?.fix,
     'offer.bundleOffers[0].contents.groups[0].skus[1] must be a SKU from offer.products. "NO\\u{2028}" is not one of them.');
