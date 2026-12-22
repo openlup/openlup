@@ -3194,6 +3194,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/compose-fixture.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/e4-invoice.test.ts",
       "class": "public-output"
     },
