@@ -862,7 +862,9 @@ test('native bundle acceptance binds the revision and the physical allocations a
   const net = structuredClone(owned);
   Object.assign(net.market, { country: 'US', currency: 'USD' });
   Object.assign(net.purchase, { taxBasis: 'tax_exclusive', taxExclusive: { mode: 'test' } });
-  assert.equal(offerCapabilities(net, { cart: boxAndExtra, payment: 'provider' }).purchase.reason, 'exclusive_tax');
+  const excluded = offerCapabilities(net, { cart: boxAndExtra, payment: 'provider' });
+  assert.equal(excluded.quote.reason, 'exclusive_tax');
+  assert.equal(excluded.purchase.reason, 'exclusive_tax');
   let admissions = 0;
   const actions = composePurchaseCapabilities(db, {} as never, async () => { admissions++; return { allowed: false }; },
     {} as never, { predecessors: unavailable, keyring, channelKey: 'card_gateway', sandboxWrites: false });
