@@ -102,15 +102,15 @@ an authenticated readback before applying a new settlement.
 
 ### Read why a verified webhook failed
 
-A verified webhook that OpenLup cannot finish returns 503 so that the provider
-retries it. Each failed delivery also records one
+An unexpected failure while OpenLup processes a verified webhook returns 503 so
+that the provider retries it. Each such delivery also records one
 `provider_payment_webhook_failed` event. An ingress composed with its own
 `operationalEvents` recorder receives the event there. Every other host,
 including the PostgreSQL rail and the starter, writes it to the server error log.
 
 | Field | Meaning |
 | --- | --- |
-| `provider`, `eventType` | Which provider and normalized event failed. `eventType` is `null` when the evidence could not be read. |
+| `provider`, `eventType` | Which provider and normalized event failed. `eventType` is `null` when it failed before the event was normalized. |
 | `paymentEventId` | The event row OpenLup saved, or `null` when it failed earlier. |
 | `stage` | The step that failed, for example `event_ingest`, `result_apply` or `after_processed`. |
 | `reason` | A fixed code, for example `tax_transaction_commit_failed:tax_reference_conflict` or `database_unavailable`. |
@@ -119,7 +119,7 @@ including the PostgreSQL rail and the starter, writes it to the server error log
 step, then repeat the delivery in a development environment with logging in your
 own code for that step. The event never carries the
 error text, a provider identifier or customer data. After you fix the cause,
-resend the event from the provider and check that the delivery returns 200.
+have the provider deliver the event again and check that the delivery returns 200.
 
 When the order is cancelled or expired, the same owner retains a verified late
 capture for manual review. Authorized verification and recovery report

@@ -242,11 +242,11 @@ export function createVerifiedPaymentIngress({
       if (!ports.paymentControlPort) throw new Error("Provider webhook port unavailable");
       stage = "event_ingest";
       const ingested = await ports.paymentControlPort.ingestPaymentEvent(event);
-      localEventId = ingested.paymentEventId;
+      localEventId = typeof ingested.paymentEventId === "string" && UUID.test(ingested.paymentEventId) ? ingested.paymentEventId : null;
       if (ingested.occurredAt) event = { ...event, occurredAt: ingested.occurredAt };
       const resultStatus = mapResultStatus(event, refundEvidencePolicy);
+      stage = "result_apply";
       if (resultStatus && ingested.paymentIntentId && ports.paymentControlPort.applyPaymentResult) {
-        stage = "result_apply";
         const applied = await ports.paymentControlPort.applyPaymentResult({
           idempotencyKey: `provider-webhook:${provider}:${event.providerEventId}:apply`,
           paymentIntentId: ingested.paymentIntentId,
@@ -291,20 +291,20 @@ export function createVerifiedPaymentIngress({
           },
         });
       }
+      stage = "method_reference";
       if (ports.methodRefPort) {
-        stage = "method_reference";
         const method = await ports.methodRefPort.upsertFromWebhook(event);
         if (method?.usable === false) event = { ...event, reusableMethod: null };
       }
+      stage = "after_processed";
       if (ports.afterProcessed) {
-        stage = "after_processed";
         await ports.afterProcessed({ event, ingested, resultStatus });
       }
       // Reached only when every setup mutation above resolved (a throw 5xx's →
       // provider redelivers into a still-'received' row). Runs on replays too,
       // so redelivery self-heals rows stuck from before this closer existed.
+      stage = "setup_close";
       if (resultStatus === null && event.eventType.startsWith("setup.") && ports.paymentControlPort.markSetupEventProcessed) {
-        stage = "setup_close";
         await ports.paymentControlPort.markSetupEventProcessed({ paymentEventId: ingested.paymentEventId });
       }
       sendSuccess(res, {
@@ -390,8 +390,8 @@ export function createVerifiedPaymentIngress({
       }
       sendBffError(res, "UPSTREAM_UNAVAILABLE", "Provider webhook processing failed");
       // Provider identifiers stay out: some providers derive the event id from the stored method alias.
-      recordFailure({ provider, paymentEventId: UUID.test(localEventId ?? "") ? localEventId : null,
-        eventType: event?.eventType ?? null, stage, reason: webhookFailureReason(error) });
+      recordFailure({ provider, paymentEventId: localEventId, eventType: event?.eventType ?? null, stage,
+        reason: webhookFailureReason(error) });
     }
     }
   } };

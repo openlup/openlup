@@ -43,6 +43,29 @@ const REASONS = new Set([
   "subscription_dunning_case_not_found", "subscription_dunning_case_unattributed", "subscription_dunning_failed_attempt_ambiguous",
   "subscription_dunning_failed_attempt_rung_mismatch", "subscription_dunning_failed_attempt_unattributed",
   "subscription_dunning_idempotency_conflict", "subscription_dunning_subscription_cancelled", "subscription_retry_cadence_invalid",
+  // Other refusals the result SQL can raise from the owners it calls.
+  "accounting_document_positions_required", "accounting_document_request_invalid_input",
+  "accounting_document_request_order_not_found", "accounting_document_request_order_not_paid",
+  "commerce_checkout_compensation_invalid_input", "commerce_checkout_compensation_key_conflict",
+  "commerce_destination_frozen_ref_invalid", "commerce_destination_invalid_scope", "commerce_destination_origin_ambiguous",
+  "commerce_destination_owner_mismatch", "commerce_destination_parent_missing", "commerce_destination_unavailable",
+  "commerce_renewal_outcome_already_terminal", "commerce_renewal_outcome_attempt_not_prepared",
+  "commerce_renewal_outcome_external_ack_mismatch", "commerce_renewal_outcome_intent_not_found",
+  "commerce_renewal_outcome_invalid_input", "commerce_renewal_outcome_operation_not_found",
+  "commerce_settlement_record_cycle_not_found", "commerce_settlement_record_cycle_not_payable",
+  "commerce_settlement_record_external_reference_immutable", "commerce_settlement_record_intent_already_settled",
+  "commerce_settlement_record_intent_not_found", "commerce_settlement_record_invalid_input",
+  "commerce_settlement_record_order_not_payable", "customer_billing_shipment_mismatch",
+  "fulfillment_purchase_release_invalid_input", "fulfillment_purchase_reservation_idempotency_conflict",
+  "inventory_admission_busy", "inventory_admission_isolation_unsupported", "inventory_reservation_not_found",
+  "invoicing_capture_busy", "invoicing_capture_invalid", "invoicing_source_or_key_conflict",
+  "payment_decline_notice_timing_policy_invalid", "payment_method_recovery_authority_context_mismatch",
+  "payment_simulator_event_identity_mismatch", "payment_simulator_evidence_mismatch",
+  "subscription_dunning_replay_unavailable", "subscription_retry_attempt_conflict",
+  "subscription_retry_definite_decline_required", "subscription_retry_failure_required", "subscription_retry_invalid_input",
+  "subscription_retry_not_prepared", "subscription_retry_not_unpaid", "subscription_retry_positive_evidence_required",
+  "subscription_retry_replay_conflict", "subscription_retry_schedule_policy_invalid",
+  "subscription_webhook_dunning_intent_not_found", "subscription_webhook_dunning_invalid_input", "wrong_attempt",
   // Tax transaction recorded after a verified result.
   "tax_transaction_accepted_quote_missing", "tax_transaction_calculation_not_found", "tax_transaction_committed_snapshot_missing",
   "tax_transaction_conflict", "tax_transaction_increment_unsupported", "tax_transaction_invalid_input", "tax_transaction_invalid_transition",
@@ -63,16 +86,21 @@ function databaseReason(code: unknown): string {
   return code.startsWith("23") ? "database_constraint_refused" : "unclassified";
 }
 
-/** Text used only to route the response. An unreadable thrown value routes to the generic failure. */
+/** Text used only to route the response. An unreadable or non-text message routes to the generic failure. */
 export function readFailureMessage(error: unknown): string {
-  try { return error instanceof Error ? String(error.message) : String(error); }
-  catch { return ""; }
+  try {
+    const message: unknown = error instanceof Error ? error.message : String(error);
+    return typeof message === "string" ? message : "";
+  } catch { return ""; }
+}
+
+/** Database clients can reject with a plain object, so fields are read from either form. */
+function read(error: unknown, key: "message" | "code"): unknown {
+  try { return typeof error === "object" && error !== null ? (error as Record<string, unknown>)[key] : undefined; }
+  catch { return undefined; }
 }
 
 export function webhookFailureReason(error: unknown): string {
-  try {
-    if (!(error instanceof Error)) return "unclassified";
-    const message = error.message;
-    return REASONS.has(message) ? message : databaseReason("code" in error ? error.code : undefined);
-  } catch { return "unclassified"; }
+  const message = read(error, "message");
+  return typeof message === "string" && REASONS.has(message) ? message : databaseReason(read(error, "code"));
 }

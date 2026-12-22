@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPostgresProviderPaymentRail, createVerifiedPaymentIngress } from "@openlup/platform/payments";
 import type { PaymentAdapter, VerifiedMethodEvidence, VerifiedPaymentEvidence } from "@openlup/platform/payments/contracts";
@@ -7,7 +7,7 @@ import type { TaxRefusalCode, TaxUnavailable } from "@openlup/platform/tax/contr
 type IngressInput = Parameters<typeof createVerifiedPaymentIngress>[0];
 type Recorder = NonNullable<IngressInput["operationalEvents"]>;
 
-const AT = "2026-10-21T10:00:00.000Z";
+const AT = "2099-10-21T10:00:00.000Z";
 const LOCAL_EVENT = "33333333-3333-4333-8333-333333333333";
 const FAILED = { status: 503, data: { error: "Provider webhook processing failed" } };
 const input = { rawBody: new TextEncoder().encode("{}"), headers: {}, receivedAt: AT };
@@ -111,6 +111,35 @@ describe("a verified webhook that ends in the generic 503", () => {
     expect(f.recorded.mock.calls[0][0].details.reason).toBe(reason);
   });
 
+  it("classifies plain database errors and errors with an unreadable message", async () => {
+    const unreadable = Object.defineProperty(Object.assign(new Error(), { code: "40001" }), "message", { get() { throw new Error("no"); } });
+    for (const [thrown, reason] of [[{ message: "connection failure", code: "08006" }, "database_unavailable"],
+      [{ message: "payment_event_receipt_unavailable", code: "P0001" }, "payment_event_receipt_unavailable"], [unreadable, "database_contention"]] as const) {
+      const f = applyFails(thrown);
+      expect(await f.receive()).toEqual(FAILED);
+      expect(f.recorded.mock.calls[0][0].details.reason).toBe(reason);
+    }
+  });
+
+  it("reports only a text UUID as the local event", async () => {
+    const forged = { toString: () => LOCAL_EVENT, toJSON: () => "buyer@example.test" };
+    for (const id of [forged, [LOCAL_EVENT], Object.create(null), undefined]) {
+      const f = fixture({ control: { applyPaymentResult: failWith(new Error("x")), ingestPaymentEvent: async () => ({
+        paymentEventId: id as unknown as string, paymentIntentId: "intent-1", paymentAttemptId: null, replayed: false }) } });
+      expect(await f.receive()).toEqual(FAILED);
+      expect(f.recorded.mock.calls[0][0].details.paymentEventId).toBeNull();
+    }
+  });
+
+  it("names the setup close step when its port cannot be read", async () => {
+    const f = fixture({ evidence: setup, createPorts: () => ({ paymentControlPort: {
+      ingestPaymentEvent: async () => ({ paymentEventId: LOCAL_EVENT, paymentIntentId: null, paymentAttemptId: null, replayed: false }),
+      get markSetupEventProcessed(): undefined { throw new Error("x"); },
+    } }) });
+    expect(await f.receive()).toEqual(FAILED);
+    expect(f.recorded.mock.calls[0]?.[0].details.stage).toBe("setup_close");
+  });
+
   it("prefers the raised code to its SQLSTATE class", async () => {
     const f = applyFails(Object.assign(new Error("payment_control_result_order_not_found"), { code: "42704" }));
     await f.receive();
@@ -119,7 +148,8 @@ describe("a verified webhook that ends in the generic 503", () => {
 
   it("answers 503 when the thrown value cannot be read", async () => {
     const unreadable = Object.defineProperties(new Error(), { message: { get() { throw new Error("no"); } }, code: { get() { throw new Error("no"); } } });
-    for (const thrown of [unreadable, { toString() { throw new Error("no"); } }, Object.create(null), undefined, "tax_transaction_not_found"]) {
+    for (const thrown of [unreadable, { toString() { throw new Error("no"); } }, Object.create(null), undefined, "tax_transaction_not_found",
+      Object.assign(new Error(), { message: Symbol("payment_control_result_terminal_intent") })]) {
       const f = applyFails(thrown);
       expect(await f.receive()).toEqual(FAILED);
       expect(f.recorded.mock.calls[0][0].details.reason).toBe("unclassified");
@@ -158,6 +188,34 @@ describe("a verified webhook that ends in the generic 503", () => {
     const accepted = fixture();
     expect((await accepted.receive()).status).toBe(200);
     expect(accepted.recorded).not.toHaveBeenCalled();
+  });
+
+  it("knows every fixed code the webhook SQL and the functions it calls can raise", async () => {
+    const directory = new URL("../../../../db/platform/migrations/", import.meta.url);
+    const bodies = new Map<string, string[]>();
+    for (const file of readdirSync(directory).filter(name => name.endsWith(".sql"))) {
+      for (const [, name, , body] of readFileSync(new URL(file, directory), "utf8")
+        .matchAll(/CREATE (?:OR REPLACE )?FUNCTION\s+([\w.]+)[\s\S]*?AS\s+(\$\w*\$)([\s\S]*?)\2/giu)) {
+        bodies.set(name, [...bodies.get(name) ?? [], body]);
+      }
+    }
+    const reached = new Set(["public.payment_provider_event_ingest", "public.payment_provider_result_apply",
+      "public.payment_control_mark_setup_event_processed", "public.payment_method_ref_upsert"]);
+    expect([...reached].filter(name => !bodies.has(name))).toEqual([]);
+    const raised = new Set<string>();
+    for (const name of reached) {
+      for (const body of bodies.get(name) ?? []) {
+        for (const [, code] of body.matchAll(/RAISE EXCEPTION\s+(?:USING[^;]*?MESSAGE\s*=\s*)?'([a-z_]+)'/giu)) raised.add(code);
+        for (const [, called] of body.matchAll(/\b(public\.\w+)\s*\(/gu)) reached.add(called);
+      }
+    }
+    expect(raised).toContain("payment_decline_notice_timing_policy_invalid");
+    const unlisted: string[] = [];
+    for (const code of raised) {
+      const f = applyFails(new Error(code));
+      if ((await f.receive()).status === 503 && f.recorded.mock.calls[0][0].details.reason !== code) unlisted.push(code);
+    }
+    expect(unlisted, "Add these codes to webhookFailureReason.ts").toEqual([]);
   });
 
   it("knows every refusal and unavailable code of the tax contract", async () => {
