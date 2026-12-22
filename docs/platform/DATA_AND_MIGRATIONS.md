@@ -2017,7 +2017,7 @@ catalog test and these named files:
 `scripts/ci-test-scope.mjs`, `scripts/ci-image-pull.mjs`, `scripts/ci-image-mirror.mjs`,
 `scripts/disposable-docker.mjs`, `scripts/ci-vitest-duration-keys.ts`,
 `scripts/coverage-summary-protocol.ts`, `src/test/setup.ts`,
-`src/checkout/machine/commerceRequestCache.ts`, `config/ci-images.json`, `.npmrc`
+`src/checkout/machine/commerceRequestCache.ts`, `config/ci-images.json`, `config/vitest-unit-pure-exclude.json`, `.npmrc`
 and everything under `tests/setup/`. Code those files run, and deliberately evasive
 changes, are a review duty. Function bodies, data statements, statement kinds and
 object kinds beyond functions and relations stay on the whole-file hash and the
