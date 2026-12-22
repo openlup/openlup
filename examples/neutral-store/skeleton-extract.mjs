@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { chmod, copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { installationReport, refusal } from './installation/refusals.ts';
 
 export const skeletonOwnedFiles = Object.freeze([
   'owned/store.config.ts',
@@ -43,37 +44,129 @@ const rootConfigFiles = new Set([
   '.dockerignore', '.gitattributes', '.gitignore', '.npmrc', 'Dockerfile', 'README.md', 'artifacts/README.md', 'compose.yaml',
 ]);
 
+// Only these ordered modules and static dependencies have a known projection.
+// Keep binding order here beside the module order. A new edge requires checking
+// the target export and initialization order before adding it to this list.
 const ownedBundles = {
-  'owned/store.config.ts': [
-    'owned/renewal.config.ts',
-    'owned/quote.config.ts',
-    'owned/acquisition-addresses.ts',
-    'owned/subscription-editing.ts',
-    'owned/store.config.ts',
-  ],
-  'owned/catalogue.ts': ['owned/catalogue.ts'],
-  'owned/copy.ts': [
-    'owned/market.config.ts',
-    'owned/copy.ts',
-    'owned/editor-copy.ts',
-    'owned/quote-copy.ts',
-    'owned/renewal-copy.ts',
-  ],
-  'owned/policies.ts': [
-    'owned/acquisition-policy.ts',
-    'owned/renewal-policy.ts',
-    'owned/quote-shipping.ts',
-    'owned/settings-host.ts',
-  ],
-  'owned/payment-rail.ts': ['owned/payment-rail.ts'],
-  'owned/adapters.ts': [
-    'owned/email-transport.ts',
-    'owned/fulfillment-adapter.ts',
-    'owned/invoice-provider.ts',
-    'owned/tax-adapter.ts',
-    'owned/demo-seed.ts',
-  ],
-  'owned/host-mount.ts': ['owned/host-mount.ts'],
+  'owned/store.config.ts': {
+    'owned/renewal.config.ts': [
+      "import type { RenewalConfig, SubscriptionCareConfig } from '../shared/renewal-config.ts';",
+      "import { renewalNoticeCopy } from './renewal-copy.ts';",
+      "import { market } from './market.config.ts';",
+      "import { choice } from '../shared/policy.ts';",
+    ],
+    'owned/quote.config.ts': [
+      "import type { QuoteConfiguration } from '../shared/quote-config.ts';",
+    ],
+    'owned/acquisition-addresses.ts': [
+      "import type { AcquisitionAddressReference } from '@openlup/platform/marketing/contracts';",
+      "import type { Localized } from '../shared/config.ts';",
+    ],
+    'owned/subscription-editing.ts': [
+      "import { assertSubscriptionOffer, choices, type SubscriptionOffers } from '../shared/subscription-offer.ts';",
+      "import type { Product } from '../shared/config.ts';",
+      "import type { EditorProduct, SubscriptionEditorConfig } from '../shared/subscription-edit.ts';",
+    ],
+    'owned/store.config.ts': [
+      "import { market } from './market.config.ts';",
+      "import { quoteConfigurations } from './quote.config.ts';",
+      "import { demoRenewalConfig } from './renewal.config.ts';",
+      "import { demoRecoveryConfiguration } from '../shared/recovery-config.ts';",
+      "import type { StoreConfig } from '../shared/config.ts';",
+      "import type { SubscriptionOffers } from '../shared/subscription-offer.ts';",
+      "import { choices, set, range, type Numbers } from '../shared/policy.ts';",
+      "import { subscriptionEditing } from './subscription-editing.ts';",
+    ],
+  },
+  'owned/catalogue.ts': {
+    'owned/catalogue.ts': [
+      "import { createCatalogProductTypeRegistry, type CatalogPackInput, type CatalogProductTypeInput } from '@openlup/platform/catalog';",
+    ],
+  },
+  'owned/copy.ts': {
+    'owned/market.config.ts': [
+      "import type { Locale as PlatformLocale } from '@openlup/platform/communications/contracts';",
+    ],
+    'owned/copy.ts': [
+      "import type { LocaleCopy } from '../shared/locales.ts';",
+      "import type { CopyKey } from '../shared/copy-keys.ts';",
+      "export type { CopyKey } from '../shared/copy-keys.ts';",
+    ],
+    'owned/editor-copy.ts': [
+      "import type { Locale, LocaleCopy } from '../shared/locales.ts';",
+      "import type { EditorCopyKey } from '../shared/copy-keys.ts';",
+      "export type { EditorCopyKey };",
+    ],
+    'owned/quote-copy.ts': [
+      "import type { LocaleCopy } from '../shared/locales.ts';",
+      "import { quoteRefusalKeys, type QuoteCopyKey, type QuoteRefusalCode } from '../shared/copy-keys.ts';",
+    ],
+    'owned/renewal-copy.ts': [
+      "import type { LocaleCopy } from '../shared/locales.ts';",
+      "import type { RenewalNoticeText } from '../shared/renewal-config.ts';",
+    ],
+  },
+  'owned/policies.ts': {
+    'owned/acquisition-policy.ts': [
+      "import type { PromotionRow } from '@openlup/core/promo';",
+      "import { AcquisitionTermsError, type AcquisitionFinancialPolicy } from '@openlup/platform/pricing';",
+    ],
+    'owned/renewal-policy.ts': [
+      "import type { createPostgresSubscriptionCommands, SubscriptionQueryExecutor } from '@openlup/platform/subscriptions';",
+    ],
+    'owned/quote-shipping.ts': [
+      "import { createQuoteShippingPromotions, type QuoteShippingPromotionsDeps } from '@openlup/platform/promotions';",
+      "import type { CreateQuoteRequest } from '@openlup/platform/pricing';",
+      "import type { StoreConfig } from '../shared/config.ts';",
+    ],
+    'owned/settings-host.ts': [
+      "import type { Pool } from 'pg';",
+      "import { z } from 'zod';",
+      "import { readCheckoutRecoveryReminderObservation } from '@openlup/platform/commerce/server';",
+      "import { bindInstalledSettings, type SettingsAppBindings, type SettingsFileEntry } from '@openlup/platform/operations/server';",
+      "import { checkoutLinkPolicy, checkoutRecoverySchedule, checkoutWavePolicy, sandboxRecoveryPolicy } from './acquisition-policy.ts';",
+      "import { assertConfig, isValidMarketTimeZone } from '../shared/config.ts';",
+      "import { configurations, selectConfiguration } from './store.config.ts';",
+    ],
+  },
+  'owned/payment-rail.ts': {
+    'owned/payment-rail.ts': [
+      "import { createPaymentProviderRegistry, createPostgresProviderPaymentRail, type PaymentProviderExecutor, type PostgresProviderPaymentRail } from '@openlup/platform/payments';",
+      "import type { PaymentAdapter, PaymentProviderRegistry, PostgresPaymentTruthOptions } from '@openlup/platform/payments/contracts';",
+      "import { validateRecipeCspManifest } from '@openlup/platform/recipe-guardrails';",
+      "import type { OwnedPaymentElement, PaymentElementCspDirectives } from '../shared/payment-element.ts';",
+    ],
+  },
+  'owned/adapters.ts': {
+    'owned/email-transport.ts': [
+      "import { createGuardedEmailTransport, createInMemoryEmailTransport, guardEmailTransport, type EmailEgressPolicy, type EmailTransport, type InMemoryEmailTransport } from '@openlup/platform/communications';",
+    ],
+    'owned/fulfillment-adapter.ts': [
+      "import type { Pool, PoolClient } from 'pg';",
+      "import { z } from 'zod';",
+      "import { buildOutboxEnqueue } from '@openlup/outbox';",
+      "import { createPostgresFulfillmentShipmentCommandPort } from '@openlup/platform/fulfillment/native';",
+      "import { createFulfillmentProviderRegistry } from '@openlup/platform/fulfillment';",
+      "import type { FulfillmentProviderAdapter, FulfillmentProviderRegistry } from '@openlup/platform/fulfillment/contracts';",
+    ],
+    'owned/invoice-provider.ts': [
+      "import { createNativeUnsupportedInvoicePorts } from '@openlup/platform/invoicing';",
+      "import type { InvoiceProviderPort } from '@openlup/platform/invoicing/contracts';",
+    ],
+    'owned/tax-adapter.ts': [
+      "import type { TaxCalculationPortV1 } from '@openlup/platform/tax';",
+    ],
+    'owned/demo-seed.ts': [
+      "import { deriveSubscriptionUnitPrice } from '@openlup/platform/pricing';",
+      "import { assertConfig, type StoreConfig } from '../shared/config.ts';",
+      "import { demoPriceValidFrom } from '../shared/quote-config.ts';",
+      "import { demoIdentifier, editorDocuments, editorProducts } from '../host/editor-catalogue.ts';",
+      "export { demoIdentifier } from '../host/editor-catalogue.ts';",
+    ],
+  },
+  'owned/host-mount.ts': {
+    'owned/host-mount.ts': [],
+  },
 };
 
 const ownedShimTargets = {
@@ -166,54 +259,113 @@ function rewriteSpecifier(specifier, targetBundle) {
   return specifier;
 }
 
-function splitImportsAndBody(source, filePath, targetBundle) {
-  let text = source;
-  if (filePath === 'owned/subscription-editing.ts') {
-    text = text.replace('import { assertSubscriptionOffer, choices, type SubscriptionOffers }', 'import { assertSubscriptionOffer, type SubscriptionOffers }');
+function portRequired(path, cause) {
+  throw refusal('starter_skeleton_port_required', path, `Cannot consolidate ${path}.`, cause,
+    'Keep the full application. For missing TypeScript run npm ci --include=dev. For custom code, scaffold a clean sibling and port the owned changes and dependencies together.',
+    'Run node _managed/client-unit.mjs typecheck and verify the custom operations and checkout in the new application.');
+}
+
+function parseModule(ts, path, text) {
+  const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+  function unsupported(node) {
+    return node.kind === ts.SyntaxKind.ImportKeyword || ts.isImportTypeNode(node) ||
+      ts.isImportEqualsDeclaration(node) || ts.isMetaProperty(node) || ts.isModuleDeclaration(node) ||
+      (ts.isIdentifier(node) && node.text === 'require') || ts.forEachChild(node, unsupported);
   }
-  if (filePath === 'owned/editor-copy.ts') {
-    text = text
-      .replace(/^const en =/mu, 'const editorEn =')
-      .replace(/^const pl:/mu, 'const editorPl:')
-      .replace(/export const editorCopy = \{ en,pl \}/u, 'export const editorCopy = { en: editorEn, pl: editorPl }');
+  if (source.parseDiagnostics.length || source.referencedFiles.length || source.typeReferenceDirectives.length ||
+      source.libReferenceDirectives.length || ts.forEachChild(source, unsupported))
+    portRequired(path, 'The scaffold needs valid TypeScript with static named imports.');
+  return source;
+}
+
+function checkDeclarations(ts, source) {
+  const names = new Set();
+  const values = new Set();
+  for (const statement of source.statements) {
+    if (ts.isExportDeclaration(statement)) continue;
+    const exported = statement.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword);
+    const declarations = ts.isVariableStatement(statement) ? statement.declarationList.declarations :
+      ts.isImportDeclaration(statement) ? statement.importClause?.namedBindings?.elements ?? [statement] : [statement];
+    for (const declaration of declarations) {
+      const name = declaration.name;
+      if (!name || !ts.isIdentifier(name) || names.has(name.text) ||
+          statement.modifiers?.some(modifier => [ts.SyntaxKind.DefaultKeyword, ts.SyntaxKind.DeclareKeyword].includes(modifier.kind)))
+        portRequired(source.fileName, 'The bundle needs distinct top-level names and direct declarations.');
+      names.add(name.text);
+      if (exported && ((ts.isVariableDeclaration(declaration) && declaration.initializer) ||
+          (ts.isFunctionDeclaration(declaration) && declaration.body))) values.add(name.text);
+    }
   }
-  const importRegex = /^import\s+(?:type\s+)?[\s\S]*?\s+from\s+['"]([^'"]+)['"];\s*$/gmu;
-  const collected = [];
-  const body = text.replace(importRegex, (statement, specifier) => {
-    const rewritten = rewriteSpecifier(specifier, targetBundle);
-    if (rewritten !== null) collected.push(statement.replace(`'${specifier}'`, `'${rewritten}'`).replace(`"${specifier}"`, `'${rewritten}'`));
-    return '';
-  }).replace(
-    /^export\s+(?:type\s+)?\{[^}]*\}\s+from\s+['"](\.\.\/(?:shared|host|client)\/[^'"]+)['"];/gmu,
-    (statement, specifier) => statement.replace(specifier, rewriteSpecifier(specifier, targetBundle) ?? specifier),
-  ).trim();
-  return { imports: collected, body };
+  return values;
+}
+
+function splitImportsAndBody(ts, source, bundle, modules, managed) {
+  const path = source.fileName;
+  const imports = [];
+  const edits = [];
+  const edges = ownedBundles[bundle][path];
+  let edge = 0;
+  for (const node of source.statements) {
+    if (!ts.isImportDeclaration(node) && !ts.isExportDeclaration(node)) continue;
+    const statement = node.getText(source);
+    if (statement.replace(/\s+/gu, ' ').replace(/, \}/gu, ' }') !== edges[edge++])
+      portRequired(path, 'A dependency, binding or import order differs from the template.');
+    if (!node.moduleSpecifier) continue;
+    const spec = node.moduleSpecifier.text;
+    const rewritten = rewriteSpecifier(spec, bundle);
+    if (spec.startsWith('./')) {
+      const target = modules.get('owned/' + spec.slice(2));
+      if (!target || !node.importClause.namedBindings.elements.every(item => !item.propertyName && target.values.has(item.name.text)))
+        portRequired(path, 'An owned import has no matching direct export.');
+      if (rewritten === null ? target.bundle !== bundle || target.index >= modules.get(path).index :
+          target.bundle !== 'owned/' + rewritten.slice(2))
+        portRequired(path, 'An import would change its target or read a later declaration.');
+    } else if (spec.startsWith('../') && (!managed.has(spec.slice(3)) || rewritten === spec)) {
+      portRequired(path, 'The managed dependency is absent from the skeleton.');
+    }
+    if (ts.isExportDeclaration(node)) {
+      edits.push([node.moduleSpecifier.getStart(source), node.moduleSpecifier.end, `'${rewritten}'`]);
+    } else {
+      if (rewritten !== null) imports.push({ spec: rewritten, clause: node.importClause, path });
+      edits.push([node.getStart(source), node.end, '']);
+    }
+  }
+  if (edge !== edges.length) portRequired(path, 'The template requires a missing dependency.');
+  if (path === 'owned/editor-copy.ts') {
+    // Keep the two localized dictionaries distinct from the main copy module.
+    function rename(node) {
+      if (ts.isIdentifier(node) && ['en', 'pl'].includes(node.text)) {
+        const renamed = node.text === 'en' ? 'editorEn' : 'editorPl';
+        const shorthand = ts.isShorthandPropertyAssignment(node.parent);
+        if (!shorthand && !(ts.isVariableDeclaration(node.parent) && node.parent.name === node))
+          portRequired(path, 'The editor dictionaries have a custom reference.');
+        const space = source.text[node.getStart(source) - 1] === ',' ? ' ' : '';
+        edits.push([node.getStart(source), node.end, shorthand ? space + node.text + ': ' + renamed : renamed]);
+      }
+      ts.forEachChild(node, rename);
+    }
+    rename(source);
+  }
+  let body = source.text;
+  for (const [start, end, text] of edits.sort((a, b) => b[0] - a[0])) body = body.slice(0, start) + text + body.slice(end);
+  return { imports, body: body.trim() };
 }
 
 function mergeImports(statements) {
   const byModule = new Map();
-  for (const statement of statements) {
-    const match = /^import\s+(type\s+)?\{([\s\S]*?)\}\s+from\s+['"]([^'"]+)['"];$/u.exec(statement.trim());
-    if (!match) {
-      byModule.set(`raw:${statement.trim()}`, statement.trim());
-      continue;
-    }
-    const isType = Boolean(match[1]);
-    const spec = match[3];
-    const entry = byModule.get(spec) ?? { values: new Map(), types: new Map() };
-    for (const part of match[2].split(',').map(item => item.trim()).filter(Boolean)) {
-      if (isType || part.startsWith('type ')) {
-        const clean = part.replace(/^type\s+/u, '');
-        entry.types.set(clean, clean);
-      } else {
-        entry.values.set(part, part);
-      }
+  for (const { spec, clause, path } of statements) {
+    const entry = byModule.get(spec) ?? { values: new Set(), types: new Set() };
+    for (const binding of clause.namedBindings.elements) {
+      // subscription-offer re-exports this binding from policy, imported by store.config.
+      if (path === 'owned/subscription-editing.ts' && binding.name.text === 'choices') continue;
+      const name = binding.propertyName ? binding.propertyName.text + ' as ' + binding.name.text : binding.name.text;
+      if (clause.isTypeOnly || binding.isTypeOnly) entry.types.add(name);
+      else entry.values.add(name);
     }
     byModule.set(spec, entry);
   }
   const lines = [];
   for (const [key, entry] of byModule) {
-    if (key.startsWith('raw:')) { lines.push(entry); continue; }
     const values = [...entry.values.keys()];
     const types = [...entry.types.keys()].filter(name => !entry.values.has(name));
     if (values.length && types.length) {
@@ -227,17 +379,60 @@ function mergeImports(statements) {
   return lines.join('\n');
 }
 
-async function buildConsolidatedOwnedFile(source, targetBundle, sourceFiles) {
-  const allImports = [];
-  const bodies = [];
-  for (const rel of sourceFiles) {
-    const raw = await readFile(resolve(source, rel), 'utf8');
-    const { imports, body } = splitImportsAndBody(raw, rel, targetBundle);
-    allImports.push(...imports);
-    if (body) bodies.push(`// --- ${rel} ---\n${body}`);
+async function projectOwned(source, ownership) {
+  const entries = await readdir(join(source, 'owned'), { withFileTypes: true }).catch(error => {
+    if (error.code === 'ENOENT') portRequired('owned/', 'A full starter directory is required.');
+    throw error;
+  });
+  const files = new Set(entries.map(entry => 'owned/' + entry.name));
+  for (const entry of entries) {
+    const path = 'owned/' + entry.name;
+    if (!entry.isFile() || !ownership.owned.includes(path))
+      portRequired(path, 'Extra files, directories and owned clients are not copied automatically.');
   }
-  const header = mergeImports(allImports);
-  return `${header ? `${header}\n\n` : ''}${bodies.join('\n\n')}\n`;
+  async function read(path) {
+    if (!files.has(path)) portRequired(path, 'The full starter is missing an owned module.');
+    return readFile(join(source, path), 'utf8');
+  }
+  const contracts = await read('owned/operation-types.ts');
+  if (!/^export\s*\{\s*\}\s*;?$/u.test(contracts.replace(/^\s*\/\*[\s\S]*?\*\//u, '').trim()))
+    portRequired('owned/operation-types.ts', 'Move the operation contracts and their host mount together.');
+  const ts = await import('typescript').then(module => module.default, () => undefined);
+  if (!ts) portRequired('package.json', 'TypeScript is required to verify the owned modules.');
+  const modules = new Map();
+  for (const [bundle, paths] of Object.entries(ownedBundles)) {
+    for (const path of Object.keys(paths)) {
+      const ast = parseModule(ts, path, await read(path));
+      modules.set(path, { bundle, index: modules.size, ast, values: checkDeclarations(ts, ast) });
+    }
+  }
+  const managed = new Set(ownership.managed.filter(isSkeletonManagedSourcePath));
+  const bundles = new Map();
+  for (const [bundle, paths] of Object.entries(ownedBundles)) {
+    const allImports = [];
+    const bodies = [];
+    for (const path of Object.keys(paths)) {
+      const { imports, body } = splitImportsAndBody(ts, modules.get(path).ast, bundle, modules, managed);
+      allImports.push(...imports);
+      if (body) bodies.push(`// --- ${path} ---\n${body}`);
+    }
+    const header = mergeImports(allImports);
+    const text = `${header ? `${header}\n\n` : ''}${bodies.join('\n\n')}\n`;
+    checkDeclarations(ts, parseModule(ts, bundle, text));
+    bundles.set(bundle, text);
+  }
+  return bundles;
+}
+
+export async function prepareSkeleton(source) {
+  const ownership = JSON.parse(await readFile(resolve(source, 'ownership.json'), 'utf8'));
+  try {
+    const bundles = await projectOwned(source, ownership);
+    return { extractSkeleton: options => writeSkeleton(source, ownership, bundles, options) };
+  } catch (error) {
+    if (error.code !== 'starter_skeleton_port_required') throw error;
+    return { portRefusal: installationReport(error) };
+  }
 }
 
 function skeletonAgentRulesBlock() {
@@ -534,8 +729,7 @@ export function projectToSkeletonSnapshot(snapshot) {
   };
 }
 
-export async function extractSkeleton({ source, target, provenance, application, readManagedFile }) {
-  const ownership = JSON.parse(await readFile(resolve(source, 'ownership.json'), 'utf8'));
+async function writeSkeleton(source, ownership, bundles, { target, provenance, application, readManagedFile }) {
   const templateManifest = JSON.parse(await readFile(resolve(source, 'templates/owned-client/manifest.json'), 'utf8'));
   const write = async (rel, content, mode = 0o644) => {
     const dest = resolve(target, rel);
@@ -545,10 +739,7 @@ export async function extractSkeleton({ source, target, provenance, application,
   };
 
   // 1. Write the 8 consolidated merchant files under owned/
-  for (const [bundlePath, sourceFiles] of Object.entries(ownedBundles)) {
-    const content = await buildConsolidatedOwnedFile(source, bundlePath, sourceFiles);
-    await write(bundlePath, content);
-  }
+  for (const [path, content] of bundles) await write(path, content);
   await write('owned/storefront-proof.json', JSON.stringify({
     ...templateManifest.proofDefaults,
     host: templateManifest.host,

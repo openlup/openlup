@@ -26,8 +26,12 @@ if (!directory || (extra.length && !['released', 'reconstructed', 'candidate'].i
 const source = options.has('--source') ? resolve(options.get('--source')) : dirname(fileURLToPath(import.meta.url));
 const target = resolve(directory);
 if (target === source) throw new Error('starter_extract_independent_directory_required');
-await mkdir(target, { recursive: true });
-if ((await readdir(target)).length > 0) throw new Error('starter_extract_directory_not_empty');
+if (!skeleton) await mkdir(target, { recursive: true });
+const entries = await readdir(target).catch(error => {
+  if (skeleton && error.code === 'ENOENT') return [];
+  throw error;
+});
+if (entries.length > 0) throw new Error('starter_extract_directory_not_empty');
 const ownership = JSON.parse(await readFile(resolve(source, 'ownership.json'), 'utf8'));
 const optionalFiles = ownership.providerQualification;
 delete ownership.providerQualification;
@@ -117,9 +121,14 @@ async function readManagedBytes(path, origin) {
 }
 if (skeleton) {
   if (mode || qualification) throw new Error('starter_extract_arguments_invalid');
-  const { extractSkeleton } = await import('./skeleton-extract.mjs');
+  const { prepareSkeleton } = await import('./skeleton-extract.mjs');
+  const { extractSkeleton, portRefusal } = await prepareSkeleton(source);
+  if (portRefusal) {
+    process.stderr.write(portRefusal);
+    process.exit(2);
+  }
   await extractSkeleton({
-    source, target, provenance, application,
+    target, provenance, application,
     readManagedFile: async (path, origin) => (await readManagedBytes(path, origin)).toString('utf8'),
   });
   console.log(`Created thin storefront skeleton: ${relative(process.cwd(), target) || target}`);

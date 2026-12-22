@@ -73,7 +73,17 @@ node _managed/client-unit.mjs build:fixture
 ## Move an existing starter store
 
 1. Upgrade your existing store to starter `1.13.0` or later (`./lifecycle upgrade --to 1.13.0`) and verify `.starter-origin.json` reports `upgrade.to` `>= 1.13.0` (or `setVersion` `>= 1.13.0` when originally extracted from `1.13.0+`).
-2. Extract a fresh thin skeleton beside your current store (`./lifecycle scaffold skeleton ../my-store-skeleton`).
+2. Start from a clean full extraction of the matching release and run
+   `./lifecycle scaffold skeleton ../my-store-skeleton` beside your store.
+   Keep the original application intact. The scaffold generates a new client
+   and combines modules in a fixed order. In starters with the transfer check,
+   `starter_skeleton_port_required` identifies the file that stopped the transfer.
+   Install missing TypeScript with `npm ci --include=dev` in the full starter.
+   For custom files, use a clean parent and transfer your edits by hand.
+   This includes an existing owned client, extra files, custom operation
+   contracts, changed imports or re-exports, dynamic dependencies and names
+   that would collide in a combined file. Check for local names that also
+   appear in the other modules listed below.
 3. Port your customizations from the previous `owned/*` files into the 8 consolidated `owned/*` files:
    - `owned/store.config.ts`: store, renewal, quote, acquisition addresses, and subscription editing configuration.
    - `owned/catalogue.ts`: catalogue definitions and conformance rules.
@@ -82,6 +92,12 @@ node _managed/client-unit.mjs build:fixture
    - `owned/payment-rail.ts`: payment adapter and element bindings.
    - `owned/adapters.ts`: email, fulfillment, invoicing, tax, and demo-seed adapters.
    - `owned/host-mount.ts`: custom `store.*` operations and `providerBindings` / `providerWebhookRoutes`.
+     Move the schemas and type augmentations from `owned/operation-types.ts`
+     and all imported modules together, including hidden files and JSON data.
+     If you keep the contracts in a separate module, re-export them from
+     `owned/host-mount.ts`. Adjust relative imports to reach `_managed/shared/`
+     and `_managed/host/`. Run `node _managed/client-unit.mjs typecheck`
+     and exercise each operation with valid and invalid inputs.
    - `owned/storefront-proof.json`: owned client mount declaration and proof configurations.
 4. Copy your `owned/client/**` components and any custom `public/media/**` assets into the skeleton, and merge your extra dependencies into the skeleton's merchant-owned `package.json`.
 5. Run the skeleton's `lint`, `typecheck`, `build`, `proof:fixture`, and `states:sheet` scripts, then verify against an external publish gate (`./lifecycle proof fixture --target-url <origin>` and `./lifecycle proof postgres --target-url <origin> --database-url <url>`).
