@@ -471,7 +471,7 @@ export async function verifyRecipeAtPath(targetPath, options, cwd) {
   }
 
   const nativeLoad =
-    manifestErrors.length === 0 && staticIsolation.passed ? await runRecipeNativeLoad(recipeDir, manifestObj, { applicationRoot: workspace.workspaceRoot }) : { state: "skipped" };
+    manifestErrors.length === 0 && staticIsolation.passed ? await runRecipeNativeLoad(recipeDir, manifestObj, { applicationRoot: cwdReal }) : { state: "skipped" };
 
   const scaffoldCheck =
     manifestErrors.length === 0 ? await detectScaffoldOnly(recipeDir, manifestObj) : { isScaffoldOnly: false, reason: null };

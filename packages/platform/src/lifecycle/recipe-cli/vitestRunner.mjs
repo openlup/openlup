@@ -414,7 +414,7 @@ export default {
 }
 
 /**
- * Load the server entry in plain Node from the application directory, as the starter host does. Vitest maps `.js`
+ * Load the server entry in plain Node from the directory where the command runs, normally the application root. Vitest maps `.js`
  * imports to `.ts`, so its suites pass even when Node cannot resolve them. The result is advisory: a bundled
  * application can still use the recipe. A failure returns what Node printed, without interpretation.
  */
@@ -423,14 +423,12 @@ export async function runRecipeNativeLoad(recipeDir, manifest, { applicationRoot
   const entryUrl = pathToFileURL(join(recipeDir, ...serverEntry.split("/"))).href;
   // Only this line, reached after the import, marks success. An exit code cannot, because a recipe can exit early.
   const program = `await import(${JSON.stringify(entryUrl)}); (await import("node:fs")).writeSync(3, "loaded"); process.exit(0);`;
-  const env = { ...process.env };
-  delete env.NODE_OPTIONS; // A loader from the caller's shell would hide what the host sees.
   const stderr = { chunks: [], total: 0, truncated: false };
   let loaded = false;
   const ending = await new Promise((resolveEnding) => {
     const child = spawn(process.execPath, ["--experimental-strip-types", "--input-type=module", "--eval", program], {
       cwd: applicationRoot,
-      env,
+      env: {}, // Recipes may not read it, and a loader from the caller's NODE_OPTIONS would hide what the host sees.
       stdio: ["ignore", "ignore", "pipe", "pipe"],
     });
     child.stderr.on("data", (chunk) => appendCappedBuffer(stderr, chunk, MAX_VITEST_STDERR_BYTES));
@@ -454,6 +452,6 @@ export async function runRecipeNativeLoad(recipeDir, manifest, { applicationRoot
     serverEntry,
     reason: ending,
     output: finalizeCappedText(stderr),
-    fix: "The starter host loads this entry in the same way. If the output names a missing relative file, check that the import uses the `.ts` name on disk. If it names a package, install it in the application.",
+    fix: "The starter host loads this entry in the same way. If the output names a missing relative file, check that the import uses the `.ts` name on disk. If it says that a package is missing, install it in the application.",
   };
 }

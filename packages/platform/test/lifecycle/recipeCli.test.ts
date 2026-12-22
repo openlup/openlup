@@ -756,14 +756,24 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     const appDir = await makeTempDir("openlup-recipe-cli-native-load-");
     const dest = join(appDir, "owned/adapters/shipping/fixture-ship");
     await runCli(["recipe", "add", "shipping/fixture-ship", "--catalog", CATALOG_DIR], { cwd: appDir });
-    const nativeLoad = async () => {
-      const verified = await runCli(["recipe", "verify", dest, "--json"]);
+    const nativeLoad = async (cwd = appDir, ...flags: string[]) => {
+      const verified = await runCli(["recipe", "verify", dest, "--json", ...flags], { cwd });
       expect(verified.exitCode).toBe(0);
       return (JSON.parse(verified.stdout) as { stages: { nativeLoad: { state: string; output?: string } } }).stages.nativeLoad;
     };
     expect(await nativeLoad()).toMatchObject({ state: "failed", output: expect.stringContaining("@openlup/platform") });
     await fs.symlink(join(REPO_ROOT, "node_modules"), join(appDir, "node_modules"));
     expect(await nativeLoad()).toMatchObject({ state: "loads" });
+    // The check starts where the command runs, even when the dependencies are hoisted above it.
+    const nested = join(appDir, "apps/store");
+    await fs.mkdir(nested, { recursive: true });
+    const adapter = join(dest, "server/adapter.ts");
+    const source = await fs.readFile(adapter, "utf8");
+    await fs.writeFile(adapter, `${source}\nif (!process.cwd().endsWith("store")) throw new Error("started elsewhere");\n`, "utf8");
+    const skip = ["--skip-tests", "--skip-typecheck"];
+    expect(await nativeLoad(appDir, ...skip)).toMatchObject({ state: "failed", output: expect.stringContaining("started elsewhere") });
+    expect(await nativeLoad(nested, ...skip)).toMatchObject({ state: "loads" });
+    await fs.writeFile(adapter, source, "utf8");
     const index = join(dest, "server/index.ts");
     await fs.writeFile(index, (await fs.readFile(index, "utf8")).replace("./adapter.ts", "./adapter.js"), "utf8");
     expect(await nativeLoad()).toMatchObject({ state: "failed", output: expect.stringContaining("adapter.js"), fix: expect.stringContaining("`.ts` name on disk") });
@@ -781,9 +791,6 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
       return runRecipeNativeLoad(recipeDir, {}, { applicationRoot, ...options });
     };
     expect(await load("export const ready = true; setInterval(() => {}, 1000);\n")).toMatchObject({ state: "loads" });
-    // The host starts in the application directory, so the check does too.
-    await fs.writeFile(join(applicationRoot, "store.json"), "{}", "utf8");
-    expect(await load('import { readFileSync } from "node:fs"; readFileSync("store.json");\n')).toMatchObject({ state: "loads" });
     for (const [source, output] of [
       ['import "./missing.js";', "missing.js"],
       ['throw new Error("\\nMissing file: folder  name");', "Error: \nMissing file: folder  name"],
@@ -792,6 +799,8 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     ]) {
       expect(await load(`${source}\n`)).toMatchObject({ state: "failed", output: expect.stringContaining(output!) });
     }
+    const long = await load('process.stderr.write("\\n\\n  start" + "x".repeat(20_000) + "tail"); process.exit(1);\n');
+    expect(long).toMatchObject({ state: "failed", output: expect.stringMatching(/^startx+\n\.\.\. \[truncated\]$/u) });
     for (const code of [0, 13]) {
       expect(await load(`process.exit(${code});\n`)).toMatchObject({
         state: "failed", output: "", reason: `Node stopped with exit code ${code} before the import finished.`,
