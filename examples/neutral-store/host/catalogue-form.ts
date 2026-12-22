@@ -122,6 +122,14 @@ export function readProductForm(definition: CatalogProductTypeDefinition, record
   return { ok: true as const, value: { ...form, saved } };
 }
 
+// The list already has exact revisions. Offer only lossless, open forms for simple editing.
+export function productDraftSummary(definition: CatalogProductTypeDefinition | undefined, record: PublicationDraftRecord) {
+  const form = definition && record.status === 'open' && readProductForm(definition, record);
+  const saved = form && form.ok && form.value.saved;
+  return saved ? [{ draftId: record.draftId, slug: saved.fields.slug, name: saved.fields.name,
+    skus: saved.skus.map(row => row.fields.sku) }] : [];
+}
+
 // Corrections advance the draft while publication still points to the same single-size source.
 export function additionSource(definition: CatalogProductTypeDefinition, pending: Saved, exact: CatalogFullPublicationV3,
   prior: PublicationDraftRecord) {

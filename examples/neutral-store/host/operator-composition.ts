@@ -20,7 +20,7 @@ import { assertSubscriptionPricePolicyDigest, createCatalogPriceSetupHandler, cr
   deriveSubscriptionUnitPrice } from '@openlup/platform/pricing';
 import { installationFinding } from '../shared/refusals.ts';
 import { isRecord } from '../shared/offer.ts';
-import { additionSource, buildProduct, readProductForm, successorDraft } from './catalogue-form.ts';
+import { additionSource, buildProduct, productDraftSummary, readProductForm, successorDraft } from './catalogue-form.ts';
 import { verifyStarterMedia } from './catalogue-media.ts';
 import type { ActionBinding, ActionContext, ApplicationBindings } from './bindings.ts';
 import { missingPackBuild, starterCatalogue, starterCatalogueType } from './editor-catalogue.ts';
@@ -224,19 +224,21 @@ async function cataloguePrice(payload: Record<string, unknown>, context: ActionC
       // The actor preview is complete. Use the runtime's existing read grants on this transaction.
       await db.query('RESET ROLE');
       const { rows: [state] } = await db.query(`WITH lists AS (
-        SELECT id FROM public.price_lists WHERE status='active' AND valid_from<=statement_timestamp()
+        SELECT id, name FROM public.price_lists WHERE status='active' AND valid_from<=statement_timestamp()
           AND (valid_to IS NULL OR valid_to>statement_timestamp())
           AND region_code=(SELECT value_text FROM public.commerce_settings WHERE key='settlement_region')
           AND currency=(SELECT value_text FROM public.commerce_settings WHERE key='settlement_currency')
         LIMIT 2
       ) SELECT count(*) > 1 AS "listAmbiguous",
         count(*)=1 AND coalesce(bool_and(id=$2::uuid),false) AS "listEffective",
+        max(name) FILTER (WHERE id=$2::uuid) AS "priceListName",
         EXISTS(SELECT 1 FROM public.price_entries WHERE variant_id=$1 AND price_list_id=$2
           AND mode='one_time' AND min_qty=1 AND active AND valid_from > $3::timestamptz
           AND (valid_to IS NULL OR valid_to > $3::timestamptz)) AS "hasPending" FROM lists`, [query.variantId, query.priceListId, previewAt]);
       if (!state) return refused('price_setup_dependency_unavailable');
       if (state.listAmbiguous) return refused('active_price_list_ambiguous');
-      const response = { listEffective: state.listEffective, currency, priceSetup: { ...priceSetup, hasPending: state.hasPending } };
+      const response = { listEffective: state.listEffective, priceListName: state.priceListName ?? undefined,
+        currency, priceSetup: { ...priceSetup, hasPending: state.hasPending } };
       if (!input.impact) return success(response);
       const { digest, ...population } = await readPriceImpact(db, query.variantId, currency);
       const { rows: [scheduled] } = state.hasPending ? await db.query(`SELECT valid_from AS "validFrom",
@@ -534,7 +536,7 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
     const fields = payload.action === 'successor' ? ['action', 'draftId', 'expectedRevision', 'change']
       : payload.action === 'activation' ? ['action', 'draftId', 'expectedRevision']
       : payload.action === 'form' ? ['action', 'draftId'] : payload.action === 'build' ? ['action', 'type', 'fields']
-      : payload.action === undefined ? [] : payload.action === 'example' ? ['action'] : payload.action === 'get'
+      : payload.action === undefined ? ['afterDraftId'] : payload.action === 'example' ? ['action'] : payload.action === 'get'
       ? ['action', 'draftId', 'revision'] : ['action', 'draftId', 'expectedRevision', payload.action === 'prepare' ? 'expectedHead' : 'payload'];
     if (!only(payload, fields)) return refused('starter_input_invalid');
     const parsed = catalogueSchemas.draftInput.safeParse(payload);
@@ -670,7 +672,7 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
         throw error;
       }
     };
-    const result = request.action === undefined ? await drafts.list({ limit: 30 }, context)
+    const result = request.action === undefined ? await drafts.list({ limit: 30, afterDraftId: request.afterDraftId }, context)
       : request.action === 'get' ? await drafts.get({ draftId: request.draftId,
         ...(request.revision === undefined ? {} : { revision: request.revision }) }, context)
         : await write({ schemaVersion,
@@ -688,8 +690,10 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
     }
     // The governed store hydrates revisions. Listing still exposes summaries only.
     if (result.outcome === 'listed') {
+      const definition = context.config.purchase.taxBasis === 'tax_exclusive' ? undefined : installed;
       const items = result.page.items.map(({ payload: _payload, ...summary }) => summary);
-      return success({ outcome: 'listed', page: { ...result.page, items } });
+      const products = result.page.items.flatMap(record => productDraftSummary(definition, record));
+      return success({ outcome: 'listed', page: { ...result.page, items }, products });
     }
     return { ...success(result), ...(result.outcome === 'replayed' ? { replayed: true } : {}) };
   };

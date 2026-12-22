@@ -149,7 +149,7 @@ export type ProductFields = z.output<typeof productFields>;
 // The native draft parser checks the authoritative V1–V4 grammar after the
 // authorized placeholder lookup. The JSON payload here retains its original bytes.
 export const draftInput = z.union([
-  z.strictObject({ action: z.undefined().optional(), locale }),
+  z.strictObject({ action: z.undefined().optional(), afterDraftId: id.optional(), locale }),
   z.strictObject({ action: z.literal('example'), locale }), draftGet, prepareInput, draftCommand, formInput, buildInput, activationDraft, successor,
 ]);
 
@@ -229,7 +229,9 @@ const preparationFallback = z.object({ structural: structural.extend({ outcome: 
   activation: z.never().optional(), postStateDigest: z.never().optional() });
 const ungoverned = { candidateRef: z.never().optional(), candidateDigest: z.never().optional(), impact: z.never().optional(), expectedHead: z.never().optional() };
 const draftPreparation = z.union([governedPreparation, preparation.extend(ungoverned), preparationFallback.extend(ungoverned)]);
-const draftList = z.object({ outcome: z.literal('listed'), page: z.object({ items: z.array(draftSummary).max(CATALOG_DRAFT_MAX_PAGE), nextCursor: id.nullable() }) });
+const listedProduct = z.strictObject({ draftId: id, slug: productFields.shape.slug, name: localizedName, skus: z.array(code).min(1).max(2) });
+const draftList = z.object({ outcome: z.literal('listed'), products: z.array(listedProduct).max(CATALOG_DRAFT_MAX_PAGE).optional(),
+  page: z.object({ items: z.array(draftSummary).max(CATALOG_DRAFT_MAX_PAGE), nextCursor: id.nullable() }) });
 const draftRead = z.object({ outcome: z.literal('found'), record: draftRecord.nullable() });
 const draftWritten = z.object({ outcome: z.enum(['committed', 'replayed']), record: draftRecord,
   readiness: z.object({ publication: z.object({ status: z.enum(['incomplete', 'not_assessed']), issues: z.array(draftIssue) }),
@@ -345,7 +347,7 @@ const priceImpact = z.object({
   scheduled: priceEntry.omit({ entryId: true }).nullable(), reviewKey: digest.nullable(),
   before: sample.nullable(), after: sample.nullable(),
 });
-const pricePreview = z.object({ currency, impact: priceImpact.optional(), listEffective: z.boolean(), priceSetup: z.object({
+const pricePreview = z.object({ currency, priceListName: text.min(1).optional(), impact: priceImpact.optional(), listEffective: z.boolean(), priceSetup: z.object({
   outcome: z.literal('preview'), ...identifiers, inGate: z.boolean(), current: priceEntry.nullable(), currentCount: z.int().nonnegative(),
   subscription: z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('derived'), ...pricePolicy.omit({ roundingRule: true }).shape, derivedUnitPriceMinor: int32.nullable() }),

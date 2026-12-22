@@ -18,7 +18,7 @@ import { once } from 'node:events';
 import { request as httpRequest } from 'node:http';
 import { createHash } from 'node:crypto';
 import { composeNativeBindings, resolveOwnedPaymentComposition } from '../host/native-composition.ts';
-import { buildProduct, readProductForm } from '../host/catalogue-form.ts';
+import { buildProduct, productDraftSummary, readProductForm } from '../host/catalogue-form.ts';
 import { starterCatalogue } from '../host/editor-catalogue.ts';
 import { composeCatalogueStorefront } from '../host/catalogue-storefront.ts';
 import { composeAdminPortalActions } from '../host/admin-composition.ts';
@@ -1198,6 +1198,23 @@ test('all declared managed wire contracts are enforced', async t => {
   }
 });
 
+test('product search forwards the native cursor only for an authorized draft list', async t => {
+  const calls: unknown[] = [];
+  const host = composeOperatorCapabilities({ connectionString: 'postgresql://unused.invalid/none',
+    executor: { async query(_sql, params) {
+      calls.push(params);
+      return { rows: [{ result: { items: [], nextCursor: null } }] };
+    } } });
+  t.after(() => host.close?.());
+  const list = host.actions['operator.catalogDrafts']!;
+  const input = { afterDraftId: reference };
+  assert.deepEqual(await list(input, context), { ok: false, code: 'operator_required' });
+  assert.deepEqual(calls, []);
+  const result = await list(input, { ...context, actor: { ...context.actor, operatorRef: reference } });
+  assert.deepEqual(calls, [[reference, 30]]);
+  assert.deepEqual(result, { ok: true, value: { outcome: 'listed', page: { items: [], nextCursor: null }, products: [] } });
+});
+
 test('first product form binds the installed type and refuses a lossy advanced edit', async () => {
   const operation = 'operator.catalogDrafts', definition = starterCatalogue().current!;
   const noSize = { ok: false, code: 'starter_catalogue_declaration_required' };
@@ -1220,6 +1237,12 @@ test('first product form binds the installed type and refuses a lossy advanced e
     commandKey: context.commandKey, fingerprint: 'f'.repeat(64), actorId: reference, createdAt: '2025-01-01T00:00:00Z' };
   assert.deepEqual(built.value.product.sharedContent.document?.variantName, fields.variant);
   assert.deepEqual(built.value.product.sharedContent.publicationSkus[0]!.facts, {});
+  const products = productDraftSummary(definition, record);
+  assert.deepEqual(products, [{ draftId: reference, name, slug: fields.slug, skus: [fields.sku] }]);
+  const { payload: _payload, ...summary } = record;
+  const page = { items: [summary], nextCursor: reference };
+  assert.equal(catalogueSchemas.draftInput.safeParse({ afterDraftId: 'invalid' }).success, false);
+  assert.equal(prepareActionSuccess(operation, { ok: true, value: { outcome: 'listed', page, products } }, {}).ok, true);
   const loaded = readProductForm(definition, record);
   assert.ok(loaded.ok);
   assert.deepEqual(loaded.value.saved?.fields, fields);
@@ -1240,6 +1263,7 @@ test('first product form binds the installed type and refuses a lossy advanced e
   record.payload.product.sharedContent.presentation.extra = 'retain me';
   const original = structuredClone(record);
   assert.deepEqual(readProductForm(definition, record), { ok: false, code: 'starter_catalogue_advanced_draft' });
+  assert.deepEqual(productDraftSummary(definition, record), []);
   assert.deepEqual(record, original);
 });
 
