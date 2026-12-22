@@ -123,7 +123,7 @@ export interface ${pascalName}AdapterResult {
   HardenedFetchError,
   type HardenedFetchClient,
 } from "@openlup/platform/adapter-kit";
-import type { ${pascalName}ClientConfig } from "./types.js";
+import type { ${pascalName}ClientConfig } from "./types.ts";
 
 export const DEFAULT_${envPrefix}_BASE_URL = ${JSON.stringify(defaultOrigin)};
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -186,12 +186,12 @@ export function create${pascalName}Client(config: ${pascalName}ClientConfig) {
 }
 `;
 
-  const adapterTs = `import { create${pascalName}Client } from "./client.js";
+  const adapterTs = `import { create${pascalName}Client } from "./client.ts";
 import type {
   ${pascalName}AdapterResult,
   ${pascalName}ClientConfig,
   ${pascalName}StaticCapabilities,
-} from "./types.js";
+} from "./types.ts";
 
 export function project${pascalName}StaticCapabilities(): ${pascalName}StaticCapabilities {
   return {
@@ -241,17 +241,17 @@ export function create${pascalName}Adapter(config: ${pascalName}ClientConfig) {
   const indexTs = `export {
   create${pascalName}Adapter,
   project${pascalName}StaticCapabilities,
-} from "./adapter.js";
+} from "./adapter.ts";
 export {
   assertPinnedHttpsOrigin,
   create${pascalName}Client,
   DEFAULT_${envPrefix}_BASE_URL,
-} from "./client.js";
+} from "./client.ts";
 export type {
   ${pascalName}AdapterResult,
   ${pascalName}ClientConfig,
   ${pascalName}StaticCapabilities,
-} from "./types.js";
+} from "./types.ts";
 `;
 
   const conformanceTestTs = `import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -264,7 +264,7 @@ import {
   create${pascalName}Client,
   DEFAULT_${envPrefix}_BASE_URL,
   project${pascalName}StaticCapabilities,
-} from "../server/index.js";
+} from "../server/index.ts";
 
 const RECIPE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SECRET_CANARY = "sk_test_canary_${providerKind}_000000";
@@ -342,7 +342,7 @@ describe("${recipeId} — Stage 1 & Stage 2 scaffold conformance baseline", () =
 `;
 
   const mountProofTestTs = `import { describe, expect, it, vi } from "vitest";
-import { create${pascalName}Adapter, DEFAULT_${envPrefix}_BASE_URL } from "../server/index.js";
+import { create${pascalName}Adapter, DEFAULT_${envPrefix}_BASE_URL } from "../server/index.ts";
 
 describe("${recipeId} — Stage 3 offline mount proof", () => {
   it("constructs with zero provider I/O and refuses invalid input before transport", async () => {
