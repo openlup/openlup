@@ -1,18 +1,18 @@
 -- The database owner selects native support for this store. A missing row
 -- leaves the existing external queue authoritative. Re-enrolment starts fresh.
 CREATE TABLE public.support_assignment_roster (
-  store_id text PRIMARY KEY CHECK (btrim(store_id)<>''),
+  store_id text PRIMARY KEY CHECK (btrim(store_id) IS DISTINCT FROM ''),
   lead_id uuid NOT NULL,
   supervisor_id uuid NOT NULL,
   enrollment uuid NOT NULL DEFAULT gen_random_uuid(),
-  CHECK (lead_id<>supervisor_id)
+  CHECK (lead_id IS DISTINCT FROM supervisor_id)
 );
 
 CREATE TABLE public.support_assignment_revisions (
   store_id text NOT NULL,
   enrollment uuid NOT NULL,
   reference text NOT NULL,
-  revision integer NOT NULL CHECK (revision>0),
+  revision integer NOT NULL CHECK (revision BETWEEN 1 AND 2147483647),
   occurrence_id uuid NOT NULL,
   witness text NOT NULL,
   action text NOT NULL CHECK (action IN ('open','claim','transfer','accept','extend','escalate','close')),
@@ -30,8 +30,8 @@ CREATE TABLE public.support_assignment_revisions (
   PRIMARY KEY (store_id,enrollment,reference,revision),
   UNIQUE (store_id,command_digest)
 );
-CREATE UNIQUE INDEX support_assignment_escalations ON public.support_assignment_revisions(occurrence_id,reason)
-  WHERE action='escalate';
+CREATE UNIQUE INDEX support_assignment_escalations ON public.support_assignment_revisions(occurrence_id,due_at)
+  WHERE action='escalate' AND reason IN ('unattended','overdue');
 
 ALTER TABLE public.support_assignment_roster ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.support_assignment_revisions ENABLE ROW LEVEL SECURITY;
@@ -131,9 +131,11 @@ BEGIN
     ELSE
       why:=CASE WHEN NOT entry.owner_id=ANY(members) THEN 'revoked'
         WHEN entry.due_at<=p_now THEN CASE WHEN entry.claimed THEN 'overdue' ELSE 'unattended' END END;
-      IF why IS NULL OR EXISTS (SELECT FROM public.support_assignment_revisions e
-        WHERE e.occurrence_id=entry.occurrence_id AND e.action='escalate'
-          AND (e.reason=why OR (why='overdue' AND e.reason='unattended'))) THEN RETURN NULL; END IF;
+      -- Under the reference lock, replacing an ineligible owner with the
+      -- active supervisor consumes that revocation. A later owner can lose access too.
+      IF why IS NULL OR (why<>'revoked' AND EXISTS (SELECT FROM public.support_assignment_revisions e
+        WHERE e.occurrence_id=entry.occurrence_id AND e.due_at=entry.due_at
+          AND e.action='escalate' AND e.reason IN ('unattended','overdue'))) THEN RETURN NULL; END IF;
       entry.action:='escalate'; entry.owner_id:=roster.supervisor_id; entry.claimed:=true; entry.proposed_id:=NULL;
     END IF;
   ELSE
@@ -172,7 +174,7 @@ CREATE FUNCTION public.support_assignment_open(p_store text)
 RETURNS TABLE(reference text,witness text,due_at timestamptz,owner_id uuid,escalated boolean)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT a.reference,a.witness,a.due_at,a.owner_id,EXISTS (
-    SELECT FROM public.support_assignment_revisions e WHERE e.occurrence_id=a.occurrence_id
+    SELECT FROM public.support_assignment_revisions e WHERE e.occurrence_id=a.occurrence_id AND e.due_at=a.due_at
       AND e.action='escalate' AND e.reason IN ('unattended','overdue'))
   FROM (SELECT DISTINCT ON (v.reference) v.* FROM public.support_assignment_revisions v
     JOIN public.support_assignment_roster r USING (store_id,enrollment)
@@ -188,7 +190,7 @@ DECLARE
   store text;
   ref text:=p_kind||':'||p_id;
 BEGIN
-  IF pg_trigger_depth()=0 OR p_kind NOT IN ('document','delivery','payment') THEN RETURN; END IF;
+  IF pg_trigger_depth()=0 OR p_kind NOT IN ('document','delivery','payment','stock') THEN RETURN; END IF;
   FOR store IN SELECT store_id FROM public.support_assignment_roster ORDER BY store_id LOOP
     PERFORM pg_advisory_xact_lock(hashtextextended(store||':'||ref,0));
     IF p_kind='payment' AND EXISTS (SELECT FROM public.payment_truth_events
@@ -210,6 +212,9 @@ BEGIN
     WHEN 'payment_truth_events' THEN
       IF OLD.state='open' AND OLD.outcome='indeterminate' AND (NEW.state<>'open' OR NEW.outcome<>'indeterminate')
         THEN PERFORM public.support_assignment_cleared('payment',OLD.settlement_intent_id); END IF;
+    WHEN 'subscription_stock_wait_cases' THEN
+      IF OLD.state='waiting' AND NEW.state<>'waiting'
+        THEN PERFORM public.support_assignment_cleared('stock',OLD.id); END IF;
     WHEN 'fulfillment_shipments' THEN
       IF (OLD.status IN ('exception','cancelled') OR (OLD.replaces_shipment_id IS NOT NULL
             AND (OLD.status<>'delivered' OR OLD.delivered_at IS NULL)))
@@ -231,61 +236,35 @@ END
 $$;
 
 REVOKE ALL ON FUNCTION public.support_assignment_staff(text) FROM PUBLIC;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.support_assignment_staff(text) FROM anon';
-END IF; END; $$;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.support_assignment_staff(text) FROM authenticated';
-END IF; END; $$;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
-  EXECUTE 'GRANT EXECUTE ON FUNCTION public.support_assignment_staff(text) TO service_role';
-END IF; END; $$;
-
 REVOKE ALL ON FUNCTION public.support_assignment_head(text,text,text) FROM PUBLIC;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.support_assignment_head(text,text,text) FROM anon';
-END IF; END; $$;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.support_assignment_head(text,text,text) FROM authenticated';
-END IF; END; $$;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
-  EXECUTE 'GRANT EXECUTE ON FUNCTION public.support_assignment_head(text,text,text) TO service_role';
-END IF; END; $$;
-
 REVOKE ALL ON FUNCTION public.support_assignment_change(text,text,text,timestamptz,uuid,text,jsonb,timestamptz) FROM PUBLIC;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.support_assignment_change(text,text,text,timestamptz,uuid,text,jsonb,timestamptz) FROM anon';
-END IF; END; $$;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.support_assignment_change(text,text,text,timestamptz,uuid,text,jsonb,timestamptz) FROM authenticated';
-END IF; END; $$;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
-  EXECUTE 'GRANT EXECUTE ON FUNCTION public.support_assignment_change(text,text,text,timestamptz,uuid,text,jsonb,timestamptz) TO service_role';
-END IF; END; $$;
-
 REVOKE ALL ON FUNCTION public.support_assignment_open(text) FROM PUBLIC;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.support_assignment_open(text) FROM anon';
-END IF; END; $$;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.support_assignment_open(text) FROM authenticated';
-END IF; END; $$;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
-  EXECUTE 'GRANT EXECUTE ON FUNCTION public.support_assignment_open(text) TO service_role';
-END IF; END; $$;
-
 REVOKE ALL ON FUNCTION public.support_assignment_cleared(text,uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.support_assignment_transition() FROM PUBLIC;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.support_assignment_cleared(text,uuid) FROM anon';
+  EXECUTE 'REVOKE ALL ON FUNCTION
+    public.support_assignment_staff(text),
+    public.support_assignment_head(text,text,text),
+    public.support_assignment_change(text,text,text,timestamptz,uuid,text,jsonb,timestamptz),
+    public.support_assignment_open(text),
+    public.support_assignment_cleared(text,uuid) FROM anon';
 END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.support_assignment_cleared(text,uuid) FROM authenticated';
+  EXECUTE 'REVOKE ALL ON FUNCTION
+    public.support_assignment_staff(text),
+    public.support_assignment_head(text,text,text),
+    public.support_assignment_change(text,text,text,timestamptz,uuid,text,jsonb,timestamptz),
+    public.support_assignment_open(text),
+    public.support_assignment_cleared(text,uuid) FROM authenticated';
 END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
-  EXECUTE 'GRANT EXECUTE ON FUNCTION public.support_assignment_cleared(text,uuid) TO service_role';
+  EXECUTE 'GRANT EXECUTE ON FUNCTION
+    public.support_assignment_staff(text),
+    public.support_assignment_head(text,text,text),
+    public.support_assignment_change(text,text,text,timestamptz,uuid,text,jsonb,timestamptz),
+    public.support_assignment_open(text),
+    public.support_assignment_cleared(text,uuid) TO service_role';
 END IF; END; $$;
-
-REVOKE ALL ON FUNCTION public.support_assignment_transition() FROM PUBLIC;
 
 CREATE TRIGGER support_close_payment_truth_events AFTER UPDATE OF state, outcome ON public.payment_truth_events FOR EACH ROW EXECUTE FUNCTION public.support_assignment_transition();
 
@@ -296,3 +275,5 @@ CREATE TRIGGER support_close_accounting_documents AFTER UPDATE OF submission_sta
 CREATE TRIGGER support_close_accounting_document_requests AFTER UPDATE OF status ON public.accounting_document_requests FOR EACH ROW EXECUTE FUNCTION public.support_assignment_transition();
 
 CREATE TRIGGER support_close_accounting_document_deliveries AFTER UPDATE OF status ON public.accounting_document_deliveries FOR EACH ROW EXECUTE FUNCTION public.support_assignment_transition();
+
+CREATE TRIGGER support_close_subscription_stock_wait_cases AFTER UPDATE OF state ON public.subscription_stock_wait_cases FOR EACH ROW EXECUTE FUNCTION public.support_assignment_transition();

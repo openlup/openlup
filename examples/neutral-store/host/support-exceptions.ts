@@ -90,11 +90,17 @@ export async function readExceptions(pool: Pool, { scope, after, limit = 25 }: O
   try {
     const staff = await readAssignmentStaff(pool, storeId);
     if (!staff) return page((await pool.query<Row>(exceptionSources + queue, values)).rows);
-    if (!staff.members.some(m => m.principalId === actorId)) return null;
+    const members = new Set(staff.members.map(member => member.principalId));
+    if (!members.has(actorId)) return null;
     const { rows } = await pool.query<Row>(exceptionSources + `
       SELECT p.*,coalesce(public.support_assignment_head($6,p.reference,p.witness),
         '{"status":"unknown","reason":"pending"}'::jsonb) AS assignment
       FROM (${queue}) p ORDER BY due,reference`, [...values, storeId]);
+    for (const row of rows) {
+      if (row.assignment?.status === 'assigned' && !members.has(row.assignment.ownerId)) {
+        row.assignment = { status: 'unknown', reason: 'unavailable' };
+      }
+    }
     return page(rows, { ...staff, actorId });
   } catch {
     // A failed assignment projection cannot switch the store to external tickets.

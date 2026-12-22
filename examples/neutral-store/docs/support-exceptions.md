@@ -72,9 +72,16 @@ With a configured roster, use `assignment.dueAt` for the effective deadline
 and `assignment.originalDueAt` for the first target. Neither a source update
 nor a transfer resets the clock. Where the opening is unknown, the clock
 starts at detection and the panel flags the unknown prior age. Scheduled
-checks assign the case to the supervisor if the owner loses access or
-the deadline passes, including when nobody claimed the case. The panel
-shows up to ten assignment history entries, newest first.
+checks assign the case to the supervisor each time an owner loses access.
+Until that check, the queue shows ownership as unknown. When the current
+deadline passes, the scheduler escalates once, even if nobody claimed the
+case. An extension sets a new deadline that can trigger another escalation.
+The panel shows up to ten assignment history entries, newest first.
+
+Securing stock ends the current assignment. If the same subscription
+returns to waiting for stock, refresh after the next scheduled check.
+The previous transfer expires. The new occurrence uses the stock wait's
+original opening time and may already be overdue.
 
 Refund review
 reads `payment_order_refund_review_orders()`, which computes a refund balance

@@ -12015,6 +12015,11 @@
             "name": "support_close_accounting_document_deliveries",
             "table": "public.accounting_document_deliveries",
             "sha256": "a489c962c3c77e2da800b81e1e300fab73e4fd41f655ffc0809ed6ea0542ea74"
+          },
+          {
+            "name": "support_close_subscription_stock_wait_cases",
+            "table": "public.subscription_stock_wait_cases",
+            "sha256": "9d1ac3032a2b5e40233191236e3c706c9f2e9138f00999a11140f8049c27f442"
           }
         ]
       }
@@ -18357,7 +18362,7 @@
     },
     {
       "path": "db/platform/migrations/20261219231811_support_assignments.sql",
-      "sha256": "c7d8eb79b27380cddea6d0e9d57c40cf3ca50cb56844a9cfdf9d969b1d54cbb1",
+      "sha256": "542c00770291761b0108d27611fa9ac42d9e37084b50c03ac7b7025624482193",
       "functions": [
         {
           "signature": "public.support_assignment_staff(text)",
@@ -18372,22 +18377,22 @@
         {
           "signature": "public.support_assignment_change(text,text,text,timestamptz,uuid,text,jsonb,timestamptz)",
           "beforeSha256": null,
-          "afterSha256": "889563db81ab04aca6dc42586c3cc2cab04eed5a4f4e6fde04680c130559143a"
+          "afterSha256": "d090ab0ffa73f91d9cda92532cff2d2a6959b923ec11519ca157bc80bc3c7e51"
         },
         {
           "signature": "public.support_assignment_open(text)",
           "beforeSha256": null,
-          "afterSha256": "67450364d0704211e6dd9ce017edbe4a97f6ed937862df869bcdd5d2a1dac95c"
+          "afterSha256": "9aff7be047701debb374a40fc8c5ff6c36db3c3d7af020787645bed248d0c861"
         },
         {
           "signature": "public.support_assignment_cleared(text,uuid)",
           "beforeSha256": null,
-          "afterSha256": "bfea3031279c42dab60a25e6bd9190c661d89a40f4a48b6218d63fb16135ac98"
+          "afterSha256": "5a2485cb585122e61790af2c596c058eb966e08b3fa9b30d61cad5722eb189da"
         },
         {
           "signature": "public.support_assignment_transition()",
           "beforeSha256": null,
-          "afterSha256": "93ec00af0dd90d8f7a57f779a0376d0be9831b0ca4a07fb89d442f8670956a83"
+          "afterSha256": "7c06a823ce13ffd944cc7c072265e11f21f84e0b6e0eb8fe6c5aed5dbf6c3d28"
         }
       ]
     }

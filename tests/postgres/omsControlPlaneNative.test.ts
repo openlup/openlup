@@ -654,6 +654,45 @@ it("support exception queue reads live owner cases across pages and operators", 
     VALUES($1,$2,$1,$3,'indeterminate',1000,'XTS','{}',now())`, [randomUUID(), "a".repeat(64), paymentId]);
   expect((await read(paymentScope)).items.find(item => item.kind === "payment")?.assignment)
     .toEqual({ status: "unknown", reason: "pending" });
+
+  const supervise = adminActions(supervisor);
+  // The same wait row can re-enter waiting after a secured reservation expires between polls.
+  const stockRow = async () => (await read({ scope: { kind: "subscription", id: stock.subscription_id } })).items[0]!;
+  const waiting = await stockRow();
+  if (waiting.assignment?.status !== "assigned") throw new Error("Missing stock assignment");
+  const wait = { reference: waiting.reference, occurrenceId: waiting.assignment.occurrenceId };
+  expect(await act("operator.exceptionsAssign", { ...wait, action: "claim", expectedRevision: 1 })).toMatchObject({ ok: true });
+  expect(await act("operator.exceptionsAssign", { ...wait, action: "transfer", recipientId: supervisor,
+    expectedRevision: 2 })).toMatchObject({ ok: true });
+  await owner.query("UPDATE public.subscription_stock_wait_cases SET state='stock_secured',stock_secured_at=now() WHERE renewal_operation_id=$1", [op]);
+  await owner.query("UPDATE public.subscription_stock_wait_cases SET state='waiting' WHERE renewal_operation_id=$1", [op]);
+  expect(await supervise("operator.exceptionsAssign", { ...wait, action: "accept", expectedRevision: 3 }))
+    .toMatchObject({ code: "support_assignment_stale" });
+  expect((await stockRow()).assignment).toEqual({ status: "unknown", reason: "pending" });
+  await reconcile("2026-08-04T21:00:00Z");
+  const reopened = (await stockRow()).assignment;
+  if (reopened?.status !== "assigned") throw new Error("Missing reopened stock assignment");
+  expect(reopened.occurrenceId).not.toBe(wait.occurrenceId);
+  expect(reopened).toMatchObject({ ownerId: operator, claimed: false, proposedId: null });
+
+  // The new occurrence can expire unattended and then again after an extension and handoff.
+  await reconcile(next.originalDueAt);
+  const expired = await assignment();
+  expect(expired).toMatchObject({ ownerId: supervisor, revision: next.revision + 1 });
+  const target = { reference: scoped.find(item => item.kind === "document")!.reference, occurrenceId: next.occurrenceId };
+  const extended = new Date(Math.max(Date.now(), Date.parse(next.originalDueAt)) + 3600000).toISOString();
+  expect(await supervise("operator.exceptionsAssign", { ...target, action: "extend", dueAt: extended,
+    reason: "Awaiting review", expectedRevision: expired.revision })).toMatchObject({ ok: true });
+  expect(await supervise("operator.exceptionsAssign", { ...target, action: "transfer", recipientId: operator,
+    expectedRevision: expired.revision + 1 })).toMatchObject({ ok: true });
+  expect(await act("operator.exceptionsAssign", { ...target, action: "accept", expectedRevision: expired.revision + 2 })).toMatchObject({ ok: true });
+  await reconcile(new Date(Date.parse(extended) - 1).toISOString());
+  expect(await assignment()).toMatchObject({ ownerId: operator, revision: expired.revision + 3, dueAt: extended });
+  await reconcile(extended);
+  await reconcile(extended);
+  expect(await assignment()).toMatchObject({ ownerId: supervisor, revision: expired.revision + 4, originalDueAt: next.originalDueAt,
+    dueAt: extended, history: expect.arrayContaining([expect.objectContaining({ revision: expired.revision + 4, action: "escalate", reason: "overdue" })]) });
+
   await owner.query("DELETE FROM public.support_assignment_roster WHERE store_id=$1", [storeId]);
   expect(await adminActions(operator,false)("operator.exceptionsList", { after: first.next })).toMatchObject({ ok: false, code: "operator_required" });
   expect(await act("operator.exceptionsList", { limit: 0 })).toMatchObject({ ok: false, code: "starter_input_invalid" });

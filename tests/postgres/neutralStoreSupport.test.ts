@@ -220,7 +220,7 @@ it('assigns support once, accepts a transfer and restores the original receipt a
   expect(first).toMatchObject({ ownerId: lead, claimed: false, revision: 1, ageUnknown: false });
   const { occurrenceId, originalDueAt } = first;
   const claim = { reference, occurrenceId, expectedRevision: 1, action: 'claim' };
-  const assign = (id: string, input: unknown, key = randomUUID()) => actions()['operator.exceptionsAssign']!(input, context(id, key));
+  const assign = (id: string, input: Record<string, unknown>, key = randomUUID()) => actions()['operator.exceptionsAssign']!(input, context(id, key));
   const results = await Promise.all([assign(operatorRef,claim),assign(peer,claim)]);
   expect(results.filter(result => result.ok)).toHaveLength(1);
   expect(results.find(result => !result.ok)).toMatchObject({ code: 'support_assignment_stale' });
@@ -247,8 +247,20 @@ it('assigns support once, accepts a transfer and restores the original receipt a
   expect(await assign(recipient, accept, key)).toMatchObject({ code: 'support_assignment_forbidden' });
   expect(await assign(lead, { ...accept, expectedRevision: 6 })).toMatchObject({ code: 'support_assignment_unavailable' });
 
+  expect(await read()).toEqual({ status: 'unknown', reason: 'unavailable' });
+  await run();
   await run();
   expect(await read()).toMatchObject({ ownerId: supervisor, revision: 7, escalated: true, originalDueAt });
+
+  // An earlier revocation cannot cover another ownership period on this occurrence.
+  expect(await assign(supervisor, { ...transfer, recipientId: winner, expectedRevision: 7 })).toMatchObject({ ok: true });
+  expect(await assign(winner, { ...accept, expectedRevision: 8 })).toMatchObject({ ok: true });
+  await invitations.remove({ actorPrincipalId: lead, targetPrincipalId: winner, reason: 'Left' });
+  expect(await read()).toEqual({ status: 'unknown', reason: 'unavailable' });
+  await run();
+  await run();
+  expect(await read()).toMatchObject({ ownerId: supervisor, revision: 10, occurrenceId, originalDueAt, dueAt,
+    history: expect.arrayContaining([7, 10].map(revision => expect.objectContaining({ action: 'escalate', reason: 'revoked', revision }))) });
   await owner.query('DELETE FROM public.support_assignment_roster WHERE store_id=$1', [config.id]);
 });
 
