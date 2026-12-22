@@ -314,10 +314,12 @@ export function validateCart(config: StoreConfig, input: unknown, phase: 'checko
 }
 
 export function bundleContents(card: BundleCard, choice: BundleChoice): readonly CartLine[] | undefined {
+  if (card.nativeVersions) return;
   const { contents } = card;
   if (!('groups' in contents)) return choice.choices ? undefined : contents;
   const items = choice.choices;
-  if (!items || items.some(item => !contents.groups.some(group => group.skus.includes(item.sku)))) return;
+  if (!items || items.some(item => !contents.groups.some(group => group.skus.includes(item.sku))
+    || contents.limits && item.quantity > (contents.limits[item.sku] ?? 0))) return;
   for (const group of contents.groups) {
     const count = items.reduce((sum, item) => group.skus.includes(item.sku) ? sum + item.quantity : sum, 0);
     if (count !== group.quantity) return;
