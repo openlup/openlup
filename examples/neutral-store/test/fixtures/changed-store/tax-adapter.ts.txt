@@ -20,7 +20,7 @@ export interface OwnedTaxQuoteAdapterOptions {
  * exclusive tax quotes, commits, and reversals on PostgreSQL.
  */
 // Local table with one flat state rate per registered state, for test orders only.
-// Real sales tax needs a provider (Stripe Tax); states without an entry here collect no tax.
+// Real sales tax needs a tax provider; states without an entry here collect no tax.
 export const localTestRatesBps = { CA: 725, NY: 888 } as const;
 export const taxQuoteAdapter: TaxCalculationPortV1 | undefined =
   createUsTaxLifecycleBridge({ config: selectConfiguration(), ratesBps: localTestRatesBps }).taxAdapter;

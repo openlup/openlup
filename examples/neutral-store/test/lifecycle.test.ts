@@ -317,8 +317,8 @@ test('physical findings precede Docker, bootstrap, runtime connection and key pr
         fix: 'Apply the owned configuration migration where needed and correct the entry from verified facts. If correcting the issuer changes the retained seed digest, use “Reset an interrupted first install” for an owner-approved rebuild of the disposable demonstration in the same Compose project. That procedure removes all data in the demo volume.',
         recheck,
       }],
-      ["selectConfiguration().subscriptionEditing.catalogue[1].physicalSize = 2147483648;", {
-        code: 'OPENLUP_E_STARTER_SYNTHETIC_PHYSICAL_SIZE_INVALID', path: 'subscriptionEditing.catalogue[].physicalSize', subject: config.subscriptionEditing.catalogue[1]!.sku,
+      ["selectConfiguration().subscriptionEditing.catalogue.at(-1).physicalSize = 2147483648;", {
+        code: 'OPENLUP_E_STARTER_SYNTHETIC_PHYSICAL_SIZE_INVALID', path: 'subscriptionEditing.catalogue[].physicalSize', subject: config.subscriptionEditing.catalogue.at(-1)!.sku,
         observed: 'The configured editor catalogue size was refused.',
         cause: 'The size must be a number of whole grams from 1 through 2147483647.',
         fix: 'Correct the affected `physicalSize` in `owned/subscription-editing.ts` to the verified supported whole-gram size.',

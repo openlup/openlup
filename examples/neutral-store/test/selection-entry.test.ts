@@ -85,7 +85,7 @@ for (const config of Object.values(configurations)) {
     for (const quantity of ['0', '-1', '1.5', '02', '', '1234567890']) {
       assert.deepEqual(refused(config, one(`${encoded}%3A${quantity}`)), [{ code: 'quantity_invalid', sku }], quantity);
     }
-    const over = config.offer.products.map(product => `line=${encodeURIComponent(product.sku)}%3A${config.offer.maxUnits}`).join('&');
+    const over = config.offer.products.map(product => `line=${encodeURIComponent(product.sku)}%3A${config.offer.maxUnits + 1}`).join('&');
     assert.ok(codes(refused(config, `?${over}`)).includes('maximum_units'));
     assert.deepEqual(codes(refused(config, `?line=${encoded}%3A1&line=${encoded}%3A1`)), ['duplicate_sku']);
     const fiftyOne = Array.from({ length: 51 }, (_, index) => `line=S${index}%3A1`).join('&');

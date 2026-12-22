@@ -565,7 +565,7 @@ test('refuses unsupported typed physical inputs before bootstrap, rules access o
     cases.push({ input, code: productCode, subject: input.offer.products[0]!.sku, path: 'offer.products[].physical' });
   }
   for (const value of [0, 1.5, '1', 2_147_483_648, Infinity, NaN]) {
-    const input = config(), product = input.subscriptionEditing.catalogue[1]!;
+    const input = config(), product = input.subscriptionEditing.catalogue.at(-1)!;
     Reflect.set(product, 'physicalSize', value);
     cases.push({ input, code: syntheticCode, subject: product.sku, path: 'subscriptionEditing.catalogue[].physicalSize' });
   }
