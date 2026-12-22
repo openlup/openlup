@@ -205,6 +205,7 @@ export const groupActivation = z.strictObject({
 });
 export const omsGetOrderDetailResult = adminCommerceOrderDetailResponseSchema.extend({
   order: adminCommerceOrderDetailResponseSchema.shape.order.extend({
+    activationPending: z.literal(true).optional(),
     activation: groupActivation.optional(),
     purchaseLines: purchaseLines.optional(),
     bundleComponents: z.array(z.strictObject({ lineKey: text, bundleLineKey: text, bundleCode: text, bundleIndex: count })).optional(),
@@ -338,6 +339,7 @@ export const recoveryPage = z.strictObject({
 });
 export const dunningListInput = z.strictObject({
   includeRecovery: z.boolean().optional(),
+  includePayment: z.boolean().optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
   locale,
@@ -353,6 +355,7 @@ export const dunningListResult = z.strictObject({
     attemptCount: minor.nullable(),
     automaticRetryLimit: count.optional(),
     retryEligible: z.boolean(),
+    originalPayment: z.strictObject({ orderId: uuid, amountMinor: minor, currency: bounded(3) }).optional(),
     updatedAt: date,
   })),
   totalCount: minor,

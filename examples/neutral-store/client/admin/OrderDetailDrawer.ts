@@ -244,6 +244,9 @@ export function OrderDetailDrawer({
         `${detail.shippingAddress.recipientName ?? ''}, ${detail.shippingAddress.line1 ?? ''}, ${detail.shippingAddress.postalCode ?? ''} ${detail.shippingAddress.city ?? ''}`,
       )
       : null,
+    detail.activationPending ? h('p', { role: 'status' }, detail.orderId, ' · ', pl
+      ? 'Opłacono. Nie pobieraj płatności ponownie. Sprawdź aktywację i warunki odnowienia przez ./lifecycle activation-gaps. Naprawa przez repair-activation wymaga osobnej zgody.'
+      : 'Already paid. Do not collect again. Check activation and renewal terms with ./lifecycle activation-gaps. A repair-activation action requires separate authorization.') : null,
     h(OrderEvidence, { detail, locale }),
     activation ? h('section', { 'data-testid': 'group-activation' },
       h('h4', null, pl ? 'Aktywacja subskrypcji' : 'Subscription activation'),

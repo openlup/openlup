@@ -1,3 +1,4 @@
+import { singleActivationPending } from './acquisition-predecessors.ts';
 import { renewalReview } from './renewal-review.ts';
 import type { Pool } from 'pg';
 import type { OperationInput, OperationValue } from '../shared/api.ts';
@@ -24,9 +25,7 @@ ${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id
   FROM public.commerce_orders o
   WHERE o.status IN ('paid','fulfillment_pending','fulfilled','refunded') AND (
     EXISTS (SELECT FROM public.subscription_purchase_group_links(o.id,NULL) g WHERE g.status IN ('pending','refund_required'))
-    OR (o.status<>'refunded' AND EXISTS (SELECT FROM public.subscription_activations a
-      WHERE a.order_id=o.id AND a.state='provisional')
-      AND NOT EXISTS (SELECT FROM public.subscription_purchase_group_links(o.id,NULL))))
+    OR ${singleActivationPending('$1')})
   UNION ALL
   SELECT 'delivery', f.id, f.updated_at, f.order_id, NULL, NULL, f.id::text
   FROM public.fulfillment_shipments f JOIN public.commerce_orders parent ON parent.id=f.order_id
@@ -73,21 +72,21 @@ ${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id
 function queue(staffed: boolean) {
   const deadlines = staffed
     ? `SELECT p.*, date_trunc('milliseconds', coalesce(a.due_at, p.due)) AS deadline
-       FROM projected p LEFT JOIN public.support_assignment_open($7) a USING(reference,witness)`
+       FROM projected p LEFT JOIN public.support_assignment_open($1) a USING(reference,witness)`
     : 'SELECT p.*, p.due AS deadline FROM projected p';
   return `
 SELECT * FROM (${deadlines}) ranked
-WHERE ($1::text IS NULL OR ($1='order' AND "orderId"=$2) OR ($1='customer' AND "customerId"=$2)
-  OR ($1='subscription' AND ("subscriptionId"=$2 OR EXISTS (
-    SELECT FROM public.subscription_purchase_group_links("orderId",$2) g WHERE g.order_id="orderId"))))
-AND ($3::timestamptz IS NULL OR (deadline,reference)>($3,$4::text))
-AND ($6::timestamptz IS NULL OR deadline <= $6)
-ORDER BY deadline,reference LIMIT $5`;
+WHERE ($2::text IS NULL OR ($2='order' AND "orderId"=$3) OR ($2='customer' AND "customerId"=$3)
+  OR ($2='subscription' AND ("subscriptionId"=$3 OR EXISTS (
+    SELECT FROM public.subscription_purchase_group_links("orderId",$3) g WHERE g.order_id="orderId"))))
+AND ($4::timestamptz IS NULL OR (deadline,reference)>($4,$5::text))
+AND ($7::timestamptz IS NULL OR deadline <= $7)
+ORDER BY deadline,reference LIMIT $6`;
 }
 
 export async function readExceptions(pool: Pool, { scope, after, dueThrough, limit = 25 }: OperationInput<'operator.exceptionsList'>,
   storeId: string, actorId: string): Promise<Page | null> {
-  const values = [scope?.kind, scope?.id, after?.dueAt, after?.reference, limit + 1, dueThrough];
+  const values = [storeId, scope?.kind, scope?.id, after?.dueAt, after?.reference, limit + 1, dueThrough];
   type Row = Omit<Item, 'dueAt' | 'evidenceAt'> & { deadline: Date; due: Date; evidence: Date; witness: string };
   const page = (rows: Row[], staff?: Page['staff']) => {
     const items = rows.slice(0, limit).map(({ deadline, due: _due, evidence, witness: _witness, ...row }) =>
@@ -102,9 +101,9 @@ export async function readExceptions(pool: Pool, { scope, after, dueThrough, lim
     const members = new Set(staff.members.map(member => member.principalId));
     if (!members.has(actorId)) return null;
     const { rows } = await pool.query<Row>(exceptionSources + `
-      SELECT p.*,coalesce(public.support_assignment_head($7,p.reference,p.witness),
+      SELECT p.*,coalesce(public.support_assignment_head($1,p.reference,p.witness),
         '{"status":"unknown","reason":"pending"}'::jsonb) AS assignment
-      FROM (${queue(true)}) p ORDER BY deadline,reference`, [...values, storeId]);
+      FROM (${queue(true)}) p ORDER BY deadline,reference`, values);
     for (const row of rows) {
       if (row.assignment?.status === 'assigned' && !members.has(row.assignment.ownerId)) {
         row.assignment = { status: 'unknown', reason: 'unavailable' };

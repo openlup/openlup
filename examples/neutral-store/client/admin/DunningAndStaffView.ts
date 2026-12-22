@@ -1,7 +1,7 @@
 import { createElement as h, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { isOperationValue, type OperationValue } from '../api.ts';
 import type { Locale } from '../../shared/locales.ts';
-import { callAdminOp, isAbortedResult } from './api.ts';
+import { callAdminOp, formatMinorMoney, isAbortedResult } from './api.ts';
 
 type DunningItem = OperationValue<'operator.dunningList'>['items'][number];
 type StaffItem = OperationValue<'operator.adminList'>['operators'][number];
@@ -20,7 +20,7 @@ export function DunningView({
   const [failed, setFailed] = useState(false);
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
-  const queuedAttempts = useRef(new Map<string, number | null>());
+  const queuedAttempts = useRef(new Map<string, number>());
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const mountedRef = useRef(true);
@@ -43,14 +43,19 @@ export function DunningView({
     }
     setFailed(false);
     setItems(null);
-    const res = await callAdminOp('operator.dunningList', { page, pageSize: 25, locale }, { signal: effective });
+    const res = await callAdminOp('operator.dunningList', { page, pageSize: 25, includePayment: true, locale }, { signal: effective });
     if (!mountedRef.current || isAbortedResult(res, effective)) return;
     if (!res.ok && res.code === 'operator_required') return onUnauthorized();
     if (!res.ok || !isOperationValue('operator.dunningList', res.value)) return setFailed(true);
     setTotal(res.value.totalCount);
-    setItems(res.value.items.map(item => queuedAttempts.current.get(item.operationId) === item.attemptCount
-      ? { ...item, state: 'retry_queued', issue: 'unresolved' as const, retryEligible: false, nextRetryAt: null }
-      : item));
+    setItems(res.value.items.map(item => {
+      // Only a stale offer to retry the same attempt needs masking. Keep fresh evidence visible.
+      if (queuedAttempts.current.get(item.operationId) === item.attemptCount
+        && item.retryEligible && item.state === 'retry_scheduled' && !item.netFixed)
+        return { ...item, state: 'retry_queued', issue: 'unresolved' as const, retryEligible: false, nextRetryAt: null };
+      queuedAttempts.current.delete(item.operationId);
+      return item;
+    }));
   }, [locale, onUnauthorized, page]);
 
   useEffect(() => {
@@ -75,7 +80,7 @@ export function DunningView({
       setMsg(pl ? 'Nie udało się potwierdzić wyniku.' : 'Could not confirm the retry outcome.');
     } else {
       if (res.value.queued) queuedAttempts.current.set(operationId, attemptCount);
-      setMsg(res.value.queued ? (pl ? 'Próbę zlecono. Płatność oczekuje.' : 'Retry queued. Payment pending.') : res.value.status);
+      setMsg(res.value.queued ? (pl ? 'Próbę zlecono. Sprawdź wynik na zamówieniu.' : 'Retry queued. Verify the result on the order.') : res.value.status);
     }
     await load();
   }
@@ -113,16 +118,23 @@ export function DunningView({
     failed ? h('div', null,
       h('p', { role: 'alert' }, pl ? 'Nie udało się pobrać odnowień.' : 'Could not load renewals.'),
       h('button', { type: 'button', onClick: () => void load() }, pl ? 'Spróbuj ponownie' : 'Try again')) : null,
+    items ? h('button', { type: 'button', disabled: busy, onClick: () => { setMsg(null); void load(); } },
+      pl ? 'Odśwież odnowienia' : 'Refresh renewals') : null,
     items?.length === 0 ? h('p', null, pl ? 'Brak odnowień do sprawdzenia.' : 'No renewals need attention.') : null,
     h('ul', null,
       items?.map(item => h('li', { key: item.operationId },
         `${item.customerEmail ?? item.subscriptionId} · ${states[item.state] ?? item.state} · ${item.failureCode ?? unknown} · `,
         `${pl ? 'próby' : 'attempts'}: ${item.attemptCount ?? unknown} · `,
         h('p', null, `${pl ? 'Numer odnowienia' : 'Renewal reference'} ${item.operationId}`),
+        item.originalPayment ? h('p', null,
+          pl ? 'Pierwotna kwota odnowienia' : 'Original renewal amount', ' · ',
+          formatMinorMoney(item.originalPayment.amountMinor, item.originalPayment.currency, locale), ' · ',
+          h('a', { href: '?order=' + item.originalPayment.orderId },
+            pl ? 'Sprawdź płatność w zamówieniu' : 'Inspect payment on the order')) : null,
         item.automaticRetryLimit && !item.netFixed && item.attemptCount
           ? h('p', null, pl ? `Limit automatycznych ponowień: ${item.automaticRetryLimit}.` : `Automatic retry limit: ${item.automaticRetryLimit}.`) : null,
         h('p', null, guidance(item)),
-        canRetry && item.retryEligible ? h('button', {
+        canRetry && item.retryEligible && !item.netFixed && item.issue !== 'unresolved' ? h('button', {
           type: 'button',
           disabled: busy,
           'data-testid': `dunning-retry-${item.operationId}`,

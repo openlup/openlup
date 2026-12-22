@@ -61,7 +61,7 @@ import type { EmailTransport } from '@openlup/platform/communications';
 import type { InvoiceProviderPort } from '@openlup/platform/invoicing/contracts';
 import type { CreateExclusiveQuoteResponse } from '@openlup/platform/commerce/server/native-checkout';
 import type { CreateQuoteResponse } from '@openlup/platform/pricing';
-import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, operatorPurchaseFacts, repairPaidActivation } from './acquisition-predecessors.ts';
+import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, operatorPurchaseFacts, repairPaidActivation, singleActivationPending } from './acquisition-predecessors.ts';
 import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type VerifiedActor } from './bindings.ts';
 import { referenceCardProvider, createUsTaxLifecycleBridge, matchesMixedPaymentScope, type UsTaxLifecycleBridge, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { composeReturnRefunds } from './return-refund.ts';
@@ -983,11 +983,12 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       store.readTracking([orderRef]),
       store.readStatusEvidence([orderRef]),
       store.readPaidActivationGaps([orderRef]),
-      pool.query(`SELECT g.cadence_days AS "cadenceDays",g.status
+      pool.query(`SELECT ${singleActivationPending('$4')} AS pending,
+        ARRAY(SELECT jsonb_build_object('cadenceDays',g.cadence_days,'status',g.status)
+          FROM public.subscription_purchase_group_links(o.id,NULL) g ORDER BY g.cadence_days) AS groups
         FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id
-        CROSS JOIN LATERAL public.subscription_purchase_group_links(o.id,NULL) g
-        WHERE o.id=$1 AND c.id=$2 AND c.principal_id=$3 ORDER BY g.cadence_days`,
-      [orderRef, context.actor.customerRef, context.actor.principalRef]),
+        WHERE o.id=$1 AND c.id=$2 AND c.principal_id=$3`,
+      [orderRef, context.actor.customerRef, context.actor.principalRef, context.config.id]),
       readOrderRefundDetail(pool, orderRef),
     ]);
     const currency = String(order.currency);
@@ -1017,7 +1018,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         fulfillmentStatus: fulfillment?.status ?? null,
         ...(Array.isArray(order.purchase_lines) ? { purchaseLines: order.purchase_lines } : {}),
         ...refundDetail,
-        groups: groups.rows, parcels, fulfillment,
+        ...(groups.rows[0]?.pending ? { activationPending: true } : {}),
+        groups: groups.rows[0]?.groups ?? [], parcels, fulfillment,
         shippingDiscount: { amountMinor: order.shipping_discount_cents, currency },
         total: { amountMinor: Number(order.total_cents ?? 0), currency },
         ...(typeof order.subtotal_cents === 'number' ? { subtotal: { amountMinor: order.subtotal_cents, currency } } : {}),

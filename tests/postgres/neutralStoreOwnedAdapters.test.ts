@@ -1261,9 +1261,52 @@ it('retains the verified channel and one consent through a promotional purchase,
     await blocker.query('ROLLBACK');
     blocker.release();
   }
-  const restart = await startOwnedApp(promo.id, endpoint, keyring);
-  expect(await deliver(restart)).toBe(200);
-  expect(await deliver(restart, { ...captured, id: 'evt_promo_redelivered', createdAt: new Date().toISOString() })).toBe(200);
+  // The original charge is settled, but the terms write failed after activation.
+  // Read through the installed account and operator boundaries without retrying payment.
+  const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
+  const { composeNativeBindings } = await installed('host/native-composition.ts');
+  const { composeAdminPortalActions } = await installed('host/admin-composition.ts');
+  const { listPaidActivationGaps } = await installed('host/acquisition-predecessors.ts');
+  const { orderDetailResult } = await installed('shared/account-operation-schemas.ts');
+  const { omsGetOrderDetailResult } = await installed('shared/operator-operation-schemas.ts');
+  const { orderFacts } = await installed('shared/account-client.ts');
+  const principalRef = randomUUID(), operatorRef = randomUUID();
+  await owner.query('INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)', [principalRef,request.email]);
+  const { rows: [client] } = await owner.query(`UPDATE public.clients SET principal_id=$2
+    WHERE id=(SELECT client_id FROM public.commerce_orders WHERE id=$1) RETURNING id`, [orderId,principalRef]);
+  const runtime = new Pool({ connectionString: promoStore.runtimeConnection });
+  const host = await composeNativeBindings(promoStore.runtimeConnection, { secureCookies: false, originFor: () => null },
+    promo, { current: randomUUID() }, undefined, { captureDirectory: join(scratch, 'promo-mail') });
+  const admin = composeAdminPortalActions({ pool: runtime, authorizeOperator: async () => true });
+  const customer = { config: promo, actor: { principalRef, customerRef: client.id }, commandKey: randomUUID() };
+  const operator = { config: promo, actor: { operatorRef }, commandKey: randomUUID() };
+  const detail = { orderRef: orderId, locale: 'en' };
+  const queue = { scope: { kind: 'order', id: orderId } };
+  const observe = async (pending: boolean) => {
+    const buyer = orderDetailResult.parse((await host.actions['account.orderDetail'](detail, customer)).value).order;
+    const oms = omsGetOrderDetailResult.parse((await admin['operator.omsGetOrderDetail']({ orderId }, operator)).value).order;
+    for (const panel of [buyer, oms]) expect(panel.activationPending).toBe(pending ? true : undefined);
+    expect(orderFacts(buyer,'en').some((row: string) => row.includes(String(orderId)) && row.includes('Do not pay again'))).toBe(pending);
+    const cases = (await admin['operator.exceptionsList'](queue, operator)).value.items;
+    expect(cases.filter((item: { kind: string }) => item.kind === 'activation').map((item: { reference: string }) => item.reference))
+      .toEqual(pending ? ['activation:' + orderId] : []);
+    const { gaps } = await listPaidActivationGaps(runtime, promo);
+    expect(gaps.map((gap: { operation: string }) => gap.operation)).toEqual(pending ? ['renewal_attachment'] : []);
+  };
+  try {
+    expect(await host.actions['account.orderDetail'](detail, { ...customer, actor: { ...customer.actor, principalRef: randomUUID() } }))
+      .toMatchObject({ ok: false, code: 'starter_order_not_found' });
+    expect(await admin['operator.omsGetOrderDetail']({ orderId }, customer)).toMatchObject({ ok: false, code: 'operator_required' });
+    expect(await admin['operator.exceptionsList'](queue, customer)).toMatchObject({ ok: false, code: 'operator_required' });
+    await observe(true);
+    const restart = await startOwnedApp(promo.id, endpoint, keyring);
+    expect(await deliver(restart)).toBe(200);
+    expect(await deliver(restart, { ...captured, id: 'evt_promo_redelivered', createdAt: new Date().toISOString() })).toBe(200);
+    await observe(false);
+  } finally {
+    await host.close();
+    await runtime.end();
+  }
   const attached = await owner.query(`SELECT t.settlement_channel_key, a.disclosure_version, a.rendered_disclosure, s.cadence_days
     FROM public.subscription_activations s JOIN public.subscription_renewal_terms t USING (subscription_id)
     JOIN public.subscription_terms_acceptances a ON a.order_id=s.order_id AND a.subscription_id=s.subscription_id
@@ -2023,9 +2066,10 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
               expect(result).toMatchObject({ ok: true, value: { order: { activation: { groups,
                 payment: { amountMinor: capture.amount, currency: 'USD', intentId: capture.metadata.paymentIntentId,
                   events: [{ outcome: 'captured' }] } } } } });
-              expect(await host.actions['account.orderDetail']({ orderRef: orderId, locale: 'en' },
-                { config, actor: { ...actor, principalRef, customerRef: client.id }, commandKey: randomUUID() }))
-                .toMatchObject({ ok: true, value: { order: { groups } } });
+              const buyer = await host.actions['account.orderDetail']({ orderRef: orderId, locale: 'en' },
+                { config, actor: { ...actor, principalRef, customerRef: client.id }, commandKey: randomUUID() });
+              expect(buyer).toMatchObject({ ok: true, value: { order: { groups } } });
+              for (const panel of [buyer, result]) expect(panel.value.order).not.toHaveProperty('activationPending');
               return omsGetOrderDetailResult.parse(result.value).order;
             };
             const start = await read('pending');
