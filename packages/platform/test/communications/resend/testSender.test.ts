@@ -38,6 +38,8 @@ describe("the ready test sender", () => {
     ["a production decision", {}, { mode: "production", environmentTag: "production" }],
     ["a sink decision", {}, { mode: "sandbox_sink" }],
     ["a production tag", {}, { environmentTag: "production" }],
+    ["a decision without a reason", {}, { reason: undefined }],
+    ["a decision without a credential", {}, { credential: undefined }],
     ["two addresses in one", { to: `${approved},buyer@example.test` }, {}],
   ] as const)("makes no request for %s", async (_name, changedMessage, changedDecision) => {
     const request = accepted();
@@ -66,7 +68,26 @@ describe("the ready test sender", () => {
       expect(result.outcome).toMatchObject({ ok: false, httpStatus: 401 });
       expect(JSON.stringify(result)).not.toContain(credential);
     }
+    expect(JSON.stringify(await send(async () => Response.json({ id: `msg_${credential}` }, { status: 202 })))).not.toContain(credential);
     expect(JSON.stringify(await send(async () => { throw new Error(`refused ${credential}`); }))).not.toContain(credential);
+  });
+
+  it("ignores a decision that replaces itself when it is awaited, and one whose reason repeats the key", async () => {
+    const request = accepted();
+    const sender = createTestEmailSender({ settings, fetch: request });
+    const other = { ...decision, mode: "sandbox_sink", recipient: "other@example.test" };
+    await sender.sendTest(message, Object.assign({ ...decision }, { then: (resolve: (value: unknown) => void) => { resolve(other); } }));
+    expect(JSON.parse(String(request.mock.calls[0]![1]!.body))).toMatchObject({ to: [approved] });
+    const repeated = await sender.sendTest(message, { ...decision, reason: key });
+    expect(repeated.outcome.ok).toBe(false);
+    expect(JSON.stringify(repeated)).not.toContain(key);
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a provider error code that has nothing to do with the key", async () => {
+    const result = await createTestEmailSender({ settings, fetch: async () => Response.json({ code: "whsec_missing", message: "x" }, { status: 400 }) })
+      .sendTest(message, decision);
+    expect(result.outcome).toMatchObject({ providerErrorCode: "whsec_missing" });
   });
 
   it.each([undefined, "capture", "disabled"])("needs no credential and sends nothing in %s mode", async mode => {
@@ -88,7 +109,8 @@ describe("the ready test sender", () => {
     const missing = refusal({ OPENLUP_EMAIL_FROM: undefined, OPENLUP_EMAIL_TEST_RECIPIENT: "", OPENLUP_EMAIL_API_KEY: undefined });
     expect(missing.problems).toMatchObject(Object.keys(wrong).map(setting => ({ setting, observed: "missing" })));
     expect(missing.message).toMatch(/Cause: .+\nFix: .+\nRecheck: /su);
-    for (const address of ["tester@example..test", "tester@-example.test", "tester@.test", "a..b@example.test", ".a@example.test"]) {
+    for (const address of ["tester@example..test", "tester@-example.test", "tester@.test", "a..b@example.test", ".a@example.test",
+      `${"a".repeat(65)}@example.test`, `a@${"b".repeat(64)}.test`]) {
       expect(refusal({ OPENLUP_EMAIL_FROM: address, OPENLUP_EMAIL_TEST_RECIPIENT: address }).problems).toMatchObject([
         { setting: "OPENLUP_EMAIL_FROM", observed: "malformed" }, { setting: "OPENLUP_EMAIL_TEST_RECIPIENT", observed: "malformed" }]);
     }

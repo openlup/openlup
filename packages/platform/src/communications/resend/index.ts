@@ -19,7 +19,8 @@ export function createResendTransport(input: {
   });
 }
 
-const mailbox = (value: string) => /^[a-z0-9_%+-]+(?:\.[a-z0-9_%+-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/iu.test(value);
+const mailbox = (value: string) => value.length <= 254
+  && /^(?=[^@]{1,64}@)[a-z0-9_%+-]+(?:\.[a-z0-9_%+-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/iu.test(value);
 const mailboxCause = "Test mode sends real email, so it needs one plain address here.";
 
 /**
@@ -52,8 +53,11 @@ function testSender(approved: string | null, request: typeof fetch | undefined):
       // The caller still owns both objects. Check and send one copy, so that no later change can reach the request.
       const message = { ...callerMessage, ...(callerMessage.attachments
         ? { attachments: callerMessage.attachments.map(attachment => ({ ...attachment })) } : {}) };
-      const decision = { ...callerDecision };
-      const permitted = approved !== null && decision.mode === "sandbox_direct" && decision.environmentTag === "non_production"
+      // Named fields only: any other property of the caller's object could still act when the policy result is awaited.
+      const { mode, reason, intendedRecipient, recipient, credential, environmentTag } = callerDecision;
+      const decision: EmailEgressContext = { mode, reason, intendedRecipient, recipient, credential, environmentTag };
+      const permitted = approved !== null && typeof reason === "string" && typeof credential === "string"
+        && !withoutKey(reason, credential).includes(REDACTED) && decision.mode === "sandbox_direct" && decision.environmentTag === "non_production"
         && [message.to, decision.recipient, decision.intendedRecipient].every(recipient => recipient === approved);
       return createResendTransport({
         policy: () => permitted ? decision : { mode: "blocked", reason: "test_recipient_refused" },
@@ -78,9 +82,15 @@ function truncate(value: string, max: number): string {
   return value.length > max ? `${value.slice(0, max - 1)}...` : value;
 }
 
-function redactSensitiveText(value: string, credential: string): string {
+const REDACTED = "[redacted]";
+/** The provider can repeat the key of the request in any text it returns. */
+function withoutKey(value: string, credential: string): string {
   const key = credential.trim();
-  return (key ? value.replaceAll(key, "[redacted]") : value)
+  return key ? value.replaceAll(key, REDACTED) : value;
+}
+
+function redactSensitiveText(value: string, credential: string): string {
+  return withoutKey(value, credential)
     .replace(BEARER_TOKEN_PATTERN, "Bearer [redacted]")
     .replace(RESEND_KEY_PATTERN, "[redacted]")
     .replace(WEBHOOK_SECRET_PATTERN, "[redacted]")
@@ -92,7 +102,7 @@ function sanitizeProviderText(value: string, credential: string): string {
 }
 
 function sanitizeProviderCode(value: string, credential: string): string {
-  return truncate(redactSensitiveText(value, credential).replace(/[^A-Za-z0-9._:-]/g, "_"), PROVIDER_ERROR_CODE_MAX);
+  return truncate(withoutKey(value, credential).replace(/[^A-Za-z0-9._:-]/g, "_"), PROVIDER_ERROR_CODE_MAX);
 }
 
 interface RequestAbortScope {
@@ -308,7 +318,7 @@ async function postResendEmail(
         providerResponse: providerErrorResponse(body, res.status, context.credential),
       };
     }
-    const id = typeof body.id === "string" ? body.id : null;
+    const id = typeof body.id === "string" ? withoutKey(body.id, context.credential) : null;
     return {
       outcome: {
         ok: true,
