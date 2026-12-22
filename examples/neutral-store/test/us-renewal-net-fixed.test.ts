@@ -21,6 +21,7 @@ import type {
 } from '@openlup/platform/subscriptions/contracts';
 import type { Pool } from 'pg';
 import { formatRenewalReceiptEmail } from '../host/paid-mail.ts';
+import { offerCapabilities } from '../host/offer-capabilities.ts';
 import { composePurchaseCapabilities } from '../host/purchase-composition.ts';
 import { resolveOrderDestinationSubdivision, resolveSubscriptionDestinationForTax, validateSubdivisionCode } from '../host/us-exclusive-tax.ts';
 import { configurations } from '../owned/store.config.ts';
@@ -606,6 +607,12 @@ test('createNativeRetryDriver filters out and skips net_fixed retry rows without
     taxEvidenceDigest: 'a'.repeat(64),
   });
   const encodedSnapshot = codec.encode(taxed);
+  const config = structuredClone(primaryConfig);
+  config.purchase.taxBasis = 'tax_exclusive';
+  config.renewal.enabled = true;
+  const { recovery } = offerCapabilities(config);
+  assert.equal(recovery.eligibility, 'manual');
+  assert.equal(recovery.reason, 'net_fixed_excluded');
   let seenSql = '';
   let txCalls = 0;
   let executeCalls = 0;
