@@ -67,7 +67,7 @@ export const PUBLIC_EXECUTION_ENTRYPOINTS = [
   "scripts/ci-image-mirror.mjs",
   "scripts/generate-owned-client-template.mjs",
   "scripts/starter-browser-ci.mjs",
-  "scripts/affected-tests.mjs", "scripts/ci-receipt-rerun.mjs", "scripts/ci-test-scope.mjs", "scripts/ci-vitest-shard.mjs", "scripts/verify-local.mjs",
+  "scripts/affected-tests.mjs", "scripts/ci-receipt-rerun.mjs", "scripts/ci-test-scope.mjs", "scripts/ci-timing-readout.mjs", "scripts/ci-vitest-duration-reporter.mjs", "scripts/ci-vitest-shard.mjs", "scripts/verify-local.mjs",
   "scripts/check-client-secret-boundary.ts", "scripts/dco-signoff-check.ts",
   "scripts/oss-published-tree-check.test.ts", "scripts/oss-published-tree-check.ts", "scripts/oss-reference-prerender.ts",
   "scripts/packages/package-release.ts", "scripts/packages/packages-check.ts", "scripts/packages/release-bump.ts",

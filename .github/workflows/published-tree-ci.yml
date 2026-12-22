@@ -738,7 +738,16 @@ jobs:
           OPENLUP_VITEST_EXCLUDE_FILE: ${{ github.workspace }}/.context/scratch/ci-test-exclude.txt
           OPENLUP_PGTAP_DEB_CACHE: ${{ github.workspace }}/.context/scratch/cache/pgtap-debs
           OPENLUP_NEUTRALITY_SEED_DIR: ${{ runner.temp }}/openlup-cache/neutrality-v1
+          OPENLUP_VITEST_DURATION_REPORT: ${{ github.workspace }}/.context/scratch/vitest-durations-${{ matrix.shard }}.json
         run: node scripts/ci-vitest-shard.mjs --shard ${{ matrix.shard }} --total 10 --plan .context/scratch/ci-vitest-shard-plan.json --skip-pretest
+      - name: Upload shard Vitest duration telemetry
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vitest-durations-${{ matrix.shard }}
+          path: .context/scratch/vitest-durations-${{ matrix.shard }}.json
+          if-no-files-found: ignore
+          retention-days: 14
 
   test:
     name: test

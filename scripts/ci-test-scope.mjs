@@ -32,6 +32,7 @@ export const NON_BAILOUT_SCRIPTS = [
   'scripts/public-ci-reuse.mjs',
   'scripts/merge-queue-check-arm.mjs',
   'scripts/ci-receipt-rerun.mjs',
+  'scripts/ci-timing-readout.mjs',
   'scripts/agent-review-queue.mjs',
   'scripts/agent-review-queue-planner.mjs',
   'scripts/merge-queue-churn.mjs',
