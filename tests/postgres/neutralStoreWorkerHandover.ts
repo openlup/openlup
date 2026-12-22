@@ -67,7 +67,7 @@ export async function proveWorkerHandover({ owner, app, base, orderRef, amountMi
     if (lastSuccess) args.push('--as-of', new Date(lastSuccess.getTime() + ageSeconds * 1000).toISOString());
     const result = spawnSync(process.execPath, [join(app, 'node_modules/.bin/openlup'), ...args], {
       cwd: app, encoding: 'utf8', timeout: 15_000,
-      env: { ...process.env, FIXTURE_RENEWAL_SUCCESS: lastSuccess?.toISOString() },
+      env: { FIXTURE_RENEWAL_SUCCESS: lastSuccess?.toISOString() },
     });
     expect(result.status).toBe(expectedExit);
     return JSON.parse(result.stdout);
