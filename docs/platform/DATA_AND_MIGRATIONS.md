@@ -2756,6 +2756,16 @@ Inspect the original payment and reconcile missing or conflicting evidence
 through the payment owner before trying a new price. Never change account
 qualification to work around an unresolved payment.
 
+[Returned value](../../db/platform/migrations/20261219231822_refund_price_guard.sql)
+has a separate proof for an existing single-item gross test capture with
+frozen V2 positions. Trace each refund from its request through the signed
+event and transition to its item or shipping position and the remaining
+balance. A return decision alone cannot reduce the balance. For missing
+positions, a dispute or an unsettled reversal, ask the payments operator to
+reconcile the original requests and provider events before reviewing prices
+again. Never issue another refund to clear a price check. This read does
+not enable new external V2 checkout.
+
 A sandbox renewal can pass with the original gross agreement and a
 `native.purchase-renewal.v2` snapshot. The guard checks the activation,
 registered authorization, frozen lines and shipping, paid cycle, settlement
