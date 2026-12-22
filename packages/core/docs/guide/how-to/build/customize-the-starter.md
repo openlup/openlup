@@ -137,6 +137,8 @@ owns their defaults. Stop with Ctrl-C before reusing the port. Use the
 Keep the project name, port, Compose files and private state with the original
 directory. Use a single local Docker host and user. Lifecycle commands share
 locks under `/tmp` on that host. Avoid concurrent manual Docker operations.
+After an interruption, wait for any active lifecycle commands to finish and
+retry from the same directory. Leave the lock directories in place.
 
 The managed starter uses `compose.yaml` and at most one local Compose override,
 such as `compose.override.yaml`. To select files explicitly on a POSIX host,

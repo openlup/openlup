@@ -212,15 +212,18 @@ async function lockProjectOperation(project) {
   }
   try {
     while (true) {
-      try { await checkDirectory(lock); }
-      catch (error) {
-        if (error.code !== 'ENOENT') throw error;
+      let entries;
+      try {
+        await checkDirectory(lock);
+        entries = await readdir(lock);
+      } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      // A release can stop after unlinking its marker. POSIX rename also
+      // replaces an empty directory atomically, but never another owner.
+      if (!entries?.length) {
         try { await rename(pending, lock); return () => release(owner); }
         catch (error) { if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error; }
         continue;
       }
-      const entries = await readdir(lock).catch(error => error.code === 'ENOENT' ? undefined : Promise.reject(error));
-      if (!entries) continue;
       const [name] = entries;
       const pid = Number(/^([1-9][0-9]*)-[a-zA-Z0-9]{6}$/u.exec(name)?.[1]);
       if (entries.length !== 1 || !(pid > 0 && pid <= 2147483647)) throw busy();
@@ -431,11 +434,13 @@ async function checkListener(compose, port) {
   const options = { cwd: root, env: compose.env, encoding: 'utf8' };
   if (occupied) {
     const { stdout, status } = spawnSync('docker', [...compose.args, 'port', 'application', String(port)], options);
-    if (status !== 0 || stdout?.trim() !== '127.0.0.1:' + port)
+    if (status !== 0 || stdout?.trim() !== '127.0.0.1:' + port) {
+      process.stderr.write('Cannot bind 127.0.0.1:' + port + ': address already in use.\n');
       throw refusal('starter_installation_failed', '/installation', 'The loopback port ' + port + ' is already in use.',
         'This project cannot publish the selected application port.',
         'Set OPENLUP_STARTER_PORT to a free port and check the configured public origin.',
         'Run `./lifecycle up --json` again.');
+    }
   }
 
   return occupied;

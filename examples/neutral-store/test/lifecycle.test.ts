@@ -14,7 +14,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { composeFixture } from './compose-fixture.ts';
 import { catalogueUpgradeFixture } from './catalogue-upgrade-fixture.ts';
 import { childScope, childTestTimeoutMs } from './child-signal.ts';
-import { prepareRuntimeHandoff } from '../host/runtime-database.ts';
 import { configurations, selectConfiguration } from '../owned/store.config.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -30,12 +29,13 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
   mkdirSync(scratch, { recursive: true });
   const app = mkdtempSync(join(scratch, 'lifecycle-transport-'));
   const home = mkdtempSync(join(realpathSync(tmpdir()), 'lifecycle-home-'));
+  const project = 'transport-' + randomUUID();
   const env = { ...processEnv, HOME: home, PATH: [app, dirname(process.execPath), '/usr/bin', '/bin', processEnv.PATH ?? ''].join(delimiter) };
   const observed = 'The rules file is absent for 1 adopter packs. é\n\r\t' + 'x'.repeat(500);
   const summary = { id: 'example:pack', version: 1, outcome: 'installed', types: [{ key: 'example:item', version: 2_147_483_647 }], taxClasses: ['example:standard'] };
   const accepted = { formatVersion: 1, configuration: 'coffee', exitCode: 0, state: 'satisfied', packs: [summary], findings: [] };
   try {
-    for (const path of ['compose.yaml', 'lifecycle', 'lifecycle.mjs', 'browser-groups.mjs', 'lifecycle-refusals.mjs',
+    for (const path of ['lifecycle', 'lifecycle.mjs', 'compose.yaml', 'browser-groups.mjs', 'lifecycle-refusals.mjs',
       'host/healthcheck.ts', 'host/runtime-database.ts', 'installation/refusals.ts', 'shared/refusals.ts', 'shared/seed-physical.ts', 'shared/action-path.ts', 'shared/config.ts']) {
       mkdirSync(join(app, path, '..'), { recursive: true });
       cpSync(join(root, path), join(app, path));
@@ -81,7 +81,7 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
       appendFileSync('calls', JSON.stringify(args) + '\\n');
       const call = args[3] === '--project-name' ? args[5] : args[3];
       if (call === 'config') {
-        const fixture = ${JSON.stringify(composeFixture('transport', 'workspace'))};
+        const fixture = ${JSON.stringify(composeFixture(project, 'workspace'))};
         for (const volume of Object.values(fixture.volumes)) volume.labels['com.openlup.starter.workspace'] = env.OPENLUP_STARTER_WORKSPACE;
         process.stdout.write(JSON.stringify(fixture));
       }
@@ -130,11 +130,11 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
       assert.equal(existsSync(join(app, '.context/compose-project')), false);
     }
     const refusal = up('refusal');
-    assert.deepEqual(refusal.calls[4], ['compose', '-f', 'compose.yaml', '--project-name', 'transport', 'run', '--rm', '--no-deps', '-T', 'installation',
+    assert.deepEqual(refusal.calls[4], ['compose', '-f', 'compose.yaml', '--project-name', project, 'run', '--rm', '--no-deps', '-T', 'installation',
       'node', 'lifecycle.mjs', 'install', '--configuration', 'coffee', '--json']);
     assert.deepEqual(refusal.calls.slice(0, 2), [
       ['compose', '-f', 'compose.yaml', 'config', '--no-env-resolution', '--format', 'json'],
-      ['compose', '-f', 'compose.yaml', '--project-name', 'transport', 'config', '--no-env-resolution', '--format', 'json'],
+      ['compose', '-f', 'compose.yaml', '--project-name', project, 'config', '--no-env-resolution', '--format', 'json'],
     ]);
     assert.match(refusal.run.stderr, /compose progress/u);
     assert.doesNotMatch(refusal.run.stderr, /installer progress/u);
@@ -1297,15 +1297,17 @@ test('installed catalogue jobs isolate requests, fence heartbeat failures and dr
     }
   });
 
-async function witnessFreshDatabase(app: string, scratch: string, project: string, env: NodeJS.ProcessEnv) {
+async function witnessFreshDatabase(app: string, scratch: string, env: NodeJS.ProcessEnv) {
+  // The direct database probe runs outside lifecycle ownership. Its containers
+  // and volumes must be separate from the installed application.
+  const project = 'starter-init-' + randomUUID();
   const hook = join(scratch, 'hold-init.sh'), override = join(scratch, 'hold-init.json');
   writeFileSync(hook, '#!/bin/sh\nset -eu\ntouch /tmp/starter-init-ready\nwhile [ ! -e /tmp/starter-init-release ]; do sleep 0.1; done\n', { mode: 0o755 });
   writeFileSync(override, JSON.stringify({ services: { database: { volumes: [
     { type: 'bind', source: hook, target: '/docker-entrypoint-initdb.d/10-starter-hold.sh', read_only: true },
   ] } } }));
-  const handoff = prepareRuntimeHandoff(project, [app]);
   const compose = (args: string[]) => spawnSync('docker', ['compose', '--project-name', project, '-f', 'compose.yaml', '-f', override, ...args],
-    { cwd: app, env: { ...env, ...handoff.environment, LC_ALL: 'C' }, encoding: 'utf8', timeout: 60_000 });
+    { cwd: app, env: { ...env, COMPOSE_PROJECT_NAME: project, OPENLUP_STARTER_PREFLIGHT_HANDOFF: '/dev/null', LC_ALL: 'C' }, encoding: 'utf8', timeout: 60_000 });
   const checked = (...args: string[]) => {
     const result = compose(args);
     assert.equal(result.status, 0, `Fresh PostgreSQL witness failed at ${args.slice(0, 3).join(' ')}`);
@@ -1363,7 +1365,7 @@ async function witnessFreshDatabase(app: string, scratch: string, project: strin
     assert.equal(sql('select system_identifier from pg_control_system()'), system);
     assert.equal(sql('select type, database, user_name, address, netmask, auth_method, options, error from pg_hba_file_rules order by line_number'), rules);
     console.log('Fresh PostgreSQL crash recovery with the stock deny-only fallback PASS');
-  } finally { handoff.cleanup(); }
+  } finally { checked('down', '--volumes'); }
 }
 
 test('up_json_installed_starter_recipe', { skip: !recipeApp, timeout: 600_000 }, async () => {
@@ -1402,7 +1404,7 @@ test('up_json_installed_starter_recipe', { skip: !recipeApp, timeout: 600_000 },
     run(process.execPath, ['--test', 'owned/catalogue-rules.test.cjs']);
     assert.equal(oneLine(run('npm', ['run', '--silent', 'catalogue:check:source'])).state, 'satisfied');
     run('npm', ['run', 'typecheck']);
-    if (existsSync(join(app, 'host/runtime-database.ts'))) await witnessFreshDatabase(app, scratch, project, env);
+    if (existsSync(join(app, 'host/runtime-database.ts'))) await witnessFreshDatabase(app, scratch, env);
     const heldRules = join(scratch, 'catalogue-rules.cjs');
     renameSync(rules, heldRules);
     let refused;

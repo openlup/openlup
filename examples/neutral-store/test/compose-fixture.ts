@@ -7,9 +7,9 @@ export function composeFixture(project: string, workspace: string, alternate = f
   return {
     name: project,
     volumes: {
-      database: volume(alternate ? 'alternative_database' : project + '_database'),
-      'installation-socket': volume(alternate ? 'alternative_socket' : project + '_installation-socket'),
-      'catalogue-builds': volume(alternate ? 'alternative_publication' : project + '_catalogue-builds'),
+      database: volume(alternate ? project + '_alternative_database' : project + '_database'),
+      'installation-socket': volume(alternate ? project + '_alternative_socket' : project + '_installation-socket'),
+      'catalogue-builds': volume(alternate ? project + '_alternative_publication' : project + '_catalogue-builds'),
     },
     services: {
       database: { volumes: [mount('database', '/var/lib/postgresql/data'), socket] },
