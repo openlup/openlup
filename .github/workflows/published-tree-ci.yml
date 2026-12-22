@@ -506,9 +506,13 @@ jobs:
         run: node --experimental-strip-types scripts/starter-browser-ci.mjs --manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --groups "$BROWSER_GROUPS"
 
   install-fixture:
-    name: install-fixture
+    name: install-fixture (${{ matrix.part }})
     if: ${{ !cancelled() && needs.install-pack.result == 'success' && needs.install-pack.outputs.run_browser != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
     needs: [install-pack]
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [managed, owned]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     permissions:
@@ -537,7 +541,9 @@ jobs:
           name: install-packages
           path: ${{ runner.temp }}/package-gates
       - name: Starter fixture storefront proof
-        run: node --experimental-strip-types scripts/starter-browser-ci.mjs --manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --tier fixture
+        env:
+          FIXTURE_PART: ${{ matrix.part }}
+        run: node --experimental-strip-types scripts/starter-browser-ci.mjs --manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --tier fixture --fixture-part "$FIXTURE_PART"
 
   # Advisory: the lookup smoke matrix against an empty consumer of the shared cold pack. It is not a required context.
   # Hermetic: no secrets, read-only permissions, and no network after npm ci from the lockfile except one

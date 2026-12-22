@@ -1,5 +1,8 @@
 import type { imageIo } from './ci-image-pull.mjs';
-export interface BrowserOptions { manifest: string; commit: string; localImage?: string }
+export const FIXTURE_PARTS: readonly ['managed', 'owned'];
+export type FixturePart = (typeof FIXTURE_PARTS)[number];
+export const FIXTURE_PART_PHASES: Readonly<Record<FixturePart, readonly string[]>>;
+export interface BrowserOptions { manifest: string; commit: string; localImage?: string; tier?: 'fixture'; fixturePart?: 'all' | FixturePart }
 export function parseArguments(args: string[]): BrowserOptions;
 export function resolveBrowserImage(io?: typeof imageIo, localImage?: string): Promise<string>;
 export function withCleanup<T>(work: (defer: (release: () => unknown | Promise<unknown>) => void) => Promise<T>): Promise<T>;
