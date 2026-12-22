@@ -110,8 +110,12 @@ it.each(['succeeded', 'declined'] as const)('verifies retained sandbox renewals 
     retryFaults.push(
       ['missing retry preparation', `DELETE FROM public.subscription_retry_receipts WHERE kind='prepare'
         AND obligation_id=(SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1)`],
-      ['sibling retry preparation', `UPDATE public.subscription_retry_receipts SET input=(
+      ['sibling retry input', `UPDATE public.subscription_retry_receipts SET input=(
         SELECT r.input FROM public.subscription_retry_receipts r JOIN public.subscription_retry_obligations d ON r.obligation_id=d.id
+        WHERE r.kind='prepare' AND d.renewal_operation_id=$2) WHERE kind='prepare'
+        AND obligation_id=(SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1)`],
+      ['sibling retry result', `UPDATE public.subscription_retry_receipts SET result=(
+        SELECT r.result FROM public.subscription_retry_receipts r JOIN public.subscription_retry_obligations d ON r.obligation_id=d.id
         WHERE r.kind='prepare' AND d.renewal_operation_id=$2) WHERE kind='prepare'
         AND obligation_id=(SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1)`],
       ['sibling recovery receipt', `UPDATE public.subscription_retry_receipts SET result=(
@@ -162,6 +166,18 @@ it.each(['succeeded', 'declined'] as const)('verifies retained sandbox renewals 
       await db.query("SET LOCAL session_replication_role='origin'");
       await expect(check(), label).rejects.toMatchObject({ code: '55000', message: 'catalog_price_setup_native_order_admission_unverified' });
       await db.query('ROLLBACK TO SAVEPOINT corrupt');
+    }
+    if (initial === 'declined') {
+      await db.query('SAVEPOINT reconcile');
+      const key = `refused:${left}`;
+      expect((await db.query(`SELECT public.payment_truth_record_reconciliation(
+        v.id,$2,$3,'observed','refused',v.occurred_at + interval '1 second','authorization_refused',NULL,'{}',
+        'failed','/recover','recovered')
+        FROM public.payment_truth_events v JOIN public.subscription_retry_obligations d USING (settlement_intent_id)
+        WHERE d.renewal_operation_id=$1 AND v.state='settled' AND v.outcome='captured'`,
+      [left, key, createHash('sha256').update(key).digest('hex')])).rowCount).toBe(1);
+      await expect(check()).rejects.toMatchObject({ code: '55000', message: 'catalog_price_setup_native_order_admission_unverified' });
+      await db.query('ROLLBACK TO SAVEPOINT reconcile');
     }
     await check();
     expect(await read()).toEqual(before);

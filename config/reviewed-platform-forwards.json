@@ -18623,12 +18623,12 @@
     },
     {
       "path": "db/platform/migrations/20261219231821_recovered_price_guard.sql",
-      "sha256": "a6f5ffc96820f7dbc6908066ce54962602303175325de953599ea2e5073345ad",
+      "sha256": "586f48459c76fde0260a86281fe9bb126c0b73ef35531e2f1848c374f5fe7c79",
       "functions": [
         {
           "signature": "public.catalog_price_setup_renewal_verified(uuid)",
           "beforeSha256": "5a97e260e31a942e1ad6a0d36d3c362c3055007bafa486c0f8cc60ebd8c4dc3f",
-          "afterSha256": "46bc51c63d17d7ed8aee3da185ae85e6a849028da8add54ba0e6839bf3f0bc0a"
+          "afterSha256": "751b8240fb4d88b6b6debc0c14fb4b75a9b8c1eba5b125b69f02dc79956e0040"
         }
       ]
     }

@@ -2765,7 +2765,9 @@ and its [sibling test](../../tests/postgres/neutralStoreRenewal.test.ts).
 
 For a [recovered renewal](../../db/platform/migrations/20261219231821_recovered_price_guard.sql),
 the original attempt must still show a refusal. A single retry must prove
-the same debt, authorized method, applied payment and paid cycle. A recovery
+the same debt, authorized method, applied payment and paid cycle. The stored
+preparation must replay the same snapshot and request. Any reconciliation
+evidence on the capture blocks this proof, even if it stays settled. A recovery
 link, an expired checkout or replacement lineage alone cannot prove payment.
 Keep the refusal if discounted positions cannot be verified. See the
 [recreation tests](../../tests/postgres/checkoutRecoveryRecreation.test.ts).

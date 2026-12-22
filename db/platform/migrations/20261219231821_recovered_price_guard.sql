@@ -122,6 +122,11 @@ BEGIN
         AND prep.input @> jsonb_build_object('orderRef',p_order_id,'paymentIntentId',i.id,
           'amountMinor',i.amount_minor,'currency',i.currency_code,'idempotencyKey',a.request_key,
           'providerRequestFingerprint',a.request_fingerprint,'paymentMethodRef',a.method_ref,'methodEvidenceRef',a.method_evidence_ref)
+        -- Replay returns the stored preparation, including its frozen request.
+        AND prep.result=jsonb_build_object('execute',true,'replayed',false,'obligationId',debt.id,
+          'attemptSequence',debt.attempt_sequence,'cycleId',witness.cycle_id,'orderId',p_order_id,
+          'settlementIntentId',i.id,'identityKey',witness.identity_key,
+          'operationFingerprint',witness.operation_fingerprint,'snapshot',frozen,'request',prep.input)
         AND a.authorization_ref=frozen->>'authorizationRef'
         AND a.unattended_charge_authorized_at=public.commerce_checkout_recovery_try_timestamptz(frozen->>'unattendedChargeAuthorizedAt')
         AND a.payer_account_ref IS NOT DISTINCT FROM frozen->>'payerAccountRef'
@@ -137,6 +142,8 @@ BEGIN
         AND t.payload->'sourceEvidence'=v.source_evidence AND t.payload->>'paymentTruthEventId'=v.id::text
         AND t.to_status='settled' AND t.outcome='succeeded' AND t.occurred_at=witness.paid_at
         AND (SELECT count(*) FROM public.payment_truth_events WHERE settlement_intent_id=i.id)=1
+        -- A later reconciliation can contradict capture without reopening the event.
+        AND NOT EXISTS (SELECT FROM public.payment_truth_reconciliation_evidence WHERE event_id=v.id)
         AND (SELECT count(*) FROM public.commerce_settlement_transitions WHERE intent_id=i.id AND outcome='succeeded')=1
         AND NOT EXISTS (SELECT FROM public.payment_simulator_attempts WHERE settlement_intent_id=i.id AND id<>a.id)
         AND NOT EXISTS (SELECT FROM public.payment_simulator_observations WHERE attempt_id=a.id AND id<>e.id AND outcome<>'indeterminate'));
