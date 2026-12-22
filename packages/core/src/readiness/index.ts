@@ -129,7 +129,7 @@ function selects(row: Declarations["observed"][number], id: string | undefined) 
 // Compare all the evidence before choosing which contributions can be probed.
 // In particular, a rejected row can contradict a valid row but cannot replace it.
 function inspectInventory(input: ReadinessInput, declarations: Declarations) {
-  const { observed, manifests, contributions, rejected, issues } = declarations;
+  const { observed, contributions, rejected, issues } = declarations;
   const packagesComplete = input.inventoryComplete === true && Array.isArray(input.loadedPackages);
   const contributionsComplete = input.inventoryComplete === true && Array.isArray(input.contributions);
   const core = "@openlup/core";
@@ -158,11 +158,11 @@ function inspectInventory(input: ReadinessInput, declarations: Declarations) {
   const layers = { kernel: 0, rail: 1, capability: 2, implementation: 3 };
   const selected = new Set<PackageManifest>();
   const probeable = new Set<string>();
-  for (const name of new Set([...names, ...manifests.map(m => m.name)])) {
+  for (const name of new Set([...names, ...contributions.map(c => c.manifest.name)])) {
     const rows = observed.filter(row => row.name === name);
-    const declared = manifests.filter(m => m.name === name);
-    const composed = contributions.filter(c => c.manifest.name === name);
-    const composedOwners = new Set(composed.map(c => c.manifest.module?.id));
+    const artifact = contributions.filter(c => c.manifest.name === name);
+    const declared = artifact.map(c => c.manifest);
+    const composedOwners = new Set(artifact.filter(c => c.composed).map(c => c.manifest.module?.id));
     const start = issues.length;
     if (rows.length > 1) {
       mismatch(name, "inventory", "Observe each loaded package exactly once.", undefined,
@@ -200,6 +200,8 @@ function inspectInventory(input: ReadinessInput, declarations: Declarations) {
       if ((!rows.length && packagesComplete && id) || rows.some(row => selects(row, id) === false)) {
         mismatch(name, "module-selection", "Match module contributions to the observed artifact selection.", id);
       }
+      // Inert handler and binding diagnosis can outlive composition and probe eligibility.
+      if (rows.some(row => selects(row, id)) || (!rows.length && !id)) selected.add(m);
       if (!m.module) continue;
       for (const dependency of m.module.dependsOn) {
         const targets = declared.flatMap(other => other.module?.id === dependency.module ? [other.module] : []);
@@ -222,13 +224,8 @@ function inspectInventory(input: ReadinessInput, declarations: Declarations) {
       }
     }
 
-    // Inert handler and binding diagnosis can outlive probe eligibility.
-    for (const { manifest } of composed) {
-      const id = manifest.module?.id;
-      if (rows.some(row => selects(row, id)) || (!rows.length && !id)) selected.add(manifest);
-    }
     if (rows.length === 1 && rows[0].strict && (rows[0].kind === "kernel") === (name === core)
-      && !rejected.has(name) && issues.length === start) probeable.add(name);
+      && !rejected.has(name) && artifact.every(c => c.composed) && issues.length === start) probeable.add(name);
   }
-  return { selected: contributions.filter(c => selected.has(c.manifest)), probeable };
+  return { selected: contributions.flatMap(c => c.diagnostic && selected.has(c.manifest) ? [c.diagnostic] : []), probeable };
 }

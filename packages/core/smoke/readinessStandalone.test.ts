@@ -415,6 +415,57 @@ describe("inventory evidence and probe eligibility", () => {
     ]);
   });
 
+  it.each([
+    { inventoryComplete: true, supplied: true }, { inventoryComplete: true, supplied: false },
+    { inventoryComplete: false, supplied: true }, { inventoryComplete: false, supplied: false },
+  ])("keeps event evidence after a separate refusal, complete=$inventoryComplete, handler=$supplied", async ({ inventoryComplete, supplied }) => {
+    for (const refusal of ["schema", "cadence", "route id", "schedule id", "event type"]) {
+      const facts = input(), [c] = facts.contributions;
+      if (!supplied) { c.handlers = []; facts.vocabulary = []; }
+      if (refusal === "schema") {
+        const schema = c.manifest.requiredSchema!;
+        schema.objects = [schema.objects[0], schema.objects[0]];
+      }
+      if (refusal === "cadence") c.schedules[0].cadenceSeconds = 0;
+      if (refusal === "route id") c.routes = [{ id: "private fixture value", handle: run }];
+      if (refusal === "schedule id") c.schedules[0].id = "private fixture value";
+      if (refusal === "event type") c.handlers = [...c.handlers, { ...handler, eventType: "private fixture value" }];
+      const report = await checkProbes({ ...facts, inventoryComplete }, []);
+      expect(report.state).toBe(inventoryComplete ? "unsatisfied" : "unknown");
+      expect(report.issues.map(issue => issue.subject)).toContain(inventoryComplete ? "contribution" : "inventory");
+      expect(report.issues.filter(issue => issue.subject === handler.eventType).map(issue => issue.code), refusal).toEqual(
+        supplied ? [] : ["OPENLUP_E_EVENT_DUPLICATE", "OPENLUP_E_EVENT_UNHANDLED"],
+      );
+      expect(JSON.stringify(report)).not.toContain("private fixture value");
+    }
+  });
+
+  it.each([true, false])("retains duplicate producers and consumers without composing or probing a rejected module, complete=%s", async inventoryComplete => {
+    const facts = moduleInput(), [foundation, identity] = facts.contributions;
+    const schema = foundation.manifest.requiredSchema!;
+    schema.objects = [schema.objects[0], schema.objects[0]];
+    identity.manifest.handles = foundation.manifest.handles;
+    identity.handlers = foundation.handlers;
+    for (const c of facts.contributions) c.manifest.emits = ["shared.event"];
+    const legacy = input();
+    facts.loadedPackages = [...facts.loadedPackages, legacy.loadedPackages[1]];
+    facts.bindings = { ...facts.bindings, ports: { ...facts.bindings.ports, ...legacy.bindings.ports },
+      triggers: { ...facts.bindings.triggers, ...legacy.bindings.triggers }, env: { ...facts.bindings.env, ...legacy.bindings.env } };
+    for (const pair of [[identity, foundation], [foundation, identity]]) {
+      const report = await checkProbes({ ...facts, inventoryComplete, contributions: [...pair, legacy.contributions[0]] }, ["migration-1"]);
+      expect(report.state).toBe(inventoryComplete ? "unsatisfied" : "unknown");
+      expect(report.issues).toContainEqual(expect.objectContaining({ code: "OPENLUP_E_SCHEMA_BEHIND", module: "foundation" }));
+      expect(report.issues.some(issue => issue.subject === "dependency:foundation")).toBe(inventoryComplete);
+      const owners = pair.map(c => c.manifest.module!.id);
+      for (const subject of ["foundation.ready", "shared.event"]) {
+        expect(report.issues.filter(issue => issue.subject === subject && issue.code === "OPENLUP_E_EVENT_DUPLICATE").map(issue => issue.module)).toEqual(owners);
+      }
+      expect(report.issues.filter(issue => issue.code === "OPENLUP_E_EVENT_UNHANDLED").map(issue => [issue.subject, issue.module])).toEqual(
+        owners.map(id => ["shared.event", id]),
+      );
+    }
+  });
+
   it.each(["loadedPackages", "contributions"])("parses remaining observations despite a malformed %s container", async field => {
     const facts = moduleInput(), [core] = facts.loadedPackages;
     facts.contributions[0].manifest.version = "0.11.0";

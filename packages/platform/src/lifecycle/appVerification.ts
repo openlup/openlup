@@ -39,15 +39,19 @@ export interface AppVerificationReport {
 
 export const APP_VERIFICATION_BOUNDARY = "Read-only diagnosis of supplied composition observations. Only the supplied schema observer is called; handlers, routes, schedules, migrations and installs are never run. Storefront verdicts are read, never produced. Host inventory, bindings and probe honesty remain application-owned. No SQL behavior, ACL, provider delivery or live scheduler execution is proven.";
 
+type SchemaEvidence = Pick<RequiredSchema, "version" | "migration"> & { observation?: SchemaObservation };
+
 /** Reuses the one readiness evaluator; the caller owns read-only observation. */
 export async function verifyApp(input: ReadinessInput, checkoutGoal?: CheckoutGoal): Promise<AppVerificationReport> {
-  const observations = new Map<RequiredSchema, SchemaObservation>();
+  const observations = new Map<RequiredSchema, SchemaEvidence>();
   const observedInput = typeof input?.schemaProbe?.observe === "function" ? {
     ...input,
     schemaProbe: { async observe(requirement: RequiredSchema) {
-      const observation = await input.schemaProbe.observe(requirement);
-      observations.set(requirement, observation);
-      return observation;
+      // Only Core can establish a validated requirement, even when the probe fails.
+      const evidence: SchemaEvidence = { version: requirement.version, migration: requirement.migration };
+      observations.set(requirement, evidence);
+      evidence.observation = await input.schemaProbe.observe(requirement);
+      return evidence.observation;
     } },
   } : input;
   const report = await checkReadiness(observedInput);
@@ -73,15 +77,18 @@ export async function verifyApp(input: ReadinessInput, checkoutGoal?: CheckoutGo
   };
 }
 
-function describeFinding(input: ReadinessInput, issue: ReadinessIssue, observations: Map<RequiredSchema, SchemaObservation>): AppVerificationFinding {
+function describeFinding(input: ReadinessInput, issue: ReadinessIssue, observations: ReadonlyMap<RequiredSchema, SchemaEvidence>): AppVerificationFinding {
   const contributions: ReadinessInput["contributions"] = Array.isArray(input?.contributions) ? input.contributions : [];
-  const contribution = contributions.find(item => item?.manifest?.name === issue.package && item.manifest.module?.id === issue.module);
+  // Issues identify an owner, not a row. Never choose between duplicate owners by input order.
+  const matches = contributions.filter(item => item?.manifest?.name === issue.package && item?.manifest?.module?.id === issue.module);
+  const contribution = matches.length === 1 ? matches[0] : undefined;
   const manifest = contribution?.manifest;
   const owner = issue.module ? `${issue.package}/${issue.module}` : issue.package;
   let observed = issue.observation ?? "The selected composition does not satisfy this readiness requirement.";
   let cause = "A declaration and the supplied host observations do not agree.";
   let fix = issue.fix;
-  let declared = manifest ? `Selected contribution ${owner}.` : "No valid matching contribution established.";
+  let declared = manifest ? `Selected contribution ${owner}.` : matches.length > 1
+    ? "Multiple contributions match this owner." : "No valid matching contribution established.";
   let bound = "Not established for this finding.";
   let checked = "Readiness comparison of supplied observations only.";
   const unknown = ["Actual execution, permissions and external effects were not checked."];
@@ -104,13 +111,14 @@ function describeFinding(input: ReadinessInput, issue: ReadinessIssue, observati
       },
     };
   }
-  if (issue.code === "OPENLUP_E_PORT_MISSING") {
+  if (issue.code === "OPENLUP_E_PORT_MISSING" && Array.isArray(manifest?.requiredPorts)
+    && Array.isArray(manifest.routes) && Array.isArray(contribution?.routes)) {
     const key = `${owner}:${issue.subject}`;
-    const portDeclared = manifest?.requiredPorts?.includes(issue.subject);
-    const routeDeclared = manifest?.routes?.includes(issue.subject);
+    const portDeclared = manifest.requiredPorts.includes(issue.subject);
+    const routeDeclared = manifest.routes.includes(issue.subject);
     const port = input.bindings?.ports?.[key];
     const portBound = typeof port === "function" || (port !== null && typeof port === "object" && !Array.isArray(port));
-    const routes = contribution?.routes?.filter(item => item.id === issue.subject) ?? [];
+    const routes = contribution.routes.filter(item => item?.id === issue.subject);
     const routeBound = routes.length === 1 && typeof routes[0]?.handle === "function" && input.bindings?.routes?.[key] === routes[0].handle;
     const declarations: string[] = [], bindings: string[] = [];
     if (portDeclared) {
@@ -128,21 +136,23 @@ function describeFinding(input: ReadinessInput, issue: ReadinessIssue, observati
     bound = bindings.length ? bindings.join(" ") : "No usable host binding established.";
     const missing = [portDeclared && !portBound ? "the required adapter port" : "", routeDeclared && !routeBound ? "the selected route handler" : ""].filter(Boolean);
     cause = missing.length ? `Application composition is missing or mismatches ${missing.join(" and ")}.` : "Host binding metadata does not satisfy the selected contribution.";
-  } else if (issue.code === "OPENLUP_E_SCHEDULE_UNBOUND") {
+  } else if (issue.code === "OPENLUP_E_SCHEDULE_UNBOUND" && Array.isArray(manifest?.schedules)) {
     const key = `${owner}:${issue.subject}`;
-    const schedule = manifest?.schedules?.find(item => item.id === issue.subject);
-    declared = schedule ? `Schedule ${schedule.id}, cadenceSeconds=${schedule.cadenceSeconds}.` : declared;
+    const schedules = manifest.schedules.filter(item => item?.id === issue.subject);
+    const cadence = schedules.length === 1 ? schedules[0]?.cadenceSeconds : undefined;
+    if (typeof cadence === "number" && Number.isFinite(cadence) && cadence > 0) declared = `Schedule ${issue.subject}, cadenceSeconds=${cadence}.`;
     observed = `The declared schedule, contribution.schedules callable/cadence and bindings.triggers[${JSON.stringify(key)}] do not all match.`;
     cause = "The selected job is absent, has a different cadence, or is not wired to its actual host trigger.";
     bound = "Not established: all three schedule observations must agree.";
     fix += ` Keep the declared cadence in contribution.schedules; register that same run function with the host scheduler and expose it at bindings.triggers[${JSON.stringify(key)}]. Merely copying a function into the report does not register a timer.`;
     unknown.push("Timer registration and job execution require the host's own observation.");
   } else if (issue.code === "OPENLUP_E_SCHEMA_BEHIND") {
-    declared = manifest?.requiredSchema ? `Schema version ${manifest.requiredSchema.version}; migration ${manifest.requiredSchema.migration}.` : "Schema observation is required.";
+    const requirement = issue.observation && manifest?.requiredSchema ? observations.get(manifest.requiredSchema) : undefined;
+    declared = requirement ? `Schema version ${requirement.version}; migration ${requirement.migration}.` : "Schema observation is required.";
     observed = issue.observation ?? "No valid schema observer or bounded observation was supplied.";
-    const observation = manifest?.requiredSchema ? observations.get(manifest.requiredSchema) : undefined;
+    const observation = requirement?.observation;
     if (issue.observation === "version_mismatch" && typeof observation?.version === "string" && /^[a-zA-Z0-9_./:-]{1,240}$/u.test(observation.version)) {
-      observed = `Observed migration identity ${JSON.stringify(observation.version)} differs from required ${JSON.stringify(manifest?.requiredSchema?.version)} (version_mismatch).`;
+      observed = `Observed migration identity ${JSON.stringify(observation.version)} differs from required ${JSON.stringify(requirement?.version)} (version_mismatch).`;
     }
     cause = issue.observation === "version_mismatch" ? "The observed migration identity differs from the selected contribution's schema requirement." : issue.observation === "object_absent" ? "A required schema object was observed absent." : "Schema evidence is missing, unavailable, incomplete or does not identify the candidate database.";
     bound = typeof input?.schemaProbe?.observe === "function" ? "A schema observation function was supplied." : "No callable schema observer was supplied.";
