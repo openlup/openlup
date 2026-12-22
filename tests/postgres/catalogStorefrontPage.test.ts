@@ -232,20 +232,24 @@ it("mode_without_price_is_null_not_refusal", async () => {
   });
 });
 
-it("refuses ambiguous lists in both checkout and all starter price actions", async () => {
-  const overlapping = randomUUID();
+function starterPriceActions() {
   const context = { config: { ...configurations.coffee!, market: { ...configurations.coffee!.market, currency: input.currency } },
     actor: { operatorRef: actor, customerRef: null, sessionToken: "fixture" }, commandKey: randomUUID() };
   const transactionCount = vi.fn();
   const operator = composeOperatorCapabilities({ executor: runtime, connectionString: runtimeConnectionString,
     publication: { run: work => transaction(admin, work), async close() {} },
-    asOperator: (_actorId, work) => transaction(admin, async db => {
+    asOperator: (_actorId, work) => transaction(runtime, async db => {
       transactionCount();
       await db.query("SET LOCAL ROLE authenticated");
       await db.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: actor, role: "authenticated" })]);
       return work(db);
     }) });
-  const priceAction = operator.actions["operator.catalogPublication"]!;
+  return { context, transactionCount, priceAction: operator.actions["operator.catalogPublication"]! };
+}
+
+it("refuses ambiguous lists in both checkout and all starter price actions", async () => {
+  const overlapping = randomUUID();
+  const { priceAction, context, transactionCount } = starterPriceActions();
   const target = await priceAction({ action: "price-target" }, context);
   expect(target).toMatchObject({ ok: true, value: { priceListId: list } });
   if (!target.ok || !("value" in target)) throw new Error("Missing price target");
@@ -263,6 +267,64 @@ it("refuses ambiguous lists in both checkout and all starter price actions", asy
   } finally { await admin.query("UPDATE public.price_lists SET valid_to=statement_timestamp() WHERE id=$1", [overlapping]); }
   expect(await priceAction({ action: "price-preview", ...selector }, context)).toMatchObject({ ok: true, value: { listEffective: true } });
   expect((await governed()).products[0]!.skus.find(sku => sku.skuId === skuId)!.price.oneTime).toEqual(price(1000));
+});
+
+it("rolls back a reviewed successor and receipt on overlap, invalid receipt or policy rotation", async () => {
+  const { priceAction, context } = starterPriceActions();
+  const selector = { variantId: skuId, priceListId: list };
+  const proposal = { action: "price-preview", ...selector, impact: true, unitPriceMinor: 1200 };
+  const preview = await priceAction(proposal, context);
+  if (!preview.ok || !("value" in preview)) throw new Error(JSON.stringify(preview));
+  const { priceSetup, impact } = preview.value as { priceSetup: { subscription: { revisionId: string } }, impact: { reviewKey: string } };
+  expect(impact.reviewKey).toMatch(/^[a-f0-9]{64}$/u);
+  const review = { ...selector, action: "price-apply", reviewed: true, unitPriceMinor: proposal.unitPriceMinor, policyRevisionId: priceSetup.subscription.revisionId,
+    expected: { entryId: baseEntry, unitPriceMinor: 1000 } };
+  const snapshot = async () => (await admin.query(`SELECT
+    (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.price_entries e WHERE variant_id=$1) AS entries,
+    (SELECT count(*)::int FROM public.catalog_price_setup_receipts WHERE idempotency_key=$2) AS receipts`,
+  [skuId, impact.reviewKey])).rows[0];
+  const reject = async (code: string) => {
+    const before = await snapshot();
+    expect(before.receipts).toBe(0);
+    expect(await priceAction(review, { ...context, commandKey: impact.reviewKey })).toEqual({ ok: false, code });
+    expect(await snapshot()).toEqual(before);
+  };
+  // Native inGate still selects the original newer list.
+  const overlapping = randomUUID();
+  await admin.query(`INSERT INTO public.price_lists(id,name,region_code,currency,valid_from,created_at)
+    VALUES($1,'Older list','ZZ','XXX',now()-interval '1 hour',now()-interval '1 day')`, [overlapping]);
+  try { await reject("active_price_list_ambiguous"); }
+  finally { await admin.query("DELETE FROM public.price_lists WHERE id=$1", [overlapping]); }
+  const original = (await admin.query("SELECT valid_from::text FROM public.price_entries WHERE id=$1", [baseEntry])).rows[0];
+  await admin.query("UPDATE public.price_entries SET valid_from='-infinity' WHERE id=$1", [baseEntry]);
+  try { await reject("invalid_store_response"); }
+  finally { await admin.query("UPDATE public.price_entries SET valid_from=$2 WHERE id=$1", [baseEntry, original.valid_from]); }
+  // Roll the actual revision while retaining the same discount and quantum.
+  const revision = randomUUID();
+  await admin.query(`WITH closed AS (
+    UPDATE public.subscription_price_policy_revisions SET effective_to=date_trunc('milliseconds',statement_timestamp())
+    WHERE id=$1 RETURNING *
+  ) INSERT INTO public.subscription_price_policy_revisions
+    (id,revision_no,price_list_id,region_code,currency,channel,effective_from,discount_bps,rounding_quantum_minor,rounding_rule,digest)
+    SELECT $2,revision_no+1,price_list_id,region_code,currency,channel,effective_to,discount_bps,rounding_quantum_minor,rounding_rule,
+      public.catalog_price_setup_policy_digest($2,revision_no+1,price_list_id,region_code,currency,channel,effective_to,NULL,
+        discount_bps,rounding_quantum_minor,rounding_rule) FROM closed`, [review.policyRevisionId, revision]);
+  await reject("expected_state_mismatch");
+  expect(await priceAction(proposal, context)).toMatchObject({ ok: true, value: {
+    priceSetup: { subscription: { revisionId: revision } }, impact: { reviewKey: expect.not.stringMatching(impact.reviewKey) },
+  } });
+});
+
+it("compares both proposed and existing maximum prices above the shipping threshold", async () => {
+  const { priceAction, context } = starterPriceActions();
+  const preview = (unitPriceMinor: number) => priceAction({
+    action: "price-preview", variantId: skuId, priceListId: list, impact: true, unitPriceMinor,
+  }, context);
+  const high = { base: 2_147_483_647, recurring: 1_932_735_280, shipping28: 0, shipping56: 0 };
+  expect(await preview(high.base)).toMatchObject({ ok: true, value: { impact: { after: high } } });
+  await admin.query("UPDATE public.price_entries SET unit_price_minor=$2 WHERE id=$1", [baseEntry, high.base]);
+  try { expect(await preview(1000)).toMatchObject({ ok: true, value: { impact: { before: high, after: { base: 1000 } } } }); }
+  finally { await admin.query("UPDATE public.price_entries SET unit_price_minor=1000 WHERE id=$1", [baseEntry]); }
 });
 
 it("ignores an expired active-status price list with an infinite start", async () => {

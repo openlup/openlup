@@ -190,7 +190,7 @@ export const omsListOrdersInput = adminCommerceOrdersListRequestSchema.pick({
   from: true, to: true, includeWithdrawn: true,
 }).extend({ locale, sort: z.enum(['created_desc', 'created_asc', 'updated_desc', 'updated_asc']).default('created_desc') });
 export const omsListOrdersResult = adminCommerceOrdersListResponseSchema;
-export const omsGetOrderDetailInput = z.strictObject({ orderId: uuid, locale });
+export const omsGetOrderDetailInput = z.strictObject({ orderId: uuid, includeDispatch: z.boolean().optional(), locale });
 export const groupActivation = z.strictObject({
   payment: z.strictObject({ intentId: uuid, amountMinor: minor, currency: text, settledAt: date,
     events: z.array(z.strictObject({ occurredAt: date, outcome: text })).max(20) }),
@@ -205,6 +205,8 @@ export const groupActivation = z.strictObject({
 });
 export const omsGetOrderDetailResult = adminCommerceOrderDetailResponseSchema.extend({
   order: adminCommerceOrderDetailResponseSchema.shape.order.extend({
+    dispatch: z.strictObject({ route: z.enum(['refresh', 'track', 'wait', 'reconcile', 'hold', 'local', 'inspect']),
+      dispatchRefId: guid.optional(), outboxEventId: guid.optional() }).optional(),
     activationPending: z.literal(true).optional(),
     activation: groupActivation.optional(),
     purchaseLines: purchaseLines.optional(),

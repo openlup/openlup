@@ -6,6 +6,7 @@ import { act, actWithNewKey, createBrowserIdentifier } from '../api.ts';
 import type { PageContext } from '../context.ts';
 import { routes } from '../../shared/routes.ts';
 import { button, el, link } from '../dom.ts';
+import { reviewPrice } from './product-price.ts';
 import type { OperationValue } from '../../shared/operation-types.ts';
 
 const publication = 'operator.catalogPublication', drafts = 'operator.catalogDrafts';
@@ -33,8 +34,8 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
     status.textContent = [code, remedy, stale].filter(Boolean).join(' · ');
     steps.replaceChildren();
   }
-  function next(label: string, run: () => Promise<void>) {
-    steps.append(button(label, async () => {
+  function next(label: string, run: () => Promise<void>, container: HTMLElement = steps) {
+    container.append(button(label, async () => {
       if (area.disabled) return;
       area.disabled = true;
       status.textContent = '';
@@ -155,9 +156,16 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
     if (pending && stage === 'withdraw') return review(head, { expectedRevision: target.reference.revision });
     const live = target.facts.lifecycleState === 'active';
     steps.append(el('p', {}, t('Published revision ', 'Opublikowana wersja '), head.revision, ' · ', sku, ' · ', fields.logisticsRef));
-    if (!pending && !items.some(row => row.facts.lifecycleState === 'draft')) {
+    if (!pending) {
+      const hasDraft = items.some(row => row.facts.lifecycleState === 'draft');
       for (const item of items) {
         const { code, lifecycleState, logisticsRef } = item.facts;
+        if (lifecycleState === 'active') next(t('Change price', 'Zmień cenę') + ' · ' + code, async () => {
+          const panel = el('section', { 'data-price-review': code });
+          steps.replaceChildren(panel);
+          await reviewPrice(code, item.reference.skuId, t, panel, (label, run) => next(label, run, panel), inspect);
+        });
+        if (hasDraft) continue;
         if (lifecycleState === 'withdrawn') {
           steps.append(el('p', {}, code, ' · ', t('Withdrawn. Service existing orders through the OMS.',
             'Wycofano. Dotychczasowe zamówienia obsłuż w OMS.'), ' · ', link(context.t('support'), routes.support[context.locale])));
@@ -183,7 +191,7 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
             () => successor({ kind: 'withdraw', sku: code }));
         else steps.append(el('p', {}, code, ' · ', lastActive));
       }
-      if (target.facts.lifecycleState === 'withdrawn') return;
+      if (!hasDraft && target.facts.lifecycleState === 'withdrawn') return;
     }
     const stock = await actWithNewKey('operator.catalogStockList', { includeSku: sku });
     if (!stock.ok) return stop(stock.code);
@@ -198,6 +206,11 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
     const query = { priceListId, variantId };
     const preview = await actWithNewKey(publication, { action: 'price-preview', ...query });
     if (!preview.ok) return stop(preview.code);
+    if (live && !pending && 'priceSetup' in preview.value && preview.value.priceSetup.hasPending) {
+      status.textContent = t('A price change is scheduled. Select Change price for details.',
+        'Zaplanowano zmianę ceny. Wybierz Zmień cenę, aby sprawdzić szczegóły.');
+      return;
+    }
     if (!('priceSetup' in preview.value) || !preview.value.listEffective || preview.value.priceSetup.hasPending)
       return stop('price_list_not_active');
     const { current: entry, currentCount } = preview.value.priceSetup;

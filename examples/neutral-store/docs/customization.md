@@ -940,6 +940,23 @@ can be released by replacement. To confirm receipt, an account integration
 must submit the delivered replacement's own ID. The host checks ownership,
 arrival and all outstanding parcels again before it settles an open case.
 
+## Retrieve existing shipment labels
+
+Pass `extensions.retrieveLabel(reference, signal)` to `mountAdminWorkspace`
+when your store can read existing labels. Without a reader, Orders hides the
+batch controls. Review the current page, then retrieve the ready labels.
+Orders checks the latest parcel by order again before every read and retry.
+
+In your reader, authorize the operator on the server and verify the current
+`orderId`, `shipmentId`, `labelOperationId` and `label_created` status together.
+Return `stale` if they changed. Deliver the existing document through your
+controlled viewer and return `retrieved` on success. Return `retryable` only
+for a transient failure known to be safe to repeat. Use `unavailable` for
+all other failures and respect cancellation through the signal. Keep provider
+URLs and payloads out of results. The native store records label operations
+without storing document bytes. Never issue a label, dispatch a parcel or
+start a print job from this reader.
+
 ## Check operator access and stock
 
 Before a shift, sign in as each administrator in a separate browser profile.
@@ -1183,6 +1200,26 @@ The published `starter-classic-v1` membership uses the installed classic
 rules without rebuilding for each new SKU. Keep explicit per-SKU rules in
 the store configuration for custom constraints. This form does not configure
 sized boxes or change their contents.
+
+### Change a price for new sales
+
+In the product panel choose **Change price** beside the active size.
+Check the gross price in minor currency units, the price list, entry,
+effective time, recurring discount and rounding rule. A pending price
+blocks a replacement. Review again when it takes effect.
+
+Enter a new unit price and choose **Preview price change**. Compare the
+amount per payment with the total for two units over 56 days. The example
+separates the product, recurring discount and shipping. Tax is included
+in the gross price. A larger payment can cover more days. The example
+does not enable a new plan or predict a particular customer's bill.
+
+The agreement counts are read-only. No existing agreement migrates.
+Review unresolved terms separately. **Confirm price change** takes effect
+immediately for new sales. A changed price, policy or population requires
+a new review. After a lost reply use **Retry confirmation** to recover
+the same receipt, then check the current entry. Previously accepted orders
+and renewal obligations keep their prices.
 
 ## Acquisition location choices
 

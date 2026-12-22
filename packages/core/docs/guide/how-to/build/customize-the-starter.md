@@ -1598,6 +1598,26 @@ rules without rebuilding for each new SKU. Keep explicit per-SKU rules in
 the store configuration for custom constraints. This form does not configure
 sized boxes or change their contents.
 
+### Change a price for new sales
+
+In the product panel choose **Change price** beside the active size.
+Check the gross price in minor currency units, the price list, entry,
+effective time, recurring discount and rounding rule. A pending price
+blocks a replacement. Review again when it takes effect.
+
+Enter a new unit price and choose **Preview price change**. Compare the
+amount per payment with the total for two units over 56 days. The example
+separates the product, recurring discount and shipping. Tax is included
+in the gross price. A larger payment can cover more days. The example
+does not enable a new plan or predict a particular customer's bill.
+
+The agreement counts are read-only. No existing agreement migrates.
+Review unresolved terms separately. **Confirm price change** takes effect
+immediately for new sales. A changed price, policy or population requires
+a new review. After a lost reply use **Retry confirmation** to recover
+the same receipt, then check the current entry. Previously accepted orders
+and renewal obligations keep their prices.
+
 ### Publish a saved catalogue draft
 
 If you change an input, follow [Change a product rule](#change-a-product-rule)

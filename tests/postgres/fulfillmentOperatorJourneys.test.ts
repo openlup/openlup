@@ -4,7 +4,7 @@ import type { HttpResponse } from '@openlup/platform/http';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createPostgresFulfillmentOperatorPort, createPostgresParcelReservationConsumption, createNativeFulfillmentBinding, createPostgresFulfillmentDispatchComposition, createPostgresFulfillmentCommerceMutationPort } from '@openlup/platform/fulfillment/native';
+import { createPostgresFulfillmentShipmentCommandPort, createPostgresFulfillmentOperatorPort, createPostgresParcelReservationConsumption, createNativeFulfillmentBinding, createPostgresFulfillmentDispatchComposition, createPostgresFulfillmentCommerceMutationPort } from '@openlup/platform/fulfillment/native';
 import type { FulfillmentDispatchRequest, FulfillmentCapabilityDescriptor, DispatchEvidence, FulfillmentDispatchResult } from '@openlup/platform/fulfillment/contracts';
 import { createPostgresFulfillmentTransactionLane } from '../../server/adapters/postgres/dataGateway.js';
 import { createPostgresDestinationPort } from '@openlup/platform/commerce/server/destinations';
@@ -100,6 +100,26 @@ for (const generation of lifecycleProfiles) describe(`operator parcel journeys o
     const empty = await subject(h.owner, false);
     const emptyCreated = (await h.runtime.query("SELECT public.fulfillment_create_shipment($1,$2,'operator-fixture') AS value", [`create-${randomUUID()}`, empty.order])).rows[0].value;
     expect(await cancel(empty, emptyCreated.shipment.id)).toMatchObject({ releasedReservationCount: 0, reservationDisposition: 'recorded' });
+  });
+  it('settles one reservation when two handoffs race a forbidden cancellation after labeling', async () => {
+    const f = await subject(h.owner, false), id = await reserve(h.runtime, f);
+    f.shipment = (await h.runtime.query("SELECT public.fulfillment_create_shipment($1,$2,'operator-fixture') AS value",
+      [randomUUID(), f.order])).rows[0].value.shipment.id;
+    const commands = createPostgresFulfillmentShipmentCommandPort(h.runtime);
+    const actorUserId = f.actor, fulfillmentOrderId = f.shipment!, tracking = randomUUID();
+    await h.owner.query('INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)', [actorUserId, actorUserId + '@example.invalid']);
+    await commands.recordCommerceFulfillmentLabel({ idempotencyKey: randomUUID(), fulfillmentOrderId, actorUserId,
+      providerKind: 'carrier-a', providerTrackingId: tracking, labelUrl: 'https://labels.example.invalid/unit',
+      deliveryEstimateDays: 3, rawProviderPayload: {}, metadata: {} });
+    const ship = () => commands.handOffCommerceFulfillmentOrder({ idempotencyKey: randomUUID(), fulfillmentOrderId, actorUserId });
+    const [first, second] = await Promise.all([ship(), ship(), expect(cancel(f)).rejects.toThrow('after_label_forbidden')]);
+    expect([first, second]).toEqual(expect.arrayContaining([false, true].map(replayed => expect.objectContaining({
+      status: 'handed_over', consumedReservationCount: 1, replayed,
+    }))));
+    await expect(cancel(f)).rejects.toThrow('after_label_forbidden');
+    expect((await h.owner.query("SELECT external_id FROM public.shipment_external_refs WHERE shipment_id=$1 AND ref_role='tracking'",
+      [fulfillmentOrderId])).rows).toEqual([{ external_id: tracking }]);
+    expect(await stock(f)).toEqual([expect.objectContaining({ id, status: 'consumed' })]);
   });
   it('allocates a fresh counted generation with copied private contact and destination, preserving consumed original stock and delivery alignment', async () => {
     const f = await subject(h.owner), original = await reserve(h.runtime, f);
