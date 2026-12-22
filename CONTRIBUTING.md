@@ -1,6 +1,6 @@
 # Contributing to OpenLup
 
-OpenLup, the open-source AI commerce engine, has a 1.x [stable compatibility contract](packages/core/docs/guide/reference/stability.md#public-api).
+OpenLup, the commerce engine agents build on, has a 1.x [stable compatibility contract](packages/core/docs/guide/reference/stability.md#public-api).
 Contributions preserve that contract and the [support policy](.github/INSTALL_SUPPORT_POLICY.md);
 a source checkout alone is not a supported installation.
 

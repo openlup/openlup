@@ -2,7 +2,7 @@
 
 Status: current maintainer documentation for stable 1.x. See the [stability policy](../../packages/core/docs/guide/reference/stability.md) and [installation support policy](../../.github/INSTALL_SUPPORT_POLICY.md).
 
-OpenLup is the open-source AI commerce engine. This index is for maintainers changing it. For installing, composing, extending, operating or upgrading an application, read the [OpenLup reader guide](../../packages/core/docs/guide/README.md).
+OpenLup is the commerce engine agents build on. This index is for maintainers changing it. For installing, composing, extending, operating or upgrading an application, read the [OpenLup reader guide](../../packages/core/docs/guide/README.md).
 
 ## Start here
 

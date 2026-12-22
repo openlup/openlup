@@ -1,6 +1,6 @@
 # @openlup/platform
 
-The server runtime of OpenLup, the open-source AI commerce engine. `@openlup/platform` gives your Node.js and PostgreSQL application the services a recurring-order store needs: checkout, subscriptions with renewals and dunning, payments and recovery, fulfilment, invoicing, catalogue, pricing and tax, and customer self-service, plus HTTP/BFF dispatch, scheduled jobs and a packaged PostgreSQL migration catalogue. Imports never activate services or bind providers; your application owns composition, credentials, routes and policy. Part of the stable 1.x line; the maturity table below states each subpath's commitment.
+The server runtime of OpenLup, the commerce engine agents build on. `@openlup/platform` gives your Node.js and PostgreSQL application the services a recurring-order store needs: checkout, subscriptions with renewals and dunning, payments and recovery, fulfilment, invoicing, catalogue, pricing and tax, and customer self-service, plus HTTP/BFF dispatch, scheduled jobs and a packaged PostgreSQL migration catalogue. Imports never activate services or bind providers; your application owns composition, credentials, routes and policy. Part of the stable 1.x line; the maturity table below states each subpath's commitment.
 
 [![Node >=24](https://img.shields.io/badge/node-%3E%3D24-339933)](https://nodejs.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6)](https://www.typescriptlang.org)

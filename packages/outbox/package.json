@@ -2,7 +2,7 @@
   "name": "@openlup/outbox",
   "version": "1.16.0",
   "private": false,
-  "description": "Transactional PostgreSQL outbox of the OpenLup AI commerce engine for Node.js: enqueue events with your writes, dispatch them at least once, and run lease-bound scheduled jobs.",
+  "description": "Transactional PostgreSQL outbox for Node.js from OpenLup, the commerce engine agents build on: enqueue events with your writes, dispatch them at least once, and run lease-bound scheduled jobs.",
   "keywords": [
     "openlup",
     "ai-commerce",

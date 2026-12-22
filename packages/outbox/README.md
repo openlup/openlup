@@ -1,6 +1,6 @@
 # @openlup/outbox
 
-The durable event rail of OpenLup, the open-source AI commerce engine. `@openlup/outbox` lets your Node.js application enqueue an event in the same PostgreSQL transaction as the change that caused it, then dispatch it at least once to typed handlers, with retry, snooze, discard, pruning and lease-bound scheduled jobs. Use it with `@openlup/core` alone or underneath `@openlup/platform`. Your application owns database transactions, credentials, drivers and handler idempotency.
+The durable event rail of OpenLup, the commerce engine agents build on. `@openlup/outbox` lets your Node.js application enqueue an event in the same PostgreSQL transaction as the change that caused it, then dispatch it at least once to typed handlers, with retry, snooze, discard, pruning and lease-bound scheduled jobs. Use it with `@openlup/core` alone or underneath `@openlup/platform`. Your application owns database transactions, credentials, drivers and handler idempotency.
 
 [![Node >=24](https://img.shields.io/badge/node-%3E%3D24-339933)](https://nodejs.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6)](https://www.typescriptlang.org)
