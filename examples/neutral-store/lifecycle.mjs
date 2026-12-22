@@ -280,6 +280,8 @@ function checkDockerPrerequisites() {
       'Check the Docker daemon and active context with `docker version`.'],
     [['buildx', 'version'], 'Docker Buildx',
       'Run `docker buildx version` in the same shell. Install the Buildx plugin or restore the Docker CLI plugin path for this HOME.'],
+    [['compose', 'version'], 'Docker Compose',
+      'Run `docker compose version` in the same shell. Install the Compose plugin or restore the Docker CLI plugin path for this HOME.'],
   ];
   for (const [args, dependency, fix] of commands) {
     const result = spawnSync('docker', args, { cwd: root, stdio: 'ignore' });

@@ -127,7 +127,7 @@ export function limitFor(action: CopyKey): NativeLimit | undefined {
 }
 
 /** Release boundaries rendered from the same localized copy as checkout. */
-export const releaseLimits = ['attemptLimitsInterim', 'localDatabaseOnly', 'acquisitionInterim', 'guestPurchase', 'guestRecovery'] as const satisfies readonly CopyKey[];
+export const releaseLimits = ['attemptLimitsInterim', 'localDatabaseOnly', 'guestPurchase', 'guestRecovery'] as const satisfies readonly CopyKey[];
 
 /** Managed buyer texts of the checkout continuation panel and its answers. Panel texts are keyed by name, answers by code.
  * `{minutes}` is the request-limit window, rounded up. A store that customises them re-applies them on upgrade. */

@@ -456,7 +456,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_policy_seed_conflict: verifySeed,
   starter_port_invalid: { fix: `Direct host: ${hostPortFix} Lifecycle commands: ${localPortFix}`, recheck: 'Rerun the command that refused the port.' },
   starter_predecessor_cancel_failed: browser('Use the qualified predecessor and verify its seeded subscription and cancellation terms.'),
-  starter_price_seed_conflict: { fix: 'If you edited the owned price, discount or rounding inputs after seeding, restore the originals before retrying. Ask the pricing owner to reconcile divergent seed rows with the original demo inputs. Have the owner close other active or open explicit subscription rows or withdraw pending rows while preserving price history. You can also rebuild a disposable demo using the installed guide.', recheck: up },
+  starter_price_seed_conflict: { fix: 'If you edited the owned price, discount or rounding inputs after seeding, restore the originals before retrying. Ask the pricing owner to reconcile divergent seed rows with the original demo inputs. Have the owner close other active or open explicit subscription rows or withdraw pending rows while preserving price history. You can also rebuild a disposable demo using the installed guide. A new market.currency needs that rebuild. See "Change the currency or country" in the starter guide.', recheck: up },
   starter_product_invalid: checkConfig,
   starter_promotion_seed_conflict: {
     fix: 'Compare owned/quote.config.ts with the installed promotion. For a disabled offer, review the paused campaign with its owner using the checkout guide before acknowledging retirement.',
