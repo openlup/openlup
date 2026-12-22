@@ -286,7 +286,7 @@ when correction of an invalid seed issuer changes its retained digest.
 
 ## Change the currency or country
 
-Prices, stock and orders in a local demonstration keep the currency they were
+Prices and orders in a local demonstration keep the currency they were
 created with. A changed `market.currency` or `market.country` does not match
 that database, so `./lifecycle up` stops during installation. A new currency
 usually reports `starter_price_seed_conflict`. A new country can report another
