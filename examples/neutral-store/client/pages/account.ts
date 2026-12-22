@@ -18,7 +18,9 @@ import {
   accountPreferences,
   accountReturn,
   addressForm,
+  addressOutcomeMessage,
   billingProfiles,
+  cardAnswer,
   communicationChoices,
   orderPortal,
   profileEditor,
@@ -144,6 +146,16 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       : cards.size ? '' : context.t('careMissing');
     return true;
   }
+  function paymentText({ action, payment }: Row): string {
+    if (action) return action.blockedReason === 'payment_failed' ? buyerCopy.paymentFailed[context.locale] : friendlyAccountError(action.blockedReason, context.locale);
+    return payment?.healthState === 'healthy' ? buyerCopy.paymentReady[context.locale] : friendlyAccountError('missing_payment_method', context.locale);
+  }
+  /** The card keeps this message when a refresh redraws its forms. Feedback has its own message. */
+  function confirmation(operation: Write, value: unknown): string | undefined {
+    if (operation === 'subscription.cancelFeedback') return undefined;
+    const key = operation === 'subscription.savedAddress' ? 'savedAddressSelected' : operation === 'subscription.address' ? addressOutcomeMessage(value) : undefined;
+    return key ? context.t(key) : buyerCopy.done[context.locale];
+  }
   function patchCard(card: ReturnType<typeof makeCard>) {
     const { row, evidence, actions } = card;
     evidence.hidden = actions.hidden = !card.present;
@@ -171,11 +183,10 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     }
     if (row.pause) append(evidence, raw ? renderValue(row.pause) : el('p', {}, row.pause.pauseEndsAt
       ? `${buyerCopy.pausedUntil[context.locale]} ${date(context, row.pause.pauseEndsAt)}` : buyerCopy.pausedOpen[context.locale]));
-    // A reason without its own text shows nothing: the general text would invite a retry.
-    const blocked = friendlyAccountError(row.action?.blockedReason, context.locale);
-    if (!raw && blocked !== friendlyAccountError(undefined, context.locale)) append(evidence, el('p', {}, blocked));
-    if (raw && (row.action || context.query.get('sekcja') === 'payments' && target === row.subscriptionId)) {
-      append(evidence, el('section', { 'aria-label': context.t('carePayment') }, el('h4', {}, context.t('carePayment')), renderValue(row.action), renderValue(row.payment)));
+    // A renewal-at-risk message links here with `sekcja=payments`.
+    if (row.action || context.query.get('sekcja') === 'payments' && target === row.subscriptionId) {
+      append(evidence, el('section', { 'aria-label': context.t('carePayment') }, el('h4', {}, context.t('carePayment')),
+        ...(raw ? [renderValue(row.action), renderValue(row.payment)] : [el('p', {}, paymentText(row))])));
     }
     if (raw && row.winback) append(evidence, el('section', { 'data-winback': row.winback.status }, el('h4', {}, context.t('careWinback')),
       renderValue(row.winback), el('p', {}, context.t('careConsent'))));
@@ -240,6 +251,8 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     if (result.ok && pending.operation === 'subscription.cancelFeedback' && card.cancelKey === pending.input.cancelCommandKey) {
       finishFeedback(card, 'careFeedbackRecorded');
     }
+    const done = result.ok && confirmation(pending.operation, result.value);
+    if (done && (ownsInteraction() || !card.message)) card.message = el('p', { role: 'status' }, done);
     if (ownsInteraction()) {
       if (uncertain) card.message = el('p', { role: 'status' }, isPolish(context.locale)
         ? 'Wynik jest nieznany. Ponów tę samą akcję.' : 'The result is uncertain. Retry this same action.');
@@ -403,7 +416,7 @@ function savedSelection(context: PageContext, subscription: PortalSubscription &
     if (!rows.length) { append(output, el('p', {}, context.t('savedAddressNone'))); return; }
     append(output, actionForm(context, { send, submit: 'savedAddressSelect',
       transform: values => ({ ...values, ...careTarget(subscription),
-        savedUpdatedAt: rows.find(row => row.addressId === values.savedAddressId)?.updatedAt }), resultMessage: () => 'savedAddressSelected',
+        savedUpdatedAt: rows.find(row => row.addressId === values.savedAddressId)?.updatedAt }), resultMessage: () => 'savedAddressSelected', answerView: cardAnswer(context),
       fields: [{ name: 'savedAddressId', label: 'savedAddresses', type: 'select', options: rows.map(row =>
         ({ value: String(row.addressId), text: `${row.label || row.line1} · ${row.city}` })) },
         { name: 'reason', label: 'reason', required: false }],

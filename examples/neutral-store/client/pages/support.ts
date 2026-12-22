@@ -4,7 +4,7 @@ import { isPolish, routes } from '../../shared/routes.ts';
 import type { PageContext } from '../context.ts';
 import { act, actWithNewKey, createBrowserIdentifier, isOperationValue, type OperationInput } from '../api.ts';
 import { append, button, el, link } from '../dom.ts';
-import { dateText } from '../buyer-view.ts';
+import { buyerCopy, dateText } from '../buyer-view.ts';
 
 type ReviewDate = (suggestion: DateSuggestion) => void;
 export function shipmentRequestPanel(context: PageContext, row: { subscriptionId: string; nextCycleAt: string | null }, review: ReviewDate) {
@@ -83,7 +83,7 @@ function supportPanel(context: PageContext, orderRef?: string, shipment?: { subs
       return;
     }
     const rows = result.value.requests.filter(r => !orderRef || r.entityId === orderRef.toLowerCase());
-    output.replaceChildren(...rows.map(description));
+    output.replaceChildren(...(rows.length ? rows.map(description) : [el('p', {}, buyerCopy.noRequests[context.locale])]));
     const requested = shipment && context.query.get('sub') === shipment.subscriptionId && context.query.get('shipmentRequest');
     if (requested && !rows.some(row => row.requestId === requested)) {
       output.prepend(el('p', {}, pl ? 'Propozycja nie dotyczy obecnej przesyłki.' : 'The suggestion does not apply to this shipment.'));

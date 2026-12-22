@@ -1130,8 +1130,9 @@ to the account page; they add no email link or contact form.
 
 By default, buyer pages show plain localized text. They format money and dates,
 label saved details, and show the order, return or case reference a customer
-needs. They leave out field names, minor units and internal identifiers. A
-refused action keeps its message and codes.
+needs. A database with a nondefault `DateStyle` keeps its own date text, because
+its day and month order is ambiguous. Buyer pages leave out field names, minor
+units and internal identifiers. A refused action keeps its message and codes.
 
 To inspect answers in a demo store, set optional `demoDiagnostics: true` in the
 owned configuration and restart the host. Buyer pages then show each answer

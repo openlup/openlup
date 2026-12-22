@@ -50,6 +50,8 @@ interface ActionFormBase {
   resultMessage?: (value: unknown) => CopyKey | undefined;
   /** The buyer's success message when `resultMessage` gives none. */
   success?: BuyerText;
+  /** A live region that outlives the form. A form that its own success replaces confirms there. */
+  receipt?: HTMLElement;
   /** A `storefrontAnchor.action` value, rendered as `data-openlup-action` on the submit button. */
   submitAnchor?: ActionAnchor;
   /** A sandbox simulate button's outcome, rendered as `data-starter-sandbox-outcome` on the submit button. */
@@ -143,6 +145,7 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
     event.preventDefault();
     if (inFlight || submit.disabled || submit.getAttribute('aria-disabled') === 'true' || !form.isConnected || !form.reportValidity()) return;
     const requestGeneration = ++generation;
+    options.receipt?.replaceChildren();
     const submittedWithFocus = document.activeElement === submit;
     const current = () => form.isConnected && generation === requestGeneration;
     const focusFailure = () => {
@@ -215,9 +218,11 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
         const custom = options.answerView?.(result);
         if (custom === null) { output.replaceChildren(); return; }
         const limit = options.operation === undefined ? undefined : operationLimits[options.operation];
-        output.replaceChildren(custom ?? (result.ok
+        const shown = custom ?? (result.ok
           ? successView(context, options, result.value)
-          : refusal(context, result.code, limit?.code === result.code ? limit.explanation[context.locale] : undefined)));
+          : refusal(context, result.code, limit?.code === result.code ? limit.explanation[context.locale] : undefined));
+        if (result.ok && options.receipt) { output.replaceChildren(); options.receipt.replaceChildren(shown); }
+        else output.replaceChildren(shown);
         if (!result.ok) append(output, issuesView(context, result.issues));
         if (result.ok) {
           for (const { spec, control } of controls) if (spec.type === 'password') control.value = '';

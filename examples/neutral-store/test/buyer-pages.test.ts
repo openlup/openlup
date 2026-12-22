@@ -17,22 +17,26 @@ class FakeNode {
   readonly tagName: string;
   readonly attributes = new Map<string, string>();
   children: FakeNode[] = [];
-  text = ''; className = ''; value = ''; disabled = false; hidden = false; checked = false; tabIndex = 0; title = ''; isConnected = true;
+  text = ''; className = ''; value = ''; disabled = false; hidden = false; checked = false; tabIndex = 0; title = ''; open = false;
+  /** Only a page that a test shows is a root, so a replaced form is no longer connected. */
+  root = false; parent: FakeNode | null = null;
   readonly listeners = new Map<string, Listener[]>();
   constructor(tag: string) { this.tagName = tag.toUpperCase(); }
   get textContent(): string { return this.text + this.children.map(child => child.textContent).join(' '); }
-  set textContent(value: string) { this.children = []; this.text = value; }
+  set textContent(value: string) { this.replaceChildren(); this.text = value; }
   get valueAsNumber() { return Number(this.value); }
-  get parentElement() { return null; }
+  get parentElement(): FakeNode | null { return this.parent; }
+  get isConnected(): boolean { return this.root || this.parent?.isConnected === true; }
+  get childElementCount() { return this.children.filter(child => child.tagName !== '#TEXT').length; }
   setAttribute(name: string, value: string) { this.attributes.set(name, value); if (name === 'value') this.value = value; }
   getAttribute(name: string) { return this.attributes.get(name) ?? null; }
   hasAttribute(name: string) { return this.attributes.has(name); }
   removeAttribute(name: string) { this.attributes.delete(name); }
   toggleAttribute() {}
-  appendChild(child: FakeNode) { this.children.push(child); return child; }
-  append(...nodes: Array<FakeNode | string>) { for (const node of nodes) this.children.push(typeof node === 'string' ? textNode(node) : node); }
-  replaceChildren(...nodes: Array<FakeNode | string>) { this.children = []; this.text = ''; this.append(...nodes); }
-  insertBefore(child: FakeNode) { this.children.push(child); return child; }
+  appendChild(child: FakeNode) { child.remove(); child.parent = this; this.children.push(child); return child; }
+  append(...nodes: Array<FakeNode | string>) { for (const node of nodes) this.appendChild(typeof node === 'string' ? textNode(node) : node); }
+  replaceChildren(...nodes: Array<FakeNode | string>) { for (const child of [...this.children]) child.remove(); this.text = ''; this.append(...nodes); }
+  insertBefore(child: FakeNode) { return this.appendChild(child); }
   addEventListener(type: string, run: Listener) { this.listeners.set(type, [...this.listeners.get(type) ?? [], run]); }
   removeEventListener() {}
   fire(type: string) { for (const run of this.listeners.get(type) ?? []) run({ preventDefault() {}, target: this }); }
@@ -41,7 +45,13 @@ class FakeNode {
   closest() { return null; }
   querySelector() { return null; }
   querySelectorAll() { return []; }
-  before() {} remove() {} replaceWith() {} focus() {} scrollIntoView() {} click() {}
+  remove() { if (this.parent) this.parent.children = this.parent.children.filter(child => child !== this); this.parent = null; }
+  replaceWith(node: FakeNode) {
+    if (!this.parent) return;
+    this.parent.children = this.parent.children.map(child => child === this ? node : child);
+    node.parent = this.parent; this.parent = null;
+  }
+  showModal() {} close() {} before() {} focus() {} scrollIntoView() {} click() {}
   all(): FakeNode[] { return [this, ...this.children.flatMap(child => child.all())]; }
 }
 const textNode = (text: string) => Object.assign(new FakeNode('#text'), { text });
@@ -65,7 +75,7 @@ const answers: Record<string, unknown> = {
     lines: [{ lineId: 'line-1', skuId: null, title: 'Item', quantity: 1, unitPrice: total, total }], fulfillment: { fulfillmentOrderId: null, status: 'label_created',
       trackingNumber: 'TRACK-1', trackingTimeline: [{ eventType: 'handed_over', label: 'handed over', occurredAt: '2030-01-05T12:00:00Z' }] } } },
   'account.addresses': { addresses: [{ addressId, kind: 'shipping', label: 'Home', recipientName: 'Ada Buyer', line1: 'Example Street 1',
-    postalCode: '00-001', city: 'Exampletown', country: 'PL', isDefault: false, createdAt: '2030-01-01T12:00:00Z', updatedAt: '2030-01-01T12:00:00Z' }] },
+    postalCode: '00-001', city: 'Exampletown', country: store.market.country, isDefault: false, createdAt: '2030-01-01T12:00:00Z', updatedAt: '2030-01-01T12:00:00Z' }] },
   'account.billing': { ordererProfiles: [{ profileId, fullName: 'Ada Buyer', email: 'buyer@example.test', companyIdentitySource: 'registry_x' }] },
   'account.paymentPreference': { preferences: [{ scope: 'any', methodKind: 'demo-card', lastSelectedAt: '2030-01-01T12:00:00Z' }] },
   'account.deliveryPreference': { preferences: [] },
@@ -76,7 +86,7 @@ const answers: Record<string, unknown> = {
       documentKind: null, artifact: 'invoice', providerDocumentNumber: null, totalGrossMinor: 12345, currency, emailState: 'pending',
       isCurrent: false, createdAt: '2030-01-02T12:00:00Z', downloadAvailable: true }],
     buyerSnapshot: { name: 'Ada Buyer', email: 'buyer@example.test', taxId: null, companyName: null, source: 'legacy_x',
-      addressSource: 'legacy_y', ordererProfileId: null, billingAddressId: null, legacyFallback: true, address: { line1: 'Example Street 1', postalCode: '00-001', city: 'Exampletown', country: 'PL' } } },
+      addressSource: 'legacy_y', ordererProfileId: null, billingAddressId: null, legacyFallback: true, address: { line1: 'Example Street 1', postalCode: '00-001', city: 'Exampletown', country: store.market.country } } },
   'review.read': { review: { rating: 4, comment: 'Good', reviewId: 'review-1' }, media: [] },
   'review.submit': { reviewRef: 'review-1', state: 'recorded' },
   'auth.request': { accepted: true },
@@ -114,6 +124,13 @@ function install(t: TestContext, changed: Record<string, unknown> = {}) {
   }
 }
 
+type Page = { config: typeof store; locale: Locale; key: string; query?: string; onDispose?: (run: () => void) => void };
+const pageContext = ({ config, locale, key, query = '', onDispose = () => {} }: Page) => ({ config, locale, route: { key, locale }, query: new URLSearchParams(query), fragments,
+  catalogueProducts: config.offer.products, t: (name: keyof typeof copy[Locale]) => copy[locale][name], money: (minor: number) => String(minor / 100),
+  getCart: () => ({ schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null, lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] }),
+  setCart() {}, navigate() {}, onDispose }) as never;
+const show = (page: unknown) => Object.assign(page as FakeNode, { root: true });
+
 /** Every buyer page, drawn, with each of its forms sent and each read button pressed. Text by page name. */
 async function shown(locale: Locale, demoDiagnostics?: boolean, extraQuery = '') {
   const pages = { ...await import('../client/pages/account.ts'), ...await import('../client/pages/destinations.ts'),
@@ -122,10 +139,7 @@ async function shown(locale: Locale, demoDiagnostics?: boolean, extraQuery = '')
   assertConfig(config);
   const text: Record<string, string> = {}, disposers: Array<() => void> = [];
   const nodes: Record<string, FakeNode> = {};
-  const context = (key: string, query = '') => ({ config, locale, route: { key, locale }, query: new URLSearchParams(query + '&' + extraQuery), fragments,
-    catalogueProducts: config.offer.products, t: (name: keyof typeof copy[Locale]) => copy[locale][name], money: (minor: number) => String(minor / 100),
-    getCart: () => ({ schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null, lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] }),
-    setCart() {}, navigate() {}, onDispose: (run: () => void) => { disposers.push(run); } }) as never;
+  const context = (key: string, query = '') => pageContext({ config, locale, key, query: query + '&' + extraQuery, onDispose: run => { disposers.push(run); } });
   const builds: Array<[string, () => unknown]> = [
     ['account', () => pages.accountPage(context('account', 'order=' + orderRef))],
     ['preferences', () => pages.invoicesPage(context('invoices', 'preferences='))],
@@ -144,7 +158,7 @@ async function shown(locale: Locale, demoDiagnostics?: boolean, extraQuery = '')
     ['partners', () => pages.partnersPage(context('partners'))],
   ];
   for (const [name, build] of builds) {
-    const page = build() as FakeNode;
+    const page = show(build());
     await settle();
     const presses = [copy[locale].readStatus, { en: 'Show saved details', pl: 'Pokaż zapisane dane' }[locale]];
     for (const node of page.all()) if (node.tagName === 'BUTTON' && presses.includes(node.textContent)) node.fire('click');
@@ -214,7 +228,7 @@ for (const locale of store.market.locales) {
     assert.ok(plain('invoices').includes(`${pl ? 'Data wystawienia' : 'Issued on'}\n${on('2030-01-03')}`), 'the invoice has its date');
     assert.ok(plain('invoices').includes(correctionRef), 'a correction request keeps its reference');
     assert.ok(plain('invoices').split(pl ? 'Data wystawienia' : 'Issued on')[1]!.includes(amount), 'the invoice has its total');
-    assert.ok(plain('invoices').includes('Example Street 1, 00-001 Exampletown, PL'));
+    assert.ok(plain('invoices').includes('Example Street 1, 00-001 Exampletown, ' + store.market.country));
     assert.ok(plain('completion').split('\n').includes(orderRef), 'the buyer keeps the order reference');
     assert.ok(nodes.completion!.all().some(node => node.getAttribute('data-payment-attempt') === attemptRef));
     assert.ok(plain('returns').includes(documentRef), 'the page asks the buyer to keep the return reference');
@@ -310,7 +324,7 @@ test('a refusal keeps its codes on buyer pages without diagnostics', async t => 
   const locale = store.market.defaultLocale, disposers: Array<() => void> = [];
   const context = { config: structuredClone(store), locale, route: { key: 'completion', locale }, query: new URLSearchParams(), fragments,
     t: (name: keyof typeof copy[Locale]) => copy[locale][name], onDispose: (run: () => void) => { disposers.push(run); } } as never;
-  const page = completionPage(context) as unknown as FakeNode;
+  const page = show(completionPage(context));
   await settle();
   const codes = () => page.all().filter(node => node.tagName === 'CODE').map(node => node.textContent);
   const form = page.all().find(node => node.tagName === 'FORM' && node.all().some(item => item.tagName === 'BUTTON' && item.textContent === copy[locale].simulatePaid));
@@ -331,4 +345,132 @@ test('a refusal keeps its codes on buyer pages without diagnostics', async t => 
 function fetchHold(t: TestContext) {
   const send = globalThis.fetch;
   t.mock.method(globalThis, 'fetch', (url: string) => String(url).includes('simulate') ? send(url) : new Promise(() => {}));
+}
+
+const within = (page: FakeNode, attribute: string, value?: string) => page.all().find(node => value === undefined ? node.hasAttribute(attribute) : node.getAttribute(attribute) === value)!;
+const formOf = (page: FakeNode, submit: string) => page.all().find(node => node.tagName === 'FORM' && node.all().some(item => item.getAttribute('type') === 'submit' && item.textContent === submit))!;
+/** What the live regions still on the page say. */
+const announced = (page: FakeNode) => page.all().filter(node => node.getAttribute('role') === 'status').map(node => node.textContent.trim()).filter(Boolean);
+const liveRow = { subscriptionId, status: 'active', nextCycleAt: '2099-01-20T12:00:00Z', editCutoffAt: '2099-01-10T12:00:00Z', cadenceDays: 28,
+  blocker: null, action: null, payment: { healthState: 'healthy' }, nextCharge: null, pause: null, winback: null };
+const accountWith = (subscriptions: unknown[]) => ({ ...answers['account.read'] as object, accountEvents: [], renewal: { subscriptions } });
+
+for (const locale of store.market.locales) {
+  const pl = (locale as string) === 'pl', done = pl ? 'Gotowe.' : 'Done.';
+
+  test(`${locale}: a saved form that its own answer replaces leaves its confirmation on the page`, async t => {
+    const changed: Record<string, unknown> = { 'account.profile': { profile: (answers['account.read'] as { profile: unknown }).profile } };
+    install(t, changed);
+    const { accountPreferences, billingProfiles, profileEditor } = await import('../client/pages/account-views.ts');
+    const { readAccountData } = await import('../shared/account-client.ts');
+    const context = pageContext({ config: store, locale, key: 'account' });
+    for (const [operation, build, load, record] of [
+      ['account.addresses', () => accountPreferences(context), 'savedAddressLoad', 'data-saved-address'],
+      ['account.billing', () => billingProfiles(context), 'billingLoad', 'data-billing-profile'],
+      ['account.profile', () => profileEditor(context, readAccountData()), null, null],
+    ] as const) {
+      const section = show(build());
+      await settle();
+      if (load) { formOf(section, copy[locale][load]).fire('submit'); await settle(); }
+      const edit = () => formOf(record ? within(section, record) : section, copy[locale].save);
+      const form = edit();
+      form.fire('submit');
+      await settle();
+      assert.equal(form.isConnected, false, `${operation}: the answer replaced the form`);
+      assert.deepEqual(announced(section), [done], operation);
+      // A refusal stays in the form it belongs to, and the earlier confirmation is gone.
+      const answer = changed[operation];
+      changed[operation] = null;
+      edit().fire('submit');
+      await settle();
+      assert.ok(!announced(section).includes(done), `${operation}: a refused save is not confirmed`);
+      assert.match(edit().textContent, /starter_example_refused/u, operation);
+      if (answer) changed[operation] = answer; else delete changed[operation];
+    }
+  });
+
+  test(`${locale}: a subscription card confirms a change after its forms are drawn again`, async t => {
+    const applied = { subscriptionId, outcome: 'applied', eventId: correctionRef };
+    const changed: Record<string, unknown> = { 'account.read': accountWith([liveRow]), 'subscription.command': applied,
+      'subscription.savedAddress': { subscriptionId, status: 'applied', eventId: correctionRef },
+      'subscription.address': { outcome: 'applied_from_next_parcel', appliesFrom: 'next_parcel', replayed: false } };
+    install(t, changed);
+    const { subscriptionPortal } = await import('../client/pages/account.ts');
+    const { readAccountData } = await import('../shared/account-client.ts');
+    const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account' }), readAccountData()));
+    await settle();
+    const card = within(section, 'data-subscription');
+    const press = (label: string) => card.all().find(node => node.tagName === 'BUTTON' && node.textContent === label)!.fire('click');
+    let day = 20;
+    const confirms = async (form: FakeNode, message: string) => {
+      changed['account.read'] = accountWith([{ ...liveRow, nextCycleAt: `2099-01-${++day}T12:00:00Z` }]);
+      form.fire('submit');
+      await settle();
+      assert.equal(form.isConnected, false);
+      assert.deepEqual(announced(card), [message]);
+      assert.ok(!card.textContent.includes(correctionRef), 'an internal event is not a customer reference');
+    };
+    await confirms(formOf(card, copy[locale].save), copy[locale].addressNextParcel);
+    press(copy[locale].savedAddressLoad);
+    await settle();
+    await confirms(formOf(card, copy[locale].savedAddressSelect), copy[locale].savedAddressSelected);
+    press(copy[locale].carePause);
+    await confirms(formOf(section, copy[locale].carePause), done);
+  });
+
+  test(`${locale}: a payment link shows the payment section of its subscription`, async t => {
+    const changed: Record<string, unknown> = {};
+    install(t, changed);
+    const { subscriptionPortal } = await import('../client/pages/account.ts');
+    const { readAccountData } = await import('../shared/account-client.ts');
+    const payment = async (row: object, query: string) => {
+      changed['account.read'] = accountWith([{ ...liveRow, ...row }]);
+      const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account', query }), readAccountData()));
+      await settle();
+      return section.all().find(node => node.getAttribute('aria-label') === copy[locale].carePayment)?.children.map(node => node.textContent);
+    };
+    const link = `sub=${subscriptionId}&sekcja=payments`, title = copy[locale].carePayment;
+    assert.deepEqual(await payment({ payment: { healthState: 'method_missing' } }, link),
+      [title, pl ? 'Sprawdź metodę płatności przed kontynuowaniem.' : 'Check your payment method before continuing.']);
+    assert.deepEqual(await payment({}, link), [title, pl ? 'Metoda płatności jest gotowa do następnego odnowienia.' : 'Your payment method is ready for the next renewal.']);
+    assert.deepEqual(await payment({ action: { blockedReason: 'payment_failed' } }, ''),
+      [title, pl ? 'Ostatnia płatność za odnowienie nie powiodła się.' : 'The last renewal payment did not go through.']);
+    assert.deepEqual(await payment({ action: { blockedReason: 'payment_expired' } }, ''),
+      [title, pl ? 'Odnów zapisaną metodę płatności przed wznowieniem.' : 'Renew your saved payment method before continuing.']);
+    assert.equal(await payment({}, 'sekcja=payments'), undefined, 'the link names one subscription');
+  });
+
+  test(`${locale}: an empty order or request list says so`, async t => {
+    install(t, { 'account.orders': { orders: [] }, 'account.support': { next: null, requests: [] } });
+    const { orderPortal } = await import('../client/pages/account-views.ts');
+    const { requestPanel } = await import('../client/pages/support.ts');
+    const context = pageContext({ config: store, locale, key: 'account' });
+    const orders = show(orderPortal(context)), requests = show(requestPanel(context));
+    await settle();
+    orders.all().find(node => node.textContent === copy[locale].reload)!.fire('click');
+    await settle();
+    assert.ok(orders.textContent.includes(pl ? 'Nie masz jeszcze zamówień.' : 'You have no orders yet.'));
+    assert.deepEqual(announced(requests), [pl ? 'Nie masz tu jeszcze zgłoszeń.' : 'You have no requests here yet.']);
+  });
+
+  test(`${locale}: an invoice keeps an ambiguous database date, and a correction shows its reference at once`, async t => {
+    const history = answers['account.invoice'] as { documents: object[] };
+    for (const issuedAt of ['03/04/2030 12:00:00 UTC', '01/02/2030 12:00:00 UTC', '03.04.2030 12:00:00 UTC']) {
+      await t.test(issuedAt, async t => {
+        install(t, { 'account.read': accountWith([]), 'account.invoiceCorrection': { contractVersion: 'customer.billing.v1', eventId: correctionRef },
+          'account.invoice': { ...history, documents: [{ ...history.documents[0], issuedAt, isCurrent: true }] } });
+        const { invoicesPage } = await import('../client/pages/account.ts');
+        const page = show(invoicesPage(pageContext({ config: store, locale, key: 'invoices' })));
+        await settle();
+        formOf(page, copy[locale].read).fire('submit');
+        await settle();
+        assert.ok(page.all().some(node => node.tagName === 'DD' && node.textContent === issuedAt), 'the database text is unchanged');
+        const form = formOf(page, copy[locale].save);
+        form.fire('submit');
+        await settle();
+        const [receipt] = announced(form);
+        assert.ok(receipt?.includes(copy[locale].correctionRecorded) && receipt.includes(correctionRef), receipt);
+      });
+    }
+  });
 }

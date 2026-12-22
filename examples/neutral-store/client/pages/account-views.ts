@@ -7,6 +7,7 @@ import { act, createBrowserIdentifier, browserIdentifierUnavailable, actWithNewK
 import { currentRecoveryToken } from '../recovery-session.ts';
 import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
+import type { ActionResult } from '../../shared/api.ts';
 import { purchaseSummary } from '../../shared/checkout-browser.ts';
 import { selectionEntryPath } from '../../shared/selection-entry.ts';
 import { isRecord } from '../../shared/offer.ts';
@@ -65,7 +66,9 @@ function correctionForm(context: PageContext, invoiceId: string): HTMLElement {
     answerView: result => result && uncertainAction(result) ? el('p', { role: 'status' }, isPolish(context.locale)
       ? 'Brak potwierdzenia. Ponów zgłoszenie bez zmiany danych.'
       : 'No confirmation. Retry with the same details.') : undefined,
-    resultMessage: () => 'correctionRecorded' }));
+    resultMessage: () => 'correctionRecorded',
+    // The buyer quotes this reference to the store.
+    display: value => showsDiagnostics(context) || !isRecord(value) ? value : { caseRef: value.eventId } }));
   return fieldset;
 }
 
@@ -196,6 +199,7 @@ async function showInvoiceActions(context: PageContext, section: HTMLElement, do
 
 export function billingProfiles(context: PageContext): HTMLElement {
   const book = el('div', { 'data-billing-book': '', 'aria-live': 'polite' });
+  const receipt = el('div', { role: 'status', 'aria-live': 'polite' });
   const section = el('section', { class: 'panel', 'data-billing-profiles': '' }, el('h2', {}, context.t('billing')),
     el('p', {}, context.t('billingEffect')), el('p', {}, context.t('billingCommitNote')));
   function show(value: unknown) {
@@ -204,7 +208,7 @@ export function billingProfiles(context: PageContext): HTMLElement {
     for (const row of value.ordererProfiles) {
       if (!isRecord(row) || typeof row.profileId !== 'string') continue;
       append(book, el('article', { 'data-billing-profile': row.profileId }, el('h3', {}, String(row.label || row.fullName)), recordView(context, row),
-        form(row), actionForm(context, { operation: 'account.billing', submit: 'billingDelete',
+        form(row), actionForm(context, { operation: 'account.billing', submit: 'billingDelete', receipt,
           input: () => ({ action: 'delete', profileId: row.profileId }), onSuccess: show })));
     }
     if (!book.children.length) append(book, el('p', {}, buyerCopy.nothingSaved[context.locale]));
@@ -220,13 +224,13 @@ export function billingProfiles(context: PageContext): HTMLElement {
       ].map(([value, key]) => ({ value: value!, text: context.t(key as CopyKey) })) },
       { name: 'isDefault', label: 'addressDefault', type: 'checkbox', required: false },
     ];
-    const result = actionForm(context, { operation: 'account.billing', title: row.profileId ? 'billingEdit' : 'billingAdd', submit: 'save', fields,
+    const result = actionForm(context, { operation: 'account.billing', title: row.profileId ? 'billingEdit' : 'billingAdd', submit: 'save', fields, receipt,
       input: () => ({ action: 'upsert', ...(row.profileId ? { profileId: row.profileId } : {}) }),
       transform: values => Object.fromEntries(Object.entries(values).map(([key, value]) => [key, value === '' && !['fullName', 'email'].includes(key) ? null : value])), onSuccess: show });
     if (row.isDefault) result.querySelector<HTMLInputElement>('[name=isDefault]')!.checked = true;
     return result;
   }
-  append(section, actionForm(context, { operation: 'account.billing', submit: 'billingLoad', input: () => ({ action: 'read' }), onSuccess: show }), book, form());
+  append(section, actionForm(context, { operation: 'account.billing', submit: 'billingLoad', receipt, input: () => ({ action: 'read' }), onSuccess: show }), receipt, book, form());
   if (showsDiagnostics(context)) append(section, el('p', {}, context.t('defaultsEffect')), actionForm(context, { operation: 'account.defaults', submit: 'defaultsRead', fields: [
       { name: 'checkoutKind', label: 'purchaseMode', type: 'select', options: [{ value: 'one_time', text: context.t('oneTime') }, { value: 'subscription_initial', text: context.t('subscription') }] },
     ] }));
@@ -257,11 +261,15 @@ export function communicationChoices(context: PageContext): HTMLElement {
   return section;
 }
 
+/** The subscription card confirms a success itself, because its refresh replaces the forms inside it. */
+export const cardAnswer = (context: PageContext) => (result: ActionResult | null) =>
+  result?.ok && !showsDiagnostics(context) ? null : undefined;
+
 export function addressForm(context: PageContext, row: PortalSubscription, send: FormSend): HTMLElement {
   const needsSubdivision = context.config.market.country === 'US' || context.config.purchase.taxBasis === 'tax_exclusive';
   return actionForm(context, {
     send, title: 'changeAddress', submit: 'save',
-    resultMessage: addressOutcomeMessage,
+    resultMessage: addressOutcomeMessage, answerView: cardAnswer(context),
     fields: [
       { name: 'recipientName', maxLength: context.config.purchase.inputLimits.text, label: 'firstName' },
       { name: 'line1', maxLength: context.config.purchase.inputLimits.text, label: 'address' },
@@ -333,6 +341,7 @@ export function orderPortal(context: PageContext): HTMLElement {
     output.replaceChildren();
     if (!result.ok) { append(output, refusal(context, result.code)); return; }
     if (!isRecord(result.value) || !Array.isArray(result.value.orders)) return;
+    if (!result.value.orders.length) append(output, el('p', {}, buyerCopy.noOrders[context.locale]));
     for (const order of result.value.orders) {
       if (!isRecord(order) || typeof order.orderId !== 'string') continue;
       const orderRef = order.orderId;
@@ -358,7 +367,8 @@ export function orderPortal(context: PageContext): HTMLElement {
 
 export function profileEditor(context: PageContext, initialAccount: ReturnType<typeof readAccountData>): HTMLElement {
   const output = el('div', { 'aria-live': 'polite' });
-  const section = el('section', { class: 'panel', 'data-profile-editor': '' }, el('h2', {}, context.t('editProfile')), output);
+  const receipt = el('div', { role: 'status', 'aria-live': 'polite' });
+  const section = el('section', { class: 'panel', 'data-profile-editor': '' }, el('h2', {}, context.t('editProfile')), receipt, output);
   async function refresh(account = readAccountData()) {
     const result = await account;
     if (!section.isConnected) return;
@@ -368,7 +378,7 @@ export function profileEditor(context: PageContext, initialAccount: ReturnType<t
     }
     const profile = result.value.profile;
     append(output, el('p', {}, `${context.t('email')}: ${String(profile.email ?? '')}`),
-      actionForm(context, { operation: 'account.profile', submit: 'save', fields: [
+      actionForm(context, { operation: 'account.profile', submit: 'save', receipt, fields: [
         { name: 'firstName', label: 'firstName', required: false, maxLength: 80, value: String(profile.firstName ?? '') },
         { name: 'lastName', label: 'lastName', required: false, maxLength: 80, value: String(profile.lastName ?? '') },
         { name: 'phone', label: 'phone', required: false, type: 'tel', maxLength: 30, value: String(profile.phone ?? '') }],
@@ -379,6 +389,7 @@ export function profileEditor(context: PageContext, initialAccount: ReturnType<t
 
 export function accountPreferences(context: PageContext): HTMLElement {
   const book = el('div', { 'data-address-book': '', 'aria-live': 'polite' });
+  const receipt = el('div', { role: 'status', 'aria-live': 'polite' });
   const section = el('section', { id: 'account-preferences', class: 'panel' }, el('h2', {}, context.t('accountPreferences')),
     el('p', {}, context.t('preferencesEffect')), el('p', {}, context.t('savedAddressCommitNote')));
   const addressFields = (row: Record<string, unknown> = {}): FieldSpec[] => {
@@ -398,20 +409,20 @@ export function accountPreferences(context: PageContext): HTMLElement {
     for (const row of value.addresses) {
       if (!isRecord(row) || typeof row.addressId !== 'string') continue;
       const article = el('article', { 'data-saved-address': row.addressId }, el('h3', {}, String(row.label || row.line1)), recordView(context, row));
-      append(article, addressFormFor(row), actionForm(context, { operation: 'account.addresses', submit: 'deleteSavedAddress',
+      append(article, addressFormFor(row), actionForm(context, { operation: 'account.addresses', submit: 'deleteSavedAddress', receipt,
         input: () => ({ action: 'delete', addressId: row.addressId }), onSuccess: showBook }));
       append(book, article);
     }
     if (!book.children.length) append(book, el('p', {}, context.t('savedAddressNone')));
   }
   function addressFormFor(row?: Record<string, unknown>) {
-    const form = actionForm(context, { operation: 'account.addresses', title: row ? 'editSavedAddress' : 'addSavedAddress', submit: 'save', fields: addressFields(row),
+    const form = actionForm(context, { operation: 'account.addresses', title: row ? 'editSavedAddress' : 'addSavedAddress', submit: 'save', fields: addressFields(row), receipt,
       transform: values => Object.fromEntries(Object.entries(values).map(([key, value]) => [key, value === '' && !['kind', 'line1', 'city', 'postalCode', 'country'].includes(key) ? null : value])),
       input: () => ({ action: 'upsert', ...(row ? { addressId: row.addressId } : {}) }), onSuccess: showBook });
     if (row?.isDefault) form.querySelector<HTMLInputElement>('[name=isDefault]')!.checked = true;
     return form;
   }
-  append(section, actionForm(context, { operation: 'account.addresses', submit: 'savedAddressLoad', input: () => ({ action: 'read' }), onSuccess: showBook }), book, addressFormFor());
+  append(section, actionForm(context, { operation: 'account.addresses', submit: 'savedAddressLoad', receipt, input: () => ({ action: 'read' }), onSuccess: showBook }), receipt, book, addressFormFor());
   const scopes = [{ value: 'one_time', text: context.t('preferenceOneTime') }, { value: 'subscription', text: context.t('subscription') }, { value: 'any', text: context.t('preferenceAny') }];
   append(section, el('section', { 'data-payment-preferences': '' }, el('h3', {}, context.t('paymentPreference')),
     readPanel(context, 'paymentPreference', 'account.paymentPreference', { action: 'read' }),
