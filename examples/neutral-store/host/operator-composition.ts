@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { resolveThresholdShipping } from '@openlup/platform/shipping';
+import { readPriceImpact } from './price-impact.ts';
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import * as catalogueSchemas from '../shared/operator-catalogue-operation-schemas.ts';
 import { customerInput, customerSearchInput } from '../shared/operator-operation-schemas.ts';
@@ -125,12 +128,64 @@ async function activationRefusal(stock: PgQueryExecutor, db: PgQueryExecutor, co
     return refused('expected_state_mismatch');
 }
 
+type Policy = z.output<typeof catalogueSchemas.pricePolicy>;
+
+function comparePrice(base: number, policy: Policy, { config }: ActionContext) {
+  const recurring = deriveSubscriptionUnitPrice(base, policy);
+  const shipping = (quantity: number) => resolveThresholdShipping({
+    version: 'shipping-threshold.v1', currency: config.market.currency,
+    flatMinor: config.offer.shippingMinor, freeThresholdMinor: config.offer.freeShippingFromMinor,
+  }, recurring * quantity).grossMinor;
+  return { base, recurring, shipping28: shipping(1), shipping56: shipping(2) };
+}
+
+function priceReviewKey(actor: string, variant: string, list: string, entry: string, policy: Policy,
+  before: number, after: number, population: string, context: ActionContext) {
+  return createHash('sha256').update(JSON.stringify([actor, variant, list, entry, context.config.market.currency, policy,
+    comparePrice(before, policy, context), comparePrice(after, policy, context), population])).digest('hex');
+}
+
+// Replay the native receipt before consulting mutable policy or agreement facts. A new
+// write only commits if its exact predecessor and the reviewed population still match.
+async function applyReviewedPrice(input: z.output<typeof catalogueSchemas.priceApplyInput>, context: ActionContext,
+  actorId: string, asOperator: OperatorTransaction) {
+  const { variantId, priceListId, expected, unitPriceMinor } = input;
+  if (!expected?.entryId) return refused('expected_state_mismatch');
+  const stale = new Error('expected_state_mismatch');
+  const { currency } = context.config.market;
+  try {
+    return await asOperator(actorId, async db => {
+      const handler = createCatalogPriceSetupHandler({ store: createPostgresCatalogPriceSetupStore(db),
+        authorizeOperator: async () => ({ actorId }) });
+      const result = await handler.apply({ variantId, priceListId, schemaVersion: 1, commandKey: context.commandKey,
+        mode: 'one_time', minQty: 1, amountKind: 'gross', unitPriceMinor, expected }, context);
+      if ('reason' in result) return refused(result.reason);
+      if (result.outcome === 'replayed') return { ...success({ currency, ...result }), replayed: true };
+      const preview = await handler.preview({ variantId, priceListId }, context);
+      if ('reason' in preview || !preview.inGate || preview.current?.entryId !== result.receipt.current.entryId) throw stale;
+      const { subscription } = preview;
+      if (subscription.kind !== 'derived' || subscription.revisionId !== input.policyRevisionId
+        || !subscription.derivedUnitPriceMinor) throw stale;
+      const policy = catalogueSchemas.pricePolicy.parse({ ...subscription, roundingRule: 'FLOOR_TO_QUANTUM' });
+      await db.query('RESET ROLE');
+      const population = await readPriceImpact(db, variantId, currency);
+      if (context.commandKey !== priceReviewKey(actorId, variantId, priceListId, expected.entryId, policy,
+        expected.unitPriceMinor, unitPriceMinor, population.digest, context)) throw stale;
+      return success({ currency, ...result });
+    });
+  } catch (error) {
+    if (error === stale) return refused(stale.message);
+    throw error;
+  }
+}
+
 async function cataloguePrice(payload: Record<string, unknown>, context: ActionContext, actorId: string,
   lane: PublicationLane, asOperator?: OperatorTransaction): Promise<Awaited<ReturnType<ActionBinding>>> {
   const parsed = catalogueSchemas.priceAction.safeParse(payload);
   if (!parsed.success) return refused('starter_input_invalid');
   if (!asOperator) return refused('host_binding_required');
   const input = parsed.data;
+  if (input.action === 'price-apply' && input.reviewed) return applyReviewedPrice(input, context, actorId, asOperator);
   const target = await lane.run(async db => {
     await db.query('SET TRANSACTION READ ONLY');
     return effectivePriceTarget(db, context.config.market.currency);
@@ -167,7 +222,26 @@ async function cataloguePrice(payload: Record<string, unknown>, context: ActionC
           AND (valid_to IS NULL OR valid_to > $3::timestamptz)) AS "hasPending" FROM lists`, [query.variantId, query.priceListId, previewAt]);
       if (!state) return refused('price_setup_dependency_unavailable');
       if (state.listAmbiguous) return refused('active_price_list_ambiguous');
-      return success({ listEffective: state.listEffective, currency, priceSetup: { ...priceSetup, hasPending: state.hasPending } });
+      const response = { listEffective: state.listEffective, currency, priceSetup: { ...priceSetup, hasPending: state.hasPending } };
+      if (!input.impact) return success(response);
+      const { digest, ...population } = await readPriceImpact(db, query.variantId, currency);
+      const { rows: [scheduled] } = state.hasPending ? await db.query(`SELECT valid_from AS "validFrom",
+        unit_price_minor AS "unitPriceMinor" FROM public.price_entries
+        WHERE variant_id=$1 AND price_list_id=$2 AND mode='one_time' AND min_qty=1 AND active AND valid_from>$3
+        AND (valid_to IS NULL OR valid_to>$3) ORDER BY valid_from,id LIMIT 1`,
+      [query.variantId, query.priceListId, previewAt]) : { rows: [] };
+      const { current, proposed, subscription } = priceSetup;
+      const before = current && comparePrice(current.unitPriceMinor, policy, context);
+      const after = proposed ? comparePrice(proposed.unitPriceMinor, policy, context) : null;
+      const eligible = state.listEffective && !state.hasPending && priceSetup.inGate && priceSetup.currentCount === 1
+        && subscription.kind === 'derived' && subscription.revisionId === policy.revisionId
+        && proposed?.readiness.reasons.every(reason => priceSetup.readiness.reasons.includes(reason));
+      const reviewKey = eligible && current && after && after.recurring > 0 && current.unitPriceMinor !== after.base
+        ? priceReviewKey(actorId, query.variantId, priceListId, current.entryId, policy,
+          current.unitPriceMinor, after.base, digest, context) : null;
+      return success({ ...response, impact: { ...population, observedAt: new Date(String(previewAt)).toISOString(),
+        scheduled: scheduled ? { validFrom: z.date().parse(scheduled.validFrom).toISOString(), unitPriceMinor: scheduled.unitPriceMinor } : null,
+        before, after, reviewKey } });
     }
     if (typeof input.expected?.entryId === 'string' && priceSetup.inGate !== true)
       return refused('starter_catalogue_reprice_requires_active');

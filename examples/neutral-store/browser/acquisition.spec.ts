@@ -625,6 +625,66 @@ test('releases, prices and activates a saved SKU from the operator panel', async
       expect(preview.ok, preview.code).toBe(true);
       expect(preview.value.preview.canApply).toBe(true);
     } finally { await stale.close(); }
+    const retained = async () => (await owner.query(`SELECT s.id,s.next_cycle_at,s.cadence_days,s.template_version,
+        l.quantity,l.unit_price_minor,t.next_cycle_number,f.unit_amount_minor
+      FROM public.subscriptions s JOIN public.subscription_lines l ON l.subscription_id=s.id
+      JOIN public.subscription_renewal_terms t ON t.subscription_id=s.id
+      JOIN public.subscription_renewal_term_lines f ON f.subscription_id=s.id
+      JOIN public.catalog_skus sku ON sku.id=l.variant_id AND sku.sku=f.sku
+      WHERE sku.sku=$1 ORDER BY s.id`, [large])).rows;
+    const agreement = await retained();
+    expect(agreement).toHaveLength(1);
+    const changed = 6900;
+    const pending = { locale, configuration: config.id, termsAccepted: true, termsRevision: config.legal.revision,
+      country: config.market.country, email: randomUUID() + '@example.test', firstName: 'Example', lastName: 'Buyer',
+      phone: '000000000', line1: '1 Example Lane', city: 'Example City', postalCode: '00000',
+      cart: { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null, lines: [{ sku: large, quantity: 1 }] } };
+    const review = await call(page, 'offer.validate', pending);
+    expect(review).toMatchObject({ ok: true, value: { subtotalMinor: amount } });
+    await button(panel, /Change price|Zmień cenę/u).filter({ hasText: large }).click();
+    const card = panel.locator('[data-price-review]');
+    await card.locator('[name=unitPriceMinor]').fill(String(changed));
+    const proposal = second.waitForResponse(response => response.url().endsWith('/api/actions/' + operation)
+      && response.request().postDataJSON().unitPriceMinor === changed);
+    await button(card, /Preview price change|Sprawdź zmianę ceny/u).click();
+    const proposed = await (await proposal).json();
+    expect(proposed).toMatchObject({ ok: true, value: { impact: { included: 0,
+      before: { base: amount, recurring: 6170 }, after: { base: changed, recurring: 6550 } } } });
+    const confirm = button(card, /Confirm price change|Zatwierdź zmianę ceny/u);
+    await expect(confirm).toBeVisible();
+    const setup = proposed.value.priceSetup, original = setup.current;
+    const reviewed = { action: 'price-apply', reviewed: true, priceListId: setup.priceListId, variantId: setup.variantId,
+      policyRevisionId: setup.subscription.revisionId, unitPriceMinor: changed,
+      expected: { entryId: original.entryId, unitPriceMinor: amount } };
+    expect(await call(second, operation, reviewed, 'a'.repeat(64))).toMatchObject({ ok: false, code: 'expected_state_mismatch' });
+    expect(await quote(large)).toMatchObject({ ok: true, value: { subtotalMinor: amount } });
+    expect(await quote(config.offer.products[0]!.sku)).toMatchObject({ ok: true, value: { subtotalMinor: 3900 } });
+    await stubFirst(second, path, async route => {
+      const sent = route.request();
+      expect(sent.headers()['idempotency-key']).toBe(proposed.value.impact.reviewKey);
+      const lost = await route.fetch();
+      const answer = await lost.json();
+      expect(answer, answer.code).toMatchObject({ ok: true, value: { outcome: 'committed' } });
+      await lost.dispose();
+      await route.abort();
+    });
+    await confirm.click();
+    await button(card, /Retry confirmation|Ponów zatwierdzenie/u).click();
+    await expect(card).toContainText(/Price updated|Cena zmieniona/u);
+    expect((await call(page, 'checkout.create', { ...pending, quoteAcceptance: review.value.quoteAcceptance,
+      expectedTotal: review.value.expectedTotal })).ok).toBe(false);
+    expect(await quote(large)).toMatchObject({ ok: true, value: { subtotalMinor: changed } });
+    expect(await quote()).toMatchObject({ ok: true, value: { subtotalMinor: price } });
+    await firstPaid();
+    await largePaid();
+    await buyReleasedSku(page, await buyer(), slug, large, changed);
+    expect(await retained()).toEqual(agreement);
+    await largePaid();
+    expect(await quote(config.offer.products[0]!.sku)).toMatchObject({ ok: true, value: { subtotalMinor: 3900 } });
+    expect((await owner.query(`SELECT unit_price_minor FROM public.price_entries
+      WHERE variant_id=$1 AND price_list_id=$2 AND mode='one_time' AND min_qty=1 ORDER BY valid_from`,
+    [setup.variantId, setup.priceListId])).rows.map(row => row.unit_price_minor)).toEqual([amount, changed]);
+
   } finally { await fresh.close(); }
 });
 
@@ -4373,7 +4433,7 @@ async function buyReleasedSku(operator: Page, buyer: Page, slug: string, sku: st
       expect((await runtime.query(`SELECT r.purchase_order_id AS "orderId", r.status, l.sku, l.quantity
         FROM public.fulfillment_inventory_reservations r
         JOIN public.fulfillment_inventory_reservation_lines l ON l.reservation_id=r.id
-        WHERE r.purchase_order_id=$1 OR l.sku=$2`, [orderId, sku])).rows)
+        WHERE r.purchase_order_id=$1`, [orderId])).rows)
         .toEqual([{ orderId, status: 'committed', ...item }]);
     };
     await verify();

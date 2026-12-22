@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseError, Pool, type PoolClient } from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { readPriceImpact } from "../../examples/neutral-store/host/price-impact.ts";
 import { canonicalCatalogPriceSetupCommand, createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore } from "@openlup/platform/pricing";
 import { createPostgresSandboxPaymentSimulator } from "@openlup/platform/payments";
 import { createPostgresDestinationPort } from "@openlup/platform/commerce/server/destinations";
@@ -377,6 +378,74 @@ it.each(["no session", "distributor", "machine", "revoked"])("authority_%s_prece
   await expect(rpc(db, "catalog_price_setup_apply", ["{}", "0".repeat(64)])).rejects.toMatchObject({ code: "42501" });
   await db.query("ROLLBACK TO SAVEPOINT denied"); expect(await priceSnapshot(db)).toEqual(before);
 }));
+it("merchant price impact counts each retained agreement once and detects unchanged-count drift", async () => transaction(async db => {
+  const impact = () => readPriceImpact(db, genuine.sku, "XXX");
+  const empty = { included: 0, excluded: 0, unresolved: 0, active: 0, paused: 0, edited: 0, locked: 0, pending: 0, failed: 0 };
+  const before = await priceSnapshot(db);
+  const edited = await impact();
+  expect(edited).toEqual({ ...empty, edited: 1, excluded: 1, digest: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  expect(await impact()).toEqual(edited);
+  expect(await readPriceImpact(db, randomUUID(), "XXX")).toMatchObject(empty);
+  expect(await readPriceImpact(db, genuine.sku, "YYY")).toMatchObject({ ...empty, unresolved: 1 });
+  expect(await priceSnapshot(db)).toEqual(before);
+
+  // A second agreement for the same customer, without the original's accepted edit.
+  const id = randomUUID();
+  await db.query(`INSERT INTO public.subscriptions(id,client_id,cadence_days,next_cycle_at,price_list_id,currency_code,offer_policy_assignment_state)
+    SELECT $2,client_id,cadence_days,next_cycle_at,price_list_id,currency_code,'legacy_frozen' FROM public.subscriptions WHERE id=$1`, [genuine.subscriptionId, id]);
+  await db.query(`INSERT INTO public.subscription_lines(subscription_id,variant_id,quantity,sort_order,unit_price_minor,currency_code)
+    SELECT $2,variant_id,quantity,sort_order,unit_price_minor,currency_code FROM public.subscription_lines WHERE subscription_id=$1`, [genuine.subscriptionId, id]);
+  expect(await impact()).toMatchObject({ edited: 1, excluded: 1, unresolved: 1 });
+  await db.query(`INSERT INTO public.subscription_renewal_terms(subscription_id,currency_code,stock_source_key,settlement_channel_key,
+      unattended_charge_authorized_at,authorization_ref)
+    SELECT $2,currency_code,stock_source_key,settlement_channel_key,unattended_charge_authorized_at,authorization_ref
+    FROM public.subscription_renewal_terms WHERE subscription_id=$1`, [genuine.subscriptionId, id]);
+  await db.query(`INSERT INTO public.subscription_renewal_term_lines(subscription_id,line_ordinal,sku,quantity,unit_amount_minor)
+    SELECT $2,line_ordinal,sku,quantity,unit_amount_minor FROM public.subscription_renewal_term_lines WHERE subscription_id=$1`, [genuine.subscriptionId, id]);
+  const pair = { ...empty, edited: 1, excluded: 2 };
+  const active = await impact();
+  expect(active).toMatchObject({ ...pair, active: 1 });
+  await db.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '1 microsecond' WHERE id=$1", [id]);
+  expect(await impact()).toEqual({ ...active, digest: expect.not.stringMatching(active.digest) });
+  await db.query("UPDATE public.subscriptions SET status='paused' WHERE id=$1", [id]);
+  expect(await impact()).toMatchObject({ ...pair, paused: 1 });
+  await db.query("INSERT INTO public.subscription_cycles(subscription_id,scheduled_at,status) VALUES($1,$2,'payment_pending')", [id, genuine.next]);
+  expect(await impact()).toMatchObject({ ...pair, pending: 1 });
+  const op = randomUUID();
+  await db.query(`INSERT INTO public.subscription_renewal_operations(id,subscription_id,scheduled_at,cycle_number,identity_key,
+      operation_fingerprint,cycle_snapshot,state,claim_token,claimed_by,claimed_at,lease_expires_at)
+    VALUES($1,$2,$3,1,repeat('a',64),repeat('b',64),'{}','attempt_prepared',$1,'test',now(),now()+interval '1 minute')`, [op, id, genuine.next]);
+  await db.query(`UPDATE public.subscription_cycles SET renewal_operation_id=$2,renewal_operation_fingerprint=repeat('b',64)
+    WHERE subscription_id=$1`, [id, op]);
+  expect(await impact()).toMatchObject({ ...pair, locked: 1 });
+  await db.query("UPDATE public.subscription_renewal_operations SET state='refused',terminal_outcome='refused',terminal_at=now() WHERE id=$1", [op]);
+  expect(await impact()).toMatchObject({ ...pair, failed: 1 });
+  await db.query(`WITH orders AS (
+    INSERT INTO public.commerce_orders(subscription_cycle_id,currency_code,total_amount_minor)
+    SELECT id,'XXX',274 FROM public.subscription_cycles WHERE renewal_operation_id=$1 RETURNING id,subscription_cycle_id
+  ), intents AS (
+    INSERT INTO public.commerce_settlement_intents(order_id,channel_key,amount_minor,currency_code,open_idempotency_key,
+      status,renewal_operation_id,renewal_operation_fingerprint)
+    SELECT id,'sandbox',274,'XXX',id::text,'failed',$1,repeat('b',64) FROM orders RETURNING id,order_id
+  ) INSERT INTO public.subscription_retry_obligations(renewal_operation_id,subscription_id,logical_cycle_number,scheduled_at,
+      cycle_id,order_id,settlement_intent_id,identity_key,operation_fingerprint,cycle_snapshot)
+    SELECT $1,$2,1,$3,orders.subscription_cycle_id,orders.id,intents.id,repeat('a',64),repeat('b',64),'{}'
+    FROM intents JOIN orders ON orders.id=intents.order_id`, [op, id, genuine.next]);
+  const waiting = await impact();
+  expect(waiting).toMatchObject({ ...pair, failed: 1 });
+  await db.query("UPDATE public.subscription_retry_obligations SET retry_attempt=1 WHERE renewal_operation_id=$1", [op]);
+  expect(await impact()).toEqual({ ...waiting, digest: expect.not.stringMatching(waiting.digest) });
+  await db.query("UPDATE public.subscription_retry_obligations SET state='prepared' WHERE renewal_operation_id=$1", [op]);
+  expect(await impact()).toMatchObject({ ...pair, locked: 1 });
+  await db.query("UPDATE public.subscription_retry_obligations SET state='recovered' WHERE renewal_operation_id=$1", [op]);
+  await db.query("UPDATE public.subscription_cycles SET status='paid' WHERE subscription_id=$1", [id]);
+  expect(await impact()).toMatchObject({ ...pair, paused: 1 });
+  await db.query("UPDATE public.subscription_lines SET unit_price_minor=1 WHERE subscription_id=$1", [id]);
+  expect(await impact()).toMatchObject({ ...empty, excluded: 1, edited: 1, unresolved: 1 });
+  await db.query("DELETE FROM public.subscription_lines WHERE subscription_id=$1", [id]);
+  expect(await impact()).toMatchObject({ ...empty, excluded: 1, edited: 1, unresolved: 1 });
+}));
+
 it("catalog_price_change_preserves_active_agreements", async () => {
   const before = await journeyCensus(owner);
   const editBefore = await createPostgresPackageEditReadPort(owner).readLines(genuine.subscriptionId);

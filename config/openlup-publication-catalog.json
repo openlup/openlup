@@ -1998,6 +1998,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/pages/product-price.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/pages/product-sale.ts",
       "class": "public-output"
     },
@@ -2271,6 +2275,10 @@
     },
     {
       "path": "examples/neutral-store/host/post-purchase-mail.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/price-impact.ts",
       "class": "public-output"
     },
     {

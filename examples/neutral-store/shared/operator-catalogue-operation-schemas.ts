@@ -260,8 +260,8 @@ export const draftWire = (input: Record<string, unknown>, context?: ReceiptConte
 
 const identifiers = { variantId: id, priceListId: id };
 export const priceTargetInput = z.strictObject({ action: z.literal('price-target'), locale });
-export const pricePreviewInput = z.strictObject({ action: z.literal('price-preview'), ...identifiers, unitPriceMinor: revision.optional(), locale });
-export const priceApplyInput = z.strictObject({ action: z.literal('price-apply'), ...identifiers,
+export const pricePreviewInput = z.strictObject({ action: z.literal('price-preview'), ...identifiers, impact: z.literal(true).optional(), unitPriceMinor: revision.optional(), locale });
+export const priceApplyInput = z.strictObject({ action: z.literal('price-apply'), ...identifiers, reviewed: z.literal(true).optional(),
   policyRevisionId: id, unitPriceMinor: revision, expected: expected.optional(), locale });
 export const priceAction = z.discriminatedUnion('action', [priceTargetInput, pricePreviewInput, priceApplyInput]);
 const publicationReason = safeText(1000).refine(value => /[^ ]/u.test(value)).nullable();
@@ -292,7 +292,14 @@ const priceTarget = z.object({ actorId: id, priceListId: id, currency, policy: p
 const priceReason = text.min(1).max(160).regex(/^[a-z][a-z0-9_]*$/u);
 const priceEntry = z.object({ entryId: id, unitPriceMinor: int32, validFrom: z.iso.datetime({ offset: true }) });
 const readiness = z.object({ ready: z.boolean(), reasons: z.array(priceReason).max(32) });
-const pricePreview = z.object({ currency, listEffective: z.boolean(), priceSetup: z.object({
+const sample = z.object({ base: revision, recurring: int32, shipping28: int32, shipping56: int32 });
+const priceImpact = z.object({
+  included: z.literal(0), excluded: int32, unresolved: int32, active: int32, paused: int32, edited: int32,
+  locked: int32, pending: int32, failed: int32, observedAt: z.iso.datetime({ offset: true }),
+  scheduled: priceEntry.omit({ entryId: true }).nullable(), reviewKey: digest.nullable(),
+  before: sample.nullable(), after: sample.nullable(),
+});
+const pricePreview = z.object({ currency, impact: priceImpact.optional(), listEffective: z.boolean(), priceSetup: z.object({
   outcome: z.literal('preview'), ...identifiers, inGate: z.boolean(), current: priceEntry.nullable(), currentCount: z.int().nonnegative(),
   subscription: z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('derived'), ...pricePolicy.omit({ roundingRule: true }).shape, derivedUnitPriceMinor: int32.nullable() }),
@@ -382,10 +389,13 @@ export function publicationWire(input: Record<string, unknown>, context?: Receip
     context === undefined || value.commandKey === context.commandKey && value.actorId === context.operatorRef;
   switch (command.action) {
     case 'price-target': return priceTarget.refine(value => context === undefined || value.actorId === context.operatorRef, { path: ['actorId'] });
-    case 'price-preview': return pricePreview.refine(({ priceSetup: value }) => value.variantId === command.variantId
+    case 'price-preview': return pricePreview.refine(({ priceSetup: value, impact }) => (!command.impact || !!impact)
+      && value.variantId === command.variantId
       && value.priceListId === command.priceListId && value.proposed?.unitPriceMinor === command.unitPriceMinor, { path: ['priceSetup'] });
     case 'price-apply': return priceApply.refine(({ receipt: value }) => commandMatches(value) && value.variantId === command.variantId
-      && value.priceListId === command.priceListId && value.current.unitPriceMinor === command.unitPriceMinor, { path: ['receipt'] });
+      && value.priceListId === command.priceListId && value.current.unitPriceMinor === command.unitPriceMinor && (!command.reviewed || (!!command.expected?.entryId
+      && value.previous?.entryId === command.expected.entryId && value.previous.unitPriceMinor === command.expected.unitPriceMinor)),
+    { path: ['receipt'] });
     case 'approve': return approval.refine(({ receipt: value }) => commandMatches(value) && value.productId === command.productId
       && value.candidateRef === command.candidateRef && value.candidateDigest === command.candidateDigest
       && value.postStateDigest === command.postStateDigest && value.reason === (command.reason ?? null), { path: ['receipt'] });
