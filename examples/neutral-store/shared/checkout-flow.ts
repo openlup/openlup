@@ -682,10 +682,12 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       options.onPaid?.(stored.cart as unknown as CheckoutSelection);
     } catch { /* Damaged or unavailable tab storage never empties a cart. */ }
   }
+  // Set while a resume choice runs: it can read the order through `checkout.read` too.
+  let choosing = false;
   const observed: CheckoutAct = async (...args) => {
     const answer = await options.transport(...args);
     // A resume or start-over choice that reads the order paid offers another purchase on the same page: keep its cart.
-    if (!disposed && args[0] !== 'checkout.continuation') releaseOrderedCart(answer);
+    if (!disposed && !choosing && args[0] !== 'checkout.continuation') releaseOrderedCart(answer);
     return answer;
   };
   const bindingsOver = (storage: CheckoutStorage, onContinuationAnswer?: (answer: ActionResult, reading: StatusReading | null) => void) =>
@@ -1253,6 +1255,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     let after: PurchaseContinuationSnapshot<ActionResult>;
     let moved = false;
     try {
+      choosing = true;
       after = (action === 'resume' ? await own.controller.resume() : await own.controller.startOver()).snapshot;
     } catch {
       if (!live(own)) return;
@@ -1267,6 +1270,8 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       if (terminal && continuationKey() === keyBefore) { current().checkout.clearLocally(); mount(current().storage); }
       if (action === 'resume' && read !== null) own.answer = { answer: read, reading: null };
       after = before;
+    } finally {
+      choosing = false;
     }
     if (disposed || (!moved && own !== instance)) return;
     const received = own.answer as Instance['answer'];

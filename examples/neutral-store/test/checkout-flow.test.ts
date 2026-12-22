@@ -220,6 +220,23 @@ for (const choice of ['resume', 'startOver'] as const) {
   });
 }
 
+test('a resume that falls back to reading the paid order keeps the cart too', async t => {
+  const paid: unknown[] = [];
+  const order = native(1);
+  const { flow, ops } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' }, onPaid: value => paid.push(value), replies: {
+    'offer.validate': [{ ok: true, value: quote }], 'checkout.create': [{ ok: true, value: pending(order) }],
+    'checkout.continuation': [{ ok: false, code: 'starter_checkout_not_payable' }],
+    'checkout.read': [{ ok: true, value: { orderRef: order, status: 'paid' } }],
+  } });
+  flow.begin();
+  await reviewed(flow);
+  await flow.placeOrder();
+  await flow.resume();
+  await settle();
+  assert.equal(ops().includes('checkout.read'), true);
+  assert.equal(paid.length, 0);
+});
+
 test('a reloaded cart is still the ordered cart', () => {
   const ordered = { schemaVersion: 2, configuration: config.id, lines: [{ sku: 'A', quantity: 1, mode: 'one_time', lineKey: 'a' }] };
   const reloaded = { configuration: config.id, schemaVersion: 2, lines: [{ lineKey: 'a', sku: 'A', quantity: 1, mode: 'one_time' }] };
