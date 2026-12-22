@@ -241,7 +241,7 @@ function* protectionRules(protection: StoreConfig['inventory']['renewalProtectio
 function* marketRules({ country, currency, timezone }: StoreConfig['market']): Generator<FieldRule> {
   yield [typeof country === 'string' && /^[A-Z]{2}$/.test(country), 'market.country', 'a two-letter uppercase country code, such as US'];
   yield [typeof currency === 'string' && /^[A-Z]{3}$/.test(currency), 'market.currency', 'a three-letter uppercase currency code, such as USD'];
-  yield [typeof timezone === 'string' && isValidMarketTimeZone(timezone), 'market.timezone', 'UTC or an IANA time zone name with a slash that Node.js knows, such as America/New_York. A part with four or more letters all in capitals is refused, and so is another change of letter case that Node.js corrects'];
+  yield [typeof timezone === 'string' && isValidMarketTimeZone(timezone), 'market.timezone', 'UTC or an IANA time zone name with a slash that Node.js knows, such as America/New_York. Each part must start with a capital letter, a part of four or more capital letters only is refused, and so is a letter case that Node.js corrects'];
 }
 
 function* demonstrationRules({ legal, brand, features }: StoreConfig): Generator<FieldRule> {
@@ -301,9 +301,9 @@ function* purchaseRules(purchase: StoreConfig['purchase']): Generator<FieldRule>
     yield [isWhole(value) && value >= 1, `purchase.inputLimits.${key}`, Object.hasOwn(inputMaximums, key)
       ? `a whole number from 1 to ${inputMaximums[key as keyof typeof inputMaximums]}` : 'a whole number from 1'];
   }
-  yield [slug.test(sandbox.dunningTemplateSlug), 'purchase.sandbox.dunningTemplateSlug', 'lowercase letters, digits and hyphens'];
-  yield [slug.test(sandbox.recoveryTemplateSlug), 'purchase.sandbox.recoveryTemplateSlug', 'lowercase letters, digits and hyphens'];
-  yield [/^\/[a-zA-Z0-9/_-]+$/.test(sandbox.recoveryUrlPath), 'purchase.sandbox.recoveryUrlPath', 'an absolute path with letters, digits, hyphens, underscores and slashes, such as /recovery'];
+  yield [slug.test(sandbox.dunningTemplateSlug), 'purchase.sandbox.dunningTemplateSlug', 'one or more lowercase letters, digits and hyphens'];
+  yield [slug.test(sandbox.recoveryTemplateSlug), 'purchase.sandbox.recoveryTemplateSlug', 'one or more lowercase letters, digits and hyphens'];
+  yield [/^\/[a-zA-Z0-9/_-]+$/.test(sandbox.recoveryUrlPath), 'purchase.sandbox.recoveryUrlPath', 'a slash followed by one or more letters, digits, hyphens, underscores and slashes, such as /recovery'];
   yield [Number.isFinite(Date.parse(stock.collectedAt)), 'purchase.stock.collectedAt', 'a date that Node.js can read, with or without a time, such as 2030-01-31T12:00:00.000Z'];
   yield [Number.isFinite(Date.parse(stock.staleAfter)), 'purchase.stock.staleAfter', 'a date that Node.js can read, with or without a time, such as 2030-01-31T12:00:00.000Z'];
   yield [Date.parse(stock.staleAfter) > Date.parse(stock.collectedAt), 'purchase.stock.staleAfter', 'later than purchase.stock.collectedAt'];
