@@ -1,3 +1,4 @@
+import { buildOutboxEnqueue, type EnqueueEvent } from '@openlup/outbox';
 import type { SqlExecutor } from '@openlup/core/readiness';
 import { platformOwnsBuyerEmail, type OutboxEventRow, type OutboxHandler, type OutboxHandlerOutcome,
   type TransactionalEmailPort, type TransactionalEmailSendOutcome } from '@openlup/platform/commerce';
@@ -69,6 +70,60 @@ export async function confirmedRefund(db: SqlExecutor, orderId: string, payload:
             = ${returnQuantities}
       ) END`, [orderId, payload.currency, payload.refundCents, request ?? null]);
   return rows.length === 1;
+}
+
+// Use the caller's transaction. A lost acknowledgement must recover the same
+// event UUID because the delivery receipt is keyed by that UUID.
+async function enqueue(db: SqlExecutor, event: EnqueueEvent): Promise<string> {
+  const query = buildOutboxEnqueue(event);
+  const inserted = await db.query(query.text, query.values);
+  if (inserted.rows[0]) return String(inserted.rows[0].id);
+  const prior = await db.query(`SELECT id FROM public.outbox_events
+    WHERE event_type=$1 AND idempotency_key=$2 AND aggregate_type=$3 AND aggregate_id=$4 AND payload=$5::jsonb`,
+  [event.eventType, event.idempotencyKey, event.aggregateType, event.aggregateId, JSON.stringify(event.payload)]);
+  if (!prior.rows[0]) throw new Error('starter_post_purchase_event_conflict');
+  return String(prior.rows[0].id);
+}
+
+export async function enqueueReturnReceipt(db: SqlExecutor, returnRef: string) {
+  const [row] = (await db.query(`SELECT r.id,r.order_id FROM public.commerce_return_requests r
+    JOIN public.commerce_orders o ON o.id=r.order_id AND o.client_id=r.requested_by
+    CROSS JOIN LATERAL public.commerce_return_contents(r.id) contents
+    WHERE r.id=$1 AND r.status='approved' AND contents->>'receivedAt' IS NOT NULL
+      AND jsonb_array_length(contents->'lines')>0`, [returnRef])).rows;
+  if (!row) throw new Error('starter_return_unconfirmed');
+  return enqueue(db, { eventType: received, aggregateType: 'commerce_return', aggregateId: String(row.id),
+    idempotencyKey: 'return_received:' + row.id, payload: { orderUuid: row.order_id, returnRequestId: row.id } });
+}
+
+// Server adapter callbacks for individual confirmed facts. Neither callback
+// performs the settlement, issues a document or takes a recipient from input.
+export async function enqueuePartialRefund(db: SqlExecutor, returnRef: string) {
+  const [row] = (await db.query(`SELECT r.id,r.order_id,r.refund_amount_minor,o.currency_code
+    FROM public.commerce_return_requests r JOIN public.commerce_orders o ON o.id=r.order_id
+    WHERE r.id=$1 AND r.refund_mode='partial'`, [returnRef])).rows;
+  if (!row) throw new Error('starter_refund_unconfirmed');
+  const payload = { orderUuid: String(row.order_id), returnRequestId: row.id, refundEvidenceVersion: 'provider-refund.v2',
+    refundCents: Number(row.refund_amount_minor), currency: row.currency_code };
+  if (!await confirmedRefund(db, payload.orderUuid, payload)) throw new Error('starter_refund_unconfirmed');
+  return enqueue(db, { eventType: refunded, aggregateType: 'commerce_order', aggregateId: payload.orderUuid,
+    idempotencyKey: 'partial_return_refund:' + row.id, payload });
+}
+
+export async function enqueueAvailableDocument(db: SqlExecutor, config: StoreConfig, orderId: string, documentRef: string) {
+  const sandbox = config.documents.sandbox;
+  const [row] = (await db.query(`SELECT d.id,d.order_id,c.principal_id FROM public.accounting_documents d
+    JOIN public.commerce_orders o ON o.id=d.order_id JOIN public.clients c ON c.id=o.client_id
+    WHERE d.id=$1 AND d.order_id=$2`, [documentRef, orderId])).rows;
+  if (!sandbox.enabled || !isUuid(row?.principal_id)) throw new Error('starter_document_unavailable');
+  const orderUuid = String(row.order_id);
+  const ticket = await createPostgresInvoiceAccountHistory(db).resolveDownload({
+    accountRef: row.principal_id, orderId: orderUuid, documentRef: String(row.id) });
+  if (ticket.kind === 'unknown') throw new Error('starter_document_access_unknown');
+  if (ticket.kind !== 'authorized' || ticket.identity.providerRef !== sandbox.providerRef
+    || ticket.identity.documentRef !== row.id) throw new Error('starter_document_unavailable');
+  return enqueue(db, { eventType: available, aggregateType: 'commerce_order', aggregateId: orderUuid,
+    idempotencyKey: 'document_available:' + row.id, payload: { orderUuid, documentRef: row.id } });
 }
 
 export function parcelDetails(locale: Locale, timeZone: string, replacement: unknown, arrived: unknown) {

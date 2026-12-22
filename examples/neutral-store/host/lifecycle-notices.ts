@@ -22,9 +22,10 @@ const sameId = (left: string | null, right: string | null) => left === null || r
   ? left === right : left.replace(/[{}-]/g, '').toLowerCase() === right.replace(/[{}-]/g, '').toLowerCase();
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
 // Binding already froze the private artifact. Test acceptance still needs a durable native receipt.
-async function deliverNotice(email: StoreEmailDelivery | undefined, message: StoreEmailMessage, captured: string) {
+async function deliverNotice(email: StoreEmailDelivery | undefined, message: StoreEmailMessage, captured: string,
+  authorize?: () => Promise<boolean>) {
   if (email) {
-    const result = await email.send(message, async () => {});
+    const result = await email.send(message, async () => {}, undefined, authorize);
     if (result.state === 'accepted' && result.deliveryReference) return { deliveryReference: result.deliveryReference };
     if (result.state !== 'captured') throw new Error('starter_care_email_unconfirmed');
   }
@@ -147,6 +148,76 @@ export function createLifecycleNoticeHost(input: {
     if (rows.length !== 1) return fail();
     return String(rows[0]!.id);
   }
+  // Bind the worker's lease and policy choice. Re-read financial and recipient
+  // facts after the email claim, without spanning transport with a transaction.
+  const claims = new Map<string, { lease: string; template: string; retry: boolean }>();
+  async function authorizePayment(record: NoticeArtifactV1) {
+    const claim = claims.get(record.messageKey);
+    if (!claim || !record.kind.startsWith('payment_') || record.messageKey !== 'subscription-notice:dunning:' + record.noticeId) return false;
+    return input.withTransaction(async db => {
+      const row = (await db.query(`SELECT n.recovery_url_path
+        FROM public.subscription_dunning_notifications n
+        JOIN public.subscription_dunning_cases c ON c.id=n.case_id AND c.subscription_id=n.subscription_id
+        JOIN public.subscriptions s ON s.id=n.subscription_id AND s.client_id=c.client_id
+        JOIN public.subscription_cycles sc ON sc.id=c.cycle_id AND sc.subscription_id=s.id
+        JOIN public.subscription_retry_obligations o ON o.case_id=c.id AND o.cycle_id=sc.id AND o.subscription_id=s.id
+        JOIN public.commerce_settlement_intents i ON i.id=o.settlement_intent_id AND i.order_id=o.order_id
+        WHERE n.id=$1 AND n.notification_kind=$2 AND n.status='sending'
+          AND n.claim_token=$3 AND n.lease_expires_at>clock_timestamp() AND n.recipient_kind='customer'
+          AND s.id=$4 AND n.recipient_ref=$5 AND c.client_id=$5
+          AND public.dunning_lifecycle_recipient(c.client_id)->>'email'=$6
+          AND public.communications_notification_control_enabled(ARRAY['subscription',$7::text])
+          AND public.communications_recipient_consent_state($8,ARRAY['subscription_dunning'])='unknown'
+          AND CASE WHEN n.notification_kind='payment_recovered' THEN c.status='recovered'
+            AND c.recovered_at>=clock_timestamp()-make_interval(secs=>$9::integer)
+            AND o.state='recovered' AND sc.status='paid' AND i.status='settled'
+          ELSE s.status='active' AND c.status='open' AND sc.status='payment_pending'
+            AND o.id=$10 AND o.state='waiting' AND i.status='failed'
+            AND o.retry_attempt=c.retry_attempt AND o.next_retry_at IS NOT DISTINCT FROM c.next_retry_at
+            AND (n.notification_kind<>'payment_failed' OR (n.retry_attempt=c.retry_attempt
+              AND (n.payload->>'nextRetryAt')::timestamptz=o.next_retry_at))
+            AND (n.notification_kind<>'payment_expired' OR o.next_retry_at IS NULL)
+            AND public.subscription_retry_decision(o.id,now())->>'route' = ANY($11::text[])
+            AND (NOT $12 OR coalesce(o.renewal_quarantined_until<=o.next_retry_at,true))
+          END`, [record.noticeId, record.kind, claim.lease, record.subscriptionId, record.clientId, record.recipient,
+        claim.template, hash(record.recipient.trim().toLowerCase()), config.renewal.subscriptionCare.recovered.windowSeconds,
+        record.obligationId, claim.retry ? ['retry'] : ['retry', 'customer', 'manual'], claim.retry])).rows[0];
+      if (!row) return false;
+      if (record.kind === 'payment_recovered') return !record.token && !record.recoveryUrl;
+      if (!record.token) return false;
+      const link = new URL(routes.repair[record.locale], origin);
+      link.searchParams.set('token', record.token);
+      if (record.kind === 'payment_recovery') {
+        const path = new URL(String(row.recovery_url_path), origin);
+        const marker = path.searchParams.get('recovery');
+        if (marker && /^[a-f0-9]{64}$/.test(marker)) link.searchParams.set('recovery', marker);
+        if (link.href !== path.href) return false;
+      }
+      if (record.recoveryUrl !== link.href || !record.body.includes(link.href)) return false;
+      await readToken(db, record);
+      return true;
+    });
+  }
+
+  // A crash between the guarded sender's receipt and native settlement does
+  // not grant a second send, even if the debt has since been paid.
+  async function restorePayment(key: string) {
+    const receipt = await input.receipts.readReceipt('store-email:' + hash(key));
+    if (!receipt) return null;
+    const record = await capture.read(key);
+    if (!record || receipt.state !== 'accepted' || !record.kind.startsWith('payment_')
+      || key !== 'subscription-notice:dunning:' + record.noticeId || record.recipientReference !== 'client:' + record.clientId
+      || !input.email?.matchesTestMessage?.(record, receipt.commandFingerprint, receipt.deliveryReference)) return fail();
+    // Revocation and expiry now prevent use of the token, but do not erase an earlier acceptance.
+    const token = record.token && await input.withTransaction(async db => (await db.query(
+      'SELECT id FROM public.commerce_checkout_recovery_tokens WHERE token_hash=$1 AND order_id=$2 AND client_id=$3',
+      [hash(record.token!), record.orderId, record.clientId])).rows[0]?.id);
+    if (record.token && !token) return fail();
+    return createTransactionalDelivery({ store: input.receipts, delivery: { async deliver() {
+      return { deliveryReference: receipt.deliveryReference };
+    } } }).send({ idempotencyKey: key, recipientReference: record.recipientReference,
+      templateReference: record.templateReference, ...(token ? { accessGrantReference: 'token:' + token } : {}) });
+  }
   async function readEmailAttempt(key: string) {
     const evidence = await input.email?.read(key);
     if (evidence?.state === 'unavailable') return fail();
@@ -171,6 +242,9 @@ export function createLifecycleNoticeHost(input: {
       if (upcoming && owner.eligible !== true) return fail();
       const existing = await capture.read(notice.messageKey);
       if (existing === null) {
+        // Recovery links queued by staff must retain the original buyer, locale
+        // and route. Never reconstruct them for a test mailbox from a token alone.
+        if (kind === 'payment_recovery' && input.email?.mode === 'test') return fail();
         if (await input.receipts.readReceipt(notice.messageKey)) return fail();
         if (notice.source === 'dunning') {
           const claim = (await db.query(`SELECT attempt_count FROM public.subscription_dunning_notifications
@@ -413,6 +487,14 @@ export function createLifecycleNoticeHost(input: {
         }
         tokenId = await readToken(db, record);
       }
+      if (notice.source === 'dunning' && input.email?.mode === 'test') {
+        if (record.recoveryUrl && new URL(record.recoveryUrl).origin !== origin.origin) return fail();
+        const claim = (await db.query("SELECT claim_token FROM public.subscription_dunning_notifications WHERE id=$1 AND status='sending'",
+          [notice.id])).rows[0];
+        if (!claim?.claim_token) return fail();
+        claims.set(notice.messageKey, { lease: String(claim.claim_token), template: notice.templateSlug,
+          retry: kind === 'payment_failed' && typeof notice.payload.nextRetryAt === 'string' });
+      }
       return { recipientReference: record.recipientReference, templateReference: record.templateReference,
         ...(tokenId ? { accessGrantReference: `token:${tokenId}` } : {}) };
     });
@@ -426,8 +508,9 @@ export function createLifecycleNoticeHost(input: {
         const tokenId = await input.withTransaction(db => readToken(db, record));
         if (command.accessGrantReference !== `token:${tokenId}`) return fail();
       } else if (command.accessGrantReference !== undefined) return fail();
-      return deliverNotice(record.kind.startsWith('payment_') ? undefined : input.email, record,
-        `captured-notice:${hash(command.idempotencyKey)}`);
+      return deliverNotice(input.email, record, `captured-notice:${hash(command.idempotencyKey)}`,
+        input.email?.mode === 'test' && command.idempotencyKey.startsWith('subscription-notice:dunning:')
+          ? () => authorizePayment(record) : undefined);
     },
   } });
   const reconcileAtRiskReceipt: NonNullable<NativeLifecycleMessagesOptions['reconcileAtRiskReceipt']> = async notice => {
@@ -458,10 +541,14 @@ export function createLifecycleNoticeHost(input: {
     catch (error) {
       if (error instanceof TransactionalDeliveryConflictError) return { state: 'failed' as const, deliveryReference: null, retryable: false };
       throw error;
-    }
+    } finally { claims.delete(command.idempotencyKey); }
   }, async readReceipt(key: string) {
     const receipt = await input.receipts.readReceipt(key);
     if (receipt?.state === 'accepted' && !await capture.read(key)) return fail();
+    if (receipt?.state !== 'accepted' && key.startsWith('subscription-notice:dunning:')) {
+      const restored = await restorePayment(key);
+      if (restored) return restored;
+    }
     return receipt;
   } } };
 }
