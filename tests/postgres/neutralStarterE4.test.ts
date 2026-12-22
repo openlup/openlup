@@ -121,8 +121,14 @@ beforeAll(async () => {
       CREATE ROLE starter_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance';
       CREATE ROLE starter_restore LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance'`);
   })();
+  const settleAll = async <T extends readonly unknown[]>(promises: { [K in keyof T]: Promise<T[K]> }): Promise<T> => {
+    const results = await Promise.allSettled(promises);
+    const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+    if (rejected) throw rejected.reason;
+    return results.map(result => (result as PromiseFulfilledResult<unknown>).value) as unknown as T;
+  };
   const appSetup = (async () => {
-    const [, packedTarballs] = await Promise.all([
+    const [, packedTarballs] = await settleAll([
       commandAsync(process.execPath, ['examples/neutral-store/extract.mjs', app], process.cwd()),
       packWorkspaceTarballs(packedNames.map(name => `packages/${name}`), packs),
     ]);
@@ -130,15 +136,13 @@ beforeAll(async () => {
       writeFileSync(join(app, 'artifacts', `openlup-${packedNames[i]}.tgz`), readFileSync(packedTarballs[i]!));
     }
     await commandAsync('npm', ['install', '--prefer-offline', '--ignore-scripts', '--legacy-peer-deps', '--no-audit', '--fund=false']);
-    await Promise.all([
+    await settleAll([
       commandAsync('npm', ['test']),
       commandAsync('npm', ['run', 'typecheck']),
       commandAsync('npm', ['run', 'build']),
     ]);
   })();
-  const setupResults = await Promise.allSettled([postgresBoot, appSetup]);
-  const setupFailure = setupResults.find((result): result is PromiseRejectedResult => result.status === 'rejected');
-  if (setupFailure) throw setupFailure.reason;
+  await settleAll([postgresBoot, appSetup]);
   const require = createRequire(join(app, 'package.json'));
   async function installed<T>(entry: string): Promise<T> {
     const path = require.resolve(entry);

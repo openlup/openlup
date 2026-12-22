@@ -464,6 +464,20 @@ it.each(["legacy", "admin-managed", "bootstrap"] as const)("preserves installed 
         expect(installedCalls(fn, installedBody(fn), after)).toContain(identity(callee));
       }
       const { rows: [{ present }] } = await store.owner.query("SELECT to_regrole('openlup_catalog_publication') IS NOT NULL AS present");
+      const cleanupPublicationRole = async () => {
+        let dropError: unknown;
+        try {
+          await store.owner.query("DROP OWNED BY openlup_catalog_publication");
+        } catch (error) {
+          dropError = error;
+        }
+        try {
+          await store.owner.query("DROP ROLE openlup_catalog_publication");
+        } catch (error) {
+          dropError ??= error;
+        }
+        if (dropError !== undefined) throw dropError;
+      };
       if (!present) await store.owner.query("CREATE ROLE openlup_catalog_publication LOGIN NOINHERIT");
       try {
         if (!present) {
@@ -500,10 +514,7 @@ it.each(["legacy", "admin-managed", "bootstrap"] as const)("preserves installed 
           });
         }
       } finally {
-        if (!present) {
-          await store.owner.query("DROP OWNED BY openlup_catalog_publication");
-          await store.owner.query("DROP ROLE openlup_catalog_publication");
-        }
+        if (!present) await cleanupPublicationRole();
       }
     }
   }, { legacyServiceRole: true });

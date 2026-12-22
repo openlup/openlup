@@ -75,7 +75,8 @@ function getPricePrefixCluster(profile: PriceClusterProfile, legacyServiceRole: 
   if (!cluster) {
     cluster = createAccountMutationsPrefixCluster(profile, useLegacyServiceRole ? "price-legacy-sr" : `price-${profile}`, {
       ...(useLegacyServiceRole ? { legacyServiceRole: true } : {}),
-      ...(profile === "bootstrap" ? { seedManifest: () => prefix(recorderForward) } : {}),
+      seedManifest: () => prefix(profile === "bootstrap" ? recorderForward : coreModesForward),
+      ...(profile === "bootstrap" ? { tmpfsSizeMb: 1024 } : {}),
     });
     priceClusters.set(key, cluster);
   }
@@ -122,10 +123,12 @@ export async function withPriceUpgrade(profile: PriceClusterProfile,
     try {
       const fresh = await cluster.cloneAt(candidate, afterRoot, `${label}-fresh`);
       try {
-        await Promise.all([
+        const verified = await Promise.allSettled([
           verifyPrefix(predecessor, beforeRoot, prior),
           verifyPrefix(candidate, afterRoot, fresh),
         ]);
+        const verifyFailure = verified.find((result): result is PromiseRejectedResult => result.status === "rejected");
+        if (verifyFailure) throw verifyFailure.reason;
         const upgrade = async () => {
           expect(await prior.runner.apply()).toEqual({ applied: [candidate.forward.at(-1)!.file] });
           expect(await prior.runner.apply()).toEqual({ applied: [] });

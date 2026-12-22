@@ -599,7 +599,7 @@ function isExactUnitPrefix(shorter: readonly PrefixUnitRef[], longer: readonly P
 export function createAccountMutationsPrefixCluster(
   profile: PrefixClusterProfile = "bootstrap",
   label = "prefix-cluster",
-  options?: { seedManifest?: CompleteManifest | (() => CompleteManifest); legacyServiceRole?: boolean },
+  options?: { seedManifest?: CompleteManifest | (() => CompleteManifest); legacyServiceRole?: boolean; tmpfsSizeMb?: number },
 ): AccountMutationsPrefixCluster {
   type StartedCluster = {
     container: Awaited<ReturnType<typeof runPostgresContainer>>;
@@ -634,7 +634,7 @@ export function createAccountMutationsPrefixCluster(
         const container = await runPostgresContainer({
           name: `account-prefix-${profile}-${label}-${process.pid}`,
           password: "synthetic-conformance",
-          tmpfsSizeMb: 768,
+          tmpfsSizeMb: options?.tmpfsSizeMb ?? 768,
         });
         const bootstrap = new Pool({ connectionString: container.connectionString });
         bootstrap.on("error", () => {});

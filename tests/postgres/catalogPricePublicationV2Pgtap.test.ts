@@ -236,11 +236,14 @@ it("preserves raw verdict, gross preview and readiness, and v1 replay bytes acro
       expect((await owner.query("SELECT count(*)::int AS prices FROM public.price_entries WHERE variant_id=$1", [issue.skuId])).rows)
         .toEqual([{ prices: 1 }]);
     } finally {
-      await publisher.end();
-      if (passwordChanged) {
-        await owner.query(priorPassword === null
-          ? "ALTER ROLE openlup_catalog_publication PASSWORD NULL"
-          : `ALTER ROLE openlup_catalog_publication PASSWORD '${priorPassword.replaceAll("'", "''")}'`);
+      try {
+        await publisher.end();
+      } finally {
+        if (passwordChanged) {
+          await owner.query(priorPassword === null
+            ? "ALTER ROLE openlup_catalog_publication PASSWORD NULL"
+            : `ALTER ROLE openlup_catalog_publication PASSWORD '${priorPassword.replaceAll("'", "''")}'`);
+        }
       }
     }
   });
