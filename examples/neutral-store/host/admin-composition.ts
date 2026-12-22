@@ -1,6 +1,6 @@
 import { enqueueReturnReceipt } from './post-purchase-mail.ts';
 import { inspectDispatch } from './dispatch-review.ts';
-import { inspectPositions, inspectReturn } from './return-inspection.ts';
+import { inspectReceipt, inspectReturn } from './return-inspection.ts';
 import { decideStock, type ReturnStockBinding } from './return-stock.ts';
 import { mailHistory, sendCopy, type MailTools } from './mail-history.ts';
 import { assignException } from './support-assignments.ts';
@@ -685,13 +685,14 @@ export function composeAdminPortalActions(input: {
         const page = await readExceptions(pool, { scope: { kind: 'order', id: row.order_id }, reference, limit: 1 },
           context.config.id, actorId).catch(() => null);
         const item = page?.items.find(i => i.reference === reference);
+        const assignment = item?.assignment?.status === 'assigned' ? item.assignment : null;
         finance = { reference, dueAt: item?.dueAt ?? null,
-          ownerId: item?.assignment?.status === 'assigned' ? item.assignment.ownerId : null };
+          ownerId: assignment?.ownerId ?? null, proposedId: assignment?.proposedId ?? null };
       }
       return success({
         review: {
           mode: approved ? row.refund_mode : null, approvedBy: approved ? row.decided_by : null,
-          positions: await inspectPositions(input.decideReturnStock, row.id, row.contents, row.positions),
+          ...await inspectReceipt(input.decideReturnStock, row.id, row.contents, row.positions),
           decision, finance, refunds: row.refunds ?? [], balance: row.balance ?? null,
         },
         ...row.contents,

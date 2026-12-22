@@ -1,5 +1,6 @@
 import type { Pool } from 'pg';
 import type { OperationValue } from '../shared/api.ts';
+import { returnRecordReceiptInput } from '../shared/operator-operation-schemas.ts';
 import type { ReturnStockBinding } from './return-stock.ts';
 
 type Review = NonNullable<OperationValue<'operator.returnInspect'>['review']>;
@@ -91,9 +92,18 @@ export async function inspectReturn(pool: Pool, returnRef: string, connected: bo
   return { row, approved, decision, checkReplay };
 }
 
-export async function inspectPositions(owner: ReturnStockBinding | undefined, request: string,
+export async function inspectReceipt(owner: ReturnStockBinding | undefined, request: string,
   contents: Pick<OperationValue<'operator.returnInspect'>, 'lines' | 'receivedAt'>,
-  positions: Omit<Position, 'stock'>[]): Promise<Position[]> {
+  positions: Omit<Position, 'stock'>[]): Promise<Pick<Review, 'receivedCondition' | 'positions'>> {
+  // One condition applies to the whole receipt, independently of per-item movements.
+  let receivedCondition: Review['receivedCondition'] = null;
+  if (contents.receivedAt && owner) {
+    try {
+      receivedCondition = returnRecordReceiptInput.shape.receivedCondition.safeParse(await owner.readCondition(request)).data ?? null;
+    } catch {
+      // An unavailable reader leaves the condition unknown.
+    }
+  }
   const result: Position[] = [];
   for (const position of positions) {
     let stock: Position['stock'] = null;
@@ -109,5 +119,5 @@ export async function inspectPositions(owner: ReturnStockBinding | undefined, re
     }
     result.push({ ...position, stock });
   }
-  return result;
+  return { receivedCondition, positions: result };
 }

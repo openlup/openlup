@@ -463,10 +463,12 @@ export const returnsListResult = z.strictObject({
 });
 export const returnInspectInput = z.strictObject({ returnRef: guid, locale });
 const disposition = z.enum(['quarantine', 'write_off', 'restock']);
+const receivedCondition = z.enum(['intact', 'opened', 'damaged']);
 export const returnInspectResult = returnContents.extend({
   review: z.strictObject({
     mode: z.enum(['full', 'partial', 'none']).nullable(),
     approvedBy: guid.nullable(),
+    receivedCondition: receivedCondition.nullish(),
     positions: z.array(z.strictObject({
       orderItemId: guid, sourceOrdinal: count, paidQuantity: count, lineKey: nullableText, box: nullableText,
       stock: z.strictObject({ disposition, movement: z.enum(['confirmed', 'pending', 'unknown']) }).nullable(),
@@ -474,7 +476,7 @@ export const returnInspectResult = returnContents.extend({
     refunds: orderRefunds,
     balance: refundBalance.nullable(),
     decision: z.enum(['none', 'awaiting_receipt', 'request_remaining', 'review', 'settled']),
-    finance: z.strictObject({ reference: bounded(70), ownerId: guid.nullable(), dueAt: date.nullable() }).nullable(),
+    finance: z.strictObject({ reference: bounded(70), ownerId: guid.nullable(), proposedId: guid.nullish(), dueAt: date.nullable() }).nullable(),
   }).optional(),
   returnRequestId: uuid,
   orderId: uuid,
@@ -489,7 +491,7 @@ export const returnInspectResult = returnContents.extend({
 });
 export const returnRecordReceiptInput = z.strictObject({
   returnRef: guid,
-  receivedCondition: z.enum(['intact', 'opened', 'damaged']),
+  receivedCondition,
   lines: z.array(returnedLine).min(1).refine(lines => new Set(lines.map(line => line.orderItemId.toLowerCase())).size === lines.length),
   locale,
 });

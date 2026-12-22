@@ -1405,10 +1405,17 @@ test('return inspection keeps paid positions distinct and separates approval, wa
       orderId: loose, customerId: null, subscriptionId: null, action: 'inspect_order', witness: reference,
       due, deadline: due, evidence: received }] };
   });
-  const actions = composeAdminPortalActions({ pool, sessions: createSessions(false), authorizeOperator: async () => true,
+  let authorized = true;
+  const reads: string[] = [];
+  const actions = composeAdminPortalActions({ pool, sessions: createSessions(false), authorizeOperator: async () => authorized,
     issueReturnRefund: async () => assert.fail('inspection cannot pay'),
     decideReturnStock: {
-      readCondition: async () => 'damaged', decide: async () => assert.fail('inspection cannot move stock'),
+      async readCondition(id) {
+        reads.push(id);
+        if (reads.length > 1) throw Error('receipt reader unavailable');
+        return 'opened';
+      },
+      decide: async () => assert.fail('inspection cannot move stock'),
       readDecision: async (returnRequestId, orderItemId) => ({
         returnRequestId, orderItemId, quantity: orderItemId === reference ? 1 : 2,
         disposition: 'quarantine', movement: 'pending',
@@ -1428,11 +1435,24 @@ test('return inspection keeps paid positions distinct and separates approval, wa
   assert.equal(result.currency, 'EUR');
   assert.equal(result.refundAmountMinor, 300);
   assert.deepEqual(result.review, {
-    mode: 'partial', approvedBy: reference, decision: 'review', balance: null, refunds: [],
+    mode: 'partial', approvedBy: reference, receivedCondition: 'opened', decision: 'review', balance: null, refunds: [],
     positions: [{ ...row.positions[0], stock: { disposition: 'quarantine', movement: 'pending' } },
       { ...row.positions[1], stock: null }],
-    finance: { reference: 'refund:' + reference, ownerId: null, dueAt: due.toISOString() },
+    finance: { reference: 'refund:' + reference, ownerId: null, proposedId: null, dueAt: due.toISOString() },
   });
+  assert.deepEqual(reads, [reference]);
+  const unavailable = await inspect();
+  assert.equal(unavailable.review?.receivedCondition, null);
+  assert.deepEqual(unavailable.review?.positions, result.review?.positions);
+  assert.equal(unavailable.receivedAt, result.receivedAt);
+  Object.assign(row.contents, { receivedAt: null });
+  assert.equal((await inspect()).review?.receivedCondition, null);
+  row.contents.receivedAt = received.toISOString();
+  authorized = false;
+  assert.deepEqual(await actions['operator.returnInspect']!({ returnRef: reference },
+    { ...context, actor: { customerRef: null, operatorRef: reference } }), { ok: false, code: 'operator_required' });
+  assert.deepEqual(reads, [reference, reference]);
+  authorized = true;
   row.refund_mode = 'full';
   assert.equal((await inspect()).review?.decision, 'review');
   row.whole_order = true;

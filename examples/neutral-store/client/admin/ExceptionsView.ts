@@ -88,11 +88,21 @@ function assignmentControls(row: Page['items'][number], staff: Page['staff'], pl
     h('details', null,
       h('summary', null, pl ? 'Historia i pierwszy termin UTC' : 'History and original deadline UTC'),
       h('time', { dateTime: assignment.originalDueAt }, assignment.originalDueAt),
-      h('ol', null, ...assignment.history.map(entry => h('li', { key: entry.revision },
-        '#', entry.revision, ' · ', entry.at, ' · ', labels[entry.action][lang], ' · ', entry.actorId ? name(entry.actorId) : 'System',
-        ' → ', name(entry.proposedId ?? entry.ownerId),
-        entry.reason && ' · ', entry.action === 'escalate' && (entry.reason === 'revoked' || entry.reason === 'unattended' || entry.reason === 'overdue')
-          ? labels[entry.reason][lang] : entry.reason)))));
+      h('ol', null, ...assignment.history.map((entry, index, history) => {
+        const unknown = pl ? 'nieznany' : 'unknown';
+        const prior = history[index + 1];
+        // Newest first, limited to ten revisions. Never infer the prior owner across a gap.
+        const change = entry.action === 'accept'
+          ? [pl ? 'Poprzedni opiekun ' : 'Previous owner ', prior?.revision === entry.revision - 1 ? name(prior.ownerId) : unknown,
+            pl ? ' · Przyjęcie przez ' : ' · Accepted by ', entry.actorId ? name(entry.actorId) : unknown]
+          : entry.action === 'transfer'
+            ? [pl ? 'Opiekun ' : 'Owner ', name(entry.ownerId), pl ? ' · Proponowany odbiorca ' : ' · Proposed recipient ',
+              entry.proposedId ? name(entry.proposedId) : unknown]
+            : [labels[entry.action][lang], ' · ', entry.actorId ? name(entry.actorId) : 'System', pl ? ' · Opiekun ' : ' · Owner ', name(entry.ownerId)];
+        return h('li', { key: entry.revision }, '#', entry.revision, ' · ', entry.at, ' · ', ...change,
+          entry.reason && ' · ', entry.action === 'escalate' && (entry.reason === 'revoked' || entry.reason === 'unattended' || entry.reason === 'overdue')
+            ? labels[entry.reason][lang] : entry.reason);
+      }))));
 }
 
 const followUp = {
