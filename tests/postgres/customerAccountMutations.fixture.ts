@@ -570,11 +570,12 @@ export async function createAccountMutationsTemplate(
   }
 }
 
+type PrefixClusterProfile = "legacy" | "bootstrap" | "separate" | "admin-managed";
 type PrefixUnitRef = { file: string; sha256: string };
 type SealedPrefixTemplate = { units: PrefixUnitRef[]; dbName: string; inventory: string };
 
-function prefixUnitsFor(manifest: CompleteManifest, profile: "legacy" | "bootstrap" | "separate"): PrefixUnitRef[] {
-  const plan = profile === "legacy" ? manifest : manifest.qualified;
+function prefixUnitsFor(manifest: CompleteManifest, profile: PrefixClusterProfile): PrefixUnitRef[] {
+  const plan = profile === "legacy" ? manifest : profile === "admin-managed" ? manifest.qualifiedAdmin : manifest.qualified;
   return [plan.baseline, ...plan.forward].map(unit => ({ file: unit.file, sha256: unit.sha256 }));
 }
 
@@ -592,11 +593,13 @@ function isExactUnitPrefix(shorter: readonly PrefixUnitRef[], longer: readonly P
  * cloning the longest already-sealed ancestor template and applying only the
  * remaining forward delta, while enforcing cluster-role invariance across steps
  * and clones.
+ * Callers must keep cluster-wide role grants balanced and avoid concurrent
+ * `qualified-admin` capture/restore across sibling clones of one template.
  */
 export function createAccountMutationsPrefixCluster(
-  profile: "legacy" | "bootstrap" | "separate" = "bootstrap",
+  profile: PrefixClusterProfile = "bootstrap",
   label = "prefix-cluster",
-  options?: { seedManifest?: CompleteManifest | (() => CompleteManifest) },
+  options?: { seedManifest?: CompleteManifest | (() => CompleteManifest); legacyServiceRole?: boolean; tmpfsSizeMb?: number },
 ): AccountMutationsPrefixCluster {
   type StartedCluster = {
     container: Awaited<ReturnType<typeof runPostgresContainer>>;
@@ -631,7 +634,7 @@ export function createAccountMutationsPrefixCluster(
         const container = await runPostgresContainer({
           name: `account-prefix-${profile}-${label}-${process.pid}`,
           password: "synthetic-conformance",
-          tmpfsSizeMb: 768,
+          tmpfsSizeMb: options?.tmpfsSizeMb ?? 768,
         });
         const bootstrap = new Pool({ connectionString: container.connectionString });
         bootstrap.on("error", () => {});
@@ -640,6 +643,9 @@ export function createAccountMutationsPrefixCluster(
             throw new Error("account_mutations_postgres_unavailable");
           }
           const password = randomUUID();
+          if (profile === "legacy" && options?.legacyServiceRole) {
+            await bootstrap.query("CREATE ROLE service_role NOLOGIN NOINHERIT BYPASSRLS");
+          }
           const { installation, dbOwner, runtimeLogin } = await provisionAccountMutationsRoles(
             bootstrap, container.connectionString, profile, password, "",
           );

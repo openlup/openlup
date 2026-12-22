@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
+import { promisify } from 'node:util';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
@@ -45,8 +46,17 @@ const selection = { generation: 'qualified-v2', roleMode: 'installer-managed', b
 const seller = { name: 'Synthetic seller', address: { line1: '1 Example Street', postalCode: '12345', city: 'Example' },
   taxIdentifier: { scheme: 'synthetic', value: 'seller' }, bankAccount: null, routingRef: null };
 const proof = { evidenceRef: 'synthetic-money', fingerprint: 'a'.repeat(64), observedAt: '2026-11-01T12:00:00Z' };
-const command = (file: string, args: string[], cwd = app) => execFileSync(file, args,
-  { cwd, encoding: 'utf8', timeout: 300_000, env: { ...processEnvironment, NODE_PATH: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+const execFileAsync = promisify(execFile);
+const commandAsync = async (file: string, args: string[], cwd = app) => {
+  const { stdout } = await execFileAsync(file, args, {
+    cwd,
+    encoding: 'utf8',
+    timeout: 300_000,
+    maxBuffer: 16 * 1024 * 1024,
+    env: { ...processEnvironment, NODE_PATH: '' },
+  });
+  return stdout;
+};
 
 async function start(id: string) {
   const probe = createServer().listen(0, '127.0.0.1');
@@ -98,17 +108,41 @@ beforeAll(async () => {
   mkdirSync('.context/scratch', { recursive: true });
   scratch = mkdtempSync(resolve('.context/scratch/starter-order-documents-'));
   app = join(scratch, 'app');
-  command(process.execPath, ['examples/neutral-store/extract.mjs', app], process.cwd());
   const packs = join(scratch, 'packs'); mkdirSync(packs);
   const packedNames = ['core', 'outbox', 'platform'] as const;
-  const packedTarballs = await packWorkspaceTarballs(packedNames.map(name => `packages/${name}`), packs);
-  for (let i = 0; i < packedNames.length; i++) {
-    writeFileSync(join(app, 'artifacts', `openlup-${packedNames[i]}.tgz`), readFileSync(packedTarballs[i]!));
-  }
-  command('npm', ['install', '--prefer-offline', '--ignore-scripts', '--legacy-peer-deps', '--no-audit', '--fund=false']);
-  command('npm', ['test']);
-  command('npm', ['run', 'typecheck']);
-  command('npm', ['run', 'build']);
+  const postgresBoot = (async () => {
+    const pgContainer = await runPostgresContainer({ name: `starter-order-documents-${process.pid}`, database: 'neutral_store', password: 'synthetic-conformance' });
+    container = pgContainer;
+    if (!await waitForPostgresTcpReady(pgContainer.connectionString)) throw new Error('Starter PostgreSQL unavailable');
+    const pgBootstrap = new Pool({ connectionString: pgContainer.connectionString });
+    bootstrap = pgBootstrap;
+    await pgBootstrap.query(`CREATE ROLE starter_install LOGIN INHERIT SUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance';
+      ALTER DATABASE neutral_store OWNER TO starter_install;
+      CREATE ROLE starter_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance';
+      CREATE ROLE starter_restore LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance'`);
+  })();
+  const settleAll = async <T extends readonly unknown[]>(promises: { [K in keyof T]: Promise<T[K]> }): Promise<T> => {
+    const results = await Promise.allSettled(promises);
+    const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+    if (rejected) throw rejected.reason;
+    return results.map(result => (result as PromiseFulfilledResult<unknown>).value) as unknown as T;
+  };
+  const appSetup = (async () => {
+    const [, packedTarballs] = await settleAll([
+      commandAsync(process.execPath, ['examples/neutral-store/extract.mjs', app], process.cwd()),
+      packWorkspaceTarballs(packedNames.map(name => `packages/${name}`), packs),
+    ]);
+    for (let i = 0; i < packedNames.length; i++) {
+      writeFileSync(join(app, 'artifacts', `openlup-${packedNames[i]}.tgz`), readFileSync(packedTarballs[i]!));
+    }
+    await commandAsync('npm', ['install', '--prefer-offline', '--ignore-scripts', '--legacy-peer-deps', '--no-audit', '--fund=false']);
+    await settleAll([
+      commandAsync('npm', ['test']),
+      commandAsync('npm', ['run', 'typecheck']),
+      commandAsync('npm', ['run', 'build']),
+    ]);
+  })();
+  await settleAll([postgresBoot, appSetup]);
   const require = createRequire(join(app, 'package.json'));
   async function installed<T>(entry: string): Promise<T> {
     const path = require.resolve(entry);
@@ -122,20 +156,13 @@ beforeAll(async () => {
   identity = await installed<typeof Identity>('@openlup/platform/identity');
   createInstalledRegistry = (await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/native-composition.ts')).href)).createStarterPersonalDataRegistry;
   const migrations = await installed<typeof Migrations>('@openlup/platform/migrations');
-  container = await runPostgresContainer({ name: `starter-order-documents-${process.pid}`, database: 'neutral_store', password: 'synthetic-conformance' });
-  if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error('Starter PostgreSQL unavailable');
-  bootstrap = new Pool({ connectionString: container.connectionString });
-  await bootstrap.query(`CREATE ROLE starter_install LOGIN INHERIT SUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance';
-    ALTER DATABASE neutral_store OWNER TO starter_install;
-    CREATE ROLE starter_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance';
-    CREATE ROLE starter_restore LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance'`);
-  const installUrl = new URL(container.connectionString); installUrl.username = 'starter_install';
+  const installUrl = new URL(container!.connectionString); installUrl.username = 'starter_install';
   installer = new Pool({ connectionString: installUrl.toString(), options: migrations.qualifiedPostgresStartupOptions(selection) });
   const runner = migrations.createPlatformPostgresMigrationRunner({ connectionString: installUrl.toString() },
     { installation: selection, poolFactory: () => installer });
   await runner.apply();
   expect((await runner.status()).pending).toEqual([]);
-  const url = new URL(container.connectionString); url.username = 'starter_runtime';
+  const url = new URL(container!.connectionString); url.username = 'starter_runtime';
   runtimeConnection = url.toString();
   url.password = ''; url.protocol = 'postgresql:'; runtimeUrl = url.toString();
   runtime = new Pool({ connectionString: runtimeConnection });
@@ -697,7 +724,7 @@ it.runIf(existsSync(chromium.executablePath()))('runs the separate browser spec 
     // so e4.spec.ts exercises real 1/min issuance without sleeping 61s between runs.
     await installer.query('DELETE FROM public.customer_identity_challenges WHERE client_id IN (SELECT id FROM public.clients WHERE lower(email) = lower($1))', [customerEmail]);
     await installer.query('DELETE FROM public.operator_identity_challenges WHERE principal_id = $1', [operatorId]);
-    try { process.stdout.write(command(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '--config', config, '--project', host.id])); }
+    try { process.stdout.write(await commandAsync(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '--config', config, '--project', host.id])); }
     catch (error) {
       if (error && typeof error === 'object' && 'stdout' in error) process.stdout.write(String(error.stdout));
       throw error;

@@ -30,9 +30,13 @@ it("keeps released price and readiness responses byte-identical with the paired 
     const password = randomUUID(), url = new URL(owner.options.connectionString!);
     url.username = "openlup_catalog_publication";
     url.password = password;
-    await owner.query(`ALTER ROLE openlup_catalog_publication PASSWORD '${password}'`);
+    const { rows: [{ rolpassword: priorPassword }] } = await owner.query<{ rolpassword: string | null }>(
+      "SELECT rolpassword FROM pg_catalog.pg_authid WHERE rolname='openlup_catalog_publication'");
     const publisher = new Pool({ connectionString: url.href });
+    let passwordChanged = false;
     try {
+      await owner.query(`ALTER ROLE openlup_catalog_publication PASSWORD '${password}'`);
+      passwordChanged = true;
       const v1 = json({ schemaVersion: 1, commandKey: "released-core-price", variantId: skuId, priceListId, mode: "one_time",
         minQty: 1, amountKind: "gross", unitPriceMinor: 160, expected: { entryId: edit.expected.entryId, unitPriceMinor: 150 } });
       const applySql = "SELECT public.catalog_price_setup_apply($1,$2)::text AS bytes";
@@ -156,7 +160,17 @@ ${aggregate}`);
       expect(await applyFreshV1(json({ ...JSON.parse(v1), commandKey: "fresh-released-core-price", unitPriceMinor: 170,
         expected: { entryId: operation.expected.entryId, unitPriceMinor: 160 } })))
         .toMatchObject({ outcome: "committed", receipt: { current: { unitPriceMinor: 170 } } });
-    } finally { await publisher.end(); }
+    } finally {
+      try {
+        await publisher.end();
+      } finally {
+        if (passwordChanged) {
+          await owner.query(priorPassword === null
+            ? "ALTER ROLE openlup_catalog_publication PASSWORD NULL"
+            : `ALTER ROLE openlup_catalog_publication PASSWORD '${priorPassword.replaceAll("'", "''")}'`);
+        }
+      }
+    }
   });
 }, postgresSetupTimeoutMs);
 
