@@ -166,7 +166,9 @@ Use `readOrderDetail` and `orderFacts` for the original purchase. Render
 `parcels` separately. The legacy `fulfillment` field identifies the last parcel.
 A missing item read fails the request. A group awaiting a refund is still
 unsettled. Use `renewalFacts` for current items and amounts. Retained prices
-can still incur additional tax. Only a frozen payment has a fixed amount.
+can still incur additional tax. A renewal claim fixes the amount before
+payment preparation, including during a recoverable stock wait. Show the
+amount as unknown if the claim's tax quote expires before preparation.
 Keep `watchAccountSession` mounted on the account page so an authentication
 change in another tab discards pending reads and reloads the account.
 
@@ -180,10 +182,12 @@ as the next cycle. A renewal date does not promise arrival.
 
 Show the upcoming renewal (`nextCycleAt`), scheduled charge (`chargeAt`) and
 late delivery protection only for an active subscription with a scheduled
-cycle. Paused and cancelled subscriptions can retain those dates. When
-`nextCharge.source` is `frozen_obligation`, show `nextCharge.chargeAt` as a
-pending renewal payment even after pause or cancellation. Keep receipt
-confirmation hidden without an identified, delivered replacement.
+cycle. Paused and cancelled subscriptions can retain those dates. For
+`nextCharge.source` equal to `frozen_claim`, show the fixed renewal amount
+and omit the upcoming charge date. For `frozen_obligation`, show
+`nextCharge.chargeAt` as a pending renewal payment even after pause or
+cancellation. Keep receipt confirmation hidden without an identified,
+delivered replacement.
 
 In `account.paymentMethods`, handle null `last4`, `expMonth`, `expYear` and
 `isDefault` as unknown. Keep a failed read distinct from an empty list.

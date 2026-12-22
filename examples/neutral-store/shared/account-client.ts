@@ -66,9 +66,12 @@ export const renewalDateTarget = (day: string) => new Date(`${day}T12:00:00`).to
 export function careTarget(row: PortalSubscription) {
   return { subscriptionRef: row.subscriptionId, ...(row.careRevision && { careRevision: row.careRevision }) };
 }
+function frozenRenewal(charge: PortalSubscription['nextCharge']) {
+  return charge?.source === 'frozen_obligation' || charge?.source === 'frozen_claim';
+}
 export function addressBlocker(row: PortalSubscription, now = Date.now()) {
   if (!['active', 'paused'].includes(row.status)) return 'not_active';
-  if (row.blocker === 'cycle_locked' || row.nextCharge?.source === 'frozen_obligation') return 'cycle_locked';
+  if (row.blocker === 'cycle_locked' || frozenRenewal(row.nextCharge)) return 'cycle_locked';
   if (row.status === 'active' && (!row.editCutoffAt || Date.parse(row.editCutoffAt) <= now)) return 'edit_window_closed';
   return null;
 }
@@ -97,8 +100,9 @@ export function careEffect(row: PortalSubscription, action: CareAction | 'addres
   const { next, cadence, scheduled, resumeAt } = renewalSchedule(row, now);
   const due = scheduled ? day(next) : localized('the next cycle', 'kolejny cykl');
   const charge = row.nextCharge;
-  const estimate = charge && charge.source !== 'frozen_obligation'
-    ? localized('Estimated renewal', 'Szacowana kwota odnowienia') + ' ' + formatAmount(toDisplayAmount(charge.amountMinor, charge.currency), { locale })
+  const estimate = charge && !frozenRenewal(charge)
+    ? (charge.taxStatus === 'pending' ? localized('Estimated renewal before tax', 'Szacowana kwota odnowienia przed podatkiem')
+      : localized('Estimated renewal', 'Szacowana kwota odnowienia')) + ' ' + price(charge, locale)
     : localized('Renewal amount unavailable', 'Kwota odnowienia jest niedostępna');
   if (action === 'cancel') return localized('Cancel now to stop future renewals. Existing orders stay in place.',
     'Anuluj teraz, aby zatrzymać kolejne odnowienia. Złożone zamówienia pozostaną bez zmian.');
@@ -389,12 +393,24 @@ function renewalGuidance(review: NonNullable<PortalSubscription['review']>, loca
 export function renewalFacts(sub: Pick<PortalSubscription, 'status' | 'editCutoffAt' | 'nextCharge' | 'review'>, locale: Locale) {
   const t = (en: string, pl: string) => pick([en, pl], locale);
   const charge = sub.nextCharge;
-  const frozen = charge?.source === 'frozen_obligation';
+  const frozen = frozenRenewal(charge);
+  const claimed = charge?.source === 'frozen_claim';
   if (!frozen && sub.status !== 'active' && !sub.review) return [];
   const rows: string[] = [];
   if (charge?.cadenceDays) rows.push(purchaseLabel('subscription', locale, charge.cadenceDays));
   for (const item of charge?.items ?? []) rows.push(`${item.quantity} × ${item.sku}`);
-  rows.push(charge ? [frozen ? t('Pending payment', 'Oczekująca płatność')
+  if (charge) {
+    const component = (label: string, amountMinor?: number) => {
+      if (amountMinor !== undefined) rows.push(label + ' — ' + price({ currency: charge.currency, amountMinor }, locale));
+    };
+    component(t('Items', 'Produkty'), charge.itemAmountMinor);
+    if (charge.discountMinor) component(t('Discount', 'Rabat'), charge.discountMinor);
+    component(t('Shipping', 'Dostawa'), charge.shippingMinor);
+    if (frozen) component(t('Tax', 'Podatek'), charge.taxMinor);
+  }
+  rows.push(charge ? [claimed ? t('Fixed renewal amount', 'Ustalona kwota odnowienia')
+    : frozen ? t('Pending payment', 'Oczekująca płatność')
+    : charge.taxStatus === 'included' ? t('Estimate including tax', 'Szacunkowo z podatkiem')
     : t('Estimate before any additional tax', 'Szacunkowo przed dodatkowym podatkiem'), price(charge, locale)].join(' — ')
     : t('Next amount unknown', 'Kwota jeszcze nieznana'));
   if (!frozen && charge?.regularAmountMinor !== undefined) rows.push([
@@ -403,6 +419,7 @@ export function renewalFacts(sub: Pick<PortalSubscription, 'status' | 'editCutof
   ].join(' — '));
   if (sub.review) return [...rows, ...renewalGuidance(sub.review, locale)];
   if (!frozen && sub.editCutoffAt) rows.push(t('Edit deadline', 'Termin zmian') + ' ' + new Date(sub.editCutoffAt).toLocaleString(locale, { timeZoneName: 'short' }));
+  if (claimed) return rows;
   rows.push(frozen ? t('Check payment status before changing delivery.', 'Sprawdź płatność przed zmianą dostawy.')
     : t('Review the delivery address and available changes.', 'Sprawdź adres dostawy i dostępne zmiany.'));
   return rows;

@@ -1,3 +1,4 @@
+import { readAccountRenewal } from "../../examples/neutral-store/host/account-renewal.ts";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
@@ -531,6 +532,14 @@ it.each(["actor", "command", "frozen"] as const)("prices and applies a derived-o
     ]);
     expect(await operations()).toEqual(frozen);
     if (path !== "frozen") await claim(newQuantity, 210);
+    else {
+      const account = await readAccountRenewal(runtime, { principalId: buyer, clientId });
+      const { pricingSnapshot } = JSON.parse(frozen[0].cycle_snapshot);
+      expect(account.subscriptions.find(row => row.subscriptionId === subscriptionId)?.nextCharge).toMatchObject({
+        source: "frozen_claim", chargeAt: scheduledAt, items: [{ sku, quantity }],
+        itemAmountMinor: quantity * 110, amountMinor: pricingSnapshot.totalAmountMinor,
+      });
+    }
     expect(await subscription()).toEqual({ ...bound, template_version: 2 });
   } finally { await store.close(); }
 }, postgresSetupTimeoutMs);
