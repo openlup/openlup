@@ -117,17 +117,21 @@ Open the order in Orders. A missing parcel does not prove a carrier attempt.
 Check the active holds, stock and pickup availability first. Resolve the cause
 or ask the buyer for a supported alternative. Refresh before deciding.
 
-- If the original paid event is queued or running, let that worker finish.
+- If there is no parcel and the paid event is queued or running, let that worker finish.
 - For a discarded event with a local retry recommendation, give the event ID
   to the recovery operator. Recheck eligibility there. This view cannot retry it.
 - If the current parcel has been handed over, is in transit or has arrived,
   check tracking even when a manual handoff has no dispatch reference.
-- If a carrier command is queued or in progress, wait for the worker and
-  refresh. A confirmed dispatch leads to tracking.
-- If the carrier accepted a command but confirmation is missing, the outcome
-  is uncertain or only an external dispatch record exists, use the current
-  parcel ID to reconcile the original submission with the carrier. Do this
-  even if the drawer shows no dispatch ID.
+- Wait and refresh while the worker can still process the parcel. Inspect
+  local work if a cancellation, an expired claim or an exhausted retry budget
+  prevents submission. Check active holds before a draft can proceed.
+- Before handoff, a confirmed command alone leads to tracking. If an external
+  dispatch record also exists but the drawer has no direct dispatch ID,
+  reconcile with the carrier using the current parcel ID, even when the
+  command is confirmed.
+- Reconcile an accepted but unconfirmed command or an uncertain outcome.
+  This includes a submission that was in progress when the parcel was
+  cancelled or the worker's lease expired.
 - If the current parcel has no handoff or dispatch evidence, check the local
   paid event and warehouse work. Do not send another parcel.
 - Reconcile an unknown handoff against the original dispatch reference. Read
