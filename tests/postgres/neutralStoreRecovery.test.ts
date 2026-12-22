@@ -456,6 +456,15 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
       WHERE settlement_intent_id=$1 AND outcome='captured' AND public.payment_truth_readback(id,true)#>>'{event,applicationStatus}'='applied'`,
     [f.row.settlementIntentId])).rows;
     expect(applied).toHaveLength(1);
+    // This starter pack has a discounted second delivery. Its paid retry is real,
+    // but no allocated order adjustment proves how that discount was distributed.
+    const priced = await owner.query(`SELECT public.catalog_price_setup_renewal_verified(o.id) AS verified,
+      (op.cycle_snapshot#>>'{pricingSnapshot,acquisition,discountMinor}')::int AS discount,
+      (SELECT count(*)::int FROM public.commerce_order_adjustments WHERE order_id=o.id) AS adjustments
+      FROM public.commerce_orders o JOIN public.subscription_renewal_operations op ON op.id=o.renewal_operation_id
+      WHERE o.id=$1 AND o.renewal_operation_id=$2`, [f.row.orderId, f.operationId]);
+    expect(priced.rows).toMatchObject([{ verified: false, adjustments: 0 }]);
+    expect(priced.rows[0].discount).toBeGreaterThan(0);
     const fact = { requestKey: `paid-${f.row.orderId}`, orderRef: f.row.orderId, paidFactRef: applied[0].source_event_id };
     const shipment = await paid.ensureObligation(fact);
     expect(await paid.ensureObligation(fact)).toEqual({ fulfillmentRef: shipment.fulfillmentRef, replayed: true });

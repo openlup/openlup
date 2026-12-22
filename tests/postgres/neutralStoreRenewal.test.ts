@@ -58,13 +58,13 @@ it.each(Object.values(configurations))('$id: persisted sandbox retry recovers on
   expect((await runtime.query('SELECT status FROM public.subscriptions WHERE id=$1', [purchase.subscriptionId])).rows[0].status).toBe('active');
 }, 30000);
 
-it('verifies retained sandbox renewals separately for equal-price siblings during price setup', async () => {
+it.each(['succeeded', 'declined'] as const)('verifies retained sandbox renewals separately for equal-price siblings during price setup (initial %s)', async initial => {
   await retire(); await stock(1000);
   const first = await capturedPurchase();
   const second = await purchaseForClient(first.clientId);
   const activation = createInitialPurchaseActivation(runtime);
   const config = structuredClone(configurations.supplements!.renewal);
-  config.sandbox.initial = 'succeeded';
+  config.sandbox = { initial, retry: 'succeeded' };
   async function renew(purchase: typeof first) {
     const { rows: [order] } = await runtime.query("SELECT metadata->'quoteSnapshot' AS quote FROM public.commerce_orders WHERE id=$1", [purchase.orderId]);
     const attached = await activation.activateWithResult({ ...purchase, acceptedQuote: order.quote,
@@ -72,16 +72,56 @@ it('verifies retained sandbox renewals separately for equal-price siblings durin
       methodFacts: { authorizationRef: `sandbox:demo:${purchase.orderId}`, unattendedChargeAuthorizedAt: facts.unattendedChargeAuthorizedAt,
         payerAccountRef: facts.payerAccountRef, methodRef: facts.methodRef, methodEvidenceRef: facts.methodEvidenceRef } });
     expect(attached).toMatchObject({ renewalAttachment: 'complete', subscriptionId: expect.any(String) });
-    const d = await deps(attached!.subscriptionId!, 'succeeded');
+    const d = await deps(attached!.subscriptionId!, initial);
     const host = composeRenewalSandbox({ executor, withTransaction: transaction, codec: d.codec, config,
       now: () => now, failureTemplate: 'failed', recoveredTemplate: 'recovered', recoveryPath: '/recover' });
     await host.refresh();
-    const settlement = api.createPostgresRenewalSettlementPort(runtime, d.codec, transaction);
-    const result = await api.runOneAutomaticSubscriptionRenewal({ ...d.input, settlement, policy: host.policy, paymentRails: host.paymentRails }, d.due, now);
-    expect(result.status).toBe('succeeded');
+    const lifecycle = api.createPostgresRetryLifecycleBinding({ executor, withTransaction: transaction,
+      settlement: db => api.createPostgresRenewalSettlementPort(db, d.codec, transaction),
+      correlate: wire => d.codec.decode(wire).cycle, retryCadence: host.retry.retryCadence,
+      failureTemplate: 'failed', recoveryPath: '/recover' });
+    const result = await api.runOneAutomaticSubscriptionRenewal({ ...d.input, ...lifecycle, policy: host.policy, paymentRails: host.paymentRails }, d.due, now);
+    expect(result.status).toBe(initial === 'declined' ? 'refused' : 'succeeded');
     return result.operationId;
   }
   const left = await renew(first), right = await renew(second);
+  const retryFaults: [string, string][] = [];
+  if (initial === 'declined') {
+    const store = api.createPostgresRetryStore(executor);
+    const codec = api.createNativeRenewalCodec();
+    for (const [operationId, sibling] of [[left, right], [right, left]] as const) {
+      const debt = (await store.read(operationId))!;
+      const other = await store.read(sibling);
+      expect(debt.state).toBe('waiting');
+      const host = composeRenewalSandbox({ executor, withTransaction: transaction, codec, config,
+        now: () => debt.nextRetryAt!, failureTemplate: 'failed', recoveredTemplate: 'recovered', recoveryPath: '/recover' });
+      await host.refresh(operationId);
+      const driver = api.createNativeRetryDriver({ executor, withTransaction: transaction, decode: codec.decode, ...host.retry,
+        validateInput: host.policy.validateInput, classifyFailure: host.policy.classifyFailure, failureTemplate: 'failed', recoveryPath: '/recover' });
+      expect(await driver.run(debt.nextRetryAt!, 10)).toEqual([{ operationId, status: 'succeeded' }]);
+      expect(await driver.run(debt.nextRetryAt!, 10)).toEqual([]);
+      expect(await store.read(operationId)).toMatchObject({ orderId: debt.orderId, cycleId: debt.cycleId,
+        settlementIntentId: debt.settlementIntentId, state: 'recovered', externalAttemptSequence: 1 });
+      expect(await store.read(sibling)).toEqual(other);
+      expect((await admin.query(`SELECT a.state,v.outcome FROM public.payment_simulator_attempts a
+        JOIN public.payment_truth_events v USING (settlement_intent_id) WHERE a.settlement_intent_id=$1`,
+      [debt.settlementIntentId])).rows).toEqual([{ state: 'captured', outcome: 'captured' }]);
+    }
+    retryFaults.push(
+      ['missing retry preparation', `DELETE FROM public.subscription_retry_receipts WHERE kind='prepare'
+        AND obligation_id=(SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1)`],
+      ['sibling retry preparation', `UPDATE public.subscription_retry_receipts SET input=(
+        SELECT r.input FROM public.subscription_retry_receipts r JOIN public.subscription_retry_obligations d ON r.obligation_id=d.id
+        WHERE r.kind='prepare' AND d.renewal_operation_id=$2) WHERE kind='prepare'
+        AND obligation_id=(SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1)`],
+      ['sibling recovery receipt', `UPDATE public.subscription_retry_receipts SET result=(
+        SELECT r.result FROM public.subscription_retry_receipts r JOIN public.subscription_retry_obligations d ON r.obligation_id=d.id
+        WHERE r.kind='recovery' AND d.renewal_operation_id=$2) WHERE kind='recovery'
+        AND obligation_id=(SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1)`],
+      ['missing applied capture', `DELETE FROM public.payment_truth_events
+        WHERE settlement_intent_id=(SELECT settlement_intent_id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1)`],
+    );
+  }
   const db = await admin.connect();
   try {
     await db.query('BEGIN');
@@ -108,7 +148,8 @@ it('verifies retained sandbox renewals separately for equal-price siblings durin
       ['sibling attempt', `UPDATE public.commerce_settlement_intents SET external_ref=(
         SELECT external_ref FROM public.commerce_settlement_intents WHERE renewal_operation_id=$2) WHERE renewal_operation_id=$1`],
       ['missing observation', "DELETE FROM public.subscription_renewal_outcomes WHERE renewal_operation_id=$1 AND event_key LIKE 'sandbox-observation:%'"],
-      ['missing terminal receipt', "DELETE FROM public.subscription_renewal_outcomes WHERE renewal_operation_id=$1 AND event_key LIKE '%:provider-success:%'"],
+      ['missing terminal receipt', "DELETE FROM public.subscription_renewal_outcomes WHERE renewal_operation_id=$1 AND event_key LIKE '%:provider-%'"],
+      ...retryFaults,
       ['unpaid cycle', "UPDATE public.subscription_cycles SET status='payment_pending' WHERE renewal_operation_id=$1"],
       ['different authorization', `UPDATE public.subscription_renewal_attachments SET purchase_facts=purchase_facts||'{"authorizationRef":"other"}'
         WHERE subscription_id=(SELECT subscription_id FROM public.subscription_renewal_operations WHERE id=$1)`],

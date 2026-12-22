@@ -12136,6 +12136,20 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "recovered-price-guard",
+        "path": "db/platform/migrations/20261219231821_recovered_price_guard.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.catalog_price_setup_renewal_verified(uuid)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "5a97e260e31a942e1ad6a0d36d3c362c3055007bafa486c0f8cc60ebd8c4dc3f"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -18604,6 +18618,17 @@
           "signature": "public.catalog_price_setup_renewal_verified(uuid)",
           "beforeSha256": null,
           "afterSha256": "5a97e260e31a942e1ad6a0d36d3c362c3055007bafa486c0f8cc60ebd8c4dc3f"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231821_recovered_price_guard.sql",
+      "sha256": "a6f5ffc96820f7dbc6908066ce54962602303175325de953599ea2e5073345ad",
+      "functions": [
+        {
+          "signature": "public.catalog_price_setup_renewal_verified(uuid)",
+          "beforeSha256": "5a97e260e31a942e1ad6a0d36d3c362c3055007bafa486c0f8cc60ebd8c4dc3f",
+          "afterSha256": "46bc51c63d17d7ed8aee3da185ae85e6a849028da8add54ba0e6839bf3f0bc0a"
         }
       ]
     }
