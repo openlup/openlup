@@ -87,6 +87,7 @@ const REASONS = new Set([
   "subscription_webhook_dunning_attempt_lookup_failed", "subscription_webhook_dunning_attempt_unattributed",
   "subscription_webhook_dunning_rpc_unavailable", "supabase_query_failed", "tpay_method_ref_upsert_failed", "tpay_webhook_lookup_failed",
   "tpay_webhook_lookup_invalid",
+  "missing_client_id", "missing_id",
   "payment_method_ref_link_invalid_input", "payment_method_ref_link_not_active", "payment_method_ref_subscription_not_found",
   "subscription_confirm_invalid_status", "subscription_webhook_dunning_failed",
   "subscription_dunning_case_already_recovered", "subscription_dunning_client_not_found", "subscription_dunning_cycle_mismatch",
@@ -197,6 +198,9 @@ const CONNECTION_CODES = new Set(["ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "EA
 function databaseReason(code: unknown): string {
   if (typeof code !== "string") return "unclassified";
   if (CONNECTION_CODES.has(code)) return "database_unavailable";
+  // The database gateway of a managed installation: no connection, or a function or column it does not know.
+  if (/^PGRST00[0-3]$/u.test(code)) return "database_unavailable";
+  if (/^PGRST20[2-5]$/u.test(code)) return "database_contract_mismatch";
   if (!/^[0-9A-Z]{5}$/u.test(code)) return "unclassified";
   if (/^(?:08|53|57P)/u.test(code)) return "database_unavailable";
   if (code === "40001" || code === "40P01" || code === "55P03") return "database_contention";
@@ -224,6 +228,11 @@ function ownReason(error: unknown): string {
 
 /** Returns only fixed text. An adapter that wraps a database error attaches it as `cause`, which names the failure better. */
 export function webhookFailureReason(error: unknown): string {
-  const cause = ownReason(read(error, "cause"));
-  return cause === "unclassified" ? ownReason(error) : cause;
+  let reason = "unclassified";
+  // The innermost named error wins. The limit ends a chain that refers to itself.
+  for (let current = error, depth = 0; current != null && depth < 8; current = read(current, "cause"), depth += 1) {
+    const own = ownReason(current);
+    if (own !== "unclassified") reason = own;
+  }
+  return reason;
 }

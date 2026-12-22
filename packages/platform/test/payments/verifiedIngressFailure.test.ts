@@ -110,7 +110,8 @@ describe("a verified webhook that ends in the generic 503", () => {
     ["08006", "database_unavailable"], ["53300", "database_unavailable"], ["57P01", "database_unavailable"],
     ["ECONNREFUSED", "database_unavailable"], ["ECONNRESET", "database_unavailable"], ["ETIMEDOUT", "database_unavailable"],
     ["40001", "database_contention"], ["40P01", "database_contention"], ["55P03", "database_contention"],
-    ["42883", "database_contract_mismatch"], ["23514", "database_constraint_refused"], ["22023", "unclassified"], [8006, "unclassified"],
+    ["42883", "database_contract_mismatch"], ["PGRST001", "database_unavailable"], ["PGRST202", "database_contract_mismatch"],
+    ["PGRST116", "unclassified"], ["23514", "database_constraint_refused"], ["22023", "unclassified"], [8006, "unclassified"],
   ])("classifies the error code %s as %s", async (code, reason) => {
     const f = applyFails(Object.assign(new Error("driver text"), { code }));
     expect(await f.receive()).toEqual(FAILED);
@@ -178,11 +179,15 @@ describe("a verified webhook that ends in the generic 503", () => {
 
   it("names the database cause an adapter wrapped", async () => {
     const wrapped = (cause: unknown) => new Error("commerce_webhook_confirm_failed", { cause });
+    const cyclic = new Error("host context");
+    cyclic.cause = cyclic;
     const hostile = { get code() { throw new Error("commerce_idempotency_conflict"); } };
     for (const [error, reason] of [[wrapped({ message: "lock timeout", code: "55P03" }), "database_contention"],
       [wrapped({ message: "subscription_dunning_failed_attempt_ambiguous", code: "55000" }), "subscription_dunning_failed_attempt_ambiguous"],
       [wrapped({ message: "buyer@example.test", code: "22023" }), "commerce_webhook_confirm_failed"],
-      [wrapped(hostile), "commerce_webhook_confirm_failed"]] as const) {
+      [wrapped(hostile), "commerce_webhook_confirm_failed"], [cyclic, "unclassified"],
+      [new Error("host context", { cause: wrapped({ message: "lock timeout", code: "55P03" }) }), "database_contention"],
+      [new Error("host context", { cause: wrapped({ message: "unknown", code: "22023" }) }), "commerce_webhook_confirm_failed"]] as const) {
       const f = applyFails(error);
       expect(await f.receive()).toEqual(FAILED);
       expect(f.recorded.mock.calls[0][0].details.reason).toBe(reason);
@@ -343,7 +348,11 @@ describe("a verified webhook that ends in the generic 503", () => {
     const codes = ["subscription_group_method_bound"];
     for (const file of ["packages/platform/src/payments/postgresProviderControl.ts", ...MANAGED_ADAPTERS]) {
       codes.push(...[...source(file).matchAll(/new Error\("([a-z_]+)"[,)]/gu)].map(match => match[1]));
+      if (source(file).includes("`missing_${key}`")) {
+        codes.push(...[...source(file).matchAll(/readString\(\w+, "([a-z_]+)"\)/gu)].map(match => `missing_${match[1]}`));
+      }
     }
+    expect(codes).toContain("missing_client_id");
     expect(codes).toContain("commerce_webhook_confirm_failed");
     for (const code of codes) {
       const f = applyFails(new Error(code));
