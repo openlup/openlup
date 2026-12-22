@@ -202,6 +202,24 @@ test('an order first learned by resuming an unanswered create never takes a cart
   assert.equal(tab.has(`neutral-store:ordered-cart:v1:${config.id}`), false);
 });
 
+for (const choice of ['resume', 'startOver'] as const) {
+  test(`${choice} reading the order paid keeps the cart for the next purchase`, async t => {
+    const paid: unknown[] = [];
+    const order = native(1);
+    const { flow } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' }, onPaid: value => paid.push(value), replies: {
+      'offer.validate': [{ ok: true, value: quote }], 'checkout.create': [{ ok: true, value: pending(order) }],
+      'checkout.continuation': [{ ok: true, value: { orderRef: order, status: 'paid', abandoned: false } }],
+      'checkout.read': [{ ok: true, value: { orderRef: order, status: 'paid' } }],
+    } });
+    flow.begin();
+    await reviewed(flow);
+    await flow.placeOrder();
+    await flow[choice]();
+    await settle();
+    assert.equal(paid.length, 0);
+  });
+}
+
 test('a reloaded cart is still the ordered cart', () => {
   const ordered = { schemaVersion: 2, configuration: config.id, lines: [{ sku: 'A', quantity: 1, mode: 'one_time', lineKey: 'a' }] };
   const reloaded = { configuration: config.id, schemaVersion: 2, lines: [{ lineKey: 'a', sku: 'A', quantity: 1, mode: 'one_time' }] };

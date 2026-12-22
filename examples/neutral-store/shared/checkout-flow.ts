@@ -610,8 +610,8 @@ export interface CheckoutFlowOptions {
   /** The view's live consent control; without it the flow keeps the assent `setConsent` recorded. */
   readConsent?(): boolean;
   /**
-   * The order placed from this tab reads as paid: `cart` is the one it was placed from. Called once. A view that keeps
-   * a cart empties it here if it still holds that selection.
+   * The order placed from this tab reads as paid: `cart` is the one it was placed from. A view that keeps a cart
+   * empties it here only if it still holds that selection.
    */
   onPaid?(cart: CheckoutSelection): void;
 }
@@ -669,7 +669,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     catch { /* The cart stays. */ }
     releaseOrderedCart(answer);
   }
-  /** Every host answer passes here, so whichever page first reads the order as paid releases its cart, once. */
+  /** Releases the recorded cart when an answer reads its order as paid. */
   function releaseOrderedCart(answer: ActionResult) {
     const value = answer.ok && isRecord(answer.value) ? answer.value : null;
     if (!value || ![value.status, value.terminalStatus].some(status => paidStatuses.includes(status))) return;
@@ -684,7 +684,8 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
   }
   const observed: CheckoutAct = async (...args) => {
     const answer = await options.transport(...args);
-    if (!disposed) releaseOrderedCart(answer);
+    // A resume or start-over choice that reads the order paid offers another purchase on the same page: keep its cart.
+    if (!disposed && args[0] !== 'checkout.continuation') releaseOrderedCart(answer);
     return answer;
   };
   const bindingsOver = (storage: CheckoutStorage, onContinuationAnswer?: (answer: ActionResult, reading: StatusReading | null) => void) =>

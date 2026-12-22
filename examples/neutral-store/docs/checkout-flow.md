@@ -50,12 +50,13 @@ input with `updateReview`, then call `placeOrder()`.
 - A tick given while a new quote is read for changed buyer details stays only
   when that quote returns the shown terms. `review.clears` increases whenever
   assent is withdrawn.
-- A view that keeps a cart passes `onPaid(cart)` to the flow. It is called once,
-  with the cart the order was placed from, when this tab reads that order as
-  paid. Empty the cart only if it still holds that selection (`sameCart` in
+- A view that keeps a cart passes `onPaid(cart)` to the flow. It is called with
+  the cart the order was placed from when this tab reads that order as paid.
+  Empty the cart only if it still holds that selection (`sameCart` in
   [`shared/cart-draft.ts`](../shared/cart-draft.ts)). The cart stays when the
-  answer that created the order never reached the tab, or when payment is read
-  only in another tab.
+  answer that created the order never reached the tab, when payment is read only
+  in another tab, or when a resume or start-over choice reads it, because the
+  page then offers another purchase.
 - For a card view, pass the card's `recordReturn` to `attachPaymentElement`
   from `@openlup/platform/storefront` unchanged. Show the card's frozen
   `amount` and `tax`, never a current quote.
