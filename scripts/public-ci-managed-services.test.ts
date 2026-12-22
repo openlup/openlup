@@ -30,6 +30,7 @@ import {
   GUARDED_FIX_CALL_BLOCK,
   GUIDE_PAGE_RELATIVE_PATH,
   MANAGED_CLUSTER_ROLES,
+  MANAGED_SERVICES_LEGS,
   SQL_BLOCK_NAMES,
   adaptChannelPurchasedSourceForCloudSql,
   applyProviderProfileToMigrations,
@@ -45,6 +46,7 @@ import {
   main,
   parseCliArgs,
   parseDatabaseUrl,
+  parseManagedServicesLegs,
   readGuideSqlBlocks,
   readManagedMigrationChain,
   redactSensitiveText,
@@ -4202,5 +4204,83 @@ describe("managed restore BYPASSRLS translation, provider grantor and stream for
     for (const variant of [trigger.replace("INITIALLY DEFERRED", "INITIALLY IMMEDIATE"), trigger.replace("CONSTRAINT TRIGGER d", "CONSTRAINT TRIGGER e")]) {
       await expect(consume(variant)).rejects.toThrow(/^restore\/stream \(statement 1 /u);
     }
+  });
+});
+
+describe("public-ci-managed-services --legs selection and workflow matrix", () => {
+  it("exports the canonical five legs and preserves default behavior when --legs is omitted", () => {
+    expect(MANAGED_SERVICES_LEGS).toEqual([
+      "replay",
+      "restore",
+      "fenced-stock",
+      "fenced-cloudsql",
+      "fenced-provided",
+    ]);
+    expect(parseManagedServicesLegs([], {})).toEqual(["replay", "restore"]);
+    expect(parseManagedServicesLegs([], { OPENLUP_TEST_FENCED_RESTORE: "0" })).toEqual(["replay", "restore"]);
+    expect(parseManagedServicesLegs([], { OPENLUP_TEST_FENCED_RESTORE: "1" })).toEqual([...MANAGED_SERVICES_LEGS]);
+  });
+
+  it("parses explicit --legs lists in both space and equals forms directly regardless of env", () => {
+    expect(parseManagedServicesLegs(["--legs", "fenced-stock"], {})).toEqual(["fenced-stock"]);
+    expect(parseManagedServicesLegs(["--legs=restore,fenced-cloudsql"], {})).toEqual(["restore", "fenced-cloudsql"]);
+    expect(parseManagedServicesLegs(["--legs", "replay, fenced-provided"], {})).toEqual(["replay", "fenced-provided"]);
+    expect(parseManagedServicesLegs(["--adopter-roles", "app_owner", "--legs", "replay"], {})).toEqual(["replay"]);
+    expect(parseManagedServicesLegs(["--legs=restore", "--adopter-roles=app_owner"], {})).toEqual(["restore"]);
+  });
+
+  it("fails closed with actionable valid-leg hints on invalid, empty, duplicate, or combined flags", () => {
+    const validHint = "valid legs: replay, restore, fenced-stock, fenced-cloudsql, fenced-provided";
+    expect(() => parseManagedServicesLegs(["--legs"], {})).toThrow(`missing value for --legs (${validHint})`);
+    expect(() => parseManagedServicesLegs(["--legs="], {})).toThrow(`missing value for --legs (${validHint})`);
+    expect(() => parseManagedServicesLegs(["--legs", "   "], {})).toThrow(`missing value for --legs (${validHint})`);
+    expect(() => parseManagedServicesLegs(["--legs", "--adopter-roles", "app_owner"], {})).toThrow(`missing value for --legs (${validHint})`);
+    expect(() => parseManagedServicesLegs(["--legs", "replay,"], {})).toThrow(`cli_invalid: empty leg in --legs (${validHint})`);
+    expect(() => parseManagedServicesLegs(["--legs", ",replay"], {})).toThrow(`cli_invalid: empty leg in --legs (${validHint})`);
+    expect(() => parseManagedServicesLegs(["--legs", "replay,,restore"], {})).toThrow(`cli_invalid: empty leg in --legs (${validHint})`);
+    const secretCanary = "postgresql://user:canary_pw_99@host/db";
+    let unknownErr = "";
+    try {
+      parseManagedServicesLegs([`--legs=${secretCanary}`], {});
+    } catch (error) {
+      unknownErr = error instanceof Error ? error.message : String(error);
+    }
+    expect(unknownErr).toBe(`cli_invalid: unknown leg in --legs (${validHint})`);
+    expect(unknownErr).not.toContain(secretCanary);
+    expect(() => parseManagedServicesLegs(["--legs", "replay,replay"], {})).toThrow(`cli_invalid: duplicate leg "replay" in --legs (${validHint})`);
+    expect(() => parseManagedServicesLegs(["--legs", "replay", "--legs=restore"], {})).toThrow("duplicate --legs option");
+    expect(() => parseManagedServicesLegs(["--legs", "replay", "--unknown"], {})).toThrow(`cli_invalid: unknown CLI option (${validHint})`);
+    expect(() => parseManagedServicesLegs(["--legs", "replay", "positional"], {})).toThrow("cli_invalid: unexpected CLI positional argument");
+    expect(() => parseManagedServicesLegs(["--database-url", "postgresql://u:p@127.0.0.1:5432/db", "--legs", "replay"], {})).toThrow("cli_invalid: --legs cannot be combined with --database-url");
+  });
+
+  it("pulls only postgres and auth images for fenced-only legs without reading guide blocks or migrations", async () => {
+    const pulled: string[] = [];
+    await expect(main(["--legs", "fenced-stock"], {
+      readGuideSqlBlocks: () => { throw new Error("should-not-read-guide-blocks"); },
+      readManagedMigrationChain: () => { throw new Error("should-not-read-migrations"); },
+      readCiImage: (name: string) => {
+        if (name === "managed-services-postgrest") throw new Error("should-not-resolve-postgrest");
+        return testPinWithInventory(name);
+      },
+      pullWithRetry: async (pin: { name: string }) => {
+        pulled.push(pin.name);
+        if (pulled.length === 2) throw new Error("stop-after-fenced-image-pulls");
+        return `${pin.name}:pulled`;
+      },
+    })).rejects.toThrow("stop-after-fenced-image-pulls");
+    expect(pulled).toEqual(["install-proof-postgres", "managed-services-auth"]);
+  });
+
+  it("partitions every canonical managed-services leg exactly once across the workflow matrix", () => {
+    const workflow = readFileSync(".github/workflows/published-tree-ci.yml", "utf8");
+    const legJob = workflow.split("\n  managed-services-leg:\n")[1]?.split("\n  managed-services:\n")[0] ?? "";
+    const match = /^\s+legs:\s*\[([^\]]+)\]\s*$/mu.exec(legJob);
+    expect(match).not.toBeNull();
+    const shards = match![1].split(/',\s*'/u).map((entry) => entry.replace(/^'|'$/gu, "").trim());
+    expect(shards).toEqual(["fenced-stock", "restore,fenced-cloudsql", "replay,fenced-provided"]);
+    const covered = shards.flatMap((shard) => parseManagedServicesLegs(["--legs", shard], {}));
+    expect(new Set(covered).size).toBe(covered.length);
+    expect([...covered].sort()).toEqual([...MANAGED_SERVICES_LEGS].sort());
   });
 });

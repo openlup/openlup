@@ -25,8 +25,10 @@ const outcomeByReason = new Map([
 const aggregateGuards = new Map([
   ['test', ['Require all full-root shards and pgTAP to succeed', 'Require all eight full-root shards and pgTAP to succeed']],
   ['install-proof', ['Require package proof, fixture proof and every browser shard to succeed', 'Require package proof and every browser shard to succeed']],
+  ['managed-services', ['Require all managed-services legs to succeed']],
   ['native-review', ['Require six actual mechanical successes']],
 ]);
+const preSplitManagedServicesStep = 'Managed SQL replay without superuser on stock PostgreSQL with Auth and PostgREST';
 const numericId = value => Number.isSafeInteger(value) && value > 0;
 const numericIdText = value => typeof value === 'string' && /^[1-9][0-9]{0,15}$/u.test(value) && numericId(Number(value));
 // A browser shard name means the groups of its commit: `install-browser (6)` was the remainder before the storefront
@@ -35,7 +37,8 @@ const numericIdText = value => typeof value === 'string' && /^[1-9][0-9]{0,15}$/
 // products and (10) is the remainder. Read shard records with their group commit.
 const jobLabel = value => typeof value === 'string' && (workflowJobs.has(value) ||
   /^test-full-shard \((?:[1-8]\/8|(?:[1-9]|10)\/10)\)$/u.test(value) ||
-  /^install-browser \((?:0|6|7|8|9|10|11|1|2|1,2|3,5|4|1,6|2,4|7,8)\)$/u.test(value)) ? value : 'unknown';
+  /^install-browser \((?:0|6|7|8|9|10|11|1|2|1,2|3,5|4|1,6|2,4|7,8)\)$/u.test(value) ||
+  /^managed-services-leg \((?:fenced-stock|restore,fenced-cloudsql|replay,fenced-provided)\)$/u.test(value)) ? value : 'unknown';
 
 export function timestamp(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/u.test(value)) return null;
@@ -578,7 +581,7 @@ export function renderQueueChurnSummary(report) {
     '',
     ...report.groups.failures.slice(0, 20).map(({ attemptId, groupSha, jobName, url }) => {
       const label = attemptId.replace(/[^\w:-]/gu, '?');
-      const name = (jobName ?? 'unidentified job').replace(/[^\w ()/.-]/gu, '?');
+      const name = (jobName ?? 'unidentified job').replace(/[^\w ()/,.-]/gu, '?');
       return `- Failed attempt ${url ? `[${label}](${url})` : label}, ${name}${groupSha ? ` (${groupSha})` : ''}`;
     }),
     '',
@@ -753,6 +756,13 @@ function guardFailureEvidence(job) {
   const names = aggregateGuards.get(job.name);
   if (!names || !Array.isArray(job.steps)) return undefined;
   const guards = job.steps.filter(step => names.includes(step?.name));
+  if (guards.length === 0) {
+    // Pre-split monolithic managed-services runs execute directly without the aggregator guard step.
+    if (job.name === 'managed-services' && job.steps.some(step => step?.name === preSplitManagedServicesStep)) {
+      return false;
+    }
+    return undefined;
+  }
   if (guards.length !== 1) return undefined;
   if (guards[0].conclusion === 'failure') return true;
   if (guards[0].conclusion === 'success' && job.steps.every(step => step?.status === 'completed' && typeof step.conclusion === 'string') &&
@@ -775,7 +785,7 @@ async function collectAttempt(read, run, ordinal, report) {
     sourceHead: null, complete: meta ? meta.status === 'completed' : null,
     completedAt: meta?.status === 'completed' ? meta.updated_at : null,
     jobs: exactJobs.map(job => ({
-      id: String(job.id), name: typeof job.name === 'string' ? job.name.slice(0, 96).replace(/[^\w ()/.-]/gu, '?') : 'unknown', conclusion: job.conclusion, startedAt: job.started_at, completedAt: job.completed_at,
+      id: String(job.id), name: typeof job.name === 'string' ? job.name.slice(0, 96).replace(/[^\w ()/,.-]/gu, '?') : 'unknown', conclusion: job.conclusion, startedAt: job.started_at, completedAt: job.completed_at,
       dependencyGuardFailed: guardFailureEvidence(job),
     })) };
 }
