@@ -585,6 +585,29 @@ despite historical account payment messages. The starter's saved-address
 selector is a separate port, outside this action vocabulary. No skip-count
 limit is introduced.
 
+## Require automatic delivery alignment for new purchases
+
+In the source starter, add `deliveryAlignment: 'auto_align'` to `purchase` in
+`owned/store.config.ts` to require automatic alignment for new subscriptions
+and mixed carts. Omit the field to keep current checkout behavior. Any other
+value fails startup with `starter_purchase_configuration_invalid`.
+Run `npm --silent run settings -- show purchase.deliveryAlignment --configuration supplements --json`
+with your configuration ID. The result shows the file requirement (`null` for
+omission). The setting never changes the database.
+
+Check `SELECT public.subscription_delivery_alignment_get_mode()` on the store's
+database. The native installation starts at `off`. Before an operator selects
+`auto_align`, verify the renewal admission binding and review paid history
+and outstanding deliveries as described under
+[Control modes](../../concepts/subscriptions.md#control-modes).
+
+The native host checks the mode at quote time and again for a new order,
+holding the control row through draft commit. A missing row or another mode
+returns `purchase_mode_unavailable`, even if the cart still displays the offer.
+Verify the database and request a fresh quote before retrying. One-time carts
+and existing orders can continue. This check covers admission only. A later
+mode change can affect new delivery cases.
+
 ## Configure subscription offers
 
 In starter releases from 1.0.0 onward, edit `subscriptionOffers` in
