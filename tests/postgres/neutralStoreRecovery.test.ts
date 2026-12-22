@@ -837,6 +837,8 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
   }
 
   it('captures a human-operator link once and refuses missing or changed capture on replay', async () => {
+    // Isolate this pair from any pending dunning rows left by earlier cases.
+    await owner.query("UPDATE public.subscription_dunning_notifications SET status='skipped' WHERE status='queued'");
     const f = await declined(true);
     const operator = await administrator();
     await signIn(operatorEmail, true);
@@ -862,36 +864,60 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     expect((await readFile(path, 'utf8')) === bytes).toBe(true);
     const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
     try {
-      const claimed = (await runtime.query('SELECT * FROM public.subscription_dunning_claim_batch(100,60,6)')).rows
-        .find(row => row.id === notice.id);
-      expect(Boolean(claimed)).toBe(true);
+      const status = async (kind: string) => (await runtime.query(`SELECT status FROM public.subscription_dunning_notifications
+        WHERE case_id=$1 AND recipient_kind='customer' AND notification_kind=$2`, [f.row.caseId, kind])).rows[0].status;
+      expect(await status('payment_failed')).toBe('queued');
+      expect(await status('payment_recovery')).toBe('queued');
       const inbox = createInMemoryEmailTransport();
       const email = createStoreEmailDelivery({ receipts, env: { OPENLUP_EMAIL_MODE: 'test',
         OPENLUP_EMAIL_FROM: 'sender@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic', OPENLUP_EMAIL_TEST_RECIPIENT: f.email },
         createTransport: policy => createGuardedEmailTransport({ policy, providerKind: 'synthetic', send: message => inbox.send(message) }) });
       const host = (publicOrigin: string) => createLifecycleNoticeHost({ config, email, publicOrigin, withTransaction: transaction,
         capture: createPrivateCapture(resolve(state, '.context/captured-messages')), receipts });
-      const bind = (notices: ReturnType<typeof host>) => notices.bind({ id: notice.id, messageKey, source: 'dunning',
-        subscriptionId: f.subscriptionId, clientId, kind: 'payment_recovery',
-        templateSlug: 'subscription-payment-recovery', payload: {}, recoveryUrlPath: notice.recovery_url_path },
-      { email: f.email, firstName: null, country: null });
-      await expect(bind(host('https://other.example.test'))).rejects.toThrow('starter_notice_identity_unavailable');
-      await rm(path);
-      await expect(bind(host(base))).rejects.toThrow('starter_notice_identity_unavailable');
-      await writeFile(path, bytes, { mode: 0o600 });
-      expect(inbox.sent.length).toBe(0);
-      const notices = host(base);
-      const command = { ...await bind(notices), idempotencyKey: messageKey };
-      const tokenBefore = (await runtime.query('SELECT id,revoked_at,xmin::text FROM public.commerce_checkout_recovery_tokens WHERE token_hash=$1', [sha(original.token)])).rows;
-      expect((await notices.delivery.send(command)).state).toBe('accepted');
-      expect((await notices.delivery.send(command)).state).toBe('accepted');
-      expect(inbox.sent.length).toBe(1);
-      expect(inbox.sent[0]!.text === original.body).toBe(true);
-      outputs.push(JSON.stringify(command), JSON.stringify(await notices.delivery.readReceipt(messageKey)));
+      const run = (interrupt = false) => {
+        const notices = host(base);
+        return subscriptions.createPostgresLifecycleMessages({ ...notices, reconcileChanges: true,
+          async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
+          async bind(row, recipient) {
+            if (row.id === notice.id) {
+              await expect(host('https://other.example.test').bind(row, recipient)).rejects.toThrow('starter_notice_identity_unavailable');
+              await rm(path);
+              await expect(notices.bind(row, recipient)).rejects.toThrow('starter_notice_identity_unavailable');
+              await writeFile(path, bytes, { mode: 0o600 });
+            }
+            return notices.bind(row, recipient);
+          },
+          delivery: { ...notices.delivery, async send(command) {
+            const result = await notices.delivery.send(command);
+            if (interrupt && command.idempotencyKey === messageKey) {
+              outputs.push(JSON.stringify(command));
+              throw new Error('interrupted after acceptance');
+            }
+            return result;
+          } },
+        }).run(1);
+      };
+      const repairs = () => inbox.sent.filter(message => message.text?.includes('token='));
+      await run();
+      expect(await status('payment_failed')).toBe('skipped');
+      expect(await status('payment_recovery')).toBe('queued');
+      expect(repairs().length).toBe(0);
+      await run(true);
+      expect(await status('payment_recovery')).toBe('sending');
+      expect(repairs().length).toBe(1);
+      expect(repairs()[0]!.text === original.body).toBe(true);
+      const receipt = await receipts.readReceipt(messageKey);
+      expect(receipt?.state).toBe('accepted');
+      expect(receipt?.deliveryReference).toBe((await email.read(messageKey))?.deliveryReference);
+      outputs.push(JSON.stringify(receipt));
+      await owner.query("UPDATE public.subscription_dunning_notifications SET lease_expires_at=now()-interval '1 second' WHERE id=$1", [notice.id]);
+      expect((await run()).replayed).toBe(1);
+      expect(await status('payment_recovery')).toBe('sent');
+      expect(repairs().length).toBe(1);
       expect((await readFile(path, 'utf8')) === bytes).toBe(true);
-      expect((await runtime.query('SELECT id,revoked_at,xmin::text FROM public.commerce_checkout_recovery_tokens WHERE token_hash=$1', [sha(original.token)])).rows).toEqual(tokenBefore);
+      expect(await digest()).toBe(before);
       await rm(path);
-      await expect(notices.delivery.send(command)).rejects.toThrow('starter_notice_identity_unavailable');
+      await expect(host(base).delivery.readReceipt(messageKey)).rejects.toThrow('starter_notice_identity_unavailable');
       await writeFile(path, bytes, { mode: 0o600 });
     } finally { await receipts.close(); }
     await rm(path);

@@ -109,6 +109,11 @@ export function createLifecycleNoticeHost(input: {
       c.status AS case_status,s.status AS subscription_status,obligation.id AS obligation_id,
       obligation.renewal_operation_id AS operation_id,obligation.order_id,
       n.recovery_url_path,n.payload,obligation.state AS obligation_state,
+      public.subscription_retry_decision(obligation.id,now())->>'route' AS route,
+      operation.cycle_snapshot#>>'{pricingSnapshot,pricingMode}' AS pricing_mode,
+      EXISTS (SELECT FROM public.subscription_dunning_notifications link
+        WHERE link.case_id=n.case_id AND link.recipient_kind='customer' AND link.recipient_ref=n.recipient_ref
+          AND link.notification_kind='payment_recovery' AND link.created_at>=n.created_at) AS superseded,
       to_char((CASE WHEN n.notification_kind='payment_expired'
         THEN n.created_at+make_interval(secs=>$4::integer)
         ELSE COALESCE((n.payload->>'nextRetryAt')::timestamptz,n.created_at)+make_interval(secs=>$5::integer) END)
@@ -130,6 +135,11 @@ export function createLifecycleNoticeHost(input: {
     config.renewal.recovery.exhaustedTtlSeconds, config.renewal.recovery.activeGraceSeconds])).rows[0];
     if (!row || row.subscription_status !== 'active' || !['open', 'expired'].includes(String(row.case_status))
       || row.obligation_state === 'recovered' || row.notification_kind !== notice.kind) return fail();
+    // Issuing a token revokes every prior link for the order. Under the case
+    // lock, defer to a later operator notice even after it has been sent.
+    if ((notice.kind !== 'payment_recovery' && row.superseded) || row.route === 'manual' || row.pricing_mode === 'net_fixed') {
+      throw new ObsoleteCapture('starter_notice_capture_obsolete');
+    }
     return row;
   }
   async function readToken(db: Executor, record: NoticeArtifactV1) {
@@ -138,6 +148,8 @@ export function createLifecycleNoticeHost(input: {
       JOIN public.commerce_orders o ON o.id=token.order_id AND o.client_id=token.client_id AND o.status='pending_payment'
       JOIN public.subscription_retry_obligations obligation ON obligation.order_id=o.id
         AND obligation.case_id=$5::uuid AND obligation.renewal_operation_id=$6::uuid AND obligation.state<>'recovered'
+      JOIN public.subscription_renewal_operations operation ON operation.id=obligation.renewal_operation_id
+        AND operation.cycle_snapshot#>>'{pricingSnapshot,pricingMode}' IS DISTINCT FROM 'net_fixed'
       JOIN public.subscriptions s ON s.id=obligation.subscription_id AND s.id=$7::uuid
         AND s.client_id=token.client_id AND s.status='active'
       JOIN public.subscription_dunning_cases c ON c.id=obligation.case_id AND c.subscription_id=s.id
@@ -181,7 +193,7 @@ export function createLifecycleNoticeHost(input: {
             AND (NOT $12 OR coalesce(o.renewal_quarantined_until<=o.next_retry_at,true))
           END`, [record.noticeId, record.kind, claim.lease, record.subscriptionId, record.clientId, record.recipient,
         claim.template, hash(record.recipient.trim().toLowerCase()), config.renewal.subscriptionCare.recovered.windowSeconds,
-        record.obligationId, claim.retry ? ['retry'] : ['retry', 'customer', 'manual'], claim.retry])).rows[0];
+        record.obligationId, claim.retry ? ['retry'] : ['retry', 'customer'], claim.retry])).rows[0];
       if (!row) return false;
       if (record.kind === 'payment_recovered') return !record.token && !record.recoveryUrl;
       if (!record.token) return false;

@@ -633,6 +633,9 @@ Keep the same public origin, database, private mailbox and test mail settings
 on the host and the `care` worker. An operator can queue a recovery link.
 Only the worker sends it. The private copy preserves the original language,
 link and expiry. It does not prove that the test mailbox received anything.
+The worker skips an older automatic reminder for the same case so it cannot
+revoke the operator’s link. Renewals that require manual review, including
+net-priced renewals, receive no repair link from the worker.
 
 After claiming a test send the worker rechecks the recipient, policy,
 renewal and repair link. A payment or a revoked link stops the reminder.
