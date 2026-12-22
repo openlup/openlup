@@ -55,9 +55,10 @@ export async function verifyApp(input: ReadinessInput, checkoutGoal?: CheckoutGo
     ? describeStorefrontVerification({
         ...input?.storefront,
         configurations: input?.storefront?.configurations?.filter(id => id === report.candidate?.configuration) ?? [],
-        checkoutInventoryComplete: input?.inventoryComplete === true && Array.isArray(report.loadedPackages)
+        // Count the original rows, including malformed duplicates omitted from diagnostics.
+        checkoutInventoryComplete: input?.inventoryComplete === true && Array.isArray(input.loadedPackages)
           && input.storefront?.build?.packages.every(pkg => {
-            const loaded = report.loadedPackages.filter(item => item?.name === pkg.name);
+            const loaded = input.loadedPackages.filter(item => item?.name === pkg.name);
             return loaded.length === 1 && loaded[0]!.version === pkg.version;
           }) === true,
       }, checkoutGoal)
@@ -73,7 +74,8 @@ export async function verifyApp(input: ReadinessInput, checkoutGoal?: CheckoutGo
 }
 
 function describeFinding(input: ReadinessInput, issue: ReadinessIssue, observations: Map<RequiredSchema, SchemaObservation>): AppVerificationFinding {
-  const contribution = input?.contributions?.find(item => item?.manifest?.name === issue.package && item.manifest.module?.id === issue.module);
+  const contributions: ReadinessInput["contributions"] = Array.isArray(input?.contributions) ? input.contributions : [];
+  const contribution = contributions.find(item => item?.manifest?.name === issue.package && item.manifest.module?.id === issue.module);
   const manifest = contribution?.manifest;
   const owner = issue.module ? `${issue.package}/${issue.module}` : issue.package;
   let observed = issue.observation ?? "The selected composition does not satisfy this readiness requirement.";
@@ -84,6 +86,24 @@ function describeFinding(input: ReadinessInput, issue: ReadinessIssue, observati
   let checked = "Readiness comparison of supplied observations only.";
   const unknown = ["Actual execution, permissions and external effects were not checked."];
 
+  // Core's stable issue code covers both missing observations and conflicts.
+  // A duplicate core has the same subject but carries its own observation.
+  if (issue.code === "OPENLUP_E_SET_MISMATCH" && issue.package === "@openlup/core" && issue.subject === "inventory"
+    && !issue.observation && input.inventoryComplete !== true) {
+    return {
+      code: issue.code, package: issue.package, subject: "inventory_incomplete",
+      observed: "The application package inventory is incomplete.",
+      cause: "The loader has not confirmed every loaded package. A dependency list alone cannot establish what the host loaded.",
+      fix: "Pass a read-only host module with --app. Its createVerificationInput() must supply loadedPackages including core, selected contributions, actual bindings and a schema observer. Set inventoryComplete to true only after the loader accounts for every package.",
+      recheck: "Run openlup verify --app ./application-observations.mjs with the path to your module.",
+      evidence: {
+        declared: "The application loader must account for every loaded package.",
+        bound: "A complete inventory was not supplied.",
+        checked: "Only supplied observations were compared.",
+        unknown: ["The full package set and its composition.", ...unknown],
+      },
+    };
+  }
   if (issue.code === "OPENLUP_E_PORT_MISSING") {
     const key = `${owner}:${issue.subject}`;
     const portDeclared = manifest?.requiredPorts?.includes(issue.subject);

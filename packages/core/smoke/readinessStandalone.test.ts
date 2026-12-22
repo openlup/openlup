@@ -190,6 +190,75 @@ function bindModules(i: ReadinessInput): void {
   i.bindings.triggers = Object.fromEntries(i.contributions.flatMap(c => c.schedules.map(s => [`${c.manifest.name}/${c.manifest.module!.id}:${s.id}`, s.run])));
   i.bindings.routes = Object.fromEntries(i.contributions.flatMap(c => c.routes.map(r => [`${c.manifest.name}/${c.manifest.module!.id}:${r.id}`, r.handle])));
 }
+describe("partial package observations", () => {
+  it.each(["empty", "no-core", "no-rail", "legacy-no-rail"])("does not infer conflicts from missing observations: %s", async mode => {
+    const facts = mode === "legacy-no-rail" ? input() : moduleInput();
+    facts.inventoryComplete = false;
+    if (mode === "empty") facts.loadedPackages = [];
+    if (mode === "no-core") facts.loadedPackages = facts.loadedPackages.slice(1);
+    if (mode.endsWith("no-rail")) facts.loadedPackages = facts.loadedPackages.slice(0, 1);
+    const report = await evaluateReadiness(facts);
+    expect(report.state).toBe("unknown");
+    expect(report.issues.map(issue => issue.subject)).toEqual(["inventory"]);
+  });
+
+  it.each([
+    { complete: false, modules: ["foundation", "identity"], expected: ["inventory"] },
+    { complete: false, modules: ["identity"], expected: ["inventory", "dependency:foundation"] },
+    { complete: true, modules: ["foundation", "identity"], expected: ["contribution", "dependency:foundation"] },
+  ])("diagnoses missing foundation evidence with selection $modules and complete=$complete", async ({ complete, modules, expected }) => {
+    const facts = moduleInput();
+    facts.inventoryComplete = complete;
+    facts.loadedPackages[1].modules = modules;
+    facts.contributions = facts.contributions.slice(1);
+    const report = await evaluateReadiness(facts);
+    expect(report.state).toBe(complete ? "unsatisfied" : "unknown");
+    expect(report.issues.map(issue => issue.subject)).toEqual(expected);
+    expect(report.issues.every(issue => issue.code === "OPENLUP_E_SET_MISMATCH")).toBe(true);
+  });
+
+  it.each(["legacy", "module"])("does not probe an unobserved %s artifact or assume absent contributions", async mode => {
+    const facts = mode === "legacy" ? input() : moduleInput();
+    facts.inventoryComplete = false;
+    const probe = facts.schemaProbe;
+    let probes = 0;
+    facts.schemaProbe = { observe(req) { probes++; return probe.observe(req); } };
+    const report = await evaluateReadiness({ ...facts, loadedPackages: [] });
+    expect(report.issues.map(issue => issue.subject)).toEqual(["inventory"]);
+    expect(probes).toBe(0);
+    const missing = await evaluateReadiness({ ...facts, contributions: [], vocabulary: [] });
+    expect(missing.issues.map(issue => issue.subject)).toEqual(["inventory"]);
+    const contributions = [...facts.contributions, facts.contributions[0]];
+    for (const loadedPackages of [facts.loadedPackages, []]) {
+      const duplicate = await evaluateReadiness({ ...facts, loadedPackages, contributions });
+      expect(duplicate.issues.map(issue => issue.subject)).toContain("contribution");
+    }
+  });
+
+  it.each(["kernel", "module-selection", "manifest", "version", "dependency:foundation:./bff", "loaded-package"])("keeps an observed %s conflict", async subject => {
+    const facts = moduleInput();
+    facts.inventoryComplete = false;
+    if (subject === "kernel") facts.loadedPackages[0].kind = "rail";
+    if (subject === "module-selection") facts.loadedPackages[1].modules = ["foundation"];
+    if (subject === "manifest") facts.contributions[1].manifest.kind = "implementation";
+    if (subject === "version") facts.loadedPackages[1].version = "0.11.0";
+    if (subject === "dependency:foundation:./bff") facts.contributions[0].manifest.module!.provides = [];
+    if (subject === "loaded-package") facts.loadedPackages[1].modules = ["identity", "identity"];
+    const report = await evaluateReadiness(facts);
+    expect(report.state).toBe("unknown");
+    expect(report.issues.map(issue => issue.subject)).toEqual(expect.arrayContaining(["inventory", subject]));
+  });
+
+  it("detects differing observed versions even without a core version", async () => {
+    const facts = moduleInput();
+    facts.inventoryComplete = false;
+    facts.loadedPackages = [facts.loadedPackages[1], { name: "@openlup/outbox", version: "0.11.0", kind: "rail", modules: [] }];
+    const report = await evaluateReadiness(facts);
+    expect(report.state).toBe("unknown");
+    expect(report.issues.map(issue => issue.subject)).toEqual(["inventory", "version"]);
+  });
+});
+
 describe("selected logical module readiness", () => {
   it("admits foundation and identity with independent schema identities and shared port names", async () => {
     const i = moduleInput(), observed: string[] = [];

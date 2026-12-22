@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ReadinessInput, ReadinessIssue, Contribution } from "./contracts.js";
+import type { ReadinessInput, ReadinessIssue, Contribution, LoadedPackage } from "./contracts.js";
 const name = z.string().min(1).max(240).regex(/^[a-zA-Z0-9@_./:-]+$/);
 const version = z.string().regex(/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/);
 const list = z.array(name).refine((items) => new Set(items).size === items.length);
@@ -19,14 +19,29 @@ export const manifestShape = z.object({ name: name.regex(/^@openlup\/[a-z0-9-]+$
   requiredSchema: z.object({ version: name, migration: name, objects: z.array(schemaObjectShape) }).strict().optional(),
 }).strict();
 /** Validate declarations without invoking a handler, schedule, route or probe. */
-export function declarationIssues(input: ReadinessInput): ReadinessIssue[] {
+export function validateDeclarations(input: ReadinessInput) {
+  const loaded: LoadedPackage[] = [];
   const issues: ReadinessIssue[] = [];
   const issue = (subject: string, fix: string, code: ReadinessIssue["code"] = "OPENLUP_E_SET_MISMATCH") => issues.push({ code, package: "@openlup/core", subject, fix });
-  if (!input || typeof input !== "object") { issue("input", "Supply complete candidate observations."); return issues; }
+  if (!input || typeof input !== "object") { issue("input", "Supply complete candidate observations."); return { issues, loaded }; }
   if (!input.candidate || ![input.candidate.artifact, input.candidate.configuration, input.candidate.environment, input.candidate.database, input.candidate.schema].every((v) => typeof v === "string" && /^[a-zA-Z0-9_.:/-]{1,240}$/.test(v))) issue("candidate", "Supply sanitized immutable artifact, configuration, environment and database identities.");
   if (input.inventoryComplete !== true) issue("inventory", "Observe the complete installed package inventory, including core.");
-  if (!Array.isArray(input.loadedPackages) || !Array.isArray(input.contributions)) { issue("inventory", "Supply loaded packages and contributions as arrays."); return issues; }
-  for (const pkg of input.loadedPackages) if (!z.object({ name, version, kind, modules: modules.optional() }).strict().safeParse(pkg).success) issue("loaded-package", "Supply a valid observed package name, version and kind.");
+  if (!Array.isArray(input.loadedPackages) || !Array.isArray(input.contributions)) {
+    issues.push({ code: "OPENLUP_E_SET_MISMATCH", package: "@openlup/core", subject: "inventory",
+      fix: "Supply loaded packages and contributions as arrays.", ...(input.inventoryComplete !== true ? { observation: "invalid_inventory_shape" } : {}) });
+    return { issues, loaded };
+  }
+  const packageShape = z.object({ name, version, kind, modules: modules.optional() });
+  const strictPackage = packageShape.strict();
+  for (const pkg of input.loadedPackages) {
+    if (strictPackage.safeParse(pkg).success) loaded.push(pkg);
+    else {
+      issue("loaded-package", "Supply a valid observed package name, version and kind.");
+      // Retain a conflicting observation without echoing unexpected fields.
+      const fields = packageShape.safeParse(pkg);
+      if (fields.success) loaded.push(fields.data);
+    }
+  }
   for (const c of input.contributions as readonly Contribution[]) {
     if (!manifestShape.safeParse(c?.manifest).success) { issue("manifest", "Supply a valid complete manifest with unique declarations."); continue; }
     const start = issues.length;
@@ -42,5 +57,5 @@ export function declarationIssues(input: ReadinessInput): ReadinessIssue[] {
   if (!input.bindings || [input.bindings.ports, input.bindings.routes, input.bindings.triggers, input.bindings.env].some((v) => !v || typeof v !== "object" || Array.isArray(v))) issue("bindings", "Supply actual host bindings.", "OPENLUP_E_PORT_MISSING");
   if (!input.schemaProbe || typeof input.schemaProbe.observe !== "function") issue("schemaProbe", "Bind a schema observation port.", "OPENLUP_E_SCHEMA_BEHIND");
   if (input.probeTimeoutMs !== undefined && (!Number.isFinite(input.probeTimeoutMs) || input.probeTimeoutMs < 1 || input.probeTimeoutMs > 30000)) issue("probeTimeoutMs", "Use a bounded probe timeout from 1 to 30000 ms.", "OPENLUP_E_SCHEMA_BEHIND");
-  return issues;
+  return { issues, loaded };
 }

@@ -37,6 +37,73 @@ function composition(): ReadinessInput {
 }
 
 describe("composed application diagnosis", () => {
+  it.each(["empty", "conflict", "both", "duplicate-core", "complete", "malformed", "bad-row"] as const)("keeps the CLI refusal and observed package conflicts distinct: %s", mode => {
+    const directory = mkdtempSync(join(tmpdir(), "openlup-verify-"));
+    const application = join(directory, "app.mjs");
+    const cli = fileURLToPath(new URL("../../src/lifecycle/openlup.mjs", import.meta.url));
+    const { candidate, loadedPackages: [core, platform] } = composition();
+    const conflict = mode === "conflict" || mode === "both";
+    const inventoryComplete = mode === "conflict" || mode === "complete";
+    const loadedPackages = mode === "empty" ? [] : mode === "duplicate-core" ? [core, core] :
+      [core, { ...platform, modules: [], version: conflict ? "0.35.0" : platform!.version }];
+    const observations = mode === "bad-row" ? [...loadedPackages, { ...core, credential: "private-fixture-value" }] : loadedPackages;
+    const facts = { candidate, inventoryComplete, loadedPackages: observations, contributions: mode === "malformed" ? {} : [], vocabulary: [], exemptions: [],
+      bindings: { ports: {}, env: { KEY: "private-fixture-value" }, routes: {}, triggers: {} } };
+    writeFileSync(application, `export const createVerificationInput = () => ({ ...${JSON.stringify(facts)}, schemaProbe: { observe() { throw Error("unexpected probe"); } } });`);
+    try {
+      const run = spawnSync(process.execPath, [cli, "verify", "--app", application, "--json"], { encoding: "utf8", timeout: 15_000 });
+      const exitCode = inventoryComplete ? (conflict ? 1 : 0) : 2;
+      expect(run.status).toBe(exitCode);
+      expect(run.stderr).toBe("");
+      expect(run.stdout).not.toContain("private-fixture-value");
+      const report = JSON.parse(run.stdout);
+      expect(report).toMatchObject({ formatVersion: 1, command: "verify", exitCode,
+        state: inventoryComplete ? (conflict ? "unsatisfied" : "ready") : "unknown" });
+      const unknown = report.findings.filter((row: { code: string }) => row.code === "OPENLUP_E_APP_UNKNOWN");
+      expect(unknown).toHaveLength(inventoryComplete ? 0 : 1);
+      if (!inventoryComplete) expect(unknown[0]).toMatchObject({
+        subject: "inventory_incomplete", recheck: `openlup verify --app '${application}' --json`,
+      });
+      const issues = report.findings.filter((row: { code: string }) => row.code === "OPENLUP_E_SET_MISMATCH");
+      const expected = {
+        empty: [], conflict: ["version"], both: ["version"], complete: [],
+        "duplicate-core": ["inventory", "kernel"], malformed: ["inventory"],
+        "bad-row": ["inventory", "kernel", "loaded-package"],
+      };
+      expect(issues.map((row: { subject: string }) => row.subject)).toEqual(expected[mode]);
+      if (mode === "malformed") expect(issues[0].fix).toContain("arrays");
+      if (mode === "complete") expect(report).toMatchObject({ candidate, loadedPackages, findings: [] });
+      if (conflict) expect(issues[0]).toMatchObject({ package: "@openlup/platform", fix: expect.stringContaining("@openlup/platform@0.36.0") });
+    } finally {
+      unlinkSync(application);
+      rmdirSync(directory);
+    }
+  });
+
+  it("explains the starter inventory gap in human output with an explicit recheck", () => {
+    const cli = fileURLToPath(new URL("../../src/lifecycle/openlup.mjs", import.meta.url));
+    const app = fileURLToPath(new URL("../../../../examples/neutral-store/verification-input.ts", import.meta.url));
+    const run = spawnSync(process.execPath, [cli, "verify", "--app", app], { encoding: "utf8", timeout: 15_000 });
+    expect(run.status).toBe(2);
+    expect(run.stderr).toBe("");
+    expect(run.stdout).toContain("verify: unknown");
+    expect(run.stdout).toContain("OPENLUP_E_APP_UNKNOWN");
+    expect(run.stdout).toContain("createVerificationInput()");
+    expect(run.stdout).toContain("inventoryComplete");
+    expect(run.stdout).toContain(`Recheck: openlup verify --app '${app}'`);
+    expect(run.stdout).not.toContain("OPENLUP_E_SET_MISMATCH");
+  });
+
+  it("keeps observed binding and schema refusals alongside an incomplete inventory", async () => {
+    const input = composition();
+    const report = await verifyApp({ ...input, inventoryComplete: false });
+    expect(report.state).toBe("unknown");
+    expect(report.findings.map(item => item.code)).toEqual([
+      "OPENLUP_E_PORT_MISSING", "OPENLUP_E_SCHEDULE_UNBOUND", "OPENLUP_E_SCHEMA_BEHIND", "OPENLUP_E_SET_MISMATCH",
+    ]);
+    expect(report.findings.at(-1)).toMatchObject({ subject: "inventory_incomplete", observed: expect.stringContaining("incomplete") });
+  });
+
   it("reports the binder, stale schema and unwired schedule from existing readiness, then turns green after repair", async () => {
     const input = composition();
     const report = await verifyApp(input);

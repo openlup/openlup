@@ -1,39 +1,53 @@
-import { declarationIssues, manifestShape, schemaObjectShape } from "./declarations.js";
+import { validateDeclarations, manifestShape, schemaObjectShape } from "./declarations.js";
 import { schemaObjectKey } from "./schemaProbe.js";
 import type { ReadinessInput, ReadinessIssue, ReadinessReport, RequiredSchema, SchemaObservation, Contribution } from "./contracts.js";
 export * from "./contracts.js";
 export { schemaObjectKey, buildSchemaObjectProbe, createSchemaProbe, buildGroupedPostgresSchemaProbe, decodeGroupedPostgresSchemaRows, type PostgresSchemaCatalogEntry } from "./schemaProbe.js";
 /** @beta Evaluates supplied facts; never performs migration or effect work. */
 export async function checkReadiness(input: ReadinessInput): Promise<ReadinessReport> {
-  const issues = declarationIssues(input);
+  const { issues, loaded } = validateDeclarations(input);
   let unknown = issues.some((i) => ["input", "candidate", "inventory", "loaded-package", "schemaProbe", "probeTimeoutMs"].includes(i.subject));
   const add = (code: ReadinessIssue["code"], pkg: string, subject: string, fix: string, observation?: string, module?: string) => {
     issues.push({ code, package: pkg, subject, fix, ...(observation ? { observation } : {}), ...(module ? { module } : {}) });
   };
   const addIssue = add;
   const report = (): ReadinessReport => ({ state: unknown ? "unknown" : issues.length ? "unsatisfied" : "ready", candidate: input?.candidate,
-    loadedPackages: input?.loadedPackages ?? [], issues: issues.sort((a,b) => [a.code,a.package,a.subject,a.observation ?? ""].join("|").localeCompare([b.code,b.package,b.subject,b.observation ?? ""].join("|"))) });
+    loadedPackages: loaded, issues: issues.sort((a,b) => [a.code,a.package,a.subject,a.observation ?? ""].join("|").localeCompare([b.code,b.package,b.subject,b.observation ?? ""].join("|"))) });
   if (!input || !Array.isArray(input.loadedPackages) || !Array.isArray(input.contributions)) return report();
   const contributions: readonly Contribution[] = input.contributions.filter((c: Contribution) => manifestShape.safeParse(c?.manifest).success && Array.isArray(c.handlers) && c.handlers.every((h) => h && typeof h.eventType === "string" && Number.isFinite(h.timeoutMs) && h.timeoutMs > 0) && Array.isArray(c.schedules) && c.schedules.every((s) => s && typeof s.id === "string" && typeof s.run === "function") && Array.isArray(c.routes) && c.routes.every((r) => r && typeof r.id === "string" && typeof r.handle === "function"));
-  const loaded = input.loadedPackages.filter((p) => p && typeof p.name === "string" && typeof p.version === "string");
   const packages = new Map<string, number>();
   for (const p of loaded) packages.set(p.name, (packages.get(p.name) ?? 0) + 1);
-  if (packages.get("@openlup/core") !== 1 || loaded.find((p) => p.name === "@openlup/core")?.kind !== "kernel") add("OPENLUP_E_SET_MISMATCH", "@openlup/core", "kernel", "Observe exactly one core kernel.");
-  const set = loaded.find((p) => p.name === "@openlup/core")?.version;
+  // A partial inventory can establish a conflict, but cannot prove a package absent.
+  const complete = input.inventoryComplete === true;
+  const core = loaded.find((p) => p.name === "@openlup/core");
+  if (core ? packages.get("@openlup/core") !== 1 || core.kind !== "kernel" : complete) add("OPENLUP_E_SET_MISMATCH", "@openlup/core", "kernel", "Observe exactly one core kernel.");
+  const set = core?.version;
+  const invalidCount = (count: number) => count > 1 || (complete && count === 0);
+  if (!complete && !core && new Set(loaded.map(p => p.version)).size > 1) {
+    add("OPENLUP_E_SET_MISMATCH", "@openlup/core", "version", "The observed versions differ. Observe core and align the complete package set with its version.");
+  }
   const install = `Align the complete set: npm install ${[...new Set(loaded.map((p) => p.name))].sort().map((name) => `${name}@${set ?? "<set-version>"}`).join(" ")}`;
-  for (const [name,count] of packages) if (count > 1) add("OPENLUP_E_SET_MISMATCH", name, "inventory", "Observe each loaded package exactly once.");
+  for (const [name,count] of packages) if (count > 1) add("OPENLUP_E_SET_MISMATCH", name, "inventory",
+    "Observe each loaded package exactly once.", !complete && name === "@openlup/core" ? "duplicate_package" : undefined);
   for (const p of loaded) {
-    if (p.version !== set || (p.kind === "kernel" && p.name !== "@openlup/core")) add("OPENLUP_E_SET_MISMATCH", p.name, "version", install);
+    if (((complete || core) && p.version !== set) || (p.kind === "kernel" && p.name !== "@openlup/core")) add("OPENLUP_E_SET_MISMATCH", p.name, "version", install);
     if (p.modules !== undefined) {
       for (const id of (Array.isArray(p.modules) ? p.modules : [])) {
-        if (contributions.filter((c) => c.manifest.name === p.name && c.manifest.module?.id === id).length !== 1) add("OPENLUP_E_SET_MISMATCH", p.name, "contribution", "Compose exactly one contribution for each selected module.", undefined, id);
+        if (invalidCount(contributions.filter((c) => c.manifest.name === p.name && c.manifest.module?.id === id).length)) add("OPENLUP_E_SET_MISMATCH", p.name, "contribution", "Compose exactly one contribution for each selected module.", undefined, id);
       }
-    } else if (p.kind !== "kernel" && contributions.filter((c) => c.manifest.name === p.name).length !== 1) add("OPENLUP_E_SET_MISMATCH", p.name, "contribution", "Compose exactly one contribution for each loaded non-kernel package.");
+    } else if (p.kind !== "kernel" && invalidCount(contributions.filter((c) => c.manifest.name === p.name).length)) add("OPENLUP_E_SET_MISMATCH", p.name, "contribution", "Compose exactly one contribution for each loaded non-kernel package.");
   }
   // Selection is observed per artifact. Refused mixed/unselected contributions
   // do not introduce adapter, environment or schema obligations.
+  const unobservedOwners = new Set<string>();
   const selected = contributions.filter((c) => {
     const m = c.manifest, p = loaded.find((p) => p.name === m.name);
+    if (!complete && !p) {
+      const owner = m.module ? `${m.name}/${m.module.id}` : m.name;
+      if (unobservedOwners.has(owner)) add("OPENLUP_E_SET_MISMATCH", m.name, "contribution", "Compose each contribution once.", undefined, m.module?.id);
+      unobservedOwners.add(owner);
+      if (m.module) return false;
+    }
     if (m.module ? !Array.isArray(p?.modules) || !p.modules.includes(m.module.id) : p?.modules !== undefined) {
       add("OPENLUP_E_SET_MISMATCH", m.name, "module-selection", "Match module contributions to the observed artifact selection.", undefined, m.module?.id);
       return false;
@@ -54,11 +68,16 @@ export async function checkReadiness(input: ReadinessInput): Promise<ReadinessRe
     const m = c.manifest;
     const add: typeof addIssue = (code, pkg, subject, fix, observation) => addIssue(code, pkg, subject, fix, observation, m.module?.id);
     const owner = m.module ? `${m.name}/${m.module.id}` : m.name;
+    const p = loaded.filter((p) => p.name === m.name);
     if (m.module) {
       for (const dependency of m.module.dependsOn) {
         const target = selected.find((other) => other.manifest.name === m.name && other.manifest.module?.id === dependency.module)?.manifest.module;
-        if (!target) add("OPENLUP_E_SET_MISMATCH", m.name, `dependency:${dependency.module}`, "Select and compose the required module in the same artifact.");
-        else {
+        if (!target) {
+          // A selected dependency may be missing from partial evidence.
+          if (complete || !p[0]?.modules?.includes(dependency.module)) {
+            add("OPENLUP_E_SET_MISMATCH", m.name, `dependency:${dependency.module}`, "Select and compose the required module in the same artifact.");
+          }
+        } else {
           if (layers[target.kind] > layers[m.module.kind]) add("OPENLUP_E_SET_MISMATCH", m.name, `dependency:${dependency.module}`, "Depend only on modules in the same or an earlier layer.");
           for (const entry of dependency.entries) if (!target.provides.includes(entry)) add("OPENLUP_E_SET_MISMATCH", m.name, `dependency:${dependency.module}:${entry}`, "Use an entry declared by the dependency's provides contract.");
         }
@@ -69,8 +88,7 @@ export async function checkReadiness(input: ReadinessInput): Promise<ReadinessRe
         else bindings.set(key, m.module.id);
       }
     }
-    const p = loaded.filter((p) => p.name === m.name);
-    if (p.length !== 1 || p[0]?.version !== m.version || p[0]?.kind !== m.kind) add("OPENLUP_E_SET_MISMATCH", m.name, "manifest", "Match the contribution to its observed installed package.");
+    if (invalidCount(p.length) || (p[0] && (p[0].version !== m.version || p[0].kind !== m.kind))) add("OPENLUP_E_SET_MISMATCH", m.name, "manifest", "Match the contribution to its observed installed package.");
     for (const type of m.emits) {
       events.add(type);
       if (m.kind !== "kernel") emitters.set(type, [...(emitters.get(type) ?? []), owner]);
@@ -107,7 +125,7 @@ export async function checkReadiness(input: ReadinessInput): Promise<ReadinessRe
   for (const c of selected) {
     const add: typeof addIssue = (code, pkg, subject, fix, observation) => addIssue(code, pkg, subject, fix, observation, c.manifest.module?.id);
     const req = c.manifest.requiredSchema;
-    if (!req) continue;
+    if (!req || (!complete && !packages.has(c.manifest.name))) continue;
     if (issues.some((i) => ["schemaProbe", "probeTimeoutMs"].includes(i.subject))) { unknown = true; continue; }
     let observation: unknown;
     try { observation = await boundedObservation(input, req); }
