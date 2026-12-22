@@ -536,11 +536,12 @@ function campaignAdvice(history, unresolved, missingReports) {
   let head;
   let currentFailed = false;
   let materialAfterRegroup = false;
-  for (const event of history.slice(regroup + 1)) {
+  // Regroup resets the failure count but keeps the prepared head active.
+  for (const [index, event] of history.entries()) {
     if (event.type === 'prepare') {
       head = event.candidate.head;
       currentFailed = false;
-    } else if (head && event.type === 'report' && event.report.verdict === 'FAIL') {
+    } else if (index > regroup && head && event.type === 'report' && event.report.verdict === 'FAIL') {
       failed.add(head);
       currentFailed = true;
       // A FAIL may leave a carried finding open without listing it again.

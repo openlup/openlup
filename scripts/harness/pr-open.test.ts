@@ -362,7 +362,11 @@ describe('pr-open promotePullRequestReady', () => {
       expect(exec.calls.some((c) => c.cmd === 'npm' && c.args[1] === 'preflight')).toBe(false);
 
       const strict = { prNumber: 1350, repoDir: tmpRepo, exec, requireReceipt: true, env: {} };
-      expect(promotePullRequestReady(strict)).toMatchObject({ ok: true, preflightReceiptReused: true });
+      viewCount = 0;
+      const strictStart = exec.calls.length;
+      expect(promotePullRequestReady(strict)).toMatchObject({ ok: true, preflightReceiptReused: true, preflightRan: false, isDraft: false });
+      expect(exec.calls.slice(strictStart).filter(c => c.cmd === 'gh' && c.args[0] === 'pr').map(c => c.args[1]))
+        .toEqual(['view', 'ready', 'view']);
       const calls = exec.calls.length;
       expect(promotePullRequestReady({ ...strict, skipPreflight: true, reason: 'pass' })).toMatchObject({ ok: false });
       expect(promotePullRequestReady({ ...strict, env: { OPENLUP_STACK_BASE: BASE } })).toMatchObject({

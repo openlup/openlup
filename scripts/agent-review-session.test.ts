@@ -760,6 +760,13 @@ describe('native review decisions', () => {
     expect(explainSession(session, first, time).nextAction).toContain('Stop automatic repairs');
     session = recordRegroup(session, 'Different approach', time);
     expect(explainSession(session, second, time).campaignAdvisory).toMatchObject({ failedCandidates: 0, stopRepairs: false });
+    const unchanged = prepareCandidate(session, second, time);
+    expect(unchanged.history).toEqual(session.history);
+    const sameHead = recordReport(unchanged, fail('E', second.tree), time);
+    expect(explainSession(sameHead, second, time)).toMatchObject({
+      campaignAdvisory: { failedCandidates: 1, materialAfterRegroup: true, stopRepairs: true },
+      nextAction: expect.stringContaining('accountable human'),
+    });
     const third = { ...first, head: '4'.repeat(40), tree: '5'.repeat(40) };
     session = recordReport(prepareCandidate(session, third, time), fail('E', third.tree), time);
     expect(explainSession(session, third, time).nextAction).toContain('accountable human');
