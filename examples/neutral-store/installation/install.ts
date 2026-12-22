@@ -602,6 +602,40 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
   });
 }
 
+/** Called under the bootstrap lock after migration. Creation authority expires with this invocation. */
+export async function installDemonstrationAlignment(config: StoreConfig, created: boolean,
+  createClient: () => import('pg').Client, progress: NodeJS.WritableStream) {
+  if (config.purchase.deliveryAlignment !== 'auto_align') return;
+  const client = createClient();
+  await withInstallationCleanup(async () => {
+    await client.connect();
+    const marker = await client.query(demonstrationMarkerQuery);
+    if (!isDemonstrationMarker(marker.rows[0]?.marker)) throw demonstrationDatabaseRequired();
+    if (created) {
+      await client.query('BEGIN');
+      try {
+        await client.query("SET LOCAL lock_timeout = '2s'; SET LOCAL statement_timeout = '4s'");
+        const locked = await client.query('SELECT mode FROM public.subscription_delivery_alignment_control WHERE singleton FOR UPDATE');
+        if (locked.rows[0]?.mode === 'off')
+          await client.query("SELECT public.subscription_delivery_alignment_set_mode('auto_align')");
+        await client.query('COMMIT');
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw error;
+      }
+    }
+    // A waiting operator can change the mode immediately after COMMIT.
+    const { rows } = await client.query('SELECT public.subscription_delivery_alignment_get_mode() AS mode');
+    const mode = rows[0]?.mode;
+    if (mode !== null && mode !== 'auto_align' && mode !== 'off' && mode !== 'protect' && mode !== 'shadow')
+      throw new Error('starter_installation_incomplete');
+    const fix = mode === 'auto_align' ? undefined
+      : 'Ask the database operator to check SELECT public.subscription_delivery_alignment_get_mode() on this demo database. '
+        + 'Verify renewal admission and review paid history and outstanding deliveries before selecting auto_align. Request a fresh quote.';
+    progress.write(JSON.stringify({ deliveryAlignment: mode, fix }) + '\n');
+  }, () => client.end());
+}
+
 /** Local demo only. Socket access is the install capability; the application never mounts it. */
 export async function bootstrapDemonstration(config: StoreConfig, progress: NodeJS.WritableStream = process.stdout): Promise<DemonstrationInstallation> {
   const runtimePassword = runtimeMounted() ? mountedRuntimeLine().slice(0, -1) : undefined;
@@ -646,6 +680,8 @@ export async function bootstrapDemonstration(config: StoreConfig, progress: Node
     const applied = await runner.apply();
     const status = await runner.status();
     if (status.pending.length) throw new Error('starter_installation_incomplete');
+    await installDemonstrationAlignment(config, existing.rows.length === 0,
+      () => new pg.Client({ host: socket, database, user: installRole }), progress);
     if (runtimePassword) await provisionRuntimeVerifier(bootstrap, runtimePassword);
     const starterDir = resolve(fileURLToPath(new URL('..', import.meta.url)));
     const appDir = basename(starterDir) === '_managed' ? dirname(starterDir) : starterDir;
