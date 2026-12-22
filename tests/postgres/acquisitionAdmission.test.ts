@@ -10,6 +10,7 @@ import { installedAcquisitionPredecessors } from "../../examples/neutral-store/h
 import { composeOperatorCapabilities } from "../../examples/neutral-store/host/operator-composition.ts";
 import { createNativeQuoteService, isInclusiveQuoteSnapshot } from "../../examples/neutral-store/host/quote-composition.ts";
 import { applyDemoSeed, demonstrationMarker } from "../../examples/neutral-store/installation/install.ts";
+import { createAcquisitionFinancialPolicy } from "../../examples/neutral-store/owned/acquisition-policy.ts";
 import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
 import { uncertainAction } from "../../examples/neutral-store/shared/transport.ts";
 import { acquisitionFixture, configured, policy } from "./acquisitionAdmissionFixture.js";
@@ -22,6 +23,20 @@ async function refused(action: () => Promise<unknown>, expected: object) {
   const before = await f.effects();
   await expect(action()).rejects.toMatchObject(expected);
   expect(await f.effects()).toEqual(before);
+}
+
+async function addPaidSubscription(store: typeof f, base: string) {
+  const subscription = randomUUID(), cycle = randomUUID();
+  await store.owner.query("INSERT INTO public.subscriptions(id,client_id,cadence_days,next_cycle_at) VALUES($1,$2,28,clock_timestamp())", [subscription, base]);
+  await store.owner.query("INSERT INTO public.subscription_cycles(id,subscription_id,scheduled_at) VALUES($1,$2,clock_timestamp())", [cycle, subscription]);
+  const paid = await store.owner.connect();
+  try {
+    await paid.query("BEGIN");
+    const order = randomUUID();
+    await paid.query("INSERT INTO public.commerce_orders(id,client_id,status,subscription_cycle_id,currency_code,total_amount_minor) VALUES($1,$2,'paid',$3,'XXX',1000)", [order, base, cycle]);
+    await paid.query("INSERT INTO public.commerce_order_items(order_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor) VALUES($1,1,1,1000,1000)", [order]);
+    await paid.query("COMMIT");
+  } finally { await paid.query("ROLLBACK"); paid.release(); }
 }
 
 it("uses the installed restricted runtime, full packaged catalogue and definition lock without definition UPDATE", async () => {
@@ -77,6 +92,23 @@ it("admits ordinary pricing only outside the exact approved window and retains t
       f.pricing.selectAcquisitionTerms([edited.rows[0].definition], at(0), "ZZ", policy)!.terms;
     await refused(() => draft(granted), { reason: "acquisition_terms_not_effective" });
     await expect(selected(at(0))).rejects.toMatchObject({ message: "acquisition_terms_not_effective" });
+    // The starter classifies untagged rows as ordinary. The receipt still binds this ID.
+    await db.query(`UPDATE public.commerce_promotion_definitions SET definition=definition #- '{applies_to_payload,acquisitionTerms}'
+      WHERE promotion_id=$1`, [id]);
+    for (const boundary of [at(-60_000), at(90_000)]) {
+      await expect(selected(boundary)).rejects.toThrow("acquisition_terms_not_effective");
+    }
+    const starter = f.checkout.createPostgresAcquisitionCheckoutPersistence(f.runtime, {
+      regionCode: "ZZ", financialPolicy: createAcquisitionFinancialPolicy(), isAcquisitionDiscount: () => false,
+    });
+    delete granted.quoteSnapshot.quote.context.acquisitionTerms;
+    for (const request of [granted, stale]) {
+      await refused(() => starter.createOrderDraft(request, { clientId }), { reason: "acquisition_terms_not_effective" });
+    }
+    const returning = await f.client();
+    await addPaidSubscription(f, returning);
+    await refused(() => starter.createOrderDraft(granted, { clientId: returning }), { reason: "acquisition_terms_not_effective" });
+    expect((await starter.createOrderDraft(await f.request(id, false), { clientId: returning })).orderDraft.replayed).toBe(false);
     await db.query("UPDATE public.commerce_promotion_definitions SET definition=$2 WHERE promotion_id=$1", [id, active.definition]);
     await refused(() => draft(stale), { message: "acquisition_terms_changed" });
     expect((await draft(first)).orderDraft).toMatchObject({ orderId: receipt.orderId, replayed: true });
@@ -129,11 +161,11 @@ it("quotes cloned starter windows and recovers a lost operator COMMIT acknowledg
     const now = Date.now(), at = (offset: number) => new Date(now + offset).toISOString();
     const line = { sku: config.offer.products[0]!.sku, quantity: 3 };
     const quotes = createNativeQuoteService(app.runtime, installedAcquisitionPredecessors(), { current: "fixture-only-acceptance-key-00000000000000" });
-    const quote = (offset: number, mode = "subscription", promoCodes: string[] = []) => quotes.quote({
+    const quote = (offset: number, mode = "subscription", promoCodes: string[] = [], email = "new@example.invalid") => quotes.quote({
       promoCodes,
       cart: { schemaVersion: 1, configuration: config.id, mode, lines: [line],
         cadenceDays: mode === "subscription" ? config.offer.defaultCadenceDays : null },
-      acquisitionCapability: "subscription-acquisition.v1", email: "new@example.invalid",
+      acquisitionCapability: "subscription-acquisition.v1", email,
     }, { config, actor: { customerRef: null, operatorRef: null }, commandKey: randomUUID() }, undefined, at(offset));
     expect((await quote(0)).terms?.revision).toBe("window-vintage");
     expect((await quote(0, "one_time")).terms).toBeUndefined();
@@ -199,6 +231,17 @@ it("quotes cloned starter windows and recovers a lost operator COMMIT acknowledg
     ["demo-acquisition:" + config.id]);
     await expect(quote(60_000)).rejects.toThrow("acquisition_terms_not_effective");
     await expect(quote(90_000)).rejects.toThrow("acquisition_terms_not_effective");
+    await app.owner.query(`UPDATE public.commerce_promotion_definitions SET definition=definition #- '{applies_to_payload,acquisitionTerms}'
+      WHERE promotion_id=$1`, ["demo-acquisition:" + config.id]);
+    const returning = "returning@example.invalid";
+    await addPaidSubscription(app, await app.client(returning));
+    for (const offset of [60_000, 90_000]) {
+      await expect(quote(offset)).rejects.toThrow("acquisition_terms_not_effective");
+      const ordinary = await quote(offset, "subscription", [], returning);
+      expect(ordinary.terms).toBeUndefined();
+      expect(ordinary.snapshot.quote.discounts).toEqual([]);
+    }
+    expect((await quote(60_000, "one_time")).terms).toBeUndefined();
     await app.owner.query("UPDATE public.commerce_promotion_definitions SET definition=$2 WHERE promotion_id=$1",
       ["demo-acquisition:" + config.id, original]);
     await expect(seed()).rejects.toThrow("starter_promotion_seed_conflict");
@@ -484,17 +527,7 @@ it("refuses equal-money changed second promises, source revisions, omitted grant
 
 it("retains paid-family ordinary admission for a new alias, rejects stale grant/marker, and matches uppercase UUIDs", async () => {
   const id = await f.promotion(), key = `paid${randomUUID()}`, base = await f.client(`${key}@example.invalid`);
-  const subscription = randomUUID(), cycle = randomUUID();
-  await f.owner.query("INSERT INTO public.subscriptions(id,client_id,cadence_days,next_cycle_at) VALUES($1,$2,28,clock_timestamp())", [subscription, base]);
-  await f.owner.query("INSERT INTO public.subscription_cycles(id,subscription_id,scheduled_at) VALUES($1,$2,clock_timestamp())", [cycle, subscription]);
-  const paid = await f.owner.connect();
-  try {
-    await paid.query("BEGIN");
-    const order = randomUUID();
-    await paid.query("INSERT INTO public.commerce_orders(id,client_id,status,subscription_cycle_id,currency_code,total_amount_minor) VALUES($1,$2,'paid',$3,'XXX',1000)", [order, base, cycle]);
-    await paid.query("INSERT INTO public.commerce_order_items(order_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor) VALUES($1,1,1,1000,1000)", [order]);
-    await paid.query("COMMIT");
-  } finally { await paid.query("ROLLBACK"); paid.release(); }
+  await addPaidSubscription(f, base);
   const alias = await f.client(`${key}+new@example.invalid`, "2026-01-01T00:00:00Z", "ab127300-abcd-4123-8123-000000000007");
   expect(await f.eligibility().resolve(`${key}+new@example.invalid`)).toMatchObject({ clientId: alias, matchKind: "exact" });
   expect(await f.eligibility().hasPaidSubscription(alias.toUpperCase())).toBe(true);

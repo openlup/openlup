@@ -65,11 +65,15 @@ export function acquisitionCheckoutPersistence(
         if (expected && !mixed) return checkDefinition(expected);
         if (context?.mode !== "subscription") return;
         const policy = options.financialPolicy;
-        const read = async () => (await db.query('SELECT promotion_id,definition,active FROM public.commerce_promotion_definitions ORDER BY promotion_id COLLATE "C"')).rows;
+        const read = async () => (await db.query(`SELECT promotion_id,definition,active,
+          public.commerce_promotion_schedule_managed(promotion_id,revision,definition,active) AS managed
+          FROM public.commerce_promotion_definitions ORDER BY promotion_id COLLATE "C"`)).rows;
         const scoped = (row: Record<string, unknown>) => {
           const definition = row.definition as PromotionRow;
-          return policy.facts(definition).regionCodes.includes(options.regionCode)
-            && (policy.facts(definition).metadataPresent || policy.classify(definition).canonicalRow);
+          const facts = policy.facts(definition);
+          // A receipt mismatch still identifies a managed automatic row after its tag is removed.
+          return facts.regionCodes.includes(options.regionCode) && (facts.metadataPresent
+            || policy.classify(definition).canonicalRow || (definition.trigger_type === "automatic" && row.managed === false));
         };
         const before = (await read()).filter(scoped);
         // The draft writer also locks discounted rows. Lock them in the same
@@ -125,26 +129,18 @@ export function acquisitionCheckoutPersistence(
           return;
         }
         const paid = await createPostgresQuoteCustomerEligibility(db).hasPaidSubscription(clientId);
+        if (paid && candidate === undefined && !hasStarterMarker && !hasGrant) return;
+        if (current.some(row => row.managed === false)) throw new AcquisitionTermsError("acquisition_terms_not_effective");
         const configured = current.some(row => policy.facts(row.definition as PromotionRow).metadataPresent);
-        if (!(candidate === undefined && (!hasStarterMarker && !hasGrant && paid || !configured))) {
+        if (candidate !== undefined || configured) {
           const now = (await db.query("SELECT clock_timestamp()::text AS instant")).rows[0]!.instant;
           const rows = current.map(row => ({ ...(row.definition as PromotionRow),
             status: row.active ? (row.definition as PromotionRow).status : "paused" }));
-          // Under the existing fence, check every scoped receipt before selecting by time.
-          if (configured) {
-            const approval = await db.query(`SELECT public.commerce_promotion_schedule_managed(
-              d.promotion_id,d.revision,d.definition,d.active) AS managed,
-              (NOT d.active OR $2::timestamptz < (d.definition->>'valid_from')::timestamptz
-                OR $2::timestamptz >= (d.definition->>'valid_to')::timestamptz) AS outside
-              FROM public.commerce_promotion_definitions d WHERE d.promotion_id=ANY($1::text[])`,
-            [current.map(row => row.promotion_id), now]);
-            if (approval.rows.some(row => row.managed === false)) {
-              throw new AcquisitionTermsError("acquisition_terms_not_effective");
-            }
-            if (current.length === 1 && candidate === undefined && !hasStarterMarker && !hasGrant
-              && rows[0]!.applies_to_payload.acquisitionTerms && approval.rows[0]?.managed === true
-              && approval.rows[0].outside === true) return;
-          }
+          const offer = rows[0], at = Date.parse(String(now));
+          if (current.length === 1 && current[0]!.managed === true && offer?.applies_to_payload.acquisitionTerms
+            && candidate === undefined && !hasStarterMarker && !hasGrant
+            && (offer.status === "paused" || at < Date.parse(offer.valid_from)
+              || (offer.valid_to !== null && at >= Date.parse(offer.valid_to)))) return;
           const selected = selectAcquisitionTerms(rows, String(now), options.regionCode, policy);
           if (!selected && configured) {
             throw new AcquisitionTermsError("acquisition_terms_not_effective");

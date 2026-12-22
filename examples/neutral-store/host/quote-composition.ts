@@ -239,24 +239,28 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     const financialPolicy = createAcquisitionFinancialPolicy();
     // Validate only rows the native selector actually considers. Returning
     // subscribers do not use introduction terms. Reads clone promotion rows.
-    const validate = financialPolicy.validateMetadata;
+    // A managed introduction can lose its tag. Check the stored identity before
+    // classifying any automatic promotion as an ordinary discount.
+    const classify = financialPolicy.classify;
+    const needsReceipt = (row: PromotionRow) => row.trigger_type === 'automatic' || financialPolicy.facts(row).metadataPresent;
     const promotions = { ...nativePromotions, async listActivePromotions() {
       const current = await nativePromotions.listActivePromotions();
       const rows = preview ? current.filter(row => row.id !== preview.id) : current;
       if (preview?.status === 'active') rows.push(preview);
       if (!preview && selected.cart.mode === 'subscription') {
-        const ids = rows.filter(row => financialPolicy.facts(row).metadataPresent
+        const ids = rows.filter(row => needsReceipt(row)
           && row.region_availability.includes(config.market.country)).map(row => row.id);
         if (ids.length) {
           const result = await db.query(`SELECT d.definition, public.commerce_promotion_schedule_managed(
             d.promotion_id,d.revision,d.definition,d.active) AS managed FROM public.commerce_promotion_definitions d
             WHERE d.promotion_id=ANY($1::text[]) AND d.active`, [ids]);
           const approvals = new Map(result.rows.map(row => [canonicalCatalogDraftJson(row.definition), row.managed]));
-          financialPolicy.validateMetadata = (row, terms) => {
+          financialPolicy.classify = row => {
+            if (!needsReceipt(row)) return classify(row);
             const approved = approvals.get(canonicalCatalogDraftJson(row));
             // NULL is a pre-existing, unmanaged definition. A missing row changed between reads.
             if (approved !== null && approved !== true) throw new AcquisitionTermsError('acquisition_terms_not_effective');
-            validate(row, terms);
+            return classify(row);
           };
           financialPolicy.isManagedWindow = row => approvals.get(canonicalCatalogDraftJson(row)) === true;
         }
