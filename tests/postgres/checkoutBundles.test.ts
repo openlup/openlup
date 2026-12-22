@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { PgGatewayClient } from "@openlup/platform/data";
 import { createBundleAdminWriteStore, resolveCheckoutBundles } from "@openlup/platform/catalog";
 import { createPostgresDestinationPort } from "@openlup/platform/commerce/server/destinations";
@@ -68,7 +68,9 @@ it("binds reviewed attempts and withdraws a conflicting choice box before activa
   async function apply(input: BundleCommand) {
     expect(await run(await review(input))).toMatchObject({ ok: true, value: { idempotent: false } });
   }
-  const visible = async (atTime?: string) => (await resolveBundleCards(runtime, config, atTime)).offer.bundleOffers;
+  const databaseTime = async () => (await runtime.query<{ instant: string }>(
+    "SELECT clock_timestamp()::text AS instant")).rows[0]!.instant;
+  const visible = async (atTime?: string) => (await resolveBundleCards(runtime, config, atTime ?? await databaseTime())).offer.bundleOffers;
   const bundleCode = "SIX-V1", newCode = "SIX-V2";
   await apply({ action: "create", bundleCode, title: "Choose six" });
   await apply({ action: "set_choice", bundleCode, quantity: 6, options: [{ sku, quantity: 6 }] });
@@ -118,9 +120,34 @@ it("binds reviewed attempts and withdraws a conflicting choice box before activa
 
   const override = () => runtime.query("SELECT public.admin_set_bundle_target_price($1,$2,'subscription',8999,$3)",
     [actor.operatorRef, bundleCode, f.currency]);
-  await override();
-  expect(await run(reviewed)).toEqual({ ok: false, code: "bundle_review_stale" });
-  expect(await run(activate)).toEqual({ ok: false, code: "bundle_not_ready" });
+  // The host still sees a valid shared target when the database begins the override.
+  const lagging = new Date(await databaseTime());
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(lagging);
+    expect(await run(activate)).toMatchObject({ ok: true });
+    await override();
+    const effective = await owner.query(`SELECT mode, valid_from <= $2 AS on_host,
+      valid_from <= clock_timestamp() AS in_database FROM public.catalog_bundle_prices
+      WHERE active AND bundle_id=(SELECT id FROM public.catalog_bundles WHERE code=$1) ORDER BY mode::text`,
+    [bundleCode, lagging]);
+    expect(effective.rows).toEqual([
+      { mode: "any", on_host: true, in_database: true },
+      { mode: "subscription", on_host: false, in_database: true },
+    ]);
+    expect(await run(reviewed)).toEqual({ ok: false, code: "bundle_review_stale" });
+    expect(await run(activate)).toEqual({ ok: false, code: "bundle_not_ready" });
+
+    // A fast host must not bring a scheduled override into effect early.
+    const future = await owner.query(`UPDATE public.catalog_bundle_prices SET valid_from=clock_timestamp()+interval '5 minutes'
+      WHERE mode='subscription' AND active AND bundle_id=(SELECT id FROM public.catalog_bundles WHERE code=$1)
+      RETURNING valid_from > clock_timestamp() AS pending, valid_to, valid_from+interval '1 second' AS fast`, [bundleCode]);
+    expect(future.rows).toMatchObject([{ pending: true, valid_to: null }]);
+    vi.setSystemTime(future.rows[0].fast);
+    expect(await run(activate)).toMatchObject({ ok: true });
+  } finally {
+    vi.useRealTimers();
+  }
   await owner.query(`UPDATE public.catalog_bundle_prices SET active=false WHERE mode='subscription'
     AND bundle_id=(SELECT id FROM public.catalog_bundles WHERE code=$1)`, [bundleCode]);
   await apply(activate);

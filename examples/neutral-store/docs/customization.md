@@ -367,7 +367,10 @@ component prices. Keep this profile separate from derived recurring pricing.
 
 In the operator panel, open **Bundle administration** and click **Read current state**.
 The list shows the allowed version codes and opens the selectable box editor.
-Preview and confirm each step.
+Preview and confirm each step. The editor checks price windows using
+database time. If a separate subscription price takes effect before
+activation, remove the conflict and request a fresh preview. Changing
+the clock on the application host cannot move that price window.
 
 1. Create draft `SIX-V1`. Replace choices and limits with six slots, Dawn
    and Noon, each with a maximum of six. Set the gross price to `7799`
