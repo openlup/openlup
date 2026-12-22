@@ -5,7 +5,7 @@ import { careAvailability, type CareAction, type PortalSubscription } from '../.
 import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
 import { isRecord } from '../../shared/offer.ts';
-import { cardReplacement, type CardChange, addressBlocker, addressRemedy, careEffect, careTarget, chargeTimingDate, friendlyAccountError, frozenRenewal, needsUSAddressRegion, readAccountData, renewalFacts, watchAccountSession, renewalDateTarget, requiresChargeTimingConfirmation, savedShippingAddresses, type CareWriteOp } from '../../shared/account-client.ts';
+import { cardReplacement, type CardChange, addressBlocker, addressRemedy, careEffect, careTarget, chargeTimingDate, friendlyAccountError, needsUSAddressRegion, readAccountData, renewalFacts, watchAccountSession, renewalDateTarget, requiresChargeTimingConfirmation, savedShippingAddresses, type CareWriteOp } from '../../shared/account-client.ts';
 import type { ActionInput, SubscriptionCancelFeedbackInput } from '../../shared/api.ts';
 import type { SubscriptionSaveOfferPresentation } from '@openlup/platform/subscriptions/contracts';
 import { isPolish, routes } from '../../shared/routes.ts';
@@ -156,8 +156,8 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
   function paymentText({ action, payment, status, nextCycleAt, nextCharge }: Row): string {
     if (action?.blockedReason === 'payment_failed') return buyerCopy.paymentFailed[context.locale];
     if (action && ['active', 'paused'].includes(status)) return friendlyAccountError(action.blockedReason, context.locale);
-    // Frozen terms belong to a renewal that has started, whatever the status is now.
-    const pending = frozenRenewal(nextCharge) ? buyerCopy.paymentPending[context.locale] : '';
+    // A renewal under way counts whatever the status is now. A claim fixes the amount before any order or payment exists.
+    const { source } = nextCharge ?? {}, pending = source === 'frozen_obligation' || source === 'frozen_claim' ? buyerCopy[source][context.locale] : '';
     if (status !== 'active' || !nextCycleAt) return pending || buyerCopy.noRenewal[context.locale];
     return `${pending} ${payment?.healthState === 'healthy' ? buyerCopy.paymentReady[context.locale] : friendlyAccountError('missing_payment_method', context.locale)}`.trim();
   }
@@ -180,8 +180,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
         panel: shipmentRequestPanel(context, row, suggestion => void reviewDate(card, suggestion), () => { help.sent = true; }) };
       append(evidence, help.panel);
     }
-    // The charge has its own date: it can differ from the next cycle and from the end of a pause. A pending payment keeps it.
-    // Other terms promise a charge only while a cycle is scheduled, and a claim fixes the amount before any payment exists.
+    // The charge has its own date. A pending payment keeps it, a claim has no payment yet, and other terms need a scheduled cycle.
     if (row.nextCharge?.chargeAt && (row.nextCharge.source === 'frozen_obligation' || cycle && row.nextCharge.source !== 'frozen_claim')) append(evidence, el('p', { 'data-next-charge': row.nextCharge.chargeAt },
       `${buyerCopy.nextCharge[context.locale]}: ${dateText(context, row.nextCharge.chargeAt)}`));
     for (const text of renewalFacts(row, context.locale)) append(evidence, el('p', {}, text));
@@ -196,7 +195,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       if (change.message) append(evidence, el('p', { role: 'status' }, change.message));
       if (change.link) append(evidence, el('a', { href: change.link.url, target: '_blank', rel: 'noopener noreferrer' }, change.link.text));
       if (change.run) {
-        const { run } = change, submit = button(change.label, () => oneAtATime(submit, run, card.card));
+        const { run } = change, submit = button(change.label, () => oneAtATime(submit, run));
         submit.disabled = !!change.busy;
         append(evidence, submit);
       }
@@ -261,7 +260,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     const pending = { operation, input, key, running: false, interaction: card.interaction };
     card.pending.set(operation, pending);
     // A form inside the card holds its lock already.
-    return card.lock.disabled ? send(card, pending) : oneAtATime(card.lock, () => send(card, pending), card.card);
+    return card.lock.disabled ? send(card, pending) : oneAtATime(card.lock, () => send(card, pending));
   }
   async function send(card: ReturnType<typeof makeCard>, pending: Pending) {
     if (pending.running) return;
@@ -357,7 +356,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       const label = operation.operation === 'subscription.command'
         ? labels[operation.input.action as CareAction] : retryAction[operation.operation];
       append(slot, operation.running ? el('p', { role: 'status' }, context.t('loading'))
-        : button(`${context.t('retry')} — ${context.t(label)}`, () => void oneAtATime(card.lock, () => send(card, operation), card.card), 'secondary'));
+        : button(`${context.t('retry')} — ${context.t(label)}`, () => void oneAtATime(card.lock, () => send(card, operation)), 'secondary'));
     }
     if (card.message) append(slot, card.message);
   }
@@ -383,6 +382,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
   }
   function openAction(card: ReturnType<typeof makeCard>, action: CareAction, suggestion?: DateSuggestion) {
     const { row } = card;
+    // A date review can open this after its own read, while another change of the card is being saved.
     if (card.lock.disabled || card.pending.has('subscription.command') || section.querySelector('dialog')) return;
     const dialog = el('dialog', { 'aria-label': context.t(labels[action]) }, el('h2', {}, context.t(labels[action])));
     const now = Date.now();
@@ -394,7 +394,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
         el('p', {}, entityId + ' · ' + requestId), el('p', {}, nextCycleAt + ' → ' + suggestedAt));
       for (const fact of renewalFacts(row, context.locale)) append(dialog, el('p', {}, fact));
     } else append(dialog, el('p', {}, careEffect(row, action, context.locale, now)));
-    const close = () => { dialog.close(); dialog.remove(); };
+    const close = () => { dialog.close(); dialog.remove(); if (document.activeElement === document.body) card.card.focus(); };
     const fields: FieldSpec[] = [];
     if (requiresChargeTimingConfirmation(row, action)) {
       append(dialog, el('p', {}, action === 'order_now'
@@ -434,7 +434,6 @@ function savedSelection(context: PageContext, subscription: PortalSubscription &
   const section = el('section', { 'data-saved-selection': subscriptionRef }, el('h4', {}, context.t('savedAddressSelect')), pointer);
   const load = button(context.t('savedAddressLoad'), () => oneAtATime(load, async () => {
     const result = await savedShippingAddresses();
-    if (!section.isConnected) return;
     output.replaceChildren();
     if (!result.ok) { append(output, refusal(context, result.code)); return; }
     const rows = result.addresses;

@@ -46,8 +46,6 @@ export function invoicesPage(context: PageContext): HTMLElement {
     link(context.t('account'), routes.account[context.locale]));
 }
 
-const lastingRegion = () => el('div', { role: 'status', 'aria-live': 'polite' });
-
 function correctionForm(context: PageContext, invoiceId: string): HTMLElement {
   const key = createBrowserIdentifier();
   const fieldset = el('fieldset');
@@ -190,15 +188,15 @@ async function showInvoiceActions(context: PageContext, section: HTMLElement, do
     return;
   }
   for (const { panel, documentRef, isCurrent } of panels) {
-    const recorded = events.find(event => event.eventType === 'customer.invoice_correction_requested'
+    const receipt = events.find(event => event.eventType === 'customer.invoice_correction_requested'
       && event.entityId === documentRef && typeof event.eventId === 'string');
-    if (recorded) append(panel, el('p', {}, context.t('correctionRecorded'), ' ', String(recorded.eventId)));
+    if (receipt) append(panel, el('p', {}, context.t('correctionRecorded'), ' ', String(receipt.eventId)));
     else if (isCurrent) append(panel, correctionForm(context, documentRef));
   }
 }
 
 export function billingProfiles(context: PageContext): HTMLElement {
-  const book = el('div', { 'data-billing-book': '', 'aria-live': 'polite' }), receipt = lastingRegion();
+  const book = el('div', { 'data-billing-book': '', 'aria-live': 'polite' }), receipt = el('div', { role: 'status', 'aria-live': 'polite' });
   const list = { receipt, onSuccess: show };
   const section = el('section', { class: 'panel', 'data-billing-profiles': '' }, el('h2', {}, context.t('billing')),
     el('p', {}, context.t('billingEffect')), el('p', {}, context.t('billingCommitNote')));
@@ -363,8 +361,7 @@ export function orderPortal(context: PageContext): HTMLElement {
 }
 
 export function profileEditor(context: PageContext, initialAccount: ReturnType<typeof readAccountData>): HTMLElement {
-  const output = el('div', { 'aria-live': 'polite' });
-  const receipt = lastingRegion();
+  const output = el('div', { 'aria-live': 'polite' }), receipt = el('div', { role: 'status', 'aria-live': 'polite' });
   const section = el('section', { class: 'panel', 'data-profile-editor': '' }, el('h2', {}, context.t('editProfile')), receipt, output);
   function show(value: unknown) {
     if (!section.isConnected || !isRecord(value) || !isRecord(value.profile)) return;
@@ -384,7 +381,7 @@ export function profileEditor(context: PageContext, initialAccount: ReturnType<t
 }
 
 export function accountPreferences(context: PageContext): HTMLElement {
-  const book = el('div', { 'data-address-book': '', 'aria-live': 'polite' }), receipt = lastingRegion();
+  const book = el('div', { 'data-address-book': '', 'aria-live': 'polite' }), receipt = el('div', { role: 'status', 'aria-live': 'polite' });
   const list = { receipt, onSuccess: showBook };
   const section = el('section', { id: 'account-preferences', class: 'panel' }, el('h2', {}, context.t('accountPreferences')),
     el('p', {}, context.t('preferencesEffect')), el('p', {}, context.t('savedAddressCommitNote')));

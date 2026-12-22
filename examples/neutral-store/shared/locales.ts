@@ -54,3 +54,7 @@ export function assertLocaleCopy(copy: unknown, locales: readonly Locale[], path
     }
   }
 }
+
+/** Whether the text names one day. A database with a nondefault DateStyle writes the day and the month in an order nobody can know. */
+export const namesOneDay = (value: string) => /^(?:\d{4}|\+\d{6})-\d{2}-\d{2}/u.test(value) && Number.isFinite(Date.parse(value));
+export const localTime = (value: string, locale: Locale) => namesOneDay(value) ? new Date(value).toLocaleString(locale, { timeZoneName: 'short' }) : value;

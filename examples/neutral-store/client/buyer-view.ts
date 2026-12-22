@@ -1,6 +1,6 @@
 import { formatAmount, toDisplayAmount } from '@openlup/platform/storefront';
 import type { PageContext } from './context.ts';
-import type { Localized } from '../shared/locales.ts';
+import { namesOneDay, type Localized } from '../shared/locales.ts';
 import type { CopyKey } from '../owned/copy.ts';
 import { accountPreferencePolicy } from '../owned/renewal.config.ts';
 import type { OrderStatus } from '@openlup/platform/commerce/contracts';
@@ -34,7 +34,8 @@ export const buyerCopy = Object.freeze({
   noRequests: { en: 'You have no requests here yet.', pl: 'Nie masz tu jeszcze zgłoszeń.' },
   paymentFailed: { en: 'The last renewal payment did not go through.', pl: 'Ostatnia płatność za odnowienie nie powiodła się.' },
   paymentReady: { en: 'Your payment method is ready for the next renewal.', pl: 'Metoda płatności jest gotowa do następnego odnowienia.' },
-  paymentPending: { en: 'A renewal has started and its payment is pending.', pl: 'Odnowienie trwa, a jego płatność czeka na realizację.' },
+  frozen_obligation: { en: 'A renewal has started and its payment is pending.', pl: 'Odnowienie trwa, a jego płatność czeka na realizację.' },
+  frozen_claim: { en: 'Your renewal is being prepared and its amount is fixed.', pl: 'Przygotowujemy odnowienie, a jego kwota jest ustalona.' },
   noRenewal: { en: 'No renewal payment is scheduled for this subscription.', pl: 'Ta subskrypcja nie ma zaplanowanej płatności za odnowienie.' },
   nextRetry: { en: 'Next payment attempt', pl: 'Następna próba płatności' },
   pausedUntil: { en: 'Paused until', pl: 'Wstrzymana do' },
@@ -168,10 +169,9 @@ export function statusText(context: PageContext, kind: keyof typeof buyerStatuse
   return (Object.hasOwn(known, status) ? known[status]! : buyerCopy.statusUnknown)[context.locale];
 }
 
-/** A timestamp as a date in the store's time zone. Diagnostics keep the original. So does a database with a
- * nondefault DateStyle, because its day and month order is ambiguous. */
+/** A timestamp as a date in the store's time zone. Diagnostics keep the original. So does text that names no single day. */
 export function dateText(context: PageContext, value: string, time = false): string {
-  return showsDiagnostics(context) || !/^\d{4}-\d{2}-\d{2}/u.test(value) || !Number.isFinite(Date.parse(value)) ? value
+  return showsDiagnostics(context) || !namesOneDay(value) ? value
     : new Intl.DateTimeFormat(context.locale, { timeZone: context.config.market.timezone, dateStyle: 'long',
       ...(time ? { timeStyle: 'short' } : {}) }).format(new Date(value));
 }

@@ -4,6 +4,7 @@ import { act, uncertainAction, browserIdentifierUnavailable, createBrowserIdenti
 import { el, button } from '../dom.ts';
 import { dateText } from '../buyer-view.ts';
 import { isRecord } from '../../shared/offer.ts';
+import { namesOneDay } from '../../shared/locales.ts';
 import type { EditorSubscription } from '../../shared/subscription-edit.ts';
 import type { readAccountData } from '../../shared/account-client.ts';
 import { isPolish } from '../../shared/routes.ts';
@@ -71,7 +72,8 @@ export function control(label: string,run: () => void | Promise<void>,disabled =
   const node = button(label,run); node.disabled = disabled; return node;
 }
 export function date(context: PageContext,value: string | null): string {
-  return value && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat(context.locale,{ timeZone: context.config.market.timezone,dateStyle: 'long' }).format(new Date(value)) : '—';
+  if (!value || !Number.isFinite(Date.parse(value))) return '—';
+  return namesOneDay(value) ? new Intl.DateTimeFormat(context.locale,{ timeZone: context.config.market.timezone,dateStyle: 'long' }).format(new Date(value)) : value;
 }
 export function appendBundleTaxNotice(context: Pick<PageContext, 'config' | 'locale'>, parent: HTMLElement) {
   if (context.config.purchase.taxBasis === 'tax_exclusive') {

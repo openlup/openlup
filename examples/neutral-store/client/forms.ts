@@ -113,32 +113,35 @@ export const lockGroup = (...children: HTMLElement[]) => el('fieldset', { class:
 
 /**
  * Runs one request at a time in the group around `at`, or in `at` alone. The controls are off until the answer is on the
- * page, so an answer always belongs to what the buyer sees. Then the focus returns, or goes to `answer` when its control
- * is gone or stays off. Every action has a time limit, so the group always opens again. Links in it keep working.
+ * page, so an answer always belongs to what the buyer sees. Then the focus returns. When its control is gone or stays
+ * off, the focus goes to `answer`, or to the element around the group when a refresh removed that too. `null` leaves the
+ * focus alone. Every action has a time limit, so the group always opens again. Links in it keep working.
  */
-export async function oneAtATime<T>(at: HTMLFieldSetElement | HTMLButtonElement, run: () => Promise<T>, answer?: HTMLElement): Promise<T | undefined> {
+export async function oneAtATime<T>(at: HTMLFieldSetElement | HTMLButtonElement, run: () => Promise<T>, answer?: HTMLElement | null): Promise<T | undefined> {
   const lock = at.parentElement?.closest<HTMLFieldSetElement>('fieldset.lock') ?? at;
   if (lock.disabled) return undefined;
-  const focused = document.activeElement as HTMLElement | null, inside = lock.contains(focused);
+  const focused = document.activeElement as HTMLElement | null, inside = answer !== null && lock.contains(focused);
   const lost = () => inside && document.activeElement === document.body;
   lock.disabled = true;
   try { return await run(); } finally {
     lock.disabled = false;
     if (lost()) focused?.focus();
-    if (lost() && answer) { answer.tabIndex = -1; answer.focus(); }
+    const next = answer?.isConnected ? answer : lock.parentElement;
+    if (lost() && next) { next.tabIndex = -1; next.focus(); }
   }
 }
 
 export function actionForm(context: PageContext, options: ActionFormOptions): HTMLElement {
   const form = el('form', { class: 'action-form' });
   const output = el('div', { class: 'action-result', role: 'status', 'aria-live': 'polite' });
-  const own = lockGroup();
+  // An operator can edit a form while its request runs, and then the late answer is not shown.
+  const operator = context.route?.key === 'admin', own = lockGroup();
   const controls: Array<{ spec: FieldSpec; control: ReturnType<typeof field>['control'] }> = [];
   if (options.title) append(form, el('h3', {}, context.t(options.title)));
   for (const spec of options.fields ?? []) {
     const item = field(context, spec);
     controls.push({ spec, control: item.control });
-    append(own, item.wrapper);
+    append(operator ? form : own, item.wrapper);
   }
   const submit = el('button', { type: 'submit' }, typeof options.submit === 'string' ? context.t(options.submit) : options.submit.label);
   if (options.submitAnchor) submit.setAttribute(storefrontAnchor.attribute.action, options.submitAnchor);
@@ -147,8 +150,12 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
   let commandKey: string | undefined;
   let priorInput: string | null = null;
   let uncertain: { input: string; prepared: ActionInput; key: string | undefined } | undefined;
+  let generation = 0;
+  form.addEventListener('input', () => { ++generation; });
+  form.addEventListener('change', () => { ++generation; });
   const send = options.send;
   const reset = send ? undefined : button(context.t('newAction'), () => {
+    ++generation;
     commandKey = undefined;
     priorInput = null;
     uncertain = undefined;
@@ -159,10 +166,11 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
   append(form, own, output);
   form.addEventListener('submit', event => {
     event.preventDefault();
-    if (submit.disabled || submit.getAttribute('aria-disabled') === 'true' || !form.isConnected || !form.reportValidity()) return;
+    if (submit.matches(':disabled') || submit.getAttribute('aria-disabled') === 'true' || !form.isConnected || !form.reportValidity()) return;
+    const requestGeneration = ++generation;
     options.receipt?.replaceChildren();
     const submittedWithFocus = document.activeElement === submit;
-    const current = () => form.isConnected;
+    const current = () => form.isConnected && generation === requestGeneration;
     const focusFailure = () => {
       // Disabling a focused submit button can drop focus back to the document.
       if (submittedWithFocus && current() && document.activeElement === document.body) {
@@ -239,7 +247,8 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
         (result.ok && options.receipt || output).replaceChildren(shown, ...(issues ? [issues] : []));
         if (result.ok) {
           for (const { spec, control } of controls) if (spec.type === 'password') control.value = '';
-          await options.onSuccess?.(result.value);
+          const redrawn = options.onSuccess?.(result.value);
+          if (!operator) await redrawn;
         } else {
           options.onFailure?.(result.code);
           focusFailure();
@@ -249,7 +258,7 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
       } finally {
         form.removeAttribute('aria-busy');
       }
-    }, options.receipt ?? output).catch(() => {
+    }, operator ? null : options.receipt ?? output).catch(() => {
       form.removeAttribute('aria-busy');
       showLocalRefusal('starter_transport_unavailable');
     });
@@ -258,11 +267,10 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
 }
 
 export function successView(context: PageContext, options: Pick<ActionFormBase, 'resultMessage' | 'display' | 'success'>, value: unknown): HTMLElement {
-  const message = options.resultMessage?.(value);
-  const shown = buyerAnswer(context, options.display ? options.display(value) : value);
-  return showsDiagnostics(context)
-    ? el('section', {}, el('h4', {}, context.t('response')), message ? el('p', {}, context.t(message)) : null, shown)
-    : el('section', {}, el('p', {}, message ? context.t(message) : buyerCopy[options.success ?? 'done'][context.locale]), shown);
+  const raw = showsDiagnostics(context), message = options.resultMessage?.(value);
+  const text = message ? context.t(message) : raw ? null : buyerCopy[options.success ?? 'done'][context.locale];
+  return el('section', {}, raw ? el('h4', {}, context.t('response')) : null, text ? el('p', {}, text) : null,
+    buyerAnswer(context, options.display ? options.display(value) : value));
 }
 
 /** The codes and messages under a refusal. The field paths and other details are for a developer. */
@@ -276,17 +284,16 @@ export function readPanel(context: PageContext, title: CopyKey, operation: Opera
   onSuccess?: (value: unknown) => void): HTMLElement {
   const section = el('section', { class: 'panel' }, el('h2', {}, context.t(title)));
   const output = el('div', { role: 'status', 'aria-live': 'polite' });
-  const nothing = () => el('p', {}, buyerCopy.nothingSaved[context.locale]);
   const reload = button(showsDiagnostics(context) ? context.t('readStatus') : buyerCopy.show[context.locale], () => oneAtATime(reload, async () => {
     output.replaceChildren(el('p', {}, context.t('loading')));
     try {
       const result = await actWithNewKey(operation, input);
       if (result.ok) onSuccess?.(result.value);
-      output.replaceChildren(result.ok ? buyerAnswer(context, result.value) ?? nothing() : refusal(context, result.code, operationLimits[operation]?.code === result.code ? operationLimits[operation]!.explanation[context.locale] : undefined));
+      output.replaceChildren(result.ok ? buyerAnswer(context, result.value) ?? el('p', {}, buyerCopy.nothingSaved[context.locale]) : refusal(context, result.code, operationLimits[operation]?.code === result.code ? operationLimits[operation]!.explanation[context.locale] : undefined));
     } catch {
       output.replaceChildren(refusal(context, 'starter_transport_unavailable'));
     }
-  }), 'secondary');
+  }, context.route?.key === 'admin' ? null : undefined), 'secondary');
   append(section, reload, output);
   return section;
 }

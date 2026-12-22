@@ -120,7 +120,6 @@ export function completionPage(context: PageContext): HTMLElement {
   const dropCard = () => { card?.dispose(); card = null; cardId = null; };
 
   const order = (details: unknown) => [orderView(context, details)].filter(node => node !== null);
-
   function rebuild(payment: PaymentSnapshot): void {
     // The attempt is not buyer text. The attribute names it for a reader that must tell two attempts apart.
     const attempt = payment.kind === 'attempt' ? payment.attempt.attemptRef : null;

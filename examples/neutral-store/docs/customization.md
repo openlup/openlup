@@ -926,6 +926,7 @@ it, pass a live region outside that content as `receipt`. A form runs one reques
 at a time and turns its controls off until the answer is on the page. To make
 several forms and buttons wait for each other, put them in one `lockGroup()` and
 run each button's request through `oneAtATime`. Links keep working.
+An operator form turns only its buttons off.
 To show another field, add its label.
 `buyerStatuses` holds the text of each order, payment, subscription, invoice,
 return, parcel and review status. A status without text shows as unknown, except a parcel status,

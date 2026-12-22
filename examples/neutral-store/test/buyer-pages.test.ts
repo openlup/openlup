@@ -47,6 +47,7 @@ class FakeNode {
   setCustomValidity() {}
   contains(node: FakeNode | null) { return node !== null && this.all().includes(node); }
   closest(): FakeNode | null { return this.tagName === 'FIELDSET' && this.className === 'lock' ? this : this.parent?.closest() ?? null; }
+  matches() { return this.off; }
   querySelector() { return null; }
   querySelectorAll() { return []; }
   /** The focus of a removed element falls to the page. */
@@ -437,7 +438,10 @@ for (const locale of store.market.locales) {
     await settle();
     await confirms(formOf(card, copy[locale].savedAddressSelect), copy[locale].savedAddressSelected);
     press(copy[locale].carePause);
-    await confirms(formOf(section, copy[locale].carePause), done);
+    const pause = formOf(section, copy[locale].carePause), dom = document as unknown as { activeElement: FakeNode | null };
+    dom.activeElement = pause.all().find(node => node.getAttribute('type') === 'submit')!;
+    await confirms(pause, done);
+    assert.equal(dom.activeElement, card, 'the focus leaves the closed dialog for its card');
   });
 
   test(`${locale}: a payment link shows the payment section of its subscription`, async t => {
@@ -462,6 +466,7 @@ for (const locale of store.market.locales) {
     assert.equal(await payment({}, 'sekcja=payments'), undefined, 'the link names one subscription');
     const none = [title, pl ? 'Ta subskrypcja nie ma zaplanowanej płatności za odnowienie.' : 'No renewal payment is scheduled for this subscription.'];
     const pending = pl ? 'Odnowienie trwa, a jego płatność czeka na realizację.' : 'A renewal has started and its payment is pending.';
+    const preparing = pl ? 'Przygotowujemy odnowienie, a jego kwota jest ustalona.' : 'Your renewal is being prepared and its amount is fixed.';
     const reasons = { payment_failed: pl ? 'Ostatnia płatność za odnowienie nie powiodła się.' : 'The last renewal payment did not go through.',
       payment_blocked: friendlyAccountError('payment_blocked', locale), payment_expired: friendlyAccountError('payment_expired', locale) };
     const method = { healthy: pl ? 'Metoda płatności jest gotowa do następnego odnowienia.' : 'Your payment method is ready for the next renewal.',
@@ -472,7 +477,7 @@ for (const locale of store.market.locales) {
           const text = (await payment({ status, nextCycleAt, payment: { healthState }, action: blockedReason && { blockedReason },
             nextCharge: source && { source, currency, amountMinor: 12345, chargeAt: null } }, link))![1];
           const live = ['active', 'paused'].includes(status), ready = status === 'active' && nextCycleAt ? method[healthState] : '';
-          const started = source?.startsWith('frozen_') ? pending : '';
+          const started = source === 'frozen_obligation' ? pending : source === 'frozen_claim' ? preparing : '';
           assert.equal(text, blockedReason && (live || blockedReason === 'payment_failed') ? reasons[blockedReason]
             : [started, ready].filter(Boolean).join(' ') || none[1], [status, nextCycleAt, source, blockedReason, healthState].join(' '));
         }
@@ -755,6 +760,98 @@ for (const locale of store.market.locales) {
       }
   });
 
+  test(`${locale}: a date with an unknown day and month order keeps its text`, async t => {
+    const text = '03/04/2099 12:00:00 UTC', changed: Record<string, unknown> = {};
+    install(t, changed);
+    const { subscriptionPortal } = await import('../client/pages/account.ts');
+    const { readAccountData, chargeTimingDate, recoveryDetail } = await import('../shared/account-client.ts');
+    const drawn = async (row: object) => {
+      changed['account.read'] = accountWith([{ ...liveRow, ...row }]);
+      const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account', query: `sub=${subscriptionId}&sekcja=payments` }), readAccountData()));
+      await settle();
+      return section.textContent;
+    };
+    const guessed = /2099-0[34]|(?:March|April|marca|kwietnia|Mar|Apr|mar|kwi) ?[34]?,? 2099|[34]\/[34]\/2099,|0?[34]\.0?[34]\.2099/u;
+    for (const [row, label] of [
+      [{ status: 'paused', nextCycleAt: text, pause: { pausePreset: '1_month', pauseStartedAt: text, pauseEndsAt: text } }, pl ? 'Wstrzymana do' : 'Paused until'],
+      [{ nextCycleAt: text }, `${copy[locale].careNext}:`], [{ editCutoffAt: text }, pl ? 'Termin zmian' : 'Edit deadline'],
+      [{ nextCharge: { source: 'retained_terms', currency, amountMinor: 1, chargeAt: text } }, pl ? 'Data obciążenia:' : 'Charge date:'],
+      [{ action: { blockedReason: 'payment_failed', nextRetryAt: text } }, pl ? 'Następna próba płatności:' : 'Next payment attempt:'],
+      [{ review: { issue: 'transient', operationId: 'operation-1', netFixed: false, nextRetryAt: text } }, pl ? 'Najbliższa możliwa próba' : 'Next eligible attempt'],
+    ] as const) {
+      const shown = await drawn(row);
+      assert.ok(shown.includes(`${label} ${text}`), `${label}: ${shown}`);
+      assert.doesNotMatch(shown, guessed, label);
+    }
+    assert.match(await drawn({ status: 'paused', pause: { pausePreset: '1_month', pauseStartedAt: text, pauseEndsAt: '2099-02-01T12:00:00Z' } }), pl ? /Wstrzymana do 1 lutego 2099/u : /Paused until (?:February 1, 2099|1 February 2099)/u);
+    assert.equal(chargeTimingDate({ ...liveRow, nextCycleAt: text } as never, 'resume', 2, locale), '—');
+    const renewal = { orderRef, subscriptionRef: subscriptionId, total, nextRetryAt: text };
+    assert.ok(recoveryDetail({ state: 'recoverable', renewal } as never, locale).includes(text));
+    const { date } = await import('../client/editors/view.ts');
+    const context = pageContext({ config: store, locale, key: 'account' });
+    assert.deepEqual([date(context, text), date(context, null), date(context, 'nothing')], [text, '—', '—']);
+  });
+
+  test(`${locale}: the focus stays in a card that a refresh redraws during a save`, async t => {
+    const { subscriptionPortal } = await import('../client/pages/account.ts');
+    const { readAccountData } = await import('../shared/account-client.ts');
+    for (const refreshed of ['by the buyer', 'after an earlier save'] as const) for (const end of ['refuse', 'lose', 'answer'] as const) {
+      const address = held(), changed: Record<string, unknown> = { 'account.read': accountWith([liveRow]), 'subscription.address': address.send };
+      install(t, changed);
+      const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account' }), readAccountData()));
+      await settle();
+      const card = within(section, 'data-subscription'), form = formOf(card, copy[locale].save), dom = document as unknown as { activeElement: FakeNode | null; body: FakeNode };
+      const submit = form.all().find(node => node.getAttribute('type') === 'submit')!, reads = held();
+      const save = async () => { dom.activeElement = submit; form.fire('submit'); dom.activeElement = dom.body; await settle(); };
+      const applied = { outcome: 'applied_from_next_parcel', appliesFrom: 'next_parcel', replayed: false };
+      changed['account.read'] = reads.send;
+      if (refreshed === 'after an earlier save') {
+        await save();
+        address.calls.shift()!.answer(applied);
+        await settle();
+        assert.ok(form.isConnected, 'the read after the first save still waits');
+      }
+      await save();
+      if (refreshed === 'by the buyer') section.all().find(node => node.textContent === copy[locale].careRead)!.fire('click');
+      await settle();
+      reads.calls.shift()!.answer(accountWith([{ ...liveRow, editCutoffAt: '2099-01-11T12:00:00Z' }]));
+      await settle();
+      assert.ok(!form.isConnected && address.calls.length === 1);
+      if (end === 'answer') address.calls[0]!.answer(applied); else address.calls[0]![end]();
+      await settle();
+      assert.equal(dom.activeElement, card, `${refreshed} ${end}`);
+      assert.ok(card.isConnected && !card.all().some(node => node.tagName === 'FIELDSET' && node.disabled));
+    }
+  });
+
+  test(`${locale}: a date review opens no dialog while its card saves another change`, async t => {
+    const row = { ...liveRow, careRevision: 'a'.repeat(64) }, address = held(), reads = held();
+    const suggestion = { kind: 'shipment', topic: 'date', requestId: correctionRef, entityId: subscriptionId, nextCycleAt: liveRow.nextCycleAt,
+      status: 'forwarded', actor: 'customer', requestedAt: '2030-01-04T12:00:00Z', suggestedAt: '2099-01-25T12:00:00.000Z' };
+    const changed: Record<string, unknown> = { 'account.read': accountWith([row]), 'subscription.address': address.send, 'account.support': { next: null, requests: [suggestion] } };
+    install(t, changed);
+    const { subscriptionPortal } = await import('../client/pages/account.ts');
+    const { readAccountData } = await import('../shared/account-client.ts');
+    const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account' }), readAccountData()));
+    await settle();
+    const help = within(section, 'data-shipment-requests');
+    help.open = true;
+    help.fire('toggle');
+    await settle();
+    const dialogs = () => section.all().filter(node => node.tagName === 'DIALOG').length;
+    for (const saving of [true, false]) {
+      changed['account.read'] = reads.send;
+      help.all().find(node => node.tagName === 'BUTTON' && node.textContent === (pl ? 'Sprawdź proponowany termin' : 'Review suggested date'))!.fire('click');
+      if (saving) formOf(section, copy[locale].save).fire('submit');
+      await settle();
+      reads.calls.shift()!.answer(accountWith([row]));
+      await settle();
+      assert.equal(dialogs(), saving ? 0 : 1);
+      if (saving) address.calls[0]!.refuse();
+      await settle();
+    }
+  });
+
   test(`${locale}: a shipment request answers on the page after its card changes`, async t => {
     const support = held(), changed: Record<string, unknown> = {};
     install(t, changed);
@@ -846,3 +943,48 @@ for (const locale of store.market.locales) {
         'Default billing profile', missing, 'Delivery notes', missing, 'Courier instructions', missing]);
   });
 }
+
+test('an operator form stays editable while its request runs, and an edit drops the late answer', async t => {
+  const sent = held(), locale = store.market.defaultLocale;
+  install(t, { 'operator.probe': sent.send });
+  const { actionForm, readPanel } = await import('../client/forms.ts');
+  const dom = document as unknown as { activeElement: FakeNode | null; body: FakeNode }, context = pageContext({ config: store, locale, key: 'admin' });
+  let finish!: () => void;
+  const form = show(actionForm(context, { operation: 'operator.probe' as never, submit: 'save', fields: [{ name: 'email', label: 'email' }],
+    onSuccess: () => new Promise<void>(resolve => { finish = resolve; }) }));
+  const field = form.all().find(node => node.getAttribute('name') === 'email')!, buttons = form.all().filter(node => node.tagName === 'BUTTON');
+  const result = () => form.all().find(node => node.className === 'action-result')!.textContent;
+  assert.equal(buttons.length, 2);
+  for (const edit of [true, false]) {
+    dom.activeElement = buttons[0]!;
+    form.fire('submit');
+    dom.activeElement = dom.body;
+    await settle();
+    assert.ok(!field.off && buttons.every(node => node.off), 'only the buttons wait');
+    form.fire('submit');
+    if (edit) form.fire('input');
+    sent.calls.at(-1)!.answer({ note: 'Stored' });
+    await settle();
+    assert.equal(result().includes('Stored'), !edit);
+    assert.ok(buttons.every(node => !node.off), 'the page does not wait for the work after a success');
+    assert.equal(dom.activeElement, dom.body, 'a success leaves the focus alone');
+  }
+  assert.equal(sent.calls.length, 2);
+  finish();
+  dom.activeElement = buttons[0]!;
+  form.fire('submit');
+  dom.activeElement = dom.body;
+  await settle();
+  sent.calls[2]!.refuse();
+  await settle();
+  assert.equal((dom.activeElement as FakeNode).className, 'action-result');
+  const panel = show(readPanel(context, 'orders', 'operator.probe' as never)), reload = panel.all().find(node => node.tagName === 'BUTTON')!;
+  dom.activeElement = reload;
+  reload.fire('click');
+  dom.activeElement = dom.body;
+  await settle();
+  assert.ok(reload.off);
+  sent.calls[3]!.answer({ note: 'Read' });
+  await settle();
+  assert.ok(!reload.off && panel.textContent.includes('Read') && dom.activeElement === dom.body);
+});

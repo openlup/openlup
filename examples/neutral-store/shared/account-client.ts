@@ -3,7 +3,7 @@ import type { ActionInput, ActionResult } from './api.ts';
 import { purchaseLabel } from './offer.ts';
 import { documentCredentials, handoffToCompletion } from './checkout-credentials.ts';
 import type { StoreConfig } from './config.ts';
-import type { Locale } from './locales.ts';
+import { localTime, namesOneDay, type Locale } from './locales.ts';
 import { isRecord } from './offer.ts';
 import type { OperationValue } from './operation-types.ts';
 import { demoRecoveryConfiguration, type RecoveryState } from './recovery-config.ts';
@@ -66,7 +66,7 @@ export const renewalDateTarget = (day: string) => new Date(`${day}T12:00:00`).to
 export function careTarget(row: PortalSubscription) {
   return { subscriptionRef: row.subscriptionId, ...(row.careRevision && { careRevision: row.careRevision }) };
 }
-export function frozenRenewal(charge: PortalSubscription['nextCharge']) {
+function frozenRenewal(charge: PortalSubscription['nextCharge']) {
   return charge?.source === 'frozen_obligation' || charge?.source === 'frozen_claim';
 }
 export function addressBlocker(row: PortalSubscription, now = Date.now()) {
@@ -81,7 +81,7 @@ export async function savedShippingAddresses() {
 }
 
 function renewalSchedule(row: PortalSubscription, now: number) {
-  const next = row.nextCycleAt ? Date.parse(row.nextCycleAt) : NaN;
+  const next = row.nextCycleAt && namesOneDay(row.nextCycleAt) ? Date.parse(row.nextCycleAt) : NaN;
   const cadence = (row.cadenceDays ?? 0) * 86400000;
   const scheduled = Number.isFinite(next) && cadence > 0;
   const resumeAt = scheduled ? next + Math.max(0, Math.floor((now - next) / cadence) + 1) * cadence : null;
@@ -226,7 +226,7 @@ export function recoveryDetail(view: RecoveryView, locale: Locale): string {
     dispatched: ['Sent for payment. Waiting for confirmation.', 'Wysłano do płatności. Czekamy na potwierdzenie.'],
     review_required: ['Contact support to verify the result.', 'Poproś obsługę o sprawdzenie wyniku.'],
   } as const;
-  const timing = r.nextRetryAt ? new Date(r.nextRetryAt).toLocaleString(locale, { timeZoneName: 'short' }) : null;
+  const timing = r.nextRetryAt ? localTime(r.nextRetryAt, locale) : null;
   const budget = r.automaticRetryLimit && r.failedAttempts ? pick([
     `Failed attempts so far: ${r.failedAttempts}. Up to ${r.automaticRetryLimit} automatic retries per renewal.`,
     `Nieudane próby: ${r.failedAttempts}. Liczba automatycznych ponowień na odnowienie wynosi maksymalnie ${r.automaticRetryLimit}.`,
@@ -388,7 +388,7 @@ function renewalGuidance(review: NonNullable<PortalSubscription['review']>, loca
   const next = review.issue === 'unresolved'
     ? t('Check the original payment with the store.', 'Sprawdź w sklepie pierwotną płatność.')
     : review.netFixed ? t('Contact the store for manual review. No automatic retry.', 'Skontaktuj się ze sklepem. Płatność nie zostanie ponowiona automatycznie.')
-    : review.nextRetryAt ? t('Next eligible attempt', 'Najbliższa możliwa próba') + ' ' + new Date(review.nextRetryAt).toLocaleString(locale, { timeZoneName: 'short' })
+    : review.nextRetryAt ? t('Next eligible attempt', 'Najbliższa możliwa próba') + ' ' + localTime(review.nextRetryAt, locale)
     : t('Contact the store with this reference.', 'Podaj sklepowi ten numer sprawy.');
   return [issue, next, t('Renewal reference', 'Numer odnowienia') + ' ' + review.operationId];
 }
@@ -421,7 +421,7 @@ export function renewalFacts(sub: Pick<PortalSubscription, 'status' | 'editCutof
     price({ currency: charge.currency, amountMinor: charge.regularAmountMinor }, locale),
   ].join(' — '));
   if (sub.review) return [...rows, ...renewalGuidance(sub.review, locale)];
-  if (!frozen && sub.editCutoffAt) rows.push(t('Edit deadline', 'Termin zmian') + ' ' + new Date(sub.editCutoffAt).toLocaleString(locale, { timeZoneName: 'short' }));
+  if (!frozen && sub.editCutoffAt) rows.push(t('Edit deadline', 'Termin zmian') + ' ' + localTime(sub.editCutoffAt, locale));
   if (claimed) return rows;
   rows.push(frozen ? t('Check payment status before changing delivery.', 'Sprawdź płatność przed zmianą dostawy.')
     : t('Review the delivery address and available changes.', 'Sprawdź adres dostawy i dostępne zmiany.'));
