@@ -96,11 +96,11 @@ export function refuseUnusedProviderSeams(
   for (const seam of ['fulfillment', 'email', 'invoicing'] as const) {
     if (seams[seam]?.mode !== 'provider') continue;
     const { option, file, effect } = unusedSeams[seam];
-    const fix = `Remove the ${seam} provider from ${option} and ${file}. To use its adapter now, call it from your own storeOperations or storeJobs in ${storeMountPath}.`;
+    const fix = `Remove the ${seam} provider from ${option} and ${file}: the starter host does not call this seam yet, so ${effect}. To use its adapter now, call it from your own storeOperations or storeJobs in ${storeMountPath}.`;
     throw starterDiagnostic('starter_provider_seam_unused', new Error(`starter_provider_seam_unused: ${seam}\n`
       + `Observed: A provider is mounted for the ${seam} seam.\n`
       + `Cause: The starter host does not call this seam yet, so ${effect}.\n`
-      + `Fix: ${fix}\nRecheck: Run \`npm start\`.`), { path: storeMountPath, subject: option, fix });
+      + `Fix: ${fix}\nRecheck: Run \`./lifecycle up\`, or start the host with its database options.`), { path: storeMountPath, subject: option, fix });
   }
 }
 

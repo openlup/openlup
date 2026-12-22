@@ -12,7 +12,7 @@ import { readHostPolicy } from '../host/content-policy.ts';
 import { buildContentSecurityPolicy, createApplication } from '../host/server.ts';
 import { loadStoreMount, resolveStoreMountInput, type ProviderWebhookRoute } from '../host/store-operations.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
-import { starterDiagnosticCode } from '../shared/refusals.ts';
+import { readStarterDiagnostic, starterDiagnosticCode } from '../shared/refusals.ts';
 
 const config = selectConfiguration();
 
@@ -325,15 +325,21 @@ test('a provider on a seam this host never calls stops startup and names the sea
   const { composeNativeBindings } = await import('../host/native-composition.ts');
   const unreachable = 'postgresql://starter_runtime@127.0.0.1:1/unused';
   const invoice = async () => { throw new Error('must not run'); };
-  for (const [seam, options] of [
-    ['fulfillment', { fulfillmentAdapters: [{ capabilities: { providerRef: 'fixture-carrier', role: 'warehouse', operations: {} } }] }],
-    ['email', { emailTransport: createInMemoryEmailTransport() }],
-    ['invoicing', { invoiceProvider: { issue: invoice, correct: invoice, void: invoice, read: invoice } }],
+  for (const [seam, option, file, effect, options] of [
+    ['fulfillment', 'fulfillmentAdapters', 'owned/fulfillment-adapter.ts', 'no shipment would reach the provider',
+      { fulfillmentAdapters: [{ capabilities: { providerRef: 'fixture-carrier', role: 'warehouse', operations: {} } }] }],
+    ['email', 'emailTransport', 'owned/email-transport.ts', 'no order or account email would reach the provider',
+      { emailTransport: createInMemoryEmailTransport() }],
+    ['invoicing', 'invoiceProvider', 'owned/invoice-provider.ts', 'no invoice would reach the provider',
+      { invoiceProvider: { issue: invoice, correct: invoice, void: invoice, read: invoice } }],
   ] as const) {
     await assert.rejects(composeNativeBindings(unreachable, undefined as never, config, undefined, undefined, options as never), error => {
-      assert.equal(starterDiagnosticCode(error), 'starter_provider_seam_unused');
-      assert.match(String(error), new RegExp(`starter_provider_seam_unused: ${seam}\\n`, 'u'));
-      assert.match(String(error), /Fix: Remove the .+ from providerBindings\..+ and owned\/.+\.ts\./u);
+      const diagnostic = readStarterDiagnostic(error);
+      assert.equal(diagnostic?.code, 'starter_provider_seam_unused');
+      assert.equal(diagnostic?.guidance?.path, 'owned/host-mount.ts');
+      // Every startup surface prints this fix, so it carries the seam, the mount option, the file and the effect.
+      assert.ok(diagnostic?.guidance?.fix.startsWith(`Remove the ${seam} provider from providerBindings.${option} and ${file}: `
+        + `the starter host does not call this seam yet, so ${effect}.`), diagnostic?.guidance?.fix);
       return true;
     });
   }

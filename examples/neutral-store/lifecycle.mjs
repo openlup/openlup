@@ -595,7 +595,7 @@ if (command === 'refusals') {
       if (healthcheck) override.services.application.healthcheck = healthcheck;
       const appSince = new Date().toISOString();
       composeRun(compose, ['-f', '-', 'up', '--wait', 'application'], JSON.stringify(override),
-        () => serviceFinding(compose, 'application', appSince, [runtimeReadFailed, runtimeAuthFailed]));
+        () => serviceFinding(compose, 'application', appSince, [runtimeReadFailed, runtimeAuthFailed, 'starter_provider_seam_unused']));
       progress('runtime probe');
       composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs', 'runtime-probe'], undefined,
         ({ stdout }) => [runtimeReadFailed, runtimeAuthFailed].includes(stdout?.trim()) ? stdout.trim() : undefined);
