@@ -2676,6 +2676,20 @@ feature; the migration fragment describes the separate RLS-preserving twin.
 
 ### Recent native order protection
 
+First price, reprice and publication of a V2 price plan share the same
+store-wide readiness check. It includes orders created from 24 hours before
+the check through the check time, inclusive, in paid, fulfillment pending,
+fulfilled or refunded state. Changing the SKU, buyer or list does not isolate
+a write from shared pricing policy or promotion evidence. Price preview checks
+the proposed state without retaining it. A fresh price write or publication
+checks before and after the mutations in one transaction. Replaying a completed
+command returns its original receipt before fresh readiness. Publication
+without a V2 price plan skips this particular price-plan check.
+
+A partial provider refund can leave an order paid. A full refund can change
+its status to refunded. Both remain candidates. An accepted payment result
+alone proves neither the original checkout nor the remaining exposure.
+
 Price Setup and Publish can evaluate readiness with recent one-time orders and
 verified initial V2 subscription orders. Each needs a bound native
 draft and direct sandbox capture. The check includes undiscounted one-time
