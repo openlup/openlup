@@ -43,11 +43,16 @@ const cleanPath = (path = location.pathname) => (path.length > 1 ? path.replace(
 void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
   const sandbox = sandboxPayments === true;
   // A direct cart, builder or checkout visit has no server-rendered catalogue.
-  // Only an explicitly unbound store uses its configured products.
+  // Only an explicitly unbound store without alignment requirements uses configured products.
   let catalogue = initialSsr;
   let navigation = 0;
+  const required = config.purchase.deliveryAlignment;
+  // The catalogue action omits offer prices and intervals. Use a fresh SSR
+  // document for product links and history traversal when alignment is required.
+  const productDocument = required && resolveRoute(cleanPath(), config.market).key === 'product';
   const knownOwned = (path: string) => {
     const route = resolveRoute(path, config.market);
+    if (productDocument || (required && route.key === 'product')) return false;
     if (['home', 'catalog', 'product', 'account', 'auth', 'callback', 'repair', 'returns', 'terms'].includes(route.key)) return true;
     return config.market.locales.some(item =>
       path === routes.cart[item] || path === routes.builder[item] || path === routes.completion[item]
@@ -71,16 +76,16 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
       path === routes.cart[item] || path === routes.builder[item] || path === routes.completion[item]
       || path === routes.checkout[item] || path === `${routes.checkout[item]}/status`) ?? route.locale;
     document.documentElement.lang = locale;
-    // Hydrate the server's list once. Subsequent list entries need a fresh shared price snapshot.
-    if (!canHydrate && (route.key === 'home' || route.key === 'catalog')) catalogue = null;
+    // Refresh prices on each list visit and eligibility on every opted-in shopping visit.
+    if (!canHydrate && (required || route.key === 'home' || route.key === 'catalog')) catalogue = null;
     const header = <StoreHeader config={config} locale={locale} />;
     const pl = isPolish(locale);
     if (!catalogue?.catalogueProducts && ['home', 'catalog', 'product', 'cart', 'builder', 'checkout'].includes(route.key)) {
       mount(<>{header}<main><p role="status">{pl ? 'Wczytywanie…' : 'Loading…'}</p></main></>, false);
-      const result = await storefrontCatalogue();
+      const result = await storefrontCatalogue().catch(() => ({ ok: false as const, code: 'starter_catalogue_unavailable' }));
       if (entry !== navigation) return;
       catalogue = result.ok ? { catalogueProducts: result.products }
-        : result.code === 'host_binding_required' ? { catalogueProducts: config.offer.products }
+        : !required && result.code === 'host_binding_required' ? { catalogueProducts: config.offer.products }
         : { catalogueProducts: [], catalogueError: result.code };
     }
     const catalogueError = catalogue?.catalogueError ?? null;
@@ -177,6 +182,10 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
     event.preventDefault();
     navigate(url.pathname + url.search + url.hash);
   });
-  window.addEventListener('popstate', () => { captureRecoveryEntry(); void render(false); });
+  if (productDocument) {
+    window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+  } else {
+    window.addEventListener('popstate', () => { captureRecoveryEntry(); void render(false); });
+  }
   return render(true);
 }).catch(() => createRoot(mountNode).render(<main><p role="alert">Store configuration is unavailable. Try reloading this page.</p></main>));

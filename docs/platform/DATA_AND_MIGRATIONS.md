@@ -2756,15 +2756,36 @@ Inspect the original payment and reconcile missing or conflicting evidence
 through the payment owner before trying a new price. Never change account
 qualification to work around an unresolved payment.
 
+[Returned value](../../db/platform/migrations/20261219231822_refund_price_guard.sql)
+has a separate proof for an existing single-item gross test capture with
+frozen V2 positions. Trace each refund from its request through the signed
+event and transition to its item or shipping position and the remaining
+balance. A signed `full-reversal` qualifies only when its reason is `refund`
+and one settled request covers the entire original charge, including delivery.
+A return decision alone cannot reduce the balance. For missing
+positions, a dispute or an unsettled reversal, ask the payments operator to
+reconcile the original requests and provider events before reviewing prices
+again. Never issue another refund to clear a price check. This read does
+not enable new external V2 checkout.
+
 A sandbox renewal can pass with the original gross agreement and a
 `native.purchase-renewal.v2` snapshot. The guard checks the activation,
 registered authorization, frozen lines and shipping, paid cycle, settlement
 and subscription receipt against one operation. Both the sandbox observation
 and the terminal success must name its acknowledged attempt. A sibling with
 the same amount cannot supply that evidence. Edited templates, acquisition
-discounts, retries and net renewals remain outside this proof. See the
+discounts and net renewals remain outside this proof. See the
 [renewal guard](../../db/platform/migrations/20261219231820_renewal_price_guard.sql)
 and its [sibling test](../../tests/postgres/neutralStoreRenewal.test.ts).
+
+For a [recovered renewal](../../db/platform/migrations/20261219231821_recovered_price_guard.sql),
+the original attempt must still show a refusal. A single retry must prove
+the same debt, authorized method, applied payment and paid cycle. The stored
+preparation must replay the same snapshot and request. Any reconciliation
+evidence on the capture blocks this proof, even if it stays settled. A recovery
+link, an expired checkout or replacement lineage alone cannot prove payment.
+Keep the refusal if discounted positions cannot be verified. See the
+[recreation tests](../../tests/postgres/checkoutRecoveryRecreation.test.ts).
 
 An unsupported stored policy pair still raises
 `catalog_price_setup_native_order_policy_pair_unverified` first. An
@@ -2777,8 +2798,8 @@ recheck. Other incomplete V2 orders raise
 orders raise `catalog_price_setup_native_order_admission_unverified`. Recheck
 after unresolved orders age past the inclusive 24-hour window. Unqualified provider
 captures, unverified renewals, recovery replacements, unbound drafts, subscriptions without
-either form of proof, legacy-pair subscriptions and refunded orders keep
-their hard refusals during that window.
+either form of proof, legacy-pair subscriptions and refunds without the
+required proof still block price changes during that window.
 
 Once the recent orders pass, the read verdict can expose
 `first_subscription_mirror_not_ready`, `first_subscription_pair_invalid`,

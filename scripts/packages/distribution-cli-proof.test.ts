@@ -37,7 +37,9 @@ function fixture(ownedDirectory?: string) {
   return { directory, write };
 }
 
-const checkoutAssets = ["shared/checkout-review.ts", "shared/rosca-disclosure.ts", "templates/owned-client/unit/src/checkout.tsx"];
+const checkoutAssets = ["shared/checkout-review.ts", "shared/rosca-disclosure.ts", "templates/owned-client/unit/src/checkout.tsx",
+  "shared/cart-draft.ts", "templates/owned-client/unit/src/main.tsx", "templates/owned-client/unit/src/storefront-views.tsx",
+  "templates/owned-client/unit/src/configurator.tsx", "templates/owned-client/unit/src/cart.tsx"];
 
 function copyQualificationSource(source: string) {
   const repository = resolve(dirname(fileURLToPath(import.meta.url)), "../..");

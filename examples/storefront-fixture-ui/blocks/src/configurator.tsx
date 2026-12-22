@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { storefrontAnchor, type QuoteSessionSnapshot } from '@openlup/platform/storefront';
-import { createBrowserCart, lineProductLabel } from '@starter/shared/cart-draft';
+import { cartModes, createBrowserCart, lineProductLabel } from '@starter/shared/cart-draft';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
 import { CartView, QuoteBreakdown } from './cart';
 import type { StoreConfig } from '@starter/shared/config';
@@ -62,6 +62,8 @@ function BoxBuilder({ config, products, locale, onNavigate, initial }: Parameter
       .map(([sku, quantity]) => ({ sku, quantity })),
   }), [cadenceDays, config.id, mode, quantities]);
 
+  const modes = cartModes(config, products, candidateCart.lines);
+  const stale = !modes.includes(mode);
   const validated = useMemo(
     () => validateCart(config, candidateCart, 'checkout', products),
     [candidateCart, config, products],
@@ -169,14 +171,16 @@ function BoxBuilder({ config, products, locale, onNavigate, initial }: Parameter
             <span>{pl ? 'Tryb zakupu' : 'Purchase mode'}</span>
             <select
               name="mode"
-              value={mode}
+              disabled={!modes.length}
+              value={stale ? '' : mode}
               onChange={event => setMode(event.target.value === 'subscription' ? 'subscription' : 'one_time')}
             >
-              <option value="one_time">{pl ? 'Jednorazowo' : 'One-time'}</option>
-              <option value="subscription">{pl ? 'Subskrypcja' : 'Subscription'}</option>
+              {stale && <option value="" disabled>{pl ? 'Tryb zakupu niedostępny' : 'Purchase mode unavailable'}</option>}
+              {modes.includes('one_time') && <option value="one_time">{pl ? 'Jednorazowo' : 'One-time'}</option>}
+              {modes.includes('subscription') && <option value="subscription">{pl ? 'Subskrypcja' : 'Subscription'}</option>}
             </select>
           </label>
-          {mode === 'subscription' && (
+          {!stale && mode === 'subscription' && (
             <label>
               <span>{pl ? 'Częstotliwość (dni)' : 'Cadence (days)'}</span>
               <select

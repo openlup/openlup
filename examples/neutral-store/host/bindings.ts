@@ -104,7 +104,8 @@ export interface ApplicationBindings {
   authHandlers?: HostAuthHandlers;
   actions: Partial<Record<ManagedOperation, ActionBinding>>;
   resolveCatalogue?: ReturnType<typeof composeCatalogueStorefront>['resolveCatalogue'];
-  resolveBundleCards?(config: StoreConfig): Promise<StoreConfig>;
+  resolveSaleCatalogue?: ReturnType<typeof composeCatalogueStorefront>['resolveSaleCatalogue'];
+  resolveBundleCards?(config: StoreConfig, saleProducts?: readonly StarterCatalogueItem[]): Promise<StoreConfig>;
   readAvailability?(config: StoreConfig, sku: string): Promise<number | null>;
   authenticate: ((request: IncomingMessage) => Promise<VerifiedActor>) & {
     /** Specific to the native authenticator and its actor-independent catalogue binding. */

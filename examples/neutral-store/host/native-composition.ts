@@ -1282,7 +1282,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     offlineMixedQuotes: exclusiveTax?.offline === true,
     scopedMixedQuotes: !!exclusiveTax && !!taxProcessor && activePaymentRail?.mode === 'test' && channelKey === referenceCardProvider,
     resolveCatalogue: storefront.resolveCatalogue,
-    resolveBundleCards: config => resolveBundleCards(pool, config),
+    resolveSaleCatalogue: storefront.resolveSaleCatalogue,
+    resolveBundleCards: (config, products) => resolveBundleCards(pool, config, undefined, undefined, undefined, products),
     async readAvailability(config, sku) {
       const stock = await createPostgresStockAvailability(pool, { sourceKey: `starter-demo:${config.id}`,
         now: () => new Date().toISOString() }).readInstalled([sku]);

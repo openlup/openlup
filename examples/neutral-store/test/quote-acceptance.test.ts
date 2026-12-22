@@ -723,7 +723,7 @@ test('configuration() attaches a default AbortSignal timeout and composes caller
 test('main.ts wraps route rendering and startup failures in an actionable error fallback', async () => {
   const mainSource = await readFile(new URL('../client/main.ts', import.meta.url), 'utf8');
   const boundary = mainSource.slice(mainSource.indexOf('let content: HTMLElement;'), mainSource.indexOf("const main = el('main'"));
-  assert.match(boundary, /^let content: HTMLElement;\s*try\s*\{\s*content = pages\[route\.key\]\(context\);/);
+  assert.match(boundary, /^let content: HTMLElement;\s*try\s*\{\s*content = required && sale && !catalogueSettled \? el\('p', \{ role: 'status' \}, context\.t\('loading'\)\) : pages\[route\.key\]\(context\);/);
   assert.match(boundary, /if \(\['invoices', 'classicEdit', 'sizedEdit'\]\.includes\(route\.key\)\) \{\s*context\.onDispose\(watchAccountSession\(\(\) => content\.isConnected\)\);\s*\}\s*\}\s*catch/);
   assert.match(boundary, /catch\s*\{[\s\S]*content = renderErrorFallback\(locale,\s*'starter_render_failed', routes\.home\[locale\]\);\s*\}\s*$/);
   assert.match(mainSource, /renderErrorFallback\(locale,\s*'starter_configuration_unavailable'/);

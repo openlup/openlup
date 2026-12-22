@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { requestLiveQuote } from '@starter/shared/transport';
 import type { ProductOfferFacts } from '@openlup/platform/marketing';
 import { formatAmount, storefrontAnchor, toDisplayAmount } from '@openlup/platform/storefront';
-import { addBundle, addProduct, bundleCards, bundleSlots, purchaseLabel, createBrowserCart, lineProductLabel, selectCatalogueProduct } from '@starter/shared/cart-draft';
+import { addBundle, addProduct, saleBundleCards, bundleSlots, purchaseLabel, createBrowserCart, lineProductLabel, selectCatalogueProduct } from '@starter/shared/cart-draft';
 import type { StoreConfig } from '@starter/shared/config';
 import { validateCheckoutCart } from '@starter/shared/offer';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
@@ -57,7 +57,9 @@ function UnitPrice({ config, product, locale }: { config: StoreConfig; product: 
     // Seeded products carry a configured reference price that can be superseded.
     if (product.minQuantity !== undefined) return;
     let active = true;
-    void requestLiveQuote({ schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null,
+    const mode = config.purchase.deliveryAlignment && !product.permittedPurchaseModes.includes('one_time') ? 'subscription' : 'one_time';
+    void requestLiveQuote({ schemaVersion: 1, configuration: config.id, mode,
+      cadenceDays: mode === 'subscription' ? config.offer.defaultCadenceDays : null,
       lines: [{ sku: product.sku, quantity: config.offer.minUnits }] }, config.market.currency, locale).then(result => {
       if (active) setAmount(result.ok ? result.quote.lines[0]!.unitMinor : null);
     });
@@ -70,7 +72,7 @@ function UnitPrice({ config, product, locale }: { config: StoreConfig; product: 
 }
 
 function BundleView({ config, locale, card, products }: {
-  config: StoreConfig; locale: Locale; card: ReturnType<typeof bundleCards>[number]; products: readonly StarterCatalogueItem[];
+  config: StoreConfig; locale: Locale; card: ReturnType<typeof saleBundleCards>[number]; products: readonly StarterCatalogueItem[];
 }) {
   const t = uiCopy[locale];
   const slots = bundleSlots(card);
@@ -113,7 +115,7 @@ function ProductGrid({ config, locale, products, catalogueError }: { config: Sto
   return (
     <div className={`products ${config.offer.layout}`}>
       {catalogueError ? <p className="refusal" role="alert">{t.unavailable}</p> : null}
-      {bundleCards(config).map(card => <BundleView key={card.code} {...{ card, config, products, locale }} />)}
+      {saleBundleCards(config, products).map(card => <BundleView key={card.code} {...{ card, config, products, locale }} />)}
       {products.map(p => (
         <article key={p.sku} className="product-card">
           {p.media ? <img src={p.media} alt={p.mediaAlt[locale]} width={320} height={320} loading="lazy" /> : null}

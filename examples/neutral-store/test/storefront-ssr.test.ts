@@ -5,6 +5,8 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { env } from 'node:process';
+import { once } from 'node:events';
+import { pendingBindings } from '../host/bindings.ts';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -202,6 +204,29 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
     assert.deepEqual(docCheck.findings, []);
     assert.equal(docCheck.ok, true);
 
+    // Exercise the real compiled page with a sale reader distinct from the editor catalogue.
+    const host = await import(pathToFileURL(join(target, 'host/server.ts')).href) as typeof import('../host/server.ts');
+    const store = structuredClone(config);
+    store.purchase.deliveryAlignment = 'auto_align';
+    let products: StarterCatalogueItem[] = [];
+    const saleServer = host.createApplication({ ...pendingBindings(),
+      resolveCatalogue: async () => assert.fail('SSR must use sale products'),
+      resolveSaleCatalogue: async () => ({ ok: true, value: { products } }),
+    }, store, 0).listen(0, '127.0.0.1');
+    try {
+      await once(saleServer, 'listening');
+      const base = `http://127.0.0.1:${(saleServer.address() as { port: number }).port}`;
+      assert.deepEqual((await (await fetch(base + '/api/config')).json()).config.offer.products, config.offer.products);
+      const empty = await (await fetch(base + catalogPath)).text();
+      assert.match(empty, /"catalogueProducts":\[\]/u);
+      assert.doesNotMatch(empty, /class="product-card"/u);
+      assert.equal((await fetch(base + canonicalProductPath)).status, 404);
+      products = [{ ...product, permittedPurchaseModes: ['one_time'] }];
+      const onceOnly = await (await fetch(base + canonicalProductPath)).text();
+      assert.match(onceOnly, /"mode":"one_time"/u);
+      assert.doesNotMatch(onceOnly, /"mode":"subscription"|billingDurationDays/u);
+    } finally { saleServer.close(); }
+
     const ownedIndex = join(unitDir, 'dist/index.html');
     const origIndex = await readFile(ownedIndex, 'utf8');
     await writeFile(
@@ -335,6 +360,31 @@ test('React CheckoutView SSR respects catalogueUnavailable, refusal rendering, a
     };
     const cfg = configurations[defaultConfigurationId] ?? Object.values(configurations)[0]!;
     const locale = cfg.market.defaultLocale;
+    const store = structuredClone(cfg);
+    store.purchase.deliveryAlignment = 'auto_align';
+    store.offer.purchaseSelectionVersion = 2;
+    const product = store.offer.products[0]!;
+    store.offer.bundleOffers = [{ code: 'BOX', title: { en: 'Set', pl: 'Zestaw' },
+      permittedPurchaseModes: ['one_time', 'subscription'], contents: [{ sku: product.sku, quantity: store.offer.minUnits }] }];
+    const { renderStorefrontPage } = await vite.ssrLoadModule('/src/entry-server.tsx');
+    const origin = 'http://127.0.0.1';
+    const render = (url: string, products: readonly StarterCatalogueItem[]) => renderStorefrontPage({
+      url, origin, config: store, catalogueProducts: products, catalogueError: null,
+      offersBySku: buildSsrOffersBySku(store, origin, url, products),
+    });
+    const oneTime = [{ ...product, permittedPurchaseModes: ['one_time' as const] }];
+    const document = render(routes.catalog[locale], oneTime);
+    assert.match(document.appHtml, /data-bundle-code="BOX"/u);
+    assert.doesNotMatch(document.appHtml + document.stateJson, /subscription|cadenceDays/u);
+    assert.doesNotMatch(render(routes.catalog[locale], []).appHtml, /data-bundle-code|product-card/u);
+    const detail = productPath(product.slug, locale);
+    assert.equal(render(detail, []).status, 404);
+    assert.doesNotMatch(render(detail, oneTime).jsonLd, /subscription|billingDuration/u);
+    assert.match(render(detail, store.offer.products).stateJson, /subscription/u);
+    const continuation = renderToString(createElement(CheckoutView, {
+      config: store, products: [], locale, sandboxPayments: false, catalogueUnavailable: false,
+    }));
+    assert.match(continuation, /data-payment-element-host=""/u);
     const escapedHeading = selectionEntryCopy.refusalHeading[locale].replaceAll("'", "(?:&#x27;|')");
     const unavailableHtml = renderToString(createElement(CheckoutView, {
       config: cfg, products: [], locale, sandboxPayments: false, catalogueUnavailable: true,
