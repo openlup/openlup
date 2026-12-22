@@ -71,7 +71,7 @@ test('T7 rows 1-4 and 9: the storefront proof is group 6, and the remainder is g
   for (const [title, index] of pinned) assert.deepEqual(groupsOf(title), [index], title);
 });
 
-test('two-agreement reminders share the renewal CLI database to leave room for operator escalation', () => {
+test('reminders use the renewal database and escalation shares the operator database', () => {
   const care = 'browser/acquisition.spec.ts database subscription care';
   for (const project of Object.keys(configurations)) {
     for (const locale of ['en', 'pl']) {
@@ -79,7 +79,7 @@ test('two-agreement reminders share the renewal CLI database to leave room for o
       assert.deepEqual(groupsOf(`${prefix}renewal_upcoming targets the owned subscription through sign-in`), [2]);
       assert.deepEqual(groupsOf(`${prefix}renewal_at_risk targets the owned subscription through sign-in`), [0]);
     }
-    assert.deepEqual(groupsOf(`${project} ${care} operator escalation uses configured recipients and narrow captured fields`), [0]);
+    assert.deepEqual(groupsOf(`${project} ${care} operator escalation uses configured recipients and narrow captured fields`), [3]);
   }
 });
 

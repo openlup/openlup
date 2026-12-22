@@ -323,8 +323,9 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     const eligibility = { clientId: resolvedClientId };
     const taxProfile = { included: true as const, country: config.market.country, ...config.purchase.tax };
     const pins = request.lines.flatMap(line => {
-      const revision = context.recurringRevisions?.[line.sku];
-      return typeof revision === 'string' && request.mode === 'subscription' && line.modeAtLine !== 'one_time' ? [[line.sku, revision]] : [];
+      const revisions = context.recurringRevisions;
+      if (!revisions || !Object.hasOwn(revisions, line.sku) || request.mode !== 'subscription' || line.modeAtLine === 'one_time') return [];
+      return [[line.sku, revisions[line.sku]!] as const];
     });
     const recurringReview: RecurringReview | undefined = pins.length ? {
       editWindowHours: config.subscriptionCreation.editWindowHours,
@@ -389,7 +390,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       ...(terms ? { acquisitionTerms: terms } : {}),
       ...(snapshot.quote.context.shippingTerms ? { shippingTerms: snapshot.quote.context.shippingTerms } : {}),
       keyring: requireKeyring(keyring) }) : null;
-    return { request: accepted, snapshot, token, terms, ...(coupon ? { expectedOneTimePromotion: coupon } : {}), projection: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor),
+    return { request: accepted, snapshot, token, terms, recurringPins: pins, ...(coupon ? { expectedOneTimePromotion: coupon } : {}), projection: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor),
       termsRevision: config.legal.revision, locale };
   }
   return { quote, verify(observed: Awaited<ReturnType<typeof quote>>, payload: Record<string, unknown>) {

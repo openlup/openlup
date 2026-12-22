@@ -1,6 +1,6 @@
 import type { IncomingMessage } from 'node:http';
 import { commerceQuoteV2Schema } from '@openlup/platform/pricing';
-import { catalogDraftPageSchema, catalogDraftPayloadV3Schema, catalogDraftPublicationStoredRecordSchema,
+import { type CatalogSkuRevisionRef, catalogDraftPageSchema, catalogDraftPayloadV3Schema, catalogDraftPublicationStoredRecordSchema,
   catalogDraftPayloadV4Schema, catalogDraftSummarySchema } from '@openlup/platform/catalog';
 import { createHash } from 'node:crypto';
 import type { ZodType } from 'zod';
@@ -46,7 +46,7 @@ export interface ActionContext {
   requestCookie?: string;
   actor: VerifiedActor;
   config: StoreConfig;
-  recurringRevisions?: Record<string, string> | undefined;
+  recurringRevisions?: Record<string, CatalogSkuRevisionRef> | undefined;
   quoteProducts?: readonly StarterCatalogueItem[];
   resolveCheckoutCatalogue?: ApplicationBindings['resolveCatalogue'];
   setCookie?: (cookie: string) => void;

@@ -1,3 +1,4 @@
+import { assertRecurringRevisions } from './catalogue-storefront.ts';
 import { checkCareRevision, CareRefusal } from './account-renewal.ts';
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { operationTypes } from '../shared/operation-types.ts';
@@ -570,6 +571,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         journey: { idempotencyKey: key, locale: payload.locale, mode: offer.cart.mode } }));
     if (!contact.ok) return refused('starter_purchase_unavailable');
     const quoteSnapshot = observed.snapshot;
+    const recurringPins = 'recurringPins' in observed ? observed.recurringPins : undefined;
     if (validatedDisclosure && !priorOrder) {
       const pricingMode = context.config.purchase.taxBasis === 'tax_exclusive' ? 'net_fixed' as const : 'gross_fixed' as const;
       quoteSnapshot.quote.context = {
@@ -593,6 +595,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       return { async query(statement, values) {
         if (statement === 'BEGIN ISOLATION LEVEL READ COMMITTED' && draftTransaction) return { rows: [] };
         if (statement === 'COMMIT') {
+          if (recurringPins) await assertRecurringRevisions(session, context.config, recurringPins);
           await session.query('SELECT public.catalog_admission_attach_legacy_submit($1,$2,$3)',
             [key, contact.clientId, { ...submit, legacyReviewEvidence: legacyReviewEvidence(quoteSnapshot) }]);
         }

@@ -23,7 +23,9 @@ const patterns = [
   // The two upcoming reminders each create two agreements. Run them with the renewal CLI
   // so care and recovery stay within 36 checkout attempts per project in 180 seconds.
   'recovery extension |(?:en|pl): follows |starter renewal CLI separates |captured subscription\\.renewal_upcoming ',
-  'operator operations |returns portal |shipment operations ',
+  // The recurring SKU trial adds checkout creates to care. Keep the two escalation purchases
+  // with the other operator cases so the care host stays under 36 creates in 180 seconds.
+  'operator escalation uses configured recipients |operator operations |returns portal |shipment operations ',
   'payment guidance |account preferences |embedded browser |billing profiles |checkout-expected-total\\.spec\\.ts|selection entry ',
   'payment retry ',
   // The storefront runner's titles; the group installs only the proof file's configuration.
