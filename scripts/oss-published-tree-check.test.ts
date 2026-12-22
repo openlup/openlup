@@ -903,7 +903,9 @@ describe("complete public CI", () => {
       expect(job).toContain(`    runs-on: ubuntu-24.04-arm\n    timeout-minutes: ${timeoutMinutes}\n`);
       expect(job).toContain("      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false\n");
       expect(job).toContain("      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: 24.21.0\n          cache: npm\n");
-      const unconditionalPrGroup = job.replace(/^ {8}if: (?:needs\.scope-gate\.outputs\.run_install_pack != 'false'|needs\.install-pack\.outputs\.run_reference_build != 'false' \|\| needs\.install-pack\.outputs\.run_package_gates != 'false'|needs\.install-pack\.outputs\.run_(?:reference_build|package_gates) != 'false'|always\(\) && steps\.postgres\.outcome != 'skipped')\n/gmu, "");
+      const unconditionalPrGroup = job
+        .replace(/^ {8}if: (?:needs\.scope-gate\.outputs\.run_install_pack != 'false'|needs\.install-pack\.outputs\.run_reference_build != 'false' \|\| needs\.install-pack\.outputs\.run_package_gates != 'false'|needs\.install-pack\.outputs\.run_(?:reference_build|package_gates) != 'false'|always\(\) && steps\.postgres\.outcome != 'skipped')\n/gmu, "")
+        .replace(/( {6}- name: Upload shard Vitest duration telemetry\n) {8}if: always\(\)\n( {8}uses: actions\/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7\.0\.2\n {8}with:\n {10}name: vitest-durations-\$\{\{ matrix\.shard \}\}\n)/u, "$1$2");
       expect(unconditionalPrGroup).not.toMatch(/^ {6}(?:- | {2})if:|^ {10}ref:|continue-on-error/mu);
       expect(job.indexOf("      - name: Assert Node and npm contract\n")).toBeGreaterThan(0);
       expect(job.indexOf("      - run: npm ci")).toBeGreaterThan(job.indexOf("      - name: Assert Node and npm contract\n"));

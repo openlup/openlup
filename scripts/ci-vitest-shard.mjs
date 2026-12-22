@@ -16,7 +16,20 @@ import {
 } from "./ci-quarantine.mjs";
 import { isHostedCi, reportFlakyRetries } from "./ci-flaky-retry.mjs";
 import { RUN_ERRORS_REPORT_ENV } from "./ci-vitest-run-errors-reporter.mjs";
-import { refreshShardWeights } from "./ci-vitest-refresh-weights.mjs";
+import {
+  DURATION_REPORT_ENV,
+  DURATION_SHARD_ENV,
+  DURATION_TOTAL_SHARDS_ENV,
+  readDurationReport,
+  reportDurationWarnings,
+} from "./ci-vitest-duration-reporter.mjs";
+import {
+  fetchDurationRunsFromGh,
+  loadDurationRunsFromDirectory,
+  parseRefreshMedianArgs,
+  refreshShardWeights,
+  refreshShardWeightsFromArtifacts,
+} from "./ci-vitest-refresh-weights.mjs";
 
 const REPOSITORY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const DEFAULT_WEIGHTS_PATH = "config/vitest-shard-weights.json";
@@ -28,6 +41,7 @@ const DEFAULT_QUARANTINE_RETRY = 2;
 // More failed files than this in one run is not a transient runner slowdown.
 export const MAX_FLAKY_RETRY_FILES = 10;
 const RUN_ERRORS_REPORTER_PATH = resolve(REPOSITORY_ROOT, "scripts/ci-vitest-run-errors-reporter.mjs");
+const DURATION_REPORTER_PATH = resolve(REPOSITORY_ROOT, "scripts/ci-vitest-duration-reporter.mjs");
 
 export function fallbackDurationMs(filePath, defaultDurationMs) {
   if (filePath.startsWith("tests/postgres/")
@@ -380,7 +394,8 @@ export function parseShardArgs(argv) {
   if (!Number.isInteger(total) || total < 1) {
     throw new Error(
       "Usage: node scripts/ci-vitest-shard.mjs (--shard <1..N> --total <N> [--plan <path>] | --total <N> --plan-out <path>) [--weights <path>] [--quarantine <path>] [--print-files] [--skip-pretest] [-- <vitest-args...>]\n"
-      + "Refresh from a hosted run log: node scripts/ci-vitest-shard.mjs --refresh-weights < <log-path>",
+      + "Refresh from a hosted run log: node scripts/ci-vitest-shard.mjs --refresh-weights < <log-path>\n"
+      + "Refresh median weights from artifacts: node scripts/ci-vitest-shard.mjs --refresh-weights-median [--runs 5] [--arch arm64] [--write]",
     );
   }
   if (planPath === "") {
@@ -574,13 +589,23 @@ export function readRunErrors(reportPath) {
   return { unhandledErrors: report.unhandledErrors, reason: typeof report.reason === "string" ? report.reason : null };
 }
 
-/** Adds the JSON and run-error reports next to the reporters the run would otherwise use. */
+/** Adds the JSON, run-error, and optional duration reports next to the reporters the run would otherwise use. */
 export function jsonReportArgs(args, reportPath, env = processEnvironment) {
   const explicitReporter = args.some((arg) => arg === "--reporter" || arg.startsWith("--reporter="));
   const reporters = explicitReporter
     ? []
     : ["--reporter=default", ...(env.GITHUB_ACTIONS === "true" ? ["--reporter=github-actions"] : [])];
-  return [...reporters, "--reporter=json", `--outputFile.json=${reportPath}`, `--reporter=${RUN_ERRORS_REPORTER_PATH}`];
+  const durationReporter = env[DURATION_REPORT_ENV]?.trim() ? [`--reporter=${DURATION_REPORTER_PATH}`] : [];
+  return [...reporters, "--reporter=json", `--outputFile.json=${reportPath}`, `--reporter=${RUN_ERRORS_REPORTER_PATH}`, ...durationReporter];
+}
+
+function durationReporterArgs(args, env = processEnvironment) {
+  if (!env[DURATION_REPORT_ENV]?.trim()) return [];
+  const explicitReporter = args.some((arg) => arg === "--reporter" || arg.startsWith("--reporter="));
+  const reporters = explicitReporter
+    ? []
+    : ["--reporter=default", ...(env.GITHUB_ACTIONS === "true" ? ["--reporter=github-actions"] : [])];
+  return [...reporters, `--reporter=${DURATION_REPORTER_PATH}`];
 }
 
 export function argsForFiles(invocation, files) {
@@ -615,18 +640,25 @@ function spawnStatus(spawnImpl, command, args, cwd, env) {
   return result.status ?? 1;
 }
 
-function runReported(spawnImpl, command, args, { cwd, env, reportDir, label }) {
+function runReported(spawnImpl, command, args, { cwd, env, reportDir, label, recordDurations = false }) {
   const testReport = join(reportDir, `${label}.json`);
   const errorReport = join(reportDir, `${label}-run-errors.json`);
-  const status = spawnStatus(spawnImpl, command, [...args, ...jsonReportArgs(args, testReport, env)], cwd,
-    { ...env, [RUN_ERRORS_REPORT_ENV]: errorReport });
+  const childEnv = { ...env, [RUN_ERRORS_REPORT_ENV]: errorReport };
+  if (!recordDurations) delete childEnv[DURATION_REPORT_ENV];
+  const status = spawnStatus(spawnImpl, command, [...args, ...jsonReportArgs(args, testReport, childEnv)], cwd, childEnv);
   if (status === null) return { status };
   const files = readReportFiles(testReport, cwd);
   return { status, failedFiles: files?.failed ?? null, passedFiles: files?.passed ?? null, runErrors: readRunErrors(errorReport) };
 }
 
-function runWithFileRetry(invocation, { cwd, env, spawnImpl, reportDir, reportFlaky, log }) {
-  const first = runReported(spawnImpl, invocation.command, invocation.args, { cwd, env, reportDir, label: `${invocation.kind}-first` });
+function runWithFileRetry(invocation, { cwd, env, spawnImpl, reportDir, reportFlaky, log, recordDurations = false }) {
+  const first = runReported(spawnImpl, invocation.command, invocation.args, {
+    cwd,
+    env,
+    reportDir,
+    label: `${invocation.kind}-first`,
+    recordDurations,
+  });
   if (first.status === null || first.status === 0) return first.status;
   const decision = decideFileRetry(first.failedFiles, { runErrors: first.runErrors });
   if (!decision.retry) {
@@ -658,18 +690,30 @@ export function runShardInvocations(
   } = {},
 ) {
   const reportDir = retryFailedFiles ? mkdtempSync(join(tmpdir(), "ci-vitest-shard-")) : null;
+  const durationReportPath = env[DURATION_REPORT_ENV]?.trim() || "";
   try {
     let exitCode = 0;
-    for (const invocation of invocations) {
+    for (let index = 0; index < invocations.length; index += 1) {
+      const invocation = invocations[index];
+      const recordDurations = index === 0 && Boolean(durationReportPath);
+      const childEnv = recordDurations ? env : (() => {
+        const next = { ...env };
+        delete next[DURATION_REPORT_ENV];
+        return next;
+      })();
       const status = reportDir
-        ? runWithFileRetry(invocation, { cwd, env, spawnImpl, reportDir, reportFlaky, log })
-        : spawnStatus(spawnImpl, invocation.command, invocation.args, cwd, env);
+        ? runWithFileRetry(invocation, { cwd, env: childEnv, spawnImpl, reportDir, reportFlaky, log, recordDurations })
+        : spawnStatus(spawnImpl, invocation.command, [...invocation.args, ...durationReporterArgs(invocation.args, childEnv)], cwd, childEnv);
       if (status === null) {
         return 1;
       }
       if (status !== 0 && exitCode === 0) {
         exitCode = status;
       }
+    }
+    if (durationReportPath) {
+      const report = readDurationReport(resolve(cwd, durationReportPath));
+      if (report) reportDurationWarnings(report, { env, log });
     }
     return exitCode;
   } finally {
@@ -691,6 +735,28 @@ export function withLocalBinOnPath(env, rootDir = REPOSITORY_ROOT) {
 }
 
 async function main(argv = process.argv.slice(2)) {
+  if (argv.includes("--refresh-weights-median")) {
+    const options = parseRefreshMedianArgs(argv);
+    const env = { ...processEnvironment };
+    delete env.OPENLUP_VITEST_EXCLUDE_FILE;
+    const files = new Set(listVitestFiles(REPOSITORY_ROOT, env));
+    const runs = options.inputDir !== null
+      ? loadDurationRunsFromDirectory(options.inputDir)
+      : fetchDurationRunsFromGh({ runs: options.runs, arch: options.arch });
+    const { runsUsed, measured, pruned, weights } = refreshShardWeightsFromArtifacts(
+      runs,
+      loadShardWeights(options.weightsPath, REPOSITORY_ROOT),
+      files,
+      { minRuns: options.runs, arch: options.arch },
+    );
+    if (options.write) {
+      writeFileSync(resolve(REPOSITORY_ROOT, options.weightsPath), `${JSON.stringify(weights, null, 2)}\n`);
+      console.log(`Refreshed median weights from ${runsUsed} run(s) (arch=${options.arch}, measured=${measured}, pruned=${pruned}) -> ${options.weightsPath}.`);
+    } else {
+      console.log(`Dry run: ${runsUsed} run(s) (arch=${options.arch}, measured=${measured}, pruned=${pruned}). Pass --write to update ${options.weightsPath}.`);
+    }
+    return 0;
+  }
   if (argv.length === 1 && argv[0] === "--refresh-weights") {
     const log = await text(process.stdin);
     const env = { ...processEnvironment };
@@ -750,7 +816,12 @@ async function main(argv = process.argv.slice(2)) {
     process.stderr.write(formatQuarantineBanner(plan.quarantinedEntries));
   }
 
-  const env = skipPretest ? withLocalBinOnPath(processEnvironment, REPOSITORY_ROOT) : processEnvironment;
+  const baseEnv = skipPretest ? withLocalBinOnPath(processEnvironment, REPOSITORY_ROOT) : processEnvironment;
+  const env = {
+    ...baseEnv,
+    [DURATION_SHARD_ENV]: String(shard),
+    [DURATION_TOTAL_SHARDS_ENV]: String(total),
+  };
   // Hosted CI reruns failed files once in this job, before the check reports.
   return runShardInvocations(plan.invocations, { cwd: REPOSITORY_ROOT, env, retryFailedFiles: isHostedCi(processEnvironment) });
 }

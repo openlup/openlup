@@ -14526,11 +14526,23 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/ci-timing-readout.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/ci-timing-readout.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/ci-vitest-duration-keys.test.ts",
       "class": "public-output"
     },
     {
       "path": "scripts/ci-vitest-duration-keys.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/ci-vitest-duration-reporter.mjs",
       "class": "public-output"
     },
     {

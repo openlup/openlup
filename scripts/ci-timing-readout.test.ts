@@ -1,0 +1,133 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  classifyReuseHit,
+  computeTimingReadout,
+  formatTimingReadoutMarkdown,
+  parseTimingReadoutArgs,
+  percentile,
+} from "./ci-timing-readout.mjs";
+
+const FIXTURE_RUNS = [
+  {
+    databaseId: 101,
+    event: "merge_group",
+    conclusion: "success",
+    jobs: [
+      { name: "reuse-gate", conclusion: "success", startedAt: "2024-01-15T10:00:00Z", completedAt: "2024-01-15T10:00:20Z" },
+      { name: "typecheck", conclusion: "success", startedAt: "2024-01-15T10:00:20Z", completedAt: "2024-01-15T10:02:20Z" },
+      { name: "test-full-shard (1/10)", conclusion: "success", startedAt: "2024-01-15T10:00:20Z", completedAt: "2024-01-15T10:03:20Z" },
+      { name: "test-full-shard (2/10)", conclusion: "success", startedAt: "2024-01-15T10:00:20Z", completedAt: "2024-01-15T10:01:20Z" },
+    ],
+  },
+  {
+    databaseId: 102,
+    event: "push",
+    conclusion: "success",
+    jobs: [
+      { name: "reuse-gate", conclusion: "success", startedAt: "2024-01-15T11:00:00Z", completedAt: "2024-01-15T11:00:10Z" },
+      { name: "typecheck", conclusion: "skipped", startedAt: "2024-01-15T11:00:10Z", completedAt: "2024-01-15T11:00:10Z" },
+      { name: "test-full-shard (1/10)", conclusion: "skipped", startedAt: "2024-01-15T11:00:10Z", completedAt: "2024-01-15T11:00:10Z" },
+    ],
+  },
+  {
+    databaseId: 103,
+    event: "pull_request",
+    conclusion: "success",
+    jobs: [
+      { name: "typecheck", conclusion: "success", startedAt: "2024-01-15T12:00:00Z", completedAt: "2024-01-15T12:04:00Z" },
+      { name: "test-full-shard (1/10)", conclusion: "success", startedAt: "2024-01-15T12:00:00Z", completedAt: "2024-01-15T12:05:00Z" },
+      { name: "test-full-shard (2/10)", conclusion: "success", startedAt: "2024-01-15T12:00:00Z", completedAt: "2024-01-15T12:05:00Z" },
+    ],
+  },
+];
+
+describe("ci-timing-readout", () => {
+  it("computes percentiles, reuse-gate hits, per-job stats, shard skew, and runner-minutes", () => {
+    expect(percentile([], 50)).toBe(0);
+    expect(percentile([10, 20, 30, 40, 50], 50)).toBe(30);
+    expect(percentile([10, 20, 30, 40, 50], 90)).toBe(50);
+
+    expect(classifyReuseHit(FIXTURE_RUNS[0])).toBe(false);
+    expect(classifyReuseHit(FIXTURE_RUNS[1])).toBe(true);
+    expect(classifyReuseHit(FIXTURE_RUNS[2])).toBeNull();
+    expect(classifyReuseHit({ reused: true, jobs: [] })).toBe(true);
+
+    const readout = computeTimingReadout(FIXTURE_RUNS);
+    expect(readout.runsAnalyzed).toBe(3);
+    expect(readout.reuseGate).toEqual({ eligibleRuns: 2, hits: 1, hitRate: 0.5 });
+    expect(readout.testFullShardSkew).toEqual({
+      runsMeasured: 2,
+      p50: 1,
+      p90: 1.5,
+      max: 1.5,
+      perRun: [
+        { runId: 101, shards: 2, maxMs: 180_000, meanMs: 120_000, skew: 1.5 },
+        { runId: 103, shards: 2, maxMs: 300_000, meanMs: 300_000, skew: 1 },
+      ],
+    });
+    expect(readout.jobs.typecheck).toEqual({
+      count: 2,
+      p50Ms: 120_000,
+      p90Ms: 240_000,
+      maxMs: 240_000,
+      totalRunnerMinutes: 6,
+    });
+    expect(readout.jobs["test-full-shard"]).toEqual({
+      count: 4,
+      p50Ms: 180_000,
+      p90Ms: 300_000,
+      maxMs: 300_000,
+      totalRunnerMinutes: 14,
+    });
+    expect(readout.totalRunnerMinutes).toBe(20.5);
+    expect(readout.meanRunnerMinutesPerRun).toBe(6.83);
+
+    const md = formatTimingReadoutMarkdown(readout);
+    expect(md).toContain("# CI Timing Readout (3 run(s))");
+    expect(md).toContain("reuse-gate hit rate:** 1/2 (50.0%)");
+    expect(md).toContain("| `test-full-shard` | 4 |");
+  });
+
+  it("parses CLI arguments and executes offline from --input and stdin", () => {
+    expect(parseTimingReadoutArgs(["--runs", "10", "--event", "merge_group", "--json", "--offline"])).toEqual({
+      runs: 10,
+      workflow: "published-tree-ci.yml",
+      event: "merge_group",
+      offline: true,
+      inputPath: null,
+      format: "json",
+    });
+    expect(() => parseTimingReadoutArgs(["--runs", "0"])).toThrow(/positive integer/);
+    expect(() => parseTimingReadoutArgs(["--format", "yaml"])).toThrow(/markdown.*json/);
+    expect(() => parseTimingReadoutArgs(["--unknown"])).toThrow(/Unknown option/);
+
+    const dir = mkdtempSync(join(tmpdir(), "ci-timing-readout-"));
+    try {
+      const fixturePath = join(dir, "runs.json");
+      writeFileSync(fixturePath, JSON.stringify({ runs: FIXTURE_RUNS }), "utf8");
+
+      const fromFile = spawnSync(
+        process.execPath,
+        ["scripts/ci-timing-readout.mjs", "--input", fixturePath, "--json"],
+        { cwd: process.cwd(), encoding: "utf8" },
+      );
+      expect(fromFile.status).toBe(0);
+      expect(JSON.parse(fromFile.stdout).reuseGate).toEqual({ eligibleRuns: 2, hits: 1, hitRate: 0.5 });
+
+      const fromStdin = spawnSync(
+        process.execPath,
+        ["scripts/ci-timing-readout.mjs", "--offline", "--event", "merge_group"],
+        { cwd: process.cwd(), encoding: "utf8", input: JSON.stringify(FIXTURE_RUNS) },
+      );
+      expect(fromStdin.status).toBe(0);
+      expect(fromStdin.stdout).toContain("# CI Timing Readout (1 run(s))");
+      expect(fromStdin.stdout).toContain("reuse-gate hit rate:** 0/1 (0.0%)");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

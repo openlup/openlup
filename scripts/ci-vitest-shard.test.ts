@@ -40,7 +40,22 @@ import {
   settleFileRetry,
 } from "./ci-vitest-shard.mjs";
 import RunErrorsReporter, { RUN_ERRORS_REPORT_ENV } from "./ci-vitest-run-errors-reporter.mjs";
-import { refreshShardWeights } from "./ci-vitest-refresh-weights.mjs";
+import DurationReporter, {
+  DURATION_REPORT_ENV,
+  DURATION_REPORT_SCHEMA_VERSION,
+  DURATION_SHARD_ENV,
+  DURATION_TOTAL_SHARDS_ENV,
+  buildDurationReport,
+  collectDurationWarnings,
+  readDurationReport,
+  reportDurationWarnings,
+} from "./ci-vitest-duration-reporter.mjs";
+import {
+  computeMedian,
+  parseRefreshMedianArgs,
+  refreshShardWeights,
+  refreshShardWeightsFromArtifacts,
+} from "./ci-vitest-refresh-weights.mjs";
 
 type Manifest = { defaultDurationMs: number; durationsMs: Record<string, number> };
 const weightOf = (manifest: Manifest) => (file: string) =>
@@ -851,5 +866,246 @@ describe("Git-fixture suite census", () => {
     expect(PACKED_DOCKER_SUITES.filter((file) => !existsSync(file) || !files.includes(file)), "packed-Docker suite is not a tracked test file").toEqual([]);
     expect([...PACKED_DOCKER_SUITES].sort()).toEqual(PACKED_DOCKER_SUITES);
     expect(PACKED_DOCKER_SUITES.filter((file) => (GIT_FIXTURE_SUITES as readonly string[]).includes(file))).toEqual([]);
+  });
+});
+
+describe("ci-vitest-duration-reporter and median weight refresh", () => {
+  it("writes deterministic per-shard duration JSON with single-owner keys and budgetPressure, and no-ops when unset", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-vitest-duration-"));
+    const previousReport = processEnvironment[DURATION_REPORT_ENV];
+    const previousShard = processEnvironment[DURATION_SHARD_ENV];
+    const previousTotal = processEnvironment[DURATION_TOTAL_SHARDS_ENV];
+    try {
+      const reportPath = join(dir, "nested", "durations.json");
+      delete processEnvironment[DURATION_REPORT_ENV];
+      const reporter = new DurationReporter();
+      reporter.onInit({ config: { root: dir, coverage: { enabled: false } } });
+      reporter.onTestRunEnd([{ moduleId: join(dir, "scripts/a.test.ts"), project: { name: "node" }, diagnostic: () => ({ duration: 1200 }) }]);
+      expect(existsSync(reportPath)).toBe(false);
+
+      const weightsManifest = { defaultDurationMs: 20, durationsMs: { "scripts/a.test.ts": 10_000, "tests/postgres/p.test.ts": 1_000 } };
+      const built = buildDurationReport(
+        [
+          { moduleId: join(dir, "scripts/a.test.ts"), project: { name: "node" }, diagnostic: () => ({ duration: 12_000.4 }) },
+          { moduleId: join(dir, "tests/postgres/p.test.ts"), project: { name: "node-forks" }, diagnostic: () => ({ duration: 15_000 }) },
+          { moduleId: join(dir, "scripts/unpinned.test.ts"), project: { name: "node" }, diagnostic: () => ({ duration: 500 }) },
+          { moduleId: join(dir, "..", "outside.test.ts"), project: { name: "node" }, diagnostic: () => ({ duration: 50 }) },
+        ],
+        {
+          rootDir: dir,
+          env: { CI: "true", [DURATION_SHARD_ENV]: "3", [DURATION_TOTAL_SHARDS_ENV]: "10" },
+          weightsManifest,
+          coverageRun: false,
+          arch: "arm64",
+          node: "v24.21.0",
+        },
+      );
+      expect(built).toEqual({
+        schemaVersion: DURATION_REPORT_SCHEMA_VERSION,
+        arch: "arm64",
+        node: "v24.21.0",
+        shard: 3,
+        totalShards: 10,
+        files: [
+          {
+            key: digestKeyForPath("scripts/a.test.ts"),
+            path: "scripts/a.test.ts",
+            project: "node",
+            durationMs: 12_000,
+            pinnedMs: 10_000,
+            budgetMs: 30_000,
+            budgetPressure: 0.4,
+          },
+          {
+            key: digestKeyForPath("scripts/unpinned.test.ts"),
+            path: "scripts/unpinned.test.ts",
+            project: "node",
+            durationMs: 500,
+            pinnedMs: 0,
+            budgetMs: 30_000,
+            budgetPressure: 500 / 30_000,
+          },
+          {
+            key: digestKeyForPath("tests/postgres/p.test.ts"),
+            path: "tests/postgres/p.test.ts",
+            project: "node-forks",
+            durationMs: 15_000,
+            pinnedMs: 1_000,
+            budgetMs: 60_000,
+            budgetPressure: 0.25,
+          },
+        ],
+      });
+
+      processEnvironment[DURATION_REPORT_ENV] = reportPath;
+      processEnvironment[DURATION_SHARD_ENV] = "2";
+      processEnvironment[DURATION_TOTAL_SHARDS_ENV] = "10";
+      reporter.onTestRunEnd([
+        { moduleId: join(dir, "scripts/a.test.ts"), project: { name: "node" }, diagnostic: () => ({ duration: 250 }) },
+      ]);
+      const disk = readDurationReport(reportPath);
+      expect(disk?.schemaVersion).toBe(1);
+      expect(disk?.shard).toBe(2);
+      expect(disk?.totalShards).toBe(10);
+      expect(disk?.files).toHaveLength(1);
+      expect(disk?.files[0]?.path).toBe("scripts/a.test.ts");
+      expect(readDurationReport(join(dir, "missing.json"))).toBeNull();
+    } finally {
+      if (previousReport === undefined) delete processEnvironment[DURATION_REPORT_ENV];
+      else processEnvironment[DURATION_REPORT_ENV] = previousReport;
+      if (previousShard === undefined) delete processEnvironment[DURATION_SHARD_ENV];
+      else processEnvironment[DURATION_SHARD_ENV] = previousShard;
+      if (previousTotal === undefined) delete processEnvironment[DURATION_TOTAL_SHARDS_ENV];
+      else processEnvironment[DURATION_TOTAL_SHARDS_ENV] = previousTotal;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("emits early warnings at budgetPressure >= 0.75 or duration >= 2.0x pinnedMs to stderr and step summary", () => {
+    const report = {
+      schemaVersion: 1,
+      arch: "arm64",
+      node: "v24.21.0",
+      shard: 4,
+      totalShards: 10,
+      files: [
+        { key: digestKeyForPath("scripts/healthy.test.ts"), path: "scripts/healthy.test.ts", durationMs: 1_000, pinnedMs: 900, budgetMs: 30_000, budgetPressure: 1_000 / 30_000 },
+        { key: digestKeyForPath("scripts/pressure.test.ts"), path: "scripts/pressure.test.ts", durationMs: 22_500, pinnedMs: 20_000, budgetMs: 30_000, budgetPressure: 0.75 },
+        { key: digestKeyForPath("scripts/drift.test.ts"), path: "scripts/drift.test.ts", durationMs: 4_000, pinnedMs: 2_000, budgetMs: 30_000, budgetPressure: 4_000 / 30_000 },
+      ],
+    };
+    const warnings = collectDurationWarnings(report);
+    expect(warnings.map((item) => item.path)).toEqual(["scripts/pressure.test.ts", "scripts/drift.test.ts"]);
+    expect(warnings[0]?.reasons).toEqual(["pressure 75%"]);
+    expect(warnings[1]?.reasons).toEqual(["2.0x pinned"]);
+
+    const logged: string[] = [];
+    const appended: Array<{ path: string; body: string }> = [];
+    reportDurationWarnings(report, {
+      env: { GITHUB_STEP_SUMMARY: "/tmp/summary.md" },
+      log: (line: string) => logged.push(line),
+      append: (path: string, body: string) => appended.push({ path, body }),
+    });
+    expect(logged.join("\n")).toContain("shard 4/10");
+    expect(logged.join("\n")).toContain("scripts/pressure.test.ts");
+    expect(logged.join("\n")).toContain("scripts/drift.test.ts");
+    expect(logged.join("\n")).not.toContain("scripts/healthy.test.ts");
+    expect(appended).toHaveLength(1);
+    expect(appended[0]?.body).toContain("| Test file | Duration | Pinned | Budget | Pressure | Trigger |");
+  });
+
+  it("attaches duration reporter when OPENLUP_VITEST_DURATION_REPORT is set and never lets retries overwrite it", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-vitest-shard-dur-"));
+    try {
+      const durationPath = join(dir, "durations.json");
+      const durationMatcher = expect.stringMatching(/^--reporter=.*scripts\/ci-vitest-duration-reporter\.mjs$/u);
+      expect(jsonReportArgs([], "/r.json", { [DURATION_REPORT_ENV]: durationPath }))
+        .toEqual(["--reporter=default", "--reporter=json", "--outputFile.json=/r.json", expect.stringMatching(/ci-vitest-run-errors-reporter\.mjs$/u), durationMatcher]);
+
+      const calls: Array<{ args: string[]; hasDurationEnv: boolean }> = [];
+      const status = runShardInvocations(
+        [{ kind: "normal", files: ["a.test.ts"], command: "node", args: ["run-vitest.mjs", "run", "a.test.ts"] }],
+        {
+          cwd: dir,
+          env: { [DURATION_REPORT_ENV]: durationPath },
+          retryFailedFiles: true,
+          reportFlaky: () => {},
+          log: () => {},
+          spawnImpl: (_cmd: string, args: string[], options: { env: Record<string, string> }) => {
+            calls.push({ args, hasDurationEnv: Boolean(options.env[DURATION_REPORT_ENV]) });
+            const out = args.find((arg) => arg.startsWith("--outputFile.json="))!.slice("--outputFile.json=".length);
+            if (calls.length === 1) {
+              writeFileSync(out, JSON.stringify({ testResults: [{ name: join(dir, "a.test.ts"), status: "failed", assertionResults: [{ status: "failed" }] }] }));
+              writeFileSync(options.env[RUN_ERRORS_REPORT_ENV], JSON.stringify({ unhandledErrors: 0, reason: "failed" }));
+              writeFileSync(durationPath, JSON.stringify({ schemaVersion: 1, arch: "arm64", node: "v24.21.0", shard: 1, totalShards: 10, files: [] }));
+              return { status: 1 };
+            }
+            writeFileSync(out, JSON.stringify({ testResults: [{ name: join(dir, "a.test.ts"), status: "passed", assertionResults: [{ status: "passed" }] }] }));
+            writeFileSync(options.env[RUN_ERRORS_REPORT_ENV], JSON.stringify({ unhandledErrors: 0, reason: "passed" }));
+            return { status: 0 };
+          },
+        },
+      );
+      expect(status).toBe(0);
+      expect(calls).toHaveLength(2);
+      expect(calls[0]?.hasDurationEnv).toBe(true);
+      expect(calls[0]?.args.some((arg) => arg.includes("ci-vitest-duration-reporter.mjs"))).toBe(true);
+      expect(calls[1]?.hasDurationEnv).toBe(false);
+      expect(calls[1]?.args.some((arg) => arg.includes("ci-vitest-duration-reporter.mjs"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("computes outlier-resistant medians across >=5 matching-arch green merge_group/push runs, prunes deleted files, and preserves plain keys", () => {
+    expect(computeMedian([50, 10, 30])).toBe(30);
+    expect(computeMedian([10, 20, 30, 40])).toBe(25);
+    expect(() => computeMedian([])).toThrow(/empty sample set/);
+
+    expect(parseRefreshMedianArgs(["--refresh-weights-median"])).toEqual({
+      runs: 5,
+      arch: "arm64",
+      write: false,
+      weightsPath: DEFAULT_WEIGHTS_PATH,
+      inputDir: null,
+    });
+    expect(parseRefreshMedianArgs(["--refresh-weights-median", "--runs=7", "--arch=x64", "--write", "--input-dir", "/tmp/d"])).toEqual({
+      runs: 7,
+      arch: "x64",
+      write: true,
+      weightsPath: DEFAULT_WEIGHTS_PATH,
+      inputDir: "/tmp/d",
+    });
+    expect(() => parseRefreshMedianArgs(["--refresh-weights-median", "--runs", "4"])).toThrow(/>= 5/);
+    expect(() => parseRefreshMedianArgs(["--refresh-weights-median", "--bogus"])).toThrow(/Unknown option/);
+
+    const makeRun = (event: string, conclusion: string, arch: string, existingMs: number, newMs: number) => ({
+      event,
+      conclusion,
+      shards: [
+        {
+          schemaVersion: 1,
+          arch,
+          files: [
+            { path: "scripts/existing.test.ts", durationMs: existingMs },
+            { path: "scripts/new.test.ts", durationMs: newMs },
+            { path: "scripts/deleted.test.ts", durationMs: 999 },
+          ],
+        },
+      ],
+    });
+    const runs = [
+      makeRun("merge_group", "success", "arm64", 100, 500),
+      makeRun("push", "success", "arm64", 102, 510),
+      makeRun("merge_group", "success", "arm64", 104, 520),
+      makeRun("push", "success", "arm64", 106, 530),
+      // Huge outlier on 5th run should NOT move the median away from 104 / 520.
+      makeRun("merge_group", "success", "arm64", 99_999, 540),
+      // Non-eligible runs must be ignored.
+      makeRun("pull_request", "success", "arm64", 1, 1),
+      makeRun("merge_group", "failure", "arm64", 1, 1),
+      makeRun("push", "success", "x64", 1, 1),
+    ];
+    const files = new Set(["scripts/existing.test.ts", "scripts/new.test.ts", "scripts/unmeasured.test.ts"]);
+    const manifest = {
+      defaultDurationMs: 18,
+      durationsMs: {
+        "scripts/existing.test.ts": 50,
+        "scripts/unmeasured.test.ts": 77,
+        "scripts/deleted.test.ts": 1234,
+        [digestKeyForPath("scripts/deleted-digest.test.ts")]: 5678,
+      },
+    };
+    const result = refreshShardWeightsFromArtifacts(runs, manifest, files, { minRuns: 5, arch: "arm64" });
+    expect(result.runsUsed).toBe(5);
+    expect(result.measured).toBe(2);
+    expect(result.pruned).toBe(2);
+    expect(result.weights.durationsMs).toEqual({
+      "scripts/existing.test.ts": 104,
+      "scripts/unmeasured.test.ts": 77,
+      [digestKeyForPath("scripts/new.test.ts")]: 520,
+    });
+    expect(() => refreshShardWeightsFromArtifacts(runs.slice(0, 4), manifest, files, { minRuns: 5, arch: "arm64" }))
+      .toThrow(/Need at least 5 green merge_group\/push runs for arch=arm64, found 4/);
   });
 });
