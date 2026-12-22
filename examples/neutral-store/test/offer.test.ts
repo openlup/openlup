@@ -516,19 +516,18 @@ test('a refused configuration names the rejected field and keeps its code', () =
   // Each fix gives a complete rule, so a value that follows it is accepted.
   for (const [path, value, expected, accepted] of [
     ['offer.subscriptionRoundingQuantumMinor', 2147483648, /^Set offer\.subscriptionRoundingQuantumMinor to a whole number from 1 to the lowest discounted subscription price\. ASTER-\S+ costs \d+ minor units/u, 10],
-    ['offer.subscriptionDiscountBps', 10000, /^Set offer\.subscriptionDiscountBps to a lower discount\./u, 0],
-    ['offer.products.0.recurring', { unitPrice: { amountMinor: 0 } }, /^Set offer\.products\[0\]\.recurring\.unitPrice\.amountMinor to a whole amount in minor units from 1 to /u, { unitPrice: { amountMinor: 1 } }],
-    ['offer.cadenceDays', [], /at least one entry and only whole numbers of days from 1 to 3660\.$/u, [30]],
+    ['offer.subscriptionDiscountBps', 10000, /^Set offer\.subscriptionDiscountBps to a value that keeps every discounted subscription price at or above offer\.subscriptionRoundingQuantumMinor, now 10\. /u, 9900],
+    ['offer.cadenceDays', [], /a list with offer\.defaultCadenceDays and only whole numbers of days from 1 to 3660\.$/u, [configurations.supplements!.offer.defaultCadenceDays]],
     ['purchase.contact.acquisitionSource', ' ', /not all blank/u, 'site'],
     ['purchase.tax.legalBasis', '\t', /not counting blanks/u, 'basis'],
     ['market.timezone', 'CET', /^Set market\.timezone to UTC or a time zone with a region and a city/u, 'UTC'],
     ['market.locales', [], /^Set market\.locales to a list with at least one language, en or pl, each named once\.$/u, ['en']],
+    ['market.locales', Array(1), /^Set market\.locales to a list/u, ['en']],
     ['market.defaultLocale', 'de', /^Set market\.defaultLocale to one of the values in market\.locales: /u, 'en'],
   ] as const) {
     const fix = refusal([path, value])?.guidance?.fix ?? '';
     assert.match(fix, expected, path);
-    const cadence: [string, unknown][] = path === 'offer.cadenceDays' ? [['offer.defaultCadenceDays', 30]] : [];
-    if (path !== 'market.locales') assert.equal(refusal([path, accepted], ...cadence), undefined, path);
+    if (path !== 'market.locales') assert.equal(refusal([path, accepted]), undefined, path);
   }
   assert.ok(refusal(['purchase.stock.quantities', { ...configurations.supplements!.purchase.stock.quantities, 'A\nB': 1 }])?.guidance?.fix.includes('Remove "A\\nB"'));
   // An empty slot in the cadence list was accepted before and stays accepted.

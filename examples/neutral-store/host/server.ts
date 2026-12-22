@@ -915,6 +915,5 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
 }
 
 if (process.argv[1] && canonicalEntryPath(process.argv[1]) === hostModulePath) {
-  try { await startHostApplication(); }
-  catch (error) { throw withGuidance(error); }
+  await startHostApplication();
 }

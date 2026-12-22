@@ -18,14 +18,13 @@ export function isPolish(locale: PlatformLocale): boolean {
 }
 
 export function assertLocaleMarket(market: LocaleMarket): void {
-  const supported = supportedLocales.join(' or ');
+  const fix = `Set market.locales to a list with at least one language, ${supportedLocales.join(' or ')}, each named once.`;
   if (!Array.isArray(market.locales) || !market.locales.length || new Set(market.locales).size !== market.locales.length) {
-    throw starterDiagnostic('starter_locales_invalid', undefined, { path: 'market.locales',
-      fix: `Set market.locales to a list with at least one language, ${supported}, each named once.` });
+    throw starterDiagnostic('starter_locales_invalid', undefined, { path: 'market.locales', fix });
   }
   for (const locale of market.locales) {
     if (!supportedLocales.some(supported => supported === locale)) {
-      throw starterDiagnostic(`starter_locale_unsupported: ${String(locale)}`);
+      throw starterDiagnostic(`starter_locale_unsupported: ${String(locale)}`, undefined, { path: 'market.locales', fix });
     }
   }
   if (!market.locales.includes(market.defaultLocale)) {

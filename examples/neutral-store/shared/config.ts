@@ -213,7 +213,7 @@ export interface StoreConfig {
 type FieldRule = readonly [valid: boolean, path: string, expected: string];
 const MAX_INT32 = 2147483647;
 const isWhole = (value: unknown): value is number => Number.isSafeInteger(value);
-const isSellable = (amount: number) => amount >= 1 && amount <= MAX_INT32;
+const outOfRange = (amount: number) => amount < 1 || amount > MAX_INT32;
 const minor = (min: number) => `a whole amount in minor units from ${min} to ${MAX_INT32}`;
 
 /** The rules run in order and stop at the first broken one, so the rule that refuses is also the one that names the field. */
@@ -255,7 +255,7 @@ function* offerAmountRules(offer: StoreConfig['offer']): Generator<FieldRule> {
 
 function* offerRangeRules(offer: StoreConfig['offer']): Generator<FieldRule> {
   const validDay = (day: unknown) => isWhole(day) && day >= 1 && day <= MAX_CADENCE_DAYS;
-  const cadence: readonly [string, string] = ['offer.cadenceDays', `a list with at least one entry and only whole numbers of days from 1 to ${MAX_CADENCE_DAYS}`];
+  const cadence: readonly [string, string] = ['offer.cadenceDays', `a list with offer.defaultCadenceDays and only whole numbers of days from 1 to ${MAX_CADENCE_DAYS}`];
   yield [offer.shippingMinor <= MAX_INT32, 'offer.shippingMinor', minor(0)];
   yield [offer.freeShippingFromMinor <= MAX_INT32, 'offer.freeShippingFromMinor', minor(0)];
   yield [offer.subscriptionRoundingQuantumMinor >= 1, 'offer.subscriptionRoundingQuantumMinor', 'a whole number of minor units from 1'];
@@ -289,7 +289,7 @@ function* purchaseRules(purchase: StoreConfig['purchase']): Generator<FieldRule>
   yield [Boolean(stock.syncRunId.trim()), 'purchase.stock.syncRunId', 'a reference that is not blank'];
   yield [Boolean(tax.legalBasis.trim()) && tax.legalBasis.trim().length <= 200, 'purchase.tax.legalBasis', '1 to 200 characters, not counting blanks at either end'];
   for (const [key, value] of Object.entries(inputs)) {
-    yield [isWhole(value) && value >= 1, `purchase.inputLimits.${key}`, key in inputMaximums
+    yield [isWhole(value) && value >= 1, `purchase.inputLimits.${key}`, Object.hasOwn(inputMaximums, key)
       ? `a whole number from 1 to ${inputMaximums[key as keyof typeof inputMaximums]}` : 'a whole number from 1'];
   }
   yield [slug.test(sandbox.dunningTemplateSlug), 'purchase.sandbox.dunningTemplateSlug', 'lowercase letters, digits and hyphens'];
@@ -424,13 +424,12 @@ export function assertConfig(config: StoreConfig): void {
       `purchase.stock.quantities.${product.sku}`, `a whole number from 0 to ${MAX_INT32}`]]);
     for (const mode of product.permittedPurchaseModes) {
       const amount = estimateOffer(config, mode, [{ sku: product.sku, quantity: 1 }]).lines[0]!.unitMinor;
-      if (isSellable(amount)) continue;
-      // The base price already passed. Repeat the estimate without rounding, then without the discount, to find the input that broke it.
+      if (!outOfRange(amount)) continue;
+      // The base price already passed, so the discount, the rounding or both moved this price out of range.
       const unrounded = estimateOffer({ ...config, offer: { ...offer, subscriptionRoundingQuantumMinor: 1 } }, mode, [{ sku: product.sku, quantity: 1 }]).lines[0]!.unitMinor;
       requireFields('starter_product_invalid', [
-        [!isSellable(unrounded), 'offer.subscriptionRoundingQuantumMinor', `a whole number from 1 to the lowest discounted subscription price. ${product.sku} costs ${unrounded} minor units after the discount`],
-        ['recurring' in product, 'offer.subscriptionDiscountBps', `a lower discount. The current one leaves ${product.sku} without a price`],
-        [false, `${at}.recurring.unitPrice.amountMinor`, minor(1)],
+        [outOfRange(unrounded), 'offer.subscriptionRoundingQuantumMinor', `a whole number from 1 to the lowest discounted subscription price. ${product.sku} costs ${unrounded} minor units after the discount`],
+        [false, 'offer.subscriptionDiscountBps', `a value that keeps every discounted subscription price at or above offer.subscriptionRoundingQuantumMinor, now ${offer.subscriptionRoundingQuantumMinor}. ${product.sku} falls below it`],
       ]);
     }
     seen.add(product.sku);
