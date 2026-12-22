@@ -78,6 +78,17 @@ export async function readRecurringVariants(db: PgQueryExecutor, config: StoreCo
   });
 }
 
+/** The draft writer holds the catalogue lock until commit. Reissuing the same
+ * facts can restore a digest while changing the issued revision. */
+export async function assertRecurringRevisions(db: PgQueryExecutor, config: StoreConfig,
+  pins: readonly (readonly [string, CatalogSkuRevisionRef])[]) {
+  if (!pins.length) return;
+  const variants = await readRecurringVariants(db, config);
+  if (pins.some(([sku, revision]) => !variants.some(item => item.sku === sku && sameRevision(item.revision, revision)))) {
+    throw new Error('starter_quote_refresh_required');
+  }
+}
+
 type Transactions = Pick<PostgresRoleFreeTransactionLane<PgQueryExecutor>, 'run'>;
 export function composeCatalogueStorefront(defaultTransactions: Transactions, readPage = readPostgresCatalogStorefrontPage,
   readCatalogue = starterCatalogue) {
@@ -91,7 +102,7 @@ export function composeCatalogueStorefront(defaultTransactions: Transactions, re
       try { catalogue = readCatalogue(); } catch { /* Unverified metadata carries no public attributes. */ }
       let cursor: CatalogMembershipCursor | null = null, headDigest: string | undefined, count = 0;
       let variants: Awaited<ReturnType<typeof readRecurringVariants>> | undefined;
-      const revisions = new Map<string, string>();
+      const revisions = new Map<string, CatalogSkuRevisionRef>();
       const visited = new Set<string>();
       for (let page = 1; page <= pages; page++) {
         const result = await readPage(transactions, { offerVersion: checkoutSubscriptionOfferVersion, limit: pageSize,
@@ -117,13 +128,13 @@ export function composeCatalogueStorefront(defaultTransactions: Transactions, re
           catch { receipts.set(key, undefined); }
         }
         const candidates = result.products.flatMap(product => product.skus).filter(sku => sku.sell.subscription && sku.price.subscription);
-        const admitted = new Map<string, string>();
+        const admitted = new Map<string, CatalogSkuRevisionRef>();
         if (candidates.length) {
           variants ??= await transactions.run(db => readRecurringVariants(db, config, result.headDigest));
           for (const { skuId, skuCode, skuRevision, minQuantity } of candidates) {
             if (products.has(skuCode) || !variants.some(item => item.variantId === skuId && item.sku === skuCode && item.minQuantity === minQuantity
               && sameRevision(item.revision, skuRevision))) continue;
-            admitted.set(skuCode, skuRevision.digest);
+            admitted.set(skuCode, skuRevision);
           }
         }
         const mapped = readStarterProducts(projectPublishedCatalogOfferPage(result, [...receipts.values()].filter(row => !!row)),

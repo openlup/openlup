@@ -23,9 +23,13 @@ const patterns = [
   // The two upcoming reminders each create two agreements. Run them with the renewal CLI
   // so care and recovery stay within 36 checkout attempts per project in 180 seconds.
   'recovery extension |(?:en|pl): follows |starter renewal CLI separates |captured subscription\\.renewal_upcoming ',
-  'operator operations |returns portal |shipment operations ',
+  // The recurring SKU trial adds checkout creates to care. Keep the two escalation purchases
+  // with the other operator cases so the care host stays under 36 creates in 180 seconds.
+  'operator escalation uses configured recipients |operator operations |returns portal |shipment operations ',
   'payment guidance |account preferences |embedded browser |billing profiles |checkout-expected-total\\.spec\\.ts|selection entry ',
-  'payment retry ',
+  // Portal already uses all 36 checkout attempts per project in 180 seconds.
+  // The shift and handoff purchases bring payment retry to 34 across both locales.
+  'payment retry |portal shift access |portal exception transfer ',
   // The storefront runner's titles; the group installs only the proof file's configuration.
   storefrontPattern,
   // The pending-attempt journeys advance the status re-read's gaps on the page clock where they can, so two groups
@@ -34,8 +38,10 @@ const patterns = [
   // creates 18 and the second 12 across both locales. The first takes every pending-attempt journey the second leaves.
   // The second also holds the subscription reviewed-total journey and its three creates: the group of the one-time
   // reviewed-total and selection-entry journeys has no room left under that admission.
+  // Rescheduling buys two agreements per locale. Its four creates bring group 8 to 19 per project
+  // and would put either care or shipment operations over the limit of 36.
   'pending attempt |pending recreated attempt |payment status before a first attempt ',
-  'pending attempt re-read shows the late settlement |pending attempt after 60 readings |pending attempt loop reading without a token |pending attempt shown twice |subscription checkout refuses a total that moved ',
+  'pending attempt re-read shows the late settlement |pending attempt after 60 readings |pending attempt loop reading without a token |pending attempt shown twice |subscription checkout refuses a total that moved |database subscription care (?:en|pl): reschedule submits the chosen date$',
   catalogueProductsPattern,
 ];
 

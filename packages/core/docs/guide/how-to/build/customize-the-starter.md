@@ -1528,7 +1528,8 @@ under **Bundle administration** for additional variants or other draft fields.
    and price, choose **Add to cart** and complete a one-time demo purchase.
    Keep the order ID and the link with `?sku=` to check withdrawal.
 
-If the second size fails review or publication, reopen the draft and
+You can correct the second size only before **Release without sale** succeeds.
+If review or release fails, reopen the draft and
 choose **Check publication → Correct new size**. Keep the reserved SKU.
 For a duplicate GTIN, verify the barcode and issuer against the packaging.
 Enter the corrected values, choose **Save new size** and review the new
@@ -1720,6 +1721,12 @@ Activate an invited native human administrator through the operator sign-in
 page first. Request a challenge with the invited email, read its token privately
 from the demonstration mailbox, then redeem it in the operator token form.
 The host provides no public operator bootstrap or roster writer.
+Before each shift, open **Diagnostics** in each administrator's own session.
+Verify the principal and check Commerce access for notes and holds separately
+from notification access. Ask the database owner to provision missing entries
+below. Reload and verify the same principal before reopening the order.
+Staff invitations and payment actions require their own host integrations.
+See **Check operator access and stock** in the starter’s customization guide.
 
 From the extracted demonstration application, open the database owner connection;
 never provision rosters through the runtime login:
@@ -1777,6 +1784,25 @@ Commerce row; deleting it clears that attribution and can make a human
 replay rechecks authority. A distributor or a roster row alone cannot authorize
 these administrator commands.
 
+For **Exceptions**, leave the store without an assignment roster if an
+external ticket system owns support cases. To use native assignments instead,
+have the database owner verify two distinct active administrators with the
+query above. Check the store configuration ID and substitute both principal
+UUIDs. This write enables native assignment for the selected store.
+
+```sql
+INSERT INTO public.support_assignment_roster (store_id, lead_id, supervisor_id)
+VALUES ('<configuration-id>', '<duty-lead-id>'::uuid, '<escalation-admin-id>'::uuid);
+```
+
+The native roster supports up to 200 active administrators. To change
+shifts, update the existing row's lead and escalation administrator IDs. Deleting and
+reinserting the row starts a new enrollment with separate assignment history.
+Schedule the **care** pass below. Verify the lead and UTC deadline before
+the first claim. For a lost reply, reopen the case and check the owner and
+history before acting again. See the support exceptions guide in the
+extracted application for transfer, acceptance and recovery steps.
+
 ## Run a bounded background pass
 
 From the application directory, load the recorded project name and set
@@ -1785,7 +1811,7 @@ From the application directory, load the recorded project name and set
 | Command | Work selected |
 | --- | --- |
 | `docker compose --project-name "$PROJECT" exec -T application ./lifecycle renewal --configuration "$CONFIGURATION"` | Drain receipts and post-purchase notices, then attempt a bounded sandbox renewal pass when enabled. |
-| `docker compose --project-name "$PROJECT" exec -T application ./lifecycle care --configuration "$CONFIGURATION"` | Run auto-resume, subscription notices and winback when care is enabled. |
+| `docker compose --project-name "$PROJECT" exec -T application ./lifecycle care --configuration "$CONFIGURATION"` | Check staffed exceptions. Run auto-resume, subscription notices and winback when care is enabled. |
 | `docker compose --project-name "$PROJECT" exec -T application ./lifecycle checkout-recovery --configuration "$CONFIGURATION"` | Reconcile reminders, enqueue eligible waves, expire checkouts and process reminders, initial declines, expiry and cancellation mail. |
 
 For a nondefault local port, add `--port "$OPENLUP_STARTER_PORT"` to `care`

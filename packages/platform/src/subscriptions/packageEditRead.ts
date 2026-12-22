@@ -40,7 +40,7 @@ export function createPostgresPackageEditReadPort(db: SubscriptionQueryExecutor)
 
 /** Rescheduling can change the reviewed cycle without changing the package version or prices. */
 export function bindEditCycle<T extends { quoteHash: string }>(quote: T, row: Record<string, unknown>): T {
-  const quoteHash = createHash("sha256").update(JSON.stringify([quote.quoteHash, row.next_cycle_at])).digest("hex");
+  const quoteHash = createHash("sha256").update(JSON.stringify([quote.quoteHash, row.next_cycle_at, row.edit_window_hours])).digest("hex");
   return { ...quote, quoteHash };
 }
 

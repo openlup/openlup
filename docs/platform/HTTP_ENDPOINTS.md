@@ -118,7 +118,7 @@ The [reference host](../../server/runtime/public-reference/serve.ts) serves thes
 
 ## Starter actions
 
-The registry declares **121** managed actions.
+The registry declares **122** managed actions.
 
 Use POST for the starter paths below. The general admission class comes from the [action registry](../../examples/neutral-store/shared/operation-types.ts). The named handler can impose narrower conditions. With configured data, the starter's [PostgreSQL composition](../../examples/neutral-store/host/native-composition.ts) and [binding witness](../../examples/neutral-store/browser/native-intake-contract.ts) expose the runtime bindings. The [action contract tests](../../examples/neutral-store/test/bindings.test.ts) cover request and response behavior. The [fixture host tests](../../examples/neutral-store/test/fixture-host.test.ts) exercise local scenarios.
 
@@ -196,6 +196,7 @@ Use POST for the starter paths below. The general admission class comes from the
 | `/api/actions/operator.reviewModerate` | Publish or hide an order review | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e-composition.ts) |
 | `/api/actions/operator.partners` | List partner applications | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e-composition.ts) |
 | `/api/actions/operator.partnerTransition` | Move a partner application to another state | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e-composition.ts) |
+| `/api/actions/operator.exceptionsAssign` | Claim a support case, transfer or accept it, or extend its deadline | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.exceptionsList` | Review support exceptions across orders and subscriptions | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.omsListOrders` | List and filter OMS orders | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.omsGetOrderDetail` | Read detailed OMS order view and notes | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |

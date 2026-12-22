@@ -22,14 +22,32 @@ import { MAX_DISCLOSURE_BYTES, ROSCA_DISCLOSURE_VERSION_PREFIX, utf8ByteLength }
 
 type AcceptedQuoteSnapshot = CreateQuoteResponse | CreateExclusiveQuoteResponse;
 
+// Bind store ownership to original checkout evidence, including legacy reservations.
+function starterOrder(source: string) {
+  return `o.metadata#>>'{quoteSnapshot,quote,context,starterRequest}' IS NOT NULL
+      AND (o.metadata#>>'{catalogAdmissionSubmit,ownerNamespace}'=${source} OR
+        (NOT o.metadata ? 'catalogAdmissionSubmit' AND EXISTS (SELECT 1 FROM public.fulfillment_inventory_reservations f
+          WHERE f.purchase_order_id=o.id AND f.source_key=${source})))`;
+}
+
+// A settled first payment can activate a subscription before renewal terms attach.
+// Grouped purchases retain their own per-cadence decisions and refund holds.
+export function singleActivationPending(store: '$1' | '$2' | '$4') {
+  return `(o.status IN ('paid','fulfillment_pending','fulfilled')
+    AND ${starterOrder("('starter-demo:' || " + store + "::text)")}
+    AND EXISTS (SELECT FROM public.subscription_activations a
+      JOIN public.commerce_settlement_intents i ON i.order_id=a.order_id AND i.status='settled'
+      LEFT JOIN public.subscription_renewal_terms t ON t.subscription_id=a.subscription_id
+      WHERE a.order_id=o.id AND a.client_id=o.client_id AND a.state IN ('provisional','active')
+        AND t.subscription_id IS NULL)
+    AND NOT EXISTS (SELECT FROM public.subscription_purchase_group_links(o.id,NULL)))`;
+}
+
 // This snapshot describes requests and renewal exceptions. It grants no authority to retry or refund.
 export async function orderEvidence(db: Pool, config: StoreConfig, orderRef: string) {
   const { rows } = await db.query(`WITH target AS (
     SELECT o.id,o.client_id,o.currency_code FROM public.commerce_orders o WHERE o.id=$1
-      AND o.metadata#>>'{quoteSnapshot,quote,context,starterRequest}' IS NOT NULL
-      AND (o.metadata#>>'{catalogAdmissionSubmit,ownerNamespace}'=$2 OR
-        (NOT o.metadata ? 'catalogAdmissionSubmit' AND EXISTS (SELECT 1 FROM public.fulfillment_inventory_reservations f
-          WHERE f.purchase_order_id=o.id AND f.source_key=$2)))
+      AND ${starterOrder('$2')}
     ), linked AS (
       SELECT a.subscription_id FROM target t JOIN public.subscription_activations a ON a.order_id=t.id AND a.client_id=t.client_id
       UNION SELECT g.subscription_id FROM target t CROSS JOIN LATERAL public.subscription_purchase_group_links(t.id,NULL) g
@@ -192,19 +210,19 @@ export function hasOriginalCardReview(snapshot: AcceptedQuoteSnapshot): boolean 
 
 // The caller has already authorized the paid order. Keep the token response
 // minimal and never return quote metadata, customer details or payment data.
-export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string, projection: 'receipt' | 'order' | 'oms' = 'receipt') {
+export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string, projection: 'receipt' | 'order' | 'oms' = 'receipt', storeId?: string) {
   const operatorDetail = projection !== 'receipt';
   const full = projection === 'oms';
-  const { rows: [order] } = await db.query(`SELECT (
+  const pending = storeId ? singleActivationPending('$2') + ' AS single_pending' : `(
       SELECT a.id FROM public.subscription_activations a
       LEFT JOIN public.subscription_renewal_terms t ON t.subscription_id=a.subscription_id
       WHERE a.order_id=o.id AND a.state IN ('provisional','active') AND t.subscription_id IS NULL
-    ) AS id, o.metadata#>'{quoteSnapshot,quote}' AS quote,
-      EXISTS (SELECT 1 FROM public.subscription_purchase_group_links(o.id,NULL) g WHERE g.order_id=o.id
-        AND g.status IN ('pending','refund_required')) AS group_pending
+    ) AS id, EXISTS (SELECT 1 FROM public.subscription_purchase_group_links(o.id,NULL) g WHERE g.order_id=o.id
+        AND g.status IN ('pending','refund_required')) AS group_pending`;
+  const { rows: [order] } = await db.query(`SELECT ${pending}, o.metadata#>'{quoteSnapshot,quote}' AS quote
       ${operatorDetail ? ', public.payment_order_refunds(o.id) AS refunds' : ''}
       ${full ? ', public.payment_order_refund_balance(o.id) AS balance' : ''}
-    FROM public.commerce_orders o WHERE o.id=$1::uuid`, [orderRef]);
+    FROM public.commerce_orders o WHERE o.id=$1::uuid`, storeId ? [orderRef, storeId] : [orderRef]);
   const quote = order?.quote;
   const allocations = full && isRecord(quote) && isRecord(quote.context) && quote.context.bundleAllocations;
   const { purchaseLines } = purchaseReceipt(quote);
@@ -213,7 +231,7 @@ export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string, 
       ? [{ lineKey: part.lineKey, bundleLineKey: part.bundleLineKey, bundleIndex: part.bundleIndex, bundleCode: part.bundleCode }]
       : []) : [];
   return {
-    ...(order?.id || order?.group_pending ? { activationPending: true as const } : {}),
+    ...(order?.single_pending || order?.id || order?.group_pending ? { activationPending: true as const } : {}),
     ...(full && order?.balance ? { refundBalance: order.balance } : {}),
     ...(operatorDetail && Array.isArray(order?.refunds) ? { refunds: order.refunds } : {}),
     ...(purchaseLines ? { purchaseLines } : {}),
@@ -223,12 +241,18 @@ export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string, 
 
 // Both operator reads describe the same accepted purchase. No token, quote or provider payload crosses this boundary.
 export async function operatorPurchaseFacts(
-  db: NativeCheckoutQuery, order: { orderId: string; status: string }, projection: 'order' | 'oms' = 'oms',
+  db: NativeCheckoutQuery, order: { orderId: string; status: string }, projection: 'order' | 'oms' = 'oms', storeId?: string,
 ) {
   if (!['paid', 'fulfillment_pending', 'fulfilled', 'refunded'].includes(order.status)) return {};
-  const { purchaseLines, bundleComponents, refunds, refundBalance } = await paidOrderState(db, order.orderId, projection);
-  return { ...(purchaseLines ? { purchaseLines } : {}), ...(bundleComponents ? { bundleComponents } : {}),
-    ...(refunds ? { refunds } : {}), ...(refundBalance ? { refundBalance } : {}) };
+  const { purchaseLines, bundleComponents, refunds, refundBalance, activationPending } =
+    await paidOrderState(db, order.orderId, projection, storeId);
+  return {
+    ...(purchaseLines ? { purchaseLines } : {}),
+    ...(bundleComponents ? { bundleComponents } : {}),
+    ...(refunds ? { refunds } : {}),
+    ...(refundBalance ? { refundBalance } : {}),
+    ...(activationPending ? { activationPending } : {}),
+  };
 }
 
 type GapRow = {
@@ -270,10 +294,7 @@ export async function listPaidActivationGaps(db: Pool, config: StoreConfig, curs
     WHERE o.status IN ('paid','fulfillment_pending','fulfilled') AND a.state IN ('provisional','active')
       AND (t.subscription_id IS NULL OR pending.groups IS NOT NULL)
       AND ($2::numeric IS NULL OR (coalesce(extract(epoch FROM i.settled_at),'Infinity'::numeric),o.id) > ($2::numeric,$3::uuid))
-      AND o.metadata#>>'{quoteSnapshot,quote,context,starterRequest}' IS NOT NULL
-      AND (o.metadata#>>'{catalogAdmissionSubmit,ownerNamespace}'=$1 OR
-        (NOT o.metadata ? 'catalogAdmissionSubmit' AND EXISTS (SELECT 1 FROM public.fulfillment_inventory_reservations f
-          WHERE f.purchase_order_id=o.id AND f.source_key=$1)))
+      AND ${starterOrder('$1')}
     ORDER BY coalesce(extract(epoch FROM i.settled_at),'Infinity'::numeric),o.id LIMIT 101`,
   [`starter-demo:${config.id}`, position?.[1] ?? null, position?.[2] ?? null, mixedPaymentScope(config) ?? null]);
   const last = rows.length > 100 ? rows[99] : undefined;
@@ -347,10 +368,7 @@ export async function preparePaidActivation(db: Pool, config: StoreConfig, order
         AND o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'='offline_card')
         OR (i.channel_key=o.metadata#>>'{quoteSnapshot,quote,context,paymentScope,channelKey}'
           AND i.channel_key=o.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}'))
-      AND o.metadata#>>'{quoteSnapshot,quote,context,starterRequest}' IS NOT NULL
-      AND (o.metadata#>>'{catalogAdmissionSubmit,ownerNamespace}'=$2 OR
-        (NOT o.metadata ? 'catalogAdmissionSubmit' AND EXISTS (SELECT 1 FROM public.fulfillment_inventory_reservations f
-          WHERE f.purchase_order_id=o.id AND f.source_key=$2)))`, [orderRef, stockSourceKey]);
+      AND ${starterOrder('$2')}`, [orderRef, stockSourceKey]);
   const order = rows[0];
   if (rows.length !== 1 || !order?.quote || !isAcceptedSubscriptionPurchase(order.quote)) return null;
   const accepted = {

@@ -366,7 +366,7 @@ BEGIN
   DELETE FROM public.clients
    WHERE id = 'd1000000-0000-4000-8000-000000000001';
   UPDATE public.subscription_delivery_alignment_control
-     SET mode = 'off'
+     SET mode = 'auto_align'
    WHERE singleton;
 END
 $do$;

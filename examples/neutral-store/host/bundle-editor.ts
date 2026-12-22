@@ -16,12 +16,19 @@ interface Template {
   linePricing: { unitAmountMinor: number; quoteLine: { variantId?: string; title?: string } }[];
 }
 
+type Allocation = Template['bundleAllocations'][number];
+
+// Reactivation can keep the code and bundle ID while changing the terms admitted by the edit writer.
+export function sameBundleVersion(prior: Allocation, current: Pick<Allocation, 'bundleId' | 'priceId' | 'revision'>) {
+  return prior.bundleId === current.bundleId && prior.revision === current.revision && prior.priceId === current.priceId;
+}
+
 // The accepted physical lines, not today's storefront cards, describe the existing package.
 // Aggregate split pennies within one instance. All copies share the same selection.
 export function packageFromTemplate(template: Template, editable: string[], currency: string, configurable: string[] = editable) {
   const allocations = new Map(template.bundleAllocations.map(part => [part.lineKey, part]));
   const bundles: NonNullable<EditorSubscription['bundles']> = [];
-  const bundleIds = new Map<string, string>();
+  const bundleRefs = new Map<string, Allocation>();
   const cart: PurchaseSelection = { ...template.purchaseSelection, lines: [] };
   let subtotal = 0;
   const lines = template.purchaseSelection.lines.map((line, sortOrder) => {
@@ -34,7 +41,7 @@ export function packageFromTemplate(template: Template, editable: string[], curr
       let parent = bundles.find(item => item.lineKey === part.bundleLineKey);
       if (!parent) {
         parent = { lineKey: part.bundleLineKey, code: part.bundleCode, quantity: 0, choices: [], editable: editable.includes(part.bundleId) };
-        bundleIds.set(part.bundleLineKey, part.bundleId);
+        bundleRefs.set(part.bundleLineKey, part);
         bundles.push(parent);
       }
       parent.quantity = Math.max(parent.quantity, part.bundleIndex);
@@ -50,10 +57,10 @@ export function packageFromTemplate(template: Template, editable: string[], curr
       lineSubtotal: { currency, amountMinor: unitAmountMinor * quantity } };
   });
   for (const { lineKey, code, quantity, choices } of bundles) {
-    const part = template.bundleAllocations.find(item => item.bundleLineKey === lineKey)!;
+    const part = bundleRefs.get(lineKey)!;
     cart.lines.push({ lineKey, mode: 'subscription', quantity, bundle: { code, ...(configurable.includes(part.bundleId) ? { choices } : {}) } });
   }
-  return { cart, bundles, bundleIds, lines, subtotal };
+  return { cart, bundles, bundleRefs, lines, subtotal };
 }
 
 /** Only after account ownership has been checked. */
@@ -122,6 +129,11 @@ export async function editBundle(db: SubscriptionQueryExecutor, context: ActionC
     { ...context, config: servicing,
       bundleEdit: { action, subscriptionId, expectedTemplateVersion, bundleLineKey, nextCycleAt: state.nextCycleAt } });
   const { quote } = observed.snapshot;
+  for (const [key, prior] of pkg.bundleRefs) {
+    if (!config.offer.bundleOffers?.some(card => card.nativeVersions?.includes(prior.bundleCode))) continue;
+    const current = (quote.context as Partial<Template>)?.bundleAllocations?.find(part => part.bundleLineKey === key);
+    if (!current || !sameBundleVersion(prior, current)) throw new Error('subscription_edit_bundle_not_allowed');
+  }
   if (!observed.token || pkg.netFixed !== (quote.taxIncluded === false)) throw new Error('subscription_edit_price_context_missing');
   // A net-fixed substitution reviews only the agreed amount before destination tax.
   // Never authorize a repriced box or reuse tax from a prior delivery.

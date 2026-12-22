@@ -6,7 +6,7 @@ import { env as processEnvironment } from "node:process";
 import { pathToFileURL } from "node:url";
 
 import { checkHostToolchain, git } from "./preflight/exec.ts";
-import { areaPreflight, defaultPreflight, fastPreflight } from "./preflight/modes.ts";
+import { areaPreflight, checkPreflight, defaultPreflight, fastPreflight } from "./preflight/modes.ts";
 import { print, printTimings, runTimedCheck, type CheckTiming } from "./preflight/types.ts";
 
 export {
@@ -27,6 +27,7 @@ export {
   extractFailedVitestFiles,
   hostedTestsVerdict,
   narrowAffectedRootFiles,
+  relatedTests,
   separateTestFiles,
   skippedCases,
   testDiscoveryVerdict,
@@ -58,6 +59,7 @@ export {
 } from "./preflight/inventory.ts";
 export {
   formatCheckLine,
+  formatFailureDigest,
   type AddedLine,
   type Change,
   type CheckResult,
@@ -66,10 +68,11 @@ export {
 } from "./preflight/types.ts";
 
 const PREFLIGHT_HELP = `Usage:
-  node --experimental-strip-types scripts/preflight.ts [--fast | --area | --affected [--full-affected]]
+  node --experimental-strip-types scripts/preflight.ts [--check | --fast | --area | --affected [--full-affected]]
   node --experimental-strip-types scripts/preflight.ts --help
 
 Options:
+  --check          Fast edit-time inner loop (incremental build, cached eslint, ast-grep scan, depth-1 unit tests)
   --fast           Run the fast readiness gate on a clean committed checkout
   --area           Run ESLint, migration manifest, area tooling guards, and SQL admission
   --affected       Include affected and repository-wide tests (budget-capped) and publication policy check
@@ -82,12 +85,17 @@ export async function main(now: Date, args: readonly string[] = []): Promise<num
     return 0;
   }
   const started = performance.now();
+  const check = args.includes("--check");
   const fast = args.includes("--fast");
   const area = args.includes("--area");
   const affected = args.includes("--affected");
   const fullAffected = args.includes("--full-affected");
   if ((fast && area) || (fast && affected) || (area && affected)) {
     console.error("preflight: --fast, --area, and --affected are mutually exclusive");
+    return 2;
+  }
+  if (check && (fast || area || affected)) {
+    console.error("preflight: --check cannot be combined with --fast, --area, or --affected");
     return 2;
   }
   if (fullAffected && !affected) {
@@ -107,6 +115,7 @@ export async function main(now: Date, args: readonly string[] = []): Promise<num
       if (fast) console.log(JSON.stringify({ preflight: "fast", result: "fail", head: git(["rev-parse", "HEAD"], "stdout").trim(), failed: ["toolchain"] }));
       return 1;
     }
+    if (check) return await checkPreflight(started, timings, toolchain);
     if (fast) return await fastPreflight(now, started, timings);
     if (area) return await areaPreflight(started, timings, toolchain);
     return await defaultPreflight(now, started, timings, toolchain, affected, fullAffected);

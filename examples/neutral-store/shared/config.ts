@@ -41,12 +41,16 @@ export type PurchaseMode = 'one_time' | 'subscription';
 
 export interface BundleCard {
   code: string;
+  /** A native choice card follows the sole active member of this explicit set of codes. */
+  nativeVersions?: readonly string[];
   title: Localized;
   permittedPurchaseModes: readonly PurchaseMode[];
   /** A fixed composition or groups of alternatives. Native pricing and availability always come from the server. */
   contents: readonly { sku: string; quantity: number }[] | {
     groups: readonly { quantity: number; skus: readonly string[] }[];
     pricing: 'fixed' | 'sum';
+    /** Maximum per SKU in one set, supplied by the active native composition. */
+    limits?: Readonly<Record<string, number>>;
   };
   /** Optional price for the scripted preview only. Ignored by native checkout. */
   fixtureTargetMinor?: number;
@@ -354,6 +358,15 @@ export function assertConfig(config: StoreConfig): void {
       || skus.length !== new Set(skus).size || skus.some(sku => !seen.has(sku))
       || (card.fixtureTargetMinor !== undefined && (!Number.isSafeInteger(card.fixtureTargetMinor) || card.fixtureTargetMinor < 1))) {
       throw starterDiagnostic('starter_product_invalid');
+    }
+    const versions = card.nativeVersions;
+    if (versions !== undefined) {
+      if (!Array.isArray(versions) || !versions.length || !('groups' in card.contents)
+        || offer.purchaseSelectionVersion !== 2 || purchase.taxBasis === 'tax_exclusive'
+        || config.features.acquisition || config.quote.acquisition.enabled
+        || versions.some(code => typeof code !== 'string' || !/^[A-Za-z0-9._:-]{1,120}$/.test(code) || cards.has(code))
+        || new Set(versions).size !== versions.length) throw starterDiagnostic('starter_product_invalid');
+      for (const code of versions) cards.add(code);
     }
     cards.add(card.code);
   }

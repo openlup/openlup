@@ -3,10 +3,12 @@
 // every shipped pgTAP test with pg_prove inside that container. No Supabase CLI,
 // linked project, remote database, application seed or stored credential is used.
 import { createHash, randomBytes } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { availableParallelism } from "node:os";
+import { dirname, join, posix, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
+import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 
 import packagePins from "../config/ci-postgres-packages.json" with { type: "json" };
@@ -22,6 +24,28 @@ const debsInContainer = "/work/debs";
 // Disposable test-only login that dblink tests and pg_prove use; not a stored credential.
 const testPassword = "postgres";
 const DOWNLOAD_TIMEOUT_MS = 60_000;
+const MAX_PGTAP_JOBS = 8;
+
+/**
+ * Shipped pgTAP tests that require the primary `postgres` database (e.g., `pg_cron`
+ * is bound to `cron.database_name=postgres`) or mutate cluster-global catalog objects
+ * (`CREATE ROLE`). They always execute serially on `postgres`, never on cloned shards.
+ */
+export const PGTAP_SERIAL_TESTS = Object.freeze([
+  "magic_link_limiter_execute_boundary_test.sql",
+  "unschedule_retired_dhl_tracking_cron_test.sql",
+  "unschedule_retired_legacy_email_crons_test.sql",
+]);
+const PGTAP_SERIAL_TEST_SET = new Set(PGTAP_SERIAL_TESTS);
+
+// Fail-safe detector so newly added pg_cron or cluster-global SQL tests automatically
+// route to serial execution on `postgres` even before being added to PGTAP_SERIAL_TESTS.
+const CLUSTER_GLOBAL_SQL_PATTERN = /\bcron\.(?:job|job_run_details|schedule|schedule_in_database|unschedule|alter_job)\b|\bCREATE\s+EXTENSION\b[^;]*\bpg_cron\b|\b(?:CREATE|ALTER|DROP)\s+(?:ROLE|USER|DATABASE|TABLESPACE)\b|\bALTER\s+SYSTEM\b|\bdbname\s*=\s*['"]?postgres\b/iu;
+
+export function requiresSerialDatabase(sqlContent) {
+  const withoutLineComments = sqlContent.replace(/--[^\r\n]*/gu, "");
+  return CLUSTER_GLOBAL_SQL_PATTERN.test(withoutLineComments);
+}
 
 // Bind replay to committed bytes before starting any disposable service.
 export function readManagedMigrationChain(checkout) {
@@ -57,6 +81,127 @@ export const INITDB_ARGS = "--auth-local=trust --auth-host=scram-sha-256 --local
 /** The argv the retired Supabase CLI 2.122.0 lane used for `test db --debug`; `--verbose` keeps every assertion in the log. */
 export function pgProveArgs(directory) {
   return ["pg_prove", "--ext", ".pg", "--ext", ".sql", "-r", directory, "--verbose"];
+}
+
+/** Explicit file-list argv used by parallel shard workers and the serial `postgres` phase. */
+export function pgProveFilesArgs(files) {
+  return ["pg_prove", "--verbose", ...files];
+}
+
+export function resolvePgtapJobs(env = processEnvironment, cpus = availableParallelism()) {
+  const raw = env.OPENLUP_PGTAP_JOBS;
+  if (raw !== undefined && raw !== "") {
+    if (!/^\d+$/u.test(raw)) {
+      throw new Error(`OPENLUP_PGTAP_JOBS must be an integer between 1 and ${MAX_PGTAP_JOBS}, received: ${raw}`);
+    }
+    const parsed = Number(raw);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_PGTAP_JOBS) {
+      throw new Error(`OPENLUP_PGTAP_JOBS must be an integer between 1 and ${MAX_PGTAP_JOBS}, received: ${raw}`);
+    }
+    return parsed;
+  }
+  if (env.CI === "true") return 2;
+  return Math.min(4, Math.max(2, Math.floor(cpus / 2)));
+}
+
+export function discoverPgtapTestFiles(directory) {
+  const files = [];
+  const walk = (currentDir, prefix) => {
+    const entries = readdirSync(currentDir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      const rel = prefix ? posix.join(prefix, entry.name) : entry.name;
+      const full = join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full, rel);
+      } else if (entry.isFile() && (entry.name.endsWith(".sql") || entry.name.endsWith(".pg"))) {
+        files.push(rel);
+      }
+    }
+  };
+  walk(directory, "");
+  return files;
+}
+
+/**
+ * Deterministically partitions discovered pgTAP files into serial (`postgres`)
+ * and parallel template-clone shards, asserting exact completeness (zero missing
+ * and zero duplicates).
+ */
+export function partitionPgtapTests(
+  files,
+  jobs,
+  { serialSet = PGTAP_SERIAL_TEST_SET, contentByFile = new Map(), sizeByFile = new Map() } = {},
+) {
+  const unique = [...new Set(files)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  if (unique.length !== files.length) {
+    throw new Error("Duplicate pgTAP test path discovered.");
+  }
+
+  const serial = [];
+  const parallelizable = [];
+  for (const file of unique) {
+    const content = contentByFile.get(file);
+    if (serialSet.has(file) || (typeof content === "string" && requiresSerialDatabase(content))) {
+      serial.push(file);
+    } else {
+      parallelizable.push(file);
+    }
+  }
+
+  if (jobs <= 1 || parallelizable.length <= 1) {
+    return { mode: "serial", total: unique.length, serial: unique, shards: [] };
+  }
+
+  const shardCount = Math.min(jobs, parallelizable.length);
+  const buckets = Array.from({ length: shardCount }, (_, index) => ({
+    database: `pgtap_shard_${index + 1}`,
+    weight: 0,
+    files: [],
+  }));
+
+  // LPT bin-packing by SQL file size (byte length) keeps shard execution balanced.
+  const ordered = [...parallelizable].sort((a, b) => {
+    const diff = (sizeByFile.get(b) ?? 1) - (sizeByFile.get(a) ?? 1);
+    return diff !== 0 ? diff : (a < b ? -1 : a > b ? 1 : 0);
+  });
+  for (const file of ordered) {
+    let best = 0;
+    for (let i = 1; i < buckets.length; i++) {
+      if (buckets[i].weight < buckets[best].weight) best = i;
+    }
+    buckets[best].files.push(file);
+    buckets[best].weight += sizeByFile.get(file) ?? 1;
+  }
+
+  for (const bucket of buckets) {
+    bucket.files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  }
+
+  // Exact completeness invariant: serial + sum(shards) === total with zero duplicates or gaps.
+  const scheduled = [...serial, ...buckets.flatMap((bucket) => bucket.files)];
+  const scheduledSet = new Set(scheduled);
+  if (scheduled.length !== unique.length || scheduledSet.size !== unique.length || unique.some((file) => !scheduledSet.has(file))) {
+    throw new Error(`pgTAP partition completeness invariant failed: scheduled ${scheduled.length} of ${unique.length} test files.`);
+  }
+
+  return {
+    mode: "parallel",
+    total: unique.length,
+    serial,
+    shards: buckets.map(({ database, files: shardFiles }) => ({ database, files: shardFiles })),
+  };
+}
+
+export function cloneShardDatabasesSql(shards, templateDatabase = "pgtap_template") {
+  if (!/^[a-z_][a-z0-9_]*$/u.test(templateDatabase)) {
+    throw new Error(`Invalid pgTAP template database name: ${templateDatabase}`);
+  }
+  return shards.map(({ database }) => {
+    if (!/^pgtap_shard_\d+$/u.test(database)) {
+      throw new Error(`Invalid pgTAP shard database name: ${database}`);
+    }
+    return `CREATE DATABASE ${database} WITH TEMPLATE ${templateDatabase} OWNER postgres STRATEGY FILE_COPY;`;
+  }).join("\n");
 }
 
 export function parseArguments(argv) {
@@ -119,8 +264,30 @@ export async function ensurePackages(files, cache, fetcher = fetch) {
   return files.map(file => file.name);
 }
 
+/**
+ * Remove the `pg_cron` extension + `cron` schema grants from the managed-compat
+ * adapter when replaying into `pgtap_template` (non-`postgres` DB), because
+ * `pg_cron` enforces `current_database() = cron.database_name` (`postgres`).
+ * The primary `postgres` database still replays the full unmodified adapter.
+ */
+export function adapterSqlForTemplateDb(adapterSql, templateDatabase = "pgtap_template") {
+  if (!/^[a-z_][a-z0-9_]*$/u.test(templateDatabase)) {
+    throw new Error(`Invalid pgTAP template database name: ${templateDatabase}`);
+  }
+  const rewritten = adapterSql
+    .replace("ALTER DATABASE postgres OWNER TO postgres;", `ALTER DATABASE ${templateDatabase} OWNER TO postgres;`)
+    .replace(
+      /SET ROLE supabase_admin;\r?\nCREATE EXTENSION IF NOT EXISTS pg_cron;\r?\nRESET ROLE;[\s\S]*?ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA cron GRANT ALL ON FUNCTIONS TO postgres WITH GRANT OPTION;\r?\n/u,
+      "",
+    );
+  if (/\bCREATE\s+EXTENSION\b[^;]*\bpg_cron\b/iu.test(rewritten)) {
+    throw new Error("adapterSqlForTemplateDb failed to strip pg_cron extension block for template database replay.");
+  }
+  return rewritten;
+}
+
 /** The transactional replay: adapter, shared prerequisites, default-ACL discipline, the chain, test extensions. */
-export function replaySql({ adapter, prereqs, migrations }) {
+export function replaySql({ adapter, prereqs, migrations, includePgCron = true, includeClusterRoles = true }) {
   // A schema-only dump carries explicit ACLs. The managed defaults the adapter
   // reproduces must not hand browser roles privileges the shipped baseline does
   // not grant, so revoke them before creating objects.
@@ -131,15 +298,18 @@ export function replaySql({ adapter, prereqs, migrations }) {
       ),
     ),
   ).join("\n");
+  const extensions = includePgCron
+    ? "RESET ROLE; SET ROLE supabase_admin; CREATE EXTENSION IF NOT EXISTS pg_cron; CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;"
+    : "RESET ROLE; SET ROLE supabase_admin; CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;";
   return [
     adapter,
-    `ALTER ROLE postgres PASSWORD '${testPassword}';`,
+    ...(includeClusterRoles ? [`ALTER ROLE postgres PASSWORD '${testPassword}';`] : []),
     // Replay as the managed superuser identity supabase_admin, as on the managed host.
     "SET ROLE supabase_admin;",
     prereqs,
     defaults, "SET ROLE postgres;",
     ...migrations.map(({ contents }) => contents),
-    "RESET ROLE; SET ROLE supabase_admin; CREATE EXTENSION IF NOT EXISTS pg_cron; CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;",
+    extensions,
     // Role-taking tests still need the assertion helpers. Grant only members
     // of the test extension, never application functions or whole schemas.
     `DO $$ DECLARE fn regprocedure; BEGIN
@@ -165,6 +335,32 @@ function must(command, args, options) {
   return result.stdout;
 }
 
+function runAsync(command, args, { input } = {}) {
+  return new Promise((resolveRun, rejectRun) => {
+    const child = spawn(command, args, { cwd: root, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+    const outDecoder = new StringDecoder("utf8");
+    const errDecoder = new StringDecoder("utf8");
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", (chunk) => {
+      stdout += typeof chunk === "string" ? chunk : outDecoder.write(chunk);
+    });
+    child.stderr?.on("data", (chunk) => {
+      stderr += typeof chunk === "string" ? chunk : errDecoder.write(chunk);
+    });
+    child.on("error", rejectRun);
+    if (input !== undefined && child.stdin) {
+      child.stdin.on("error", () => {});
+      child.stdin.end(input);
+    }
+    child.on("close", (code, signal) => {
+      stdout += outDecoder.end();
+      stderr += errDecoder.end();
+      resolveRun({ status: code ?? (signal ? 1 : 0), stdout, stderr });
+    });
+  });
+}
+
 function dockerArchitecture() {
   const machine = must("docker", ["info", "--format", "{{.Architecture}}"]).trim();
   const architecture = { x86_64: "amd64", amd64: "amd64", aarch64: "arm64", arm64: "arm64" }[machine];
@@ -172,8 +368,16 @@ function dockerArchitecture() {
   return architecture;
 }
 
+function joinOutputChunks(chunks) {
+  return chunks
+    .filter((chunk) => chunk.length > 0)
+    .map((chunk) => (chunk.endsWith("\n") ? chunk : `${chunk}\n`))
+    .join("");
+}
+
 async function main() {
   const options = parseArguments(process.argv.slice(2));
+  const jobs = resolvePgtapJobs(processEnvironment);
   const started = performance.now();
   const elapsed = () => `${Math.round((performance.now() - started) / 1000)}s`;
   const migrations = readManagedMigrationChain(root);
@@ -185,8 +389,18 @@ async function main() {
   const image = await pullWithRetry(readCiImage(packagePins.image));
   console.log(`Pinned image ${image}; packages ${debs.join(", ")} (${elapsed()})`);
   // Tests and the replayed chain's .inc includes, mounted read-only; pg_prove discovers .sql/.pg, never .inc.
-  cpSync(join(root, "supabase/tests"), join(directory, "tests"), { recursive: true });
-  for (const { name, contents } of migrations) writeFileSync(join(directory, "tests", `${name}.inc`), contents);
+  const stagedTestsDir = join(directory, "tests");
+  cpSync(join(root, "supabase/tests"), stagedTestsDir, { recursive: true });
+  const discoveredTests = discoverPgtapTestFiles(stagedTestsDir);
+  const contentByFile = new Map();
+  const sizeByFile = new Map();
+  for (const relPath of discoveredTests) {
+    const raw = readFileSync(join(stagedTestsDir, relPath), "utf8");
+    contentByFile.set(relPath, raw);
+    sizeByFile.set(relPath, Buffer.byteLength(raw));
+  }
+  const plan = partitionPgtapTests(discoveredTests, jobs, { contentByFile, sizeByFile });
+  for (const { name, contents } of migrations) writeFileSync(join(stagedTestsDir, `${name}.inc`), contents);
   mkdirSync(join(directory, "debs"));
   for (const name of debs) cpSync(join(cache, name), join(directory, "debs", name));
 
@@ -197,7 +411,7 @@ async function main() {
   try {
     must("docker", ["run", "-d", "--name", container, ...disposableLabelArgs(),
       "--tmpfs", "/var/lib/postgresql/data", "--pull=never",
-      "-v", `${join(directory, "debs")}:${debsInContainer}:ro`, "-v", `${join(directory, "tests")}:${testsInContainer}:ro`,
+      "-v", `${join(directory, "debs")}:${debsInContainer}:ro`, "-v", `${stagedTestsDir}:${testsInContainer}:ro`,
       "-e", "POSTGRES_USER=ci_bootstrap", "-e", `POSTGRES_PASSWORD=${bootstrapPassword}`, "-e", "POSTGRES_DB=postgres",
       "-e", `POSTGRES_INITDB_ARGS=${INITDB_ARGS}`,
       "--entrypoint", "bash", image, "-c",
@@ -216,36 +430,129 @@ async function main() {
     if (!ready) throw new Error(`stock PostgreSQL did not become ready:\n${run("docker", ["logs", "--tail", "40", container]).stderr}`);
     console.log(`Stock PostgreSQL ready (${elapsed()})`);
 
+    const adapterSql = readFileSync(adapterPath, "utf8");
+    const prereqsSql = readFileSync(join(root, "scripts/public-reference/subscription-prereqs.sql"), "utf8");
     const sql = replaySql({
-      adapter: readFileSync(adapterPath, "utf8"),
-      prereqs: readFileSync(join(root, "scripts/public-reference/subscription-prereqs.sql"), "utf8"),
+      adapter: adapterSql,
+      prereqs: prereqsSql,
       migrations,
     });
+    // Always replay the unmodified primary `postgres` database first and capture
+    // pre-sabotage catalog/environment parity before any optional sabotage or cloning.
     must("docker", ["exec", "-i", container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "ci_bootstrap", "-d", "postgres", "-1"], { input: sql });
     console.log(`Adapter and managed baseline replayed transactionally (${elapsed()})`);
     writeFileSync(join(scratch, "snapshot.json"), JSON.stringify(captureRows(container, CATALOG_SNAPSHOT_SQL, { docker: (args, options) => run("docker", args, options) }), null, 1));
     writeFileSync(join(scratch, "fingerprint.json"), JSON.stringify(captureRows(container, ENVIRONMENT_FINGERPRINT_SQL, { docker: (args, options) => run("docker", args, options) }), null, 1));
 
+    const sabotage = options.sabotage ? sabotageSql(options.sabotage) : "";
     let provePassword = testPassword;
-    if (options.sabotage) {
-      console.log(`Applying local sabotage ${options.sabotage}`);
-      const sabotage = sabotageSql(options.sabotage);
-      if (sabotage) must("docker", ["exec", "-i", container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "ci_bootstrap", "-d", "postgres"], { input: sabotage });
-      if (options.sabotage === "wrong-dblink-password") {
-        provePassword = randomBytes(9).toString("hex");
-        must("docker", ["exec", "-i", container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "ci_bootstrap", "-d", "postgres"], { input: `ALTER ROLE postgres PASSWORD '${provePassword}';` });
+
+    if (plan.mode === "serial") {
+      if (options.sabotage) {
+        console.log(`Applying local sabotage ${options.sabotage}`);
+        if (sabotage) must("docker", ["exec", "-i", container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "ci_bootstrap", "-d", "postgres"], { input: sabotage });
+        if (options.sabotage === "wrong-dblink-password") {
+          provePassword = randomBytes(9).toString("hex");
+          must("docker", ["exec", "-i", container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "ci_bootstrap", "-d", "postgres"], { input: `ALTER ROLE postgres PASSWORD '${provePassword}';` });
+        }
       }
+
+      console.log(`Running every shipped pgTAP test (${elapsed()})`);
+      const result = run("docker", ["exec", "-w", testsInContainer,
+        "-e", "PGHOST=127.0.0.1", "-e", "PGPORT=5432", "-e", "PGUSER=postgres", "-e", `PGPASSWORD=${provePassword}`, "-e", "PGDATABASE=postgres",
+        container, ...pgProveArgs(testsInContainer)]);
+      writeFileSync(join(scratch, "tap.log"), result.stdout);
+      writeFileSync(join(scratch, "latest.log"), `${result.stdout}\n${result.stderr}`);
+      process.stdout.write(result.stdout);
+      process.stderr.write(result.stderr);
+      status = result.status ?? 1;
+      console.log(`pg_prove exit ${status} (${elapsed()}); TAP in ${join(scratch, "tap.log")}`);
+    } else {
+      // pg_cron's background launcher holds an active connection on `postgres`, so
+      // `CREATE DATABASE ... WITH TEMPLATE postgres` cannot clone it directly.
+      // Replay once into an unattached `pgtap_template` database (after `postgres`
+      // replay and pre-sabotage capture), apply any sabotage to both databases,
+      // clone `N` shard DBs via `STRATEGY FILE_COPY`, run shards concurrently, and
+      // then run `plan.serial` strictly after all shards finish for cluster-global isolation.
+      must("docker", ["exec", "-i", container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "ci_bootstrap", "-d", "template1"], {
+        input: "CREATE DATABASE pgtap_template;",
+      });
+      const templateSql = replaySql({
+        adapter: adapterSqlForTemplateDb(adapterSql),
+        prereqs: prereqsSql,
+        migrations,
+        includePgCron: false,
+        includeClusterRoles: false,
+      });
+      must("docker", ["exec", "-i", container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "ci_bootstrap", "-d", "pgtap_template", "-1"], { input: templateSql });
+      console.log(`Template baseline replayed transactionally (${elapsed()})`);
+
+      if (options.sabotage) {
+        console.log(`Applying local sabotage ${options.sabotage}`);
+        if (sabotage) {
+          must("docker", ["exec", "-i", container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "ci_bootstrap", "-d", "postgres"], { input: sabotage });
+          must("docker", ["exec", "-i", container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "ci_bootstrap", "-d", "pgtap_template"], { input: sabotage });
+        }
+        if (options.sabotage === "wrong-dblink-password") {
+          provePassword = randomBytes(9).toString("hex");
+          must("docker", ["exec", "-i", container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "ci_bootstrap", "-d", "postgres"], { input: `ALTER ROLE postgres PASSWORD '${provePassword}';` });
+        }
+      }
+
+      console.log(`Cloning ${plan.shards.length} template database(s) for ${plan.total} pgTAP tests (${plan.serial.length} serial on postgres) (${elapsed()})`);
+      must("docker", ["exec", "-i", container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "ci_bootstrap", "-d", "template1"], {
+        input: cloneShardDatabasesSql(plan.shards, "pgtap_template"),
+      });
+
+      console.log(`Running ${plan.shards.length} parallel pgTAP shard(s) (${elapsed()})`);
+      const shardResults = await Promise.all(
+        plan.shards.map(({ database, files: shardFiles }) =>
+          runAsync("docker", [
+            "exec", "-w", testsInContainer,
+            "-e", "PGHOST=127.0.0.1", "-e", "PGPORT=5432", "-e", "PGUSER=postgres", "-e", `PGPASSWORD=${provePassword}`, "-e", `PGDATABASE=${database}`,
+            container, ...pgProveFilesArgs(shardFiles.map((file) => `${testsInContainer}/${file}`)),
+          ]),
+        ),
+      );
+      const outputs = shardResults.map((result, index) => ({
+        label: plan.shards[index].database,
+        files: plan.shards[index].files.length,
+        ...result,
+      }));
+
+      // Run serial tests strictly after parallel shards complete so cluster-global DDL
+      // (CREATE/ALTER ROLE, ALTER SYSTEM, pg_cron) can never race against active shards.
+      if (plan.serial.length > 0) {
+        console.log(`Running ${plan.serial.length} serial pgTAP test(s) on postgres (${elapsed()})`);
+        const serialResult = run("docker", [
+          "exec", "-w", testsInContainer,
+          "-e", "PGHOST=127.0.0.1", "-e", "PGPORT=5432", "-e", "PGUSER=postgres", "-e", `PGPASSWORD=${provePassword}`, "-e", "PGDATABASE=postgres",
+          container, ...pgProveFilesArgs(plan.serial.map((file) => `${testsInContainer}/${file}`)),
+        ]);
+        outputs.push({
+          label: "postgres-serial",
+          files: plan.serial.length,
+          status: serialResult.status ?? 1,
+          stdout: serialResult.stdout,
+          stderr: serialResult.stderr,
+        });
+      }
+
+      const totalFilesExecuted = outputs.reduce((sum, entry) => sum + entry.files, 0);
+      if (totalFilesExecuted !== plan.total) {
+        throw new Error(`pgTAP executed ${totalFilesExecuted} of ${plan.total} discovered test files.`);
+      }
+
+      const combinedStdout = joinOutputChunks(outputs.map((entry) => entry.stdout));
+      const combinedStderr = joinOutputChunks(outputs.map((entry) => entry.stderr));
+      writeFileSync(join(scratch, "tap.log"), combinedStdout);
+      writeFileSync(join(scratch, "latest.log"), `${combinedStdout}\n${combinedStderr}`);
+      process.stdout.write(combinedStdout);
+      process.stderr.write(combinedStderr);
+      const failed = outputs.find((entry) => entry.status !== 0);
+      status = failed ? failed.status : 0;
+      console.log(`pg_prove exit ${status} across ${plan.shards.length} shard(s) + ${plan.serial.length} serial = ${plan.total} files (${elapsed()}); TAP in ${join(scratch, "tap.log")}`);
     }
-    console.log(`Running every shipped pgTAP test (${elapsed()})`);
-    const result = run("docker", ["exec", "-w", testsInContainer,
-      "-e", "PGHOST=127.0.0.1", "-e", "PGPORT=5432", "-e", "PGUSER=postgres", "-e", `PGPASSWORD=${provePassword}`, "-e", "PGDATABASE=postgres",
-      container, ...pgProveArgs(testsInContainer)]);
-    writeFileSync(join(scratch, "tap.log"), result.stdout);
-    writeFileSync(join(scratch, "latest.log"), `${result.stdout}\n${result.stderr}`);
-    process.stdout.write(result.stdout);
-    process.stderr.write(result.stderr);
-    status = result.status ?? 1;
-    console.log(`pg_prove exit ${status} (${elapsed()}); TAP in ${join(scratch, "tap.log")}`);
   } finally {
     const removed = run("docker", ["rm", "-f", "-v", container]);
     if (removed.status !== 0 && !/No such container/iu.test(removed.stderr)) {

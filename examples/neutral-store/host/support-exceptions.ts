@@ -1,3 +1,5 @@
+import { singleActivationPending } from './acquisition-predecessors.ts';
+import { receivedReturns } from './return-inspection.ts';
 import { renewalReview } from './renewal-review.ts';
 import type { Pool } from 'pg';
 import type { OperationInput, OperationValue } from '../shared/api.ts';
@@ -8,41 +10,45 @@ type Item = Page['items'][number];
 
 // One snapshot, including the owner's refund reconciliation and grouped activation
 // decisions. Never read private provider or purchase-group tables directly.
-const queue = `
-${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id) AS (
-  SELECT 'payment', i.id, min(e.occurred_at), i.order_id, NULL::uuid, NULL::uuid
+export const exceptionSources = `
+${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id,witness) AS (
+  SELECT 'payment', i.id, min(e.occurred_at), i.order_id, NULL::uuid, NULL::uuid,
+    i.id::text
   FROM public.payment_truth_events e JOIN public.commerce_settlement_intents i ON i.id=e.settlement_intent_id
   WHERE e.state='open' AND e.outcome='indeterminate' AND i.status<>'settled'
   GROUP BY i.id
   UNION ALL
-  SELECT DISTINCT 'net_review', r.id, r.updated_at, NULL::uuid, r.client_id, r.subscription_id
+  SELECT DISTINCT 'net_review', r.id, r.updated_at, NULL::uuid, r.client_id, r.subscription_id,
+    jsonb_build_array(r.cycle_id,r.obligation_id,r.attempt_sequence,r.state)::text
   FROM cases r WHERE r.net_fixed
   UNION ALL
-  SELECT 'activation', o.id, coalesce(o.paid_at,o.created_at), o.id, NULL, NULL
+  SELECT 'activation', o.id, coalesce(o.paid_at,o.created_at), o.id, NULL, NULL, o.id::text
   FROM public.commerce_orders o
   WHERE o.status IN ('paid','fulfillment_pending','fulfilled','refunded') AND (
     EXISTS (SELECT FROM public.subscription_purchase_group_links(o.id,NULL) g WHERE g.status IN ('pending','refund_required'))
-    OR (o.status<>'refunded' AND EXISTS (SELECT FROM public.subscription_activations a
-      WHERE a.order_id=o.id AND a.state='provisional')
-      AND NOT EXISTS (SELECT FROM public.subscription_purchase_group_links(o.id,NULL))))
+    OR ${singleActivationPending('$1')})
   UNION ALL
-  SELECT 'delivery', f.id, f.updated_at, f.order_id, NULL, NULL
+  SELECT 'delivery', f.id, f.updated_at, f.order_id, NULL, NULL, f.id::text
   FROM public.fulfillment_shipments f JOIN public.commerce_orders parent ON parent.id=f.order_id
   WHERE parent.status NOT IN ('cancelled','refunded')
     AND (f.status IN ('exception','cancelled') OR (f.replaces_shipment_id IS NOT NULL
       AND (f.status<>'delivered' OR f.delivered_at IS NULL)))
     AND NOT EXISTS (SELECT FROM public.fulfillment_shipments successor WHERE successor.replaces_shipment_id=f.id)
   UNION ALL
-  SELECT 'stock', w.id, w.opened_at, w.order_id, w.client_id, w.subscription_id
+  SELECT 'stock', w.id, w.opened_at, w.order_id, w.client_id, w.subscription_id, w.id::text
   FROM public.subscription_stock_wait_cases w WHERE w.state='waiting'
   UNION ALL
-  SELECT 'hold', h.id, h.created_at, h.order_id, NULL, NULL
+  SELECT 'hold', h.id, h.created_at, h.order_id, NULL, NULL, h.id::text
   FROM public.commerce_order_holds h WHERE h.status='active'
   UNION ALL
-  SELECT 'refund', o.id, coalesce(o.refunded_at,o.updated_at), o.id, NULL, NULL
+  SELECT 'refund', o.id, coalesce(o.refunded_at,o.updated_at), o.id, NULL, NULL,
+    encode(sha256(convert_to(jsonb_build_array(o.status,public.payment_order_refunds(o.id))::text,'UTF8')),'hex')
   FROM public.payment_order_refund_review_orders() r JOIN public.commerce_orders o ON o.id=r.order_id
   UNION ALL
-  SELECT 'document', d.id, min(failure.opened), d.order_id, NULL, NULL
+  SELECT 'refund', r.id, r.received, r.order_id, NULL, NULL, r.id::text
+  FROM (${receivedReturns()}) r WHERE NOT r.settled
+  UNION ALL
+  SELECT 'document', d.id, min(failure.opened), d.order_id, NULL, NULL, d.id::text
   FROM public.accounting_documents d JOIN (
     SELECT id AS document_id, coalesce(submission_updated_at, updated_at) AS opened
     FROM public.accounting_documents WHERE submission_state='rejected'
@@ -53,7 +59,7 @@ ${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id
   ) failure ON failure.document_id=d.id
   GROUP BY d.id
 ), projected AS (
-  SELECT f.kind, f.kind||':'||f.source AS reference, f.order_id AS "orderId",
+  SELECT f.kind, f.witness, date_trunc('milliseconds',f.opened) AS evidence, f.kind||':'||f.source AS reference, f.order_id AS "orderId",
     coalesce(f.client_id,o.client_id) AS "customerId", coalesce(f.subscription_id,c.subscription_id,a.subscription_id) AS "subscriptionId",
     CASE WHEN f.order_id IS NULL THEN 'inspect_customer' ELSE 'inspect_order' END AS action,
     CASE WHEN f.kind IN ('payment','net_review','refund') THEN 'payments' WHEN f.kind='activation' THEN 'subscriptions'
@@ -64,18 +70,67 @@ ${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id
   LEFT JOIN public.subscription_cycles c ON c.id=o.subscription_cycle_id
   LEFT JOIN public.subscription_activations a ON a.order_id=o.id
   CROSS JOIN LATERAL (SELECT f.kind IN ('payment','net_review','refund','activation') AS urgent) policy
-)
-SELECT * FROM projected
-WHERE ($1::text IS NULL OR ($1='order' AND "orderId"=$2) OR ($1='customer' AND "customerId"=$2)
-  OR ($1='subscription' AND ("subscriptionId"=$2 OR EXISTS (
-    SELECT FROM public.subscription_purchase_group_links("orderId",$2) g WHERE g.order_id="orderId"))))
-AND ($3::timestamptz IS NULL OR (due,reference)>($3,$4::text))
-ORDER BY due,reference LIMIT $5`;
+)`;
 
-export async function readExceptions(pool: Pool, { scope, after, limit = 25 }: OperationInput<'operator.exceptionsList'>): Promise<Page> {
-  const { rows } = await pool.query<Omit<Item, 'dueAt'> & { due: Date }>(queue,
-    [scope?.kind, scope?.id, after?.dueAt, after?.reference, limit + 1]);
-  const items = rows.slice(0, limit).map(({ due, ...row }) => ({ ...row, dueAt: due.toISOString() }));
-  const last = items.at(-1);
-  return exceptionsResult.parse({ items, next: last && rows.length > limit ? { dueAt: last.dueAt, reference: last.reference } : null });
+// Rank by the live occurrence, before pagination. Fetch history only for the visible page.
+function queue(staffed: boolean) {
+  const deadlines = staffed
+    ? `SELECT p.*, date_trunc('milliseconds', coalesce(a.due_at, p.due)) AS deadline
+       FROM projected p LEFT JOIN public.support_assignment_open($1) a USING(reference,witness)`
+    : 'SELECT p.*, p.due AS deadline FROM projected p';
+  return `
+SELECT * FROM (${deadlines}) ranked
+WHERE ($2::text IS NULL OR ($2='order' AND "orderId"=$3) OR ($2='customer' AND "customerId"=$3)
+  OR ($2='subscription' AND ("subscriptionId"=$3 OR EXISTS (
+    SELECT FROM public.subscription_purchase_group_links("orderId",$3) g WHERE g.order_id="orderId"))))
+AND ($4::timestamptz IS NULL OR (deadline,reference)>($4,$5::text))
+AND ($7::timestamptz IS NULL OR deadline <= $7) AND ($8::text IS NULL OR reference=$8)
+ORDER BY deadline,reference LIMIT $6`;
+}
+
+export async function readExceptions(pool: Pool, { scope, after, dueThrough, limit = 25 }: OperationInput<'operator.exceptionsList'>,
+  storeId: string, actorId: string, reference?: string): Promise<Page | null> {
+  const values = [storeId, scope?.kind, scope?.id, after?.dueAt, after?.reference, limit + 1, dueThrough, reference];
+  type Row = Omit<Item, 'dueAt' | 'evidenceAt'> & { deadline: Date; due: Date; evidence: Date; witness: string };
+  const page = (rows: Row[], staff?: Page['staff']) => {
+    const items = rows.slice(0, limit).map(({ deadline, due: _due, evidence, witness: _witness, ...row }) =>
+      ({ ...row, dueAt: deadline.toISOString(), evidenceAt: evidence.toISOString() }));
+    const last = items.at(-1);
+    return exceptionsResult.parse({ items, ...(staff ? { staff } : {}),
+      next: last && rows.length > limit ? { dueAt: last.dueAt, reference: last.reference } : null });
+  };
+  try {
+    const staff = await readAssignmentStaff(pool, storeId);
+    if (!staff) return page((await pool.query<Row>(exceptionSources + queue(false), values)).rows);
+    const members = new Set(staff.members.map(member => member.principalId));
+    if (!members.has(actorId)) return null;
+    const { rows } = await pool.query<Row>(exceptionSources + `
+      SELECT p.*,coalesce(public.support_assignment_head($1,p.reference,p.witness),
+        '{"status":"unknown","reason":"pending"}'::jsonb) AS assignment
+      FROM (${queue(true)}) p ORDER BY deadline,reference`, values);
+    for (const row of rows) {
+      if (row.assignment?.status === 'assigned' && !members.has(row.assignment.ownerId)) {
+        row.assignment = { status: 'unknown', reason: 'unavailable' };
+      }
+    }
+    return page(rows, { ...staff, actorId });
+  } catch {
+    // Never resume an effective-deadline cursor in source order or vice versa.
+    if (after || dueThrough) throw new Error('support_queue_unavailable');
+    const { rows } = await pool.query<Row>(exceptionSources + queue(false), values);
+    if (rows.length > limit) throw new Error('support_queue_unavailable');
+    return page(rows.map(row => ({ ...row, assignment: { status: 'unknown', reason: 'unavailable' } })));
+  }
+}
+
+export async function readAssignmentStaff(pool: Pool, storeId: string, scheduled = false) {
+  const { rows: [result] } = await pool.query<{ staff: Omit<NonNullable<Page['staff']>, 'actorId'> | null }>(
+    'SELECT public.support_assignment_staff($1) AS staff', [storeId]);
+  const staff = result!.staff;
+  if (staff && (!staff.members || staff.members.length > 200 ||
+    !staff.members.some(m => m.principalId === staff.supervisorId) ||
+    (!scheduled && !staff.members.some(m => m.principalId === staff.leadId)))) {
+    throw new Error('support_assignment_unavailable');
+  }
+  return staff;
 }

@@ -415,6 +415,19 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
       (SELECT count(*)::int FROM public.fulfillment_shipments WHERE order_id=$2) AS parcels,
       (SELECT status FROM public.commerce_orders WHERE id=$2) AS status`, [f.row.settlementIntentId, f.row.orderId])).rows[0];
     expect(await effects()).toEqual({ attempts: 1, captures: 0, parcels: 0, status: 'pending_payment' });
+    const operatorList = () => call('operator.dunningList', { includePayment: true }, email);
+    const buyerAccount = () => call('account.read', {}, f.email);
+    const payment = (await runtime.query('SELECT total_amount_minor, currency_code FROM public.commerce_orders WHERE id=$1',
+      [f.row.orderId])).rows[0];
+    const total = { amountMinor: Number(payment.total_amount_minor), currency: payment.currency_code };
+    expect(await operatorList()).toMatchObject({ value: { items: expect.arrayContaining([expect.objectContaining({
+      operationId: f.operationId, retryEligible: false, issue: 'unresolved', nextRetryAt: null,
+      originalPayment: { orderId: f.row.orderId, ...total },
+    })]) } });
+    expect(await buyerAccount()).toMatchObject({ value: { renewal: { subscriptions: expect.arrayContaining([
+      expect.objectContaining({ subscriptionId: f.subscriptionId, nextCharge: expect.objectContaining({ ...total, source: 'frozen_obligation' }),
+        review: expect.objectContaining({ operationId: f.operationId, issue: 'unresolved', nextRetryAt: null }),
+        action: expect.objectContaining({ recoveryEligible: false }) })]) } } });
     const simulator = createPostgresSandboxPaymentSimulator(runtime, config.purchase.sandbox);
     const attempt = await simulator.readAttempt({ settlementIntentId: f.row.settlementIntentId });
     expect(attempt!.methodFacts).toMatchObject({ methodEvidenceRef: 'sandbox:confirmed' });
@@ -422,6 +435,17 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
     expect(await worker.run(at(120), 10)).toContainEqual({ operationId: f.operationId, status: 'succeeded' });
     await worker.run(at(180), 10);
     expect(workerDispatches).toBe(0);
+    // Reopen both panels after settlement. Neither the old operator retry nor the buyer link can collect again.
+    expect(await operatorList()).toMatchObject({ value: { items: expect.not.arrayContaining([
+      expect.objectContaining({ operationId: f.operationId })]) } });
+    const settled = await buyerAccount();
+    expect(settled).toMatchObject({ value: { renewal: { subscriptions: expect.arrayContaining([
+      expect.objectContaining({ subscriptionId: f.subscriptionId, action: null,
+        nextCharge: expect.objectContaining({ source: 'retained_terms' }) })]) } } });
+    expect(settled).toMatchObject({ value: { renewal: { subscriptions: expect.not.arrayContaining([
+      expect.objectContaining({ subscriptionId: f.subscriptionId, review: expect.anything() })]) } } });
+    expect(await retry(command, retryKey)).toEqual({ ok: false, code: 'starter_dunning_retry_not_due' });
+    expect(await call('payment.recover', details, f.email)).toEqual({ ok: false, code: 'starter_recovery_unavailable' });
     const receipt = await runtime.query(`SELECT receipt_key, input->>'methodEvidenceRef' AS evidence FROM public.subscription_retry_receipts r
       JOIN public.subscription_retry_obligations o ON o.id=r.obligation_id WHERE o.renewal_operation_id=$1 AND kind='prepare'`, [f.operationId]);
     expect(receipt.rows).toEqual([{ receipt_key: expect.stringContaining(actor), evidence: 'sandbox:confirmed' }]);
@@ -745,6 +769,20 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     expect(await call('operator.dunningList', {}, email)).toMatchObject({ value: { items: expect.arrayContaining([
       expect.objectContaining({ operationId: f.operationId, state: 'review_required', failureCode: 'attempt_history_gap',
         issue: 'unresolved', retryEligible: false, nextRetryAt: null })]) } });
+
+    // Even if only the frozen obligation carries net pricing, both panels must keep it manual.
+    await owner.query(`UPDATE public.subscription_retry_obligations SET cycle_snapshot=jsonb_set(cycle_snapshot,
+      '{pricingSnapshot}',coalesce(cycle_snapshot->'pricingSnapshot','{}')||'{"pricingMode":"net_fixed"}')
+      WHERE renewal_operation_id=$1`, [f.operationId]);
+    const manual = await digest();
+    expect(await call('operator.dunningList', {}, email)).toMatchObject({ value: { items: expect.arrayContaining([
+      expect.objectContaining({ operationId: f.operationId, netFixed: true, retryEligible: false, nextRetryAt: null })]) } });
+    expect(await call('account.read', {}, f.email)).toMatchObject({ value: { renewal: { subscriptions: expect.arrayContaining([
+      expect.objectContaining({ subscriptionId: f.subscriptionId, review: expect.objectContaining({ netFixed: true, nextRetryAt: null }),
+        action: expect.objectContaining({ recoveryEligible: false }) })]) } } });
+    expect(await call('operator.dunningRetry', { operationId: f.operationId, expectedAttempt: 1 }, email))
+      .toEqual({ ok: false, code: 'starter_dunning_retry_not_due' });
+    expect(await digest()).toEqual(manual);
   }, 60_000);
 
   it('refuses unusable credentials without changing the original obligation', async () => {

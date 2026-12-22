@@ -146,7 +146,7 @@ test('published subscriptions use checkout cadence, line minimum and plan and st
   }
 });
 
-test('the classic template matches one issued revision before projection and keeps its digest server-side', async () => {
+test('the classic template matches one issued revision before projection and keeps its reference server-side', async () => {
   const { composeCatalogueStorefront } = await import('../host/catalogue-storefront.ts');
   const { storefrontCatalogueResult } = await import('../shared/account-operation-schemas.ts');
   const { evaluateOffer } = await import('../shared/offer.ts');
@@ -181,15 +181,15 @@ test('the classic template matches one issued revision before projection and kee
   };
   const result = await read(), products = result.value.products;
   const [first, second] = products.slice(-2);
-  assert.deepEqual(result.recurringRevisions, { [row.skuCode]: digest });
-  assert.deepEqual(first?.recurring, { cadenceDays: [28, 56], minQuantity: 2, maxQuantity: 12,
+  assert.deepEqual(result.recurringRevisions, { [row.skuCode]: row.skuRevision });
+  assert.deepEqual(first?.recurring, { cadenceDays: config.offer.cadenceDays, minQuantity: 2, maxQuantity: 12,
     unitPrice: { amountMinor: 2333, currency: config.market.currency } });
   assert.deepEqual(first?.permittedPurchaseModes, ['one_time', 'subscription']);
   assert.deepEqual(second?.permittedPurchaseModes, ['one_time']);
   const action = await catalogue.action({}, { config, commandKey: 'fixture', actor: { customerRef: null, operatorRef: null } });
   assert.deepEqual(action, { ok: true, value: result.value });
   assert.deepEqual(storefrontCatalogueResult.parse(result.value), result.value);
-  const cart = { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: 28,
+  const cart = { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays,
     lines: [{ sku: row.skuCode, quantity: 2 }] };
   const estimate = evaluateOffer(config, cart, products);
   assert.equal(estimate.ok && estimate.quote.lines[0]?.unitMinor, 2333);
