@@ -220,13 +220,9 @@ describe("partial package observations", () => {
   it.each(["legacy", "module"])("does not probe an unobserved %s artifact or assume absent contributions", async mode => {
     const facts = mode === "legacy" ? input() : moduleInput();
     facts.inventoryComplete = false;
-    const probe = facts.schemaProbe;
-    let probes = 0;
-    facts.schemaProbe = { observe(req) { probes++; return probe.observe(req); } };
-    const report = await evaluateReadiness({ ...facts, loadedPackages: [] });
+    const report = await checkProbes({ ...facts, loadedPackages: [] }, []);
     expect(report.issues.map(issue => issue.subject)).toEqual(["inventory"]);
-    expect(probes).toBe(0);
-    const missing = await evaluateReadiness({ ...facts, contributions: [], vocabulary: [] });
+    const missing = await checkProbes({ ...facts, contributions: [], vocabulary: [] }, []);
     expect(missing.issues.map(issue => issue.subject)).toEqual(["inventory"]);
     const contributions = [...facts.contributions, facts.contributions[0]];
     for (const loadedPackages of [facts.loadedPackages, []]) {
@@ -249,15 +245,19 @@ describe("partial package observations", () => {
     expect(report.issues.map(issue => issue.subject)).toEqual(expect.arrayContaining(["inventory", subject]));
   });
 
-  it("retains duplicate Core and version evidence independently of invalid module IDs", async () => {
+  it.each(["modules", "kind"])("retains duplicate Core and version evidence independently of invalid %s", async field => {
     const facts = moduleInput();
     const [core] = facts.loadedPackages;
-    const duplicate = { ...core, version: "0.11.0", modules: ["identity", "identity"] };
-    const report = await evaluateReadiness({ ...facts, inventoryComplete: false, loadedPackages: [core, duplicate] });
-    expect(report.state).toBe("unknown");
-    expect(report.loadedPackages).toEqual([core]);
-    expect(report.issues.map(issue => issue.subject)).toEqual(["inventory", "inventory", "kernel", "loaded-package", "version"]);
-    expect(report.issues[1].observation).toBe("duplicate_package");
+    const duplicate = { ...core, version: "0.11.0" };
+    if (field === "modules") duplicate.modules = ["identity", "identity"];
+    else duplicate.kind = "invalid" as never;
+    for (const loadedPackages of [[core, duplicate], [duplicate, core]]) {
+      const report = await checkProbes({ ...facts, inventoryComplete: false, loadedPackages }, []);
+      expect(report.state).toBe("unknown");
+      expect(report.loadedPackages).toEqual([core]);
+      expect(report.issues.map(issue => issue.subject)).toEqual(["inventory", "inventory", "kernel", "loaded-package", "version"]);
+      expect(report.issues[1].observation).toBe("duplicate_package");
+    }
   });
 
   it.each([true, false])("refuses legacy composition with a malformed module selection before probing, complete=%s", async inventoryComplete => {
@@ -265,10 +265,7 @@ describe("partial package observations", () => {
     facts.loadedPackages[1].modules = ["identity", "identity"];
     const [legacy] = facts.contributions;
     delete legacy.manifest.module;
-    let probes = 0;
-    const schemaProbe = { observe() { probes++; throw new Error("unexpected probe"); } };
-    const report = await evaluateReadiness({ ...facts, inventoryComplete, contributions: [legacy], schemaProbe });
-    expect(probes).toBe(0);
+    const report = await checkProbes({ ...facts, inventoryComplete, contributions: [legacy] }, []);
     expect(report.state).toBe("unknown");
     expect(report.issues.map(issue => issue.subject)).toEqual([...(inventoryComplete ? [] : ["inventory"]), "loaded-package", "module-selection"]);
   });
@@ -277,12 +274,9 @@ describe("partial package observations", () => {
     const facts = moduleInput();
     facts.loadedPackages[1].modules = ["identity", "private fixture value"];
     facts.contributions[1].manifest.kind = "implementation";
-    let probes = 0;
-    const schemaProbe = { observe() { probes++; throw new Error("unexpected probe"); } };
-    const report = await evaluateReadiness({ ...facts, inventoryComplete: false, schemaProbe });
+    const report = await checkProbes({ ...facts, inventoryComplete: false }, []);
     expect(report.issues.map(issue => issue.subject)).toEqual(["inventory", "loaded-package", "manifest"]);
     expect(JSON.stringify(report)).not.toContain("private fixture value");
-    expect(probes).toBe(0);
   });
 
   it.each(["version", "kind", "mode"])("compares %s across contributions to one unobserved artifact", async conflict => {
@@ -296,15 +290,12 @@ describe("partial package observations", () => {
       identity.manifest.routes = identity.routes = [];
       identity.manifest.schedules = identity.schedules = [];
     }
-    let probes = 0;
-    const schemaProbe = { observe() { probes++; throw new Error("unexpected probe"); } };
     for (const loadedPackages of [[], facts.loadedPackages.slice(0, 1)]) {
       for (const contributions of [[foundation, identity], [identity, foundation]]) {
-        const report = await evaluateReadiness({ ...facts, inventoryComplete: false, loadedPackages, contributions, schemaProbe });
+        const report = await checkProbes({ ...facts, inventoryComplete: false, loadedPackages, contributions }, []);
         expect(report.state).toBe("unknown");
         expect(report.issues.map(issue => issue.subject)).toEqual(["inventory", conflict === "mode" ? "module-selection" : "manifest"]);
         expect(report.issues[1]).toMatchObject({ package: "@openlup/platform", code: "OPENLUP_E_SET_MISMATCH" });
-        expect(probes).toBe(0);
       }
     }
   });
@@ -316,6 +307,173 @@ describe("partial package observations", () => {
     const report = await evaluateReadiness(facts);
     expect(report.state).toBe("unknown");
     expect(report.issues.map(issue => issue.subject)).toEqual(["inventory", "version"]);
+  });
+});
+
+async function checkProbes(facts: ReadinessInput, expected: string[]) {
+  const observed: string[] = [];
+  const report = await evaluateReadiness({ ...facts, schemaProbe: { observe(req) {
+    observed.push(req.version);
+    return facts.schemaProbe.observe(req);
+  } } });
+  expect(observed).toEqual(expected);
+  return report;
+}
+
+describe("inventory evidence and probe eligibility", () => {
+  it.each([
+    { subject: "dependency:foundation", modules: ["identity"], kind: "rail" },
+    { subject: "module-selection", modules: [], kind: "rail" },
+    { subject: "manifest", modules: ["foundation", "identity"], kind: "implementation" },
+  ] as const)("retains $subject alongside a rejected duplicate in either order", async ({ subject, modules, kind }) => {
+    const facts = moduleInput(), [core, platform] = facts.loadedPackages;
+    const valid = { ...platform, kind, modules };
+    const rejected = { ...platform, modules: ["identity", "identity"] };
+    for (const loadedPackages of [[core, valid, rejected], [core, rejected, valid]]) {
+      const report = await checkProbes({ ...facts, inventoryComplete: false, loadedPackages, contributions: facts.contributions.slice(1) }, []);
+      expect(report.state).toBe("unknown");
+      expect(report.loadedPackages).toEqual([core, valid]);
+      expect(report.issues).toEqual(expect.arrayContaining([
+        expect.objectContaining({ subject: "loaded-package" }),
+        expect.objectContaining({ subject: "inventory", package: platform.name }),
+        expect.objectContaining({ subject, package: platform.name, module: "identity" }),
+      ]));
+    }
+  });
+
+  it.each([true, false])("checks each selection independently of the other duplicate, complete=%s", async inventoryComplete => {
+    const facts = moduleInput(), [core, both] = facts.loadedPackages;
+    const onlyIdentity = { ...both, modules: ["identity"] };
+    for (const loadedPackages of [[core, both, onlyIdentity], [core, onlyIdentity, both]]) {
+      for (const contributions of [facts.contributions.slice(1), facts.contributions]) {
+        const report = await checkProbes({ ...facts, inventoryComplete, loadedPackages, contributions }, []);
+        expect(report.state).toBe(inventoryComplete ? "unsatisfied" : "unknown");
+        expect(report.issues).toContainEqual(expect.objectContaining({ subject: "dependency:foundation", module: "identity" }));
+        if (contributions.length === 2) expect(report.issues).toContainEqual(expect.objectContaining({ subject: "module-selection", module: "foundation" }));
+      }
+    }
+  });
+
+  it.each([true, false])("retains module mode when kind is invalid, complete=%s", async inventoryComplete => {
+    const facts = moduleInput(), [legacy] = facts.contributions;
+    delete legacy.manifest.module;
+    facts.loadedPackages[1].kind = "private fixture value" as never;
+    facts.loadedPackages[1].modules = ["identity"];
+    const report = await checkProbes({ ...facts, inventoryComplete, contributions: [legacy] }, []);
+    expect(report.state).toBe("unknown");
+    expect(report.issues.map(issue => issue.subject)).toEqual(expect.arrayContaining(["loaded-package", "module-selection"]));
+    expect(JSON.stringify(report)).not.toContain("private fixture value");
+  });
+
+  it.each(["valid", "malformed"])("checks mixed package modes in both orders with a %s duplicate", async mode => {
+    const facts = moduleInput(), [core, platform] = facts.loadedPackages;
+    const legacy = { ...platform };
+    delete legacy.modules;
+    if (mode === "malformed") legacy.version = "invalid";
+    for (const loadedPackages of [[core, legacy, platform], [core, platform, legacy]]) {
+      const report = await checkProbes({ ...facts, inventoryComplete: false, loadedPackages }, []);
+      expect(report.issues).toContainEqual(expect.objectContaining({ subject: "module-selection", package: platform.name }));
+    }
+  });
+
+  it.each(["kind", "version"])("retains explicit selection and other safe facts when %s is invalid", async field => {
+    const facts = moduleInput(), platform = facts.loadedPackages[1];
+    platform.modules = ["identity"];
+    platform.version = "0.11.0";
+    platform.kind = "implementation";
+    if (field === "version") platform.version = "private fixture value";
+    else platform.kind = "private fixture value" as never;
+    const report = await checkProbes({ ...facts, inventoryComplete: false, contributions: facts.contributions.slice(1) }, []);
+    expect(report.issues.map(issue => issue.subject)).toEqual(expect.arrayContaining(["loaded-package", "dependency:foundation", "manifest"]));
+    expect(JSON.stringify(report)).not.toContain("private fixture value");
+  });
+
+  it.each(["handlers", "routes", "schedules"] as const)("keeps conflicting manifests and duplicate ownership despite malformed %s", async field => {
+    const facts = moduleInput(), [foundation, identity] = facts.contributions;
+    const duplicate = moduleInput().contributions[0];
+    duplicate.manifest.version = "0.11.0";
+    duplicate.manifest.module!.provides = [];
+    duplicate.manifest.module!.kind = "implementation";
+    duplicate[field] = [null as never];
+    for (const loadedPackages of [[], facts.loadedPackages]) {
+      for (const contributions of [[foundation, duplicate, identity], [identity, duplicate, foundation]]) {
+        const report = await checkProbes({ ...facts, inventoryComplete: false, loadedPackages, contributions }, []);
+        expect(report.state).toBe("unknown");
+        expect(report.issues.map(issue => issue.subject)).toEqual(expect.arrayContaining([
+          "inventory", "@openlup/platform", "contribution", "manifest", "dependency:foundation", "dependency:foundation:./bff",
+        ]));
+      }
+    }
+  });
+
+  it.each([true, false])("distinguishes a declared dependency from a composed one, complete=%s", async inventoryComplete => {
+    const facts = moduleInput();
+    facts.contributions[0].handlers = [null as never];
+    const report = await checkProbes({ ...facts, inventoryComplete }, []);
+    expect(report.issues.map(issue => issue.subject)).toEqual([
+      "@openlup/platform", ...(inventoryComplete ? ["contribution", "dependency:foundation"] : ["inventory"]),
+    ]);
+  });
+
+  it.each(["loadedPackages", "contributions"])("parses remaining observations despite a malformed %s container", async field => {
+    const facts = moduleInput(), [core] = facts.loadedPackages;
+    facts.contributions[0].manifest.version = "0.11.0";
+    const duplicate = { ...core, version: "0.11.0" };
+    for (const inventoryComplete of [false, true]) {
+      const report = await checkProbes({ ...facts, inventoryComplete,
+        loadedPackages: field === "loadedPackages" ? null as never : [core, duplicate],
+        contributions: field === "contributions" ? null as never : facts.contributions,
+      }, []);
+      expect(report.state).toBe("unknown");
+      expect(report.issues.map(issue => issue.subject)).toEqual(expect.arrayContaining(
+        field === "loadedPackages" ? ["inventory", "manifest"] : ["inventory", "kernel", "version"],
+      ));
+      if (!inventoryComplete) expect(report.issues).toContainEqual(expect.objectContaining({ observation: "invalid_inventory_shape" }));
+    }
+  });
+
+  it.each(["absent", "duplicate", "extra-field", "wrong-version", "wrong-kind"])("skips only the %s legacy package's probe", async mode => {
+    const facts = moduleInput(), legacy = input(), pkg = legacy.loadedPackages[1];
+    if (mode === "extra-field") Object.assign(pkg, { extra: "private fixture value" });
+    if (mode === "wrong-version") pkg.version = "0.11.0";
+    if (mode === "wrong-kind") pkg.kind = "implementation";
+    const packages = mode === "absent" ? [] : mode === "duplicate" ? [pkg, pkg] : [pkg];
+    facts.loadedPackages = [...facts.loadedPackages, ...packages];
+    facts.contributions = [facts.contributions[1], legacy.contributions[0], facts.contributions[0]];
+    facts.vocabulary = legacy.vocabulary;
+    facts.bindings.ports = { ...facts.bindings.ports, ...legacy.bindings.ports };
+    facts.bindings.triggers = { ...facts.bindings.triggers, ...legacy.bindings.triggers };
+    facts.bindings.env = { ...facts.bindings.env, ...legacy.bindings.env };
+    for (const inventoryComplete of [true, false]) {
+      const report = await checkProbes({ ...facts, inventoryComplete }, ["identity-1", "foundation-1"]);
+      expect(report.state).toBe(inventoryComplete && mode !== "extra-field" ? "unsatisfied" : "unknown");
+      expect(report.issues.every(issue => issue.code === "OPENLUP_E_SET_MISMATCH")).toBe(true);
+      expect(JSON.stringify(report)).not.toContain("private fixture value");
+    }
+  });
+
+  it.each(["missing", "undefined", "empty", "selected"])("preserves report bytes and probe order for %s modules", async mode => {
+    const facts = mode === "missing" || mode === "undefined" ? input() : moduleInput();
+    const [core, { name, version, kind }] = facts.loadedPackages;
+    const modules = mode === "selected" ? ["identity", "foundation"] : mode === "empty" ? [] : undefined;
+    facts.loadedPackages = [{ kind, ...(mode === "missing" ? {} : { modules }), version, name }, core];
+    facts.contributions = mode === "empty" ? [] : [...facts.contributions].reverse();
+    const bytes = JSON.stringify({ state: "ready", candidate: facts.candidate, loadedPackages: facts.loadedPackages, issues: [] });
+    const keys = Object.keys(facts.loadedPackages[0]);
+    const report = await checkProbes(facts, mode === "empty" ? [] : mode === "selected" ? ["identity-1", "foundation-1"] : ["migration-1"]);
+    expect(JSON.stringify(report)).toBe(bytes);
+    expect(Object.keys(report.loadedPackages[0])).toEqual(keys);
+  });
+
+  it("preserves issue sort and contribution order for ties", async () => {
+    const facts = moduleInput();
+    facts.bindings.ports = {};
+    facts.bindings.env = {};
+    facts.contributions = [...facts.contributions].reverse();
+    const report = await checkProbes(facts, ["identity-1", "foundation-1"]);
+    expect(report.issues.map(issue => [issue.subject, issue.module])).toEqual([
+      ["IDENTITY_OPTION", "identity"], ["store", "identity"], ["store", "foundation"],
+    ]);
   });
 });
 

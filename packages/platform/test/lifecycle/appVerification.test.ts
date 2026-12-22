@@ -94,6 +94,23 @@ describe("composed application diagnosis", () => {
     expect(run.stdout).not.toContain("OPENLUP_E_SET_MISMATCH");
   });
 
+  it.each(["missing", "ambiguous", "matched"])("checks a whole-package schema only for one matching loader row: %s", async mode => {
+    const input = composition();
+    const [core, platform] = input.loadedPackages;
+    const row = { ...platform!, modules: undefined };
+    const contribution = input.contributions[0]!;
+    const loadedPackages = mode === "missing" ? [core!] : mode === "matched" ? [core!, row]
+      : [core!, row, { ...row, kind: "invalid" as never }];
+    const report = await verifyApp({
+      ...input, loadedPackages,
+      contributions: [{ ...contribution, manifest: { ...contribution.manifest, module: undefined } }],
+    });
+    expect(input.schemaProbe.observe).toHaveBeenCalledTimes(mode === "matched" ? 1 : 0);
+    expect(report.findings.some(item => item.code === "OPENLUP_E_SCHEMA_BEHIND")).toBe(mode === "matched");
+    expect(report.state).toBe(mode === "ambiguous" ? "unknown" : "unsatisfied");
+    if (mode === "ambiguous") expect(report.loadedPackages).toEqual([core, row]);
+  });
+
   it("keeps observed binding and schema refusals alongside an incomplete inventory", async () => {
     const input = composition();
     const report = await verifyApp({ ...input, inventoryComplete: false });

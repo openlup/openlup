@@ -30,6 +30,13 @@ reports a conflict. For example, a missing contribution for a selected dependenc
 can mean the loader has only partial observations. A selection that explicitly
 excludes the dependency conflicts with the module that requires it.
 
+Before checking a package's schema, Core needs exactly one valid loader
+record that matches the contribution and its module selection. A duplicate
+record blocks that package's probe even if one copy looks correct. Core can
+still report conflicts from those records and check other eligible packages.
+If the loader returned a malformed list of packages or contributions, repair
+the list before expecting any schema checks.
+
 Use the host loader's actual `loadedPackages` and module selections. Set
 `inventoryComplete` to `true` only when the loader can account for every package.
 Rerun `openlup verify --app ./application-observations.mjs` with your module's
