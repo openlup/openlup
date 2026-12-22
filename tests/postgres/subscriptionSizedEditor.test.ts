@@ -447,6 +447,25 @@ it.each([1, 2])("refuses classic introductory opt-in with %s paid cycles in both
   await expect(runtime.query("SELECT public.subscription_sized_edit_apply($1,$2,$3,$4,$5,$6)", [f.actor, f.client, randomUUID(), f.subscription, payload, at])).rejects.toMatchObject({ message: "subscription_edit_invalid_intro_fixed" });
   expect(await protectedState(f)).toEqual(before);
 });
+it("closes sized and add-on confirmations at the exact reviewed cutoff", async () => {
+  for (const addon of [false, true]) {
+    const f = await fixture();
+    await bind(f);
+    const cutoff = "2026-11-06T12:01:00.000Z";
+    await owner.query("UPDATE public.subscriptions SET next_cycle_at=$2::timestamptz+make_interval(hours=>edit_window_hours) WHERE id=$1", [f.subscription, cutoff]);
+    const edit = await accepted(f, addon ? { subscriptionId: f.subscription, action: "update_addon_quantity", variantId: f.addon, qty: 2 }
+      : request(f, 6, false));
+    const key = randomUUID(), before = await protectedState(f);
+    f.time = cutoff;
+    await expect(edit.editor.apply(actor(f), key, edit.input)).rejects.toThrow("subscription_edit_window_closed");
+    expect(await protectedState(f)).toEqual(before);
+    f.time = "2026-11-06T12:00:59.999Z";
+    expect((await edit.editor.apply(actor(f), key, edit.input)).status).toBe("applied");
+    f.time = cutoff;
+    expect((await edit.editor.apply(actor(f), key, edit.input)).status).toBe("replayed");
+  }
+});
+
 it("requires a fresh sized review after rescheduling but replays a completed edit", async () => {
   const f = await fixture(), key = randomUUID();
   await bind(f);

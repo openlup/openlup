@@ -851,9 +851,10 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     returnReasons: config.returns.reasons.map(r => ({ code: r.code })),
     defaultCadenceDays: config.offer.defaultCadenceDays,
   });
-  actions['operator.catalogStockList'] = async () => success({
-    items: config.offer.products.map(({ sku }) => {
-      const availableQuantity = config.purchase.stock.quantities[sku] ?? null;
+  actions['operator.catalogStockList'] = async ({ includeSku }) => success({
+    items: [...new Set([...config.offer.products.map(product => product.sku),
+      ...(typeof includeSku === 'string' ? [includeSku] : [])])].map(sku => {
+      const availableQuantity = Object.hasOwn(config.purchase.stock.quantities, sku) ? config.purchase.stock.quantities[sku] ?? null : null;
       return { sku, availableQuantity, source: availableQuantity === null ? null : 'fixture',
         stale: false, updatedAt: null, ageSeconds: null };
     }),

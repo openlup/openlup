@@ -1,3 +1,4 @@
+import { assertEditDeadline, editDeadline } from "./packageEditDeadline.js";
 import { activePurchaseGroup, bindEditCycle, previewShipping, readGroupEditPricing } from "./packageEditRead.js";
 import { MAX_CADENCE_DAYS } from "@openlup/core/subscription";
 import type { PackageEditActor, PackageEditBlockedReason } from "./packageEditContracts.js";
@@ -68,7 +69,7 @@ export function createPostgresSizedEditor(options: SizedEditorOptions) {
   }
   function blocked(row: Record<string, unknown>, request: SizedEditRequest): SizedEditPreview {
     const next = row.next_cycle_at instanceof Date ? row.next_cycle_at.toISOString() : row.next_cycle_at == null ? null : String(row.next_cycle_at);
-    const cutoff = next ? new Date(Date.parse(next) - Number(row.edit_window_hours) * 3_600_000).toISOString() : null;
+    const cutoff = editDeadline(row);
     const reason: PackageEditBlockedReason | null = row.payment_blocked ? "payment_blocked" : row.status !== "active" ? "not_active"
       : row.cycle_locked ? "cycle_locked" : !row.method_healthy ? "missing_payment_method" : cutoff && Date.parse(cutoff) <= Date.parse(options.now()) ? "edit_window_closed" : null;
     return { preview: { subscriptionId: request.subscriptionId, action: request.action, canApply: reason === null, blockedReason: reason,
@@ -130,10 +131,12 @@ export function createPostgresSizedEditor(options: SizedEditorOptions) {
         const { subscriptionId: _id, ...raw } = request;
         const payload = { ...raw, request: raw, lines: priced.lines, cadenceDays: priced.cadenceDays, compositionConstraint: priced.compositionConstraint,
           subjectFacts: { ...priced.subjectFacts, catalogFacts: priced.catalogFacts }, optInFacts: priced.optInFacts, expectedTemplateVersion: priced.expectedTemplateVersion };
+        const now = options.now();
+        assertEditDeadline(row, now);
         const result = subscriptionRecord((await (addon ? db.query("SELECT public.subscription_line_edit_apply($1::uuid,$2::uuid,$3::text,$4::uuid,$5::text,$6::jsonb,$7::timestamptz) AS result",
-          [actor.actorId, actor.clientId, key, request.subscriptionId, request.action, payload, options.now()])
+          [actor.actorId, actor.clientId, key, request.subscriptionId, request.action, payload, now])
           : db.query("SELECT public.subscription_sized_edit_apply($1::uuid,$2::uuid,$3::text,$4::uuid,$5::jsonb,$6::timestamptz) AS result",
-            [actor.actorId, actor.clientId, key, request.subscriptionId, payload, options.now()]))).rows[0]?.result);
+            [actor.actorId, actor.clientId, key, request.subscriptionId, payload, now]))).rows[0]?.result);
         if (result.status === "refused") throw new Error(String(result.reason));
         return result as unknown as SizedEditApplyResult;
       });

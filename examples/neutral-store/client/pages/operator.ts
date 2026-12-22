@@ -1,4 +1,6 @@
-import { actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier } from '../api.ts';
+import { boxEditor } from './box-editor.ts';
+import { productDraft } from './product-draft.ts';
+import { actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, isOperationValue } from '../api.ts';
 import type { PageContext } from '../context.ts';
 import type { Operation } from '../../shared/api.ts';
 import type { CopyKey } from '../../owned/copy.ts';
@@ -16,7 +18,7 @@ const shipmentRef: FieldSpec = { name: 'shipmentRef', label: 'shipmentRef' };
 export function operatorPage(context: PageContext): HTMLElement {
   const navItems: Array<[string, CopyKey]> = [
     ['orders', 'orders'], ['customers', 'customer360'], ['shipments', 'shipments'],
-    ['returns', 'returns'], ['catalogue', 'bundles'], ['reviews', 'review'],
+    ['returns', 'returns'], ['product-draft', 'catalogDrafts'], ['catalogue', 'bundles'], ['reviews', 'review'],
     ['partners', 'partners'], ['risk', 'risk'], ['market', 'market'], ['ingest', 'ingest'],
   ];
   const adminRoot = el('div', { id: 'admin-workspace-root', 'data-testid': 'admin-workspace-root' });
@@ -34,7 +36,7 @@ export function operatorPage(context: PageContext): HTMLElement {
       ...navItems.map(([anchor, label]) => link(context.t(label), `${routes.admin[context.locale]}#${anchor}`))),
     readPanel(context, 'bindingStatus', 'application.status'),
     orderActions(context), customerActions(context), shipmentActions(context), returnActions(context),
-    bundleActions(context), reviewActions(context), partnerActions(context),
+    productDraft(context), bundleActions(context), reviewActions(context), partnerActions(context),
     el('section', { id: 'risk', class: 'panel' }, el('h2', {}, context.t('risk')),
       el('p', {}, context.t('riskBody')), refusedAction(context, 'riskAction', 'starter_risk_disabled')),
     marketInputs(context), ingestActions(context),
@@ -172,9 +174,19 @@ function bundleActions(context: PageContext): HTMLElement {
     operation: 'operator.bundleCommand', title: label, submit: label,
     fields: [{ name: 'bundleCode', label: 'bundleCode' }, ...fields], input: () => ({ action }),
   });
+  let editor: HTMLElement | null = null;
+  const list = readPanel(context, 'bundles', 'operator.bundles', {}, value => {
+    if (!isOperationValue('operator.bundles', value) || !value.allowedVersions?.length) {
+      editor?.remove();
+      editor = null;
+    } else if (!editor) {
+      editor = boxEditor(context);
+      if (editor) list.after(editor);
+    }
+  });
   return el('section', { id: 'catalogue', class: 'panel' }, el('h2', {}, context.t('bundles')),
     bundleOfferStatus(context),
-    readPanel(context, 'bundles', 'operator.bundles'),
+    list,
     actionForm(context, {
       operation: 'operator.bundle', submit: 'read', fields: [{ name: 'bundleCode', label: 'bundleCode' }],
     }),

@@ -13,7 +13,7 @@ vi.mock("node:child_process", async (original) => {
 
 import {
   AFFECTED_MAX_ESTIMATED_WALL_MS, AFFECTED_MAX_FILES, AFFECTED_MAX_POSTGRES_FILES, CLIENT_SECRET_BOUNDARY_TRIGGER, CORE_SMOKE_TSCONFIG, GUIDE_TRIGGER, MIGRATION_MANIFEST_TRIGGER, REPOSITORY_INVARIANT_TESTS, SITE_ROUTES_TRIGGER,
-  addedLines, affectedTestCandidates, areaGuardTests, checkMigrationManifestAndInventory, coreSmokeTypecheckTrigger, estimateHostedTestCost, extractFailedVitestFiles, formatCheckLine, hostedTestsVerdict, inventoryClosureDigest, isTestEntry, isTestFile, missingFragments, narrowAffectedRootFiles, nearDates,
+  addedLines, affectedTestCandidates, areaGuardTests, checkMigrationManifestAndInventory, coreSmokeTypecheckTrigger, estimateHostedTestCost, extractFailedVitestFiles, formatCheckLine, formatFailureDigest, hostedTestsVerdict, inventoryClosureDigest, isTestEntry, isTestFile, missingFragments, narrowAffectedRootFiles, nearDates,
   parseNameStatus, main, neutralityVerdict, releasedPackageSource, removedLines, separateTestFiles, shortExpiries, skipMarkers, skippedCases,
   sqlTreeChanges, testChangeCheck, testDiscoveryVerdict, testRemovals, vitestFiles, type AddedLine, type Change,
 } from "./preflight.ts";
@@ -1892,6 +1892,46 @@ describe("shift-left preflight guards and --affected discovery", () => {
       expect(notes[0]).toContain(HOSTED_TESTS_LOG_PATH);
       expect(notes).toContain("FAIL src/bad.test.ts > fails cleanly");
       expect(notes).toContain("AssertionError: expected 1 to be 2");
+    });
+
+    it("supports --check fast inner loop and prints a compact failure digest on failures", async () => {
+      const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+      expect(await main(now, ["--check", "--fast"])).toBe(2);
+      expect(stderr).toHaveBeenCalledWith("preflight: --check cannot be combined with --fast, --area, or --affected");
+
+      const calls: string[] = [];
+      let vitestEnvPath = "";
+      mockChildProcesses((command, args, options) => {
+        const call = `${command} ${(args ?? []).join(" ")}`;
+        calls.push(call);
+        if (command === "git") {
+          if (args?.includes("--show-toplevel")) return { status: 0, stdout: process.cwd() };
+          if (args?.includes("merge-base")) return { status: 0, stdout: "a".repeat(40) };
+          if (args?.includes("--name-status")) {
+            return { status: 0, stdout: "M\0scripts/build-packages-incremental.mjs\0M\0tests/postgres/skip.test.ts\0" };
+          }
+          return { status: 0, stdout: "" };
+        }
+        if (args?.[0] === "scripts/run-vitest.mjs") {
+          vitestEnvPath = String(options?.env?.PATH ?? "");
+          return { status: 1, stdout: "FAIL scripts/build-packages-incremental.test.ts\nAssertionError: expected 1 to be 2\n", stderr: "" };
+        }
+        return { status: 0, stdout: "", stderr: "" };
+      });
+      const lines: string[] = [];
+      vi.spyOn(console, "log").mockImplementation((value) => { lines.push(String(value)); });
+      vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+      expect(await main(now, ["--check"])).toBe(1);
+      expect(calls).toContain(`${process.execPath} scripts/build-packages-incremental.mjs`);
+      expect(calls).toContain(`${process.execPath} scripts/run-vitest.mjs --unit run --passWithNoTests scripts/build-packages-incremental.test.ts`);
+      expect(vitestEnvPath).toContain(join(process.cwd(), "node_modules", ".bin"));
+      expect(calls.some((call) => call.includes("--typecheck") || call.includes("oss:published-tree"))).toBe(false);
+      expect(lines.join("\n")).toContain("preflight: failure digest (1 failed check):");
+      expect(lines.join("\n")).toContain("FAIL scripts/build-packages-incremental.test.ts");
+      expect(
+        formatFailureDigest([{ check: "typecheck", status: "FAIL", detail: "tsc failed", notes: ["src/foo.ts(10,3): error TS2322: bad type"] }]).join("\n"),
+      ).toContain("src/foo.ts(10,3): error TS2322: bad type");
     });
   });
 });

@@ -349,6 +349,49 @@ This exercise does not enable live payments, multiple schedules, promotions
 or boxes. Refund evidence produces position corrections for the host.
 External refund dispatch and tax reversal still require separate qualification.
 
+## Sell a choice of six with one gross price
+
+Start a separate supplements demo with a fresh database. Before first install,
+copy `templates/selectable-box.ts` to `owned/selectable-box.ts`. Update
+`owned/store.config.ts` as follows.
+
+```ts
+import { selectableBoxProfile } from './selectable-box.ts';
+
+// After building the configurations and before selecting the store
+configurations.supplements = selectableBoxProfile(configurations.supplements!);
+```
+
+This sets selection v2, disables acquisition and installs explicit gross
+component prices. Keep this profile separate from derived recurring pricing.
+
+In the operator panel, open **Bundle administration** and click **Read current state**.
+The list shows the allowed version codes and opens the selectable box editor.
+Preview and confirm each step.
+
+1. Create draft `SIX-V1`. Replace choices and limits with six slots, Dawn
+   and Noon, each with a maximum of six. Set the gross price to `7799`
+   minor units for both purchase modes.
+2. Check stock and both prices per SKU. The target cannot replace a missing
+   component price. Activate and reload the shop. Check that the card lets
+   you choose six units and the quote identifies `SIX-V1`.
+3. Copy to `SIX-V2`, replace Noon with Dusk and set a new price. A copy
+   needs its own price. Preview the changes while the old version sells.
+   Withdraw V1, then activate V2. Sales pause between these actions.
+4. To reverse the change, withdraw V2 and activate V1 again. Restore an
+   archived version as a draft first. Keep published compositions intact.
+   The example allows four version codes. Extend the owned list to add more.
+
+The card needs exactly one active version. If it disappears, check the
+active versions, allowed SKUs and prices before retrying. The market needs
+one effective price list with tax included. It must be the newest active
+list for that currency across all regions, with no tie in creation time.
+Use one gross `any` target with no overrides for either mode. Each SKU needs one gross
+entry per mode. You can still withdraw a version with conflicting prices. Refresh a stale
+selection and review the new quote. Existing orders and subscriber contents
+keep their original version. A subscriber must accept a fresh quote for an
+eligible edit.
+
 ## Add a recurring box and a one-time extra
 
 Apply `20261207140028_checkout_net_box.sql` before updating the host and
@@ -956,6 +999,28 @@ marker and preserved only across restarts of the same container.
 
 ## Catalogue authoring and storefront
 
+Sign in as an administrator and choose **Catalogue drafts → New product**.
+Enter the product slug once. Choose a size and a whole unit from the installed
+type, then add the SKU, unit GTIN and issuer, names in each configured language,
+net quantity, gross weight in grams, tax category and warehouse reference.
+Choose **Use store default** to use the displayed tax-inclusive category.
+This leaves the native tax class override unset. For tax-exclusive pricing
+or registered class overrides, use the full editor.
+Use a local image such as `/media/dawn.svg`. **Save product draft** reserves the
+SKU code. It does not publish, set a price or add stock.
+
+Keep the draft ID. Choose **Open product draft** to see its current revision
+after an interruption or `catalog_revision_conflict`. Compare the saved values
+before editing again. **Preview saved revision** checks that revision only.
+Use `openlup:g` for net mass in whole grams. You can save a count in
+`starter:each`, but the preview requires net mass even if you enter gross weight.
+If an upgrade retains a type without size choices, the form reports
+`starter_catalogue_declaration_required`. Use the full editor until you
+install a catalogue type with size choices.
+**Abandon draft** closes it and retains the SKU reservation. For
+`starter_catalogue_advanced_draft`, read the full payload in the editor under
+**Bundle administration**. Keep the extra fields when revising it.
+
 `owned/catalogue.ts` supplies the draft type. If `owned/catalogue-rules.cjs`
 is present, `./lifecycle up` installs its rules and the operator form uses
 them. Use **Load draft example**, save it, and select **Prepare saved draft**.
@@ -968,6 +1033,22 @@ exact declared type version.
 The native draft writer owns the command. The host supplies the command key
 and session actor outside the JSON payload.
 
+For two sizes, use draft version 4 with the installed type from the example.
+Select the `size` axis once and give each SKU a distinct `small` or `large`
+choice with the same variant attribute. A single SKU can omit the axis.
+Keep the draft ID, revision and command key. Reopen that revision after an
+interruption. Ask a catalogue operator to approve the exact prepared candidate.
+Use the publication receipt's head to read the recorded product and SKU facts.
+Earlier receipts continue to use their original schema.
+
+If the type or rules are missing, have the installer restore the matching
+build before retrying. If access is refused, ask the store administrator
+for catalogue permissions. For `catalog_publication_lineage_unknown`, stop.
+A seeded product has no publication to revise. Use a new product identity
+or ask the catalogue owner to establish its history. Publishing a draft with
+no activation leaves it off sale. The warehouse must supply stock for its
+mapped SKU and the pricing owner must supply an effective price.
+
 After each change, run `npm run typecheck` from the extracted application root.
 Check packs and fixtures with `npm run --silent catalogue:check:source` and
 rules with `node --test owned/catalogue-rules.test.cjs`.
@@ -978,6 +1059,43 @@ and repeat the server quote. With the publication binding enabled, run
 `npm run catalogue:apply` to publish the catalogue. After Activation, this
 command only verifies live prices. To review and change a live base price,
 run `npm run catalogue:apply -- --reprice`.
+
+### Sell the saved SKU
+
+1. Reopen the product draft and choose **Check publication**. Check the
+   saved revision, size and warehouse reference. A human administrator must
+   choose **Approve saved revision**, then **Release without sale**. Saving
+   or releasing alone leaves the SKU unavailable.
+2. Enter the initial gross price in minor currency units. Choose **Preview
+   initial price**, check the amount, currency and price list, then
+   **Confirm initial price**. If an entry already exists, read it back.
+   Never overwrite a different entry to resume setup.
+3. Check the warehouse source, last sync time and available quantity for this
+   SKU. Have the warehouse operator sync the exact code if stock is missing,
+   stale or zero. The form cannot create inventory.
+4. Choose **Save activation draft**, then **Check publication** and
+   **Review activation**. Check the price and the previous publication.
+   The administrator approves the saved revision again before choosing
+   **Activate sale**. Verify the one-time quote and open the product in
+   the storefront. Checkout checks availability again at purchase.
+
+After an interruption, reopen the same draft ID and choose **Check
+publication**. The panel checks the publication head, issued SKU, price
+and current stock. A missing receipt in a different administrator's session
+does not prove a publish failed. For `head_conflict` or
+`publication_draft_advanced`, compare the latest revision and obtain a fresh
+decision. For `expected_state_mismatch`, have the price owner verify the
+current entry and policy first.
+
+The host recognizes this activation from the saved product form. Before
+committing it checks the exact released SKU, the reviewed gross price and
+policy, and fresh stock available for new purchases. These checks do not
+reserve stock. Advanced drafts use their own publication workflow.
+
+When retrying a lost reply through the API, use the same administrator,
+publication key and request body. The price is a condition for issuing the
+activation. Changing only the price on a retry of an issued command returns
+the original receipt and leaves the price unchanged.
 
 ## Acquisition location choices
 

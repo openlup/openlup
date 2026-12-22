@@ -1,5 +1,6 @@
 import type { UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
-import { readBundlePackages, editBundle } from './bundle-editor.ts';
+import { readBundlePackages, editBundle, sameBundleVersion } from './bundle-editor.ts';
+import { resolveBundleCards } from './bundle-cards.ts';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { isDeepStrictEqual } from 'node:util';
@@ -40,6 +41,7 @@ export async function readEditorSubscriptions(db: SubscriptionQueryExecutor, act
     ? await listCheckoutBundles(db, { mode: 'subscription', amountKind: config.purchase.taxBasis === 'tax_exclusive' ? 'net' : 'gross',
       currency: config.market.currency, regionCode: config.market.country, atTime: new Date().toISOString() }).catch(() => [])
     : undefined;
+  const current = config && offers ? await resolveBundleCards(db, config, undefined, offers) : config;
   return rows.map(row => {
     const id = String(row.id), nextCycleAt = cycles.get(id) ?? null, cutoff = editCutoff(nextCycleAt,Number(row.edit_window_hours));
     if (row.configured_offer_version !== 'classic' && row.configured_offer_version !== 'sized.v1') throw new Error('subscription_edit_invalid_offer_binding');
@@ -51,9 +53,12 @@ export async function readEditorSubscriptions(db: SubscriptionQueryExecutor, act
       paymentMethodKind: 'native',paymentMethodRefPresent: methods.get(id)?.healthState === 'healthy' },blockers,() => true);
     if (pkg && offers) for (const bundle of pkg.bundles) {
       if (!bundle.editable) continue;
-      const offer = offers.find(item => item.code === bundle.code && item.bundleId === pkg.bundleIds.get(bundle.lineKey));
-      const card = config?.offer.bundleOffers?.find(item => item.code === bundle.code);
-      if (!offer?.choice?.editable || !card?.permittedPurchaseModes.includes('subscription') || !('groups' in card.contents)
+      const prior = pkg.bundleRefs.get(bundle.lineKey)!;
+      const offer = offers.find(item => item.code === bundle.code && item.bundleId === prior.bundleId);
+      const versioned = config?.offer.bundleOffers?.some(card => card.nativeVersions?.includes(bundle.code));
+      const card = current?.offer.bundleOffers?.find(item => item.code === bundle.code);
+      if (!offer?.choice?.editable || (versioned && !sameBundleVersion(prior, offer))
+        || !card?.permittedPurchaseModes.includes('subscription') || !('groups' in card.contents)
         || card.contents.pricing !== offer.choice.pricing || !isDeepStrictEqual(card.contents.groups, offer.choice.groups)) {
         bundle.editable = false;
         continue;
@@ -184,7 +189,7 @@ export function composeSubscriptionEditors(pool: Pool, keyring?: PromotionAccept
     } catch (error) {
       if (error instanceof GovernedSubscriptionPolicyError) return refused(error.code, 403);
       if (error instanceof Error && error.message === 'subscription_command_forbidden') return refused(error.message,403);
-      if (error instanceof Error && error.message === 'starter_subscription_resize_unconfigured') return refused(error.message);
+      if (error instanceof Error && ['starter_subscription_resize_unconfigured','subscription_edit_inventory_unavailable'].includes(error.message)) return refused(error.message);
       if (request.action === 'edit_checkout_bundle') {
         const code = error instanceof Error ? error.message : '';
         if (code === 'minimum_units' || code === 'subscription_edit_below_minimum_order_units') {

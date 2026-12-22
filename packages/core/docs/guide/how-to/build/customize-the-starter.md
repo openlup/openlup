@@ -1471,6 +1471,42 @@ same flags under an active administrator. A receipt tied to another administrato
 requires its original issuer. The report retains publications and prices whose
 checks have completed.
 
+### Save a first variant from the operator panel
+
+In a tax-inclusive starter with catalogue rules installed, sign in as an
+administrator. Choose **Catalogue drafts → New product**. Enter the slug,
+SKU, GTIN and issuer. Select the size and whole unit, enter both names in
+each language and supply the image path, net quantity, gross weight and
+warehouse reference. Choose **Use store default** for the displayed tax
+category. A registered tax class override needs the full editor.
+
+Select **Save product draft**. Keep the draft ID and revision. Saving reserves
+the SKU code without adding warehouse stock or listing the product.
+**Preview saved revision** checks that exact revision. Use `openlup:g` for
+net mass in whole grams. You can save a count in `starter:each`, but the
+preview requires net mass even if you enter gross weight.
+If an upgrade retains a type without size choices, the form reports
+`starter_catalogue_declaration_required`. Use the full editor until you
+install a catalogue type with size choices.
+
+If the reply is lost or you see `catalog_revision_conflict`, choose **Open
+product draft** with the same ID and compare the latest values before saving
+again. **Abandon draft** closes the draft and keeps its SKU reservation.
+
+For `starter_catalogue_media_invalid`, choose an existing file under
+`/media/`. For `duplicate_sku_code`, use an unused SKU. For
+`starter_catalogue_advanced_draft`, read the full draft in **Bundle
+administration** to preserve fields outside this form.
+
+For one tax-inclusive SKU, reopen the saved draft and choose **Check
+publication**. Verify the revision and approve **Release without sale**.
+Preview and confirm the initial gross price in minor units. Ask the warehouse
+to sync the same SKU. Check the available quantity and last observation,
+then choose **Save activation draft**. Check publication again, review
+the activation and approve that revision before choosing **Activate sale**.
+The panel checks a fresh one-time quote. Reopen the same draft after a lost
+response and repeat only the missing step.
+
 ### Publish a saved catalogue draft
 
 If you change an input, follow [Change a product rule](#change-a-product-rule)
@@ -1485,7 +1521,7 @@ origin with the matching `Origin`, `X-Starter-Request: 1`,
 UUID for each new request unless retrying a command.
 
 1. Send `{action: "get", draftId}` to `operator.catalogDrafts` to read the saved
-   version 3 draft and its revision. Send `{action: "prepare", draftId, expectedRevision}`
+   version 3 or 4 draft and its revision. Send `{action: "prepare", draftId, expectedRevision}`
    to `operator.catalogDrafts` using the saved revision. Review the returned
    `issues` and `preparation`. The response includes the `expectedHead` resolved
    from the saved product. Prepare reports a missing or ineffective price list
@@ -1495,25 +1531,39 @@ UUID for each new request unless retrying a command.
    `{action: "approve", productId, candidateRef, candidateDigest, postStateDigest}`
    to `operator.catalogPublication`. Use the product ID and digests from
    preparation. Keep the decision receipt.
-3. Send `{action: "publish", productId, candidateRef, candidateDigest, expectedHead, changes: []}`
-   to the same operation with a distinct publication key. Keep the request body
-   and its key until you have the publication receipt. **Load draft example**
-   returns the release payload, which publishes a draft SKU. The example omits
-   `grossMass` and `logisticsRef`, so its description needs both before you build
-   a product for activation. For a product you intend to activate, supply a valid
-   `grossMass` and a nonempty `logisticsRef` on each SKU in the original description
-   before building both artifacts. The [product authoring recipe](../extend/catalogue-extension.md#author-a-product)
-   shows how to publish the release, set prices, then prepare, approve and publish
-   the activation.
+3. Send the reviewed publication to `operator.catalogPublication` with a
+   distinct key. Keep the request body and its key until you have the receipt.
+   Choose the body that matches the saved draft.
+
+   - For a release without sale or an advanced draft, send
+     `{action: "publish", productId, candidateRef, candidateDigest, expectedHead, changes: []}`.
+     Advanced drafts can include lifecycle assertions in `changes`. **Load
+     draft example** returns a release payload that omits `grossMass` and
+     `logisticsRef`. Supply both for each SKU before building the release and
+     activation as shown in the [product authoring recipe](../extend/catalogue-extension.md#author-a-product).
+   - For an activation saved by the single-SKU product form, send
+     `{action: "publish", productId, candidateRef, candidateDigest, expectedHead, changes: [{variantId, expectedRevision, state: "active"}], price: {priceListId, policyRevisionId, entryId, unitPriceMinor}}`.
+     Use `{action: "exact", head: expectedHead, cursor: null}` to read the
+     released SKU's `reference.skuId` and `reference.revision` for `variantId`
+     and `expectedRevision`. Read `priceListId` and `policy.revisionId` with
+     `{action: "price-target"}`. Use the latter as `policyRevisionId`. Review
+     `priceSetup.current` from `{action: "price-preview", variantId, priceListId}`
+     for the entry ID and gross amount. Publication checks this price and
+     fresh positive stock before committing. A refusal leaves the SKU off sale.
 4. If the response is lost, sign in and send
    `{action: "receipt", productId, commandKey}` with the original publication
    key in the body. Use a fresh transport header for the lookup. The authorized
    result is `found` with the full receipt or `absent`. Retry with the same
    issuing administrator, original publish body and original header key. A
    committed command returns the same receipt with `replayed: true`.
+   The starter checks `price` only when issuing the activation. It is outside
+   the native command fingerprint. Changing only that field on a replay
+   returns the original receipt and cannot change the price.
 5. Use `{action: "current", productId}` to read the current head. Send
    `{action: "exact", head, cursor: null}` with the receipt's head to get the
-   schema-version 2 product and SKU facts as issued. Continue with `nextCursor` and the same head
+   product and SKU facts as issued. The example uses schema version 2.
+   A governed version 4 draft issues schema version 3 facts with lifecycle
+   states and option digests. Continue with `nextCursor` and the same head
    until the cursor is null. Read newest-first receipt summaries with
    `{action: "history", productId, cursor: null}` and its continuation cursor.
 

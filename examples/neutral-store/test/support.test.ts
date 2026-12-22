@@ -35,3 +35,51 @@ test('a failed ownership read cannot silently continue or filter by a different 
   await assert.rejects(readExceptions(db, { after: { dueAt, reference: source.reference } }, 'shop', id), /support_queue_unavailable/);
   await assert.rejects(readExceptions(db, { dueThrough: dueAt }, 'shop', id), /support_queue_unavailable/);
 });
+
+test('shipment support accepts a topic and exact cycle, never an agreement edit or a staff instruction', async () => {
+  const { customerSupportInput, describeRequest, operatorSupportInput, supportResult } = await import('../shared/support.ts');
+  const subscriptionId = '12345678-1234-4567-89ab-123456789abc', nextCycleAt = '2027-01-01T10:00:00.123456+00:00';
+  const request = { action: 'shipment', subscriptionId, nextCycleAt, topic: 'item' };
+  for (const topic of ['item', 'quantity', 'cadence', 'date', 'address']) {
+    assert.ok(customerSupportInput.safeParse({ ...request, topic }).success);
+  }
+  for (const change of [{ nextCycleAt: null }, { nextCycleAt: '2027-01-01T10:00:00.1234567Z' },
+    { topic: 'billing' }, { quantity: 3 }, { status: 'forwarded' }, { orderRef: subscriptionId }]) {
+    assert.equal(customerSupportInput.safeParse({ ...request, ...change }).success, false);
+  }
+  const requestId = '11111111-1111-4111-8111-111111111111';
+  assert.equal(operatorSupportInput.safeParse({ action: 'forwarded', requestId, quantity: 3 }).success, false);
+  const row = { requestId, entityId: subscriptionId, kind: 'shipment', topic: 'item', nextCycleAt,
+    requestedAt: '2026-12-01T12:00:00Z', status: 'forwarded', actor: 'operator' };
+  const [receipt] = supportResult.parse({ next: null, requests: [row] }).requests;
+  assert.match(describeRequest(receipt!, false), /buyer must review and confirm any change separately/);
+  assert.match(describeRequest(receipt!, true), /osobnego potwierdzenia przez klienta/);
+  for (const change of [{ nextCycleAt: undefined }, { topic: undefined }, { operatorId: requestId }, { invoiceOrderRef: subscriptionId }]) {
+    assert.equal(supportResult.safeParse({ next: null, requests: [{ ...row, ...change }] }).success, false);
+  }
+});
+
+test('only a forwarded date request carries a suggestion and its slide requires a buyer revision', async () => {
+  const { customerSupportInput, describeRequest, operatorSupportInput, supportResult } = await import('../shared/support.ts');
+  const { lifecycleInput } = await import('../shared/account-operation-schemas.ts');
+  const requestId = '11111111-1111-4111-8111-111111111111', subscriptionRef = '12345678-1234-4567-89ab-123456789abc';
+  const suggestedAt = '2027-01-08T12:00:00.000Z', nextCycleAt = '2027-01-01T10:00:00.123456+00:00';
+  const forward = { action: 'forwarded', requestId, suggestedAt };
+  assert.ok(operatorSupportInput.safeParse(forward).success);
+  assert.ok(!operatorSupportInput.safeParse({ ...forward, action: 'declined' }).success);
+  assert.ok(!operatorSupportInput.safeParse({ ...forward, suggestedAt: '2027-01-08' }).success);
+  assert.ok(!customerSupportInput.safeParse({ action: 'shipment', subscriptionId: subscriptionRef, nextCycleAt,
+    topic: 'date', suggestedAt }).success);
+  const receipt = { requestId, entityId: subscriptionRef, kind: 'shipment', topic: 'date', nextCycleAt,
+    suggestedAt, requestedAt: '2026-12-01T12:00:00Z', status: 'forwarded', actor: 'operator' };
+  assert.ok(describeRequest(supportResult.parse({ next: null, requests: [receipt] }).requests[0]!, false).includes(suggestedAt));
+  for (const change of [{ topic: 'item' }, { status: 'pending' }, { status: 'declined' }])
+    assert.ok(!supportResult.safeParse({ next: null, requests: [{ ...receipt, ...change }] }).success);
+  const input = { action: 'slide', subscriptionRef, newNextCycleAt: suggestedAt };
+  assert.ok(lifecycleInput.safeParse(input).success);
+  const slide = { ...input, shipmentRequestId: requestId };
+  assert.ok(!lifecycleInput.safeParse(slide).success);
+  const reviewed = { ...slide, careRevision: 'a'.repeat(64) };
+  assert.ok(lifecycleInput.safeParse(reviewed).success);
+  assert.ok(!lifecycleInput.safeParse({ ...reviewed, action: 'skip' }).success);
+});

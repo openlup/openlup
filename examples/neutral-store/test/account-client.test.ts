@@ -455,7 +455,7 @@ test('productPage validates via validateCheckoutCart, cartPage uses replace navi
     cfg.offer.bundleSales = true;
     const siblingSku = sku === 'OTHER' ? 'OTHER-2' : 'OTHER';
     const missingSku = sku === 'UNKNOWN' ? 'UNKNOWN-2' : 'UNKNOWN';
-    const siblings = [first, { ...first, sku: siblingSku }];
+    const siblings = [first, { ...first, sku: siblingSku, variantTitle: 'Other' }];
     // Even a hook returning PAIR for every SKU cannot place it on an unrelated sibling.
     const all = { ...fragments, productBundleCodes: () => ['PAIR'] };
     const shared = { ...withOffers, fragments: all, catalogueProducts: siblings };
@@ -469,6 +469,30 @@ test('productPage validates via validateCheckoutCart, cartPage uses replace navi
     }];
     assert.equal(select(sku).length, 1);
     assert.equal(select(siblingSku).length, 0);
+    cfg.offer.bundleOffers = [{
+      ...fixed[0]!, contents: { pricing: 'fixed', groups: [{ quantity: 2, skus: [sku, siblingSku] }],
+        limits: { [sku]: 1, [siblingSku]: 1 } },
+    }];
+    const capped = select(sku)[0]!;
+    const slots = findAll(capped, n => n.getAttribute('data-bundle-slot') !== null);
+    assert.equal(slots.length, 2);
+    for (const slot of slots) {
+      assert.equal(findAll(slot, n => /max\. 1|maks\. 1/.test(n.textContent)).length, 2);
+      slot.value = siblingSku;
+    }
+    const buy = findAll(capped, n => n.tagName === 'BUTTON')[0]!;
+    buy.click();
+    assert.equal(cartState, prev);
+    const message = findAll(capped, n => n.getAttribute('role') === 'status')[0]!;
+    const text = findAll(message, n => n.tagName === '#TEXT').map(node => node.textContent).join('');
+    assert.ok(text.includes(siblingSku));
+    assert.match(text, /max\. 1.*Choose|maks\. 1.*Wybierz/);
+    slots[0]!.value = sku;
+    cartState = { schemaVersion: 2, configuration: cfg.id, lines: [] };
+    buy.click();
+    assert.deepEqual((cartState as { lines: { bundle: unknown }[] }).lines[0]?.bundle,
+      { code: 'PAIR', choices: [{ sku, quantity: 1 }, { sku: siblingSku, quantity: 1 }] });
+    cartState = prev;
     const siblingCard = { ...fixed[0]!, contents: [{ sku: siblingSku, quantity: 2 }] };
     cfg.offer.bundleOffers = [siblingCard, { ...siblingCard, code: 'SECOND' }];
     const forOther = { ...fragments, productBundleCodes: (selected: string) => selected === siblingSku ? ['SECOND', 'PAIR', 'SECOND'] : [] };

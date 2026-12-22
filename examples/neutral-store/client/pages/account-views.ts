@@ -10,7 +10,7 @@ import type { CopyKey } from '../../owned/copy.ts';
 import { purchaseSummary } from '../../shared/checkout-browser.ts';
 import { selectionEntryPath } from '../../shared/selection-entry.ts';
 import { isRecord } from '../../shared/offer.ts';
-import { careTarget, orderFacts, orderTarget, readAccountData, readOrderDetail, safeAccountReturn } from '../../shared/account-client.ts';
+import { careTarget, orderFacts, refundFacts, orderTarget, readAccountData, readOrderDetail, safeAccountReturn } from '../../shared/account-client.ts';
 import type { PortalSubscription } from '../../shared/renewal-config.ts';
 import { isPolish, routes } from '../../shared/routes.ts';
 import { returnForm } from './destinations.ts';
@@ -88,6 +88,19 @@ function orderTasks(context: PageContext, orderRef: string): HTMLElement {
     void showDocuments(context, orderRef, documents);
     if (!items || !returns) { append(section, refusal(context, 'host_binding_required')); return; }
     append(section, el('h2', {}, context.t('returns')), el('p', {}, context.t('returnIntentBody')));
+    if (returns.length) {
+      // The payment ledger belongs to the whole order. Do not assign a transfer
+      // to a particular return just because its amount matches the request.
+      const money = el('section', { 'data-return-settlement': '' }, context.t('loading'));
+      append(section, money);
+      void readOrderDetail(orderRef.toLowerCase(), context.locale).then(result => {
+        if (!money.isConnected) return;
+        const facts = result.ok ? refundFacts(result.value.order, context.locale) : [];
+        money.replaceChildren(el('h3', {}, pl ? 'Rozliczenie zamówienia' : 'Order settlement'),
+          ...facts.map(text => el('p', {}, text)));
+        if (!facts.length) append(money, el('p', {}, pl ? 'Brak potwierdzenia refundacji.' : 'No refund confirmed.'));
+      });
+    }
     for (const request of returns) {
       const decision = request.status === 'requested' ? (pl ? 'Zgłoszono' : 'Requested')
         : request.status === 'approved' ? (pl ? 'Zatwierdzono' : 'Approved')

@@ -31,6 +31,7 @@ import {
 import type { ActionResult } from '../shared/api.ts';
 import { admitCareCommand, assertSubscriptionCare, nativePauseChoices, type SubscriptionCareConfig } from '../shared/renewal-config.ts';
 import { isRecord } from '../shared/offer.ts';
+import { matchesShipmentSuggestion } from './support.ts';
 import { careTransaction, checkCareRevision, CareRefusal, readAccountRenewal } from './account-renewal.ts';
 import { composeOperatorRecovery } from './operator-recovery.ts';
 import { composeAuthenticatedRecovery, composeSandboxDunningRetry } from './authenticated-recovery.ts';
@@ -81,6 +82,7 @@ import { accountPolicyForMarket, portalResponder, composePortalCapabilities, com
 import { composeExistingCapabilities } from './e-composition.ts';
 import { composeSubscriptionEditors, readEditorSubscriptions } from './subscription-editors.ts';
 import { composeCatalogueStorefront } from './catalogue-storefront.ts';
+import { resolveBundleCards } from './bundle-cards.ts';
 import { catalogueWatchdogPrincipalId, startCatalogueReadinessJobs } from './catalogue-readiness-jobs.ts';
 import { operatorOrderInput } from '../shared/operator-operation-schemas.ts';
 
@@ -479,8 +481,10 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   } });
   const asCustomer = <T>(principalId: string, work: (db: PgGatewayClient) => Promise<T>) =>
     gateway.asActor({ role: 'authenticated', sub: principalId }, db => work(db as PgGatewayClient));
-  const watchdogEvidence = publication && createPostgresRoleFreeTransactionLane<PgQueryExecutor>({ connectionString }, { pool });
-  const capabilities = composeExistingCapabilities({ executor: pool, customerSupportPool: pool, connectionString, publication, watchdogEvidence, asOperator: asCustomer });
+  const runtimeLane = publication && createPostgresRoleFreeTransactionLane<PgQueryExecutor>({ connectionString }, { pool });
+  const boxCommands = createPostgresRoleFreeTransactionLane<PgGatewayClient>({ connectionString }, { pool });
+  const capabilities = composeExistingCapabilities({ executor: pool, customerSupportPool: pool, connectionString,
+    publication, runtimeLane, boxCommands, asOperator: asCustomer });
   const contacts = createPostgresContactClientRegistrar({ connectionString });
   const checkoutRecoveryTokenLane = createPostgresRoleFreeTransactionLane({ connectionString });
   const storefront = composeCatalogueStorefront(createPostgresRoleFreeTransactionLane<PgQueryExecutor>({ connectionString }, { pool }));
@@ -1273,6 +1277,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     offlineMixedQuotes: exclusiveTax?.offline === true,
     scopedMixedQuotes: !!exclusiveTax && !!taxProcessor && activePaymentRail?.mode === 'test' && channelKey === referenceCardProvider,
     resolveCatalogue: storefront.resolveCatalogue,
+    resolveBundleCards: config => resolveBundleCards(pool, config),
     async readAvailability(config, sku) {
       const stock = await createPostgresStockAvailability(pool, { sourceKey: `starter-demo:${config.id}`,
         now: () => new Date().toISOString() }).readInstalled([sku]);
@@ -1411,6 +1416,8 @@ export function composeSubscriptionCare(pool: pg.Pool, now = () => new Date().to
       return action === 'set_pause_resume_date' ? invalidCareInput() : refuse('starter_input_invalid');
     }
     const input = parsed.data;
+    const suggestion = input.action === 'slide' && input.shipmentRequestId
+      ? { request: input.shipmentRequestId, target: input.newNextCycleAt } : null;
     const port = createPostgresSubscriptionCommands({
       lifecycleTerms: context.config.renewal.subscriptionCare.terms,
       retentionReasonCodes: context.config.renewal.subscriptionCare.retentionReasons,
@@ -1418,6 +1425,7 @@ export function composeSubscriptionCare(pool: pg.Pool, now = () => new Date().to
       withTransaction: work => careTransaction(pool, direct ? undefined : 'BEGIN')(async db => {
         if ('careRevision' in input && input.careRevision) {
           await checkCareRevision(db, { ...actor, subscriptionId, revision: input.careRevision, key: context.commandKey,
+            matchesSuggestion: suggestion ? () => matchesShipmentSuggestion(db, actor.clientId, subscriptionId, suggestion.request, suggestion.target) : undefined,
             checkCutoff: ['skip', 'slide', 'order_now'].includes(input.action), clock: now });
         }
         return work(db);
@@ -1430,7 +1438,8 @@ export function composeSubscriptionCare(pool: pg.Pool, now = () => new Date().to
       const command = mode === 'set' ? { ...base, action, mode, pausePreset: input.pausePreset } : { ...base, action, mode };
       return apply(command);
     }
-    const reason = input.reason ?? null;
+    // Keep the request identity in the native command fingerprint on retry.
+    const reason = suggestion ? 'shipment:' + suggestion.request : input.reason ?? null;
     type ScheduleCommand = Extract<SubscriptionCommand, { action: 'skip' | 'slide' }>;
     const attribution = {
       ...(input.survey !== undefined && { survey: input.survey as NonNullable<ScheduleCommand['survey']> }),

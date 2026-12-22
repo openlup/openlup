@@ -1,4 +1,5 @@
 import { inspectDispatch } from './dispatch-review.ts';
+import { inspectPositions, inspectReturn } from './return-inspection.ts';
 import { decideStock, type ReturnStockBinding } from './return-stock.ts';
 import { mailHistory, sendCopy, type MailTools } from './mail-history.ts';
 import { assignException } from './support-assignments.ts';
@@ -65,7 +66,9 @@ export function composeAdminPortalActions(input: {
   // Only enqueue after subscription_retry_prepare grants execute for this key.
   retryDunning?: (input: { operationId: string; prepareKey: string; expectedAttempt?: number; reason?: string }) => Promise<{ ok: true; status: string; queued: boolean } | { ok: false; code: string }>;
   decideReturnStock?: ReturnStockBinding;
-  issueReturnRefund?: (input: { returnRef: string; reason: string; amountMinor?: number }) => Promise<{ ok: true; status: string; refundedAmountMinor: number | null } | { ok: false; code: string }>;
+  // Only a binding that verifies the canonical return key may recover a lost reply.
+  supportsReturnRefundReplay?: true;
+  issueReturnRefund?: (input: { returnRef: string; reason: string; amountMinor?: number }) => Promise<{ ok: true; status: string; replayed?: boolean; refundedAmountMinor: number | null } | { ok: false; code: string }>;
   approvePrivacyExport?: (input: { requestId: string; reason?: string; operatorPrincipalId: string }) => Promise<{ ok: true; status: string; completedAt: string } | { ok: false; code: string }>;
   executePrivacyErasure?: (input: { requestId: string; reason?: string; operatorPrincipalId: string }) => Promise<{ ok: true; status: string; completedAt: string } | { ok: false; code: string }>;
   capabilities?: {
@@ -668,16 +671,28 @@ export function composeAdminPortalActions(input: {
     },
 
     'operator.returnInspect': async (payload, context) => {
-      if (!(await requireOp(context))) return refused('operator_required');
+      const actorId = await requireOp(context);
+      if (!actorId) return refused('operator_required');
       const parsed = operatorSchemas.returnInspectInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      const row = (await pool.query(
-        `SELECT id, order_id, status, reason_code, customer_note, admin_note, refund_amount_minor, requested_at, updated_at, public.commerce_return_contents(id) AS contents
-           FROM public.commerce_return_requests WHERE id = $1::uuid`,
-        [parsed.data.returnRef],
-      )).rows[0];
-      if (!row) return refused('starter_return_not_found');
+      const inspection = await inspectReturn(pool, parsed.data.returnRef, Boolean(input.issueReturnRefund));
+      if (!inspection) return refused('starter_return_not_found');
+      const { row, approved, decision } = inspection;
+      let finance: NonNullable<OperationValue<'operator.returnInspect'>['review']>['finance'] = null;
+      if (decision === 'review' || decision === 'request_remaining') {
+        const reference = 'refund:' + row.id;
+        const page = await readExceptions(pool, { scope: { kind: 'order', id: row.order_id }, limit: 1 },
+          context.config.id, actorId, reference).catch(() => null);
+        const item = page?.items.find(i => i.reference === reference);
+        finance = { reference, dueAt: item?.dueAt ?? null,
+          ownerId: item?.assignment?.status === 'assigned' ? item.assignment.ownerId : null };
+      }
       return success({
+        review: {
+          mode: approved ? row.refund_mode : null, approvedBy: approved ? row.decided_by : null,
+          positions: await inspectPositions(input.decideReturnStock, row.id, row.contents, row.positions),
+          decision, finance, refunds: row.refunds ?? [], balance: row.balance ?? null,
+        },
         ...row.contents,
         returnRequestId: String(row.id),
         orderId: String(row.order_id),
@@ -688,7 +703,7 @@ export function composeAdminPortalActions(input: {
         refundAmountMinor: typeof row.refund_amount_minor === 'number' || typeof row.refund_amount_minor === 'string'
           ? Number(row.refund_amount_minor)
           : null,
-        currency: context.config.market.currency,
+        currency: row.currency_code,
         requestedAt: toIso(row.requested_at),
         updatedAt: toIso(row.updated_at),
       });
@@ -728,19 +743,17 @@ export function composeAdminPortalActions(input: {
       const parsed = operatorSchemas.returnIssueRefundInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
       if (!input.issueReturnRefund) return refused('return_refund_settlement_rail_required');
-      const row = (await pool.query(
-        `SELECT id, refund_amount_minor FROM public.commerce_return_requests WHERE id = $1::uuid AND status = 'approved'`,
-        [parsed.data.returnRef],
-      )).rows[0];
-      if (!row) return refused('starter_return_refused');
-      const res = await input.issueReturnRefund({
-        returnRef: String(row.id),
-        reason: parsed.data.reason,
-        ...(parsed.data.amountMinor !== undefined ? { amountMinor: parsed.data.amountMinor } : {}),
-      });
-      return res.ok
-        ? success({ returnRequestId: String(row.id), status: res.status, refundedAmountMinor: res.refundedAmountMinor })
-        : refused(res.code);
+      const inspection = await inspectReturn(pool, parsed.data.returnRef, true);
+      if (!inspection?.approved) return refused('starter_return_refused');
+      if (parsed.data.amountMinor !== undefined) return refused('return_refund_review_required');
+      if (inspection.decision !== 'request_remaining' && !(inspection.checkReplay && input.supportsReturnRefundReplay))
+        return refused('return_refund_review_required');
+      const { row } = inspection;
+      const res = await input.issueReturnRefund({ returnRef: String(row.id), reason: parsed.data.reason });
+      if (!res.ok) return refused(res.code);
+      if (inspection.checkReplay && !res.replayed) return refused('return_refund_review_required');
+      return success({ returnRequestId: String(row.id), status: res.status, refundedAmountMinor: res.refundedAmountMinor },
+        res.replayed);
     },
 
     'operator.commsHistory': async (payload, context) => {
@@ -882,7 +895,8 @@ export function composeAdminPortalActions(input: {
           authorizeEvidence: async () => false, readOwnedAccount: async () => null,
         }).listAdmin({ state: 'waiting', page: parsed.data.page ?? 1, pageSize: 25 });
         const skus = [...new Set([...products.map(product => product.sku),
-          ...waiting.cases.flatMap(row => row.deficits.map(line => line.sku))])];
+          ...waiting.cases.flatMap(row => row.deficits.map(line => line.sku)),
+          ...(parsed.data.includeSku ? [parsed.data.includeSku] : [])])];
         const policy = await readRenewalStockProtectionPolicy(db);
         const stock = await createPostgresStockAvailability(db, { sourceKey, now: () => now.toISOString() }).readInstalled(skus);
         const sync = await db.query<{ sku: string; last_synced_at: Date }>(
