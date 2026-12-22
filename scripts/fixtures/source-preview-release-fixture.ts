@@ -44,9 +44,14 @@ export function cleanupSourcePreviewSeeds() {
 function ensureMarkerSeedRepo() {
   if (!markerSeedRepo) {
     const seed = mkdtempSync(join(tmpdir(), "openlup-removal-markers-seed-"));
-    const run = (args: string[]) => execFileSync("git", args, { cwd: seed, encoding: "utf8" }).trim();
-    run(["init", "--quiet"]); run(["config", "user.name", "Release Test"]); run(["config", "user.email", "release@example.com"]);
-    markerSeedRepo = seed;
+    try {
+      const run = (args: string[]) => execFileSync("git", args, { cwd: seed, encoding: "utf8" }).trim();
+      run(["init", "--quiet"]); run(["config", "user.name", "Release Test"]); run(["config", "user.email", "release@example.com"]);
+      markerSeedRepo = seed;
+    } catch (error) {
+      rmSync(seed, { recursive: true, force: true });
+      throw error;
+    }
   }
   return markerSeedRepo;
 }
@@ -174,29 +179,34 @@ function extraFilesKey(extraFiles?: Record<string, string | Buffer>) {
 
 function buildSyntheticRepo(options: { extraFiles?: Record<string, string | Buffer>; seed?: { repo: string; rootCommit: string } }) {
   const repo = mkdtempSync(join(realpathSync(tmpdir()), "openlup-descendant-release-"));
-  const run = (args: string[]) => execFileSync("git", ["-c", "maintenance.auto=false", "-c", "gc.auto=0", ...args], { cwd: repo, encoding: "utf8" }).trim();
-  const read = (path: string) => existsSync(join(repo, path)) ? readFileSync(join(repo, path)) : undefined;
-  const apply = (change: TreeChange) => {
-    if (typeof change === "function") return change(repo);
-    for (const [path, contents] of Object.entries(change)) { if (contents === null) { rmSync(join(repo, path)); continue; } mkdirSync(dirname(join(repo, path)), { recursive: true }); writeFileSync(join(repo, path), contents); }
-  };
-  const commit = (message: string, { regenerate = true, classes = {}, omitFromCatalog = [] }: Seal = {}) => {
-    run(["add", "--all"]);
-    const paths = [...new Set([...run(["ls-files"]).split("\n").filter(Boolean), CATALOG])].filter((path) => !omitFromCatalog.includes(path)).sort();
-    writeFileSync(join(repo, CATALOG), createPublicPublicationCatalog(paths.filter((path) => !isChangelogFragment(path) && !isManifestPinnedSqlArea(path)).map((path) => ({ path, class: classes[path] ?? "public-output" })), []).contents);
-    if (regenerate) writeFileSync(join(repo, CONTRACT), deriveSourceReleaseContract(read, paths.map((path) => ({ path, mode: lstatSync(join(repo, path)).mode & 0o111 ? "100755" : "100644" }))).contents);
-    run(["add", "--all"]); run(["commit", "--quiet", "--allow-empty", "-m", `${message}\n\nSigned-off-by: ${OWNER.name} <${OWNER.email}>`]);
-    return run(["rev-parse", "HEAD"]);
-  };
-  if (options.seed) cpSync(options.seed.repo, repo, { recursive: true });
-  else {
-    run(["init", "--quiet"]); run(["config", "user.name", OWNER.name]); run(["config", "user.email", OWNER.email]);
-    apply({ ...SYNTHETIC_TREE, ...options.extraFiles });
+  try {
+    const run = (args: string[]) => execFileSync("git", ["-c", "maintenance.auto=false", "-c", "gc.auto=0", ...args], { cwd: repo, encoding: "utf8" }).trim();
+    const read = (path: string) => existsSync(join(repo, path)) ? readFileSync(join(repo, path)) : undefined;
+    const apply = (change: TreeChange) => {
+      if (typeof change === "function") return change(repo);
+      for (const [path, contents] of Object.entries(change)) { if (contents === null) { rmSync(join(repo, path)); continue; } mkdirSync(dirname(join(repo, path)), { recursive: true }); writeFileSync(join(repo, path), contents); }
+    };
+    const commit = (message: string, { regenerate = true, classes = {}, omitFromCatalog = [] }: Seal = {}) => {
+      run(["add", "--all"]);
+      const paths = [...new Set([...run(["ls-files"]).split("\n").filter(Boolean), CATALOG])].filter((path) => !omitFromCatalog.includes(path)).sort();
+      writeFileSync(join(repo, CATALOG), createPublicPublicationCatalog(paths.filter((path) => !isChangelogFragment(path) && !isManifestPinnedSqlArea(path)).map((path) => ({ path, class: classes[path] ?? "public-output" })), []).contents);
+      if (regenerate) writeFileSync(join(repo, CONTRACT), deriveSourceReleaseContract(read, paths.map((path) => ({ path, mode: lstatSync(join(repo, path)).mode & 0o111 ? "100755" : "100644" }))).contents);
+      run(["add", "--all"]); run(["commit", "--quiet", "--allow-empty", "-m", `${message}\n\nSigned-off-by: ${OWNER.name} <${OWNER.email}>`]);
+      return run(["rev-parse", "HEAD"]);
+    };
+    if (options.seed) cpSync(options.seed.repo, repo, { recursive: true });
+    else {
+      run(["init", "--quiet"]); run(["config", "user.name", OWNER.name]); run(["config", "user.email", OWNER.email]);
+      apply({ ...SYNTHETIC_TREE, ...options.extraFiles });
+    }
+    const rootCommit = options.seed?.rootCommit ?? commit("Initial public source release.");
+    /** Commits one change and checks it as the descendant of the synthetic previous preview; returns the commit. */
+    const release = (change: TreeChange, seal: Seal = {}) => { apply(change); const head = commit("Public descendant", seal); assertDescendantSourceRelease(repo, rootCommit, head); return head; };
+    return { repo, run, read, apply, commit, rootCommit, release, cleanup: () => rmSync(repo, { recursive: true, force: true }) };
+  } catch (error) {
+    rmSync(repo, { recursive: true, force: true });
+    throw error;
   }
-  const rootCommit = options.seed?.rootCommit ?? commit("Initial public source release.");
-  /** Commits one change and checks it as the descendant of the synthetic previous preview; returns the commit. */
-  const release = (change: TreeChange, seal: Seal = {}) => { apply(change); const head = commit("Public descendant", seal); assertDescendantSourceRelease(repo, rootCommit, head); return head; };
-  return { repo, run, read, apply, commit, rootCommit, release, cleanup: () => rmSync(repo, { recursive: true, force: true }) };
 }
 
 /** A synthetic previous preview as a root commit, reusing a cached immutable root seed per extraFiles shape. */

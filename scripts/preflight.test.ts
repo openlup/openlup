@@ -566,6 +566,7 @@ describe("area preflight", () => {
     "scripts/agent-review-derived-inventory.test.ts",
     "scripts/agent-review-derived-reslot-overlap.test.ts",
     "scripts/packages/outbox-consumer-proof.test.ts",
+    "scripts/packages/distribution-cli-proof-upgrades.test.ts",
     "scripts/packages/distribution-cli-proof.test.ts",
     "scripts/packages/distribution-cli-settings.test.ts",
     "scripts/packages/platform-cold-consumer.test.ts",

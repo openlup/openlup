@@ -213,7 +213,7 @@ const STATIC_TOOLING_INPUTS = {
   'scripts/ast-grep/check-filewide-ignore.test.ts': ['scripts/ast-grep/'], // Fixture source; actual rules under scripts/ast-grep/.
   'scripts/ast-grep/rule-tests/portable-no-industry-contracts.test.ts': ['scripts/ast-grep/'], // Fixture source and rules.
   'scripts/packages/distribution-cli-proof-unit.test.ts': ['packages/', 'examples/neutral-store/', 'config/openlup-packages.json', 'config/ci-images.json'], // Pure unit/AST/mock proofs for distribution-cli-proof and starter-reconcile.
-  'scripts/packages/distribution-cli-proof-upgrades.test.ts': ['packages/', 'examples/neutral-store/', 'config/openlup-packages.json', 'config/ci-images.json'], // Retained unpublished candidate pack and qualification proofs.
+  'scripts/packages/distribution-cli-proof-upgrades.test.ts': ['packages/', 'examples/neutral-store/', 'config/openlup-packages.json', 'config/ci-images.json', 'docs/platform/DEVELOPMENT_AND_RELEASE.md'], // Retained unpublished candidate pack and qualification proofs.
   'scripts/packages/distribution-cli-proof.test.ts': ['packages/', 'examples/neutral-store/', 'config/openlup-packages.json', 'config/ci-images.json'], // Starter upgrade/extraction proof, CLI and candidate packs.
   'scripts/packages/distribution-cli-settings.test.ts': ['packages/', 'examples/neutral-store/', 'config/openlup-packages.json', 'config/ci-images.json', 'tests/helpers/packWorkspaceTarball.ts'], // Starter settings discovery/upgrade/MCP proofs and packed platform binary.
   'scripts/packages/eslint-import-map.test.ts': [...PACKAGE_MANIFESTS, ...PACKAGE_SRC_DIRS, 'src/', 'server/'], // Config reads workspace exports and domain directories.

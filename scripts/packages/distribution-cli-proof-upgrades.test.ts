@@ -49,24 +49,29 @@ afterAll(() => { if (candidateSeed) rmSync(candidateSeed.root, { recursive: true
 function sharedCandidateSeed(): CandidatePackSeed {
   if (candidateSeed) return candidateSeed;
   const root = realpathSync(mkdtempSync(join(tmpdir(), "upgrade-pair-seed-")));
-  const source = join(root, "source"), packs = join(root, "packs");
-  const run = (command: string, args: string[], cwd = source) => execFileSync(command, args, { cwd, encoding: "utf8", stdio: "pipe" });
-  copyQualificationSource(source);
-  mkdirSync(packs);
-  const npmCli = resolveNpmCli();
-  const npmVersion = run(process.execPath, [npmCli, "--version"]).trim();
-  const packages = names.map(name => {
-    const path = join(root, "package-" + name); cpSync(resolve("packages", name), path, { recursive: true, filter: path => !path.split("/").includes("node_modules") });
-    const metadata = JSON.parse(readFileSync(join(path, "package.json"), "utf8")); metadata.version = version;
-    for (const section of ["dependencies", "peerDependencies"]) for (const key of Object.keys(metadata[section] ?? {})) if (key.startsWith("@openlup/")) metadata[section][key] = version;
-    writeFileSync(join(path, "package.json"), JSON.stringify(metadata));
-    mkdirSync(join(source, "packages", name), { recursive: true });
-    writeFileSync(join(source, "packages", name, "package.json"), JSON.stringify(metadata));
-    const [pack] = JSON.parse(run("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", packs], path)), bytes = readFileSync(join(packs, pack.filename));
-    return { name: metadata.name, version, filename: pack.filename, integrity: pack.integrity, sha256: createHash("sha256").update(bytes).digest("hex") };
-  });
-  candidateSeed = { root, source, packs, npmCli, npmVersion, packages };
-  return candidateSeed;
+  try {
+    const source = join(root, "source"), packs = join(root, "packs");
+    const run = (command: string, args: string[], cwd = source) => execFileSync(command, args, { cwd, encoding: "utf8", stdio: "pipe" });
+    copyQualificationSource(source);
+    mkdirSync(packs);
+    const npmCli = resolveNpmCli();
+    const npmVersion = run(process.execPath, [npmCli, "--version"]).trim();
+    const packages = names.map(name => {
+      const path = join(root, "package-" + name); cpSync(resolve("packages", name), path, { recursive: true, filter: path => !path.split("/").includes("node_modules") });
+      const metadata = JSON.parse(readFileSync(join(path, "package.json"), "utf8")); metadata.version = version;
+      for (const section of ["dependencies", "peerDependencies"]) for (const key of Object.keys(metadata[section] ?? {})) if (key.startsWith("@openlup/")) metadata[section][key] = version;
+      writeFileSync(join(path, "package.json"), JSON.stringify(metadata));
+      mkdirSync(join(source, "packages", name), { recursive: true });
+      writeFileSync(join(source, "packages", name, "package.json"), JSON.stringify(metadata));
+      const [pack] = JSON.parse(run("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", packs], path)), bytes = readFileSync(join(packs, pack.filename));
+      return { name: metadata.name, version, filename: pack.filename, integrity: pack.integrity, sha256: createHash("sha256").update(bytes).digest("hex") };
+    });
+    candidateSeed = { root, source, packs, npmCli, npmVersion, packages };
+    return candidateSeed;
+  } catch (error) {
+    rmSync(root, { recursive: true, force: true });
+    throw error;
+  }
 }
 it.each([false, true])("runs retained unpublished candidates and detects a newly required owned file: %s", async missing => {
   const root = mkdtempSync(join(tmpdir(), "upgrade-pair-unit-"));

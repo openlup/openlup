@@ -34,10 +34,15 @@ let baseDistBackup: string | undefined;
 function saveBaseDist() {
   if (baseDistBackup) return;
   const backup = mkdtempSync(join(tmpdir(), 'landing-base-dist-'));
-  for (const owner of ['core', 'platform']) {
-    cpSync(join(f.root, 'packages', owner, 'dist'), join(backup, owner), { recursive: true });
+  try {
+    for (const owner of ['core', 'platform']) {
+      cpSync(join(f.root, 'packages', owner, 'dist'), join(backup, owner), { recursive: true });
+    }
+    baseDistBackup = backup;
+  } catch (error) {
+    rmSync(backup, { recursive: true, force: true });
+    throw error;
   }
-  baseDistBackup = backup;
 }
 
 function ensureBaseDist() {

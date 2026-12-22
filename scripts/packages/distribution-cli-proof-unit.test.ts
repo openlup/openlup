@@ -27,6 +27,9 @@ import {
   starterUpgradeSnapshot,
 } from "./distribution-cli-proof.ts";
 
+const directories: string[] = [];
+afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }); });
+
 it("resolves npm outside the Node directory using the CLI path supplied by npm", async () => {
   const npm = resolveNpmCli();
   const directory = mkdtempSync(join(tmpdir(), "proof-npm-layout-"));
@@ -462,8 +465,6 @@ it("preserves the occupied proof completion line", () => {
   }
 });
 
-const directories: string[] = [];
-afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }); });
 function fixture(ownedDirectory?: string) {
   const directory = ownedDirectory ?? realpathSync(mkdtempSync(join(tmpdir(), "upgrade-pair-unit-")));
   if (ownedDirectory === undefined) directories.push(directory);

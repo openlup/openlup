@@ -1239,12 +1239,17 @@ afterAll(() => {
 function archiveStarter110(directory: string) {
   if (!starter110ArchiveSeed) {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "starter-110-archive-")));
-    const seedSource = join(root, "source");
-    mkdirSync(seedSource);
-    const archive = join(root, "starter.tar");
-    execFileSync("git", ["archive", "--output", archive, "openlup-core-v1.1.0", "examples/neutral-store"], { timeout: 5_000 });
-    execFileSync("tar", ["-xf", archive, "--strip-components=2", "-C", seedSource], { timeout: 5_000 });
-    starter110ArchiveSeed = { root, source: seedSource };
+    try {
+      const seedSource = join(root, "source");
+      mkdirSync(seedSource);
+      const archive = join(root, "starter.tar");
+      execFileSync("git", ["archive", "--output", archive, "openlup-core-v1.1.0", "examples/neutral-store"], { timeout: 5_000 });
+      execFileSync("tar", ["-xf", archive, "--strip-components=2", "-C", seedSource], { timeout: 5_000 });
+      starter110ArchiveSeed = { root, source: seedSource };
+    } catch (error) {
+      rmSync(root, { recursive: true, force: true });
+      throw error;
+    }
   }
   const source = join(directory, "source");
   cpSync(starter110ArchiveSeed.source, source, { recursive: true });
@@ -1265,20 +1270,30 @@ function materializeStarter(input: string, output: string) {
 function sharedStarter110Bootstrap() {
   if (starter110BootstrapSeed) return starter110BootstrapSeed;
   const root = realpathSync(mkdtempSync(join(tmpdir(), "starter-bootstrap-seed-")));
-  const app = join(root, "app"), launcher = join(root, "launcher");
-  const backfill = readFileSync(resolve("examples/neutral-store/release-inputs/openlup-core-v1.1.0/snapshot.json"), "utf8");
-  const source = extractStarter110(root, app, backfill);
-  execFileSync(process.execPath, [resolve("examples/neutral-store/extract.mjs"), launcher], { timeout: 10_000 });
-  starter110BootstrapSeed = { root, app, source, launcher, backfill };
-  return starter110BootstrapSeed;
+  try {
+    const app = join(root, "app"), launcher = join(root, "launcher");
+    const backfill = readFileSync(resolve("examples/neutral-store/release-inputs/openlup-core-v1.1.0/snapshot.json"), "utf8");
+    const source = extractStarter110(root, app, backfill);
+    execFileSync(process.execPath, [resolve("examples/neutral-store/extract.mjs"), launcher], { timeout: 10_000 });
+    starter110BootstrapSeed = { root, app, source, launcher, backfill };
+    return starter110BootstrapSeed;
+  } catch (error) {
+    rmSync(root, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 function sharedTargetStarter(output: string) {
   if (!targetStarterSeed) {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "starter-target-seed-")));
-    const target = join(root, "target");
-    const ownership = materializeStarter(resolve("examples/neutral-store"), target);
-    targetStarterSeed = { root, target, ownership };
+    try {
+      const target = join(root, "target");
+      const ownership = materializeStarter(resolve("examples/neutral-store"), target);
+      targetStarterSeed = { root, target, ownership };
+    } catch (error) {
+      rmSync(root, { recursive: true, force: true });
+      throw error;
+    }
   }
   cpSync(targetStarterSeed.target, output, { recursive: true });
   return targetStarterSeed.ownership;
