@@ -34,7 +34,16 @@ export function composeOperatorRecovery(pool: Pool, privateCapture?: PrivateCapt
         await db.query('BEGIN');
         await db.query("SELECT pg_advisory_xact_lock(hashtextextended('customer-support-recovery:'||$1,0))", [commandKey]);
         const prior = (await db.query('SELECT response FROM public.customer_recovery_commands WHERE idempotency_key=$1', [commandKey])).rows[0];
-        const expected = parsed.data.renewal;
+        let expected = parsed.data.renewal;
+        if (!expected && !prior) {
+          // Older callers supply only the case. Resolve the same scope before locking and rechecking it.
+          const { rows } = await db.query<NonNullable<typeof parsed.data.renewal>>(`SELECT r.renewal_operation_id AS "operationId",
+              r.subscription_id AS "subscriptionId", r.order_id AS "orderId", r.retry_attempt AS "expectedAttempt"
+            FROM public.subscription_retry_obligations r JOIN public.subscription_dunning_cases d ON d.id=r.case_id
+            WHERE d.id=$1 AND d.client_id=$2`, [caseId, customerId]);
+          if (rows.length !== 1) return refused();
+          expected = rows[0]!;
+        }
         if (expected) {
           // Follow the buyer lock order. Re-read after waiting for payment or another operator.
           await db.query('SELECT id FROM public.subscriptions WHERE id=$1 FOR UPDATE', [expected.subscriptionId]);

@@ -64,8 +64,8 @@ export function renewalReview(sandboxOnly = false) {
 }
 
 // A support read requires the communications roster in addition to the admin session.
-// An automatic failure notice may be interrupted. Only a previous operator link
-// blocks issuing a replacement while the order still has an active token.
+// An interrupted automatic notice can be replaced. A buyer decision still
+// applies to this attempt after authorization revokes the link.
 export async function readRecoveryCase(db: Pool | PoolClient, actor: string, operationId: string, sandboxOnly = false) {
   await db.query('SELECT public.communications_require_active_operator($1)', [actor]);
   const { rows } = await db.query(`${renewalReview(sandboxOnly)}
@@ -74,6 +74,8 @@ export async function readRecoveryCase(db: Pool | PoolClient, actor: string, ope
             AND d.retry_attempt=r.retry_attempt AND o.status='pending_payment' AND i.status='failed'
             AND NOT r.net_fixed AND r.retry_route IN ('retry','customer')
             AND r.failure_code IS DISTINCT FROM 'payment_method_unavailable'
+            AND NOT EXISTS (SELECT FROM public.subscription_retry_recovery_authorizations a
+              WHERE a.obligation_id=r.obligation_id AND a.retry_attempt=r.retry_attempt)
             AND EXISTS (SELECT FROM public.subscription_dunning_notifications n WHERE n.case_id=d.id
               AND n.notification_kind='payment_failed' AND n.recipient_kind='customer')) IS NOT TRUE THEN 'review'
            WHEN EXISTS (SELECT FROM public.subscription_dunning_notifications n WHERE n.case_id=d.id

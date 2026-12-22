@@ -914,6 +914,35 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     } finally { await receipts.close(); }
   });
 
+  it('refuses a second operator link once the buyer schedules the same retry', async () => {
+    const f = await declined(true), actor = await administrator();
+    await signIn(operatorEmail, true);
+    await signIn(f.email);
+    await owner.query("INSERT INTO public.platform_communication_operators(principal_id,active) VALUES($1,true) ON CONFLICT(principal_id) DO UPDATE SET active=true", [actor]);
+    const customerRef = (await runtime.query('SELECT client_id FROM public.subscriptions WHERE id=$1', [f.subscriptionId])).rows[0].client_id;
+    const input = { customerRef, caseRef: f.row.caseId, locale: config.market.defaultLocale };
+    const scoped = { ...input, renewal: { operationId: f.operationId, subscriptionId: f.subscriptionId,
+      orderId: f.row.orderId, expectedAttempt: f.row.retryAttempt } };
+    expect((await call('operator.recovery', scoped, operatorEmail)).ok).toBe(true);
+    const notices = async () => (await runtime.query(`SELECT id FROM public.subscription_dunning_notifications
+      WHERE case_id=$1 AND notification_kind='payment_recovery'`, [f.row.caseId])).rows;
+    const [notice] = await notices();
+    const messageKey = `subscription-notice:dunning:${notice.id}`;
+    const { token } = JSON.parse(await readFile(resolve(state, '.context/captured-messages', sha(messageKey) + '.json'), 'utf8')).record;
+    privateValues.add(token);
+    expect(await call('payment.recover', { token, includeDetails: true, action: 'authorize' }, f.email))
+      .toMatchObject({ ok: true, value: { state: 'authorized_retry', renewal: { phase: 'scheduled' } } });
+
+    // The token is revoked, but the worker has yet to prepare the scheduled payment.
+    expect(await call('operator.dunningList', { supportFor: f.operationId }, operatorEmail)).toMatchObject({
+      value: { items: [{ operationId: f.operationId, state: 'retry_scheduled', support: { link: 'review' } }] },
+    });
+    for (const stale of [scoped, input]) {
+      expect(await call('operator.recovery', stale, operatorEmail)).toEqual({ ok: false, code: 'starter_recovery_unavailable' });
+    }
+    expect(await notices()).toEqual([notice]);
+  }, 30_000);
+
   it('captures a human-operator link once and refuses missing or changed capture on replay', async () => {
     // Isolate this pair from any pending dunning rows left by earlier cases.
     await owner.query("UPDATE public.subscription_dunning_notifications SET status='skipped' WHERE status='queued'");
