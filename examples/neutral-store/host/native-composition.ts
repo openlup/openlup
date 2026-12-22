@@ -1218,6 +1218,11 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   const acquisition = actions['acquisition.submit'];
   if (acquisition) authenticate.publicAcquisition = { action: acquisition, requester };
   const initialAdminEmail = env.OPENLUP_INITIAL_ADMIN_EMAIL?.trim().toLowerCase() || undefined;
+  // The HTTP answer stays the same for every address. Only the local operator of a captured mailbox sees this line.
+  const codeNotIssued = () => {
+    if (delivery.mode === 'capture') process.stderr.write('Sign-in code not captured: the address is not eligible, or its limit of 1 code per minute and 5 per hour is reached. Check the address. Wait a minute and request a new code, or up to an hour after five codes.\n');
+    return { delivered: false };
+  };
   const authHandlers: HostAuthHandlers = {
     oauthProviders,
     oauthCookieSecret,
@@ -1236,7 +1241,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     customerOtp: {
       async requestCode(targetEmail, locale) {
         const result = await customerOtpStore.issueCode(targetEmail);
-        if (!result.deliverable) return { delivered: false };
+        if (!result.deliverable) return codeNotIssued();
         const delivered = await identity.send('customer', { kind: 'customer_otp', email: result.email,
           code: result.code, expiresAt: result.expiresAt }, locale);
         return delivered ? { delivered, expiresAt: result.expiresAt } : { delivered };
@@ -1255,7 +1260,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
           bootstrap: input => operators.bootstrapFirstAdministrator(input),
         });
         const result = await operatorOtpStore.issueCode(targetEmail);
-        if (!result.deliverable) return { delivered: false };
+        if (!result.deliverable) return codeNotIssued();
         const delivered = await identity.send('operator', { kind: 'operator_otp', email: result.email,
           code: result.code, expiresAt: result.expiresAt }, locale);
         return delivered ? { delivered, expiresAt: result.expiresAt } : { delivered };

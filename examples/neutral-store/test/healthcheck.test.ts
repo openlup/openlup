@@ -96,7 +96,7 @@ test('lifecycle serializes the same project across clones with different TMPDIRs
     const project = basename(directory).toLowerCase();
     // Run the contender while the first command holds the lock for inspection.
     await writeFile(resolve(directory, 'docker'), `#!/bin/sh
-if [ "$1" = version ] || [ "$1" = buildx ]; then exit 0; fi
+if [ "$1" = version ] || [ "$2" = version ]; then exit 0; fi
 if [ "$1" = volume ]; then exit 0; fi
 if [ "$2" = -f ]; then shift 2; fi
 if [ "$2" = config ] || [ "$4" = config ]; then
@@ -173,7 +173,7 @@ test('lifecycle passes the resolved port to Compose and configures the probe aut
     const bin = resolve(directory, 'bin');
     await mkdir(bin);
     await writeFile(resolve(bin, 'docker'), `#!/bin/sh
-if [ "$1" = buildx ] || [ "$1" = version ]; then exit 0; fi
+if [ "$1" = version ] || [ "$2" = version ]; then exit 0; fi
 if [ "$1" = ps ]; then
   [ "$2" = -aq ] && [ "$4" = label=com.docker.compose.project=${project} ] || exit 5
   case "$MAPPING" in
