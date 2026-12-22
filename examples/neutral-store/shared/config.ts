@@ -213,6 +213,8 @@ export interface StoreConfig {
 type FieldRule = readonly [valid: boolean, path: string, expected: string];
 const MAX_INT32 = 2147483647;
 const isWhole = (value: unknown): value is number => Number.isSafeInteger(value);
+/** Keeps a value from the configuration on one printed line. */
+const quoted = (value: string) => JSON.stringify(value).replace(/[\u2028\u2029]/gu, char => `\\u${char.charCodeAt(0).toString(16)}`);
 const minor = (min: number) => `a whole amount in minor units from ${min} to ${MAX_INT32}`;
 
 /** The rules run in order and stop at the first broken one, so the rule that refuses is also the one that names the field. */
@@ -239,7 +241,7 @@ function* protectionRules(protection: StoreConfig['inventory']['renewalProtectio
 function* marketRules({ country, currency, timezone }: StoreConfig['market']): Generator<FieldRule> {
   yield [typeof country === 'string' && /^[A-Z]{2}$/.test(country), 'market.country', 'a two-letter uppercase country code, such as US'];
   yield [typeof currency === 'string' && /^[A-Z]{3}$/.test(currency), 'market.currency', 'a three-letter uppercase currency code, such as USD'];
-  yield [typeof timezone === 'string' && isValidMarketTimeZone(timezone), 'market.timezone', 'UTC or an IANA time zone name with a slash that Node.js knows, in its exact spelling, such as America/New_York'];
+  yield [typeof timezone === 'string' && isValidMarketTimeZone(timezone), 'market.timezone', 'UTC or an IANA time zone name with a slash that Node.js knows, such as America/New_York. A changed letter case can be refused'];
 }
 
 function* demonstrationRules({ legal, brand, features }: StoreConfig): Generator<FieldRule> {
@@ -302,8 +304,8 @@ function* purchaseRules(purchase: StoreConfig['purchase']): Generator<FieldRule>
   yield [slug.test(sandbox.dunningTemplateSlug), 'purchase.sandbox.dunningTemplateSlug', 'lowercase letters, digits and hyphens'];
   yield [slug.test(sandbox.recoveryTemplateSlug), 'purchase.sandbox.recoveryTemplateSlug', 'lowercase letters, digits and hyphens'];
   yield [/^\/[a-zA-Z0-9/_-]+$/.test(sandbox.recoveryUrlPath), 'purchase.sandbox.recoveryUrlPath', 'an absolute path with letters, digits, hyphens, underscores and slashes, such as /recovery'];
-  yield [Number.isFinite(Date.parse(stock.collectedAt)), 'purchase.stock.collectedAt', 'a date and time that Node.js can read, such as 2030-01-31T12:00:00.000Z'];
-  yield [Number.isFinite(Date.parse(stock.staleAfter)), 'purchase.stock.staleAfter', 'a date and time that Node.js can read, such as 2030-01-31T12:00:00.000Z'];
+  yield [Number.isFinite(Date.parse(stock.collectedAt)), 'purchase.stock.collectedAt', 'a date that Node.js can read, with or without a time, such as 2030-01-31T12:00:00.000Z'];
+  yield [Number.isFinite(Date.parse(stock.staleAfter)), 'purchase.stock.staleAfter', 'a date that Node.js can read, with or without a time, such as 2030-01-31T12:00:00.000Z'];
   yield [Date.parse(stock.staleAfter) > Date.parse(stock.collectedAt), 'purchase.stock.staleAfter', 'later than purchase.stock.collectedAt'];
 }
 
@@ -327,23 +329,23 @@ function* bundleRules(config: StoreConfig, at: string, card: NonNullable<StoreCo
   const { offer } = config, grouped = 'groups' in card.contents, contents = grouped ? `${at}.contents.groups` : `${at}.contents`;
   const groups = 'groups' in card.contents ? card.contents.groups
     : card.contents.map(({ sku, quantity }) => ({ quantity, skus: [sku] }));
-  // Object.entries skips an empty slot, which was always accepted.
-  const skus = Object.entries(groups).flatMap(([index, group]) => Object.entries(group.skus).map(([place, sku]) =>
+  // The array methods skip an empty slot, which was always accepted.
+  const skus = groups.flatMap((group, index) => group.skus.map((sku, place) =>
     ({ sku, path: `${contents}[${index}].${grouped ? `skus[${place}]` : 'sku'}` })));
   yield [/^[A-Za-z0-9._:-]{1,128}$/.test(card.code), `${at}.code`, '1 to 128 letters, digits, dots, underscores, colons and hyphens'];
   yield [!cards.has(card.code), `${at}.code`, 'a code that no earlier offer or version uses'];
   yield [groups.length > 0, contents, 'a list with at least one entry'];
-  for (const [index, group] of Object.entries(groups)) {
-    yield [group.skus.length > 0, `${contents}[${index}].skus`, 'a list with at least one SKU'];
-    yield [isWhole(group.quantity) && group.quantity >= 1, `${contents}[${index}].quantity`, 'a whole number from 1'];
-  }
+  yield* groups.flatMap((group, index): FieldRule[] => [
+    [group.skus.length > 0, `${contents}[${index}].skus`, 'a list with at least one SKU'],
+    [isWhole(group.quantity) && group.quantity >= 1, `${contents}[${index}].quantity`, 'a whole number from 1'],
+  ]);
   yield [!(groups.reduce((sum, group) => sum + group.quantity, 0) > offer.maxUnits), contents, `entries with a total quantity up to ${offer.maxUnits}, the value of offer.maxUnits`];
   yield [card.permittedPurchaseModes.length > 0 && !card.permittedPurchaseModes.some(mode => !['one_time', 'subscription'].includes(mode)),
     `${at}.permittedPurchaseModes`, purchaseModes];
   const named = new Set<string>();
   for (const { sku, path } of skus) {
     yield [!named.has(sku), path, 'a SKU that no earlier entry of this bundle names'];
-    yield [seen.has(sku), path, `a SKU from offer.products. ${JSON.stringify(sku)} is not one of them`];
+    yield [seen.has(sku), path, `a SKU from offer.products. ${quoted(sku)} is not one of them`];
     named.add(sku);
   }
   yield [card.fixtureTargetMinor === undefined || (isWhole(card.fixtureTargetMinor) && card.fixtureTargetMinor >= 1), `${at}.fixtureTargetMinor`,
@@ -357,8 +359,12 @@ function* bundleRules(config: StoreConfig, at: string, card: NonNullable<StoreCo
   yield [config.purchase.taxBasis !== 'tax_exclusive', 'purchase.taxBasis', `tax_inclusive or omitted${withVersions}`];
   yield [!config.features.acquisition, 'features.acquisition', `false${withVersions}`];
   yield [!config.quote.acquisition.enabled, 'quote.acquisition.enabled', `false${withVersions}`];
-  yield [!versions.some(code => typeof code !== 'string' || !/^[A-Za-z0-9._:-]{1,120}$/.test(code) || cards.has(code)), `${at}.nativeVersions`,
-    'version codes of 1 to 120 letters, digits, dots, underscores, colons and hyphens that no earlier offer or version uses'];
+  yield* versions.flatMap((code, index): FieldRule[] => [
+    [typeof code === 'string' && /^[A-Za-z0-9._:-]{1,120}$/.test(code), `${at}.nativeVersions[${index}]`, '1 to 120 letters, digits, dots, underscores, colons and hyphens'],
+    [!cards.has(code), `${at}.nativeVersions[${index}]`, 'a code that no earlier offer or version uses'],
+    [versions.indexOf(code) === index, `${at}.nativeVersions[${index}]`, 'a version code that this list has not named yet'],
+  ]);
+  // An empty slot counts as a missing code in this check, as before.
   yield [new Set(versions).size === versions.length, `${at}.nativeVersions`, 'version codes without duplicates'];
 }
 
@@ -454,7 +460,7 @@ export function assertConfig(config: StoreConfig): void {
     cards.add(card.code);
   }
   requireFields('starter_purchase_configuration_invalid', Object.keys(purchase.stock.quantities).map((sku): FieldRule =>
-    [seen.has(sku), 'purchase.stock.quantities', `an object with only the SKUs from offer.products as its keys. ${JSON.stringify(sku)} is not one of them`]));
+    [seen.has(sku), 'purchase.stock.quantities', `an object with only the SKUs from offer.products as its keys. ${quoted(sku)} is not one of them`]));
 }
 
 /** One validator for the optional public contact; no URL or HTML is accepted. */
