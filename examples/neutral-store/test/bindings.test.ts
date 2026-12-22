@@ -89,8 +89,8 @@ test('mapped action inputs pass the database composition’s request checks', as
       if (sql.includes('SELECT shipment.id,shipment.order_id')) return owned([{ id: 'a' }, { id: 'b' }]);
       if (sql.includes('FROM public.shipment_external_refs')) return owned(['a','b'].map(id =>
         ({ order_id: reference, fulfillment_order_id: id, provider_tracking_id: 'track-' + id })));
-      if (sql.includes('subscription_purchase_group_links')) return { rows: [{ cadenceDays: 28, status: 'pending' },
-        { cadenceDays: 56, status: 'refund_required' }] };
+      if (sql.includes('subscription_purchase_group_links')) return { rows: [{ pending: false, groups: [{ cadenceDays: 28, status: 'pending' },
+        { cadenceDays: 56, status: 'refund_required' }] }] };
     }
     if (sql.includes('subscription_command_apply(') && values?.[4] === 'pause') {
       assert.equal((values[5] as { pausePreset: unknown }).pausePreset, '2_weeks');
