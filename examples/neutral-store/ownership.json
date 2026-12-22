@@ -242,6 +242,7 @@
     "test/catalogue-upgrade-fixture.ts",
     "test/child-signal.test.ts",
     "test/child-signal.ts",
+    "test/compose-fixture.ts",
     "test/fixture-host.test.ts",
     "test/healthcheck.test.ts",
     "test/import-boundary.test.ts",

@@ -101,8 +101,14 @@ services:
       retries: 30
 volumes:
   database:
+    labels:
+      com.openlup.starter.workspace: "${OPENLUP_STARTER_WORKSPACE:-}"
   installation-socket:
+    labels:
+      com.openlup.starter.workspace: "${OPENLUP_STARTER_WORKSPACE:-}"
   catalogue-builds:
+    labels:
+      com.openlup.starter.workspace: "${OPENLUP_STARTER_WORKSPACE:-}"
 configs:
   database_bootstrap_environment:
     # The stock entrypoint sources non-executable .sh files after initialization.
