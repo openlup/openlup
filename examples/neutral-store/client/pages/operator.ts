@@ -81,11 +81,15 @@ function customerActions(context: PageContext): HTMLElement {
     }),
     actionForm(context, {
       operation: 'operator.customer', submit: 'read', fields: [{ ...customerRef, value: context.query.get('support') ?? '' }],
+      display(value) {
+        if (!isOperationValue('operator.customer', value)) return null;
+        // Token presence and general support eligibility say nothing about this attempt.
+        return { ...value, payment: value.payment.map(({ recoverable, ...facts }) => facts),
+          dunningCases: value.dunningCases.map(({ recoveryAvailable, ...facts }) => facts),
+          recovery: value.recovery.map(({ caseId, lastIssuedAt, lastDeliveryStatus }) => ({ caseId, lastIssuedAt, lastDeliveryStatus })) };
+      },
     }),
-    actionForm(context, {
-      operation: 'operator.recovery', submit: 'repairAction',
-      fields: [customerRef, { name: 'caseRef', label: 'caseRef' }],
-    }));
+    link(isPolish(context.locale) ? 'Sprawdź możliwość wysłania linku w Windykacji' : 'Check recovery link eligibility in Dunning', '?dunning'));
 }
 
 function shipmentActions(context: PageContext): HTMLElement {

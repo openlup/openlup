@@ -292,6 +292,17 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
     await signIn(email, true);
     await signIn(f.email);
     const command = { operationId: f.operationId, expectedAttempt: 1 };
+    const support = () => call('operator.dunningList', { supportFor: f.operationId }, email);
+    await owner.query("INSERT INTO public.platform_communication_operators(principal_id,active) VALUES($1,true) ON CONFLICT(principal_id) DO UPDATE SET active=true", [actor]);
+    const customerRef = (await runtime.query('SELECT client_id FROM public.subscriptions WHERE id=$1', [f.subscriptionId])).rows[0].client_id;
+    const link = { customerRef, caseRef: f.row.caseId, locale: config.market.defaultLocale,
+      renewal: { ...command, orderId: f.row.orderId, subscriptionId: f.subscriptionId } };
+    expect(await support()).toMatchObject({ value: { items: [{ operationId: f.operationId, subscriptionId: f.subscriptionId,
+      support: { customerRef, caseRef: f.row.caseId, link: 'eligible' } }] } });
+    expect((await call('operator.recovery', { ...link, renewal: { ...link.renewal, orderId: sibling.row.orderId } }, email)).ok).toBe(false);
+    await owner.query('UPDATE public.platform_communication_operators SET active=false WHERE principal_id=$1', [actor]);
+    expect((await call('operator.recovery', link, email)).ok).toBe(false);
+    await owner.query('UPDATE public.platform_communication_operators SET active=true WHERE principal_id=$1', [actor]);
     const retryKey = randomUUID();
     const retry = (input = command, key = randomUUID()) => call('operator.dunningRetry', input, email, key);
     const details = { token, orderRef: f.row.orderId, includeDetails: true, action: 'authorize' };
@@ -439,6 +450,10 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
     // Reopen both panels after settlement. Neither the old operator retry nor the buyer link can collect again.
     expect(await operatorList()).toMatchObject({ value: { items: expect.not.arrayContaining([
       expect.objectContaining({ operationId: f.operationId })]) } });
+    expect(await support()).toMatchObject({ value: { items: [], totalCount: 0 } });
+    expect((await call('operator.recovery', link, email)).ok).toBe(false);
+    expect((await runtime.query("SELECT id FROM public.subscription_dunning_notifications WHERE case_id=$1 AND notification_kind='payment_recovery'",
+      [f.row.caseId])).rows).toHaveLength(0);
     const settled = await buyerAccount();
     expect(settled).toMatchObject({ value: { renewal: { subscriptions: expect.arrayContaining([
       expect.objectContaining({ subscriptionId: f.subscriptionId, action: null,
@@ -910,8 +925,12 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     const key = randomUUID(), input = { customerRef: upper(f.row.subscriptionId), caseRef: upper(f.row.caseId!), locale: 'en' };
     const clientId = (await runtime.query('SELECT client_id FROM public.subscriptions WHERE id=$1', [f.subscriptionId])).rows[0].client_id;
     input.customerRef = upper(clientId);
-    const operatorResult = await call('operator.recovery', input, operatorEmail, key);
+    const scoped = { ...input, renewal: { operationId: f.operationId, subscriptionId: f.subscriptionId,
+      orderId: f.row.orderId, expectedAttempt: f.row.retryAttempt } };
+    const operatorResult = await call('operator.recovery', scoped, operatorEmail, key);
     expect(operatorResult.ok).toBe(true);
+    expect((await call('operator.recovery', scoped, operatorEmail, key)).ok).toBe(true);
+    expect((await call('operator.recovery', scoped, operatorEmail)).ok).toBe(false);
     const notice = (await runtime.query("SELECT id,recovery_url_path FROM public.subscription_dunning_notifications WHERE case_id=$1 AND notification_kind='payment_recovery'", [f.row.caseId])).rows[0];
     const messageKey = `subscription-notice:dunning:${notice.id}`, path = resolve(state, '.context/captured-messages', sha(messageKey) + '.json');
     const bytes = await readFile(path, 'utf8');

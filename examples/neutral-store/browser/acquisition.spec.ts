@@ -1473,11 +1473,18 @@ for (const locale of market.locales) {
     const status = isPolish(locale) ? 'Obsługa przekazała' : 'Staff forwarded';
     try {
       await portalOperator(staff, locale);
-      await staff.getByTestId('admin-tab-privacy').click();
-      const queue = staff.locator('[data-support-queue]');
-      await queue.getByRole('textbox', { name: isPolish(locale) ? 'Numer zgłoszenia' : 'Request reference', exact: true }).fill(reference);
-      await queue.getByRole('button', { name: isPolish(locale) ? 'Szukaj lub odśwież' : 'Find or refresh' }).click();
-      const request = queue.locator('li').filter({ hasText: reference });
+      await staff.getByTestId('admin-tab-customers').click();
+      await staff.getByTestId('admin-customers-view').getByRole('searchbox').fill(f.email);
+      await staff.getByTestId('inspect-customer-' + f.clientId).click();
+      const drawer = staff.getByTestId('admin-customer-drawer');
+      const dateRequests = (id: string) => drawer.locator('[data-agreement="' + id + '"]').getByRole('button', {
+        name: isPolish(locale) ? 'Prośby o zmianę terminu' : 'Shipment date requests',
+      });
+      await dateRequests(sibling.subscriptionId).click();
+      await expect(drawer.locator('[data-support-queue]')).toContainText(isPolish(locale) ? 'Brak próśb' : 'No date requests');
+      expect((await call(staff, 'operator.support', { action: 'declined', requestId: reference, dateFor: sibling.subscriptionId })).ok).toBe(false);
+      await dateRequests(f.subscriptionId).click();
+      const request = drawer.locator('[data-support-queue] li').filter({ hasText: reference });
       await expect(request).toContainText(f.subscriptionId);
       const target = new Date(Date.now() + 40 * 86400000).toISOString().slice(0, 10);
       await request.locator('input[type=date]').fill(target);
@@ -2015,6 +2022,24 @@ test('operator escalation uses configured recipients and narrow captured fields'
     const customer = page.locator('form').filter({ has: page.locator('[name=customerRef]') }).filter({ hasNot: page.locator('[name=caseRef]') }).last();
     await customer.locator('[name=customerRef]').fill(f.clientId); await customer.getByRole('button', { name: copy[market.defaultLocale].read, exact: true }).click();
     await expect(customer.locator('.action-result')).toContainText(String(obligation.caseId));
+    const pl = isPolish(market.defaultLocale), dunning = page.getByTestId('admin-dunning-view');
+    await page.getByTestId('admin-tab-dunning').click();
+    const link = dunning.locator('li').filter({ hasText: obligation.operationId })
+      .getByRole('link', { name: pl ? 'Otwórz sprawę płatności' : 'Open payment case' });
+    await owner.query('UPDATE public.platform_communication_operators SET active=false WHERE principal_id=$1', [operator]);
+    await link.click();
+    await expect(dunning.getByRole('alert')).toContainText(pl ? 'uprawnienia' : 'access');
+    await owner.query('UPDATE public.platform_communication_operators SET active=true WHERE principal_id=$1', [operator]);
+    await page.reload();
+    await expect(dunning).toContainText(String(obligation.caseId));
+    const issue = dunning.getByRole('button', { name: pl ? 'Zleć wysłanie linku' : 'Queue recovery link' });
+    await issue.click();
+    await expect(dunning).toContainText(pl ? 'Link już istnieje' : 'A link already exists');
+    await page.reload();
+    await expect(dunning).toContainText(pl ? 'Link już istnieje' : 'A link already exists');
+    await expect(issue).toHaveCount(0);
+    expect((await owner.query("SELECT id FROM public.subscription_dunning_notifications WHERE case_id=$1 AND notification_kind='payment_recovery'",
+      [obligation.caseId])).rows).toHaveLength(1);
     const list = await recipients.listNotificationRecipients({ notification_type: 'commerce_payment_critical' });
     await recipients.updateNotificationRecipient({ recipientId: list.recipients[0]!.id, active: false });
     const second = await purchase(page), next = await failedRenewal(second); await runCare(market.defaultLocale);
