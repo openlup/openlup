@@ -18,9 +18,9 @@ export function showsDiagnostics(context: PageContext): boolean {
 /** Managed buyer text. It lives here, not in `owned/copy.ts`, so a store that keeps an older copy file still upgrades. */
 export const buyerCopy = Object.freeze({
   done: { en: 'Done.', pl: 'Gotowe.' },
-  // The host accepts every address alike, and sends no second code while a recent one is valid.
-  codeRequested: { en: 'You requested a sign-in code. It will arrive by email if this address has an account and no recent code.',
-    pl: 'Poproszono o kod logowania. Przyjdzie e-mailem, jeśli ten adres ma konto i nie ma niedawno wysłanego kodu.' },
+  // The host accepts every address alike and does not say whether it sent a code.
+  codeRequested: { en: 'Check your email for a sign-in code. If none arrives, the address may have no account, a code may have been sent a moment ago, or this store does not send email now.',
+    pl: 'Sprawdź, czy w skrzynce jest kod logowania. Jeśli go nie ma, adres może nie mieć konta, kod mógł być wysłany przed chwilą albo sklep nie wysyła teraz e-maili.' },
   formSent: { en: 'Thank you. We received your form.', pl: 'Dziękujemy. Otrzymaliśmy formularz.' },
   reviewSent: { en: 'Thank you for your review.', pl: 'Dziękujemy za opinię.' },
   returnSent: { en: 'We received your return request.', pl: 'Otrzymaliśmy zgłoszenie zwrotu.' },
@@ -175,7 +175,8 @@ export function statusText(context: PageContext, kind: keyof typeof buyerStatuse
   return (Object.hasOwn(known, status) ? known[status]! : buyerCopy.statusUnknown)[context.locale];
 }
 
-/** A timestamp as a date in the store's time zone. Diagnostics and a value that is not an ISO date keep the original. */
+/** A timestamp as a date in the store's time zone. Diagnostics keep the original. So does a database with a
+ * nondefault DateStyle, because its day and month order is ambiguous. */
 export function dateText(context: PageContext, value: string, time = false): string {
   return showsDiagnostics(context) || !/^\d{4}-\d{2}-\d{2}/u.test(value) || !Number.isFinite(Date.parse(value)) ? value
     : new Intl.DateTimeFormat(context.locale, { timeZone: context.config.market.timezone, dateStyle: 'long',

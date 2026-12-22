@@ -219,7 +219,7 @@ for (const locale of store.market.locales) {
     assert.ok(nodes.completion!.all().some(node => node.getAttribute('data-payment-attempt') === attemptRef));
     assert.ok(plain('returns').includes(documentRef), 'the page asks the buyer to keep the return reference');
     // The host sends a code, and none at all for an unknown address or a repeated request.
-    assert.match(plain('auth'), pl ? /Poproszono o kod logowania\. Przyjdzie e-mailem, jeśli/u : /You requested a sign-in code\. It will arrive by email if/u);
+    assert.match(plain('auth'), pl ? /Sprawdź, czy w skrzynce jest kod logowania\. Jeśli go nie ma/u : /Check your email for a sign-in code\. If none arrives/u);
     for (const page of ['acquisition', 'partners']) assert.ok(plain(page).split('\n').includes('case-1'), `${page}: case reference`);
     assert.match(plain('review'), pl ? /Dziękujemy za opinię/u : /Thank you for your review/u);
   });
