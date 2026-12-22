@@ -703,7 +703,8 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     await shiftAgreement(1);
     try { await reject(reviewed); } finally { await shiftAgreement(-1); }
     expect(await quote(large)).toMatchObject({ ok: true, value: { subtotalMinor: amount } });
-    expect(await quote(config.offer.products[0]!.sku)).toMatchObject({ ok: true, value: { subtotalMinor: 3900 } });
+    const control = config.offer.products[0]!;
+    expect(await quote(control.sku)).toMatchObject({ ok: true, value: { subtotalMinor: control.unitPrice.amountMinor } });
     await stubFirst(second, path, async route => {
       const sent = route.request();
       expect(sent.headers()['idempotency-key']).toBe(proposed.value.impact.reviewKey);
@@ -731,7 +732,7 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     await buyReleasedSku(page, await buyer(), slug, large, changed, recordPurchase);
     expect(await retained()).toEqual(agreement);
     await largePaid();
-    expect(await quote(config.offer.products[0]!.sku)).toMatchObject({ ok: true, value: { subtotalMinor: 3900 } });
+    expect(await quote(control.sku)).toMatchObject({ ok: true, value: { subtotalMinor: control.unitPrice.amountMinor } });
     expect((await owner.query(`SELECT unit_price_minor FROM public.price_entries
       WHERE variant_id=$1 AND price_list_id=$2 AND mode='one_time' AND min_qty=1 ORDER BY valid_from`,
     [setup.variantId, setup.priceListId])).rows.map(row => row.unit_price_minor)).toEqual([amount, changed]);
