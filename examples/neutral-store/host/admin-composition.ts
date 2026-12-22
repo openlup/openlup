@@ -1,3 +1,4 @@
+import { inspectDispatch } from './dispatch-review.ts';
 import { inspectPositions, inspectReturn } from './return-inspection.ts';
 import { decideStock, type ReturnStockBinding } from './return-stock.ts';
 import { mailHistory, sendCopy, type MailTools } from './mail-history.ts';
@@ -242,7 +243,10 @@ export function composeAdminPortalActions(input: {
       ]);
       const commitments = groups.rows.map(g => ({ ...g, nextCycleAt: g.nextCycleAt ? toIso(g.nextCycleAt) : null }));
       const { subscription } = result.order;
+      const dispatch = parsed.data.includeDispatch && ['paid', 'fulfillment_pending'].includes(result.order.status)
+        ? await withTx(db => inspectDispatch(db, result.order)).catch(() => ({ route: 'refresh' })) : undefined;
       const detail = { ...result, order: { ...result.order, ...purchase,
+        ...(dispatch && { dispatch }),
         ...(state && { activation: state.activation }),
         groups: commitments,
         subscription: { ...subscription, nextCycleAt: commitments.find(g => g.subscriptionId === subscription.subscriptionId)?.nextCycleAt ?? null },

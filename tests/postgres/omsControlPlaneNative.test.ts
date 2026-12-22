@@ -2,17 +2,23 @@ import { reconcileSupportAssignments } from '../../examples/neutral-store/host/s
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Pool } from "pg";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { OrderDetailDrawer } from "../../examples/neutral-store/client/admin/OrderDetailDrawer.ts";
+import * as review from "../../examples/neutral-store/host/dispatch-review.ts";
 import {
   createPostgresCommerceOmsControlPlane,
   createPostgresCommerceOmsPort,
 } from "@openlup/platform/commerce/server/postgres";
+import { createPostgresFulfillmentShipmentCommandPort } from "@openlup/platform/fulfillment/native";
 import { OMS_CSV_EXPORT_MAX_ROWS } from "@openlup/platform/commerce/server";
 import { composeAdminPortalActions } from "../../examples/neutral-store/host/admin-composition.ts";
 import { exceptionsResult, customerDetailResult, omsGetOrderDetailResult } from "../../examples/neutral-store/shared/operator-operation-schemas.ts";
 import { createCapturedTransactionalDelivery, createPostgresTransactionalDeliveryStore, createTransactionalDelivery } from "@openlup/platform/communications";
 import { careTransaction } from "../../examples/neutral-store/host/account-renewal.ts";
 import { activateNativePurchaseGroups, createPostgresLifecycleMessages, createPostgresSubscriptionCommands } from "@openlup/platform/subscriptions";
+import { destinationContext, snapshot, testServicePin } from "./destinationDocumentFixture.js";
 import { paidGroupOrder } from "./checkoutGroupFixture.js";
 import { createSessions } from "../../examples/neutral-store/host/sessions.ts";
 import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
@@ -742,4 +748,326 @@ it("support exception queue reads live owner cases across pages and operators", 
   const offline = composeAdminPortalActions({ pool: unavailablePool, sessions: createSessions(false), authorizeOperator: async () => true });
   expect(await offline["operator.exceptionsList"]!({}, { actor: { operatorRef: operator,customerRef: null },
     config: configurations.supplements!,commandKey: randomUUID() })).toMatchObject({ ok: false, code: "support_queue_unavailable" });
+});
+
+it("separates local fulfillment work from an unknown dispatch and preserves the original reference", async () => {
+  const act = adminActions(), nextShift = adminActions();
+  const orderId = await order({}, "paid");
+  await moneyFact(orderId, "settled");
+  const read = async (operator = act) => {
+    const result = await operator("operator.omsGetOrderDetail", { orderId, includeDispatch: true });
+    if (!result.ok) throw new Error(result.code);
+    return omsGetOrderDetailResult.parse(result.value).order.dispatch;
+  };
+  const old = await act("operator.omsGetOrderDetail", { orderId });
+  expect(old.ok && omsGetOrderDetailResult.parse(old.value).order.dispatch).toBeUndefined();
+  expect(await adminActions(randomUUID(), false)("operator.omsGetOrderDetail", { orderId, includeDispatch: true }))
+    .toMatchObject({ ok: false, code: "operator_required" });
+  expect(await read()).toEqual({ route: "inspect" });
+  const outboxEventId = randomUUID();
+  await owner.query(`INSERT INTO public.outbox_events(id,aggregate_type,aggregate_id,event_type,idempotency_key,payload)
+    VALUES($1,'order',$2,'commerce.order.paid',$3,'{}')`, [outboxEventId, orderId, randomUUID()]);
+  expect(await read()).toEqual({ route: "wait", outboxEventId });
+  await owner.query("UPDATE public.outbox_events SET status='discarded' WHERE id=$1", [outboxEventId]);
+  expect(await read()).toEqual({ route: "local", outboxEventId });
+  await owner.query("INSERT INTO public.commerce_order_holds(order_id,reason) VALUES($1,'manual_support')", [orderId]);
+  expect(await read(nextShift)).toEqual({ route: "hold", outboxEventId });
+  const shipment = randomUUID(), dispatchRefId = randomUUID();
+  await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type) VALUES('review-port','3pl')");
+  await owner.query(`INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,create_idempotency_key,status)
+    VALUES($1,$2,'review-port','3pl',$3,'created')`, [shipment,orderId,randomUUID()]);
+  expect(await read()).toEqual({ route: "inspect", outboxEventId });
+  await owner.query(`INSERT INTO public.fulfillment_dispatch_refs(id,request_key,shipment_id,order_id,mode,status,evidence)
+    VALUES($1,$2,$3,$4,'shadow','uncertain','{}')`, [dispatchRefId,randomUUID(),shipment,orderId]);
+  expect(await read()).toEqual({ route: "reconcile", dispatchRefId, outboxEventId });
+  expect(await read(nextShift)).toEqual({ route: "reconcile", dispatchRefId, outboxEventId });
+  await owner.query("UPDATE public.fulfillment_dispatch_refs SET status='created',external_ref='accepted' WHERE id=$1", [dispatchRefId]);
+  expect(await read()).toEqual({ route: "track", dispatchRefId });
+  await owner.query("UPDATE public.fulfillment_shipments SET status='in_transit' WHERE id=$1", [shipment]);
+  expect(await read()).toEqual({ route: "track", dispatchRefId });
+  const replacement = randomUUID();
+  await owner.query(`INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,create_idempotency_key,
+    sequence_no,replaces_shipment_id,replacement_reason) VALUES($1,$2,'review-port','3pl',$3,1,$4,'lost')`,
+    [replacement,orderId,randomUUID(),shipment]);
+  expect(await read()).toEqual({ route: "inspect", outboxEventId });
+  await owner.query("UPDATE public.fulfillment_shipments SET status='in_transit' WHERE id=$1", [replacement]);
+  expect(await read(nextShift)).toEqual({ route: "track" });
+  expect((await owner.query("SELECT status FROM public.outbox_events WHERE id=$1", [outboxEventId])).rows)
+    .toEqual([{ status: "discarded" }]);
+});
+
+async function dispatchFixture() {
+  const act = adminActions(), orderId = await order({}, "paid"), shipment = randomUUID();
+  await moneyFact(orderId, "settled");
+  const portKey = randomUUID(), provider = "fixture_" + randomUUID().replaceAll("-", "");
+  await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type) VALUES($1,'3pl')", [portKey]);
+  await owner.query(`INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,create_idempotency_key)
+    VALUES($1,$2,$3,'3pl',$4)`, [shipment, orderId, portKey, randomUUID()]);
+  const read = async () => {
+    const result = await act("operator.omsGetOrderDetail", { orderId, includeDispatch: true });
+    if (!result.ok) throw new Error(result.code);
+    return omsGetOrderDetailResult.parse(result.value).order.dispatch;
+  };
+  expect(await read()).toEqual({ route: "inspect" });
+  const enqueue = (budget = 2) => runtime.query(`SELECT public.commerce_fulfillment_enqueue_provider_command($1,$2,'dispatch_create','1',$3,
+    repeat('a',64),repeat('b',64),NULL,repeat('c',64),repeat('d',64),repeat('e',64),$4)`, [shipment, provider, randomUUID(), budget]);
+  const claimCommand = async () => (await runtime.query(`SELECT public.commerce_fulfillment_claim_provider_commands(
+    $1,'dispatch_create',1,repeat('f',64),900) AS value`, [provider])).rows[0].value;
+  const cancel = () => runtime.query("SELECT public.fulfillment_cancel_shipment($1,$2,'Synthetic cancellation','{}',now())",
+    [randomUUID(), shipment]);
+  return { orderId, shipment, portKey, provider, read, enqueue, claimCommand, cancel };
+}
+
+it.each(["queued", "claimed", "submitting"])("stops waiting after parcel cancellation with a %s command", async status => {
+  const { shipment, read, enqueue, claimCommand, cancel } = await dispatchFixture();
+  await enqueue();
+  if (status !== "queued") {
+    const claim = await claimCommand();
+    if (status === "submitting") await runtime.query("SELECT public.commerce_fulfillment_mark_command_submitting($1,$2,$3,$4,NULL)",
+      [claim.commandId, claim.claimToken, claim.claimGeneration, claim.version]);
+  }
+  expect(await read()).toEqual({ route: "wait" });
+  await cancel();
+  expect(await read()).toEqual({ route: status === "submitting" ? "reconcile" : "inspect" });
+  expect((await owner.query("SELECT status FROM public.commerce_fulfillment_provider_commands WHERE shipment_id=$1", [shipment])).rows)
+    .toEqual([{ status }]);
+});
+
+it.each(["expired claim", "exhausted budget", "bound destination"])("inspects blocked dispatch work due to %s", async reason => {
+  const { orderId, shipment, read, enqueue } = await dispatchFixture();
+  await enqueue(reason === "exhausted budget" ? 0 : 2);
+  if (reason === "expired claim") {
+    await owner.query(`UPDATE public.commerce_fulfillment_provider_commands SET status='claimed', claim_token=gen_random_uuid(),
+      claim_generation=1, claim_expires_at=now()-interval '1 minute', version=version+1 WHERE shipment_id=$1`, [shipment]);
+  } else if (reason === "bound destination") {
+    const issued = await snapshot(owner, await destinationContext(owner));
+    await owner.query("INSERT INTO public.commerce_destination_v2_order_bindings(order_id,snapshot_ref) VALUES($1,$2)",
+      [orderId, issued.binding.snapshotRef]);
+  }
+  expect(await read()).toEqual({ route: "inspect" });
+});
+
+async function draftFixture() {
+  const fixture = await dispatchFixture();
+  const { orderId, shipment, provider } = fixture;
+  const evidence = { providerRef: provider, contactRevision: { revision: 1 }, commandFingerprint: "a".repeat(64) };
+  await owner.query("INSERT INTO public.fulfillment_dispatch_contexts(shipment_id,provider_ref,contact_revision) VALUES($1,$2,$3)",
+    [shipment, evidence.providerRef, evidence.contactRevision]);
+  const claim = await runtime.query("SELECT public.fulfillment_dispatch_claim($1,$2,$3,NULL,'stage',$4) AS value",
+    [randomUUID(), shipment, orderId, evidence]);
+  const dispatchRefId = claim.rows[0].value.record.dispatchRef;
+  const begin = async () => (await runtime.query("SELECT public.fulfillment_dispatch_begin($1,$2) AS value",
+    [dispatchRefId, evidence.commandFingerprint])).rows[0].value;
+  return { ...fixture, dispatchRefId, begin };
+}
+
+it.each(["cancelled", "terminal_rejected"])("inspects a draft blocked by a %s provider command", async status => {
+  const { dispatchRefId, read, enqueue, claimCommand, begin } = await draftFixture();
+  await enqueue();
+  const claim = await claimCommand();
+  const fence = [claim.commandId, claim.claimToken, claim.claimGeneration];
+  expect(await read()).toEqual({ route: "inspect", dispatchRefId });
+  if (status === "cancelled") {
+    await runtime.query("SELECT public.commerce_fulfillment_release_or_cancel_command($1,$2,$3,$4,'cancel','operator_cancelled')",
+      [...fence, claim.version]);
+  } else {
+    const submitting = (await runtime.query("SELECT public.commerce_fulfillment_mark_command_submitting($1,$2,$3,$4,NULL) AS value",
+      [...fence, claim.version])).rows[0].value;
+    expect(await read()).toEqual({ route: "reconcile", dispatchRefId });
+    await runtime.query(`SELECT public.commerce_fulfillment_apply_command_write_outcome(
+      $1,$2,$3,$4,repeat('a',64),'rejected','terminal_rejection',NULL,NULL,NULL,
+      'definitive_provider_rejection',repeat('1',64),now(),'provider_response')`, [...fence, submitting.version]);
+  }
+  expect(await read()).toEqual({ route: "inspect", dispatchRefId });
+  expect(await begin()).toMatchObject({ kind: "refused", refusal: { reason: "not_dispatchable" } });
+  expect((await owner.query("SELECT status FROM public.commerce_fulfillment_provider_commands WHERE id=$1", [claim.commandId])).rows)
+    .toEqual([{ status }]);
+});
+
+it("inspects an intact draft after its destination has been erased", async () => {
+  const { orderId, provider, dispatchRefId, read, begin } = await draftFixture();
+  const ctx = await destinationContext(owner), issued = await snapshot(owner, ctx);
+  await owner.query(`INSERT INTO public.commerce_destination_v2_order_bindings(order_id,snapshot_ref,selection,service)
+    VALUES($1,$2,$3,$4)`, [orderId, issued.binding.snapshotRef, issued.selection, { ...testServicePin, providerRef: provider }]);
+  expect((await runtime.query("SELECT public.commerce_destination_v2_erase($1) AS count", [ctx.clientId])).rows).toEqual([{ count: 1 }]);
+  expect(await read()).toEqual({ route: "inspect", dispatchRefId });
+  expect(await begin()).toMatchObject({ kind: "refused", refusal: { reason: "not_dispatchable" } });
+});
+
+it("reconciles an operator success recorded against a draft", async () => {
+  const { shipment, provider, dispatchRefId, read } = await draftFixture();
+  await runtime.query(`SELECT public.fulfillment_record_operator_attempt($1,$2,$3,'succeeded','{}',NULL,'operator',$4,'{}')`,
+    [randomUUID(), shipment, provider, randomUUID()]);
+  expect(await read()).toEqual({ route: "reconcile", dispatchRefId });
+});
+
+it.each(["cancelled", "held", "unroutable", "withheld", "packed", "submitting"])("rechecks a dispatch draft when %s", async state => {
+  const { orderId, shipment, portKey, read, cancel, dispatchRefId, begin } = await draftFixture();
+  expect(await read()).toEqual({ route: "inspect", dispatchRefId });
+  if (state === "held") await owner.query("INSERT INTO public.commerce_order_holds(order_id,reason) VALUES($1,'manual_support')", [orderId]);
+  else if (state === "unroutable") await owner.query("UPDATE public.fulfillment_ports SET routable=false, unavailable_reason='offline' WHERE port_key=$1", [portKey]);
+  else if (state === "withheld") await owner.query("UPDATE public.fulfillment_dispatch_contexts SET withheld=true WHERE shipment_id=$1", [shipment]);
+  else if (state === "packed") await owner.query("UPDATE public.fulfillment_shipments SET status='packed' WHERE id=$1", [shipment]);
+  else {
+    if (state === "submitting") {
+      expect((await begin()).begun).toBe(true);
+      expect(await read()).toEqual({ route: "wait", dispatchRefId });
+    }
+    await cancel();
+  }
+  expect(await read()).toEqual({ route: state === "submitting" ? "reconcile" : "inspect", dispatchRefId });
+});
+
+it.each(["external", "uncertain", "accepted", "expired"])("routes %s carrier evidence without a direct dispatch row on the current parcel", async evidence => {
+  const { orderId, shipment, portKey, read, enqueue, claimCommand } = await dispatchFixture();
+  if (evidence === "external") {
+    await runtime.query("SELECT public.fulfillment_record_evidence($1,$2,'push','dispatch',$3)", [randomUUID(), shipment, randomUUID()]);
+  } else {
+    await enqueue();
+    expect(await read()).toEqual({ route: "wait" });
+    const claim = await claimCommand();
+    expect(await read()).toEqual({ route: "wait" });
+    if (evidence === "expired") {
+      await owner.query(`UPDATE public.commerce_fulfillment_provider_commands SET status='submitting',
+        claim_expires_at=now()-interval '1 minute', version=version+1 WHERE id=$1`, [claim.commandId]);
+    } else {
+      const submitting = (await runtime.query("SELECT public.commerce_fulfillment_mark_command_submitting($1,$2,$3,$4,NULL) AS value",
+        [claim.commandId, claim.claimToken, claim.claimGeneration, claim.version])).rows[0].value;
+      expect(await read()).toEqual({ route: "wait" });
+      const outcome = (await runtime.query(`SELECT public.commerce_fulfillment_apply_command_write_outcome(
+        $1,$2,$3,$4,repeat('a',64),$5,$6,NULL,$7) AS value`, [claim.commandId, claim.claimToken, claim.claimGeneration,
+        submitting.version, evidence, evidence === "accepted" ? "provider_accepted" : "write_uncertain",
+        evidence === "accepted" ? "1".repeat(64) : null])).rows[0].value;
+      expect(await read()).toEqual({ route: "reconcile" });
+      if (evidence === "accepted") {
+        await runtime.query(`SELECT public.commerce_fulfillment_reconcile_provider_command($1,$2,repeat('e',64),
+          'correlation_key',repeat('1',64),now(),'provider_lookup')`, [claim.commandId, outcome.version]);
+      } else {
+        await runtime.query(`SELECT public.commerce_fulfillment_resolve_uncertain_command($1,$2,repeat('e',64),
+          'manual_review','effect_unknown','correlation_key',repeat('1',64),now(),'provider_lookup')`, [claim.commandId, outcome.version]);
+      }
+    }
+  }
+  expect((await owner.query("SELECT id FROM public.fulfillment_dispatch_refs WHERE shipment_id=$1", [shipment])).rows).toEqual([]);
+  expect(await read()).toEqual({ route: evidence === "accepted" ? "track" : "reconcile" });
+  if (evidence === "accepted") {
+    await runtime.query("SELECT public.fulfillment_record_evidence($1,$2,'push','dispatch',$3)", [randomUUID(), shipment, randomUUID()]);
+    expect(await read()).toEqual({ route: "reconcile" });
+  }
+  await owner.query("UPDATE public.fulfillment_shipments SET status='in_transit' WHERE id=$1", [shipment]);
+  expect(await read()).toEqual({ route: "track" });
+  await owner.query(`INSERT INTO public.fulfillment_shipments(order_id,port_key,provider_type,create_idempotency_key,
+    sequence_no,replaces_shipment_id,replacement_reason) VALUES($1,$4,'3pl',$2,1,$3,'lost')`, [orderId, randomUUID(), shipment, portKey]);
+  expect(await read()).toEqual({ route: "inspect" });
+});
+
+async function labelledManualShipment() {
+  const act = adminActions(), orderId = await order({}, "paid"), actorUserId = randomUUID();
+  await moneyFact(orderId, "settled");
+  const fulfillmentOrderId = randomUUID(), providerTrackingId = randomUUID();
+  await owner.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)", [actorUserId, actorUserId + "@example.invalid"]);
+  await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type) VALUES('manual-port','3pl') ON CONFLICT (port_key) DO NOTHING");
+  await owner.query(`INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,create_idempotency_key)
+    VALUES($1,$2,'manual-port','3pl',$3)`, [fulfillmentOrderId, orderId, randomUUID()]);
+  const commands = createPostgresFulfillmentShipmentCommandPort(runtime);
+  const read = async () => {
+    const result = await act("operator.omsGetOrderDetail", { orderId, includeDispatch: true });
+    if (!result.ok) throw new Error(result.code);
+    return omsGetOrderDetailResult.parse(result.value).order;
+  };
+  await commands.recordCommerceFulfillmentLabel({ idempotencyKey: randomUUID(), fulfillmentOrderId, actorUserId,
+    providerKind: "carrier-a", providerTrackingId, labelUrl: "https://labels.example.invalid/unit",
+    deliveryEstimateDays: 3, rawProviderPayload: {}, metadata: {} });
+  return { commands, read, fulfillmentOrderId, actorUserId, providerTrackingId };
+}
+
+it.each([
+  { handoff: false, route: "inspect" },
+  { handoff: true, route: "track" },
+])("routes a tracking exception to $route when manual handoff is $handoff", async ({ handoff, route }) => {
+  const { commands, read, fulfillmentOrderId, actorUserId, providerTrackingId } = await labelledManualShipment();
+  if (handoff) await commands.handOffCommerceFulfillmentOrder({ idempotencyKey: randomUUID(), fulfillmentOrderId, actorUserId });
+  await commands.recordCommerceFulfillmentTrackingEvent({ idempotencyKey: randomUUID(), fulfillmentOrderId, actorUserId,
+    status: "exception", providerTrackingId });
+  const detail = await read();
+  expect(detail.fulfillment).toMatchObject({ fulfillmentOrderId, status: "exception",
+    trackingReferences: [{ trackingNumber: providerTrackingId }] });
+  expect(detail.dispatch).toEqual({ route });
+});
+
+it("tracks a manual handoff without treating the label alone as dispatch", async () => {
+  const { commands, read, fulfillmentOrderId, actorUserId, providerTrackingId } = await labelledManualShipment();
+  const labelled = await read();
+  expect(labelled.dispatch).toEqual({ route: "inspect" });
+  await commands.handOffCommerceFulfillmentOrder({ idempotencyKey: randomUUID(), fulfillmentOrderId, actorUserId });
+  expect(await inspectOldDetail(labelled)).toEqual({ route: "refresh" });
+  const handedOver = await read();
+  expect(handedOver.fulfillment).toMatchObject({ fulfillmentOrderId, status: "handed_over",
+    trackingReferences: [{ trackingNumber: providerTrackingId }] });
+  expect(handedOver.dispatch).toEqual({ route: "track" });
+  for (const status of ["in_transit", "delivered"] as const) {
+    await commands.recordCommerceFulfillmentTrackingEvent({ idempotencyKey: randomUUID(), fulfillmentOrderId, actorUserId, status, providerTrackingId });
+    const detail = await read();
+    expect(detail.fulfillment.status).toBe(status);
+    expect(detail.dispatch).toEqual({ route: "track" });
+  }
+});
+
+async function inspectOldDetail(detail: Parameters<typeof review.inspectDispatch>[1]) {
+  const db = await runtime.connect();
+  try {
+    await db.query("BEGIN");
+    return await review.inspectDispatch(db, detail);
+  } finally {
+    await db.query("ROLLBACK");
+    db.release();
+  }
+}
+
+it("refreshes dispatch guidance when a hold changes or the secondary read fails", async () => {
+  const act = adminActions(), orderId = await order({}, "paid"), outboxEventId = randomUUID();
+  await moneyFact(orderId, "settled");
+  await owner.query(`INSERT INTO public.outbox_events(id,aggregate_type,aggregate_id,event_type,idempotency_key,payload)
+    VALUES($1,'order',$2,'commerce.order.paid',$3,'{}')`, [outboxEventId, orderId, randomUUID()]);
+  const hold = async () => (await owner.query(
+    "INSERT INTO public.commerce_order_holds(order_id,reason) VALUES($1,'manual_support') RETURNING id", [orderId])).rows[0].id;
+  const release = (id: string) => owner.query(
+    "UPDATE public.commerce_order_holds SET status='released',released_at=now() WHERE id=$1", [id]);
+  const read = async () => {
+    const result = await act("operator.omsGetOrderDetail", { orderId, includeDispatch: true });
+    if (!result.ok) throw new Error(result.code);
+    return omsGetOrderDetailResult.parse(result.value).order;
+  };
+  const first = await hold(), detail = await read();
+  expect(detail.dispatch).toEqual({ route: "wait", outboxEventId });
+  expect(detail.actionEligibility.releaseHold.allowed).toBe(false);
+  const render = (order: typeof detail) => renderToStaticMarkup(createElement(OrderDetailDrawer, { detail: order, locale: "en", extensions: {},
+    orderControls: configurations.supplements!.orderControls, onClose() {}, onMutated: async () => false }));
+  const html = render(detail);
+  expect(html).toContain("Active hold · manual_support · " + first);
+  expect(html).toContain("Wait for existing processing.");
+  expect(html).toContain(outboxEventId);
+  const withoutDispatch = { ...detail, dispatch: undefined };
+  for (const input of [{ orderId }, { orderId, includeDispatch: false }]) {
+    const result = await act("operator.omsGetOrderDetail", input);
+    if (!result.ok) throw new Error(result.code);
+    const plain = omsGetOrderDetailResult.parse(result.value).order;
+    expect(JSON.stringify(plain)).toBe(JSON.stringify(withoutDispatch));
+    expect(render(plain)).not.toMatch(/Active hold ·|dispatch-review/);
+  }
+
+  await owner.query("UPDATE public.outbox_events SET status='discarded' WHERE id=$1", [outboxEventId]);
+  await release(first);
+  expect(await inspectOldDetail(detail)).toEqual({ route: "refresh" });
+  const second = await hold();
+  expect(await inspectOldDetail(detail)).toEqual({ route: "refresh" });
+  expect((await read()).dispatch).toEqual({ route: "hold", outboxEventId });
+  await release(second);
+  const failed = vi.spyOn(review, "inspectDispatch").mockRejectedValueOnce(new Error("snapshot unavailable"));
+  try {
+    expect((await read()).dispatch).toEqual({ route: "refresh" });
+  } finally {
+    failed.mockRestore();
+  }
+  expect((await read()).dispatch).toEqual({ route: "local", outboxEventId });
 });

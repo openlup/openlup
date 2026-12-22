@@ -1862,6 +1862,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/admin/LabelBatch.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/admin/OperatorAuthGate.ts",
       "class": "public-output"
     },
@@ -2183,6 +2187,10 @@
     },
     {
       "path": "examples/neutral-store/host/demonstration-marker.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/dispatch-review.ts",
       "class": "public-output"
     },
     {
@@ -3255,6 +3263,10 @@
     },
     {
       "path": "examples/neutral-store/test/interim-pricing.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/label-batch.test.ts",
       "class": "public-output"
     },
     {

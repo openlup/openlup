@@ -15,7 +15,18 @@ export type OmsOrderDetailPayload = OperationValue<'operator.omsGetOrderDetail'>
 function OrderEvidence({ detail, locale }: { detail: OmsOrderDetailPayload; locale: Locale }) {
   const pl = (locale as string) === 'pl';
   const lines = purchaseSummary(detail, locale).lines;
-  const { subscription, payment, fulfillment, replacementChain } = detail;
+  const { subscription, payment, fulfillment, replacementChain, dispatch } = detail;
+  const guidance = {
+    refresh: pl ? 'Nie można potwierdzić stanu. Odśwież przed decyzją.' : 'State unconfirmed. Refresh before deciding.',
+    track: pl ? 'Sprawdź śledzenie. Nie ponawiaj wysyłki.' : 'Check tracking. Do not send again.',
+    wait: pl ? 'Poczekaj na trwające przetwarzanie. Odśwież zamówienie.' : 'Wait for existing processing. Refresh the order.',
+    reconcile: pl ? 'Sprawdź pierwotne zgłoszenie u przewoźnika. Nie wysyłaj ponownie.' : 'Reconcile the original dispatch with the carrier. Do not send again.',
+    hold: pl ? 'Sprawdź blokadę przed wznowieniem.' : 'Resolve the hold before retrying.',
+    local: pl ? 'Przekaż odrzucone zdarzenie płatności do ponowienia lokalnego. Nie twórz drugiej przesyłki.'
+      : 'Refer the discarded order-paid event for local retry. Do not create another shipment.',
+    inspect: pl ? 'Sprawdź zdarzenie płatności i zlecenie magazynowe. Brak potwierdzenia nadania. Nie wysyłaj ponownie.'
+      : 'Check the order-paid event and warehouse work. No dispatch confirmed. Do not send again.',
+  };
   const parcel = (id: string, status: string | null, tracking: { trackingNumber: string }[]) =>
     h('li', { key: id }, h('a', { href: '?shipment=' + id + '#shipments' }, id),
       ' · ', [status, ...tracking.map(ref => ref.trackingNumber)].filter(Boolean).join(' · '));
@@ -46,6 +57,11 @@ function OrderEvidence({ detail, locale }: { detail: OmsOrderDetailPayload; loca
     detail.returns?.map(r => h('p', { key: r.returnRequestId },
       h('a', { href: '?return=' + r.returnRequestId + '#returns' }, (pl ? 'Zwrot ' : 'Return ') + r.returnRequestId),
       ' · ', r.status, ' · ', r.requestedAt)),
+    dispatch && detail.holds.filter(hold => hold.status === 'active').map(hold => h('p', { key: hold.id },
+      pl ? 'Aktywna blokada' : 'Active hold', ' · ', hold.reason, ' · ', hold.id)),
+    dispatch && h('p', { 'data-testid': 'dispatch-review' }, guidance[dispatch.route],
+      dispatch.outboxEventId && ' · ' + (pl ? 'Zdarzenie ' : 'Event ') + dispatch.outboxEventId,
+      dispatch.dispatchRefId && ' · ' + (pl ? 'Zlecenie ' : 'Dispatch ') + dispatch.dispatchRefId),
     fulfillment.fulfillmentOrderId ? h('section', null,
       h('h4', null, pl ? 'Przesyłki od najnowszej' : 'Parcels, newest first'),
       h('ul', null, parcel(fulfillment.fulfillmentOrderId, fulfillment.status, fulfillment.trackingReferences),

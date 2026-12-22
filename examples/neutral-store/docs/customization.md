@@ -910,6 +910,23 @@ can be released by replacement. To confirm receipt, an account integration
 must submit the delivered replacement's own ID. The host checks ownership,
 arrival and all outstanding parcels again before it settles an open case.
 
+## Retrieve existing shipment labels
+
+Pass `extensions.retrieveLabel(reference, signal)` to `mountAdminWorkspace`
+when your store can read existing labels. Without a reader, Orders hides the
+batch controls. Review the current page, then retrieve the ready labels.
+Orders checks the latest parcel by order again before every read and retry.
+
+In your reader, authorize the operator on the server and verify the current
+`orderId`, `shipmentId`, `labelOperationId` and `label_created` status together.
+Return `stale` if they changed. Deliver the existing document through your
+controlled viewer and return `retrieved` on success. Return `retryable` only
+for a transient failure known to be safe to repeat. Use `unavailable` for
+all other failures and respect cancellation through the signal. Keep provider
+URLs and payloads out of results. The native store records label operations
+without storing document bytes. Never issue a label, dispatch a parcel or
+start a print job from this reader.
+
 ## Check operator access and stock
 
 Before a shift, sign in as each administrator in a separate browser profile.
