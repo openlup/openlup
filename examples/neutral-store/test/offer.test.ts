@@ -494,7 +494,8 @@ test('a refused configuration names the rejected field and keeps its code', () =
     ['starter_product_invalid', 'offer.products[1].media', ['offer.products.1.media', 'x.svg']],
     ['starter_market_invalid', 'market.country', ['market.country', ['US']]],
     ['starter_offer_invalid', 'offer.minUnits', ['offer.minUnits', 101]],
-    ['starter_offer_invalid', 'offer.cadenceDays', ['offer.cadenceDays', Array(1)], ['offer.defaultCadenceDays', undefined]],
+    ['starter_offer_invalid', 'offer.defaultCadenceDays', ['offer.cadenceDays', Array(1)], ['offer.defaultCadenceDays', undefined]],
+    ['starter_offer_invalid', 'offer.defaultCadenceDays', ['offer.cadenceDays', [0, 30]], ['offer.defaultCadenceDays', 31]],
     ['starter_purchase_configuration_invalid', 'purchase.inputLimits.text', ['purchase.inputLimits.text', 201], ['purchase.sandbox', undefined]],
     ['starter_product_invalid', 'offer.bundleOffers[0].contents', ['offer.bundleOffers', [{ code: 'box', permittedPurchaseModes: ['one_time'], contents: [{ sku: 'MISSING', quantity: 1 }] }]]],
   ];
@@ -508,13 +509,30 @@ test('a refused configuration names the rejected field and keeps its code', () =
   }
   assert.throws(() => assertConfig(changed(['offer.products', [...products, products[0]]])), error =>
     readStarterDiagnostic(error)?.guidance?.path === `offer.products[${products.length}].sku`);
-  // A discount or a rounding step can move a valid base price out of range. The fix names both inputs.
-  for (const edit of [['offer.subscriptionDiscountBps', 10000], ['offer.subscriptionRoundingQuantumMinor', 2147483648]] as [string, unknown][]) {
-    assert.throws(() => assertConfig(changed(edit)), error => {
-      const { code, guidance } = readStarterDiagnostic(error)!;
-      return code === 'starter_product_invalid' && guidance?.path === 'offer' && guidance.fix.includes(`${edit[0]}`);
-    });
+  const refusal = (...edits: [path: string, value: unknown][]) => {
+    try { assertConfig(changed(...edits)); } catch (error) { return readStarterDiagnostic(error); }
+    return undefined;
+  };
+  // Each fix gives a complete rule, so a value that follows it is accepted.
+  for (const [path, value, expected, accepted] of [
+    ['offer.subscriptionRoundingQuantumMinor', 2147483648, /^Set offer\.subscriptionRoundingQuantumMinor to a whole number from 1 to the lowest discounted subscription price\. ASTER-\S+ costs \d+ minor units/u, 10],
+    ['offer.subscriptionDiscountBps', 10000, /^Set offer\.subscriptionDiscountBps to a lower discount\./u, 0],
+    ['offer.products.0.recurring', { unitPrice: { amountMinor: 0 } }, /^Set offer\.products\[0\]\.recurring\.unitPrice\.amountMinor to a whole amount in minor units from 1 to /u, { unitPrice: { amountMinor: 1 } }],
+    ['offer.cadenceDays', [], /at least one entry and only whole numbers of days from 1 to 3660\.$/u, [30]],
+    ['purchase.contact.acquisitionSource', ' ', /not all blank/u, 'site'],
+    ['purchase.tax.legalBasis', '\t', /not counting blanks/u, 'basis'],
+    ['market.timezone', 'CET', /^Set market\.timezone to UTC or a time zone with a region and a city/u, 'UTC'],
+    ['market.locales', [], /^Set market\.locales to a list with at least one language, en or pl, each named once\.$/u, ['en']],
+    ['market.defaultLocale', 'de', /^Set market\.defaultLocale to one of the values in market\.locales: /u, 'en'],
+  ] as const) {
+    const fix = refusal([path, value])?.guidance?.fix ?? '';
+    assert.match(fix, expected, path);
+    const cadence: [string, unknown][] = path === 'offer.cadenceDays' ? [['offer.defaultCadenceDays', 30]] : [];
+    if (path !== 'market.locales') assert.equal(refusal([path, accepted], ...cadence), undefined, path);
   }
+  assert.ok(refusal(['purchase.stock.quantities', { ...configurations.supplements!.purchase.stock.quantities, 'A\nB': 1 }])?.guidance?.fix.includes('Remove "A\\nB"'));
+  // An empty slot in the cadence list was accepted before and stays accepted.
+  assert.doesNotThrow(() => assertConfig(changed(['offer.cadenceDays', Object.assign(Array(2), { 1: 30 })], ['offer.defaultCadenceDays', 30])));
   // Naming the field must not change what is accepted.
   assert.doesNotThrow(() => assertConfig(changed(['offer.subscriptionRoundingQuantumMinor', 2147483648],
     ['offer.products', products.map(product => ({ ...product, permittedPurchaseModes: ['one_time'] }))])));

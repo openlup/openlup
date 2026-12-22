@@ -18,14 +18,20 @@ export function isPolish(locale: PlatformLocale): boolean {
 }
 
 export function assertLocaleMarket(market: LocaleMarket): void {
-  if (!Array.isArray(market.locales) || !market.locales.length
-    || new Set(market.locales).size !== market.locales.length) throw starterDiagnostic('starter_locales_invalid');
+  const supported = supportedLocales.join(' or ');
+  if (!Array.isArray(market.locales) || !market.locales.length || new Set(market.locales).size !== market.locales.length) {
+    throw starterDiagnostic('starter_locales_invalid', undefined, { path: 'market.locales',
+      fix: `Set market.locales to a list with at least one language, ${supported}, each named once.` });
+  }
   for (const locale of market.locales) {
     if (!supportedLocales.some(supported => supported === locale)) {
       throw starterDiagnostic(`starter_locale_unsupported: ${String(locale)}`);
     }
   }
-  if (!market.locales.includes(market.defaultLocale)) throw starterDiagnostic('starter_default_locale_invalid');
+  if (!market.locales.includes(market.defaultLocale)) {
+    throw starterDiagnostic('starter_default_locale_invalid', undefined, { path: 'market.defaultLocale',
+      fix: `Set market.defaultLocale to one of the values in market.locales: ${market.locales.join(' or ')}.` });
+  }
 }
 
 export function isConfiguredLocale(value: unknown, market: Pick<LocaleMarket, 'locales'>): value is Locale {

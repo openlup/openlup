@@ -213,6 +213,7 @@ export interface StoreConfig {
 type FieldRule = readonly [valid: boolean, path: string, expected: string];
 const MAX_INT32 = 2147483647;
 const isWhole = (value: unknown): value is number => Number.isSafeInteger(value);
+const isSellable = (amount: number) => amount >= 1 && amount <= MAX_INT32;
 const minor = (min: number) => `a whole amount in minor units from ${min} to ${MAX_INT32}`;
 
 /** The rules run in order and stop at the first broken one, so the rule that refuses is also the one that names the field. */
@@ -231,13 +232,13 @@ export function assertConfigurationId(id: unknown): asserts id is string {
 function* marketRules({ country, currency, timezone }: StoreConfig['market']): Generator<FieldRule> {
   yield [typeof country === 'string' && /^[A-Z]{2}$/.test(country), 'market.country', 'a two-letter uppercase country code, such as US'];
   yield [typeof currency === 'string' && /^[A-Z]{3}$/.test(currency), 'market.currency', 'a three-letter uppercase currency code, such as USD'];
-  yield [typeof timezone === 'string' && isValidMarketTimeZone(timezone), 'market.timezone', 'an IANA time zone, such as America/New_York'];
+  yield [typeof timezone === 'string' && isValidMarketTimeZone(timezone), 'market.timezone', 'UTC or a time zone with a region and a city in the IANA spelling, such as America/New_York'];
 }
 
 function* demonstrationRules({ legal, brand, features }: StoreConfig): Generator<FieldRule> {
   yield [typeof legal.revision === 'string' && legal.revision === legal.revision.trim() && legal.revision.length >= 1 && legal.revision.length <= 64,
     'legal.revision', '1 to 64 characters without spaces at either end'];
-  yield [Boolean(brand.name.trim()), 'brand.name', 'a store name'];
+  yield [Boolean(brand.name.trim()), 'brand.name', 'text that is not blank'];
   yield [Boolean(legal.demoOnly), 'legal.demoOnly', 'true. This starter runs only as a demonstration'];
   yield [features.risk === false, 'features.risk', 'false. The starter has no risk service'];
 }
@@ -254,7 +255,7 @@ function* offerAmountRules(offer: StoreConfig['offer']): Generator<FieldRule> {
 
 function* offerRangeRules(offer: StoreConfig['offer']): Generator<FieldRule> {
   const validDay = (day: unknown) => isWhole(day) && day >= 1 && day <= MAX_CADENCE_DAYS;
-  const cadence: readonly [string, string] = ['offer.cadenceDays', `a list with only whole numbers of days, each from 1 to ${MAX_CADENCE_DAYS}`];
+  const cadence: readonly [string, string] = ['offer.cadenceDays', `a list with at least one entry and only whole numbers of days from 1 to ${MAX_CADENCE_DAYS}`];
   yield [offer.shippingMinor <= MAX_INT32, 'offer.shippingMinor', minor(0)];
   yield [offer.freeShippingFromMinor <= MAX_INT32, 'offer.freeShippingFromMinor', minor(0)];
   yield [offer.subscriptionRoundingQuantumMinor >= 1, 'offer.subscriptionRoundingQuantumMinor', 'a whole number of minor units from 1'];
@@ -263,9 +264,9 @@ function* offerRangeRules(offer: StoreConfig['offer']): Generator<FieldRule> {
   yield [offer.maxUnits >= offer.minUnits, 'offer.maxUnits', `a whole number from ${offer.minUnits}, the value of offer.minUnits, to ${MAX_STARTER_OFFER_UNITS}`];
   yield [offer.subscriptionDiscountBps <= 10000, 'offer.subscriptionDiscountBps', 'a whole number from 0 to 10000'];
   yield [offer.cadenceDays.length > 0, ...cadence];
-  // A valid list first, so the default is never asked to match a value that is itself refused.
-  yield [[...offer.cadenceDays].every(validDay), ...cadence];
-  yield [offer.cadenceDays.includes(offer.defaultCadenceDays), 'offer.defaultCadenceDays', 'one of the values in offer.cadenceDays'];
+  yield [offer.cadenceDays.includes(offer.defaultCadenceDays) && validDay(offer.defaultCadenceDays), 'offer.defaultCadenceDays',
+    `one of the values in offer.cadenceDays, a whole number of days from 1 to ${MAX_CADENCE_DAYS}`];
+  yield [offer.cadenceDays.every(validDay), ...cadence];
 }
 
 function* purchaseRules(purchase: StoreConfig['purchase']): Generator<FieldRule> {
@@ -273,7 +274,7 @@ function* purchaseRules(purchase: StoreConfig['purchase']): Generator<FieldRule>
   const { attemptLimits: limits, inputLimits: inputs, tax, stock, sandbox } = purchase, slug = /^[a-z0-9-]+$/;
   yield [purchase.deliveryAlignment === undefined || purchase.deliveryAlignment === 'auto_align', 'purchase.deliveryAlignment', 'auto_align, or omit it'];
   yield [isWhole(purchase.responseFloorMs) && purchase.responseFloorMs >= 0, 'purchase.responseFloorMs', 'a whole number of milliseconds from 0'];
-  yield [Boolean(purchase.contact.acquisitionSource.trim()) && purchase.contact.acquisitionSource.length <= 100, 'purchase.contact.acquisitionSource', '1 to 100 characters'];
+  yield [Boolean(purchase.contact.acquisitionSource.trim()) && purchase.contact.acquisitionSource.length <= 100, 'purchase.contact.acquisitionSource', 'at most 100 characters that are not all blank'];
   yield [['lead', 'customer', 'inactive'].includes(purchase.contact.lifecycleStage), 'purchase.contact.lifecycleStage', 'lead, customer or inactive'];
   for (const [key, value] of Object.entries(limits)) yield [isWhole(value) && value >= 1, `purchase.attemptLimits.${key}`, 'a whole number from 1'];
   yield [!(limits.retentionMs < limits.windowMs), 'purchase.attemptLimits.retentionMs', 'at least the value of purchase.attemptLimits.windowMs'];
@@ -284,9 +285,9 @@ function* purchaseRules(purchase: StoreConfig['purchase']): Generator<FieldRule>
   yield [isWhole(purchase.reservationMinutes) && purchase.reservationMinutes >= 1, 'purchase.reservationMinutes', 'a whole number from 1'];
   yield [isWhole(tax.vatRateBps) && tax.vatRateBps >= 0 && tax.vatRateBps <= 10000, 'purchase.tax.vatRateBps', 'a whole number from 0 to 10000'];
   yield [/^[a-z][a-z0-9_]*$/.test(tax.category), 'purchase.tax.category', 'lowercase letters, digits and underscores, starting with a letter'];
-  yield [Boolean(stock.providerRef.trim()), 'purchase.stock.providerRef', 'a nonempty reference'];
-  yield [Boolean(stock.syncRunId.trim()), 'purchase.stock.syncRunId', 'a nonempty reference'];
-  yield [Boolean(tax.legalBasis.trim()) && tax.legalBasis.trim().length <= 200, 'purchase.tax.legalBasis', '1 to 200 characters'];
+  yield [Boolean(stock.providerRef.trim()), 'purchase.stock.providerRef', 'a reference that is not blank'];
+  yield [Boolean(stock.syncRunId.trim()), 'purchase.stock.syncRunId', 'a reference that is not blank'];
+  yield [Boolean(tax.legalBasis.trim()) && tax.legalBasis.trim().length <= 200, 'purchase.tax.legalBasis', '1 to 200 characters, not counting blanks at either end'];
   for (const [key, value] of Object.entries(inputs)) {
     yield [isWhole(value) && value >= 1, `purchase.inputLimits.${key}`, key in inputMaximums
       ? `a whole number from 1 to ${inputMaximums[key as keyof typeof inputMaximums]}` : 'a whole number from 1'];
@@ -370,7 +371,7 @@ export function assertConfig(config: StoreConfig): void {
   requireFields('inventory_renewal_protection_policy_invalid', [[Boolean(protection) && Object.keys(protection).sort().join(',') === 'renewalProtectionDays,revision'
     && typeof protection.revision === 'string' && Boolean(protection.revision.trim()) && Number.isInteger(protection.renewalProtectionDays)
     && protection.renewalProtectionDays >= 1 && protection.renewalProtectionDays <= 3660,
-  'inventory.renewalProtection', 'only revision, a nonempty text, and renewalProtectionDays, a whole number from 1 to 3660']]);
+  'inventory.renewalProtection', 'only revision, text that is not blank, and renewalProtectionDays, a whole number from 1 to 3660']]);
   const editWindowHours = config.subscriptionCreation?.editWindowHours;
   requireFields('starter_subscription_creation_invalid', [[Number.isInteger(editWindowHours) && editWindowHours >= 1 && editWindowHours <= 720,
     'subscriptionCreation.editWindowHours', 'a whole number from 1 to 720']]);
@@ -394,7 +395,7 @@ export function assertConfig(config: StoreConfig): void {
   requireFields('starter_theme_invalid', Object.entries(config.theme).map(([name, token]): FieldRule =>
     [/^#[0-9a-f]{6}$/i.test(token), `theme.${name}`, 'a six-digit hex colour, such as #1a2b3c']));
   requireFields('starter_offer_invalid', offerAmountRules(offer));
-  requireFields('starter_units_above_representation', [[offer.maxUnits <= MAX_STARTER_OFFER_UNITS, 'offer.maxUnits', `a whole number up to ${MAX_STARTER_OFFER_UNITS}`]]);
+  requireFields('starter_units_above_representation', [[offer.maxUnits <= MAX_STARTER_OFFER_UNITS, 'offer.maxUnits', `a whole number from offer.minUnits to ${MAX_STARTER_OFFER_UNITS}`]]);
   requireFields('starter_offer_invalid', offerRangeRules(offer));
   const purchase = config.purchase;
   requireFields('starter_purchase_configuration_invalid', purchaseRules(purchase));
@@ -423,9 +424,14 @@ export function assertConfig(config: StoreConfig): void {
       `purchase.stock.quantities.${product.sku}`, `a whole number from 0 to ${MAX_INT32}`]]);
     for (const mode of product.permittedPurchaseModes) {
       const amount = estimateOffer(config, mode, [{ sku: product.sku, quantity: 1 }]).lines[0]!.unitMinor;
-      // The base price already passed, so the discount or the rounding moved this amount out of range.
-      if (amount < 1 || amount > MAX_INT32) throw starterDiagnostic('starter_product_invalid', undefined, { path: 'offer',
-        fix: `Lower offer.subscriptionDiscountBps or offer.subscriptionRoundingQuantumMinor. Together they give ${product.sku} a ${mode} price outside 1 to ${MAX_INT32} minor units.` });
+      if (isSellable(amount)) continue;
+      // The base price already passed. Repeat the estimate without rounding, then without the discount, to find the input that broke it.
+      const unrounded = estimateOffer({ ...config, offer: { ...offer, subscriptionRoundingQuantumMinor: 1 } }, mode, [{ sku: product.sku, quantity: 1 }]).lines[0]!.unitMinor;
+      requireFields('starter_product_invalid', [
+        [!isSellable(unrounded), 'offer.subscriptionRoundingQuantumMinor', `a whole number from 1 to the lowest discounted subscription price. ${product.sku} costs ${unrounded} minor units after the discount`],
+        ['recurring' in product, 'offer.subscriptionDiscountBps', `a lower discount. The current one leaves ${product.sku} without a price`],
+        [false, `${at}.recurring.unitPrice.amountMinor`, minor(1)],
+      ]);
     }
     seen.add(product.sku);
     slugs.add(product.slug);
@@ -442,7 +448,7 @@ export function assertConfig(config: StoreConfig): void {
     cards.add(card.code);
   }
   requireFields('starter_purchase_configuration_invalid', Object.keys(purchase.stock.quantities).map((sku): FieldRule =>
-    [seen.has(sku), 'purchase.stock.quantities', `entries for offer.products only. Remove ${sku}, or add its product`]));
+    [seen.has(sku), 'purchase.stock.quantities', `entries for offer.products only. Remove ${JSON.stringify(sku)}, or add its product`]));
 }
 
 /** One validator for the optional public contact; no URL or HTML is accepted. */
