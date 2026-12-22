@@ -52,8 +52,8 @@ interface ActionFormBase {
   success?: BuyerText;
   /** A live region that outlives the form. It takes the answer when the page replaced the form before the answer came. */
   receipt?: HTMLElement | undefined;
-  /** The form's own success redraws the content around it, so that success always goes to `receipt`. */
-  redraws?: boolean;
+  /** Called when a request starts. The function it returns redraws the content around the form, so a success goes to `receipt`. */
+  redraws?: () => (value: unknown) => void;
   /** A `storefrontAnchor.action` value, rendered as `data-openlup-action` on the submit button. */
   submitAnchor?: ActionAnchor;
   /** A sandbox simulate button's outcome, rendered as `data-starter-sandbox-outcome` on the submit button. */
@@ -201,6 +201,7 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
       }
       if (!current() || options.continuationKey?.() !== keyBefore) return;
       busy(true);
+      const redraw = options.redraws?.();
       form.setAttribute('aria-busy', 'true');
       output.replaceChildren(el('p', {}, context.t('loading')));
       try {
@@ -234,6 +235,7 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
         tell(result.ok, shown, ...(issues ? [issues] : []));
         if (result.ok) {
           for (const { spec, control } of controls) if (spec.type === 'password') control.value = '';
+          redraw?.(result.value);
           options.onSuccess?.(result.value);
         } else {
           options.onFailure?.(result.code);

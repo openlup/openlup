@@ -514,7 +514,7 @@ for (const locale of store.market.locales) {
       ['account.addresses', accountPreferences, 'savedAddressLoad', 'data-saved-address', 'addresses', 'addressId', 'line1'],
     ] as const) {
       const first = { ...(answers[operation] as Record<string, object[]>)[list]![0], [id]: 'first' }, rows = [first, { ...first, [id]: 'second', [name]: 'Old text' }];
-      const writes = held(), reads: Array<ReturnType<typeof held>['calls'][number]> = [];
+      const writes = held();
       const immediate = (body: Record<string, unknown>) => body.action === 'read' ? Promise.resolve(Response.json({ ok: true, value: { [list]: rows } })) : writes.send(body);
       changed[operation] = immediate;
       const open = async () => {
@@ -551,20 +551,22 @@ for (const locale of store.market.locales) {
         assert.ok(section.textContent.includes(code), `${operation}: ${code}`);
       }
 
-      // An older read that answers last does not put back its older list.
-      const waiting = held();
-      saves(section)[0]!.fire('submit');
-      saves(section)[1]!.fire('submit');
+      // The newer request answers first. The older answer still confirms, never puts back its older list, and asks for one more read.
+      const again = held();
+      changed[operation] = (body: Record<string, unknown>) => body.action === 'read' ? again.send(body) : writes.send(body);
+      for (const form of saves(section)) form.fire('submit');
       await settle();
-      changed[operation] = (body: Record<string, unknown>) => body.action === 'read' ? waiting.send(body) : writes.send(body);
-      for (const call of writes.calls.splice(0)) { call.answer({ [list]: rows }); await settle(); }
-      reads.push(...waiting.calls);
-      assert.equal(reads.length, 2);
-      reads[1]!.answer({ [list]: [{ ...first, [name]: 'Newest text' }] });
+      const [older, newer] = writes.calls.splice(0), record1 = () => within(section, record, 'first').textContent;
+      newer!.answer({ [list]: [{ ...first, [name]: 'Newest text' }] });
       await settle();
-      reads[0]!.answer({ [list]: [first] });
+      assert.ok(record1().includes('Newest text') && again.calls.length === 0, `${operation}: the write answer is enough`);
+      older!.answer({ [list]: [first] });
       await settle();
-      assert.ok(within(section, record, 'first').textContent.includes('Newest text'), operation);
+      assert.ok(record1().includes('Newest text'), `${operation}: an older answer replaced a newer one`);
+      assert.equal(again.calls.length, 1, operation);
+      again.calls[0]!.answer({ [list]: [{ ...first, [name]: 'Both changes' }] });
+      await settle();
+      assert.ok(record1().includes('Both changes'), operation);
       changed[operation] = immediate;
 
       // A page that the buyer left takes no late answer.
@@ -614,6 +616,128 @@ for (const locale of store.market.locales) {
     assert.match(card.textContent, /starter_example_refused/u);
     assert.equal(announced(card).includes(done), !cancelling, 'the refusal does not remove the confirmation of the pause');
     assert.ok(help.isConnected && help.textContent.includes(correctionRef), 'the shipment request shows its reference');
+  });
+
+  test(`${locale}: a successful answer is shown without another read`, async t => {
+    const changed: Record<string, unknown> = {};
+    install(t, changed);
+    const { accountPreferences, billingProfiles, profileEditor } = await import('../client/pages/account-views.ts');
+    const { readAccountData } = await import('../shared/account-client.ts');
+    const context = pageContext({ config: store, locale, key: 'account' });
+    const { profile } = answers['account.read'] as { profile: object };
+    for (const [operation, build, load, list, name] of [
+      ['account.addresses', () => accountPreferences(context), 'savedAddressLoad', 'addresses', 'line1'],
+      ['account.billing', () => billingProfiles(context), 'billingLoad', 'ordererProfiles', 'fullName'],
+      ['account.profile', () => profileEditor(context, readAccountData()), null, null, 'firstName'],
+    ] as const) for (const end of ['refuse', 'lose', 'never'] as const) {
+      const row = list ? (answers[operation] as Record<string, object[]>)[list]![0]! : profile;
+      const answer = (text: string) => ({ ok: true, value: list ? { [list]: [{ ...row, [name]: text }] } : { profile: { ...row, [name]: text } } });
+      const section = show(build());
+      await settle();
+      // One answer arrives. Every later request of this section fails or stays without an answer.
+      const once = (text: string) => {
+        let used = false;
+        const respond = () => {
+          if (!used) { used = true; return Promise.resolve(Response.json(answer(text))); }
+          return end === 'refuse' ? Promise.resolve(Response.json({ ok: false, code: 'starter_example_refused' }))
+            : end === 'lose' ? Promise.reject(new TypeError('lost')) : new Promise(() => {});
+        };
+        changed[operation] = respond;
+        if (!list) changed['account.read'] = () => { used = true; return respond(); };
+      };
+      const shows = (text: string) => section.all().some(node => node.textContent === text || node.value === text);
+      const check = (text: string) => {
+        assert.ok(shows(text), `${operation} ${end}: ${text}`);
+        assert.deepEqual(announced(section), [done], `${operation} ${end}`);
+        assert.ok(!section.textContent.includes(copy[locale].notSubmitted), `${operation} ${end}`);
+      };
+      if (load) {
+        once('Loaded text');
+        formOf(section, copy[locale][load]).fire('submit');
+        await settle();
+        check('Loaded text');
+      }
+      once('Saved text');
+      formOf(list ? within(section, list === 'addresses' ? 'data-saved-address' : 'data-billing-profile') : section, copy[locale].save).fire('submit');
+      await settle();
+      check('Saved text');
+      delete changed['account.read'];
+    }
+  });
+
+  test(`${locale}: a shipment request answers on the page after its card changes`, async t => {
+    const support = held(), changed: Record<string, unknown> = {};
+    install(t, changed);
+    const { subscriptionPortal } = await import('../client/pages/account.ts');
+    const { readAccountData } = await import('../shared/account-client.ts');
+    const answered = { next: null, requests: [{ kind: 'shipment', topic: 'item', requestId: correctionRef, entityId: subscriptionId, nextCycleAt: liveRow.nextCycleAt,
+      status: 'pending', actor: 'customer', requestedAt: '2030-01-04T12:00:00Z' }] };
+    for (const [change, rows] of [
+      ['a later cycle', [{ ...liveRow, nextCycleAt: '2099-02-20T12:00:00Z' }]], ['a pause', [{ ...liveRow, status: 'paused' }]],
+      ['a cancellation', [{ ...liveRow, status: 'cancelled', nextCycleAt: null }]], ['no subscription', []],
+    ] as const) for (const end of ['answer', 'refuse', 'lose'] as const) {
+      changed['account.read'] = accountWith([liveRow]);
+      delete changed['account.support'];
+      const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account' }), readAccountData()));
+      await settle();
+      const help = within(section, 'data-shipment-requests');
+      help.open = true;
+      help.fire('toggle');
+      await settle();
+      changed['account.support'] = support.send;
+      const ask = help.all().find(node => node.tagName === 'BUTTON')!;
+      ask.fire('click');
+      await settle();
+      changed['account.read'] = accountWith([...rows]);
+      section.all().find(node => node.tagName === 'BUTTON' && node.textContent === copy[locale].careRead)!.fire('click');
+      await settle();
+      const call = support.calls.splice(0)[0]!;
+      if (end === 'answer') call.answer(answered); else if (end === 'refuse') call.refuse('starter_shipment_review_unavailable'); else call.lose();
+      await settle();
+      const visible = (node: FakeNode | null): boolean => !node || !node.hidden && visible(node.parent);
+      const text = end === 'answer' ? correctionRef : end === 'refuse' ? (pl ? 'Ta przesyłka jest niedostępna.' : 'This shipment is unavailable.')
+        : (pl ? 'Ponów tę samą prośbę.' : 'Retry the same request.');
+      assert.ok(section.all().some(node => node.textContent.includes(text) && !node.children.some(child => child.tagName !== '#TEXT') && visible(node)), `${change}: ${end}`);
+      // The buyer can send the same request again after a lost answer.
+      if (end === 'lose') assert.ok(ask.isConnected && !ask.disabled, change);
+    }
+  });
+
+  test(`${locale}: a change is confirmed when its subscription leaves the account or cannot be read again`, async t => {
+    const { subscriptionPortal } = await import('../client/pages/account.ts');
+    const { readAccountData } = await import('../shared/account-client.ts');
+    for (const next of ['gone', 'unread'] as const) {
+      const address = held(), changed: Record<string, unknown> = { 'account.read': accountWith([liveRow]), 'subscription.address': address.send };
+      install(t, changed);
+      const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account' }), readAccountData()));
+      await settle();
+      formOf(section, copy[locale].save).fire('submit');
+      await settle();
+      changed['account.read'] = next === 'gone' ? accountWith([]) : null;
+      address.calls[0]!.answer({ outcome: 'applied_from_next_parcel', appliesFrom: 'next_parcel', replayed: false });
+      await settle();
+      assert.ok(announced(section).includes(copy[locale].addressNextParcel), next);
+      assert.ok(!section.textContent.includes(copy[locale].notSubmitted), next);
+    }
+  });
+
+  test(`${locale}: a card replacement answers after its subscription leaves the account`, async t => {
+    const setup = held(), changed: Record<string, unknown> = {
+      'account.read': accountWith([{ ...liveRow, cardBinding: { kind: 'individual', methodId: addressId, unusable: false } }]), 'account.paymentMethodSetup': setup.send };
+    install(t, changed);
+    const { subscriptionPortal } = await import('../client/pages/account.ts');
+    const { readAccountData } = await import('../shared/account-client.ts');
+    const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account' }), readAccountData()));
+    await settle();
+    const press = (label: string) => section.all().find(node => node.tagName === 'BUTTON' && node.textContent === label)!.fire('click');
+    press(pl ? 'Wymień kartę' : 'Replace card');
+    await settle();
+    changed['account.read'] = accountWith([]);
+    press(copy[locale].careRead);
+    await settle();
+    setup.calls[0]!.answer({ status: 'replaced' });
+    await settle();
+    assert.ok(announced(section).includes(pl ? 'Karta została wymieniona.' : 'Card replaced.'), section.textContent);
   });
 
   test(`${locale}: an invoice or order form that a reload replaced still answers`, async t => {

@@ -7,7 +7,7 @@ import { append, button, el, link } from '../dom.ts';
 import { buyerCopy, dateText } from '../buyer-view.ts';
 
 type ReviewDate = (suggestion: DateSuggestion) => void;
-export function shipmentRequestPanel(context: PageContext, row: { subscriptionId: string; nextCycleAt: string | null }, review: ReviewDate) {
+export function shipmentRequestPanel(context: PageContext, row: { subscriptionId: string; nextCycleAt: string | null }, review: ReviewDate, onSend: () => void) {
   const { subscriptionId, nextCycleAt } = row;
   if (!nextCycleAt) return null;
   const pl = isPolish(context.locale);
@@ -16,7 +16,7 @@ export function shipmentRequestPanel(context: PageContext, row: { subscriptionId
   // An account can display many agreements. Load only the shipment the buyer opens.
   panel.addEventListener('toggle', () => {
     if (panel.open && panel.childElementCount === 1)
-      append(panel, supportPanel(context, undefined, { subscriptionId, nextCycleAt }, review));
+      append(panel, supportPanel(context, undefined, { subscriptionId, nextCycleAt }, review, onSend));
   });
   if (context.query.get('sub') === subscriptionId && context.query.has('shipmentRequest')) panel.open = true;
   return panel;
@@ -28,7 +28,7 @@ export function requestPanel(context: PageContext, orderRef?: string) {
   return panel;
 }
 
-function supportPanel(context: PageContext, orderRef?: string, shipment?: { subscriptionId: string; nextCycleAt: string }, review?: ReviewDate) {
+function supportPanel(context: PageContext, orderRef?: string, shipment?: { subscriptionId: string; nextCycleAt: string }, review?: ReviewDate, onSend?: () => void) {
   const pl = isPolish(context.locale);
   const output = el('div', { role: 'status' });
   const actions = el('fieldset');
@@ -58,6 +58,7 @@ function supportPanel(context: PageContext, orderRef?: string, shipment?: { subs
     const submit = button(label, async () => {
       if (!key) return;
       actions.disabled = true;
+      onSend?.();
       const result = await act('account.support', input, key);
       if (result.ok && isOperationValue('account.support', result.value) && result.value.requests[0]) {
         output.replaceChildren(description(result.value.requests[0]));

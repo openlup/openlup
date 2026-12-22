@@ -50,14 +50,26 @@ export function invoicesPage(context: PageContext): HTMLElement {
 
 const lastingRegion = () => el('div', { role: 'status', 'aria-live': 'polite' });
 
-/** Redraws a list from a new read after each success. The newest read wins, so a late answer never puts back an older list. */
-function bookReader(context: PageContext, operation: 'account.addresses' | 'account.billing', receipt: HTMLElement, show: (value: unknown) => void) {
-  let latest = 0;
-  return async () => {
-    const own = ++latest, result = await actWithNewKey(operation, { action: 'read' });
-    if (own !== latest) return;
-    if (result.ok) show(result.value);
-    else append(receipt, refusal(context, result.code));
+/**
+ * Shows each answer at once, unless a request that started later has already answered. When requests overlap, no single
+ * answer is sure to hold every change, so one more read follows. If that read fails, the page keeps what it shows.
+ */
+function newestAnswer(show: (value: unknown) => void, read: () => Promise<ActionResult>) {
+  let started = 0, shown = 0;
+  const start = () => {
+    const own = ++started;
+    return (value: unknown) => {
+      if (own > shown) { shown = own; show(value); }
+      return own < started;
+    };
+  };
+  return () => {
+    const answer = start();
+    return (value: unknown) => {
+      if (!answer(value)) return;
+      const again = start();
+      void read().then(result => result.ok && again(result.value));
+    };
   };
 }
 
@@ -212,7 +224,7 @@ async function showInvoiceActions(context: PageContext, section: HTMLElement, do
 
 export function billingProfiles(context: PageContext): HTMLElement {
   const book = el('div', { 'data-billing-book': '', 'aria-live': 'polite' }), receipt = lastingRegion();
-  const lasting = { receipt, redraws: true, onSuccess: bookReader(context, 'account.billing', receipt, show) };
+  const lasting = { receipt, redraws: newestAnswer(show, () => actWithNewKey('account.billing', { action: 'read' })) };
   const section = el('section', { class: 'panel', 'data-billing-profiles': '' }, el('h2', {}, context.t('billing')),
     el('p', {}, context.t('billingEffect')), el('p', {}, context.t('billingCommitNote')));
   function show(value: unknown) {
@@ -381,29 +393,28 @@ export function orderPortal(context: PageContext): HTMLElement {
 export function profileEditor(context: PageContext, initialAccount: ReturnType<typeof readAccountData>): HTMLElement {
   const output = el('div', { 'aria-live': 'polite' });
   const receipt = lastingRegion();
-  let latest = 0;
+  const redraws = newestAnswer(show, () => readAccountData());
   const section = el('section', { class: 'panel', 'data-profile-editor': '' }, el('h2', {}, context.t('editProfile')), receipt, output);
-  async function refresh(account = readAccountData()) {
-    const own = ++latest, result = await account;
-    if (!section.isConnected || own !== latest) return;
+  function show(value: unknown) {
+    if (!section.isConnected || !isRecord(value) || !isRecord(value.profile)) return;
+    const { profile } = value;
     output.replaceChildren();
-    if (!result.ok || !isRecord(result.value) || !isRecord(result.value.profile)) {
-      append(output, refusal(context, result.ok ? 'customer_session_required' : result.code)); return;
-    }
-    const profile = result.value.profile;
     append(output, el('p', {}, `${context.t('email')}: ${String(profile.email ?? '')}`),
-      actionForm(context, { operation: 'account.profile', submit: 'save', receipt, redraws: true, fields: [
+      actionForm(context, { operation: 'account.profile', submit: 'save', receipt, redraws, fields: [
         { name: 'firstName', label: 'firstName', required: false, maxLength: 80, value: String(profile.firstName ?? '') },
         { name: 'lastName', label: 'lastName', required: false, maxLength: 80, value: String(profile.lastName ?? '') },
-        { name: 'phone', label: 'phone', required: false, type: 'tel', maxLength: 30, value: String(profile.phone ?? '') }],
-      onSuccess: () => { void refresh(); } }));
+        { name: 'phone', label: 'phone', required: false, type: 'tel', maxLength: 30, value: String(profile.phone ?? '') }] }));
   }
-  void refresh(initialAccount); return section;
+  void initialAccount.then(result => {
+    if (result.ok && isRecord(result.value.profile)) show(result.value);
+    else append(output, refusal(context, result.ok ? 'customer_session_required' : result.code));
+  });
+  return section;
 }
 
 export function accountPreferences(context: PageContext): HTMLElement {
   const book = el('div', { 'data-address-book': '', 'aria-live': 'polite' }), receipt = lastingRegion();
-  const lasting = { receipt, redraws: true, onSuccess: bookReader(context, 'account.addresses', receipt, showBook) };
+  const lasting = { receipt, redraws: newestAnswer(showBook, () => actWithNewKey('account.addresses', { action: 'read' })) };
   const section = el('section', { id: 'account-preferences', class: 'panel' }, el('h2', {}, context.t('accountPreferences')),
     el('p', {}, context.t('preferencesEffect')), el('p', {}, context.t('savedAddressCommitNote')));
   const addressFields = (row: Record<string, unknown> = {}): FieldSpec[] => {

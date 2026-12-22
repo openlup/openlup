@@ -29,6 +29,7 @@ export const buyerCopy = Object.freeze({
   show: { en: 'Show saved details', pl: 'Pokaż zapisane dane' },
   nothingSaved: { en: 'Nothing is saved yet.', pl: 'Nic jeszcze nie zapisano.' },
   noOrders: { en: 'You have no orders yet.', pl: 'Nie masz jeszcze zamówień.' },
+  notRefreshed: { en: 'The page could not load the current details. Refresh it to see them.', pl: 'Nie udało się wczytać aktualnych danych. Odśwież stronę, aby je zobaczyć.' },
   noRequests: { en: 'You have no requests here yet.', pl: 'Nie masz tu jeszcze zgłoszeń.' },
   paymentFailed: { en: 'The last renewal payment did not go through.', pl: 'Ostatnia płatność za odnowienie nie powiodła się.' },
   paymentReady: { en: 'Your payment method is ready for the next renewal.', pl: 'Metoda płatności jest gotowa do następnego odnowienia.' },

@@ -76,7 +76,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
   const target = context.query.get('sub');
   const raw = showsDiagnostics(context);
   const cards = new Map<string, ReturnType<typeof makeCard>>();
-  const notice = el('div', { role: 'status' });
+  const notice = el('div', { role: 'status' }), sentHelp = el('div');
   let readSequence = 0;
   type Row = PortalSubscription & { shippingSavedAddressId?: string };
   type Offer = SubscriptionSaveOfferPresentation;
@@ -95,7 +95,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     const evidence = el('div'), actions = el('div', { class: 'actions' }), slot = el('div');
     const card = el('article', { class: 'panel', id: `subscription-${row.subscriptionId}`, tabindex: -1,
       'data-subscription': row.subscriptionId }, el('h3', {}, row.subscriptionId), evidence, actions, slot);
-    return { row, card, evidence, actions, slot, change: undefined as CardChange | undefined, help: undefined as { cycle: string; panel: HTMLElement | null } | undefined, present: true, interaction: undefined as Interaction | undefined,
+    return { row, card, evidence, actions, slot, change: undefined as CardChange | undefined, help: undefined as { cycle: string; panel: HTMLElement | null; sent: boolean } | undefined, present: true, interaction: undefined as Interaction | undefined,
       pending: new Map<Write, Pending>(), cancelKey: '', reason: '', message: undefined as HTMLElement | undefined };
   }
   function cancellable(card: ReturnType<typeof makeCard>) {
@@ -113,11 +113,18 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     const remedy = careRemedies.find(([codes]) => codes.split(' ').includes(code));
     return refusal(context, code, remedy?.[isPolish(context.locale) ? 2 : 1] ?? context.t('careUnavailable'));
   }
-  async function refresh(account = readAccountData()) {
+  /** A help panel leaves the card with its shipment. One that sent a request stays in the section, with its answer and its retry. */
+  function dropHelp(card: ReturnType<typeof makeCard>, cycle: string | null) {
+    if (!card.help || card.help.cycle === cycle) return;
+    if (card.help.sent) append(sentHelp, card.help.panel);
+    card.help = undefined;
+  }
+  async function refresh(account = readAccountData(), saved = false) {
     const sequence = ++readSequence;
     const result = await account;
     if (sequence !== readSequence || !output.isConnected) return;
-    if (!result.ok) { notice.replaceChildren(careRefusal(result.code)); return; }
+    // The change is recorded, so a failed read after it is not a refusal.
+    if (!result.ok) { notice.replaceChildren(saved ? el('p', {}, buyerCopy.notRefreshed[context.locale]) : careRefusal(result.code)); return; }
     const data = isRecord(result.value) && isRecord(result.value.renewal) ? result.value.renewal.subscriptions : null;
     const unseen = new Set(cards.keys());
     for (const value of Array.isArray(data) ? data : []) {
@@ -139,7 +146,8 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     for (const id of unseen) {
       const card = cards.get(id)!;
       card.present = false; invalidateOffer(card);
-      if (card.pending.size || card.cancelKey) patchCard(card);
+      dropHelp(card, null);
+      if (card.pending.size || card.cancelKey || card.message || card.change?.busy) patchCard(card);
       else { card.card.remove(); cards.delete(id); }
     }
     notice.textContent = target && !cards.get(target)?.present ? context.t('careNotFound')
@@ -162,18 +170,25 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     const { row, evidence, actions } = card;
     evidence.hidden = actions.hidden = !card.present;
     evidence.replaceChildren(el('p', { 'data-care-state': row.status }, `${context.t('careStatus')}: ${raw ? row.status : statusText(context, 'subscription', row.status)}`));
-    if (row.status === 'active' && row.nextCycleAt) {
-      append(evidence, el('p', {}, `${context.t('careNext')}: ${date(context, row.nextCycleAt)}`));
+    const cycle = card.present && row.status === 'active' ? row.nextCycleAt : null;
+    dropHelp(card, cycle);
+    if (cycle) {
+      append(evidence, el('p', {}, `${context.t('careNext')}: ${date(context, cycle)}`));
       // A redraw keeps the open panel of the same shipment, and with it a request that still waits for its answer.
-      if (card.help?.cycle !== row.nextCycleAt) card.help = { cycle: row.nextCycleAt,
-        panel: shipmentRequestPanel(context, row, suggestion => void reviewDate(card, suggestion)) };
-      append(evidence, card.help.panel);
+      const help = card.help ??= { cycle, sent: false,
+        panel: shipmentRequestPanel(context, row, suggestion => void reviewDate(card, suggestion), () => { help.sent = true; }) };
+      append(evidence, help.panel);
     }
     // The charge has its own date: it can differ from the next cycle and from the end of a pause.
     if (row.nextCharge?.chargeAt) append(evidence, el('p', { 'data-next-charge': row.nextCharge.chargeAt },
       `${buyerCopy.nextCharge[context.locale]}: ${dateText(context, row.nextCharge.chargeAt)}`));
     for (const text of renewalFacts(row, context.locale)) append(evidence, el('p', {}, text));
-    const change = cardReplacement(row, context.locale, card.change, next => { card.change = next; patchCard(card); }, () => void refresh());
+    const change = cardReplacement(row, context.locale, card.change, next => {
+      card.change = next;
+      // A card that no longer offers the replacement still shows its answer.
+      if (next?.message && !(card.present && card.row.cardBinding)) card.message = el('p', { role: 'status' }, next.message);
+      patchCard(card);
+    }, () => void refresh(undefined, true));
     if (change) {
       append(evidence, el('p', {}, change.hint));
       if (change.message) append(evidence, el('p', { role: 'status' }, change.message));
@@ -269,7 +284,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
         || result.ok && pending.operation === 'subscription.cancelDirect') card.interaction = undefined;
     }
     renderCare(card);
-    if (result.ok || uncertain || result.code === 'starter_subscription_stale') void refresh();
+    if (result.ok || uncertain || result.code === 'starter_subscription_stale') void refresh(undefined, result.ok);
     return result;
   }
 
@@ -400,7 +415,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     section.append(dialog); dialog.showModal();
     dialog.addEventListener('cancel', () => dialog.remove());
   }
-  append(section, button(context.t('careRead'), () => void refresh(), 'secondary'), notice, output);
+  append(section, button(context.t('careRead'), () => void refresh(), 'secondary'), notice, output, sentHelp);
   void refresh(initialAccount);
   return section;
 }

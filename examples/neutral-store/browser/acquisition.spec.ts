@@ -1122,7 +1122,7 @@ async function signIn(page: Page, email: string, locale: Locale, landing?: strin
   } else {
     await page.getByLabel(copy[locale].email, { exact: true }).fill(email);
     await page.getByRole('button', { name: copy[locale].sendSignIn, exact: true }).click();
-    await expect(page.locator('.action-result').first()).toContainText(buyerCopy.codeRequested[locale]);
+    await expect(page.locator('.action-result').first()).toContainText(scaffoldUnderTest() ? 'accepted' : buyerCopy.codeRequested[locale]);
   }
   const token = await waitForIdentityToken(email, previous);
   if (operator) { expect((await call(page, 'auth.operator', { token })).ok).toBe(true); return; }
