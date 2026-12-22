@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -23,10 +23,12 @@ const read = (file: string) => readFileSync(file, 'utf8').trim();
 export const storeOperations = [];
 export const providerBindings = env.CART_URL_FILE
   ? { savedCartPool: new pg.Pool({ connectionString: read(env.CART_URL_FILE) }) } : undefined;
-export const storeJobs = createStarterStoreJobs({
+const composition = createStarterStoreJobs({
   storeId: config.id, profile: 'native-qualified-v2', buildId: 'local-cutover',
   subscriptionRenewal: {
     population: config.renewal.population,
+    constraints: [{ kind: 'max_success_gap_seconds', maxSeconds: 900,
+      source: 'cutover fixture', reason: 'Observe a successful renewal pass within fifteen minutes.' }],
     async runRenewalGroup() {
       const { diagnostics } = await runScheduledRenewal(read(env.RUNTIME_URL_FILE!), config, {
         now: () => read(env.RENEWAL_CLOCK_FILE!), diagnostics: true,
@@ -35,6 +37,9 @@ export const storeJobs = createStarterStoreJobs({
     },
   },
 });
+export const storeJobs = { composition, observations: {
+  ['subscription-renewal:' + config.renewal.population]: { lastSuccessAt: env.FIXTURE_RENEWAL_SUCCESS ?? null },
+} };
 `;
 
 const invocation = { triggerKind: 'scheduler', invocationSource: 'starter-lifecycle' } as const;
@@ -57,9 +62,17 @@ export async function proveWorkerHandover({ owner, app, base, orderRef, amountMi
   clockFile: string; config: StoreConfig; oldRun: string;
 }) {
   const job = renewalJob(config), path = '/api/cron/' + job;
-  const doctor = JSON.parse(execFileSync(process.execPath, [join(app, 'node_modules/.bin/openlup'),
-    'jobs', 'doctor', '--app', './host/store-jobs.ts', '--runner-mode', 'http-cron', '--json'],
-    { cwd: app, encoding: 'utf8', timeout: 15_000 }));
+  function inspect(lastSuccess?: Date, ageSeconds = 0, expectedExit = 0) {
+    const args = ['jobs', 'doctor', '--app', './host/store-jobs.ts', '--runner-mode', 'http-cron', '--json'];
+    if (lastSuccess) args.push('--as-of', new Date(lastSuccess.getTime() + ageSeconds * 1000).toISOString());
+    const result = spawnSync(process.execPath, [join(app, 'node_modules/.bin/openlup'), ...args], {
+      cwd: app, encoding: 'utf8', timeout: 15_000,
+      env: { ...process.env, FIXTURE_RENEWAL_SUCCESS: lastSuccess?.toISOString() },
+    });
+    expect(result.status).toBe(expectedExit);
+    return JSON.parse(result.stdout);
+  }
+  const doctor = inspect();
   expect(doctor.report.jobs).toMatchObject([{ instanceKey: job, supported: 'met', proven: 'unknown' }]);
   expect(doctor.cronManifest.crons).toMatchObject([{ instanceKey: job, path }]);
 
@@ -75,6 +88,7 @@ export async function proveWorkerHandover({ owner, app, base, orderRef, amountMi
     expect(response.status).toBe(200);
     return response.json();
   };
+  expect((await fetch(base + path + '-unmounted')).status).toBe(404);
   expect((await fetch(base + path, { method: 'POST' })).status).toBe(401);
   expect(await tick()).toMatchObject({ ok: true, skipped: true, reason: 'busy' });
   expect(await current()).toEqual(initial);
@@ -86,6 +100,15 @@ export async function proveWorkerHandover({ owner, app, base, orderRef, amountMi
     WHERE job_name=$1 AND lease_token=$2 AND lease_until>now()`, [job, oldRun])).rowCount).toBe(1);
   expect(await tick()).toMatchObject({ ok: true, result: { checked: 1, updated: 1, failures: 0 } });
   expect(await tick()).toMatchObject({ ok: true, result: { checked: 0, updated: 0, failures: 0 } });
+  const runs = await owner.query<{ checked: number; updated: number; finished_at: Date }>(
+    `SELECT checked, updated, finished_at FROM public.platform_job_runs
+     WHERE job_name=$1 AND status='success' ORDER BY started_at, id`, [job]);
+  expect(runs.rows).toMatchObject([{ checked: 1, updated: 1 }, { checked: 0, updated: 0 }]);
+  const last = runs.rows[1]!.finished_at;
+  expect(inspect(last, 900).report.jobs).toMatchObject([{ instanceKey: job, observedGapSeconds: 900 }]);
+  expect(inspect(last, 901, 1).report.findings).toContainEqual(expect.objectContaining({
+    instanceKey: job, code: 'job_constraint_max_gap_exceeded', severity: 'error',
+  }));
   expect(await current()).toEqual([{ id, cadence_days, due: new Date(due.getTime() + cadence_days * 86400000) }]);
   const cycles = await owner.query(`SELECT c.scheduled_at, i.status, i.amount_minor::int AS amount
     FROM public.subscription_cycles c LEFT JOIN public.commerce_orders o ON o.subscription_cycle_id=c.id
