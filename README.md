@@ -94,6 +94,45 @@ Use the matching source archive, manifest and lock. The extractor creates
 your Git repository. Run `npm ci` and `./lifecycle up` there for local purchases.
 The demo below has a separate lock and release schedule.
 
+<details>
+<summary>Create a store from the current release</summary>
+
+You need Git, curl and tar. Check Docker Compose and Buildx before starting the database.
+
+Run the following in a new empty download directory. Choose an exact stable
+release in `OPENLUP_VERSION` or leave it unset to try the latest registry
+version. The script stops if an input is absent. In that case select
+the last complete supported release or wait for its qualification inputs.
+Never combine a newer lock with older starter files. Use the
+[adoption identity checks](packages/core/docs/guide/start/adopt-from-npm.md#compare-at-first-adoption-and-upgrade)
+before trusting downloaded code.
+
+```sh
+(
+  set -eu
+  version=${OPENLUP_VERSION:-$(npm view @openlup/core version)}
+  root=https://raw.githubusercontent.com/openlup/openlup/main
+  inputs="$root/examples/neutral-store/release-inputs/openlup-core-v$version"
+  curl -fsSL "$inputs/manifest.json" -o manifest.json
+  curl -fsSL "$inputs/package-lock.json" -o starter-package-lock.json
+  revision=$(node -e 'const {commit} = require("./manifest.json")
+    if (!/^[a-f0-9]{40}$/.test(commit)) process.exit(1)
+    console.log(commit)')
+  curl -fsSL "https://github.com/openlup/openlup/archive/$revision.tar.gz" -o source.tar.gz
+  tar -xzf source.tar.gz
+  node "openlup-$revision/examples/neutral-store/extract.mjs" ../my-store \
+    --mode released --set-version "$version" --source-revision "$revision" \
+    --manifest manifest.json --lockfile starter-package-lock.json
+  cd ../my-store
+  npm ci
+  ./lifecycle origin
+)
+```
+
+Open `../my-store`, follow its `AGENTS.md` and run `./lifecycle up --configuration supplements`.
+
+</details>
+
 **Try the demo store.** The [demo store](https://github.com/openlup/demo-store) is a
 first-party store built only from the published npm packages. It pins its own
 package set, which can trail the latest release. With Docker Compose
