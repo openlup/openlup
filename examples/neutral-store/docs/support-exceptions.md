@@ -20,9 +20,11 @@ manually for net renewals. The queue never retries or moves money.
 Ask the database owner to configure a duty lead and a different supervisor
 under **Provision operator rosters** in
 `node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md`.
-Verify both administrators in [Diagnostics](customization.md#check-operator-access-and-stock).
-Have the scheduler run `./lifecycle care` for that same store. Wait for the
-first pass before assigning a newly detected case.
+Verify both active administrators in [Diagnostics](customization.md#check-operator-access-and-stock).
+Have the scheduler run `./lifecycle care --configuration "$CONFIGURATION"`
+for that store as described under **Run a bounded background pass** in the
+same guide. Refresh the case after the pass. If ownership is still unknown,
+check the selected configuration and scheduler result before assigning.
 
 1. Check the responsible operator and UTC deadline. The lead is responsible
    until an active administrator selects **Claim**.
@@ -50,8 +52,10 @@ identifies a revision. The current assignment may already have changed.
 
 The PostgreSQL binding for `operator.exceptionsList` requires a current
 operator on every page. Send an optional `scope` with `kind` (order, customer
-or subscription) and UUID `id`. Pass the returned `next` as `after` with the
-same scope and cutoff. The default limit is 25 and the maximum is 50.
+or subscription) and UUID `id`. For one refund case, send the order scope
+and the exact `reference` from `operator.returnInspect` (`review.finance.reference`).
+The queue matches both before pagination. Pass the returned `next` as `after`
+with the same scope, reference and cutoff. The default limit is 25 and the maximum is 50.
 The live queue sorts by the effective deadline (`dueAt`) to the millisecond,
 then by case reference. It uses the current assignment deadline, including
 any extension, or the source target when the case has no assignment.
@@ -186,9 +190,23 @@ Without a matching read the movement stays unknown. Receiving an item does
 not authorize a payment or end the subscription.
 
 For a partial approval enter the amount in the order currency's minor units.
-Use the Finance reference, owner and deadline on the received case. Compare
-the approved lines, quantities and amount with payment evidence. Keep an
-unmatched or uncertain transfer open. When a discount splits one source line
+Approval and receipt require an active administrator with the matching
+Commerce operator row. Reopen the received return and choose **Open refund case**
+under **Finance**. This opens just that return's exception, even when the
+order has several. If the case disappears, recheck the payment evidence.
+
+- With external tickets, look up the displayed reference and confirm the assignee there.
+- With [native assignments](#hand-off-a-case-without-an-external-ticket-system),
+  check the responsible operator and choose **Claim** if unclaimed. Select
+  the active administrator handling finance by email and choose **Transfer**.
+  Share the case link with that colleague. You remain responsible until they
+  select **Accept**. Reload to verify their email, acceptance and original
+  deadline in the case history. Finance is a responsibility within the
+  store. No separate finance permission is granted.
+
+A handoff leaves the payment unchanged. Compare the approved lines,
+quantities and amount with payment evidence. Keep an unmatched or uncertain
+transfer open. When a discount splits one source line
 across paid items, a refund for part of that line cannot identify which
 item was returned. Finance keeps the case open and the store withholds the
 return-specific refund notice. The built-in payment action is limited

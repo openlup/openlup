@@ -647,10 +647,11 @@ const assignment = z.discriminatedUnion('status', [
 const exceptionCursor = z.strictObject({ dueAt: date, reference: bounded(70) });
 export const exceptionsInput = z.strictObject({
   scope: z.strictObject({ kind: z.enum(['order', 'customer', 'subscription']), id: guid }).optional(),
+  reference: z.templateLiteral(['refund:', guid]).optional(),
   after: exceptionCursor.optional(),
   dueThrough: date.optional(),
   limit: count.max(50).optional(),
-});
+}).refine(value => value.reference === undefined || value.scope?.kind === 'order');
 export const exceptionsResult = z.strictObject({
   staff: z.strictObject({
     actorId: guid, leadId: guid, supervisorId: guid,

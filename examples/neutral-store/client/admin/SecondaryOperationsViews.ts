@@ -3,7 +3,6 @@ import { isOperationValue, type OperationValue } from '../api.ts';
 import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions, StoreAdminActionDescriptor } from './admin-extensions.ts';
 import { refundFacts } from '../../shared/account-client.ts';
-import { exceptionLink } from './ExceptionsView.ts';
 import { SupportRequests } from './SupportRequests.ts';
 import { adminTarget, callAdminOp, isAbortedResult } from './api.ts';
 
@@ -124,7 +123,8 @@ export function ReturnsView({ locale, onUnauthorized, canDecideStock, canRefund 
       h('p', null, decisions[decision]),
       finance && h('p', null, pl ? 'Finanse' : 'Finance', ' · ', finance.reference, ' · ',
         pl ? 'Opiekun ' : 'Owner ', finance.ownerId ?? unknown, ' · ', pl ? 'Termin ' : 'Due ', finance.dueAt ?? unknown,
-        ' · ', exceptionLink('order', row.orderId, pl)),
+        ' · ', h('a', { href: '?' + new URLSearchParams({ exceptions: 'order', caseId: row.orderId, reference: finance.reference }) },
+          pl ? 'Otwórz sprawę refundacji' : 'Open refund case')),
       h('strong', null, pl ? 'Rozliczenie zamówienia' : 'Order settlement'),
       refundFacts({ refunds: review.refunds, ...(balance && { refundBalance: balance }) }, locale)
         .map((text, index) => h('p', { key: index }, text)),
