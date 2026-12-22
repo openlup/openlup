@@ -61,6 +61,10 @@ export function renderVerifyText(report, renderFinding) {
               ]
             : []),
           `Stages 1-3 tests: ${report.stages.stages1to3Tests.state} (${report.stages.stages1to3Tests.numPassedTests}/${report.stages.stages1to3Tests.numTotalTests} passed in ${report.stages.stages1to3Tests.durationMs}ms)`,
+          ...(report.stages.nativeLoad.state === "loads" ? ["Native Node load: PASS"] : []),
+          ...(["bundler-only", "failed"].includes(report.stages.nativeLoad.state)
+            ? [`Native Node load: WARN (${report.stages.nativeLoad.reason})`, `Fix: ${report.stages.nativeLoad.fix}`]
+            : []),
         ]
       : []),
     ...(report.liveQualificationBoundary ? [report.liveQualificationBoundary] : []),

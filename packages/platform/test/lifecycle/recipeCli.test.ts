@@ -751,6 +751,27 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     }
   });
 
+  it("reports a recipe that passes its suites but needs a bundler to load", async () => {
+    const appDir = await makeTempDir("openlup-recipe-cli-bundler-only-");
+    const dest = join(appDir, "owned/adapters/shipping/fixture-ship");
+    await runCli(["recipe", "add", "shipping/fixture-ship", "--catalog", CATALOG_DIR], { cwd: appDir });
+    const nativeLoad = async () => {
+      const verified = await runCli(["recipe", "verify", dest, "--json"]);
+      expect(verified.exitCode).toBe(0);
+      return (JSON.parse(verified.stdout) as { stages: { nativeLoad: { state: string; reason?: string } } }).stages.nativeLoad;
+    };
+    expect(await nativeLoad()).toMatchObject({ state: "failed", reason: expect.stringContaining("@openlup/platform"),
+      fix: expect.stringContaining("Install the packages") });
+    await fs.symlink(join(REPO_ROOT, "node_modules"), join(appDir, "node_modules"));
+    expect(await nativeLoad()).toMatchObject({ state: "loads" });
+    const index = join(dest, "server/index.ts");
+    await fs.writeFile(index, (await fs.readFile(index, "utf8")).replace("./adapter.ts", "./adapter.js"), "utf8");
+    expect(await nativeLoad()).toMatchObject({ state: "bundler-only", reason: expect.stringContaining("adapter.js") });
+    const human = await runCli(["recipe", "verify", dest]);
+    expect(human.stdout).toContain("Native Node load: WARN");
+    expect(human.stdout).toContain("End its relative imports in `.ts`");
+  });
+
   it("refuses add --verify before writing when Vitest is missing", async () => {
     const appDir = await makeTempDir("openlup-recipe-cli-no-vitest-");
     await fs.writeFile(join(appDir, "package.json"), '{"type":"module"}\n', "utf8");

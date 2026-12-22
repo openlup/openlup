@@ -3,7 +3,8 @@ import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { MAX_VITEST_STDERR_BYTES, TSC_TIMEOUT_MS, VITEST_TIMEOUT_MS } from "./constants.mjs";
+import { pathToFileURL } from "node:url";
+import { MAX_VITEST_STDERR_BYTES, NATIVE_LOAD_TIMEOUT_MS, TSC_TIMEOUT_MS, VITEST_TIMEOUT_MS } from "./constants.mjs";
 import { isContained, statOrNull } from "./fsUtils.mjs";
 
 export const VITEST_MISSING_MESSAGE = "Local vitest binary (node_modules/vitest/vitest.mjs) was not found in the workspace.";
@@ -410,4 +411,47 @@ export default {
   } finally {
     await fs.rm(scratchDir, { recursive: true, force: true }).catch(() => undefined);
   }
+}
+
+/**
+ * Load the server entry in plain Node, as the starter host does. Vitest maps `.js` imports to `.ts`, so its
+ * suites pass even when Node cannot resolve them. The result is advisory: a bundled application can still use the recipe.
+ */
+export async function runRecipeNativeLoad(recipeDir, manifest) {
+  const serverEntry = manifest.files?.serverEntry ?? "server/index.ts";
+  const entryUrl = pathToFileURL(join(recipeDir, ...serverEntry.split("/"))).href;
+  const outputState = { chunks: [], total: 0, truncated: false };
+  const exitCode = await new Promise((resolveCode) => {
+    const child = spawn(
+      process.execPath,
+      ["--experimental-strip-types", "--input-type=module", "--eval", `await import(${JSON.stringify(entryUrl)})`],
+      { cwd: recipeDir, stdio: ["ignore", "ignore", "pipe"] },
+    );
+    child.stderr?.on("data", (chunk) => appendCappedBuffer(outputState, chunk, MAX_VITEST_STDERR_BYTES));
+    const timer = setTimeout(() => child.kill("SIGKILL"), NATIVE_LOAD_TIMEOUT_MS);
+    child.on("error", () => {
+      clearTimeout(timer);
+      resolveCode(74);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolveCode(code ?? 1);
+    });
+  });
+  if (exitCode === 0) return { state: "loads", serverEntry };
+  const reason = /^\w*Error.*$/mu.exec(finalizeCappedText(outputState))?.[0] ?? `Node exited with code ${exitCode}.`;
+  if (/Cannot find module '[^']+\.js'/u.test(reason)) {
+    return {
+      state: "bundler-only",
+      serverEntry,
+      reason,
+      fix: "The starter host cannot load this recipe. End its relative imports in `.ts`, then rerun verification.",
+    };
+  }
+  return {
+    state: "failed",
+    serverEntry,
+    reason,
+    fix: "Install the packages this recipe imports in the application, or fix the error above, then rerun verification.",
+  };
 }
