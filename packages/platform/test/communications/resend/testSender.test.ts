@@ -106,6 +106,11 @@ describe("the ready test sender", () => {
     expect(JSON.parse(String(request.mock.calls[0]![1]!.body))).toMatchObject({ to: [address] });
   });
 
+  it.each(["qa@example.xn---p1ai", "qa@example.xn--p1a1", "qa@xn--p1a1.example.test"])("refuses the undecodable domain of %s", address => {
+    expect(() => createTestEmailSender({ settings: { ...settings, OPENLUP_EMAIL_TEST_RECIPIENT: address }, fetch: accepted() }))
+      .toThrow(expect.objectContaining({ message: expect.stringContaining("provider_settings_invalid") }));
+  });
+
   it("reports every wrong setting together and no value", () => {
     const wrong = { OPENLUP_EMAIL_FROM: "Store <store@example.test>", OPENLUP_EMAIL_TEST_RECIPIENT: `${approved},b@example.test`, OPENLUP_EMAIL_API_KEY: "other provider key" };
     const malformed = refusal(wrong);
