@@ -91,17 +91,30 @@ function assignmentControls(row: Page['items'][number], staff: Page['staff'], pl
           ? labels[entry.reason][lang] : entry.reason)))));
 }
 
-export function ExceptionsView({ locale, onUnauthorized }: { locale: Locale; onUnauthorized: () => void }) {
+const followUp = {
+  payment: ['Reconcile the original attempt before retrying.', 'Uzgodnij wynik pierwotnej próby przed ponowieniem.'],
+  net_review: ['Review the tax and payment evidence with finance.', 'Zweryfikuj podatek i płatność z działem finansowym.'],
+  activation: ['Check each paid group for activation or a refund.', 'Sprawdź aktywację lub zwrot dla każdej opłaconej grupy.'],
+  delivery: ['Check the latest parcel and its delivery evidence.', 'Sprawdź ostatnią przesyłkę i potwierdzenie dostawy.'],
+  stock: ['Verify stock and the next cycle before promising dispatch.', 'Sprawdź stan i kolejny cykl przed obietnicą wysyłki.'],
+  hold: ['Check the hold reason and shipment status before release.', 'Przed zwolnieniem sprawdź przyczynę blokady i stan przesyłki.'],
+  refund: ['Compare the refund receipt with the remaining balance.', 'Porównaj potwierdzenie zwrotu z pozostałym saldem.'],
+  document: ['Check issuance, submission and delivery separately.', 'Sprawdź osobno wystawienie, zgłoszenie i doręczenie dokumentu.'],
+};
+
+export function ExceptionsView({ locale, onUnauthorized, canViewReturns }: {
+  locale: Locale; onUnauthorized: () => void; canViewReturns: boolean;
+}) {
   const pl = (locale as string) === 'pl';
   const lang = pl ? 1 : 0;
-  const [request, setRequest] = useState<{ after: Page['next'] }>({ after: null });
+  const [request, setRequest] = useState<{ after: Page['next']; dueThrough?: string }>({ after: null });
   const [page, setPage] = useState<Page | 'loading' | 'error' | 'unconfirmed'>('loading');
   const params = new URLSearchParams(location.search);
   const kind = params.get('exceptions') || null, id = params.get('caseId');
   useEffect(() => {
     const controller = new AbortController(); const { signal } = controller;
     const scope = kind === null ? undefined : { kind, id };
-    void callAdminOp('operator.exceptionsList', { scope, after: request.after ?? undefined }, { signal }).then(res => {
+    void callAdminOp('operator.exceptionsList', { scope, after: request.after ?? undefined, dueThrough: request.dueThrough }, { signal }).then(res => {
       if (isAbortedResult(res, signal)) return;
       if (!res.ok && res.code === 'operator_required') return onUnauthorized();
       setPage(res.ok && isOperationValue('operator.exceptionsList', res.value) ? res.value : 'error');
@@ -109,21 +122,23 @@ export function ExceptionsView({ locale, onUnauthorized }: { locale: Locale; onU
     return () => controller.abort();
   }, [request, kind, id, onUnauthorized]);
 
-  function load(after: Page['next']) {
+  function load(after: Page['next'], overdue = !!request.dueThrough) {
     setPage('loading');
-    setRequest({ after });
+    setRequest({ after, ...(overdue && { dueThrough: after && request.dueThrough ? request.dueThrough : new Date().toISOString() }) });
   }
   async function assign(command: Command) {
     setPage('loading');
     const result = await callAdminOp('operator.exceptionsAssign', command);
     if (!result.ok && result.code === 'operator_required') return onUnauthorized();
-    if (result.ok && isOperationValue('operator.exceptionsAssign', result.value)) load(request.after);
+    if (result.ok && isOperationValue('operator.exceptionsAssign', result.value)) load(null);
     else setPage('unconfirmed');
   }
   return h('section', { className: 'panel' },
     h('h2', null, pl ? 'Wyjątki do sprawdzenia' : 'Support exceptions'),
     kind && h('p', null, id, ' · ', h('a', { href: '?exceptions' }, pl ? 'Wszystkie wyjątki' : 'All exceptions')),
     h('button', { type: 'button', disabled: page === 'loading', onClick: () => load(null) }, pl ? 'Odśwież od początku' : 'Refresh from start'),
+    h('label', null, h('input', { type: 'checkbox', checked: !!request.dueThrough, disabled: page === 'loading',
+      onChange: () => load(null, !request.dueThrough) }), pl ? 'Tylko po terminie' : 'Overdue only'),
     page === 'loading' ? h('p', { role: 'status' }, pl ? 'Ładowanie…' : 'Loading…')
       : page === 'unconfirmed' ? h('p', { role: 'alert' }, pl
         ? 'Nie potwierdzono zmiany. Odśwież i sprawdź właściciela oraz historię przed kolejną próbą.'
@@ -133,13 +148,23 @@ export function ExceptionsView({ locale, onUnauthorized }: { locale: Locale; onU
       : h('div', null,
         page.staff && h('p', null, pl ? 'Przełożony na dyżurze ' : 'Supervisor on duty ',
           page.staff.members.find(person => person.principalId === page.staff?.supervisorId)?.email ?? page.staff.supervisorId),
-        !page.items.length && h('p', null, pl ? 'Brak wyjątków na tej stronie.' : 'No exceptions on this page.'),
+        !page.items.length && h('div', null,
+          h('p', null, pl ? 'Brak wyjątków na tej stronie.' : 'No exceptions on this page.'),
+          h('p', null, pl ? 'Sprawdź wysyłkę, zwrot towaru i płatności w źródłach.'
+            : 'Verify shipment, return and payment outcomes in their own records.'),
+          h('a', { href: kind === 'order' && id ? '?order=' + encodeURIComponent(id) : '?orders=1' },
+            pl ? 'Sprawdź wysyłkę w zamówieniach' : 'Check shipment in Orders'),
+          canViewReturns && h('a', { href: '?returns=1' }, pl ? 'Sprawdź zgłoszenia zwrotów' : 'Check return requests')),
         ...page.items.map(row => h('article', { key: row.reference },
           h('h3', null, row.priority, ' · ', labels[row.kind][lang]),
           h('p', null, labels[row.team][lang], !row.assignment && !page.staff && h('span', null,
             pl ? ' · Termin ' : ' · Due ', h('time', { dateTime: row.dueAt }, new Date(row.dueAt).toLocaleString(locale)))),
           h('p', null, h('code', null, row.reference)),
           assignmentControls(row, page.staff, pl, assign),
+          h('p', null, followUp[row.kind][lang]),
+          h('p', null, pl ? 'Dane źródłowe z ' : 'Source evidence from ',
+            h('time', { dateTime: row.evidenceAt }, new Date(row.evidenceAt).toLocaleString(locale)), ' · ',
+            Math.max(0, Math.floor((Date.now() - Date.parse(row.evidenceAt)) / 60000)), pl ? ' min temu przy odczycie' : ' min ago at read'),
           row.subscriptionId && h('p', null, labels.subscriptions[lang], ' · ', row.subscriptionId),
           row.action === 'inspect_order'
             ? h('a', { href: '?order=' + row.orderId }, pl ? 'Zobacz zamówienie' : 'Inspect order')

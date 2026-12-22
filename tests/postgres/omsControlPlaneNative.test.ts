@@ -619,13 +619,16 @@ it("support exception queue reads live owner cases across pages and operators", 
   expect(initial).toMatchObject({ ownerId: operator, ageUnknown: true, claimed: false, escalated: false });
   expect(new Date(initial.originalDueAt).toISOString()).toBe(firstDeadline);
   const documentDue = async () => (await read({ scope })).items.filter(row => row.kind === "document").map(row => row.dueAt);
-  expect(await documentDue()).toEqual(["2026-08-04T13:00:00.000Z"]);
+  expect(await documentDue()).toEqual([firstDeadline]);
+  expect((await read({ scope })).items.find(row => row.kind === 'document')?.evidenceAt).toBe("2026-08-04T09:00:00.000Z");
   await owner.query(`UPDATE public.accounting_document_deliveries SET status='pending'
     WHERE document_id IN (SELECT id FROM public.accounting_documents WHERE order_id=$1)`, [orderId]);
-  expect(await documentDue()).toEqual(["2026-08-04T14:00:00.000Z"]);
+  expect(await documentDue()).toEqual([firstDeadline]);
+  expect((await read({ scope })).items.find(row => row.kind === 'document')?.evidenceAt).toBe("2026-08-04T10:00:00.000Z");
   await owner.query(`UPDATE public.accounting_documents SET submission_state='rejected',
     submission_updated_at='2026-08-04 08:00Z',updated_at='2026-08-04 11:00Z' WHERE order_id=$1`, [orderId]);
-  expect(await documentDue()).toEqual(["2026-08-04T12:00:00.000Z"]);
+  expect(await documentDue()).toEqual([firstDeadline]);
+  expect((await read({ scope })).items.find(row => row.kind === 'document')?.evidenceAt).toBe("2026-08-04T08:00:00.000Z");
   // Moving the oldest evidence while another failure is live never moves the target.
   await reconcile("2026-08-04T18:59:59Z");
   expect(await assignment()).toEqual(initial);
@@ -686,6 +689,7 @@ it("support exception queue reads live owner cases across pages and operators", 
   expect(await supervise("operator.exceptionsAssign", { ...target, action: "transfer", recipientId: operator,
     expectedRevision: expired.revision + 1 })).toMatchObject({ ok: true });
   expect(await act("operator.exceptionsAssign", { ...target, action: "accept", expectedRevision: expired.revision + 2 })).toMatchObject({ ok: true });
+  expect(await documentDue()).toEqual([extended]);
   await reconcile(new Date(Date.parse(extended) - 1).toISOString());
   expect(await assignment()).toMatchObject({ ownerId: operator, revision: expired.revision + 3, dueAt: extended });
   await reconcile(extended);
@@ -693,6 +697,37 @@ it("support exception queue reads live owner cases across pages and operators", 
   expect(await assignment()).toMatchObject({ ownerId: supervisor, revision: expired.revision + 4, originalDueAt: next.originalDueAt,
     dueAt: extended, history: expect.arrayContaining([expect.objectContaining({ revision: expired.revision + 4, action: "escalate", reason: "overdue" })]) });
 
+  const customerId = randomUUID();
+  await owner.query("INSERT INTO public.clients(id,email) VALUES($1,$2)", [customerId, customerId + "@example.invalid"]);
+  await owner.query(`WITH orders AS (
+    INSERT INTO public.commerce_orders(client_id,status,currency_code,total_amount_minor,metadata)
+    SELECT $1,'paid','XTS',2400,'{}'::jsonb FROM generate_series(1,50) RETURNING id), lines AS (
+      INSERT INTO public.commerce_order_items(order_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor)
+      SELECT id,1,1,2400,2400 FROM orders)
+    INSERT INTO public.commerce_order_holds(order_id,reason,created_at)
+    SELECT id,'manual_support','2026-08-04 10:00Z' FROM orders`, [customerId]);
+  const batch = { scope: { kind: "customer", id: customerId }, limit: 25 };
+  await reconcile("2026-08-06T00:00:00Z");
+  await reconcile("2026-08-06T00:00:00Z");
+  const tied = await read(batch);
+  const rest = await read({ ...batch, after: tied.next }, supervise);
+  expect([tied.items.length,rest.items.length,rest.next]).toEqual([25,25,null]);
+  const all = [...tied.items,...rest.items];
+  const refs = all.map(row => row.reference);
+  expect(refs).toEqual([...new Set(refs)].sort());
+  expect(new Set(all.map(row => row.dueAt)).size).toBe(1);
+  const head = tied.items[0]!;
+  if (head.assignment?.status !== "assigned") throw new Error("Missing hold assignment");
+  const later = new Date(Math.max(Date.now(), Date.parse(head.dueAt)) + 7200000).toISOString();
+  expect(await supervise("operator.exceptionsAssign", { reference: head.reference, occurrenceId: head.assignment.occurrenceId,
+    expectedRevision: head.assignment.revision, action: "extend", dueAt: later, reason: "Warehouse review" })).toMatchObject({ ok: true });
+  const refreshed = await read(batch);
+  const finalPage = await read({ ...batch, after: refreshed.next }, supervise);
+  expect([...refreshed.items,...finalPage.items].map(row => row.reference)).toEqual([...refs.slice(1), head.reference]);
+  expect(finalPage.items.at(-1)?.dueAt).toBe(later);
+  const due = await read({ ...batch, limit: 50, dueThrough: head.dueAt });
+  expect(due.items.map(row => row.reference)).toEqual(refs.slice(1));
+  expect(due.next).toBeNull();
   await owner.query("DELETE FROM public.support_assignment_roster WHERE store_id=$1", [storeId]);
   expect(await adminActions(operator,false)("operator.exceptionsList", { after: first.next })).toMatchObject({ ok: false, code: "operator_required" });
   expect(await act("operator.exceptionsList", { limit: 0 })).toMatchObject({ ok: false, code: "starter_input_invalid" });

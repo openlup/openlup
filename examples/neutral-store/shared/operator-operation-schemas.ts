@@ -630,6 +630,7 @@ const exceptionCursor = z.strictObject({ dueAt: date, reference: bounded(70) });
 export const exceptionsInput = z.strictObject({
   scope: z.strictObject({ kind: z.enum(['order', 'customer', 'subscription']), id: guid }).optional(),
   after: exceptionCursor.optional(),
+  dueThrough: date.optional(),
   limit: count.max(50).optional(),
 });
 export const exceptionsResult = z.strictObject({
@@ -638,6 +639,7 @@ export const exceptionsResult = z.strictObject({
     members: z.array(z.strictObject({ principalId: guid, email: text })).max(200),
   }).optional(),
   items: z.array(exceptionCursor.extend({
+    evidenceAt: date,
     kind: z.enum(['payment', 'net_review', 'activation', 'delivery', 'stock', 'hold', 'refund', 'document']),
     orderId: guid.nullable(), customerId: guid.nullable(), subscriptionId: guid.nullable(),
     team: z.enum(['payments', 'subscriptions', 'fulfillment', 'accounting']),

@@ -1623,6 +1623,18 @@ for (const locale of market.locales) {
         await expect(card(second).locator('details')).toContainText('Waiting on carrier');
       });
       expect(await revisions()).toBe(5);
+      const updated = (await call(page, 'operator.exceptionsList', read)).value.items.find(
+        (item: { reference: string }) => item.reference === reference);
+      expect(Date.parse(updated.dueAt)).toBe(Date.parse(updated.assignment.dueAt));
+      expect((await call(second, 'operator.release', { holdRef: held.value.hold.id })).ok).toBe(true);
+      await page.goto(target);
+      await expect(page.getByText(pl ? 'Brak wyjątków na tej stronie.' : 'No exceptions on this page.')).toBeVisible();
+      const orderLink = page.locator('a[href="?order=' + orderRef + '"]');
+      await expect(orderLink).toBeVisible();
+      await orderLink.click();
+      await expect(page.getByRole('link', { name: pl ? 'Sprawdź wyjątki' : 'Review exceptions' }).first()).toBeVisible();
+      await page.goBack();
+      await expect(orderLink).toBeVisible();
     } finally {
       await owner.query('DELETE FROM public.support_assignment_roster WHERE store_id=$1 AND lead_id=$2', [material.id, firstId]);
       await Promise.all([second.close(), restricted.close()]);

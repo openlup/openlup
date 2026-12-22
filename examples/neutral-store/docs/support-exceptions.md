@@ -68,6 +68,20 @@ uses the submission timestamp for a rejection (falling back to the document
 update), and the request or delivery row's update for a failed request or
 a failed or abandoned delivery.
 
+Choose **Overdue only** to show work due through the time of the first
+read on your device. Each page keeps the same inclusive `dueThrough` cutoff
+until refresh. The list sorts by `dueAt`, then by the case reference. With an
+assignment, `dueAt` follows `assignment.dueAt` even after an extension.
+The source time and age at read describe the current evidence. They never
+prove resolution. Refresh from the start after an update, a changed roster
+or a handoff. A failed secondary read can prevent safe pagination. Restore
+access and refresh before assigning work.
+
+An empty list does not prove shipment or settlement. Open **Orders** to
+inspect a missing shipment. Open **Returns** to check a request and its
+receipt. Check stock with the warehouse and match the actual refund to the
+balance on the order. Reopen the linked exceptions to check remaining work.
+
 With a configured roster, use `assignment.dueAt` for the effective deadline
 and `assignment.originalDueAt` for the first target. Neither a source update
 nor a transfer resets the clock. Where the opening is unknown, the clock
