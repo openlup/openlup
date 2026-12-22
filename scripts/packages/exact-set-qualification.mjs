@@ -125,7 +125,7 @@ function installFixtureRecipes(checkout, extracted, run) {
   for (const id of recipes) run("npx", ["--no", "--", "openlup", "recipe", "add", id, "--catalog", catalog]);
   const barrel = recipes.map((id, index) => `export * as recipe${index} from './adapters/${id}/server/index.ts';\n`).join("");
   writeFileSync(join(extracted, "owned/installed-recipes.ts"), barrel);
-  run(process.execPath, ["--experimental-strip-types", "--input-type=module", "--eval", "await import('./owned/installed-recipes.ts')"]);
+  run(process.execPath, ["--experimental-strip-types", "owned/installed-recipes.ts"]);
 }
 
 /**
