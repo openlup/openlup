@@ -49,7 +49,7 @@ test('recurring link is captured before application requests, signs in and autho
   await page.locator('main').getByRole('link', { name: copy[market.defaultLocale].signIn, exact: true }).click();
   await page.getByLabel(copy[market.defaultLocale].email, { exact: true }).fill(material.email);
   await page.getByRole('button', { name: copy[market.defaultLocale].sendSignIn, exact: true }).click();
-  await expect(page.locator('.action-result').first()).toContainText(buyerCopy.signInSent[market.defaultLocale]);
+  await expect(page.locator('.action-result').first()).toContainText(buyerCopy.codeRequested[market.defaultLocale]);
   const messages = (await readFile(material.identityMailbox, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   const challenge = messages.filter(row => row.email === material.email).at(-1)?.token;
   if (typeof challenge !== 'string') throw new Error('starter_browser_recovery_challenge_missing');

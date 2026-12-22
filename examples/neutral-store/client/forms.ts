@@ -249,9 +249,11 @@ function successView(context: PageContext, options: ActionFormOptions, value: un
     : el('section', {}, el('p', {}, message ? context.t(message) : buyerCopy[options.success ?? 'done'][context.locale]), shown);
 }
 
-/** The refusal above already tells a buyer what happened; the field paths and codes are for a developer. */
+/** The codes and messages under a refusal. The field paths and other details are for a developer. */
 export function issuesView(context: PageContext, issues: Extract<ActionResult, { ok: false }>['issues']): HTMLElement | null {
-  return issues?.length && showsDiagnostics(context) ? renderValue(issues) : null;
+  if (!issues?.length) return null;
+  return showsDiagnostics(context) ? renderValue(issues)
+    : el('ul', {}, ...issues.map(issue => el('li', {}, el('code', {}, issue.code), issue.message ? ` ${issue.message}` : null)));
 }
 
 export function readPanel(context: PageContext, title: CopyKey, operation: Operation, input: ActionInput = {},

@@ -5,6 +5,11 @@ import { copy } from '../owned/copy.ts';
 import { fragments } from '../owned/fragments.ts';
 import { assertConfig } from '../shared/config.ts';
 import type { Locale } from '../shared/locales.ts';
+import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { ORDER_STATUSES } from '@openlup/platform/commerce';
+import { CANONICAL_LOCAL_FULFILLMENT_STATUSES } from '@openlup/core/fulfillment';
+import { SUBSCRIPTION_RECORD_STATUSES } from '@openlup/core/subscription';
 
 type Listener = (event: { preventDefault(): void; target: unknown }) => void;
 /** A document small enough to read: it keeps text, attributes, controls and listeners of what the pages build. */
@@ -44,23 +49,30 @@ const textNode = (text: string) => Object.assign(new FakeNode('#text'), { text }
 const orderRef = '00000000-0000-4000-8000-0000000000a1', documentRef = '00000000-0000-4000-8000-0000000000a2';
 const addressId = '00000000-0000-4000-8000-0000000000a3', profileId = '00000000-0000-4000-8000-0000000000a4';
 const subscriptionId = '00000000-0000-4000-8000-0000000000a5', attemptRef = '00000000-0000-4000-8000-0000000000a6';
+const correctionRef = '00000000-0000-4000-8000-0000000000a7';
 const store = Object.values(configurations)[0]!;
 const currency = store.market.currency, total = { amountMinor: 12345, currency };
 const answers: Record<string, unknown> = {
   'account.read': { profile: { clientId: 'client-1', email: 'buyer@example.test', firstName: 'Ada', lastName: 'Buyer', phone: null, lifecycleStage: 'customer' },
-    accountEvents: [], subscriptionControl: null, renewal: { subscriptions: [{ subscriptionId, status: 'paused', nextCycleAt: null, editCutoffAt: null,
+    accountEvents: [{ eventType: 'customer.invoice_correction_requested', entityId: documentRef, eventId: correctionRef }], subscriptionControl: null, renewal: { subscriptions: [{ subscriptionId, status: 'paused', nextCycleAt: null, editCutoffAt: null,
       blocker: null, action: { blockedReason: 'payment_blocked', failureCause: 'method_dead' }, payment: { healthState: 'blocked' },
+      nextCharge: { source: 'frozen_obligation', currency, amountMinor: 12345, chargeAt: '2030-01-09T12:00:00Z' },
       pause: { pausePreset: '1_month', pauseStartedAt: '2030-01-01T12:00:00Z', pauseEndsAt: '2030-02-01T12:00:00Z' },
       winback: { status: 'refused', refusal: 'consent_missing' } }] } },
-  'account.orders': { orders: [{ orderId: orderRef, status: 'paid', total, createdAt: '2030-01-02T12:00:00Z', recoverableCheckout: false }] },
+  'account.orders': { orders: [{ orderId: orderRef, status: 'failed', total, createdAt: '2030-01-02T12:00:00Z', recoverableCheckout: false,
+    refunds: [{ status: 'pending', amountMinor: 500, currency, positions: [] }] }] },
+  'account.orderDetail': { order: { orderId: orderRef, orderRef, status: 'paid', total, createdAt: '2030-01-02T12:00:00Z', recoverableCheckout: false,
+    lines: [{ lineId: 'line-1', skuId: null, title: 'Item', quantity: 1, unitPrice: total, total }], fulfillment: { fulfillmentOrderId: null, status: 'label_created',
+      trackingNumber: 'TRACK-1', trackingTimeline: [{ eventType: 'handed_over', label: 'handed over', occurredAt: '2030-01-05T12:00:00Z' }] } } },
   'account.addresses': { addresses: [{ addressId, kind: 'shipping', label: 'Home', recipientName: 'Ada Buyer', line1: 'Example Street 1',
     postalCode: '00-001', city: 'Exampletown', country: 'PL', isDefault: false, createdAt: '2030-01-01T12:00:00Z', updatedAt: '2030-01-01T12:00:00Z' }] },
   'account.billing': { ordererProfiles: [{ profileId, fullName: 'Ada Buyer', email: 'buyer@example.test', companyIdentitySource: 'registry_x' }] },
   'account.paymentPreference': { preferences: [{ scope: 'any', methodKind: 'demo-card', lastSelectedAt: '2030-01-01T12:00:00Z' }] },
   'account.deliveryPreference': { preferences: [] },
+  'account.support': { next: null, requests: [{ kind: 'export', requestId: addressId, entityId: null, status: 'pending', actor: 'customer', requestedAt: '2030-01-04T12:00:00Z' }] },
   'account.consent': { marketingNewsletter: { state: 'unknown' } },
   'account.invoice': { kind: 'found', accountRef: 'account-1', orderId: orderRef,
-    documents: [{ documentRef, invoiceRef: 'INV-1', parentDocumentRef: null, role: 'original', status: 'issued', issuedAt: null, clearance: null,
+    documents: [{ documentRef, invoiceRef: 'INV-1', parentDocumentRef: null, role: 'original', status: 'issued', issuedAt: '2030-01-03 12:00:00+00', clearance: null,
       documentKind: null, artifact: 'invoice', providerDocumentNumber: null, totalGrossMinor: 12345, currency, emailState: 'pending',
       isCurrent: false, createdAt: '2030-01-02T12:00:00Z', downloadAvailable: true }],
     buyerSnapshot: { name: 'Ada Buyer', email: 'buyer@example.test', taxId: null, companyName: null, source: 'legacy_x',
@@ -78,7 +90,7 @@ const answers: Record<string, unknown> = {
 
 const settle = async () => { for (let turn = 0; turn < 30; turn++) await new Promise(resolve => setImmediate(resolve)); };
 
-function install(t: TestContext) {
+function install(t: TestContext, changed: Record<string, unknown> = {}) {
   const remembered = new Map([[`neutral-store:purchase:v2:${store.id}`, JSON.stringify({ orderRef })]]);
   const listeners = { addEventListener() {}, removeEventListener() {} };
   const globals: Record<string, unknown> = {
@@ -89,7 +101,9 @@ function install(t: TestContext) {
     location: { pathname: '/', search: '', hash: '', origin: 'http://127.0.0.1' }, history: { replaceState() {} },
     sessionStorage: { getItem: (key: string) => remembered.get(key) ?? null, setItem() {}, removeItem() {} },
     fetch: async (url: string) => {
-      const value = answers[decodeURIComponent(String(url)).split('/').at(-1)!];
+      const operation = decodeURIComponent(String(url)).split('/').at(-1)!;
+      const value = Object.hasOwn(changed, operation) ? changed[operation] : answers[operation];
+      if (value instanceof Promise) return value as Promise<Response>;
       return Response.json(value ? { ok: true, value } : { ok: false, code: 'starter_example_refused', issues: [{ path: 'email', code: 'raw_issue_code' }] });
     },
   };
@@ -101,19 +115,19 @@ function install(t: TestContext) {
 }
 
 /** Every buyer page, drawn, with each of its forms sent and each read button pressed. Text by page name. */
-async function shown(locale: Locale, demoDiagnostics?: boolean) {
+async function shown(locale: Locale, demoDiagnostics?: boolean, extraQuery = '') {
   const pages = { ...await import('../client/pages/account.ts'), ...await import('../client/pages/destinations.ts'),
     ...await import('../client/pages/participation.ts'), ...await import('../client/pages/checkout.ts') };
   const config = { ...structuredClone(store), ...(demoDiagnostics === undefined ? {} : { demoDiagnostics }) };
   assertConfig(config);
   const text: Record<string, string> = {}, disposers: Array<() => void> = [];
   const nodes: Record<string, FakeNode> = {};
-  const context = (key: string, query = '') => ({ config, locale, route: { key, locale }, query: new URLSearchParams(query), fragments,
+  const context = (key: string, query = '') => ({ config, locale, route: { key, locale }, query: new URLSearchParams(query + '&' + extraQuery), fragments,
     catalogueProducts: config.offer.products, t: (name: keyof typeof copy[Locale]) => copy[locale][name], money: (minor: number) => String(minor / 100),
     getCart: () => ({ schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null, lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] }),
     setCart() {}, navigate() {}, onDispose: (run: () => void) => { disposers.push(run); } }) as never;
   const builds: Array<[string, () => unknown]> = [
-    ['account', () => pages.accountPage(context('account'))],
+    ['account', () => pages.accountPage(context('account', 'order=' + orderRef))],
     ['preferences', () => pages.invoicesPage(context('invoices', 'preferences='))],
     ['invoices', () => pages.invoicesPage(context('invoices'))],
     ['auth', () => pages.authPage(context('auth'))],
@@ -169,7 +183,7 @@ for (const locale of store.market.locales) {
       assert.ok(!lines.includes(copy[locale].limits), `${page}: limits panel`);
       assert.doesNotMatch(value, /starter_[a-z_]+|host_binding_required|raw_issue_code|12345/u, page);
       assert.deepEqual(rawKeys.filter(key => lines.includes(key)), [], page);
-      for (const internal of [addressId, profileId, attemptRef, 'client-1', 'account-1', 'case-1', 'review-1', 'permission-1',
+      for (const internal of [...(page === 'support' || page === 'account' ? [] : [addressId]), profileId, attemptRef, 'client-1', 'account-1', 'review-1', 'permission-1',
         'demo-card', 'legacy_x', 'method_dead', 'consent_missing', '1_month'])
         assert.ok(!value.includes(internal), `${page}: ${internal}`);
       assert.equal(nodes[page]!.all().filter(node => node.className === 'refused-action').length, 0, `${page}: inert buttons`);
@@ -179,17 +193,34 @@ for (const locale of store.market.locales) {
     // What the answer means stays on the page, in the buyer's language.
     const pl = (locale as string) === 'pl';
     assert.ok(plain('account').includes(amount), 'the order total is formatted');
-    assert.ok(plain('account').includes(pl ? 'Opłacone' : 'Paid'));
+    const on = (day: string) => new Intl.DateTimeFormat(locale, { timeZone: store.market.timezone, dateStyle: 'long' }).format(new Date(day + 'T12:00:00Z'));
+    assert.ok(plain('account').includes(pl ? 'Nieudane' : 'Failed'), 'a failed order says so');
+    assert.ok(plain('account').includes(pl ? 'Zwrot w toku' : 'Refund pending'), 'the order names its refund');
+    assert.ok(plain('account').includes(`${pl ? 'Data obciążenia' : 'Charge date'}: ${on('2030-01-09')}`), 'the charge date is not the pause date');
+    for (const [page, value] of Object.entries(text)) assert.doesNotMatch(value, /\d{4}-\d{2}-\d{2}/u, `${page}: raw timestamp`);
+    assert.match(plain('account'), pl ? /Gotowa do wysyłki — TRACK-1/u : /Ready to ship — TRACK-1/u);
+    assert.match(plain('account'), pl ? /Przekazana przewoźnikowi · 5 stycznia 2030/u : /Handed to the carrier · (?:January 5|5 January),? 2030/u);
+    assert.ok(nodes.account!.all().some(node => node.title === `${copy[locale].careUnavailable} payment_blocked`), 'a blocked action keeps its code');
+    // The order history holds the only order date. A saved record names its own dates.
+    assert.equal(plain('account').split('\n').filter(line => line === (pl ? 'Data zamówienia' : 'Ordered')).length, 1);
+    assert.ok(!plain('preferences').includes(pl ? 'Data zamówienia' : 'Ordered'));
+    assert.ok(plain('preferences').includes(`${pl ? 'Dodano' : 'Added'}\n${on('2030-01-01')}`));
+    assert.ok(plain('support').includes(on('2030-01-04')) && plain('support').includes(addressId), 'a request keeps its reference');
     assert.match(plain('account'), pl ? /Wstrzymana do 1 lutego 2030/u : /Paused until (?:February 1, 2030|1 February 2030)/u);
     assert.ok(plain('preferences').includes('Example Street 1') && plain('preferences').includes('Exampletown'));
     assert.ok(plain('preferences').includes(copy[locale].preferenceCard), 'the saved method has its label');
     assert.ok(plain('preferences').includes(pl ? 'Nic jeszcze nie zapisano.' : 'Nothing is saved yet.'));
-    assert.ok(plain('invoices').includes(`INV-1 · ${pl ? 'Wystawiona' : 'Issued'}`));
+    assert.match(plain('invoices'), new RegExp(`INV-1\\s+·\\s+${pl ? 'Wystawiona' : 'Issued'}`, 'u'));
+    assert.ok(plain('invoices').includes(`${pl ? 'Data wystawienia' : 'Issued on'}\n${on('2030-01-03')}`), 'the invoice has its date');
+    assert.ok(plain('invoices').includes(correctionRef), 'a correction request keeps its reference');
+    assert.ok(plain('invoices').split(pl ? 'Data wystawienia' : 'Issued on')[1]!.includes(amount), 'the invoice has its total');
     assert.ok(plain('invoices').includes('Example Street 1, 00-001 Exampletown, PL'));
     assert.ok(plain('completion').split('\n').includes(orderRef), 'the buyer keeps the order reference');
     assert.ok(nodes.completion!.all().some(node => node.getAttribute('data-payment-attempt') === attemptRef));
     assert.ok(plain('returns').includes(documentRef), 'the page asks the buyer to keep the return reference');
-    assert.match(plain('auth'), pl ? /wysłaliśmy na niego link/u : /we sent a sign-in link/u);
+    // The host sends a code, and none at all for an unknown address or a repeated request.
+    assert.match(plain('auth'), pl ? /Poproszono o kod logowania\. Przyjdzie e-mailem, jeśli/u : /You requested a sign-in code\. It will arrive by email if/u);
+    for (const page of ['acquisition', 'partners']) assert.ok(plain(page).split('\n').includes('case-1'), `${page}: case reference`);
     assert.match(plain('review'), pl ? /Dziękujemy za opinię/u : /Thank you for your review/u);
   });
 }
@@ -205,7 +236,9 @@ test('demo diagnostics restore the raw answers and the named limits', async t =>
     assert.ok(nodes[page]!.all().some(node => node.className === 'refused-action'), page);
   for (const key of ['amountMinor', 'clientId', 'blockedReason', 'pausePreset']) assert.ok(text.account!.split('\n').includes(key), key);
   assert.ok(text.completion!.split('\n').includes('attemptRef') && text.completion!.includes(attemptRef));
-  assert.ok(text.preferences!.includes('demo-card'));
+  assert.ok(text.preferences!.includes('demo-card') && text.preferences!.includes('2030-01-01T12:00:00Z'));
+  assert.ok(text.account!.includes('label created') && text.account!.includes('2030-01-05T12:00:00Z'));
+  assert.ok(text.support!.includes('2030-01-04T12:00:00Z') && text.invoices!.includes(correctionRef) && text.invoices!.includes('· \nissued'));
 });
 
 test('demo diagnostics are off unless the store configuration says true, and accept only a boolean', () => {
@@ -214,3 +247,88 @@ test('demo diagnostics are off unless the store configuration says true, and acc
   for (const demoDiagnostics of ['true', 1, null])
     assert.throws(() => assertConfig({ ...structuredClone(store), demoDiagnostics } as never), /starter_configuration_invalid/u);
 });
+
+test('a payment attempt that no page state names still says what happened', async t => {
+  install(t);
+  const { orderView } = await import('../client/buyer-view.ts');
+  const page = (value: unknown) => {
+    const context = { config: store, locale: store.market.defaultLocale, route: { key: 'completion' } } as never;
+    return (orderView(context, value) as unknown as FakeNode).all().filter(node => node.tagName === 'DD').map(node => node.textContent);
+  };
+  assert.deepEqual(page({ orderRef, attemptRef, state: 'expired' }), [orderRef, { en: 'Expired', pl: 'Wygasła' }[store.market.defaultLocale]]);
+  // The terms and the date of an order that a recovery answer carries stay on the page.
+  assert.equal(page({ orderRef, order: { mode: 'subscription_initial', cadenceDays: 28, createdAt: '2030-01-02T12:00:00Z', total } }).length, 4);
+});
+
+/** The values one `CHECK (column IN (...))` of the installed platform schema admits. */
+function databaseStatuses(migration: string, constraint: string): string[] {
+  const root = createRequire(import.meta.url).resolve('@openlup/platform/package.json').replace(/package\.json$/u, '');
+  const check = readFileSync(`${root}sql/${migration}`, 'utf8').split(`CONSTRAINT ${constraint} CHECK`)[1]!;
+  return [...check.slice(0, check.indexOf(')')).matchAll(/'([a-z_]+)'/gu)].map(match => match[1]!);
+}
+
+test('every status of the platform contracts has buyer text in every language', async () => {
+  const { buyerStatuses, statusText } = await import('../client/buyer-view.ts');
+  const contracts: Array<[keyof typeof buyerStatuses, readonly string[]]> = [
+    ['order', ORDER_STATUSES], ['subscription', SUBSCRIPTION_RECORD_STATUSES], ['parcel', CANONICAL_LOCAL_FULFILLMENT_STATUSES],
+    ['parcel', databaseStatuses('20260808210000_fulfillment_shipment_rail.sql', 'fulfillment_shipments_status_check')],
+    ['invoice', databaseStatuses('20260809210000_accounting_document_rail.sql', 'accounting_documents_status_check')],
+    ['return', databaseStatuses('20260813230000_post_order_control.sql', 'commerce_return_requests_status_check')],
+    ['payment', databaseStatuses('20261101222000_sandbox_payment_attempts.sql', 'payment_simulator_attempts_state_check')],
+  ];
+  for (const locale of store.market.locales) {
+    const context = { locale } as never;
+    const unknown = statusText(context, 'order', 'a_later_status');
+    assert.ok(unknown, 'a later status leaves no gap');
+    for (const [kind, contract] of contracts) {
+      assert.ok(contract.length > 2, kind);
+      for (const status of contract) assert.ok(statusText(context, kind, status) && statusText(context, kind, status) !== unknown, `${kind}: ${status}`);
+    }
+  }
+});
+
+test('no buyer URL turns diagnostics on', async t => {
+  install(t);
+  const locale = store.market.defaultLocale;
+  const { text: plain } = await shown(locale);
+  for (const query of ['demoDiagnostics=true', 'demoDiagnostics', 'diagnostics=1&debug=true']) {
+    Object.assign(location, { search: `?${query}`, hash: `#${query}` });
+    assert.deepEqual((await shown(locale, undefined, query)).text, plain, query);
+    assert.deepEqual((await shown(locale, false, query)).text, plain, query);
+  }
+});
+
+test('a refusal keeps its codes on buyer pages without diagnostics', async t => {
+  let submitted = false;
+  install(t, {
+    'checkout.read': { orderRef, status: 'pending_payment', total, sandboxPayment: true },
+    'checkout.payment': { orderRef, attemptRef: null, state: null, methodKey: null, paymentBlocked: false },
+    get 'payment.simulate'() { submitted = true; return Promise.resolve(Response.json({ ok: false, code: 'payment_simulator_attempt_unresolved' })); },
+  });
+  const { completionPage } = await import('../client/pages/checkout.ts');
+  const { issuesView } = await import('../client/forms.ts');
+  const locale = store.market.defaultLocale, disposers: Array<() => void> = [];
+  const context = { config: structuredClone(store), locale, route: { key: 'completion', locale }, query: new URLSearchParams(), fragments,
+    t: (name: keyof typeof copy[Locale]) => copy[locale][name], onDispose: (run: () => void) => { disposers.push(run); } } as never;
+  const page = completionPage(context) as unknown as FakeNode;
+  await settle();
+  const codes = () => page.all().filter(node => node.tagName === 'CODE').map(node => node.textContent);
+  const form = page.all().find(node => node.tagName === 'FORM' && node.all().some(item => item.tagName === 'BUTTON' && item.textContent === copy[locale].simulatePaid));
+  assert.ok(form, 'the sandbox payment form is shown');
+  // The status read that follows the refusal is held, so the page shows the host's answer.
+  fetchHold(t);
+  form.fire('submit');
+  await settle();
+  assert.ok(submitted);
+  assert.deepEqual(codes(), ['payment_simulator_attempt_unresolved']);
+  for (const dispose of disposers) dispose();
+  const issues = issuesView(context, [{ path: 'lines.0', code: 'cart_duplicate_sku', message: 'Combine the lines.' }]) as unknown as FakeNode;
+  assert.match(issues.textContent, /cart_duplicate_sku\s+Combine the lines\./u);
+  assert.doesNotMatch(issues.textContent, /path|lines\.0/u);
+});
+
+/** Every read stays unanswered from here; a payment is still answered. */
+function fetchHold(t: TestContext) {
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (url: string) => String(url).includes('simulate') ? send(url) : new Promise(() => {}));
+}

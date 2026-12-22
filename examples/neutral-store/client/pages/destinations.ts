@@ -6,7 +6,7 @@ import { returnInput } from '../../shared/account-operation-schemas.ts';
 import { isPolish, messageDestinations, routes } from '../../shared/routes.ts';
 import { nativeLimits, otherLimits, releaseLimits } from '../../shared/limits.ts';
 import { append, el, link } from '../dom.ts';
-import { showsDiagnostics } from '../buyer-view.ts';
+import { showsDiagnostics, statusText } from '../buyer-view.ts';
 import { actionForm, bundleOfferStatus, otherRefusal, readPanel, refusedAction, type FieldSpec } from '../forms.ts';
 
 export function returnsPage(context: PageContext): HTMLElement {
@@ -46,8 +46,7 @@ export function returnForm(context: PageContext, position?: { orderRef: string; 
     onSuccess(value) {
       if (position && isOperationValue('return.request', value)) {
         const pl = isPolish(context.locale);
-        const status = value.status === 'requested' ? (pl ? 'Zgłoszono' : 'Requested') : value.status;
-        form.replaceWith(el('p', { role: 'status' }, status, ' · ', value.returnRequestId, ' · ',
+        form.replaceWith(el('p', { role: 'status' }, statusText(context, 'return', value.status), ' · ', value.returnRequestId, ' · ',
           pl ? 'Sprawdź decyzję w historii zamówienia.' : 'Check the order history for the store’s decision.'));
       }
     },

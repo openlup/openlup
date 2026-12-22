@@ -2,6 +2,7 @@ import type { PackageEditMoney } from '@openlup/platform/subscriptions/contracts
 import type { PageContext } from '../context.ts';
 import { act, uncertainAction, browserIdentifierUnavailable, createBrowserIdentifier } from '../api.ts';
 import { el, button } from '../dom.ts';
+import { dateText } from '../buyer-view.ts';
 import { isRecord } from '../../shared/offer.ts';
 import type { EditorSubscription } from '../../shared/subscription-edit.ts';
 import type { readAccountData } from '../../shared/account-client.ts';
@@ -87,7 +88,7 @@ export function currentPackage(context: PageContext, subscription: EditorSubscri
       : 'You are changing future renewals of this subscription. Paid orders stay unchanged.'),
     cutoff && el('p', { 'data-edit-cutoff': '' },
       isPolish(context.locale) ? 'Termin zmiany bieżącego cyklu ' : 'Current cycle edit deadline ',
-      el('time', { datetime: cutoff }, cutoff)),
+      el('time', { datetime: cutoff }, dateText(context, cutoff, true))),
     el('ul', {}, ...subscription.lines.map(line => el('li', {}, `${line.qty} × ${line.title ?? line.sku ?? line.variantId}`))),
     el('p', {}, text(context, 'everyDays', { days: subscription.cadenceDays })));
 }

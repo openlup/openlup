@@ -158,7 +158,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
     const order = view.order;
     if (order?.orderRef !== undefined) {
       shown.push(el('p', { 'data-order-ref': '' }, order.orderRef));
-      const status = showsDiagnostics(context) ? order.status : statusText(context, order.status);
+      const status = showsDiagnostics(context) ? order.status : statusText(context, 'order', order.status);
       if (status !== undefined) shown.push(el('p', {}, status));
       const total = order.total;
       if (total) {

@@ -100,7 +100,8 @@ test('native public intake, operator authority, quotas and restart persistence',
   expect(Object.keys(receipt.value)).toEqual(['caseRef']);
   expect(JSON.stringify(receipt)).not.toContain(partnerEmail);
   const caseRef = receipt.value.caseRef;
-  await expect(form.locator('.action-result')).toHaveText(buyerCopy.formSent[market.defaultLocale]);
+  await expect(form.locator('.action-result')).toContainText(buyerCopy.formSent[market.defaultLocale]);
+  await expect(form.locator('.action-result')).toContainText(caseRef);
   const replay = page.waitForResponse(response => response.url().endsWith('/api/actions/partners.submit'));
   await form.getByRole('button', { name: copy[market.defaultLocale].sendInquiry, exact: true }).click();
   expect((await (await replay).json()).replayed).toBe(true);

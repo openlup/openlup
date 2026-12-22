@@ -335,7 +335,10 @@ export function refundFacts(order: Pick<OperationValue<'account.orderDetail'>['o
   return rows;
 }
 
-export function orderFacts(order: OperationValue<'account.orderDetail'>['order'], locale: Locale) {
+/** `view` words a known parcel status and the timestamps for the buyer. Without it they stay as the host sent them. */
+export function orderFacts(order: OperationValue<'account.orderDetail'>['order'], locale: Locale,
+  view: { status?: (value: string) => string | undefined; when?: (value: string) => string } = {}) {
+  const when = view.when ?? (value => value);
   const t = (en: string, pl: string) => pick([en, pl], locale);
   const rows = order.lines.map(line => {
     const term = order.purchaseLines?.find(item => item.lineKey === line.lineKey);
@@ -361,8 +364,8 @@ export function orderFacts(order: OperationValue<'account.orderDetail'>['order']
   }
   rows.push(...refundFacts(order, locale));
   for (const [i, parcel] of (order.parcels ?? (order.fulfillment ? [order.fulfillment] : [])).entries()) {
-    rows.push([`${t('Parcel', 'Paczka')} ${i + 1}`, parcel.status?.replaceAll('_', ' '), parcel.trackingNumber].filter(Boolean).join(' — '));
-    for (const event of parcel.trackingTimeline) rows.push([event.label, event.occurredAt].filter(Boolean).join(' · '));
+    rows.push([`${t('Parcel', 'Paczka')} ${i + 1}`, parcel.status && (view.status?.(parcel.status) ?? parcel.status.replaceAll('_', ' ')), parcel.trackingNumber].filter(Boolean).join(' — '));
+    for (const event of parcel.trackingTimeline) rows.push([view.status?.(event.eventType) ?? event.label, event.occurredAt && when(event.occurredAt)].filter(Boolean).join(' · '));
   }
   return rows;
 }

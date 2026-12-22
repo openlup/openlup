@@ -1122,7 +1122,7 @@ async function signIn(page: Page, email: string, locale: Locale, landing?: strin
   } else {
     await page.getByLabel(copy[locale].email, { exact: true }).fill(email);
     await page.getByRole('button', { name: copy[locale].sendSignIn, exact: true }).click();
-    await expect(page.locator('.action-result').first()).toContainText(buyerCopy.signInSent[locale]);
+    await expect(page.locator('.action-result').first()).toContainText(buyerCopy.codeRequested[locale]);
   }
   const token = await waitForIdentityToken(email, previous);
   if (operator) { expect((await call(page, 'auth.operator', { token })).ok).toBe(true); return; }
@@ -2721,12 +2721,12 @@ for (const locale of market.locales) {
     await owner.query("UPDATE public.accounting_documents SET status='corrected', corrected_at=now() WHERE id=$1", [invoiceId]);
     await page.reload();
     await expect(documents).toContainText(`· ${isPolish(locale) ? 'Skorygowana' : 'Corrected'}`);
-    const receipt = `[data-correction-receipt="${second.value.eventId}"]`;
-    await expect(documents.locator(receipt)).toHaveText(copy[locale].correctionRecorded);
+    const receipt = copy[locale].correctionRecorded + ' ' + second.value.eventId;
+    await expect(documents).toContainText(receipt);
     await expect(documents.locator('[name=reason]')).toHaveCount(0);
     await page.goto(routes.invoices[locale]);
     await reader.locator('[name=orderRef]').fill(f.orderRef); await reader.getByRole('button', { name: copy[locale].read, exact: true }).click();
-    await expect(page.locator('[data-invoice-corrections]').locator(receipt)).toHaveText(copy[locale].correctionRecorded);
+    await expect(page.locator('[data-invoice-corrections]')).toContainText(receipt);
     await expect(form).toHaveCount(0);
     await context.clearCookies(); const other = await pendingCheckout(page, locale); await signIn(page, other.email, locale);
     expect((await call(page, 'account.invoiceCorrection', input)).code).toBe('starter_invoice_not_found');

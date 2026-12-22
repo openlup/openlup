@@ -152,7 +152,7 @@ export function completionPage(context: PageContext): HTMLElement {
           cardId = payment.card.id;
           return;
         }
-        state.replaceChildren(...order({ orderRef: payment.order.orderRef }), ...(showsDiagnostics(context) ? [el('code', {}, payment.code)] : []));
+        state.replaceChildren(...order({ orderRef: payment.order.orderRef }), el('code', {}, payment.code));
         return;
       case storefrontAnchor.state.paid: case storefrontAnchor.state.paid_pending_activation: {
         const summary = purchaseSummary(payment.details, context.locale);

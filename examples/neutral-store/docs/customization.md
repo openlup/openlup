@@ -921,7 +921,10 @@ output on the operator panel, on the limits page, and on every page when
 `demoDiagnostics` is `true` in the owned configuration.
 
 To add a success message to a form, add text to `buyerCopy` and name it in the
-form's `success` option. To show another field, add its label.
+form's `success` option. To show another field, add its label. `buyerStatuses`
+holds the text of each order, payment, subscription, invoice, return, parcel and
+review status. A status without text shows as unknown, except a parcel status,
+which keeps the host's word.
 
 ## Public origin
 

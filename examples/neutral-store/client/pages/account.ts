@@ -10,7 +10,7 @@ import type { ActionInput, SubscriptionCancelFeedbackInput } from '../../shared/
 import type { SubscriptionSaveOfferPresentation } from '@openlup/platform/subscriptions/contracts';
 import { isPolish, routes } from '../../shared/routes.ts';
 import { el, link, append, button, renderValue } from '../dom.ts';
-import { buyerCopy, showsDiagnostics, statusText } from '../buyer-view.ts';
+import { buyerCopy, dateText, showsDiagnostics, statusText } from '../buyer-view.ts';
 import { actionForm, field, nativeActions, readPanel, refusal, type FieldSpec, type FormSend } from '../forms.ts';
 import { subscriptionEditorEntries } from '../editors/entries.ts';
 import { date } from '../editors/view.ts';
@@ -73,11 +73,6 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     el('p', {}, context.t('subscriptionInvariant')));
   const target = context.query.get('sub');
   const raw = showsDiagnostics(context);
-  /** Why an action is blocked, or nothing for a reason without its own text: the general text would invite a retry. */
-  const reasonText = (code?: string) => {
-    const text = friendlyAccountError(code, context.locale);
-    return text === friendlyAccountError(undefined, context.locale) ? '' : text;
-  };
   const cards = new Map<string, ReturnType<typeof makeCard>>();
   const notice = el('div', { role: 'status' });
   let readSequence = 0;
@@ -152,12 +147,15 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
   function patchCard(card: ReturnType<typeof makeCard>) {
     const { row, evidence, actions } = card;
     evidence.hidden = actions.hidden = !card.present;
-    evidence.replaceChildren(el('p', { 'data-care-state': row.status }, `${context.t('careStatus')}: ${raw ? row.status : statusText(context, row.status) ?? '—'}`));
+    evidence.replaceChildren(el('p', { 'data-care-state': row.status }, `${context.t('careStatus')}: ${raw ? row.status : statusText(context, 'subscription', row.status)}`));
     if (row.status === 'active' && row.nextCycleAt) {
       append(evidence, el('p', {}, `${context.t('careNext')}: ${date(context, row.nextCycleAt)}`));
       const help = shipmentRequestPanel(context, row, suggestion => void reviewDate(card, suggestion));
       if (help) append(evidence, help);
     }
+    // The charge has its own date: it can differ from the next cycle and from the end of a pause.
+    if (row.nextCharge?.chargeAt) append(evidence, el('p', { 'data-next-charge': row.nextCharge.chargeAt },
+      `${buyerCopy.nextCharge[context.locale]}: ${dateText(context, row.nextCharge.chargeAt)}`));
     for (const text of renewalFacts(row, context.locale)) append(evidence, el('p', {}, text));
     const change = cardReplacement(row, context.locale, card.change, next => { card.change = next; patchCard(card); }, () => void refresh());
     if (change) {
@@ -173,8 +171,9 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     }
     if (row.pause) append(evidence, raw ? renderValue(row.pause) : el('p', {}, row.pause.pauseEndsAt
       ? `${buyerCopy.pausedUntil[context.locale]} ${date(context, row.pause.pauseEndsAt)}` : buyerCopy.pausedOpen[context.locale]));
-    const blocked = reasonText(row.action?.blockedReason);
-    if (!raw && blocked) append(evidence, el('p', {}, blocked));
+    // A reason without its own text shows nothing: the general text would invite a retry.
+    const blocked = friendlyAccountError(row.action?.blockedReason, context.locale);
+    if (!raw && blocked !== friendlyAccountError(undefined, context.locale)) append(evidence, el('p', {}, blocked));
     if (raw && (row.action || context.query.get('sekcja') === 'payments' && target === row.subscriptionId)) {
       append(evidence, el('section', { 'aria-label': context.t('carePayment') }, el('h4', {}, context.t('carePayment')), renderValue(row.action), renderValue(row.payment)));
     }
@@ -183,7 +182,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     const choices = Object.hasOwn(care.actions, row.status) ? care.actions[row.status as keyof typeof care.actions] : [];
     actions.replaceChildren(...choices.filter(action => action !== 'cancel').map(action => {
       const reason = careAvailability(row, action, care), control = button(context.t(labels[action]), () => openAction(card, action));
-      if (reason) { control.disabled = true; control.title = `${context.t('careUnavailable')} ${raw ? reason : reasonText(reason)}`.replace(/:\s*$/u, '.'); }
+      if (reason) { control.disabled = true; control.title = `${context.t('careUnavailable')} ${reason}`; }
       return control;
     }));
     if (cancellable(card)) {

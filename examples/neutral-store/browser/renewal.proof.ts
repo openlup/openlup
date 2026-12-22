@@ -20,7 +20,7 @@ test('customer reads the next charge and renewal order after the scheduled run',
   await page.goto(routes.auth[market.defaultLocale]);
   await page.getByLabel(copy[market.defaultLocale].email, { exact: true }).fill(material.email);
   await page.getByRole('button', { name: copy[market.defaultLocale].sendSignIn, exact: true }).click();
-  await expect(page.locator('.action-result').first()).toContainText(buyerCopy.signInSent[market.defaultLocale]);
+  await expect(page.locator('.action-result').first()).toContainText(buyerCopy.codeRequested[market.defaultLocale]);
   const messages = (await readFile(material.identityMailbox, 'utf8')).trim().split('\\n').filter(Boolean).map(line => JSON.parse(line));
   const challenge = messages.filter(row => row.email === material.email).at(-1)?.token;
   if (typeof challenge !== 'string') throw new Error('starter_browser_renewal_challenge_missing');
@@ -36,7 +36,7 @@ test('customer reads the next charge and renewal order after the scheduled run',
   await expect(subscription).toBeVisible();
   // The card shows the formatted charge and its day; the raw minor units and timestamp are not on the page.
   await expect(subscription).toContainText(amount(material.nextCharge));
-  await expect.soft(subscription).toContainText(new Intl.DateTimeFormat(locale, { timeZone: Object.values(configurations)[0]!.market.timezone, dateStyle: 'long' })
+  await expect.soft(subscription.locator('[data-next-charge]')).toContainText(new Intl.DateTimeFormat(locale, { timeZone: Object.values(configurations)[0]!.market.timezone, dateStyle: 'long' })
     .format(new Date(material.nextCharge.chargeAt)));
   const orders = page.locator('[data-account-orders]');
   await orders.getByRole('button', { name: copy[locale].reload, exact: true }).click();

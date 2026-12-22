@@ -16,8 +16,7 @@ import { isPolish, routes } from '../../shared/routes.ts';
 import { returnForm } from './destinations.ts';
 import { downloadInvoice } from '../invoice-download.ts';
 import { el, link, append, button } from '../dom.ts';
-import { orderView, recordView, showsDiagnostics, statusText } from '../buyer-view.ts';
-import { date } from '../editors/view.ts';
+import { buyerCopy, buyerStatuses, dateText, invoiceView, orderView, recordView, showsDiagnostics, statusText } from '../buyer-view.ts';
 import { actionForm, nativeActions, readPanel, refusal, type FieldSpec, type FormSend } from '../forms.ts';
 
 export function invoicesPage(context: PageContext): HTMLElement {
@@ -104,9 +103,6 @@ function orderTasks(context: PageContext, orderRef: string): HTMLElement {
       });
     }
     for (const request of returns) {
-      const decision = request.status === 'requested' ? (pl ? 'Zgłoszono' : 'Requested')
-        : request.status === 'approved' ? (pl ? 'Zatwierdzono' : 'Approved')
-        : request.status === 'rejected' ? (pl ? 'Odrzucono' : 'Rejected') : context.t('status');
       const reason = context.config.returns.reasons.find(choice => choice.code === request.reasonCode);
       const next = request.receivedAt
         ? (pl ? 'Przyjęto towar. Sprawdź osobno status refundacji.' : 'Goods received. Check refund status separately.')
@@ -114,11 +110,11 @@ function orderTasks(context: PageContext, orderRef: string): HTMLElement {
         : request.status === 'approved' ? (pl ? 'Postępuj zgodnie z instrukcjami zwrotu od sklepu.' : 'Follow the store’s return instructions.')
         : (pl ? 'W razie pytań skontaktuj się ze sklepem.' : 'Contact the store with any questions.');
       append(section, el('article', { 'data-return-id': request.returnRequestId },
-        el('p', { 'data-return-status': '' }, decision + ' · ' + request.returnRequestId),
+        el('p', { 'data-return-status': '' }, statusText(context, 'return', request.status), ' · ' + request.returnRequestId),
         el('p', {}, reason?.label[context.locale] ?? request.reasonCode),
         ...request.lines.map(line => el('p', {}, line.sku, ' × ', line.quantity, ' · ', context.t('orderItemRef'), ' ', line.orderItemId)),
         el('p', { 'data-return-next': '' }, next),
-        request.receivedAt ? el('time', { datetime: request.receivedAt }, date(context, request.receivedAt)) : null));
+        request.receivedAt ? el('time', { datetime: request.receivedAt }, dateText(context, request.receivedAt, true)) : null));
     }
     if (!items.length) {
       append(section, ['paid', 'fulfilled'].includes(status) ? refusal(context, 'starter_order_items_unavailable')
@@ -166,17 +162,17 @@ async function showDocuments(context: PageContext, orderRef: string, section: HT
   }
   const { buyerSnapshot, documents } = result.value;
   section.replaceChildren(el('h2', {}, context.t('sandboxInvoice')));
-  if (!documents.length) { append(section, el('p', {}, isPolish(context.locale) ? 'Brak dokumentów.' : 'No documents available.')); return; }
-  if (buyerSnapshot) append(section, el('h3', {}, context.t('invoiceBuyer')), recordView(context, buyerSnapshot));
+  if (documents.length && buyerSnapshot) append(section, el('h3', {}, context.t('invoiceBuyer')), recordView(context, buyerSnapshot));
   await showInvoiceActions(context, section, documents, orderRef);
 }
 
 type InvoiceHistory = Extract<OperationValue<'account.invoice'>, { kind: 'found' }>;
 
 async function showInvoiceActions(context: PageContext, section: HTMLElement, documents: InvoiceHistory['documents'], orderRef: string) {
-  if (!documents.length) return;
-  const panels = documents.map(({ documentRef, invoiceRef, downloadAvailable, isCurrent, status }) => {
-    const panel = el('div', {}, el('h3', {}, [invoiceRef, showsDiagnostics(context) ? status : statusText(context, status)].filter(Boolean).join(' · ')));
+  if (!documents.length) { append(section, el('p', {}, isPolish(context.locale) ? 'Brak dokumentów.' : 'No documents available.')); return; }
+  const panels = documents.map(document => {
+    const { documentRef, invoiceRef, downloadAvailable, isCurrent, status } = document;
+    const panel = el('div', {}, el('h3', {}, invoiceRef, ' · ', showsDiagnostics(context) ? status : statusText(context, 'invoice', status)), invoiceView(context, document));
     if (downloadAvailable) append(panel, actionForm(context, { submit: 'download', success: 'downloaded',
       send: () => actWithNewKey('account.invoice', { orderRef, documentRef }), onSuccess: downloadInvoice,
       display: value => isRecord(value) ? value.fileName : null }));
@@ -193,7 +189,7 @@ async function showInvoiceActions(context: PageContext, section: HTMLElement, do
   for (const { panel, documentRef, isCurrent } of panels) {
     const receipt = events.find(event => event.eventType === 'customer.invoice_correction_requested'
       && event.entityId === documentRef && typeof event.eventId === 'string');
-    if (receipt) append(panel, el('p', { 'data-correction-receipt': String(receipt.eventId) }, context.t('correctionRecorded')));
+    if (receipt) append(panel, el('p', {}, context.t('correctionRecorded'), ' ', String(receipt.eventId)));
     else if (isCurrent) append(panel, correctionForm(context, documentRef));
   }
 }
@@ -211,6 +207,7 @@ export function billingProfiles(context: PageContext): HTMLElement {
         form(row), actionForm(context, { operation: 'account.billing', submit: 'billingDelete',
           input: () => ({ action: 'delete', profileId: row.profileId }), onSuccess: show })));
     }
+    if (!book.children.length) append(book, el('p', {}, buyerCopy.nothingSaved[context.locale]));
   }
   function form(row: Record<string, unknown> = {}) {
     const fields: FieldSpec[] = [
@@ -289,7 +286,7 @@ export function authPage(context: PageContext): HTMLElement {
   return el('div', {}, el('h1', {}, context.t('signIn')),
     el('p', {}, context.t('signInBody')),
     actionForm(context, {
-      operation: 'auth.request', submit: 'sendSignIn', success: 'signInSent',
+      operation: 'auth.request', submit: 'sendSignIn', success: 'codeRequested',
       fields: [{ name: 'email', maxLength: context.config.purchase.inputLimits.email, label: 'email', type: 'email', value: 'customer@example.test' }],
     }),
     actionForm(context, {
@@ -326,7 +323,8 @@ export function orderPortal(context: PageContext): HTMLElement {
   const detail = el('div', { 'aria-live': 'polite' });
   if (target) void readOrderDetail(target, context.locale).then(result => {
     if (!result.ok) { append(detail, refusal(context, result.code)); return; }
-    append(detail, el('h3', {}, target), tasks(target), ...orderFacts(result.value.order, context.locale).map(text => el('p', {}, text)));
+    append(detail, el('h3', {}, target), tasks(target), ...orderFacts(result.value.order, context.locale, showsDiagnostics(context) ? {} : {
+      status: value => Object.hasOwn(buyerStatuses.parcel, value) ? statusText(context, 'parcel', value) : undefined, when: value => dateText(context, value, true) }).map(text => el('p', {}, text)));
   });
   const section = el('section', { class: 'panel', 'data-account-orders': '' }, el('h2', {}, context.t('orders')),
     detail, button(context.t('reload'), refresh), output);
@@ -340,7 +338,8 @@ export function orderPortal(context: PageContext): HTMLElement {
       const orderRef = order.orderId;
       const summary = purchaseSummary(order, context.locale);
       const card = el('article', { class: 'panel', 'data-order': order.orderId }, el('h3', {}, link(orderRef, routes.account[context.locale] + '?order=' + encodeURIComponent(orderRef))),
-        orderView(context, summary.details), ...summary.lines.map(line => el('p', {}, line.text)));
+        orderView(context, summary.details), ...summary.lines.map(line => el('p', {}, line.text)),
+        ...refundFacts(order, context.locale).map(text => el('p', {}, text)));
       append(card, tasks(orderRef));
       if (order.recoverableCheckout === true) append(card, actionForm(context, { operation: 'checkout.recoveryStart', submit: 'completeOrderPayment',
         input: () => ({ orderRef: order.orderId }), onSuccess(value) {

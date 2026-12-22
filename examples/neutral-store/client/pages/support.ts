@@ -4,6 +4,7 @@ import { isPolish, routes } from '../../shared/routes.ts';
 import type { PageContext } from '../context.ts';
 import { act, actWithNewKey, createBrowserIdentifier, isOperationValue, type OperationInput } from '../api.ts';
 import { append, button, el, link } from '../dom.ts';
+import { dateText } from '../buyer-view.ts';
 
 type ReviewDate = (suggestion: DateSuggestion) => void;
 export function shipmentRequestPanel(context: PageContext, row: { subscriptionId: string; nextCycleAt: string | null }, review: ReviewDate) {
@@ -35,7 +36,7 @@ function supportPanel(context: PageContext, orderRef?: string, shipment?: { subs
     el('h2', {}, pl ? 'Twoje zgłoszenia' : 'Your requests'),
     el('p', {}, shipment
       ? (pl ? 'Wybierz temat dotyczący tylko przesyłki przy odnowieniu ' : 'Choose a topic for just the shipment at renewal ')
-        + shipment.nextCycleAt + (pl ? '. Zgłoszenie nie zmienia zamówień ani ustawień subskrypcji.' :
+        + dateText(context, shipment.nextCycleAt) + (pl ? '. Zgłoszenie nie zmienia zamówień ani ustawień subskrypcji.' :
           '. A request leaves existing orders and subscription defaults unchanged.')
       : orderRef
       ? (pl ? 'Poproś o kontakt przed wysyłką. Adres pozostaje bez zmian.' : 'Ask for contact before dispatch. The address stays unchanged.')
@@ -43,7 +44,7 @@ function supportPanel(context: PageContext, orderRef?: string, shipment?: { subs
         'These are requests for review. The store must verify your identity before acting.')),
     output, actions);
   function description(row: SupportRequest) {
-    const receipt = el('p', {}, describeRequest(row, pl));
+    const receipt = el('p', {}, describeRequest(row, pl, value => dateText(context, value, true)));
     if (row.kind === 'shipment' && row.suggestedAt) {
       const { requestId, entityId, nextCycleAt, suggestedAt } = row;
       const label = pl ? 'Sprawdź proponowany termin' : 'Review suggested date';

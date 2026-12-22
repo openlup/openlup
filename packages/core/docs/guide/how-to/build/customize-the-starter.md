@@ -1129,13 +1129,13 @@ to the account page; they add no email link or contact form.
 ## Show developer output on buyer pages
 
 By default, buyer pages show plain localized text. They format money and dates,
-label saved details, and show the order or return reference a customer needs.
-They leave out field names, minor units and internal identifiers. A refused
-action keeps its message and code.
+label saved details, and show the order, return or case reference a customer
+needs. They leave out field names, minor units and internal identifiers. A
+refused action keeps its message and codes.
 
 To inspect answers in a demo store, set optional `demoDiagnostics: true` in the
 owned configuration and restart the host. Buyer pages then show each answer
-with its field names, the issues of a refusal, and the starter's named limits.
+with its field names, the field paths of a refusal, and the starter's named limits.
 The field accepts only a boolean. Any other value refuses at startup with
 `starter_configuration_invalid`. No URL or browser setting turns it on.
 

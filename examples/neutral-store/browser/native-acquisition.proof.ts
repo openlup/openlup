@@ -82,7 +82,8 @@ test('native acquisition, replay, quotas, durable read and unresolved support au
   expect(Object.keys(receipt.value)).toEqual(['caseRef']);
   expect(JSON.stringify(receipt)).not.toContain(contact);
   const caseRef: string = receipt.value.caseRef;
-  await expect(form.locator('.action-result')).toHaveText(buyerCopy.formSent[market.defaultLocale]);
+  await expect(form.locator('.action-result')).toContainText(buyerCopy.formSent[market.defaultLocale]);
+  await expect(form.locator('.action-result')).toContainText(caseRef);
   const replay = page.waitForResponse(response => response.url().endsWith('/api/actions/acquisition.submit'));
   await form.getByRole('button', { name: copy[market.defaultLocale].apply, exact: true }).click();
   expect(await (await replay).json()).toEqual({ ok: true, value: { caseRef }, replayed: true });
