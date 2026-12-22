@@ -1,3 +1,4 @@
+import { reviewBenefit } from './benefit.ts';
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import * as catalogueSchemas from '../shared/operator-catalogue-operation-schemas.ts';
 import { customerInput, customerSearchInput } from '../shared/operator-operation-schemas.ts';
@@ -218,6 +219,16 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
   if (commands && publication && publicationLane) actions['operator.catalogPublication'] = async (payload, context) => {
     const human = await authorizeHuman(context);
     if (!human.ok) return refused('operator_required');
+    if (payload.action === 'benefit-preview' || payload.action === 'benefit-apply') {
+      const parsed = catalogueSchemas.benefitInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      if (!input.asOperator) return refused('host_binding_required');
+      try {
+        return await input.asOperator(human.userId, db => reviewBenefit(db, context, parsed.data));
+      } catch {
+        return refused('starter_quote_refresh_required');
+      }
+    }
     if (typeof payload.action === 'string' && payload.action.startsWith('price-'))
       return cataloguePrice(payload, context, human.userId, publicationLane, input.asOperator);
     if (payload.action === 'approve' || payload.action === 'publish') {

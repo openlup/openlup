@@ -1962,6 +1962,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/pages/benefit.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/pages/checkout-completion-page.ts",
       "class": "public-output"
     },
@@ -2111,6 +2115,10 @@
     },
     {
       "path": "examples/neutral-store/host/authenticated-recovery.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/benefit.ts",
       "class": "public-output"
     },
     {
@@ -3055,6 +3063,10 @@
     },
     {
       "path": "examples/neutral-store/test/application-client.proof.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/benefit.test.ts",
       "class": "public-output"
     },
     {
@@ -9959,6 +9971,10 @@
     },
     {
       "path": "packages/platform/src/promotions/promotionQuoteBinding.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/promotions/promotionSchedule.ts",
       "class": "public-output"
     },
     {

@@ -484,6 +484,33 @@ Keep live sales and store-initiated provider refunds disabled. Escalate renewal
 refunds for manual reconciliation. Cycle orders lack the initial order's
 position evidence and the host refuses automatic application.
 
+## Schedule a promotion from the operator panel
+
+Use the standalone tax-inclusive profile. Install the supplied offer once.
+After installation, sign in as an administrator and open **Promotions**.
+The host needs the publication binding and the current database migrations.
+
+1. Choose **First subscription** to schedule the installed first and second
+   delivery discounts. The start counts and the end does not. Outside the
+   approved window the ordinary subscription price applies. Returning
+   subscribers keep their existing agreements.
+2. Alternatively, choose **One-time order code**. Set a whole percentage
+   from 1 to 99 and a positive total use limit. Both endpoints count.
+   This single code applies to the whole eligible order. Keep the same code
+   when rescheduling. It cannot stack or discount a specific item.
+3. Enter UTC times and select an eligible sample SKU and quantity. Preview
+   the sample as a new customer. The change covers all eligible purchases.
+   Check the price per unit, order total and any later payments. Confirm
+   only after checking the version and dates.
+4. Refresh the shop and review a new quote. If the reply was lost, retry
+   the same confirmation. A changed price or promotion needs a new preview.
+   Use **Withdraw now** to end future use. Previous payments, claims and
+   renewal terms stay attached to their original orders.
+
+Do not reseed or edit historical claims to change a promotion. A protected
+order can still block a later price change. Inspect that order before
+reviewing a new price.
+
 ## Offer separate renewal intervals
 
 Use one plan when every recurring item ships together. For different intervals,

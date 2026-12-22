@@ -28,6 +28,58 @@ it("uses the installed restricted runtime, full packaged catalogue and definitio
   }
 });
 
+it("admits ordinary pricing only outside the exact approved window and retains the original receipt", async () => {
+  const db = await f.owner.connect(), actor = randomUUID(), id = "intro-" + actor, clientId = await f.client();
+  const offer = { ...configured(id), promotion_engine_version: "promotion-engine.v2", benefit_lane: "product",
+    benefit_kind: "target_percentage", benefit_value_bps: 2400, benefit_value_minor: null, v2_mirror_of: null };
+  const draft = (input: Awaited<ReturnType<typeof f.request>>) => f.port().createOrderDraft(input, { clientId });
+  const selected = async (at: string) => (await db.query("SELECT public.catalog_price_setup_acquisition_terms($1) AS chosen", [at])).rows[0].chosen;
+  const apply = async (command: Record<string, string>) => {
+    await db.query("BEGIN");
+    await db.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: actor, role: "authenticated" })]);
+    await db.query("SET LOCAL ROLE authenticated");
+    const writer = f.promotions.createPostgresPromotionSchedule(db);
+    const input = { promotionId: id, action: command.validFrom ? "schedule" as const : "withdraw" as const, ...command };
+    const review = await writer.preview(input, "a".repeat(64));
+    const result = await writer.apply(input, "a".repeat(64), review.reviewKey);
+    await db.query("COMMIT");
+    return result;
+  };
+  try {
+    await db.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)", [actor, actor + "@example.invalid"]);
+    await db.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+      VALUES($1,'admin','active','legacy',statement_timestamp())`, [actor]);
+    await db.query("INSERT INTO public.commerce_settings(key,value_text) VALUES('settlement_region','ZZ') ON CONFLICT(key) DO UPDATE SET value_text=excluded.value_text");
+    await db.query("INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active) VALUES($1,$2,true)", [id, offer]);
+    const now = Date.now(), at = (offset: number) => new Date(now + offset).toISOString();
+    const planned = await apply({ validFrom: at(60_000), validTo: at(90_000) });
+    expect(await selected(at(59_999))).toEqual({ kind: "outside_window", nextBoundaryAt: at(60_000) });
+    expect(await selected(at(60_000))).toMatchObject({ kind: "v2_standalone", revision: "window-v" + planned.revision });
+    expect(await selected(at(89_999))).toMatchObject({ kind: "v2_standalone" });
+    expect(await selected(at(90_000))).toEqual({ kind: "outside_window", nextBoundaryAt: null });
+    const first = await f.request(id, false);
+    const receipt = (await draft(first)).orderDraft;
+    const stale = await f.request(id, false);
+    const granted = await f.request(id);
+    await refused(() => draft(granted), { reason: "acquisition_terms_not_effective" });
+    await apply({ validFrom: at(-60_000), validTo: at(90_000) });
+    await refused(() => draft(stale), { message: "acquisition_terms_changed" });
+    expect((await draft(first)).orderDraft).toMatchObject({ orderId: receipt.orderId, replayed: true });
+    await apply({});
+    expect(await selected(at(0))).toEqual({ kind: "outside_window", nextBoundaryAt: null });
+    expect((await draft(stale)).orderDraft.replayed).toBe(false);
+    await db.query("UPDATE public.commerce_promotion_definitions SET definition=definition||$2::jsonb WHERE promotion_id=$1", [id, { name: "changed" }]);
+    const tampered = await f.request(id, false);
+    await refused(() => draft(tampered), { reason: "acquisition_terms_not_effective" });
+    await expect(selected(at(0))).rejects.toMatchObject({ message: "acquisition_terms_not_effective" });
+  } finally {
+    await db.query("ROLLBACK");
+    await db.query("DELETE FROM public.commerce_promotion_schedule_receipts WHERE promotion_id=$1", [id]);
+    await db.query("DELETE FROM public.commerce_promotion_definitions WHERE promotion_id=$1", [id]);
+    db.release();
+  }
+});
+
 it("locks the reviewed one-time definition before reserving a claim, but replays the original receipt", async () => {
   const id = "fixed-" + randomUUID(), clientId = await f.client();
   const definition = { ...configured(id), discount_type: "fixed_amount" as const, discount_value: 240,

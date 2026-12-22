@@ -12022,6 +12022,37 @@
             "sha256": "9d1ac3032a2b5e40233191236e3c706c9f2e9138f00999a11140f8049c27f442"
           }
         ]
+      },
+      {
+        "row": "promotion-schedule",
+        "path": "db/platform/migrations/20261219231812_promotion_schedule.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.commerce_promotion_schedule_managed(text,integer,jsonb,boolean)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.commerce_promotion_schedule(jsonb,text,text)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
+        "row": "acquisition-window",
+        "path": "db/platform/migrations/20261219231813_acquisition_window.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.catalog_price_setup_acquisition_terms(timestamptz)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "d17e2229c8a51c2927229fd8f5adfe3db60fd48b23479ea52af33e3424d343c7"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -18393,6 +18424,33 @@
           "signature": "public.support_assignment_transition()",
           "beforeSha256": null,
           "afterSha256": "7c06a823ce13ffd944cc7c072265e11f21f84e0b6e0eb8fe6c5aed5dbf6c3d28"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231812_promotion_schedule.sql",
+      "sha256": "10b4d5078689280bb125212e3b950d3eb6af83d8e646247f991e00527ff3d125",
+      "functions": [
+        {
+          "signature": "public.commerce_promotion_schedule_managed(text,integer,jsonb,boolean)",
+          "beforeSha256": null,
+          "afterSha256": "3ac71b71646fe447e41481ebd2311fa1d9d72d1b0984de0d72a465880f550232"
+        },
+        {
+          "signature": "public.commerce_promotion_schedule(jsonb,text,text)",
+          "beforeSha256": null,
+          "afterSha256": "7512e6ff0bbd182e26908cfa8ccb05f9a1a022bbf9b71253426ddc82eebbf223"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231813_acquisition_window.sql",
+      "sha256": "93a9995516ee7ffc93c1cc301711aa77906bdae0aa4ea455589107d7b8d2e5f1",
+      "functions": [
+        {
+          "signature": "public.catalog_price_setup_acquisition_terms(timestamptz)",
+          "beforeSha256": "d17e2229c8a51c2927229fd8f5adfe3db60fd48b23479ea52af33e3424d343c7",
+          "afterSha256": "6a94c4a3d47daf45d34bd00b98296d68a37540ebe5ecf2651b2b0573f15ce9c2"
         }
       ]
     }

@@ -241,6 +241,22 @@ export const draftWire = (input: Record<string, unknown>, context?: ReceiptConte
 };
 
 const identifiers = { variantId: id, priceListId: id };
+const benefit = z.enum(['intro', 'coupon']);
+export const benefitInput = z.strictObject({
+  action: z.enum(['benefit-preview', 'benefit-apply']), benefit, change: z.enum(['schedule', 'withdraw']),
+  sku: text.min(1).max(120), quantity: z.int().positive().max(99), locale,
+  validFrom: z.iso.datetime({ precision: 3 }).optional(), validTo: z.iso.datetime({ precision: 3 }).optional(),
+  coupon: z.strictObject({ code: text.regex(/^[A-Z0-9_-]{1,32}$/), percent: z.int().min(1).max(99),
+    limit: z.int().positive().max(999999999) }).optional(), reviewKey: digest.optional(),
+}).refine(value => (value.action === 'benefit-apply') === !!value.reviewKey
+  && (value.change === 'schedule' ? !!value.validFrom && !!value.validTo && value.validFrom < value.validTo
+    && (value.benefit === 'coupon') === !!value.coupon : !value.validFrom && !value.validTo && !value.coupon));
+const benefitResult = z.strictObject({
+  benefit, reviewKey: digest, revision: z.int().positive(), active: z.boolean(), applied: z.boolean(),
+  sample: z.strictObject({ sku: text, quantity: z.int().positive(), currency: text, baseMinor: int32, totalMinor: int32,
+    nextMinor: int32.nullable(), regularMinor: int32.nullable() }).optional(),
+});
+
 export const priceTargetInput = z.strictObject({ action: z.literal('price-target'), locale });
 export const pricePreviewInput = z.strictObject({ action: z.literal('price-preview'), ...identifiers, unitPriceMinor: revision.optional(), locale });
 export const priceApplyInput = z.strictObject({ action: z.literal('price-apply'), ...identifiers,
@@ -264,7 +280,7 @@ export const publicationReadInput = z.discriminatedUnion('action', [exactReadInp
 export const publicationReadRequest = z.discriminatedUnion('action', [
   exactReadInput.extend({ head: z.custom<Record<string, unknown>>(isRecord) }), ...publicationSelectors,
 ]);
-export const publicationInput = z.union([priceAction, publishInput, publicationReadInput]);
+export const publicationInput = z.union([benefitInput, priceAction, publishInput, publicationReadInput]);
 
 export const pricePolicy = z.object({ revisionId: id, discountBps: z.int().min(0).max(10_000),
   roundingQuantumMinor: revision, roundingRule: z.literal('FLOOR_TO_QUANTUM') });
@@ -353,7 +369,7 @@ const exact = z.discriminatedUnion('schemaVersion', [
     items: z.array(z.object({ reference: skuReference, facts: publicationSku.safeExtend({
       ...governed, optionDigest: digest, taxClassOverride: taxClass }) })).max(pageItems) }),
 ]);
-export const publicationResult = z.union([priceTarget, pricePreview, priceApply, approval, published, exact, current, history, receipt]);
+export const publicationResult = z.union([benefitResult, priceTarget, pricePreview, priceApply, approval, published, exact, current, history, receipt]);
 
 export function publicationWire(input: Record<string, unknown>, context?: ReceiptContext) {
   const request = publicationInput.safeParse(input);
@@ -362,6 +378,10 @@ export function publicationWire(input: Record<string, unknown>, context?: Receip
   const commandMatches = (value: { commandKey: string; actorId: string }) =>
     context === undefined || value.commandKey === context.commandKey && value.actorId === context.operatorRef;
   switch (command.action) {
+    case 'benefit-preview': case 'benefit-apply': return benefitResult.refine(value =>
+      value.benefit === command.benefit && value.active === (command.change === 'schedule')
+      && (command.action === 'benefit-apply' ? value.applied && !value.sample && value.reviewKey === command.reviewKey
+        : !value.applied && value.sample?.sku === command.sku && value.sample.quantity === command.quantity));
     case 'price-target': return priceTarget.refine(value => context === undefined || value.actorId === context.operatorRef, { path: ['actorId'] });
     case 'price-preview': return pricePreview.refine(({ priceSetup: value }) => value.variantId === command.variantId
       && value.priceListId === command.priceListId && value.proposed?.unitPriceMinor === command.unitPriceMinor, { path: ['priceSetup'] });

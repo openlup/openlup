@@ -23,6 +23,21 @@ function errorDetails(transcript: ReturnType<typeof response>["transcript"]) {
   return (transcript.body as { error: { details: unknown } }).error.details;
 }
 describe("opt-in acquisition", () => {
+  it("prices ordinary purchases only outside one verified standalone window", () => {
+    const offer = row(), managed = { ...policy, isManagedWindow: (candidate: Row) => candidate === offer };
+    const before = "2026-09-30T23:59:59.999Z";
+    expect(selectAcquisitionTerms([offer], before, "ZZ", managed)).toBeNull();
+    expect(selectAcquisitionTerms([offer], AT, "ZZ", managed)?.terms).toEqual(terms);
+    expect(selectAcquisitionTerms([offer], "2026-10-01T23:59:59.999Z", "ZZ", managed)?.terms).toEqual(terms);
+    expect(selectAcquisitionTerms([offer], END, "ZZ", managed)).toBeNull();
+    expect(filterAcquisitionPromotions([offer], END, "ZZ", managed)).toEqual([]);
+    expect(() => selectAcquisitionTerms([row()], END, "ZZ", managed)).toThrow("acquisition_terms_not_effective");
+    expect(() => selectAcquisitionTerms([offer, row()], END, "ZZ", managed)).toThrow("acquisition_terms_ambiguous");
+    expect(() => selectAcquisitionTerms([offer, row({ metadataPresent: false })], END, "ZZ", managed))
+      .toThrow("acquisition_terms_not_effective");
+    expect(() => selectAcquisitionTerms([row({ metadata: {} })], END, "ZZ", { ...policy, isManagedWindow: () => true }))
+      .toThrow("acquisition_terms_invalid");
+  });
   it("selects adjacent half-open windows with normalized future boundaries and scope", () => {
     const later = row({ id: "target-b", validFrom: END, validTo: null, metadata: { ...metadata, revision: "example-b" } });
     const rows = [row({ validFrom: "2026-10-01T02:00:00+02:00" }), later, row({ regionCodes: ["YY"], metadata: {} }), row({ active: false, metadata: {} })];
@@ -131,6 +146,18 @@ describe("opt-in acquisition", () => {
     expect(errorDetails(unavailable.transcript)).toEqual({ reason: "offer_pricing_policy_unavailable" });
     const unpaired = response(); await offerHandler({ resolvePricingPolicy: () => undefined })({ method: "GET", headers }, unpaired.res);
     expect(unpaired.transcript.status).toBe(400);
+  });
+  it("stops serving ordinary readiness at a scheduled start", async () => {
+    let now = Date.parse(AT);
+    const boundary = "2026-10-01T00:00:10.000Z";
+    const ordinary = { contractVersion: ACQUISITION_READINESS_CONTRACT, kind: "outside_window", nextBoundaryAt: boundary };
+    const read = vi.fn(async () => ({ contractVersion: OFFER_POLICY_V2_READINESS_CONTRACT, ready: true, reasons: [],
+      checkedAt: AT, evidence: { acquisition: ordinary } }));
+    const cache = createAcquisitionReadinessCache({ policy, now: () => now });
+    expect((await cache.read({ readOfferPolicyV2Readiness: read })).evidence).toEqual({ acquisition: null, nextBoundaryAt: boundary });
+    now = Date.parse(boundary);
+    expect((await cache.read({ readOfferPolicyV2Readiness: read })).reasons).toEqual(["readiness_acquisition_boundary_elapsed"]);
+    expect(read).toHaveBeenCalledTimes(3);
   });
   it("expires readiness at a boundary, rereads once and refuses repeated stale green", async () => {
     let now = Date.parse(AT);

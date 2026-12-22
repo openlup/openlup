@@ -21,6 +21,7 @@ export * from "./adminPromotionsDataPort.js";
 export * from "./adminPromotionCodesDataPort.js";
 export * from "./promotionClaimSweepPort.js";
 export * from "./promotionClaims.js";
+export * from "./promotionSchedule.js";
 export * from "./sql.js";
 export type { PromotionStatus, AdminPromotion, AdminPromotionV2Mirror, AdminPromotionSemanticBenefit, AdminPromotionsListResponse, AdminPromotionUpdatePayload, AdminPromotionUpdateRequest, AdminPromotionUpdateResponse } from "./contracts/index.js";
 export type { QuoteAcquisitionBinding } from "./quoteAcquisitionBinding.js";

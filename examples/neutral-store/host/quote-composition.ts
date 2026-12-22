@@ -153,7 +153,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
   async function quote(payload: Record<string, unknown>, context: ActionContext & {
     bundleEdit?: { action: 'edit_checkout_bundle'; subscriptionId: string; expectedTemplateVersion: number; bundleLineKey: string; nextCycleAt: string | null };
   }, replay?: QuoteSnapshot, atTime = new Date().toISOString(),
-    offerContext?: ReturnType<typeof checkoutOfferContext>, options?: { requireDestination?: boolean }) {
+    offerContext?: ReturnType<typeof checkoutOfferContext>, options?: { requireDestination?: boolean; preview?: PromotionRow }) {
     const config = context.config;
     const selected = parseCheckoutCart(config.id, payload.cart);
     if (!selected.ok) throw new Error(selected.issues[0]!.code);
@@ -234,7 +234,27 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       }
       return expansion;
     }
+    const nativePromotions = createPostgresCommercePromoDataPort(db);
+    const preview = options?.preview;
     const financialPolicy = createAcquisitionFinancialPolicy();
+    // Only the exact row approved by the schedule writer permits regular pricing outside the window.
+    const promotions = { ...nativePromotions, async listActivePromotions() {
+      const current = await nativePromotions.listActivePromotions();
+      const rows = preview ? current.filter(row => row.id !== preview.id) : current;
+      if (preview?.status === 'active') rows.push(preview);
+      const managed = rows.find(row => {
+        const terms = row.applies_to_payload?.acquisitionTerms;
+        return isRecord(terms) && typeof terms.revision === 'string' && terms.revision.startsWith('window-v');
+      });
+      if (managed && managed !== preview) {
+        const result = await db.query(`SELECT public.commerce_promotion_schedule_managed(
+          d.promotion_id,d.revision,d.definition,d.active) AS managed FROM public.commerce_promotion_definitions d
+          WHERE d.promotion_id=$1 AND d.definition=$2::jsonb AND d.active`, [managed.id, JSON.stringify(managed)]);
+        if (result.rows[0]?.managed !== true) throw new AcquisitionTermsError('acquisition_terms_invalid');
+        financialPolicy.isManagedWindow = row => row === managed;
+      }
+      return rows;
+    } };
     const acquisition = { financialPolicy, capability: (input: AcquisitionQuoteRequest) => input.acquisitionCapability };
     const promotionCustomerSemantic = () => undefined;
     const promo = createQuotePromoDiscounts({ acquisition, promotionCustomerSemantic });
@@ -242,8 +262,8 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       minimumProductPayableMinor: config.quote.acquisition.minimumProductPayableMinor });
     const automatic = createQuoteAutomaticPromotions<Request>({ ...promo, ...v2, acquisition, resolveEmailEligibility: () => typeof email === 'string' && email.length > 0 });
     const codes = createQuotePromotionCodeAdjustments({ minimumProductPayableMinor: config.quote.acquisition.minimumProductPayableMinor });
-    const promotions = createPostgresCommercePromoDataPort(db);
-    const resolvedClientId = context.actor.customerRef !== null
+
+    const resolvedClientId = preview ? null : context.actor.customerRef !== null
       ? context.actor.customerRef
       : email !== null && typeof predecessors.eligibility === 'function'
         ? (await predecessors.eligibility(db).resolve(email)).clientId
@@ -374,7 +394,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     await retainRenewalGroups(db, snapshot, admitted.selection?.subscription);
     const accepted = acceptedRequest(request, snapshot);
     const signer = selected.selection || coupon ? selectionReview : acceptance;
-    const token = terms || selected.selection || coupon ? signer.issuePromotionQuoteAcceptance({ request: accepted, quote: snapshot.quote,
+    const token = !preview && (terms || selected.selection || coupon) ? signer.issuePromotionQuoteAcceptance({ request: accepted, quote: snapshot.quote,
       ...(terms ? { acquisitionTerms: terms } : {}),
       ...(snapshot.quote.context.shippingTerms ? { shippingTerms: snapshot.quote.context.shippingTerms } : {}),
       keyring: requireKeyring(keyring) }) : null;

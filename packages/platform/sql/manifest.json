@@ -1190,9 +1190,17 @@
       {
         "file": "db/platform/migrations/20261219231811_support_assignments.sql",
         "sha256": "542c00770291761b0108d27611fa9ac42d9e37084b50c03ac7b7025624482193"
+      },
+      {
+        "file": "db/platform/migrations/20261219231812_promotion_schedule.sql",
+        "sha256": "10b4d5078689280bb125212e3b950d3eb6af83d8e646247f991e00527ff3d125"
+      },
+      {
+        "file": "db/platform/migrations/20261219231813_acquisition_window.sql",
+        "sha256": "93a9995516ee7ffc93c1cc301711aa77906bdae0aa4ea455589107d7b8d2e5f1"
       }
     ],
-    "objectInventorySha256": "fb0e897dce2029d713571368b86e2a309d4342c6ff78a426ebbaf933746cc168",
+    "objectInventorySha256": "3928bef5111ad70db4091c3111ac38e96574a51afb3b9c4749e71306fa8fcce1",
     "qualified": {
       "baseline": {
         "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2406,14 +2414,22 @@
         {
           "file": "db/platform/migrations/20261219231811_support_assignments.sql",
           "sha256": "542c00770291761b0108d27611fa9ac42d9e37084b50c03ac7b7025624482193"
+        },
+        {
+          "file": "db/platform/migrations/20261219231812_promotion_schedule.sql",
+          "sha256": "10b4d5078689280bb125212e3b950d3eb6af83d8e646247f991e00527ff3d125"
+        },
+        {
+          "file": "db/platform/migrations/20261219231813_acquisition_window.sql",
+          "sha256": "93a9995516ee7ffc93c1cc301711aa77906bdae0aa4ea455589107d7b8d2e5f1"
         }
       ],
       "objectInventorySha256": {
         "bootstrapMigrator": {
-          "withRestore": "19aab734a7e1085cacc616ed8e64f755500b2e5ff7ca1d90f8feeea3111945d7"
+          "withRestore": "b62a5badac7e1bbbc5767b60f56b8269ff02c85d35cf7e4b5c26d950ec23f7de"
         },
         "separateMigrator": {
-          "withRestore": "2a3a3ecc9fe0402a50d7dfcdf38e3810be5d7785869f8dd882b4e47b2ee5cb61"
+          "withRestore": "aaf6e985592bbbd611a1f32e1ec9c8cf91c17dbca0f1b0a48fca47707ac796ac"
         }
       }
     },
@@ -3622,11 +3638,19 @@
         {
           "file": "db/platform/migrations/20261219231811_support_assignments.sql",
           "sha256": "542c00770291761b0108d27611fa9ac42d9e37084b50c03ac7b7025624482193"
+        },
+        {
+          "file": "db/platform/migrations/20261219231812_promotion_schedule.sql",
+          "sha256": "10b4d5078689280bb125212e3b950d3eb6af83d8e646247f991e00527ff3d125"
+        },
+        {
+          "file": "db/platform/migrations/20261219231813_acquisition_window.sql",
+          "sha256": "93a9995516ee7ffc93c1cc301711aa77906bdae0aa4ea455589107d7b8d2e5f1"
         }
       ],
       "objectInventorySha256": {
-        "installerManaged": "4edd06c86e3d802e145155f2cfb0dc3774c236007a9f87a81918bccc872c7f24",
-        "operatorProvisioned": "e521228700a6b126213e11adffc1943cfc53645b87de3b05d5c3c20d61e556b0"
+        "installerManaged": "1561c73aaa8fcc487c93881419a4501a1518a883c6a7238b608bac447251e086",
+        "operatorProvisioned": "fe1553845a2a2a0dd9de64702a9fa5ada68f30b9b7d157991608fb956f0a667e"
       }
     }
   },
@@ -5115,6 +5139,16 @@
       "file": "20261219231811_support_assignments.sql",
       "source": "db/platform/migrations/20261219231811_support_assignments.sql",
       "sha256": "542c00770291761b0108d27611fa9ac42d9e37084b50c03ac7b7025624482193"
+    },
+    {
+      "file": "20261219231812_promotion_schedule.sql",
+      "source": "db/platform/migrations/20261219231812_promotion_schedule.sql",
+      "sha256": "10b4d5078689280bb125212e3b950d3eb6af83d8e646247f991e00527ff3d125"
+    },
+    {
+      "file": "20261219231813_acquisition_window.sql",
+      "source": "db/platform/migrations/20261219231813_acquisition_window.sql",
+      "sha256": "93a9995516ee7ffc93c1cc301711aa77906bdae0aa4ea455589107d7b8d2e5f1"
     },
     {
       "file": "q2_00000000000000_platform_baseline.sql",

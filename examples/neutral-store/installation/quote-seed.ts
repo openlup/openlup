@@ -86,6 +86,13 @@ export async function seedQuoteAuthority(config: StoreConfig, seed: ReturnType<t
     await connection.query(`INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active)
       VALUES($1,$2,$3) ON CONFLICT (promotion_id) DO NOTHING`, [expected.id,expected,active]);
     const { rows } = await connection.query('SELECT definition,active FROM public.commerce_promotion_definitions WHERE promotion_id=$1 FOR SHARE', [expected.id]);
+    if (expected === definition && rows.length === 1
+      && canonicalCatalogDraftJson(rows[0]!.definition) !== canonicalCatalogDraftJson(expected)) {
+      const approved = await connection.query(`SELECT public.commerce_promotion_schedule_managed(
+        d.promotion_id,d.revision,d.definition,d.active) AS managed
+        FROM public.commerce_promotion_definitions d WHERE d.promotion_id=$1`, [expected.id]);
+      if (approved.rows[0]?.managed === true) continue;
+    }
     if (rows.length !== 1 || rows[0]!.active !== active
       || canonicalCatalogDraftJson(rows[0]!.definition) !== canonicalCatalogDraftJson(expected)) throw starterDiagnostic('starter_promotion_seed_conflict');
   }

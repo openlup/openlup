@@ -17,6 +17,8 @@ export type AcquisitionClassification = Readonly<{
 }>;
 /** Required host policy. No financial predicates or schedules are inferred. */
 export interface AcquisitionFinancialPolicy<Row> {
+  /** Confirm the exact approved standalone definition before allowing ordinary pricing outside its window. */
+  isManagedWindow?(row: Row): boolean;
   facts(row: Row): AcquisitionRowFacts;
   classify(row: Row): AcquisitionClassification;
   validateMetadata(row: Row, terms: AcquisitionTermsMetadata): void;
