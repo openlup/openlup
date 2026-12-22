@@ -804,6 +804,7 @@ const restartTests = [
 ];
 
 const nativeScaffoldTests = [
+  'releases, prices and activates a saved SKU from the operator panel',
   'scaffold sends the current acquisition quote token to native checkout',
   'scaffold refuses native checkout after sign-in changes the buyer scope',
   'scaffold opens the account-selected native order after a recovery link',

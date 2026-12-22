@@ -146,6 +146,7 @@
     "client/pages/destinations.ts",
     "client/pages/operator.ts",
     "client/pages/product-draft.ts",
+    "client/pages/product-sale.ts",
     "client/pages/participation.ts",
     "client/pages/storefront.ts",
     "client/pages/support.ts",

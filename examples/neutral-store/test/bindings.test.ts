@@ -1407,9 +1407,11 @@ test('scripted operator previews label simulated access and never invent missing
   const script = createFixtureBindings({ scenario, clock: { now: () => clock }, identifierSeed: scenario });
   const { bindings } = fixtureActions(script, reference, owned, clock, false);
   const operator = { ...context, config: owned, actor: { customerRef: null, operatorRef: reference } };
-  const stock = await dispatchAction(bindings, 'operator.catalogStockList', {}, operator);
+  const stock = await dispatchAction(bindings, 'operator.catalogStockList', { includeSku: 'RELEASED-ONLY' }, operator);
   assert.ok(stock.ok);
   const rows = operatorSchemas.catalogStockListResult.parse(stock.value).items;
+  assert.deepEqual(rows.at(-1), { sku: 'RELEASED-ONLY', source: null, availableQuantity: null,
+    updatedAt: null, ageSeconds: null, stale: false });
   assert.deepEqual(rows.slice(0, 2), [
     { sku: missing!.sku, source: null, availableQuantity: null, updatedAt: null, stale: false, ageSeconds: null },
     { sku: zero!.sku, source: 'fixture', availableQuantity: 0, updatedAt: null, stale: false, ageSeconds: null },

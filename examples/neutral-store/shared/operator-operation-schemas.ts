@@ -570,7 +570,8 @@ export const settingsReadResult = z.strictObject({
   returnReasons: z.array(z.strictObject({ code: text })),
   defaultCadenceDays: count,
 });
-export const catalogStockListInput = z.strictObject({ locale, page: count.max(1_000_000).optional() });
+export const catalogStockListInput = z.strictObject({ locale, page: count.max(1_000_000).optional(),
+  includeSku: text.min(1).max(160).regex(/^[A-Za-z0-9._:-]+$/u).optional() });
 export const catalogStockListResult = z.strictObject({
   waiting: z.strictObject({
     ...page, protectionDays: count,

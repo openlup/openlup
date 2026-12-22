@@ -1,0 +1,177 @@
+import type { ProductForm } from '../../shared/operator-catalogue-operation-schemas.ts';
+import { isPolish } from '../../shared/locales.ts';
+import { act, actWithNewKey, createBrowserIdentifier } from '../api.ts';
+import type { PageContext } from '../context.ts';
+import { button, el } from '../dom.ts';
+import type { OperationValue } from '../../shared/operation-types.ts';
+
+const publication = 'operator.catalogPublication', drafts = 'operator.catalogDrafts';
+type Current = Extract<OperationValue<typeof publication>, { outcome: 'found'; head: object }>;
+type Price = { priceListId: string; entryId: string; unitPriceMinor: number; policyRevisionId: string };
+
+export function productSale(context: PageContext, saved: NonNullable<ProductForm['saved']>, reload: () => void) {
+  const { productId, variantId, draftId, revision, fields, stage } = saved;
+  const { sku } = fields;
+  const pin = { draftId, expectedRevision: revision };
+  const t = (en: string, pl: string) => isPolish(context.locale) ? pl : en;
+  const area = el('fieldset', {}, el('legend', {}, t('Start selling', 'Rozpocznij sprzedaż')));
+  const status = el('p', { role: 'status' }), steps = el('div');
+  const stale = t('Reopen the saved draft to check its current state.', 'Otwórz ponownie szkic i sprawdź jego stan.');
+  function stop(code: string) {
+    const remedy = code === 'operator_stock_unavailable'
+      ? t('Request a fresh stock sync for this SKU.', 'Odśwież stan magazynowy tego SKU.')
+      : code === 'expected_state_mismatch' || code === 'price_list_not_active'
+        ? t('Ask the price owner to check the current entry and price list.', 'Poproś opiekuna cen o sprawdzenie ceny i cennika.')
+        : code === 'operator_required' ? t('Sign in as an administrator.', 'Zaloguj się jako administrator.') : '';
+    status.textContent = [code, remedy, stale].filter(Boolean).join(' · ');
+    steps.replaceChildren();
+  }
+  function next(label: string, run: () => Promise<void>) {
+    steps.append(button(label, async () => {
+      if (area.disabled) return;
+      area.disabled = true;
+      status.textContent = '';
+      try { await run(); }
+      catch { stop('starter_response_invalid'); }
+      finally { area.disabled = false; }
+    }));
+  }
+
+  async function review(head: Current['head'] | null, change?: { expectedRevision: number; price: Price }) {
+    const prepared = await actWithNewKey(drafts, { ...pin, action: 'prepare', expectedHead: head });
+    if (!prepared.ok) return stop(prepared.code);
+    const value = prepared.value;
+    if (!('candidateDigest' in value) || !value.candidateDigest || !value.preparation?.postStateDigest
+      || value.impact.productId !== productId || value.impact.skuIds.length !== 1 || value.impact.skuIds[0] !== variantId)
+      return stop('catalog_publication_candidate_invalid');
+    if (value.preparation.structural.outcome !== 'staged') return stop('catalog_publication_candidate_invalid');
+    // The native preview omits the media verifier and transactional activation assessment.
+    // The command checks both before committing. Never present those pending checks as passed.
+    const blockers = value.issues.filter(issue =>
+      !(issue.code === 'catalog_publication_media_validation_unavailable' && issue.path === 'publication.evidence.media')
+      && !(change && issue.code === 'activation_unknown' && issue.path === 'publication'));
+    if (blockers.length) return stop(blockers.map(issue => issue.path + ' ' + issue.code).join(', '));
+    const { candidateDigest, candidateRef, expectedHead } = value;
+    const candidate = { candidateDigest, candidateRef, productId };
+    const postStateDigest = value.preparation.postStateDigest;
+    const approveKey = createBrowserIdentifier(), publishKey = createBrowserIdentifier();
+    if (!approveKey || !publishKey) return stop('starter_identifier_unavailable');
+    const effect = change ? t('Activate sale', 'Włącz sprzedaż') : t('Release without sale', 'Opublikuj bez sprzedaży');
+    steps.replaceChildren(el('p', {}, effect, ' · ', fields.name[context.locale], ' · ', sku, ' · ', fields.size,
+      ' · ', fields.logisticsRef, ' · ', t('Saved revision ', 'Zapisana wersja '), revision,
+      ' · ', fields.mediaRef, t(' (verified at approval)', ' (weryfikacja podczas zatwierdzenia)'),
+      ' · ', t('Previous publication ', 'Poprzednia publikacja '), head?.revision ?? '—'),
+      el('details', {}, el('summary', {}, t('Decision details', 'Szczegóły decyzji')),
+        el('code', {}, candidateRef, ' · ', candidateDigest, ' · ', postStateDigest)));
+    if (change) steps.append(el('p', {}, t('Gross price in minor units ', 'Cena brutto w najmniejszych jednostkach '),
+      context.config.market.currency, ' · ', change.price.unitPriceMinor,
+      t(' · Final eligibility is checked on publication.', ' · Dostępność sprzedaży zostanie sprawdzona przy publikacji.')));
+    next(t('Approve saved revision', 'Zatwierdź zapisaną wersję'), async () => {
+      const decision = await act(publication, { ...candidate, action: 'approve', postStateDigest }, approveKey);
+      if (!decision.ok) {
+        if (decision.code !== 'publication_approval_wrong') return stop(decision.code);
+        // Only the native command can confirm that this decision still matches.
+        status.textContent = t('An approval already exists. Publication will verify it again.',
+          'Zgoda już istnieje. Publikacja sprawdzi ją ponownie.');
+      }
+      steps.lastChild?.remove();
+      next(effect, async () => {
+        const issued = await act(publication, { action: 'publish', ...candidate, expectedHead,
+          changes: change ? [{ variantId, expectedRevision: change.expectedRevision, state: 'active' }] : [],
+          ...(change ? { price: change.price } : {}) }, publishKey);
+        if (!issued.ok) {
+          const check = await actWithNewKey(publication, { action: 'receipt', productId, commandKey: publishKey });
+          if (!check.ok || !('receipt' in check.value) || !('head' in check.value.receipt))
+            return stop(issued.code);
+        }
+        await inspect();
+      });
+    });
+  }
+
+  async function inspect() {
+    steps.replaceChildren();
+    const current = await actWithNewKey(publication, { action: 'current', productId });
+    if (!current.ok) return stop(current.code);
+    if ('outcome' in current.value && current.value.outcome === 'unpublished' && stage === 'release')
+      return review(null);
+    if (!('head' in current.value) || !('observations' in current.value)) return stop('catalog_publication_lineage_unknown');
+    const { head } = current.value;
+    const exact = await actWithNewKey(publication, { action: 'exact', head, cursor: null });
+    if (!exact.ok) return stop(exact.code);
+    if (!('items' in exact.value) || exact.value.schemaVersion !== 3 || exact.value.product.id !== productId
+      || exact.value.product.source.draftId !== draftId || exact.value.items.length !== 1) return stop('head_conflict');
+    const item = exact.value.items[0]!;
+    if (item.facts.id !== variantId || item.facts.code !== sku || item.facts.logisticsRef !== fields.logisticsRef)
+      return stop('catalog_publication_source_mismatch');
+    const live = item.facts.lifecycleState === 'active';
+    const sourceRevision = stage === 'activate' && !live ? revision - 1 : revision;
+    if (exact.value.product.source.revision !== sourceRevision || !live && item.facts.lifecycleState !== 'draft')
+      return stop('head_conflict');
+    steps.append(el('p', {}, t('Published revision ', 'Opublikowana wersja '), head.revision, ' · ', sku, ' · ', fields.logisticsRef));
+    const stock = await actWithNewKey('operator.catalogStockList', { includeSku: sku });
+    if (!stock.ok) return stop(stock.code);
+    const row = stock.value.items.find(entry => entry.sku === sku);
+    const available = !!row?.updatedAt && !row.stale && (row.availableQuantity ?? 0) > 0;
+    steps.append(el('p', {}, t('Warehouse ', 'Magazyn '), row?.source ?? '—', ' · ', row?.availableQuantity ?? '—', ' · ',
+      row?.updatedAt ?? '—', available ? '' : t(' · Request a fresh stock sync for this SKU.', ' · Odśwież stan magazynowy tego SKU.')));
+    const target = await actWithNewKey(publication, { action: 'price-target' });
+    if (!target.ok) return stop(target.code);
+    if (!('policy' in target.value)) return stop('price_setup_dependency_unavailable');
+    const { priceListId, policy, currency } = target.value;
+    const query = { priceListId, variantId };
+    const preview = await actWithNewKey(publication, { action: 'price-preview', ...query });
+    if (!preview.ok) return stop(preview.code);
+    if (!('priceSetup' in preview.value) || !preview.value.listEffective || preview.value.priceSetup.hasPending)
+      return stop('price_list_not_active');
+    const { current: entry, currentCount } = preview.value.priceSetup;
+    if (currentCount === 0 && !entry && !live) {
+      const amount = el('input', { type: 'number', required: true, min: 1, max: 2147483647, step: 1 });
+      steps.append(el('label', {}, t('Initial gross price in minor units', 'Pierwsza cena brutto w najmniejszych jednostkach'), ' · ', currency, amount));
+      next(t('Preview initial price', 'Sprawdź pierwszą cenę'), async () => {
+        if (!amount.reportValidity()) return;
+        const unitPriceMinor = amount.valueAsNumber;
+        const proposed = await actWithNewKey(publication, { action: 'price-preview', ...query, unitPriceMinor });
+        if (!proposed.ok) return stop(proposed.code);
+        if (!('priceSetup' in proposed.value) || !proposed.value.listEffective || proposed.value.priceSetup.hasPending
+          || proposed.value.priceSetup.currentCount || !proposed.value.priceSetup.proposed) return stop('expected_state_mismatch');
+        steps.replaceChildren(el('p', {}, sku, ' · ', currency, ' · ', unitPriceMinor, ' · ', priceListId));
+        next(t('Confirm initial price', 'Zatwierdź pierwszą cenę'), async () => {
+          const price = await actWithNewKey(publication, { action: 'price-apply', ...query, unitPriceMinor, policyRevisionId: policy.revisionId });
+          if (!price.ok) return stop(price.code);
+          await inspect();
+        });
+      });
+      return;
+    }
+    if (!entry || currentCount !== 1) return stop('expected_state_mismatch');
+    steps.append(el('p', {}, currency, ' · ', entry.unitPriceMinor, ' · ', entry.validFrom));
+    if (!available) return;
+    if (live) {
+      const quoted = await actWithNewKey('offer.validate', { cart: { schemaVersion: 1, configuration: context.config.id,
+        mode: 'one_time', cadenceDays: null, lines: [{ sku, quantity: 1 }] } });
+      if (!quoted.ok) return stop(quoted.code);
+      if (quoted.value.subtotalMinor !== entry.unitPriceMinor || quoted.value.currency !== currency)
+        return stop('expected_state_mismatch');
+      status.textContent = t('Available for one-time purchase', 'Dostępny w sprzedaży jednorazowej');
+      return;
+    }
+    if (stage === 'activate') {
+      next(t('Review activation', 'Sprawdź aktywację'), () => review(head, { expectedRevision: item.reference.revision,
+        price: { entryId: entry.entryId, unitPriceMinor: entry.unitPriceMinor, policyRevisionId: policy.revisionId, priceListId } }));
+      return;
+    }
+    next(t('Save activation draft', 'Zapisz szkic aktywacji'), async () => {
+      const built = await actWithNewKey(drafts, { action: 'activation', ...pin });
+      if (!built.ok) return stop(built.code);
+      if (!('schemaVersion' in built.value) || built.value.schemaVersion !== 4 || built.value.product.id !== productId
+        || built.value.skus[0]?.id !== variantId) return stop('catalog_publication_candidate_invalid');
+      const revised = await actWithNewKey(drafts, { action: 'revise', ...pin, payload: built.value });
+      if (!revised.ok) return stop(revised.code);
+      reload();
+    });
+  }
+  area.append(status, steps);
+  next(t('Check publication', 'Sprawdź publikację'), inspect);
+  return area;
+}
