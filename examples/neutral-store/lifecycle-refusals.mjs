@@ -1,5 +1,5 @@
 import { buildGuidance, infrastructure, rulesRecheck, up } from './installation/refusals.ts';
-import { hostPortFix, ownedClientImportGuidance, ownedClientImportRefusalCode } from './shared/refusals.ts';
+import { hostPortFix, ownedClientImportGuidance, ownedClientImportRefusalCode, unusedSeamGuidance } from './shared/refusals.ts';
 import { seedPhysicalGuidance } from './shared/seed-physical.ts';
 
 const retryBrowser = 'Run `./lifecycle browser` again.';
@@ -148,6 +148,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   checkout_recovery_schedule_change_blocked_open_episodes: owner,
   fulfillment_stock_current_idempotency_conflict: owner,
   ...buildGuidance,
+  ...unusedSeamGuidance,
   starter_acquisition_seed_conflict: verifySeed,
   starter_cutover_database_required: {
     cause: 'Managed startup requires a fixed application build and a runtime database.',
@@ -382,7 +383,6 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     recheck: 'Repeat the action after restoring requester identification.',
   },
   starter_store_fixture_answer_missing: fixtureStartup('Add an answer for this operation and fixture state in owned/host-mount.ts.'),
-  starter_provider_seam_unused: fixtureStartup('Remove the fulfillment, email transport or invoicing provider from owned/host-mount.ts and its owned adapter file. The starter host does not call these seams yet, so the provider would receive nothing. The application log names the seam.'),
   starter_store_mount_invalid: fixtureStartup('Use the startup diagnostic to repair the mount import, export, or field in owned/host-mount.ts.'),
   starter_store_operation_collision: fixtureStartup('Give each operation in owned/host-mount.ts a unique store.* name.'),
   starter_store_operation_namespace: fixtureStartup('Use a store.* name in owned/host-mount.ts.'),

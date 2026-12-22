@@ -297,9 +297,9 @@ if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_ru
           env: { PATH: bin, HOME: home, OPENLUP_STARTER_PORT: String(address.port), MAPPING: 'override', ...extra } });
       for (const selector of [undefined, 'compose.yaml:custom.yml:compose.override.yaml']) {
         await writeFile(resolve(directory, 'custom.yml'), 'services: {}');
-        const unusedSeam = JSON.parse(run('up', { COMPOSE_FILE: selector, FAIL_APP: '1', APP_CODE: 'starter_provider_seam_unused' }).stdout).findings[0];
-        assert.equal(unusedSeam.code, 'starter_provider_seam_unused');
-        assert.match(unusedSeam.fix, /owned\/host-mount\.ts.*provider would receive nothing/u);
+        const unusedSeam = JSON.parse(run('up', { COMPOSE_FILE: selector, FAIL_APP: '1', APP_CODE: 'starter_email_provider_unused' }).stdout).findings[0];
+        assert.equal(unusedSeam.code, 'starter_email_provider_unused');
+        assert.match(unusedSeam.fix, /providerBindings\.emailTransport.*owned\/email-transport\.ts.*no order or account email would reach the provider/u);
         await writeFile(resolve(directory, 'commands'), '');
         await writeFile(resolve(directory, 'filters'), '');
         const failed = run('up', { COMPOSE_FILE: selector, FAIL_APP: '1' });
