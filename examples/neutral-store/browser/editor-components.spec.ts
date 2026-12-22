@@ -66,6 +66,8 @@ test('classic minimum and last-line removal answer in words and keep the line',a
 });
 test('classic explicit review shows server money, signed delta and the preview cycle over a stale account cycle; confirmation refreshes account',async ({ page }) => {
   const state = await editorComponent(page); await page.goto(classic);
+  const cutoff = '2030-11-28T12:00:00.000Z';
+  Object.assign(state.preview.preview, { editCutoffAt: cutoff, nextCycleAt: state.preview.packageEdit.effectiveCycleAt });
   await page.getByRole('button',{ name: 'Every 14 days',exact: true }).click();
   expect(state.requests.some(item => item.operation === 'subscription.preview')).toBe(false);
   await page.getByRole('button',{ name: 'Review changes',exact: true }).click();
@@ -75,6 +77,8 @@ test('classic explicit review shows server money, signed delta and the preview c
   await expect(page.getByTestId('price-review')).toContainText('Tax included');
   await expect(page.locator('main')).toContainText('Current package');
   await expect(page.locator('main')).toContainText('Every 28 days');
+  await expect(page.locator('[data-edit-cutoff] time')).toHaveAttribute('datetime', cutoff);
+  await expect(page.locator('main')).toContainText('Paid orders stay unchanged.');
   // The account read says November 20; the server preview says December 1.
   await expect(page.locator('main')).toContainText('December 1, 2030');
   await expect(page.locator('main')).not.toContainText('November 20, 2030');

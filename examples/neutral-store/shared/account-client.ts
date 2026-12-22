@@ -346,7 +346,9 @@ export function orderFacts(order: OperationValue<'account.orderDetail'>['order']
   add(t('Tax', 'Podatek'), order.tax);
   add(t('Total', 'Razem'), order.total);
   const activation = t('Activation pending', 'Trwa aktywacja');
-  if (!order.groups?.length && order.paidActivationGaps?.length) rows.push(activation);
+  if (order.activationPending || (!order.groups?.length && order.paidActivationGaps?.length)) {
+    rows.push(order.orderRef + ' · ' + activation + ' · ' + t('Already paid. Do not pay again.', 'Opłacono. Nie płać ponownie.'));
+  }
   for (const group of order.groups ?? []) {
     const label = { pending: activation, active: t('Activated', 'Aktywowano'),
       refund_required: t('On hold for refund reconciliation', 'Wstrzymano do czasu rozliczenia zwrotu'),

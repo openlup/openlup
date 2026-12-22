@@ -205,6 +205,7 @@ export const groupActivation = z.strictObject({
 });
 export const omsGetOrderDetailResult = adminCommerceOrderDetailResponseSchema.extend({
   order: adminCommerceOrderDetailResponseSchema.shape.order.extend({
+    activationPending: z.literal(true).optional(),
     activation: groupActivation.optional(),
     purchaseLines: purchaseLines.optional(),
     bundleComponents: z.array(z.strictObject({ lineKey: text, bundleLineKey: text, bundleCode: text, bundleIndex: count })).optional(),
@@ -338,6 +339,7 @@ export const recoveryPage = z.strictObject({
 });
 export const dunningListInput = z.strictObject({
   includeRecovery: z.boolean().optional(),
+  includePayment: z.boolean().optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
   locale,
@@ -353,6 +355,7 @@ export const dunningListResult = z.strictObject({
     attemptCount: minor.nullable(),
     automaticRetryLimit: count.optional(),
     retryEligible: z.boolean(),
+    originalPayment: z.strictObject({ orderId: uuid, amountMinor: minor, currency: bounded(3) }).optional(),
     updatedAt: date,
   })),
   totalCount: minor,
@@ -457,7 +460,20 @@ export const returnsListResult = z.strictObject({
   pageSize: count,
 });
 export const returnInspectInput = z.strictObject({ returnRef: guid, locale });
+const disposition = z.enum(['quarantine', 'write_off', 'restock']);
 export const returnInspectResult = returnContents.extend({
+  review: z.strictObject({
+    mode: z.enum(['full', 'partial', 'none']).nullable(),
+    approvedBy: guid.nullable(),
+    positions: z.array(z.strictObject({
+      orderItemId: guid, sourceOrdinal: count, paidQuantity: count, lineKey: nullableText, box: nullableText,
+      stock: z.strictObject({ disposition, movement: z.enum(['confirmed', 'pending', 'unknown']) }).nullable(),
+    })),
+    refunds: orderRefunds,
+    balance: refundBalance.nullable(),
+    decision: z.enum(['none', 'awaiting_receipt', 'request_remaining', 'review', 'settled']),
+    finance: z.strictObject({ reference: bounded(70), ownerId: guid.nullable(), dueAt: date.nullable() }).nullable(),
+  }).optional(),
   returnRequestId: uuid,
   orderId: uuid,
   status: text,
@@ -480,7 +496,6 @@ export const returnRecordReceiptResult = z.strictObject({
   status: z.literal('approved'),
   receivedAt: date,
 });
-const disposition = z.enum(['quarantine', 'write_off', 'restock']);
 export const returnDecideStockInput = z.strictObject({ returnRef: guid, orderItemId: guid, disposition, locale });
 export const returnDecideStockResult = z.strictObject({ returnRequestId: uuid, orderItemId: uuid, quantity: count, disposition });
 export const returnIssueRefundInput = z.strictObject({
@@ -591,7 +606,7 @@ export const catalogStockListResult = z.strictObject({
     updatedAt: date.nullable(),
   })),
 });
-export const systemDiagnosticsInput = z.strictObject({ locale });
+export const systemDiagnosticsInput = z.strictObject({ locale, expectedPrincipalId: uuid.optional() });
 export const systemDiagnosticsResult = z.strictObject({
   checkedAt: date,
   pendingOutboxCount: minor,
@@ -606,19 +621,47 @@ export const systemDiagnosticsResult = z.strictObject({
   }),
 });
 
+const assignmentDate = date.transform(value => new Date(value).toISOString());
+const assignmentAction = z.enum(['claim', 'transfer', 'accept', 'extend']);
+export const exceptionAssignResult = z.strictObject({ reference: bounded(70), occurrenceId: guid, revision: count });
+export const exceptionAssignInput = z.strictObject({
+  reference: bounded(70), occurrenceId: guid, expectedRevision: count, action: assignmentAction,
+  recipientId: guid.optional(), dueAt: date.optional(), reason: bounded(200).optional(),
+}).refine(value =>
+  (value.action === 'transfer') === (value.recipientId !== undefined) &&
+  (value.action === 'extend') === (value.dueAt !== undefined) &&
+  (value.action === 'extend') === (value.reason !== undefined));
+const assignment = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('unknown'), reason: z.enum(['unavailable', 'pending', 'continuity']) }),
+  z.strictObject({
+    status: z.literal('assigned'), occurrenceId: guid, revision: count, ownerId: guid, proposedId: guid.nullable(),
+    claimed: z.boolean(), originalDueAt: assignmentDate, dueAt: assignmentDate, ageUnknown: z.boolean(), escalated: z.boolean(),
+    history: z.array(z.strictObject({
+      revision: count, action: z.enum(['open', ...assignmentAction.options, 'escalate']), at: assignmentDate,
+      actorId: guid.nullable(), ownerId: guid, proposedId: guid.nullable(), reason: text.nullable(),
+    })).max(10),
+  }),
+]);
 const exceptionCursor = z.strictObject({ dueAt: date, reference: bounded(70) });
 export const exceptionsInput = z.strictObject({
   scope: z.strictObject({ kind: z.enum(['order', 'customer', 'subscription']), id: guid }).optional(),
   after: exceptionCursor.optional(),
+  dueThrough: date.optional(),
   limit: count.max(50).optional(),
 });
 export const exceptionsResult = z.strictObject({
+  staff: z.strictObject({
+    actorId: guid, leadId: guid, supervisorId: guid,
+    members: z.array(z.strictObject({ principalId: guid, email: text })).max(200),
+  }).optional(),
   items: z.array(exceptionCursor.extend({
+    evidenceAt: date,
     kind: z.enum(['payment', 'net_review', 'activation', 'delivery', 'stock', 'hold', 'refund', 'document']),
     orderId: guid.nullable(), customerId: guid.nullable(), subscriptionId: guid.nullable(),
     team: z.enum(['payments', 'subscriptions', 'fulfillment', 'accounting']),
     priority: z.enum(['P1', 'P2']),
     action: z.enum(['inspect_order', 'inspect_customer']),
+    assignment: assignment.optional(),
   })).max(50),
   next: exceptionCursor.nullable(),
 });

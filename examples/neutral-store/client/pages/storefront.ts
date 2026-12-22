@@ -4,7 +4,7 @@ import { isQuoteRefusalCode, quoteCopy, quoteRefusalCopy } from '../../owned/quo
 import { quantityChoices } from '../../shared/subscription-offer.ts';
 import type { PageContext } from '../context.ts';
 import type { Cart, CheckoutSelection, OfferIssue, OfferResult } from '../../shared/offer.ts';
-import { addBundle, addProduct, bundleCards, bundleSlots, editableCart, lineProductLabel, selectionLineLabel, lineActions, lineCadence, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan } from '../../shared/cart-draft.ts';
+import { addBundle, addProduct, bundleCards, bundleChoices, bundleSlots, editableCart, lineProductLabel, selectionLineLabel, lineActions, lineCadence, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan } from '../../shared/cart-draft.ts';
 import { bindCatalogueOffers, emptyCart, validateCart, validateCheckoutCart } from '../../shared/offer.ts';
 import { nativeUnitPrice, refreshLiveQuote, clearLiveQuote } from '../live-quote.ts';
 import { isPolish, productPath, routes } from '../../shared/routes.ts';
@@ -59,15 +59,24 @@ export function catalogPage(context: PageContext): HTMLElement {
 function bundleCard(context: PageContext, card: ReturnType<typeof bundleCards>[number]) {
   const { config, locale, catalogueProducts } = context;
   const title = card.title[locale];
+  const limits = 'groups' in card.contents ? card.contents.limits : undefined;
+  function label(sku: string) {
+    const name = lineProductLabel(catalogueProducts, sku, locale);
+    return limits ? `${name} · ${isPolish(locale) ? 'maks.' : 'max.'} ${limits[sku]}` : name;
+  }
   const slots = bundleSlots(card).map((allowed, index) => el('select', {
     'aria-label': `${title} · ${index + 1}`, 'data-bundle-slot': index,
-  }, ...allowed.map(sku => el('option', { value: sku }, lineProductLabel(catalogueProducts, sku, locale)))));
+  }, ...allowed.map(sku => el('option', { value: sku }, label(sku)))));
   const mode = el('select', { 'aria-label': context.t('purchaseMode') },
     ...card.permittedPurchaseModes.map(value => el('option', { value }, purchaseLabel(value, locale))));
   const output = el('div', { role: 'status' });
   const add = button(context.t('buy'), () => {
     const selected = card.permittedPurchaseModes[mode.selectedIndex];
-    const cart = selected && addBundle(config, context.getCart(), card, selected, slots.map(slot => slot.value));
+    const values = slots.map(slot => slot.value);
+    const excess = limits && bundleChoices(values).find(item => item.quantity > (limits[item.sku] ?? 0));
+    if (excess) return output.replaceChildren(el('p', {}, label(excess.sku), ' · ',
+      isPolish(locale) ? 'Wybierz inny produkt w jednym z pól.' : 'Choose another product in one of the slots.'));
+    const cart = selected && addBundle(config, context.getCart(), card, selected, values);
     if (!cart) return output.replaceChildren(el('p', {}, context.t('cart_invalid')));
     const result = validateCheckoutCart(config, cart, catalogueProducts, 'bundle_only');
     if (!result.ok && result.issues.some(issue => issue.code !== 'minimum_units')) {

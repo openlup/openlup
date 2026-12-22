@@ -43,7 +43,39 @@ export function editorQuotePorts(db: SubscriptionQueryExecutor, config: StoreCon
       return { coreLines,constraint: { ...constraint,data: { ...constraint.data,value: lever.value } } };
     },
   };
-  return { quoteCatalogReadPort,quotePort,constraintMapper,compositionRulesPort,admitSubscriptionTerms: starterTermsAdmission(db,config,'classic') };
+  const admit = starterTermsAdmission(db, config, 'classic');
+  // The editor recomputes these facts for fresh saves after the receipt lookup.
+  const admitSubscriptionTerms: SubscriptionTermsAdmission = async terms => {
+    await admit(terms);
+    // Installed availability excludes protected renewals. Keeping or reducing
+    // an existing quantity needs no extra units from that pool.
+    const held = await db.query(`SELECT variant_id, sum(quantity) AS units FROM public.subscription_lines
+      WHERE subscription_id=$1 GROUP BY variant_id`, [terms.subscriptionId]);
+    const prior = new Map(held.rows.map(row => [String(row.variant_id), Number(row.units)]));
+    const demand = new Map<string, number>();
+    for (const line of [...terms.base, ...terms.addons]) {
+      const increase = line.qty - (prior.get(line.variantId) ?? 0);
+      if (increase > 0) demand.set(line.sku, increase);
+    }
+    if (!demand.size) return;
+    const sourceKey = `starter-demo:${config.id}`, skus = [...demand.keys()];
+    // Match the allocator's lock order. Availability needs a new statement
+    // snapshot after waiting for another agreement to commit its demand.
+    const locked = await db.query(`SELECT sku FROM public.fulfillment_stock_current
+      WHERE source_key=$1 AND sku=ANY($2::text[])
+        AND current_setting('transaction_isolation') IN ('read committed','read uncommitted')
+      ORDER BY sku FOR UPDATE`, [sourceKey, skus]);
+    if (locked.rows.length !== skus.length) throw new Error('subscription_edit_inventory_unavailable');
+    const stock = await createPostgresStockAvailability(db, {
+      sourceKey, now: () => new Date().toISOString(),
+    }).readInstalled(skus);
+    for (const [sku, quantity] of demand) {
+      const reading = stock.get(sku);
+      if (!reading || reading.stale || (reading.availableForNewPurchases ?? 0) < quantity)
+        throw new Error('subscription_edit_inventory_unavailable');
+    }
+  };
+  return { quoteCatalogReadPort,quotePort,constraintMapper,compositionRulesPort,admitSubscriptionTerms };
 }
 
 /** A seeded synthetic profile is shared by this demonstration's owned customer subjects.

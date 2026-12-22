@@ -6,11 +6,12 @@ import { clearTimeout, setTimeout } from 'node:timers';
 import type { Pool } from 'pg';
 import { createPostgresStockAvailability } from '@openlup/platform/inventory';
 import { createPostgresCustomerSupportJourneyPort } from '@openlup/platform/account-support/postgres';
-import { createPostgresBundleCatalogStore, createPostgresBundleAdminWriteStore,
+import { BundleCatalogReadError, createPostgresBundleCatalogStore, createPostgresBundleAdminWriteStore,
   createPostgresCatalogDraftStoreV4, createCatalogDraftHandlerV4, createCatalogCandidateServiceWithPublication, CatalogCandidateError, BundleRpcError,
   buildCatalogReleaseDraftV3, evaluateBundleComposition, createPostgresCatalogPublicationCommands, createPostgresCatalogPublicationReads, nativeCatalogPublication,
   type CatalogHeadRef, type CatalogPublicationCommand, type CatalogPublicationFailure, type CatalogDraftPayloadV3, type CatalogProductTypeRef } from '@openlup/platform/catalog';
-import type { PgQueryExecutor, PostgresRoleFreeTransactionLane } from '@openlup/platform/data';
+import { reviewedBox } from './box-command.ts';
+import type { PgGatewayClient, PgQueryExecutor, PostgresRoleFreeTransactionLane } from '@openlup/platform/data';
 import { createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore,
   deriveSubscriptionUnitPrice } from '@openlup/platform/pricing';
 import { installationFinding } from '../shared/refusals.ts';
@@ -200,6 +201,7 @@ function publicationExample(type: CatalogProductTypeRef): CatalogDraftPayloadV3 
 export function composeOperatorCapabilities(input: {
   executor: PgQueryExecutor; connectionString: string; publication?: PublicationLane | undefined;
   customerSupportPool?: Pool;
+  boxCommands?: Pick<PostgresRoleFreeTransactionLane<PgGatewayClient>, 'run'>;
   asOperator?: OperatorTransaction;
   runtimeLane?: PublicationLane | undefined;
 }):
@@ -359,7 +361,9 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
   actions['operator.bundles'] = async (payload, context) => {
     if (!context.actor.operatorRef) return refused('operator_required');
     if (!catalogueSchemas.bundlesInput.safeParse(payload).success) return refused('starter_input_invalid');
-    return success(await catalog.listBundles({ status: 'all', limit: 30, offset: 0 }));
+    const versions = context.config.offer.bundleOffers?.flatMap(card => card.nativeVersions ?? []);
+    const page = await catalog.listBundles({ status: 'all', limit: 30, offset: 0 });
+    return success(versions?.length ? { ...page, allowedVersions: versions } : page);
   };
   actions['operator.bundle'] = async (payload, context) => {
     if (!context.actor.operatorRef) return refused('operator_required');
@@ -376,6 +380,13 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
     const request = parsed.data;
     const command = { code: request.bundleCode, mode: 'commit' as const, idempotencyKey: context.commandKey };
     try {
+      const family = context.config.offer.bundleOffers?.find(card => card.nativeVersions?.includes(request.bundleCode)
+        || (request.action === 'clone' && card.nativeVersions?.includes(request.newCode)));
+      if (family) {
+        if (!input.boxCommands) return refused('host_binding_required');
+        return await input.boxCommands.run(db => reviewedBox(db, context, request, family));
+      }
+      if (request.mode || request.action === 'set_choice') return refused('bundle_not_connected');
       let value;
       switch (request.action) {
         case 'create':
@@ -402,6 +413,7 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
       }
       return { ...success(value), ...(value.idempotent ? { replayed: true } : {}) };
     } catch (error) {
+      if (error instanceof BundleCatalogReadError) return refused('bundle_not_ready');
       if (error instanceof BundleRpcError) return refused(error.sqlstate === '42501' ? 'bundle_forbidden'
         : error.sqlstate === 'P0002' ? 'bundle_not_found' : error.sqlstate === 'P0001' ? 'bundle_rule_conflict' : 'bundle_write_failed');
       throw error;

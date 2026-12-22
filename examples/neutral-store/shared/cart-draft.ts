@@ -161,7 +161,8 @@ export function removeCartLine(config: StoreConfig, cart: CheckoutSelection, key
 
 export function bundleCards(config: StoreConfig): readonly BundleCard[] {
   if (config.offer.bundleSales === false || config.offer.purchaseSelectionVersion !== 2) return [];
-  const cards = config.offer.bundleOffers ?? [];
+  const configured = config.offer.bundleOffers ?? [];
+  const cards = configured.some(card => card.nativeVersions) ? configured.filter(card => !card.nativeVersions) : configured;
   if (config.purchase.taxBasis === 'tax_exclusive') {
     if (selectionRestriction(config, true, false)) return [];
     return cards.filter(card => card.permittedPurchaseModes.includes('subscription'))
@@ -174,8 +175,17 @@ export function bundleCards(config: StoreConfig): readonly BundleCard[] {
 
 /** Each select represents one slot. Equal SKUs become one choice with a quantity. */
 export function bundleSlots(card: BundleCard) {
-  return 'groups' in card.contents
-    ? card.contents.groups.flatMap(group => Array.from({ length: group.quantity }, () => group.skus)) : [];
+  if (!('groups' in card.contents)) return [];
+  const { groups, limits } = card.contents;
+  return groups.flatMap(({ quantity, skus }) => {
+    // Each select starts on its first option. Fill within each SKU's cap before defaulting to the next.
+    let index = 0, used = 0;
+    return Array.from({ length: quantity }, () => {
+      if (limits && used >= limits[skus[index]!]!) { index++; used = 0; }
+      used++;
+      return index ? [...skus.slice(index), ...skus.slice(0, index)] : skus;
+    });
+  });
 }
 
 export function bundleChoices(slots: readonly string[]) {

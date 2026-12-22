@@ -112,6 +112,7 @@ export const orderDetailResult = z.object({
     })).min(1),
     fulfillment: parcel.nullable(),
     parcels: z.array(parcel).optional(),
+    activationPending: z.literal(true).optional(),
     paidActivationGaps: z.array(z.object({ orderId: id, paidAt: nullableText })).optional(),
   }),
 });
@@ -308,7 +309,7 @@ const careFields = { ...careReference, careRevision: digest.optional(), reason: 
   // Legacy schedule attribution and ignored fields pass to the lifecycle owner unchanged.
   survey: z.unknown().optional(), saveOffer: z.unknown().optional(), pausePreset: z.unknown().optional(),
   newNextCycleAt: z.unknown().optional(), confirmedChargeTiming: z.unknown().optional() };
-export const lifecycleEnvelope = z.strictObject({ ...careFields, action: lifecycleAction, mode: z.unknown().optional() })
+export const lifecycleEnvelope = z.strictObject({ ...careFields, action: lifecycleAction, shipmentRequestId: uuid.optional(), mode: z.unknown().optional() })
   .refine(value => value.mode === undefined || value.action === 'set_pause_resume_date');
 export const pauseResumeDate = z.union([
   z.strictObject({ ...careReference, locale, action: z.literal('set_pause_resume_date'), mode: z.literal('set'),
@@ -318,7 +319,8 @@ export const pauseResumeDate = z.union([
 export const chargeTiming = z.literal(true);
 export const slideDate = text.refine(value => Number.isFinite(Date.parse(value)));
 export const lifecycleInput = z.union([pauseResumeDate,
-  z.strictObject({ ...careFields, action: z.literal('slide'), newNextCycleAt: slideDate }),
+  z.strictObject({ ...careFields, action: z.literal('slide'), newNextCycleAt: slideDate, shipmentRequestId: uuid.optional() })
+    .refine(value => !value.shipmentRequestId || !!value.careRevision && value.reason == null),
   z.strictObject({ ...careFields, action: z.literal('pause'), pausePreset: id }),
   z.strictObject({ ...careFields, action: z.enum(['order_now', 'reactivate']), confirmedChargeTiming: chargeTiming }),
   z.strictObject({ ...careFields, action: z.enum(['skip', 'resume', 'cancel']) }),

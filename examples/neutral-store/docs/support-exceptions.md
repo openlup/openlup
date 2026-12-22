@@ -5,21 +5,56 @@ on an order, customer or subscription to narrow the list. Use **All exceptions**
 to clear that filter. A failed read means availability is unknown. Refresh from
 the start after restoring access or resolving a case.
 
-Use the displayed reference as the external support ticket key. Check that
-ticket for an assignee before acting. Two operators see the same case and
-neither claims it by reading. Inspect the linked order or customer and use the
+By default, use the displayed reference as the external support ticket key.
+Check that ticket for an assignee before acting. If the ticket system fails,
+restore access there. Reading a case never claims it.
+
+Inspect the linked order or customer and use the
 source workflow with its own permission checks. Refresh after resolution.
 Stock waits and manual net renewal reviews can precede an order. Use the
 subscription ID on the customer record for these. Review tax and payment
 manually for net renewals. The queue never retries or moves money.
+
+## Hand off a case without an external ticket system
+
+Ask the database owner to configure a duty lead and a different supervisor
+under **Provision operator rosters** in
+`node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md`.
+Verify both administrators in [Diagnostics](customization.md#check-operator-access-and-stock).
+Have the scheduler run `./lifecycle care` for that same store. Wait for the
+first pass before assigning a newly detected case.
+
+1. Check the responsible operator and UTC deadline. The lead is responsible
+   until an active administrator selects **Claim**.
+2. As the owner, select a colleague by email and choose **Transfer**. Keep
+   working the case until the colleague opens it and selects **Accept**.
+3. Reopen the case. Verify the new owner, unchanged deadline and latest
+   entries in **History and original deadline UTC**. The supervisor alone
+   can set a later UTC deadline with a reason. Keep customer details out
+   of the reason. The original target stays visible.
+4. If a reply is lost, reopen the case and read ownership and history before
+   trying again. An unknown owner blocks assignment. Wait for the scheduled
+   check, ask the database owner to repair the roster or storage, or ask
+   the supervisor to verify a suspected reopening, as indicated on screen.
+
+For integration, read `operator.exceptionsList` again after each command.
+Use the case `reference`, `assignment.occurrenceId` and current
+`assignment.revision` as `expectedRevision` with `operator.exceptionsAssign`.
+Send `action` as `claim`, `transfer` with a `recipientId` from `staff.members`,
+`accept`, or `extend` with `dueAt` and `reason`. Keep the same idempotency key
+only for the identical command by the same administrator. After a stale
+revision, reload the case before deciding what to do. A command receipt
+identifies a revision. The current assignment may already have changed.
 
 ## Starter policy
 
 The PostgreSQL binding for `operator.exceptionsList` requires a current
 operator on every page. Send an optional `scope` with `kind` (order, customer
 or subscription) and UUID `id`. Pass the returned `next` as `after` with the
-same scope. The default limit is 25 and the maximum is 50. Pages are live,
-ordered by earliest due time and then reference. Restart after source changes.
+same scope and cutoff. The default limit is 25 and the maximum is 50.
+The live queue sorts by the effective deadline (`dueAt`) to the millisecond,
+then by case reference. It uses the current assignment deadline, including
+any extension, or the source target when the case has no assignment.
 The fixture host has no financial case history.
 
 The starter assigns a one-hour P1 target to open indeterminate payments,
@@ -29,12 +64,103 @@ waiting stock cases and failed document issuance, submission or delivery
 have a four-hour P2 target. These are illustrative elapsed-time targets in
 `host/support-exceptions.ts`. They use the source timestamp, including the
 latest record update when no failure timestamp exists. Updates can move a
-deadline. The queue groups activation gaps per order and failures per document.
-Each document deadline runs from the earliest current failure. The queue
+source target. The queue groups activation gaps per order and failures per document.
+The source target for each document runs from its earliest current failure. The queue
 uses the submission timestamp for a rejection (falling back to the document
 update), and the request or delivery row's update for a failed request or
-a failed or abandoned delivery. It stores no ticket history. Refund review
+a failed or abandoned delivery.
+
+An active subscription may still lack its renewal terms. The buyer and
+operator see that the original order is already paid. Do not collect again.
+Have a runtime operator run `./lifecycle activation-gaps` and match the order
+reference. A `renewal_attachment` gap needs separate authorization for
+`repair-activation` when offered. Otherwise escalate. For grouped purchases,
+check each interval and its refund hold in Orders. Refresh both views after
+reconciliation.
+
+Choose **Overdue only** to show work due through the time of the first
+read on your device. Each page keeps the same inclusive `dueThrough` cutoff
+until refresh. The source time and age at read describe the current evidence.
+They never prove resolution. Refresh from the start after an update, a
+changed roster or a handoff. A failed secondary read can prevent safe
+pagination. Restore access and refresh before assigning work.
+
+An empty list does not prove shipment or settlement. Open **Orders** to
+inspect a missing shipment. Open **Returns** to check a request and its
+receipt. Check stock with the warehouse and match the actual refund to the
+balance on the order. Reopen the linked exceptions to check remaining work.
+
+With a configured roster, use `assignment.dueAt` for the effective deadline
+and `assignment.originalDueAt` for the first target. Neither a source update
+nor a transfer resets the clock. Where the opening is unknown, the clock
+starts at detection and the panel flags the unknown prior age. Scheduled
+checks assign the case to the supervisor each time an owner loses access.
+Until that check, the queue shows ownership as unknown. When the current
+deadline passes, the scheduler escalates once, even if nobody claimed the
+case. An extension sets a new deadline that can trigger another escalation.
+The panel shows up to ten assignment history entries, newest first.
+
+Securing stock ends the current assignment. If the same subscription
+returns to waiting for stock, refresh after the next scheduled check.
+The previous transfer expires. The new occurrence uses the stock wait's
+original opening time and may already be overdue.
+
+Refund review
 reads `payment_order_refund_review_orders()`, which computes a refund balance
 only for orders with refund, dispute or held-group evidence. Activation gaps
 still check purchase-group links for each paid order, so measure read time on
 the store's volume before adopting the query.
+
+### Help with one future shipment
+
+Open an active subscription in the buyer account and expand **Get help with
+one shipment**. Choose the topic and keep the request ID. The request names
+one agreement and its scheduled date. It contains no new address or payment
+details. For an already paid order, start an address request from that order.
+
+In the staff support queue, find the request ID and verify the agreement
+and scheduled date. Decline the request or record a handoff while the
+shipment is still eligible. A handoff makes no change to products, dates,
+money or addresses. If the cycle has moved, review the new shipment with
+the buyer. Never use an agreement-wide edit to promise a one-off exception.
+
+For a date request staff can suggest a date when forwarding. In the account
+open **Review suggested date** on that shipment. Check the original cycle,
+new date and current agreement. Only buyer confirmation can reschedule the
+renewal. A suggestion for a different cycle cannot be applied to this one.
+Other topics remain requests for help.
+
+The buyer separately confirms supported changes in the account. Classic
+and sized line reviews show the original and proposed amounts, difference,
+effective cycle and edit deadline. The separate checkout bundle review
+shows the renewal date and totals. The editor checks the cycle and deadline again at
+confirmation. A quote made before this update can require a fresh review.
+A completed command keeps its original receipt. Additional classic units
+require current availability. An unchanged or reduced quantity does not
+consume extra availability. Use the existing order and agreement history
+to verify the result after refresh. A forwarded request alone is not proof
+of a change.
+
+### Match a received return to the order
+
+Open the return reference in Returns. Check the original paid position and
+quantity, including the box and line key when present. Record condition on
+receipt. Read stock disposition and movement from the warehouse binding.
+Without a matching read the movement stays unknown. Receiving an item does
+not authorize a payment or end the subscription.
+
+For a partial approval enter the amount in the order currency's minor units.
+Use the Finance reference, owner and deadline on the received case. Compare
+the approved lines, quantities and amount with payment evidence. Keep an
+unmatched or uncertain transfer open. When a discount splits one source line
+across paid items, a refund for part of that line cannot identify which
+item was returned. Finance keeps the case open and the store withholds the
+return-specific refund notice. The built-in payment action is limited
+to an eligible whole-order return on a supported rail outside renewal.
+A manual order status is never a payment receipt.
+
+Check tax reversal, correction document and delivery separately in the
+order tools. A settled balance does not prove document delivery. For buyer
+notices, open Communications, choose Order and enter the order UUID. Missing
+history leaves delivery unknown. Compare the buyer's order settlement after
+refresh. That balance covers the whole order, including refunds for other items.

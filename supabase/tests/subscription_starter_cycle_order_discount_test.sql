@@ -23,6 +23,10 @@
 -- Run via: npm run test:db:local (the guarded local database lane)
 
 BEGIN;
+
+-- This test inserts a synthetic cycle directly to verify order-level discount
+-- canonical-money guards, not delivery-alignment admission; isolate from seeded auto_align mode.
+UPDATE public.subscription_delivery_alignment_control SET mode = 'off' WHERE singleton;
 INSERT INTO public.commerce_settings (key,value_text,value_minor) VALUES
  ('settlement_currency','XTS',NULL),('settlement_region','ZZ',NULL),('min_product_payable_minor',NULL,1)
 ON CONFLICT (key) DO UPDATE SET value_text=EXCLUDED.value_text,value_minor=EXCLUDED.value_minor;

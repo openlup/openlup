@@ -80,8 +80,14 @@ export function appendBundleTaxNotice(context: Pick<PageContext, 'config' | 'loc
   }
 }
 
-export function currentPackage(context: PageContext, subscription: EditorSubscription) {
+export function currentPackage(context: PageContext, subscription: EditorSubscription, cutoff: string | null) {
   return el('section', {}, el('h2', {}, text(context, 'currentPackage')),
+    el('p', {}, isPolish(context.locale)
+      ? 'Zmieniasz kolejne odnowienia tej subskrypcji. Opłacone zamówienia pozostaną bez zmian.'
+      : 'You are changing future renewals of this subscription. Paid orders stay unchanged.'),
+    cutoff && el('p', { 'data-edit-cutoff': '' },
+      isPolish(context.locale) ? 'Termin zmiany bieżącego cyklu ' : 'Current cycle edit deadline ',
+      el('time', { datetime: cutoff }, cutoff)),
     el('ul', {}, ...subscription.lines.map(line => el('li', {}, `${line.qty} × ${line.title ?? line.sku ?? line.variantId}`))),
     el('p', {}, text(context, 'everyDays', { days: subscription.cadenceDays })));
 }

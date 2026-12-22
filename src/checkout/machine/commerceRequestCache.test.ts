@@ -34,4 +34,21 @@ describe("createRequestCache", () => {
     );
     expect(requestCacheKey({ cadenceDays: 21 })).not.toBe(requestCacheKey({ cadenceDays: 14 }));
   });
+
+  const sharedCache = createRequestCache<string>();
+
+  it("populates a module-scoped cache that setup clears before the next test (case A)", () => {
+    expect(sharedCache.get("k")).toBeUndefined();
+    sharedCache.set("k", "leaked-a");
+    expect(sharedCache.get("k")).toBe("leaked-a");
+  });
+
+  it("clears module-scoped caches between cases via the lazy global hook (case B)", () => {
+    expect(sharedCache.get("k")).toBeUndefined();
+    sharedCache.set("k", "populated-b");
+    const clearers = (globalThis as Record<PropertyKey, unknown>)[Symbol.for("openlup.clearAllRequestCaches")];
+    expect(clearers).toBeInstanceOf(Set);
+    for (const clear of clearers as Set<() => void>) clear();
+    expect(sharedCache.get("k")).toBeUndefined();
+  });
 });

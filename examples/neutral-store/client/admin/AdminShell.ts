@@ -35,6 +35,13 @@ type AdminTabId =
 
 type WorkspaceMeta = OperationValue<'operator.workspaceMetadata'>;
 
+function initialTab(): AdminTabId {
+  const query = new URLSearchParams(location.search);
+  if (query.has('exceptions')) return 'exceptions';
+  if (query.has('return') || query.has('returns')) return 'returns';
+  return adminTarget('customer') ? 'customers' : 'orders';
+}
+
 export function AdminShell({
   locale,
   config,
@@ -45,7 +52,7 @@ export function AdminShell({
   readonly extensions?: AdminWorkspaceExtensions;
 }) {
   const [meta, setMeta] = useState<WorkspaceMeta | 'loading' | 'sign-in' | 'error'>('loading');
-  const [tab, setTab] = useState<AdminTabId>(() => new URLSearchParams(location.search).has('exceptions') ? 'exceptions' : adminTarget('customer') ? 'customers' : 'orders');
+  const [tab, setTab] = useState<AdminTabId>(initialTab);
 
   const refreshMetadata = useCallback(async (signal?: AbortSignal) => {
     const res = await callAdminOp('operator.workspaceMetadata', { locale }, { ...(signal ? { signal } : {}) });
@@ -90,7 +97,7 @@ export function AdminShell({
     ...(extensions.customTabs ?? []).map(ext => ({ id: `ext:${ext.id}` as AdminTabId, label: ext.label, visible: true })),
   ];
 
-  const onUnauthorized = () => { setTab('orders'); setMeta('sign-in'); };
+  const onUnauthorized = () => { setTab(initialTab()); setMeta('sign-in'); };
   const customExt = tab.startsWith('ext:') ? (extensions.customTabs ?? []).find(e => `ext:${e.id}` === tab) : undefined;
 
   return h('div', { 'data-testid': 'admin-workspace-shell' },
@@ -108,20 +115,22 @@ export function AdminShell({
         onClick: () => { if (item.id !== tab) clearAdminTarget(); setTab(item.id); },
       }, item.label)),
     ),
-    tab === 'exceptions' ? h(ExceptionsView, { locale, onUnauthorized }) : null,
+    tab === 'exceptions' ? h(ExceptionsView, { locale, onUnauthorized, canViewReturns: meta.capabilities.returns }) : null,
     tab === 'orders' ? h(OrdersView, { locale, orderControls: config.orderControls, extensions, onUnauthorized }) : null,
     tab === 'customers' ? h(CustomersView, { locale, extensions, onUnauthorized }) : null,
     tab === 'dunning' ? h(DunningView, { locale, onUnauthorized, canRetry: meta.capabilities.dunningRetry }) : null,
     tab === 'staff' ? h(StaffAccessView, { locale, onUnauthorized, canInvite: meta.capabilities.adminInvite,
       canRemove: meta.capabilities.adminRemove, principalId: meta.operator.principalId }) : null,
-    tab === 'returns' ? h(ReturnsView, { locale, onUnauthorized, canDecideStock: meta.capabilities.returnDecideStock, canRefund: meta.capabilities.returnIssueRefund }) : null,
+    tab === 'returns' && !meta.capabilities.returns
+      ? h('p', { role: 'alert' }, (locale as string) === 'pl' ? 'Zwroty są niedostępne.' : 'Returns are unavailable.') : null,
+    tab === 'returns' && meta.capabilities.returns ? h(ReturnsView, { locale, onUnauthorized, canDecideStock: meta.capabilities.returnDecideStock, canRefund: meta.capabilities.returnIssueRefund }) : null,
     tab === 'communications' ? h(CommunicationsView, { locale, onUnauthorized }) : null,
     tab === 'privacy' ? h(PrivacyDsarView, { locale, onUnauthorized, canApprove: meta.capabilities.privacyApproveExport,
       canErase: meta.capabilities.privacyExecuteErasure }) : null,
     tab === 'settings' ? h(SettingsAndStockView, { locale, onUnauthorized }) : null,
     tab === 'diagnostics' ? h(DiagnosticsAndActionsView, {
       locale,
-      storeAdminActions: meta.storeAdminActions,
+      workspace: meta,
       extensions,
       onUnauthorized,
     }) : null,

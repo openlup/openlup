@@ -104,6 +104,7 @@ export interface ApplicationBindings {
   authHandlers?: HostAuthHandlers;
   actions: Partial<Record<ManagedOperation, ActionBinding>>;
   resolveCatalogue?: ReturnType<typeof composeCatalogueStorefront>['resolveCatalogue'];
+  resolveBundleCards?(config: StoreConfig): Promise<StoreConfig>;
   readAvailability?(config: StoreConfig, sku: string): Promise<number | null>;
   authenticate: ((request: IncomingMessage) => Promise<VerifiedActor>) & {
     /** Specific to the native authenticator and its actor-independent catalogue binding. */
@@ -371,6 +372,9 @@ export async function dispatchAction(
         recurringRevisions: result.recurringRevisions, quoteProducts: result.value.products };
       if (operation === 'offer.validate') input = { ...input, cart: preCheck.selection ?? preCheck.cart };
     }
+    if (bindings.resolveBundleCards && preCheck.selection?.lines.some(line => line.bundle)) {
+      context = { ...context, config: await bindings.resolveBundleCards(context.config) };
+    }
     if (preCheck.cart.mode === 'subscription' && context.config.purchase.taxBasis === 'tax_exclusive') {
       try {
         assertGovernedSubscriptionOffer({
@@ -407,6 +411,10 @@ export async function dispatchAction(
     const invalid = validateActionInput(operation, originalInput);
     if (invalid) return invalid;
   }
+  // Another tab may have switched the session since the workspace read.
+  if (operation === 'operator.systemDiagnostics' && typeof input.expectedPrincipalId === 'string'
+    && input.expectedPrincipalId.toLowerCase() !== context.actor.operatorRef?.toLowerCase())
+    return { ok: false, code: 'operator_required' };
   if (!action && operation === 'offer.validate') {
     const result = evaluateOffer(context.config, input.cart);
     return result.ok ? { ok: true, value: result.quote } : { ok: false, code: result.issues[0]!.code };

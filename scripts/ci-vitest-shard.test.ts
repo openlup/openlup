@@ -118,16 +118,27 @@ describe("ci-vitest-shard", () => {
       "install-packages\tTest\t✓ test/factory.test.ts (15 tests) 30ms",
       "✓ |package| test/adapter.test.ts (1 test) 20ms",
       "✓ dom src/components/example.test.tsx (8 tests) 1168ms",
+      "✓ unit-pure src/lib/example.test.ts (3 tests) 15ms",
+      "✓ |node-isolated| src/lib/formStore.test.ts (2 tests) 40ms",
       "✓ node scripts/example.test.ts (2 tests) 50ms",
       "✓ |node-forks| scripts/preflight.test.ts (10 tests) 900ms",
       "✓ scripts/legacy.test.ts (1 test) 10ms",
     ].join("\n");
-    const files = new Set(["src/components/example.test.tsx", "scripts/example.test.ts", "scripts/preflight.test.ts", "scripts/legacy.test.ts"]);
+    const files = new Set([
+      "src/components/example.test.tsx",
+      "src/lib/example.test.ts",
+      "src/lib/formStore.test.ts",
+      "scripts/example.test.ts",
+      "scripts/preflight.test.ts",
+      "scripts/legacy.test.ts",
+    ]);
     const manifest = { defaultDurationMs: 18, durationsMs: {} };
     const { measured, weights } = refreshShardWeights(log, manifest, files);
-    expect(measured).toBe(4);
+    expect(measured).toBe(6);
     expect(weights.durationsMs).toEqual({
       [digestKeyForPath("src/components/example.test.tsx")]: 1168,
+      [digestKeyForPath("src/lib/example.test.ts")]: 15,
+      [digestKeyForPath("src/lib/formStore.test.ts")]: 40,
       [digestKeyForPath("scripts/example.test.ts")]: 50,
       [digestKeyForPath("scripts/preflight.test.ts")]: 900,
       [digestKeyForPath("scripts/legacy.test.ts")]: 10,

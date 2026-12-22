@@ -1,5 +1,6 @@
+import { boxEditor } from './box-editor.ts';
 import { productDraft } from './product-draft.ts';
-import { actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier } from '../api.ts';
+import { actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, isOperationValue } from '../api.ts';
 import type { PageContext } from '../context.ts';
 import type { Operation } from '../../shared/api.ts';
 import type { CopyKey } from '../../owned/copy.ts';
@@ -147,7 +148,7 @@ function returnActions(context: PageContext): HTMLElement {
     el('p', {}, context.t('returnIntentBody')),
     ...(['operator.returnApprove', 'operator.returnReject'] as const).map(operation => actionForm(context, {
       operation, submit: operation === 'operator.returnApprove' ? 'approveReturn' : 'rejectReturn',
-      fields: [{ name: 'returnRef', label: 'returnRef', value: context.query.get('return') ?? '' }, { name: 'note', label: 'note', type: 'textarea', required: false },
+      fields: [{ name: 'returnRef', label: 'returnRef' }, { name: 'note', label: 'note', type: 'textarea', required: false },
         ...(operation === 'operator.returnApprove' ? [
           { name: 'refundMode', label: 'refundMode', type: 'select', options: [
             { value: 'full', text: context.t('refundFull') }, { value: 'partial', text: context.t('refundPartial') },
@@ -173,9 +174,19 @@ function bundleActions(context: PageContext): HTMLElement {
     operation: 'operator.bundleCommand', title: label, submit: label,
     fields: [{ name: 'bundleCode', label: 'bundleCode' }, ...fields], input: () => ({ action }),
   });
+  let editor: HTMLElement | null = null;
+  const list = readPanel(context, 'bundles', 'operator.bundles', {}, value => {
+    if (!isOperationValue('operator.bundles', value) || !value.allowedVersions?.length) {
+      editor?.remove();
+      editor = null;
+    } else if (!editor) {
+      editor = boxEditor(context);
+      if (editor) list.after(editor);
+    }
+  });
   return el('section', { id: 'catalogue', class: 'panel' }, el('h2', {}, context.t('bundles')),
     bundleOfferStatus(context),
-    readPanel(context, 'bundles', 'operator.bundles'),
+    list,
     actionForm(context, {
       operation: 'operator.bundle', submit: 'read', fields: [{ name: 'bundleCode', label: 'bundleCode' }],
     }),
