@@ -1,8 +1,9 @@
 -- Reuse capture attribution. A successful provider status alone cannot prove
 -- the buyer, the applied result, or the absence of another monetary effect.
 CREATE FUNCTION public.catalog_price_setup_provider_capture_verified(p_order uuid)
-RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT EXISTS (
+RETURNS boolean LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  RETURN EXISTS (
     SELECT FROM public.payment_read_capture_time(p_order,NULL) c
     JOIN public.commerce_orders o ON o.id = c.order_id
     JOIN public.commerce_settlement_intents i ON i.id = c.intent_id AND i.order_id = o.id
@@ -48,6 +49,7 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalo
           OR (x.provider = a.provider AND x.provider_payment_id = a.provider_attempt_id))
       )
   );
+END;
 $$;
 
 REVOKE ALL ON FUNCTION public.catalog_price_setup_provider_capture_verified(uuid) FROM PUBLIC;
