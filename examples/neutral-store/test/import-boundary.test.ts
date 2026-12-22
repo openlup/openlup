@@ -300,7 +300,8 @@ test('starter test discovery leaves the owned client and recipe suites to their 
       assert.match(run.stdout, /managed witness/u);
     }
     await rm(resolve(target, 'test'), { recursive: true });
-    for (const options of [[], ['--test-name-pattern=witness']]) {
+    // An option that Node would refuse shows that Node does not start.
+    for (const options of [[], ['--test-name-pattern=witness'], ['--no-such-option']]) {
       const empty = discover(...options);
       assert.equal(empty.status, 0, empty.stderr + empty.stdout);
       assert.match(empty.stdout, /No application tests found/u);
