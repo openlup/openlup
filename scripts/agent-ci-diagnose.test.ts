@@ -223,4 +223,105 @@ describe('agent-ci-diagnose', () => {
     expect(formatted).toContain('Excerpt:');
     expect(formatted).toContain('Error: restore checksum mismatch');
   });
+
+  it('does not let stale cancelled no-step siblings swallow real failures or merge-group cancellations', () => {
+    const realFailure = diagnoseCiRun({
+      databaseId: 401,
+      createdAt: STALE_CREATED_AT,
+      status: 'completed',
+      conclusion: 'failure',
+      jobs: [
+        { databaseId: 411, name: 'test-full-shard (1/10)', status: 'completed', conclusion: 'failure', log: 'AssertionError: expected true to be false' },
+        { databaseId: 412, name: 'native-review', status: 'completed', conclusion: 'cancelled', steps: [] },
+      ],
+    }, NOW_MS);
+    expect(realFailure.classification).toBe('deterministic_failure');
+    expect(realFailure.job?.name).toBe('test-full-shard (1/10)');
+
+    const mergeGroupCancelled = diagnoseCiRun({
+      databaseId: 402,
+      event: 'merge_group',
+      createdAt: STALE_CREATED_AT,
+      status: 'completed',
+      conclusion: 'cancelled',
+      jobs: [{ databaseId: 413, name: 'test', status: 'completed', conclusion: 'cancelled', steps: [] }],
+    }, NOW_MS);
+    expect(mergeGroupCancelled.classification).toBe('merge_queue_collateral_cancelled');
+
+    const receiptWithCancelledSibling = diagnoseCiRun({
+      databaseId: 403,
+      prNumber: 1842,
+      createdAt: STALE_CREATED_AT,
+      status: 'completed',
+      conclusion: 'failure',
+      jobs: [
+        { databaseId: 414, name: 'native-review', status: 'completed', conclusion: 'failure', exitCode: 78 },
+        { databaseId: 415, name: 'install-proof', status: 'completed', conclusion: 'cancelled', steps: [] },
+      ],
+    }, NOW_MS);
+    expect(receiptWithCancelledSibling.classification).toBe('awaiting_review_receipt');
+    expect(receiptWithCancelledSibling.job?.name).toBe('native-review');
+
+    const queuedByName = diagnoseCiRun({
+      databaseId: 404,
+      createdAt: STALE_CREATED_AT,
+      status: 'queued',
+      conclusion: null,
+      jobs: [
+        { id: 416, name: 'typecheck', status: 'in_progress', steps: [{ name: 'install' }] },
+        { id: 417, name: 'test-full-shard (2/10)', status: 'queued', steps: [] },
+      ],
+    }, NOW_MS);
+    expect(queuedByName.classification).toBe('github_actions_runner_queue_stuck');
+    expect(queuedByName.job?.name).toBe('test-full-shard (2/10)');
+  });
+
+  it('prevents flaky_test_recovered false greens and handles unsorted attempts and multi-failures', () => {
+    const mixedFailure = diagnoseCiRun({
+      databaseId: 501,
+      status: 'completed',
+      conclusion: 'failure',
+      jobs: [
+        { databaseId: 511, name: 'blob-s3', runAttempt: 1, status: 'completed', conclusion: 'failure' },
+        { databaseId: 512, name: 'blob-s3', runAttempt: 2, status: 'completed', conclusion: 'success' },
+        { databaseId: 513, name: 'typecheck', runAttempt: 1, status: 'completed', conclusion: 'failure', log: 'TS2322: mismatch' },
+      ],
+    }, NOW_MS);
+    expect(mixedFailure.classification).toBe('deterministic_failure');
+    expect(mixedFailure.job?.name).toBe('typecheck');
+
+    const unsortedRecovered = diagnoseCiRun({
+      databaseId: 502,
+      status: 'completed',
+      conclusion: 'success',
+      attempts: [{ attempt: 2, conclusion: 'success' }, { attempt: 1, conclusion: 'failure' }],
+      jobs: [{ databaseId: 514, name: 'test-full-shard (3/10)', status: 'completed', conclusion: 'success' }],
+    }, NOW_MS);
+    expect(unsortedRecovered.classification).toBe('flaky_test_recovered');
+
+    const multiFailure = diagnoseCiRun({
+      databaseId: 503,
+      status: 'completed',
+      conclusion: 'failure',
+      jobs: [
+        { databaseId: 515, name: 'native-review', status: 'completed', conclusion: 'failure', exitCode: 78 },
+        { databaseId: 516, name: 'typecheck', status: 'completed', conclusion: 'failure', log: 'TS2345: wrong argument' },
+      ],
+    }, NOW_MS);
+    expect(multiFailure.classification).toBe('deterministic_failure');
+    expect(multiFailure.job?.name).toBe('typecheck');
+  });
+
+  it('fails closed on invalid --run values and non-object --offline JSON', () => {
+    for (const badRun of ['0', '-1', 'abc', '12abc', '01']) {
+      const res = runCli([`--run=${badRun}`]);
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain('Run ID must be a positive integer');
+    }
+    for (const badJson of ['null', '[]', '"hello"', '42', 'true']) {
+      const res = runCli(['--offline'], badJson);
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain('Offline input must be a JSON object');
+    }
+  });
 });

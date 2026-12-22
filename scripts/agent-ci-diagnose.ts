@@ -56,6 +56,7 @@ export interface CiRunInput extends Record<string, unknown> {
   conclusion?: string | null;
   runAttempt?: number;
   run_attempt?: number;
+  attempt?: number;
   removalReason?: string;
   superseded?: boolean;
   jobs?: CiJobInput[];
@@ -112,33 +113,53 @@ export function extractFailureExcerpt(rawLog: string, maxLines = MAX_EXCERPT_LIN
   return lines.slice(start, start + cap);
 }
 
-function pickFailingJob(jobs: CiJobInput[]): CiJobInput | null {
-  return jobs.find((job) => job.conclusion === 'failure' || job.conclusion === 'timed_out')
-    ?? jobs.find((job) => job.conclusion === 'cancelled')
-    ?? jobs[0]
-    ?? null;
+function isFailureConclusion(item: { conclusion?: string | null }): boolean {
+  return item.conclusion === 'failure' || item.conclusion === 'timed_out';
 }
 
-function hasRecoveredRetry(run: CiRunInput, jobs: CiJobInput[], logText: string): boolean {
+function jobAttempt(job: CiJobInput): number {
+  return job.runAttempt ?? job.run_attempt ?? 1;
+}
+
+function getLatestJobs(jobs: CiJobInput[]): CiJobInput[] {
+  const byName = new Map<string, CiJobInput>();
+  const unnamed: CiJobInput[] = [];
+  for (const job of jobs) {
+    if (typeof job.name !== 'string' || job.name.length === 0) {
+      unnamed.push(job);
+      continue;
+    }
+    const prev = byName.get(job.name);
+    if (!prev || jobAttempt(job) >= jobAttempt(prev)) byName.set(job.name, job);
+  }
+  return [...byName.values(), ...unnamed];
+}
+
+function isAwaitingReceiptJob(job: CiJobInput): boolean {
+  return job.name === 'native-review' && (job.exitCode === EXIT_AWAITING_RECEIPT || AWAITING_RECEIPT_PATTERN.test(job.log ?? ''));
+}
+
+function pickFailingJob(latestJobs: CiJobInput[]): CiJobInput | null {
+  const failing = latestJobs.filter(isFailureConclusion);
+  return failing.find((job) => !isAwaitingReceiptJob(job)) ?? failing[0] ?? latestJobs.find((job) => job.conclusion === 'cancelled') ?? latestJobs[0] ?? null;
+}
+
+function hasRecoveredRetry(run: CiRunInput, jobs: CiJobInput[], activeFailingJobs: CiJobInput[], logText: string): boolean {
+  if (activeFailingJobs.length > 0 || (run.conclusion != null && run.conclusion !== 'success')) return false;
   const attempts = Array.isArray(run.attempts) ? run.attempts : [];
   if (attempts.length >= 2) {
-    const latest = [...attempts].sort((a, b) => a.attempt - b.attempt).at(-1);
-    const hadFailure = attempts.slice(0, -1).some((entry) => entry.conclusion === 'failure' || entry.conclusion === 'timed_out');
-    if (hadFailure && latest?.conclusion === 'success') return true;
+    const sorted = [...attempts].sort((a, b) => a.attempt - b.attempt);
+    if (sorted.slice(0, -1).some(isFailureConclusion) && sorted.at(-1)?.conclusion === 'success') return true;
   }
   const byName = new Map<string, CiJobInput[]>();
   for (const job of jobs) {
-    if (typeof job.name !== 'string') continue;
-    const list = byName.get(job.name) ?? [];
-    list.push(job);
-    byName.set(job.name, list);
+    if (typeof job.name !== 'string' || job.name.length === 0) continue;
+    byName.set(job.name, [...(byName.get(job.name) ?? []), job]);
   }
   for (const group of byName.values()) {
     if (group.length < 2) continue;
-    const ordered = [...group].sort((a, b) => (a.runAttempt ?? a.run_attempt ?? 1) - (b.runAttempt ?? b.run_attempt ?? 1));
-    const latest = ordered.at(-1);
-    const priorFailed = ordered.slice(0, -1).some((job) => job.conclusion === 'failure' || job.conclusion === 'timed_out');
-    if (priorFailed && latest?.conclusion === 'success') return true;
+    const ordered = [...group].sort((a, b) => jobAttempt(a) - jobAttempt(b));
+    if (ordered.slice(0, -1).some(isFailureConclusion) && ordered.at(-1)?.conclusion === 'success') return true;
   }
   return run.conclusion === 'success' && RETRY_RECOVERED_PATTERN.test(logText);
 }
@@ -208,7 +229,9 @@ function buildDiagnosis(
 
 export function diagnoseCiRun(run: CiRunInput, nowMs = Date.now()): CiDiagnosis {
   const jobs = Array.isArray(run.jobs) ? run.jobs : [];
-  const failingJob = pickFailingJob(jobs);
+  const latestJobs = getLatestJobs(jobs);
+  const activeFailingJobs = latestJobs.filter(isFailureConclusion);
+  const failingJob = pickFailingJob(latestJobs);
   const rawLog = [failingJob?.log, run.log].filter((part): part is string => typeof part === 'string' && part.length > 0).join('\n');
   const isMergeGroup = run.event === 'merge_group' || (typeof run.headBranch === 'string' && run.headBranch.startsWith('gh-readonly-queue/'));
   const explicitCollateral = isMergeGroup
@@ -224,14 +247,32 @@ export function diagnoseCiRun(run: CiRunInput, nowMs = Date.now()): CiDiagnosis 
     );
   }
 
-  const queued = classifyQueuedRun(run, nowMs);
+  if (isMergeGroup && (run.conclusion === 'cancelled' || failingJob?.conclusion === 'cancelled') && activeFailingJobs.length === 0) {
+    return buildDiagnosis(
+      run, failingJob, 'merge_queue_collateral_cancelled',
+      'The merge-group run was cancelled while queued in GitHub merge queue.',
+      'Verify whether an earlier queue group evicted or superseded this group before re-arming.',
+      rawLog,
+    );
+  }
+
+  const queued = activeFailingJobs.length === 0 && !isFailureConclusion(run)
+    ? classifyQueuedRun(run, nowMs)
+    : null;
   if (queued) {
-    const queuedJob = jobs.find((item) => (item.databaseId ?? item.id) === queued.job.id) ?? failingJob;
+    const queuedJob = (queued.job.id !== undefined
+      ? jobs.find((item) => (item.databaseId ?? item.id) === queued.job.id)
+      : undefined)
+      ?? (typeof queued.job.name === 'string' && queued.job.name.length > 0
+        ? jobs.find((item) => item.name === queued.job.name)
+        : undefined)
+      ?? failingJob;
     return buildDiagnosis(run, queuedJob, 'github_actions_runner_queue_stuck', queued.reason, queued.action, rawLog);
   }
 
-  const awaitingReceipt = (failingJob?.name === 'native-review' && failingJob.exitCode === EXIT_AWAITING_RECEIPT)
-    || AWAITING_RECEIPT_PATTERN.test(rawLog);
+  const onlyNativeReviewFailed = activeFailingJobs.length === 1 && activeFailingJobs[0]?.name === 'native-review';
+  const awaitingReceipt = onlyNativeReviewFailed
+    && (activeFailingJobs[0].exitCode === EXIT_AWAITING_RECEIPT || AWAITING_RECEIPT_PATTERN.test(rawLog));
   if (awaitingReceipt) {
     return buildDiagnosis(
       run, failingJob, 'awaiting_review_receipt',
@@ -241,7 +282,7 @@ export function diagnoseCiRun(run: CiRunInput, nowMs = Date.now()): CiDiagnosis 
     );
   }
 
-  if (hasRecoveredRetry(run, jobs, rawLog)) {
+  if (hasRecoveredRetry(run, jobs, activeFailingJobs, rawLog)) {
     return buildDiagnosis(
       run, failingJob, 'flaky_test_recovered',
       'A prior failed or timed-out attempt recovered with a passing later attempt.',
@@ -264,15 +305,6 @@ export function diagnoseCiRun(run: CiRunInput, nowMs = Date.now()): CiDiagnosis 
       run, failingJob, 'docker_or_registry_transient',
       'Logs indicate a transient Docker daemon, image pull, or npm registry error.',
       'Rerun the failed job once without editing product code; escalate if the same infrastructure error repeats.',
-      rawLog,
-    );
-  }
-
-  if (isMergeGroup && (run.conclusion === 'cancelled' || failingJob?.conclusion === 'cancelled')) {
-    return buildDiagnosis(
-      run, failingJob, 'merge_queue_collateral_cancelled',
-      'The merge-group run was cancelled while queued in GitHub merge queue.',
-      'Verify whether an earlier queue group evicted or superseded this group before re-arming.',
       rawLog,
     );
   }
@@ -308,10 +340,10 @@ async function ghJson(args: string[]): Promise<Record<string, unknown>> {
 async function fetchRun(runId: string, prNumber?: number): Promise<CiRunInput> {
   const run = await ghJson([
     'run', 'view', runId,
-    '--json', 'databaseId,workflowName,event,headBranch,headSha,createdAt,status,conclusion,jobs',
+    '--json', 'databaseId,workflowName,event,headBranch,headSha,createdAt,status,conclusion,attempt,jobs',
   ]) as CiRunInput;
   const jobs = Array.isArray(run.jobs) ? run.jobs : [];
-  const failing = pickFailingJob(jobs);
+  const failing = pickFailingJob(getLatestJobs(jobs));
   if (failing?.conclusion === 'failure' || failing?.conclusion === 'timed_out' || failing?.conclusion === 'cancelled') {
     try {
       const { stdout } = await execute('gh', ['run', 'view', runId, '--log-failed'], { encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
@@ -331,7 +363,7 @@ async function fetchLatestRunForPr(prArg: string): Promise<CiRunInput> {
   const headSha = asString(pr.headRefOid);
   if (!headSha) throw new Error(`Could not resolve head SHA for PR #${prNumber}`);
   const { stdout } = await execute(
-    'gh', ['run', 'list', '--commit', headSha, '--limit', '1', '--json', 'databaseId'],
+    'gh', ['run', 'list', '--commit', headSha, '--workflow', 'published-tree-ci.yml', '--limit', '1', '--json', 'databaseId'],
     { encoding: 'utf8', timeout: 30_000, maxBuffer: 2 * 1024 * 1024 },
   );
   const runs = JSON.parse(stdout) as Array<{ databaseId?: number }>;
@@ -350,6 +382,14 @@ async function readStdinText(): Promise<string> {
     chunks.push(buffer);
   }
   return Buffer.concat(chunks, length).toString('utf8');
+}
+
+function parseOfflineRun(raw: string): CiRunInput {
+  const parsed: unknown = JSON.parse(raw);
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('Offline input must be a JSON object');
+  }
+  return parsed as CiRunInput;
 }
 
 const USAGE = 'Usage: node scripts/agent-ci-diagnose.ts (--run <id> | --pr <num> | --offline [--input <path>]) [--json] [--now <iso-or-ms>]';
@@ -373,13 +413,14 @@ async function main(): Promise<void> {
   const modes = [values.run !== undefined, values.pr !== undefined, values.offline === true].filter(Boolean).length;
   if (modes !== 1) throw new Error(USAGE);
   if (values.input !== undefined && !values.offline) throw new Error('--input requires --offline');
+  if (values.run !== undefined && !/^[1-9]\d*$/u.test(values.run)) throw new Error('Run ID must be a positive integer');
   const nowMs = values.now === undefined
     ? Date.now()
     : (/^\d+$/u.test(values.now) ? Number(values.now) : Date.parse(values.now));
   if (!Number.isFinite(nowMs)) throw new Error('Invalid --now timestamp');
 
   const input: CiRunInput = values.offline
-    ? JSON.parse(values.input ? await readFile(values.input, 'utf8') : await readStdinText()) as CiRunInput
+    ? parseOfflineRun(values.input ? await readFile(values.input, 'utf8') : await readStdinText())
     : values.run !== undefined
       ? await fetchRun(values.run)
       : await fetchLatestRunForPr(values.pr!);
