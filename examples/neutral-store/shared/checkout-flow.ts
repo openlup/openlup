@@ -1608,10 +1608,17 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
    *
    * The order and its payment are two requests, and the payment can settle between them. A payment read that then
    * answers blocked or refused says nothing about the order read before it, so the order is read once more, within the
-   * same budget, before either answer is shown.
+   * same budget, before either answer is shown. When that second pass gets no answer, the next reading is the second pass.
    */
-  const inspect = async (kind: StatusReadKind, reading: StatusRereadBudget): Promise<RereadAnswer> =>
-    await readStatus(kind, reading, false) ?? await readStatus(kind, reading, true) ?? noAnswer;
+  const inspect = async (kind: StatusReadKind, reading: StatusRereadBudget): Promise<RereadAnswer> => {
+    const first = confirmationOwed ? null : await readStatus(kind, reading, false);
+    if (first) return first;
+    const answer = await readStatus(kind, reading, true) ?? noAnswer;
+    confirmationOwed = answer.kind === 'no_answer';
+    return answer;
+  };
+  /** A payment read answered blocked or refused, and no later pass has answered yet. */
+  let confirmationOwed = false;
   /** The order, then its payment. Unless `confirmed`, null: the payment answer calls for the second read of the order. */
   const readStatus = async (kind: StatusReadKind, reading: StatusRereadBudget, confirmed: boolean): Promise<RereadAnswer | null> => {
     if (!reading.current() || disposed) return noAnswer;
@@ -1650,7 +1657,8 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
         const read = await ask({ operation: 'checkout.payment', input: { action: 'inspect', orderRef: value.latestOrderRef, token: credential.token } });
         if (read === null) return noAnswer;
         if (!paymentReplyMatches(read, value.latestOrderRef)) return unauthorized();
-        if (mayHaveSettled(read)) return null;
+        // An expired order that can be recreated is not waiting for this payment: its answer needs no second read.
+        if (!canRecreateCheckout(value) && mayHaveSettled(read)) return null;
         if (!read.ok && loop) return refuseRead(read.code);
         execution = read.ok && isRecord(read.value) ? read.value : null;
         const admittedExecution = value.recoverable === true && value.recoveryKind !== 'recreate_expired'

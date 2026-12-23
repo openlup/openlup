@@ -1245,6 +1245,63 @@ for (const mode of ['subscription', 'one-time'] as const) test(`a guest whose ${
     await tick();
     assert.equal(ops().length, reads);
   });
+
+  // A host that takes `ms` for each request; a request that outlasts its timeout is cut without an answer.
+  const slow = (st: TestContext, ms: number, replies: readonly ActionResult[]): Reply[] => replies.map(reply => (_input, call) => {
+    const cut = call.timeoutMs !== undefined && call.timeoutMs < ms;
+    st.mock.timers.tick(cut ? call.timeoutMs! : ms);
+    return cut ? { ok: false, code: 'starter_transport_unavailable' } : reply;
+  });
+  const shownKinds = (flow: CheckoutFlow) => {
+    const kinds = new Set<string>();
+    flow.subscribe(() => { kinds.add(flow.getSnapshot().payment.kind); });
+    return kinds;
+  };
+  await t.test('slow host: an expired order that can be recreated offers its control after two requests', async st => {
+    const { flow, ops } = open(st, slow(st, 800, [recovery({ recoverable: true, recoveryKind: 'recreate_expired' })]),
+      slow(st, 800, [{ ok: true, value: { ...dispatched, state: 'expired', paymentBlocked: true, continuationAvailable: false } }]));
+    flow.begin();
+    await settle();
+    const payment = flow.getSnapshot().payment;
+    assert.deepEqual('actions' in payment && payment.actions.map(action => action.kind), ['recreate']);
+    assert.deepEqual(ops(), ['checkout.recovery', 'checkout.payment']);
+  });
+  await t.test('slow host: a payment read that is always refused ends in the refusal one reading later, and stops', async st => {
+    const { flow, tick, ops } = open(st, slow(st, 800, [payable]), slow(st, 800, [{ ok: true, value: dispatched }, refused]));
+    flow.begin();
+    await settle();
+    await tick();
+    assert.equal(flow.getSnapshot().payment.kind, 'attempt');
+    await tick();
+    assert.equal(flow.getSnapshot().payment.kind, 'refused');
+    const reads = ops().length;
+    await tick();
+    assert.equal(ops().length, reads);
+  });
+  // At 800 ms the second order read fits the budget; at 1200 ms it is cut, and the next reading finds the paid order.
+  for (const ms of [800, 1_200]) for (const [name, answer] of [['refused', refused], ['blocked', { ok: true as const, value: { ...dispatched, state: 'expired', paymentBlocked: true } }]] as const) {
+    await t.test(`slow host, ${ms} ms: a payment read ${name} as the payment settles ends on the paid order, never the refusal`, async st => {
+      const { flow, tick } = open(st, slow(st, ms, ms === 800 ? [payable, payable, paid] : [payable, payable, payable, paid]),
+        slow(st, ms, [{ ok: true, value: dispatched }, answer]));
+      const kinds = shownKinds(flow);
+      flow.begin();
+      await settle();
+      await tick();
+      await tick();
+      assert.equal(flow.getSnapshot().payment.kind, paidKind);
+      assert.equal(kinds.has('refused'), false);
+    });
+  }
+  // The host can read the order while its first cycle is attached: not recoverable, and not named paid yet.
+  await t.test('an order that is not recoverable without a named end is still read once more before a refusal', async st => {
+    const { flow, tick } = open(st, [payable, recovery({ recoverable: false, fallback: 'customer_account' }), paid], [{ ok: true, value: dispatched }, refused]);
+    const kinds = shownKinds(flow);
+    flow.begin();
+    await settle();
+    await tick();
+    assert.equal(flow.getSnapshot().payment.kind, paidKind);
+    assert.equal(kinds.has('refused'), false);
+  });
 });
 
 test('an unresolved order simulation waits for authority and reads once more', async t => {
