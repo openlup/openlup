@@ -109,8 +109,8 @@ function assignmentControls(row: Page['items'][number], staff: Page['staff'], pl
 const followUp = {
   payment: ['Reconcile the original attempt before retrying.', 'Uzgodnij wynik pierwotnej próby przed ponowieniem.'],
   net_review: ['Review the tax and payment evidence with finance.', 'Zweryfikuj podatek i płatność z działem finansowym.'],
-  renewal_unconfirmed: ['The payment may already have been taken. The store does not charge again by itself. Look for this payment at the payment provider before you do anything else.',
-    'Płatność mogła już zostać pobrana. Sklep sam nie pobierze jej ponownie. Zanim zrobisz cokolwiek innego, sprawdź tę płatność u dostawcy płatności.'],
+  renewal_unconfirmed: ['The payment may already have been taken. The store does not charge again by itself. Look for this payment at the payment provider before you do anything else. The case closes by itself when the provider sends its message about the payment. If it stays open and the payment exists, the person who runs the store can record it with ./lifecycle renewal-result.',
+    'Płatność mogła już zostać pobrana. Sklep sam nie pobierze jej ponownie. Zanim zrobisz cokolwiek innego, sprawdź tę płatność u dostawcy płatności. Sprawa zamknie się sama, gdy dostawca przyśle wiadomość o płatności. Jeśli pozostaje otwarta, a płatność istnieje, osoba prowadząca sklep może ją zapisać poleceniem ./lifecycle renewal-result.'],
   activation: ['Already paid. Check activation, renewal terms and any group refund.', 'Opłacono. Sprawdź aktywację, warunki odnowienia i ewentualny zwrot dla grupy.'],
   delivery: ['Check the latest parcel and its delivery evidence.', 'Sprawdź ostatnią przesyłkę i potwierdzenie dostawy.'],
   stock: ['Verify stock and the next cycle before promising dispatch.', 'Sprawdź stan i kolejny cykl przed obietnicą wysyłki.'],

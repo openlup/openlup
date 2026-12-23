@@ -944,6 +944,10 @@ The report shows the first 100 rows per list. If `truncated` is true, inspect
 the remaining records with the operator. Never charge, refund or restock
 from this report alone.
 
+If a renewal run ended before it had a payment result, `/admin` shows the renewal under
+Exceptions. [Record the payment that you found at the provider](docs/support-exceptions.md#a-renewal-payment-is-not-confirmed)
+with `./lifecycle renewal-result`.
+
 If `checkout.read` reports `paid` with `activationPending: true`, keep the
 same order and follow [Repair a paid sandbox subscription](../../packages/core/docs/guide/concepts/checkout.md#repair-a-paid-sandbox-subscription).
 The [activation handler](host/acquisition-predecessors.ts) reuses the accepted

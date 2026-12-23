@@ -161,6 +161,11 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
       // Bind the response to the requested remote object before translating status.
       const intent = await config.client.retrievePaymentIntent(input.identity.providerPaymentRef);
       if (intent.id !== input.identity.providerPaymentRef) return unknownReadback(base, input.includeDiagnostic && "identity_mismatch");
+      // Two renewals can have the same price. A payment that names another local intent is never this one.
+      const named = intent.metadata?.paymentIntentId;
+      if (input.purpose === "recovery" && named && named !== input.identity.intentRef) {
+        return unknownReadback(base, input.includeDiagnostic && "identity_mismatch");
+      }
       if (intent.amount !== input.expectedMoney.amountMinor || intent.currency?.toUpperCase() !== input.expectedMoney.currency.toUpperCase()) {
         return unknownReadback(base, input.includeDiagnostic && "money_mismatch");
       }
@@ -177,7 +182,10 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
       const handoff: PaymentMethodHandoff | undefined = activeClientAction && clientSecret
         ? { kind: "client-confirmed" as const, payload: brandTransientSecret(clientSecret) }
         : undefined;
-      return readback(base, status, ownAccountRef, handoff, input.includeDiagnostic);
+      const answer = readback(base, status, ownAccountRef, handoff, input.includeDiagnostic);
+      const charged = intent.latest_charge_created;
+      return input.purpose === "recovery" && (answer.kind === "succeeded" || answer.kind === "failed") && Number.isSafeInteger(charged) && charged! > 0
+        ? { ...answer, providerChargedAt: new Date(charged! * 1000).toISOString() } : answer;
     } catch { return { ...base, kind: "unknown", reason: "indeterminate" }; }
   };
   return {

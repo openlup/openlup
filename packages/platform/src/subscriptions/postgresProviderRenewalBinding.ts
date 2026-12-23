@@ -6,6 +6,10 @@ import { subscriptionRecord, type NativeRenewalCodec, type SubscriptionQueryExec
 import type { RenewalExecutionRequest, RenewalPaymentEvidence, RenewalPaymentRail, RenewalSettlementPort } from "./contracts/renewal.js";
 import type { RenewalFailureHandoffPort } from "./contracts/dunning.js";
 import type { NativeRetryDriverOptions } from "./nativeRetryDriver.js";
+import { readAndApplyProviderOutcome } from "./paymentOutcomes.js";
+import { readRenewalPayment, referenceInUse, refuseRenewalReference, saveRenewalReference, type RenewalPaymentRow, type RenewalReferenceRefusal } from "./renewalPaymentReference.js";
+
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 
 /** The subscription owner consumes only these injected payment facts. */
 export interface ProviderRenewalResultInput {
@@ -16,9 +20,10 @@ export interface ProviderRenewalResultInput {
 // Structural ingress boundary: delivery and complete receipt pass through unchanged.
 type ProviderRenewalWebhookIngest = (input: ProviderRenewalWebhook & {
   provider: string; occurredAt: string;
+  paymentIntentId?: string | null; paymentAttemptId?: string | null; amountMinor?: number | null; currency?: string | null;
   eventType: "payment.succeeded" | "payment.failed" | "payment.refunded" | "payment.requires_action" | "payment.disputed"
     | "setup.succeeded" | "setup.failed" | "setup.requires_action";
-}) => Promise<{ paymentEventId: string; paymentIntentId: string | null; paymentAttemptId: string | null }>;
+}) => Promise<{ paymentEventId: string; paymentIntentId: string | null; paymentAttemptId: string | null; occurredAt?: string }>;
 type ProviderRenewalWebhookControl = {
   ingestPaymentEvent?: ProviderRenewalWebhookIngest;
   applyPaymentResult?(input: ProviderRenewalResultInput): Promise<{ replayed: boolean; kind?: string }>;
@@ -48,7 +53,7 @@ export interface ProviderRenewalPaymentPorts {
     }>;
   adapter: { readbackPort: { readPayment(input: { identity: { provider: string; intentRef: string; attemptRef: string; providerPaymentRef: string };
     expectedMoney: { amountMinor: number; currency: string }; purpose: "recovery"; includeDiagnostic?: true }): Promise<
-      { kind: "succeeded" | "failed" | "pending"; observedMoney: { amountMinor: number; currency: string }; providerOccurredAt: string | null; capturedAmountBasis?: "provider_capture_v1"; providerAccountRef?: string }
+      { kind: "succeeded" | "failed" | "pending"; observedMoney: { amountMinor: number; currency: string }; providerOccurredAt: string | null; capturedAmountBasis?: "provider_capture_v1"; providerAccountRef?: string; providerChargedAt?: string }
       | { kind: "unknown" | "unsupported" | "absent"; diagnostic?: "identity_mismatch" | "money_mismatch" | "capture_review" }> } };
   reconciliation: {
     recordEvidence(input: { idempotencyKey: string; provider: string; providerPaymentId: string | null; paymentIntentId: string;
@@ -60,12 +65,23 @@ export interface ProviderRenewalPaymentPorts {
       payload: Record<string, unknown> }): Promise<unknown>;
   };
 }
+export type ProviderRenewalRecordRefusal = RenewalReferenceRefusal | "input_invalid" | "readback_unsupported" | "provider_payment_absent"
+  | "provider_payment_mismatch" | "provider_money_mismatch" | "provider_capture_review" | "provider_result_unknown";
+export type ProviderRenewalRecordResult =
+  /** `pending` keeps the reference. The provider's event or a later run gives the result. */
+  | { kind: "recorded"; result: "succeeded" | "failed" | "pending"; replayed: boolean }
+  | { kind: "refused"; reason: ProviderRenewalRecordRefusal };
 export interface PostgresProviderRenewalBinding {
   rail: RenewalPaymentRail;
   paymentRails: { resolve(channelKey: string): RenewalPaymentRail | null };
   lifecycle: { failureHandoff: RenewalFailureHandoffPort; settlement: RenewalSettlementPort };
   retryPayments: NativeRetryDriverOptions["payments"];
   composeWebhook<C extends ProviderRenewalWebhookControl>(event: ProviderRenewalWebhook, control: C): Omit<C, "applyPaymentResult"> & { applyPaymentResult: NonNullable<ProviderRenewalWebhookControl["applyPaymentResult"]> };
+  /**
+   * Saves a payment that a person found at the provider on the renewal whose run lost its reference. The provider's
+   * readback gives the result, never the caller. It starts no charge. The reference and the audit entry commit together.
+   */
+  recordProviderPayment(input: { operationId: string; providerPaymentRef: string; operator: string; reason: string }): Promise<ProviderRenewalRecordResult>;
 }
 
 /** Provider selection and existing native lifecycle owners, never another scheduler. */
@@ -261,6 +277,8 @@ export function createPostgresProviderRenewalBinding(input: {
       operationRow?: Record<string, unknown>;
       attempt?: ProviderRenewalAttempt | null;
       pinned?: { id: string | null; prepared: NativeRetryPreparation };
+      /** A provider time from elsewhere, for a readback that has none. */
+      knownAt?: string;
     },
   ): ReturnType<NativeRetryDriverOptions["payments"]["readOutcome"]> {
     const row = prefetched?.operationRow ?? (await operation(intent)).row;
@@ -314,7 +332,8 @@ export function createPostgresProviderRenewalBinding(input: {
     }
     if (observed.observedMoney.amountMinor !== attempt.amountMinor || observed.observedMoney.currency !== attempt.currency) throw new Error("subscription_renewal_provider_money_mismatch");
     // A provider time remains nullable. Neither the clock nor checkedAt repairs it.
-    const occurredAt = observed.providerOccurredAt ? nativeInstant(observed.providerOccurredAt) : null;
+    const providerAt = observed.providerOccurredAt ?? prefetched?.knownAt;
+    const occurredAt = providerAt ? nativeInstant(providerAt) : null;
     // Retain the historical lookup key for exact completed readback replay.
     const historicalPayload = { observedMoney: observed.observedMoney, providerOccurredAt: occurredAt };
     const key = `provider-read:${a.id}:${createHash("sha256").update(JSON.stringify({ checkedAt, ...historicalPayload, status: observed.kind })).digest("hex")}`;
@@ -425,10 +444,98 @@ export function createPostgresProviderRenewalBinding(input: {
         { attempt: a, pinned: { id: current ? a.paymentAttempt.id : null, prepared } });
     },
   };
+  const acknowledgeIn = (tx: SubscriptionQueryExecutor) => (request: Parameters<RenewalSettlementPort["acknowledgeExternalAttempt"]>[0]) =>
+    input.settlement(tx).acknowledgeExternalAttempt(request);
+  const inUse = (error: unknown): { row: null; refusal: "reference_in_use" } => {
+    if (referenceInUse(error)) return { row: null, refusal: "reference_in_use" };
+    throw error;
+  };
+  /** Reads the payment at the provider, saves its reference, then takes the same result path as a renewal run. */
+  async function settleByReadback(row: RenewalPaymentRow, reference: string,
+    source: { operator: string; reason: string } | { signed: "succeeded" | "failed"; signedAt: string | undefined }): Promise<ProviderRenewalRecordResult> {
+    const intent = row.intentId!, attemptRef = row.attemptId!;
+    const observed = await payments.adapter.readbackPort.readPayment({ identity: { provider: payments.provider, intentRef: intent,
+      attemptRef, providerPaymentRef: reference },
+    expectedMoney: { amountMinor: row.amountMinor, currency: row.currency! }, purpose: "recovery", includeDiagnostic: true });
+    if (observed.kind === "unsupported") return { kind: "refused", reason: "readback_unsupported" };
+    if (observed.kind === "absent") return { kind: "refused", reason: "provider_payment_absent" };
+    if (!("observedMoney" in observed)) {
+      const issue = "diagnostic" in observed ? observed.diagnostic : undefined;
+      return { kind: "refused", reason: issue === "money_mismatch" ? "provider_money_mismatch" : issue === "identity_mismatch" ? "provider_payment_mismatch"
+        : issue === "capture_review" ? "provider_capture_review" : "provider_result_unknown" };
+    }
+    if (observed.observedMoney.amountMinor !== row.amountMinor || observed.observedMoney.currency !== row.currency) {
+      return { kind: "refused", reason: "provider_money_mismatch" };
+    }
+    const at = nativeInstant(input.now());
+    const saved = await input.withTransaction(async tx => {
+      const written = await saveRenewalReference(tx, { intentId: intent, provider: payments.provider, reference, at, acknowledge: acknowledgeIn(tx) });
+      if (written.refusal === null && "operator" in source) {
+        await tx.query("SELECT public.commerce_payment_control_record_reconciliation($1,$2,$3,$4::uuid,$5::uuid,$6,$7,'observed',$8::timestamptz,$9::jsonb)",
+          [`operator-renewal-payment:${attemptRef}:${observed.kind}`, payments.provider, reference, intent, attemptRef,
+            written.row.attemptStatus, observed.kind, at, JSON.stringify({ source: "operator_renewal_payment", operator: source.operator,
+              reason: source.reason, renewalOperationId: row.operationId, providerPaymentRef: reference, result: observed.kind })]);
+      }
+      return written;
+    }).catch(inUse);
+    if (saved.refusal !== null) return { kind: "refused", reason: saved.refusal };
+    const operationNow = input.codec.readback(subscriptionRecord((await db.query("SELECT public.subscription_read_renewal($1) AS response",
+      [row.identityKey])).rows[0]?.response));
+    // Some providers give no result time in a readback. The signed event of the same result has one, or the charge has.
+    const knownAt = observed.providerOccurredAt ?? ("signed" in source && source.signed === observed.kind ? source.signedAt : undefined)
+      ?? observed.providerChargedAt;
+    const reader: RenewalPaymentRail = { ...rail, readOutcome: () => observe(intent, reference, false, knownAt ? { knownAt } : undefined) };
+    const applied = await readAndApplyProviderOutcome({ ...lifecycle, policy: { classifyFailure: () => "indeterminate" } }, operationNow,
+      { cycleId: row.cycleId!, orderId: row.orderId!, settlementIntentId: intent }, reader, reference, at);
+    return { kind: "recorded", replayed: false,
+      result: applied.status === "succeeded" ? "succeeded" : applied.status === "refused" ? "failed" : "pending" };
+  }
+  async function recordProviderPayment(request: { operationId: string; providerPaymentRef: string; operator: string; reason: string }): Promise<ProviderRenewalRecordResult> {
+    const reference = request.providerPaymentRef.trim(), operator = request.operator.trim(), reason = request.reason.trim();
+    if (!reference || reference.length > 240 || !operator || operator.length > 200 || !reason || reason.length > 1000) {
+      return { kind: "refused", reason: "input_invalid" };
+    }
+    const row = await readRenewalPayment(db, "operation", request.operationId);
+    const refusal = refuseRenewalReference(row, payments.provider, reference);
+    if (row && refusal === "already_settled" && row.provider === payments.provider && row.operationRef === reference && row.attemptRef === reference) {
+      return { kind: "recorded", result: row.state === "succeeded" ? "succeeded" : "failed", replayed: true };
+    }
+    if (!row || refusal) return { kind: "refused", reason: refusal ?? "operation_unknown" };
+    return settleByReadback(row, reference, { operator, reason });
+  }
+  /**
+   * A run can end after the charge and before it saves the provider's reference. The signed event names the store's
+   * payment intent and the payment, so it can save that reference itself. Every other event passes unchanged.
+   * It returns the renewal when its reference is the one that the event names.
+   */
+  async function saveLateReference(event: Parameters<ProviderRenewalWebhookIngest>[0]): Promise<RenewalPaymentRow | null> {
+    if ((event.eventType !== "payment.succeeded" && event.eventType !== "payment.failed") || !event.paymentIntentId
+      || event.provider !== payments.provider || !event.providerPaymentId) return null;
+    const reference = event.providerPaymentId;
+    const row = await readRenewalPayment(db, "intent", event.paymentIntentId);
+    const refusal = refuseRenewalReference(row, payments.provider, reference);
+    if (!row || (refusal && refusal !== "run_active")
+      || event.amountMinor !== row.amountMinor || event.currency !== row.currency
+      || (event.paymentAttemptId && UUID.test(event.paymentAttemptId) && event.paymentAttemptId.toLowerCase() !== row.attemptId)) return null;
+    if (row.attemptRef && row.operationRef) return refusal ? null : row;
+    // A live run that saved the attempt still saves the operation itself. After a dead run the event does it.
+    if (row.attemptRef && refusal) return null;
+    // The live run knows why the provider refused and the event does not. The provider sends the event again.
+    if (refusal && event.eventType === "payment.failed") throw new Error("subscription_renewal_run_active");
+    const saved = await input.withTransaction(tx => saveRenewalReference(tx, { intentId: row.intentId!, provider: payments.provider, reference,
+      at: nativeInstant(input.now()), whileRunning: event.eventType === "payment.succeeded", acknowledge: acknowledgeIn(tx) })).catch(inUse);
+    return saved.row && !saved.row.running ? saved.row : null;
+  }
   function composeWebhook<C extends ProviderRenewalWebhookControl>(event: ProviderRenewalWebhook, control: C): Omit<C, "applyPaymentResult"> & { applyPaymentResult: NonNullable<ProviderRenewalWebhookControl["applyPaymentResult"]> } {
     let ingested: Awaited<ReturnType<ProviderRenewalWebhookIngest>> | undefined;
     return { ...control, ...(control.ingestPaymentEvent ? { async ingestPaymentEvent(delivery: Parameters<ProviderRenewalWebhookIngest>[0]) {
+      const late = await saveLateReference(delivery);
       ingested = await control.ingestPaymentEvent!(delivery);
+      // An event that was stored earlier without an attempt keeps that and can give no result. The provider's readback can.
+      if (late && ingested.paymentAttemptId === null) {
+        await settleByReadback(late, delivery.providerPaymentId!, { signed: delivery.eventType === "payment.succeeded" ? "succeeded" : "failed",
+          signedAt: ingested.occurredAt });
+      }
       return ingested;
     } } : {}), async applyPaymentResult(request) {
       const op = (await db.query(`SELECT op.*,i.order_id FROM public.commerce_settlement_intents i
@@ -467,5 +574,5 @@ export function createPostgresProviderRenewalBinding(input: {
       });
     } };
   }
-  return { rail, paymentRails: { resolve: (channel: string) => input.enabled === true && channel === input.channelKey ? rail : null }, lifecycle, retryPayments, composeWebhook };
+  return { rail, paymentRails: { resolve: (channel: string) => input.enabled === true && channel === input.channelKey ? rail : null }, lifecycle, retryPayments, composeWebhook, recordProviderPayment };
 }

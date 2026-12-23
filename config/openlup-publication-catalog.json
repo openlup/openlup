@@ -10962,6 +10962,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/subscriptions/renewalPaymentReference.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/subscriptions/rescheduleTimeZonePolicy.ts",
       "class": "public-output"
     },
@@ -14119,6 +14123,10 @@
     },
     {
       "path": "packages/platform/test/subscriptions/renewalKeys.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/subscriptions/renewalPaymentReference.test.ts",
       "class": "public-output"
     },
     {

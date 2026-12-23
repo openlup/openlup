@@ -22,13 +22,12 @@ ${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id
     jsonb_build_array(r.cycle_id,r.obligation_id,r.attempt_sequence,r.state)::text
   FROM cases r WHERE r.net_fixed
   UNION ALL
-  -- The run that asked for this payment ended before the provider's reference was saved on it. A later run takes a
-  -- new lease and cannot read the result, so the time of the attempt decides and not the current lease alone.
+  -- The run that asked for this payment ended and the renewal has no final result. A saved reference is no result, so
+  -- the case stays. A later run takes a new lease, so the time of the attempt decides and not the current lease alone.
   SELECT 'renewal_unconfirmed', op.id, op.attempt_prepared_at, i.order_id, s.client_id, op.subscription_id, op.id::text
   FROM public.subscription_renewal_operations op JOIN public.subscriptions s ON s.id=op.subscription_id
   LEFT JOIN public.commerce_settlement_intents i ON i.renewal_operation_id=op.id
   WHERE op.state='attempt_prepared' AND (op.lease_expires_at<=now() OR op.attempt_prepared_at<op.claimed_at)
-    AND op.external_attempt_ref IS NULL
   UNION ALL
   SELECT 'activation', o.id, coalesce(o.paid_at,o.created_at), o.id, NULL, NULL, o.id::text
   FROM public.commerce_orders o

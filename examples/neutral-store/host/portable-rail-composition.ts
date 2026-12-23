@@ -61,6 +61,7 @@ export function composePortablePaymentRail(input: {
           };
           if ('refusal' in observed) readback.refusal = observed.refusal;
           if ('handoff' in observed) readback.handoff = observed.handoff;
+          if (observed.providerChargedAt !== undefined) readback.providerChargedAt = observed.providerChargedAt;
           const capturedAmountBasis = observed.capturedAmountBasis;
           if (capturedAmountBasis !== undefined) readback.capturedAmountBasis = capturedAmountBasis;
           return readback;
@@ -70,6 +71,8 @@ export function composePortablePaymentRail(input: {
     search: async ({ localIntentId, limit }) => (await input.searchPaymentIntentsByMetadata({ key: 'paymentIntentId', value: localIntentId, limit })).ids });
   return {
     paymentRail,
+    /** For an operator who found a renewal payment at the provider. The readback gives the result. */
+    recordProviderPayment: renewal.recordProviderPayment,
     paymentMethodSetup: createPostgresPaymentMethodSetup(input.executor, { enabled: () => input.enabled,
       methodPort: adapter.methodPort!, ensureCustomer: input.ensureCustomer }),
     // Spread these into createNativeSubscriptionBinding with the host's single

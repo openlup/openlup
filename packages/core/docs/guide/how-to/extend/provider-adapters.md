@@ -161,7 +161,23 @@ persisted refusal path; ordinary readback cannot supply its missing event time.
 Let native result validation acknowledge superseded and unresolved events before
 attempt-specific recovery bookkeeping. Route by the evidence's committed attempt
 link; a matching handle finalized later cannot resolve an event whose link was
-recorded as null. Pass ingestion through the composed control before applying
+recorded as null. A renewal run can end after the charge and before it saves the
+provider's reference. The renewal binding then takes the reference from the first
+signed success or failure that names the local intent, if the intent has exactly one
+attempt without a reference and the provider, amount and currency match. It saves
+the reference before ingestion, so that event is linked. When an event that was
+recorded with a null link arrives again, the binding asks `readbackPort` for the
+result and leaves the stored event unchanged. A failure that arrives while the
+renewal run still holds its lease gets 503, because the run knows the reason of the
+refusal; the provider must send it again. `recordProviderPayment` on the binding does the same for a
+payment that an operator found at the provider. It needs readback, never takes the
+result from the caller and starts no charge. Return the local intent from the
+provider's payment in readback checks: two renewals can have the same price. The
+Stripe adapter compares `metadata.paymentIntentId` in a recovery read when your
+client returns `metadata`. A result needs a provider time. When readback has no
+`providerOccurredAt`, the binding uses the time of the signed event for the same
+result, or `providerChargedAt`; the Stripe adapter reports it when your client
+returns `latest_charge_created`. Pass ingestion through the composed control before applying
 its result, so the renewal binding consumes the native ingestion receipt on each
 delivery rather than inferring attribution from provider metadata.
 

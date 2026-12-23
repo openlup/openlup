@@ -519,6 +519,8 @@ export type PaymentReadbackEnvelope = {
     providerOccurredAt: string | null;
     capturedAmountBasis?: VerifiedPaymentEvidence["capturedAmountBasis"];
     providerAccountRef?: string;
+    /** When the provider made its latest charge for this payment. Used only for a result whose own time was lost with its run. */
+    providerChargedAt?: string;
     refusal?: PaymentRefusalEnvelope;
     handoff?: PaymentMethodHandoff;
 } | {

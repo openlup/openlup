@@ -121,6 +121,8 @@ export type PaymentReadbackEnvelope = {
   | { kind: "succeeded" | "failed" | "pending"; observedMoney: PaymentMoney; providerOccurredAt: string | null;
       capturedAmountBasis?: VerifiedPaymentEvidence["capturedAmountBasis"];
       providerAccountRef?: string;
+      /** When the provider made its latest charge for this payment. Used only for a result whose own time was lost with its run. */
+      providerChargedAt?: string;
       refusal?: PaymentRefusalEnvelope; handoff?: PaymentMethodHandoff }
   | { kind: "unknown"; reason: "timeout" | "truncated" | "indeterminate"; diagnostic?: PaymentReadbackDiagnostic }
   | { kind: "absent"; evidence: Extract<PaymentAbsenceEnvelope, { kind: "absent" }>["evidence"] }

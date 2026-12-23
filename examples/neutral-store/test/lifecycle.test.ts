@@ -461,6 +461,26 @@ test('repair-activation requires one order UUID and its configuration before ope
   }
 });
 
+test('renewal-result requires a renewal, a payment, an operator, a reason and a configuration before opening the runtime', () => {
+  const full = ['--configuration', 'supplements', '--operation', randomUUID(), '--reference', 'pi_1', '--operator', 'Example', '--reason', 'Case 42'];
+  const without = (name: string) => full.filter((_, index) => index !== full.indexOf(name) && index !== full.indexOf(name) + 1);
+  const invalid = 'starter_renewal_result_arguments_invalid';
+  for (const [args, code] of [
+    ...['--configuration', '--operation', '--reference', '--operator', '--reason'].map(name => [without(name), invalid] as const),
+    [[...without('--operation'), '--operation', 'not-a-renewal'], invalid],
+    [[...without('--reason'), '--reason', ' '], invalid],
+    [[...full, '--reference', 'pi_2'], invalid],
+    [[...full, '--charge'], 'starter_argument_unknown'],
+    [full, 'starter_renewal_result_failed'],
+  ] as const) {
+    const run = spawnSync(process.execPath, ['lifecycle.mjs', 'renewal-result', ...args], { cwd: root, encoding: 'utf8', env: {} });
+    assert.equal(run.status, 2, run.stderr);
+    assert.equal(run.stdout, '');
+    assert.equal(run.stderr.split('\n')[0], code);
+    assert.match(run.stderr, /\nFix: .+\nRecheck: .+/u);
+  }
+});
+
 test('every_thrown_starter_code_is_in_the_refusal_table and discovery needs no configuration', () => {
   const invoke = (...args: string[]) => spawnSync('./lifecycle', ['refusals', ...args], { cwd: root, encoding: 'utf8', env: { PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) } });
   const json = invoke('--json'), text = invoke();

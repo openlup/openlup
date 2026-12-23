@@ -88,7 +88,7 @@ export async function refuseRenewalBeforePayment(input: { store: RenewalStorePor
   return automaticRenewalResult(refused, "refused", input.reason);
 }
 const HANDOFF_OPENS_AT_RETRY_ATTEMPT = 1;
-export async function handoffRefusal(deps: AutomaticRenewalRunDeps, operation: RenewalReadback, prepared: { cycleId: string; orderId: string; settlementIntentId: string }, externalAttemptRef: string | null, reason: string, failureClass: string, occurredAt: string): Promise<AutomaticRenewalRunResult> {
+export async function handoffRefusal(deps: Pick<AutomaticRenewalRunDeps, "settlement" | "failureHandoff">, operation: RenewalReadback, prepared: { cycleId: string; orderId: string; settlementIntentId: string }, externalAttemptRef: string | null, reason: string, failureClass: string, occurredAt: string): Promise<AutomaticRenewalRunResult> {
   if (operation.cycleSnapshot.pricingSnapshot.pricingMode !== "net_fixed") {
     await deps.failureHandoff.handoffFailure({
       idempotencyKey: `${operation.identityKey}:failure-handoff`, subscriptionId: operation.subscriptionId,
