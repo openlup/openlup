@@ -100,7 +100,7 @@ for (const promo of [true, false]) for (const channel of ['demo-provider', 'sand
     const seen: string[] = [];
     let evidence: unknown[] | undefined;
     let facts: Record<string, unknown> | undefined;
-    const db = { async query(sql: string, values?: unknown[]) {
+    const db = { async connect() { return { query: db.query, release() {} }; }, async query(sql: string, values?: unknown[]) {
       if (sql.includes('SELECT cadence_days')) return { rows: [{ cadence_days: 56 }] };
       if (sql.includes('SELECT i.channel_key')) return { rows: [{ channel_key: channel, client_id: clientId }] };
       if (sql.includes('subscription_register_renewal_purchase')) {
@@ -123,7 +123,8 @@ for (const promo of [true, false]) for (const channel of ['demo-provider', 'sand
     assert.equal(facts?.acquisitionRef, promo ? 'original' : null);
     assert.deepEqual(result, { subscriptionId, renewalAttachment: 'complete' });
     assert.deepEqual(evidence, [clientId, orderId, subscriptionId, disclosure.disclosureVersion, disclosure.renderedDisclosure, 'gross_fixed', at]);
-    assert.deepEqual(seen, ['register', 'activate', 'consent', 'complete']);
+    // A provider purchase publishes its terms and first date in one transaction. The platform's own completion then replays.
+    assert.deepEqual(seen, ['register', 'activate', 'consent', 'complete', ...(channel === 'sandbox' ? [] : ['complete'])]);
   });
 }
 
@@ -273,7 +274,7 @@ function acceptedMixedPurchase() {
 test('mixed activation uses only the accepted ordinal and re-evaluates the shipping threshold after a one-time unit leaves', async () => {
   const { purchase, selection, shippingTerms } = acceptedMixedPurchase();
   const registrations: unknown[] = [];
-  const db = { async query(sql: string, values?: unknown[]) {
+  const db = { async connect() { return { query: db.query, release() {} }; }, async query(sql: string, values?: unknown[]) {
     if (sql.includes('SELECT cadence_days')) return { rows: [{ cadence_days: 56 }] };
     if (sql.includes('SELECT i.channel_key')) return { rows: [{ channel_key: purchase.settlementChannelKey, client_id: clientId }] };
     if (sql.includes('subscription_register_renewal_purchase')) registrations.push(JSON.parse(String(values![1])));
@@ -308,7 +309,7 @@ test(`${marker} activation retains only the recurring net price and rejects anot
   Object.assign(quote, { taxIncluded: false });
   Object.assign(quote.context!, { paymentChannel: marker, termsDisclosure: terms });
   let registered;
-  const db = { async query(sql: string, values?: unknown[]) {
+  const db = { async connect() { return { query: db.query, release() {} }; }, async query(sql: string, values?: unknown[]) {
     if (sql.includes('SELECT cadence_days')) return { rows: [{ cadence_days: 56 }] };
     if (sql.includes('SELECT i.channel_key')) return { rows: [{ channel_key: purchase.settlementChannelKey, client_id: clientId }] };
     if (sql.includes('subscription_register_renewal_purchase')) registered = JSON.parse(String(values![1]));

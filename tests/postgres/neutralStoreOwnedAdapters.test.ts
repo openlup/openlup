@@ -434,7 +434,7 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
         const base = {
           provider: ${JSON.stringify(providerKind)},
           providerEventId: parsed.id,
-          providerOccurredAt: parsed.createdAt,
+          providerOccurredAt: parsed.createdAt === 'none' ? null : parsed.createdAt,
           kind: 'money' as const,
           providerPaymentRef: parsed.providerPaymentRef,
           intentRef: parsed.intentRef,
@@ -2826,6 +2826,8 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
       // An earlier release settled the payment and then stopped before it saved the card.
       await installer!.query(`ALTER TABLE public.payment_method_ref_receipts ADD CONSTRAINT fixture_method_fault
         CHECK (idempotency_key NOT LIKE 'provider-webhook:%:method-ref') NOT VALID`);
+      // A first event without a provider time settles nothing and must not hide the event that does.
+      expect(await deliver(purchase.charge, id + '_untimed', 'none')).toBe(200);
       const at = new Date().toISOString();
       try { expect(await deliver(purchase.charge, id, at)).toBe(503); }
       finally { await installer!.query('ALTER TABLE public.payment_method_ref_receipts DROP CONSTRAINT fixture_method_fault'); }
@@ -2870,6 +2872,18 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     })).toEqual({ reason: 'activation_refused' });
     expect(await cards(returned.orderId)).toBe(0);
     expect(await state(returned.orderId)).toMatchObject({ order: 'refunded', activation: 'provisional', subscription: null });
+    // A second signed event finishes the start during the readback. The repair must leave the attached card alone.
+    const crossed = await harmed('evt_harmed_crossed', 1);
+    expect(await recoverPaidActivation(runtime, config, crossed.orderId, async () => {
+      const adapter = await loadConfiguredPaymentAdapter();
+      return { ...adapter, readbackPort: { ...adapter.readbackPort, readPayment: async (input: unknown) => {
+        const observed = await adapter.readbackPort.readPayment(input);
+        expect(await deliver(crossed.charge, 'evt_harmed_crossed_again')).toBe(200);
+        return observed;
+      } } };
+    })).toMatchObject({ result: { renewalAttachment: 'complete' } });
+    expect((await installer!.query(`SELECT count(*)::int AS n FROM public.payment_method_refs m JOIN public.subscription_activations a
+      ON a.subscription_id=m.subscription_id WHERE a.order_id=$1 AND m.active`, [crossed.orderId])).rows[0].n).toBe(1);
     const repaired = repair();
     expect(JSON.parse(repaired.stdout), repaired.stderr).toMatchObject({ renewalAttachment: 'complete' });
     paidReadback(false);
@@ -2888,8 +2902,8 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
       expect(await deliver(purchase.charge, id, purchase.at)).toBe(200);
     }
     expect(await nextCycle(late.orderId)).toBe(lateDue);
-    // Only the third purchase made a charge of its own. No repair did.
-    expect(executes()).toBe(charged + 1);
+    // Only the two later purchases made a charge, one each. No repair did.
+    expect(executes()).toBe(charged + 2);
   }, 180_000);
 
   it('finishes an interrupted start, dates its first renewal from the finished repair, and only then posts the sale', async () => {
@@ -2928,17 +2942,17 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     expect(commits()).toBe(before + 1);
   }, 180_000);
 
-  it('keeps the first renewal date that an overlapping repair published', async () => {
+  it.each([true, false])('dates the first renewal once, when the start is published (by an overlapping repair: %s)', async byOther => {
     tax('');
     const { orderId, charge } = await start();
     const nextCycle = async () => (await installer!.query(`SELECT s.next_cycle_at FROM public.subscriptions s
       JOIN public.subscription_activations a ON a.subscription_id=s.id WHERE a.order_id=$1`, [orderId])).rows[0].next_cycle_at.getTime() as number;
     await installer!.query('ALTER TABLE public.subscription_terms_acceptances ADD CONSTRAINT fixture_consent_fault CHECK (false) NOT VALID');
-    try { expect(await deliver(charge, 'evt_overlapping')).toBe(503); }
+    try { expect(await deliver(charge, 'evt_overlapping_' + byOther)).toBe(503); }
     finally { await installer!.query('ALTER TABLE public.subscription_terms_acceptances DROP CONSTRAINT fixture_consent_fault'); }
     paidReadback(true);
-    // A late repair waits for the subscription while another one publishes the terms. The published date stays.
-    const other = await installer!.connect(), published = await nextCycle() - 6 * day;
+    // A repair waits for the subscription. The change window closes meanwhile, or another repair publishes the terms.
+    const other = await installer!.connect(), published = Date.now() + 3_600_000;
     let overlapping: ReturnType<typeof direct>;
     try {
       await other.query('BEGIN');
@@ -2949,12 +2963,13 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
         expect(i).toBeLessThan(200);
         await new Promise(resolve => setTimeout(resolve, 50));
         waiting = (await installer!.query(`SELECT EXISTS (SELECT FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid
-          WHERE NOT l.granted AND a.query LIKE '%public.subscriptions WHERE id=%FOR UPDATE%') AS waiting`)).rows[0].waiting;
+          WHERE NOT l.granted AND a.query LIKE '%subscription_complete_renewal_attachment%') AS waiting`)).rows[0].waiting;
       }
-      await other.query('SELECT public.subscription_complete_renewal_attachment($1)', [orderId]);
+      if (byOther) await other.query('SELECT public.subscription_complete_renewal_attachment($1)', [orderId]);
     } finally { await other.query('COMMIT'); other.release(); }
     await overlapping;
-    expect(await nextCycle()).toBe(published);
+    if (byOther) expect(await nextCycle()).toBe(published);
+    else expect(Math.abs(await nextCycle() - Date.now() - config.offer.defaultCadenceDays * day)).toBeLessThan(60_000);
     paidReadback(false);
     expect(await state(orderId)).toMatchObject({ ...started, tax: 'committed' });
   }, 120_000);

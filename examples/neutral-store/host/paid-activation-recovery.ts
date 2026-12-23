@@ -11,7 +11,7 @@ type LoadAdapter = () => Promise<PaymentAdapter | undefined>;
 type Pending = 'payment_evidence_missing' | 'provider_readback_unavailable' | 'provider_method_missing'
   | 'activation_refused' | 'renewal_attachment_pending' | 'activation_failed' | 'operator_review_required';
 
-/** The first signed success of the settled attempt. Its event key is the one that a redelivery uses. */
+/** The first signed success of the settled attempt that carries a provider time. One without it never settles. Its event key is the one that a redelivery uses. */
 async function signedCapture(db: Pool, config: StoreConfig, orderRef: string) {
   const { rows } = await db.query<{ id: string; client_id: string; channel_key: string; amount: number; currency: string; history: unknown }>(
     `SELECT i.id, o.client_id, i.channel_key, i.amount_minor::float8 AS amount, i.currency_code AS currency,
@@ -24,15 +24,22 @@ async function signedCapture(db: Pool, config: StoreConfig, orderRef: string) {
   for (const attempt of intent.history.attempts.filter(isRecord)) {
     if (typeof attempt.providerPaymentId !== 'string' || !Array.isArray(attempt.evidence)) continue;
     const signed = attempt.evidence.flatMap(item => isRecord(item) && isRecord(item.openlupEvidence)
-      && item.openlupEvidence.outcome === 'succeeded' ? [item] : []).at(-1);
+      && item.openlupEvidence.outcome === 'succeeded' && typeof item.openlupEvidence.providerOccurredAt === 'string' ? [item] : []).at(-1);
     const facts = signed?.openlupEvidence;
-    // An event without a provider time never settles a payment.
     if (signed && isRecord(facts) && typeof facts.providerEventId === 'string' && typeof facts.providerOccurredAt === 'string') {
       return { intent, attemptRef: String(attempt.id), paymentRef: attempt.providerPaymentId, payload: signed,
         eventId: facts.providerEventId, occurredAt: facts.providerOccurredAt };
     }
   }
   return null;
+}
+
+async function startedPurchase(db: Pool, config: StoreConfig, orderRef: string) {
+  const { rows: [started] } = await db.query<{ id: string }>(`SELECT a.subscription_id AS id FROM public.subscription_activations a
+    JOIN public.subscription_renewal_terms t ON t.subscription_id=a.subscription_id JOIN public.commerce_orders o ON o.id=a.order_id
+    WHERE a.order_id=$1::uuid AND ${starterOrder('$2')} AND a.state='active' AND NOT EXISTS (
+      SELECT FROM public.subscription_purchase_group_links(a.order_id,NULL) g WHERE g.status NOT IN ('active','refunded'))`, [orderRef, `starter-demo:${config.id}`]);
+  return started ? { renewalAttachment: 'complete', subscriptionId: started.id } : null;
 }
 
 /**
@@ -44,11 +51,8 @@ export async function recoverPaidActivation(db: Pool, config: StoreConfig, order
   const saved = await repairPaidActivation(db, config, orderRef);
   if (saved) return { result: saved };
   // A purchase that already started needs no provider.
-  const { rows: [started] } = await db.query<{ id: string }>(`SELECT a.subscription_id AS id FROM public.subscription_activations a
-    JOIN public.subscription_renewal_terms t ON t.subscription_id=a.subscription_id JOIN public.commerce_orders o ON o.id=a.order_id
-    WHERE a.order_id=$1::uuid AND ${starterOrder('$2')} AND a.state='active' AND NOT EXISTS (
-      SELECT FROM public.subscription_purchase_group_links(a.order_id,NULL) g WHERE g.status NOT IN ('active','refunded'))`, [orderRef, `starter-demo:${config.id}`]);
-  if (started) return { result: { renewalAttachment: 'complete', subscriptionId: started.id } };
+  const before = await startedPurchase(db, config, orderRef);
+  if (before) return { result: before };
   const capture = await signedCapture(db, config, orderRef);
   if (!capture) return { reason: 'payment_evidence_missing' as Pending };
   const { intent, eventId, occurredAt } = capture;
@@ -74,9 +78,12 @@ export async function recoverPaidActivation(db: Pool, config: StoreConfig, order
   if (!reusableMethod) return { reason: 'provider_method_missing' as Pending };
   // The order owns the method, as on the webhook. The original event key makes a later redelivery a replay.
   // The locked order must still be paid: after a refund, this card must not replace the buyer's current one.
-  const paid = await createPostgresTransactionRunner(db).withTransaction(async locked => {
+  // It must also not have started meanwhile: this write would detach the card from its subscription.
+  const saveCard = await createPostgresTransactionRunner(db).withTransaction(async locked => {
     if (!(await locked.query(`SELECT 1 FROM public.commerce_orders
       WHERE id=$1::uuid AND status IN ('paid','fulfillment_pending','fulfilled') FOR UPDATE`, [orderRef])).rows.length) return false;
+    if ((await locked.query(`SELECT 1 FROM public.subscription_activations a
+      JOIN public.subscription_renewal_terms t ON t.subscription_id=a.subscription_id WHERE a.order_id=$1::uuid`, [orderRef])).rows.length) return false;
     await createPostgresPaymentWebhookMethodRefPort(locked).upsertFromWebhook({
       provider: intent.channel_key, providerEventId: eventId, eventType: 'payment.succeeded', providerPaymentId: capture.paymentRef,
       paymentIntentId: intent.id, paymentAttemptId: capture.attemptRef, ...expectedMoney, occurredAt, rawPayload: capture.payload,
@@ -84,7 +91,10 @@ export async function recoverPaidActivation(db: Pool, config: StoreConfig, order
     });
     return true;
   });
-  if (!paid) return { reason: 'activation_refused' as Pending };
+  if (!saveCard) {
+    const meanwhile = await startedPurchase(db, config, orderRef);
+    return meanwhile ? { result: meanwhile } : { reason: 'activation_refused' as Pending };
+  }
   const result = await repairPaidActivation(db, config, orderRef,
     { eventId, occurredAt, methodRef: reusableMethod.providerMethodRef });
   return result ? { result } : { reason: 'activation_refused' as Pending };

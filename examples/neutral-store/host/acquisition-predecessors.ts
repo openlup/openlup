@@ -337,12 +337,13 @@ export async function groupPaymentReconciled(db: SubscriptionQueryExecutor, orde
 /** The first renewal is due one cadence after payment. An activation can finish days later. Keep the paid date
  * while the buyer still has the whole change window before it. Otherwise give one full cadence from now, so the
  * buyer is never charged early or without that window. Half a cadence bounds the window for short cadences.
- * The scope admits only a subscription that no worker can charge yet, so a finished start never moves again.
+ * Run it in the transaction that publishes the renewal terms, so no charge can see the old date and a
+ * finished start never moves again.
  * A date that an interrupted repair or the buyer already moved can only move later. */
 async function deferLateFirstRenewal(db: SubscriptionQueryExecutor, scope: string, ref: string) {
-  await db.query(`UPDATE public.subscriptions s SET next_cycle_at=greatest(s.next_cycle_at,now()+make_interval(days=>s.cadence_days)), updated_at=now()
+  await db.query(`UPDATE public.subscriptions s SET next_cycle_at=greatest(s.next_cycle_at,clock_timestamp()+make_interval(days=>s.cadence_days)), updated_at=now()
     WHERE ${scope} AND s.status='active' AND (s.next_cycle_at NOT IN (s.started_at+make_interval(days=>s.cadence_days),s.started_at+make_interval(hours=>s.cadence_days*24))
-      OR s.next_cycle_at<now()+least(make_interval(hours=>s.edit_window_hours),make_interval(hours=>s.cadence_days*12)))`, [ref]);
+      OR s.next_cycle_at<clock_timestamp()+least(make_interval(hours=>s.edit_window_hours),make_interval(hours=>s.cadence_days*12)))`, [ref]);
 }
 
 // Keep the native registration and resume commits independent. Serialize each
@@ -358,7 +359,6 @@ export function groupActivationExecutor(pool: Pool, orderId: string, intentId: s
         await db.query('SELECT public.payment_provider_lock_aggregate($1)', [intentId]);
         if (!await groupPaymentReconciled(db, orderId, intentId)) throw new Error('refund_reconciliation_required');
         const result = await db.query(sql, values);
-        // Renewal terms commit here too. No charge can see the old date of a late start.
         await deferLateFirstRenewal(db, `s.created_at=now() AND s.id IN (SELECT g.subscription_id
           FROM public.subscription_purchase_group_links($1::uuid,NULL) g)`, orderId);
         return result;
@@ -656,24 +656,22 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
     // Replaying the same order retries the immutable record, including after an acknowledgement loss.
     const beforeRenewalCompletion = async (id: string | null) => {
       subscriptionId = id;
-      // Without renewal terms the worker cannot charge this subscription yet.
-      // An overlapping repair publishes the terms under this row lock, so the update sees them.
-      if (id && payment.channel_key !== 'sandbox') await createPostgresTransactionRunner(db).withTransaction(async locked => {
-        await locked.query('SELECT 1 FROM public.subscriptions WHERE id=$1::uuid FOR UPDATE', [id]);
-        await deferLateFirstRenewal(locked, `s.id=$1::uuid
-          AND NOT EXISTS (SELECT 1 FROM public.subscription_renewal_terms t WHERE t.subscription_id=s.id)`, id);
-      });
       const context = quote.context as Record<string, unknown> | undefined;
       const disclosure = readStoredTermsDisclosure(context?.termsDisclosure);
       const issue = disclosureIssue(disclosure, explicitPricingMode ?? 'gross_fixed',
         !!context && ('renewalScheduleRevision' in context || 'renewalLegalRevision' in context),
         context?.renewalScheduleRevision, context?.renewalLegalRevision, !!context && 'termsDisclosure' in context);
       if (issue) throw new Error(issue);
-      if (!disclosure) return;
-      const saved = await recordSubscriptionTermsAcceptance(db, {
+      const saved = disclosure && await recordSubscriptionTermsAcceptance(db, {
         ...disclosure, clientId: payment.client_id, orderId: input.orderId, subscriptionId: id,
       });
-      if (!saved || Date.parse(saved.acceptedAt) !== Date.parse(disclosure.acceptedAt)) throw new Error('subscription_disclosure_mismatch');
+      if (disclosure && (!saved || Date.parse(saved.acceptedAt) !== Date.parse(disclosure.acceptedAt))) throw new Error('subscription_disclosure_mismatch');
+      // Publish the terms and the first renewal date together. The platform's own completion then replays.
+      // The completion locks the subscription, so of two overlapping repairs only one publishes and dates it.
+      if (id && payment.channel_key !== 'sandbox') await createPostgresTransactionRunner(db).withTransaction(async locked => {
+        const { rows } = await locked.query('SELECT public.subscription_complete_renewal_attachment($1::uuid) AS done', [input.orderId]);
+        if ((rows[0]?.done as { replayed?: boolean } | undefined)?.replayed === false) await deferLateFirstRenewal(locked, 's.id=$1::uuid', id);
+      });
     };
     if (hasAcquisitionTerms(input.acceptedQuote)) {
       const renewalAttachment = await renewal.activate({ ...input, ...editWindow, settlementChannelKey: payment.channel_key, beforeRenewalCompletion });
