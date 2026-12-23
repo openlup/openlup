@@ -13,7 +13,7 @@ import { supportedLocales } from '../shared/locales.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import { decideSelectionEntry, parseSelectionEntry, selectionEntryCopy, selectionEntryParameter, selectionEntryPath,
   settleCatalogueRequest, withoutSelectionEntry, type SelectionEntryCatalogue } from '../shared/selection-entry.ts';
-import { addProduct, createBrowserCart, editableCart, lineActions, removeCartLine, withPlan } from '../shared/cart-draft.ts';
+import { addProduct, cartModes, createBrowserCart, editableCart, lineActions, removeCartLine, staleSelection, withPlan } from '../shared/cart-draft.ts';
 import { range, set } from '../shared/subscription-offer.ts';
 
 const root = new URL('..', import.meta.url).pathname;
@@ -540,4 +540,45 @@ test('sale eligibility checks the exact saved bundle and components before conve
   assert.equal(blocked.canAdd, false);
   assert.equal(blocked.canChange, true);
   assert.equal(removeCartLine(config, cart, 'key').lines.length, 0);
+});
+
+const limited = (mode: 'one_time' | 'subscription') => {
+  const config = structuredClone(selectDemoConfiguration());
+  for (const product of config.offer.products) Object.assign(product, { permittedPurchaseModes: [mode] });
+  return config;
+};
+
+test('a cart starts in the only purchase mode a store sells, and in one-time purchases when it sells both', () => {
+  const both = selectDemoConfiguration(), days = both.offer.defaultCadenceDays;
+  assert.equal(both.purchase.deliveryAlignment, undefined);
+  for (const [config, mode, cadenceDays] of [[both, 'one_time', null], [limited('one_time'), 'one_time', null], [limited('subscription'), 'subscription', days]] as const) {
+    assert.deepEqual(emptyCart(config), { schemaVersion: 1, configuration: config.id, mode, cadenceDays, lines: [] });
+    const { sku } = config.offer.products[0]!;
+    const cart = addProduct(config, emptyCart(config), config.offer.products[0]!, config.offer.minUnits);
+    assert.equal(validateCheckoutCart(config, cart).ok, true, mode);
+    const entry = parseSelectionEntry(config, new URLSearchParams({ line: `${sku}:${config.offer.minUnits}` }));
+    assert.ok(entry.kind === 'read');
+    assert.deepEqual([entry.candidate.mode, entry.candidate.cadenceDays], [mode, cadenceDays]);
+  }
+});
+
+test('a subscription product added to an empty cart is a subscription in a store that sells both modes', () => {
+  const config = structuredClone(selectDemoConfiguration());
+  const product = { ...config.offer.products[0]!, permittedPurchaseModes: ['subscription' as const] };
+  config.offer.products = [product, ...config.offer.products.slice(1)];
+  assert.equal(emptyCart(config).mode, 'one_time');
+  const cart = addProduct(config, emptyCart(config), product, config.offer.minUnits);
+  assert.equal(cart.schemaVersion === 1 && cart.mode, 'subscription');
+  assert.equal(validateCheckoutCart(config, cart).ok, true);
+});
+
+test('a store that sells one purchase mode offers only that mode and marks a saved cart in the other', () => {
+  const both = selectDemoConfiguration(), once = limited('one_time'), recurring = limited('subscription');
+  const line = [{ sku: both.offer.products[0]!.sku, quantity: both.offer.minUnits }];
+  assert.deepEqual(cartModes(both, both.offer.products, line), ['one_time', 'subscription']);
+  assert.deepEqual(cartModes(once, once.offer.products, line), ['one_time']);
+  assert.deepEqual(cartModes(recurring, recurring.offer.products, []), ['subscription']);
+  const saved = { schemaVersion: 1 as const, configuration: both.id, mode: 'one_time' as const, cadenceDays: null, lines: line };
+  assert.equal(staleSelection(both, both.offer.products, saved), false);
+  assert.equal(staleSelection(recurring, recurring.offer.products, saved), true);
 });

@@ -1270,6 +1270,32 @@ test.describe(() => {
     });
   });
 
+  test('a store that sells only subscriptions shows prices and fills the cart from a product page in both clients', async ({ browser }) => {
+    const store = structuredClone(config);
+    for (const product of store.offer.products) product.permittedPurchaseModes = ['subscription'];
+    const product = store.offer.products[0]!, { en } = product.name;
+    await withOwnedPreview(async ownedOrigin => {
+      for (const address of [origin, ownedOrigin]) {
+        const page = await browser.newPage();
+        try {
+          await page.route('**/api/config', route => route.fulfill({ json: { config: store } }));
+          await page.route('**/api/actions/storefront.catalogue', route => route.fulfill({ json: { ok: true, value: { products: store.offer.products } } }));
+          await page.goto(address + routes.catalog.en);
+          await expect(page.getByRole('heading', { name: en!, exact: true })).toBeVisible();
+          await expect(page.locator('main .price')).toHaveCount(store.offer.products.length);
+          for (const price of await page.locator('main .price').all()) await expect(price).toHaveText(/[0-9]/u);
+          await page.goto(`${address}${routes.catalog.en}/${product.slug}`);
+          await page.getByRole('spinbutton').first().fill(String(store.offer.minUnits));
+          await page.getByRole('button', { name: /add to cart/iu }).first().click();
+          await page.goto(address + routes.cart.en);
+          await expect(page.locator('[data-openlup-action="proceed_to_checkout"]')).toBeVisible();
+          const saved = await page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? 'null'), `neutral-store:cart:v1:${store.id}`);
+          expect(saved).toMatchObject({ mode: 'subscription', cadenceDays: store.offer.defaultCadenceDays });
+        } finally { await page.close(); }
+      }
+    });
+  });
+
   test('sale eligibility preserves reloaded drafts until explicit conversion in both clients', async ({ browser }) => {
     await withOwnedPreview(async ownedOrigin => {
       for (const address of [origin, ownedOrigin]) {
