@@ -715,6 +715,7 @@ it('gives an operator both ways out of a renewal held by an order without a parc
     }
 
     // The order of a real renewal takes the same way out, and its delivery lets the next one charge.
+    const { createPrivateCapture } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/private-capture.ts')).href);
     const { runScheduledRenewal } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/scheduled-renewal.ts')).href);
     const config = structuredClone(configurations.supplements!);
     Object.assign(config.renewal, { enabled: true });
@@ -725,7 +726,7 @@ it('gives an operator both ways out of a renewal held by an order without a parc
     const renew = async () => {
       const due = await nextCycle();
       // A held renewal is tried again later, so every pass runs a day after the one before.
-      await runScheduledRenewal(runtimeConnection, config, { now: () => new Date(due.getTime() + ++passes * 86_400_000).toISOString() });
+      await runScheduledRenewal(runtimeConnection, config, { capture: createPrivateCapture(join(scratch, 'renewal-mail')), now: () => new Date(due.getTime() + ++passes * 86_400_000).toISOString() });
       return (await installer.query(`SELECT o.id FROM public.commerce_orders o JOIN public.subscription_cycles c ON c.id=o.subscription_cycle_id
         WHERE c.subscription_id=$1 AND o.id<>$2 AND o.status='paid' AND c.status='paid'`, [sent.id, sent.orderRef])).rows.map(({ id }) => id as string);
     };
