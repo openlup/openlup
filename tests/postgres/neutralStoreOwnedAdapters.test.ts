@@ -12,10 +12,10 @@ import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type * as Identity from '@openlup/platform/identity';
 import type { TaxCommitRequestV1, TaxReverseRequestV1 } from '@openlup/platform/tax/contracts';
-import type { StripeTaxAdapterOptions, StripeTaxCaptureBinding } from '@openlup/platform/tax/stripe';
 import type * as Migrations from '@openlup/platform/migrations';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
+import type * as ProviderTransport from '../../examples/neutral-store/host/provider-transport.ts';
 import type { StoreConfig } from '../../examples/neutral-store/shared/config.ts';
 import type { OfferQuote } from '../../examples/neutral-store/shared/offer.ts';
 import { buildRoscaDisclosure } from '../../examples/neutral-store/shared/rosca-disclosure.ts';
@@ -1505,14 +1505,16 @@ describe.sequential('binds a mixed test card capture to its original card and re
   it('renews choice boxes alone and in groups', () => exerciseCard('boxes'), 120_000);
 });
 
-it('posts the tax of a paid subscription through Stripe when the application clock differs from the database', async () => {
+it('posts the tax of a paid subscription through the real tax adapter when the application clock differs from the database', async () => {
   const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
   const { composeNativeBindings } = await installed('host/native-composition.ts');
   const { dispatchAction } = await installed('host/bindings.ts');
   const { buildUsTaxMarketPack, createDeterministicUsTaxClient, createUsTaxLifecycleBridge } = await installed('host/us-exclusive-tax.ts');
   const { ownedPaymentAdapters: [paymentAdapter] } = await installed('owned/payment-rail.ts');
-  const { createStripeTaxAdapter, makeStripeTaxRequestDigest } =
-    createRequire(join(app, 'package.json'))('@openlup/platform/tax/stripe') as typeof import('@openlup/platform/tax/stripe');
+  for (const file of ['host/provider-response.ts', 'host/provider-transport.ts'])
+    cpSync(join('examples/neutral-store', file), join(app, file));
+  const { composeProviderTaxClient, makeReportingDigest }: typeof ProviderTransport = await installed('host/provider-transport.ts');
+  type Commit = NonNullable<ReturnType<Parameters<typeof composeProviderTaxClient>[0]['effects']['commit']>>;
   const config = buildUsConfiguration();
   const connection = new URL(runtimeUrl);
   connection.password = 'synthetic-conformance';
@@ -1523,8 +1525,8 @@ it('posts the tax of a paid subscription through Stripe when the application clo
   const observed: unknown[] = [];
   for (const [clock, seconds] of [['behind', -120], ['ahead', 120]] as const) {
     // The adapter reads the bridge's accepted quotes and the captures that the webhook reserves.
-    const reservations = new Map<string, NonNullable<ReturnType<StripeTaxAdapterOptions['effects']['commit']>>>();
-    const lifecycle = createUsTaxLifecycleBridge({ config, now, adapter: createStripeTaxAdapter({
+    const reservations = new Map<string, Commit>();
+    const lifecycle = createUsTaxLifecycleBridge({ config, now, adapter: composeProviderTaxClient({
       installationRef: config.purchase.taxExclusive!.installationRef, marketPack: buildUsTaxMarketPack(config), now,
       client,
       effects: {
@@ -1532,9 +1534,9 @@ it('posts the tax of a paid subscription through Stripe when the application clo
         commit: ref => reservations.get(ref), reverse: () => undefined, findTransactionIdByReference: () => undefined,
       },
     }) });
-    const taxLifecycle = { ...lifecycle, reserveCommit(request: TaxCommitRequestV1, capture: StripeTaxCaptureBinding, before: string) {
+    const taxLifecycle = { ...lifecycle, reserveCommit(request: TaxCommitRequestV1, capture: Commit['capture'], before: string) {
       reservations.set(request.transactionRef, { capture, send: { kind: 'ready', before },
-        requestDigest: makeStripeTaxRequestDigest({ operation: 'commit', request, capture }) });
+        requestDigest: makeReportingDigest({ operation: 'commit', request, capture }) });
     } };
     const input = {
       configuration: config.id, locale: 'en', acquisitionCapability: ACQUISITION_TERMS_CAPABILITY,
