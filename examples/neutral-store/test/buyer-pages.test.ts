@@ -1811,7 +1811,7 @@ for (const locale of store.market.locales) test(`${locale}: a review without the
   const summary = el('div', {});
   const context = pageContext({ config: salesTax, locale, key: 'checkout' });
   const review = createReviewRenderer(context, summary);
-  const quote = { mode: 'one_time', cadenceDays: null, currency: 'USD', lines: [], subtotalMinor: 1000, discountMinor: 0, shippingMinor: 0, totalMinor: 1000, taxIncluded: false };
+  const quote = { mode: 'one_time', cadenceDays: null, currency: 'USD', lines: [], subtotalMinor: 1000, discountMinor: 0, shippingMinor: 500, totalMinor: 1500, taxIncluded: false };
   const shown = (more: { taxMinor?: number }) => {
     review.show(more.taxMinor === undefined ? { kind: 'estimate', quote: quote as never }
       : { kind: 'ready', revision: 1, quote: { ...quote, ...more } as never, disclosure: null });
@@ -1820,7 +1820,8 @@ for (const locale of store.market.locales) test(`${locale}: a review without the
   const row = (nodes: FakeNode[], name: string) => nodes.filter(node => node.getAttribute(name) !== null);
   const pending = shown({});
   assert.equal(row(pending, 'data-quote-tax').length, 0, 'no tax amount is invented');
-  assert.ok(pending.some(node => node.textContent === new Intl.NumberFormat(locale, { style: 'currency', currency }).format(10)), 'the estimated total is shown');
+  assert.ok(pending.some(node => node.tagName === 'DIV' && node.children[0]?.tagName === 'DT' && node.children[0].textContent === copy[locale].total
+    && node.children[1]?.textContent === new Intl.NumberFormat(locale, { style: 'currency', currency }).format(15)), 'the estimated total is shown');
   assert.match(row(pending, 'data-tax-pending-address')[0]?.textContent ?? '', (locale as string) === 'pl' ? /Podatek obliczymy/u : /Tax is calculated after/u);
   for (const taxMinor of [0, 80]) {
     const known = shown({ taxMinor });
