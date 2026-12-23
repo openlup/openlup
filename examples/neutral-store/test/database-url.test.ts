@@ -9,8 +9,10 @@ import { join } from 'node:path';
 import { env } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { copy } from '../owned/copy.ts';
+import { configurations } from '../owned/store.config.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+const configuration = Object.keys(configurations)[0]!;
 const password = 'private-word-7f3a';
 const order = '12345678-4321-4123-8123-123456789012';
 const commands = [['renewal'], ['care'], ['checkout-recovery'], ['mail-status'], ['mail-reconcile'],
@@ -53,10 +55,10 @@ for (const code of ['28P01', '28000']) test(`scheduled and recovery commands sig
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   const file = join(directory(t), 'database-url');
-  writeFileSync(file, `postgresql://starter_runtime:${password}@127.0.0.1:${address.port}/neutral_store\n`, { mode: 0o600 });
+  writeFileSync(file, `\r\n postgresql://starter_runtime:${password}@127.0.0.1:${address.port}/neutral_store\r\n`, { mode: 0o600 });
   await Promise.all(commands.map(async command => {
     const child = spawn(process.execPath, ['--experimental-strip-types', 'lifecycle.mjs', ...command,
-      '--configuration', 'coffee', '--database-url-file', file], { cwd: root, env: environment() });
+      '--configuration', configuration, '--database-url-file', file], { cwd: root, env: environment() });
     let output = '';
     child.stdout.on('data', bytes => { output += String(bytes); });
     child.stderr.on('data', bytes => { output += String(bytes); });
@@ -72,7 +74,7 @@ for (const code of ['28P01', '28000']) test(`scheduled and recovery commands sig
 test('a missing or wrong database URL file is refused by name', { timeout: 60_000 }, t => {
   const folder = directory(t);
   const refused = (file: string, code: string, fix = /Fix: .+--database-url-file/u) => {
-    const run = spawnSync(process.execPath, ['--experimental-strip-types', 'lifecycle.mjs', 'renewal', '--configuration', 'coffee',
+    const run = spawnSync(process.execPath, ['--experimental-strip-types', 'lifecycle.mjs', 'renewal', '--configuration', configuration,
       '--database-url-file', file], { cwd: root, env: environment(), encoding: 'utf8' });
     assert.notEqual(run.status, 0);
     assert.match(run.stderr, new RegExp(`^${code}\\n`, 'u'));
@@ -113,7 +115,7 @@ test('a socket directory in the URL file names a server, and two connection opti
     writeFileSync(file, url);
     assert.equal(await readDatabaseUrl(file), url);
   }
-  const run = spawnSync(process.execPath, ['--experimental-strip-types', 'lifecycle.mjs', 'renewal', '--configuration', 'coffee',
+  const run = spawnSync(process.execPath, ['--experimental-strip-types', 'lifecycle.mjs', 'renewal', '--configuration', configuration,
     '--database-url', 'postgresql://starter_runtime@127.0.0.1:1/neutral_store', '--database-url-file', file], { cwd: root, env: environment(), encoding: 'utf8' });
   assert.notEqual(run.status, 0);
   assert.match(run.stderr, /starter_database_url_options_conflict\n(?:.+\n)+Recheck: Repeat the command with one of them\./u);
@@ -125,7 +127,7 @@ test('an unreachable server is reported without the connection string', () => {
     const file = join(folder, 'database-url');
     writeFileSync(file, `postgresql://starter_runtime:${password}@127.0.0.1:1/neutral_store`);
     for (const command of ['renewal', 'activation-gaps', 'order-evidence', 'repair-activation']) {
-      const run = spawnSync(process.execPath, ['--experimental-strip-types', 'lifecycle.mjs', command, ...(['order-evidence', 'repair-activation'].includes(command) ? [order] : []), '--configuration', 'coffee',
+      const run = spawnSync(process.execPath, ['--experimental-strip-types', 'lifecycle.mjs', command, ...(['order-evidence', 'repair-activation'].includes(command) ? [order] : []), '--configuration', configuration,
         '--database-url-file', file], { cwd: root, env: environment(), encoding: 'utf8' });
       assert.equal(run.status, 2, run.stderr);
       assert.ok(run.stderr.startsWith(`starter_database_command_failed\nObserved: The ${command} command stopped with ECONNREFUSED.\n`), run.stderr);
@@ -167,7 +169,7 @@ test('a scheduled command names another server beside the mounted credential', (
         ? { ...loaded, source: String(loaded.source).replace('return readCredential(runtimeTarget).line;', "return 'a'.repeat(64) + '\\\\n';") } : loaded;
     } });`;
   const run = spawnSync(process.execPath, ['--experimental-strip-types', '--import', `data:text/javascript,${encodeURIComponent(mounted)}`,
-    'lifecycle.mjs', 'renewal', '--configuration', 'coffee', '--database-url', 'postgresql://starter_runtime@db.example.test/neutral_store'],
+    'lifecycle.mjs', 'renewal', '--configuration', configuration, '--database-url', 'postgresql://starter_runtime@db.example.test/neutral_store'],
   { cwd: root, env: environment({ OPENLUP_STARTER_RUNTIME_CREDENTIAL: '1' }), encoding: 'utf8' });
   assert.notEqual(run.status, 0);
   assert.match(run.stderr, /starter_runtime_database_address_unsupported/u);

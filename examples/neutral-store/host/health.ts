@@ -13,12 +13,16 @@ export function databaseHealth(connectionString: string, limitMs = 2000): () => 
     const answer = (async () => {
       await client.connect();
       await client.query('SELECT 1');
-      await client.end();
       return true;
     })().catch(() => false);
     let timer: NodeJS.Timeout | undefined;
     const limit = new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), limitMs); });
-    try { return await Promise.race([answer, limit]); }
+    try {
+      const healthy = await Promise.race([answer, limit]);
+      // A slow goodbye does not change the answer, and the socket goes either way.
+      if (healthy) await Promise.race([client.end().catch(() => {}), limit]);
+      return healthy;
+    }
     finally { clearTimeout(timer); socket.destroy(); }
   };
   return () => running ??= probe().catch(() => false).finally(() => { running = undefined; });
