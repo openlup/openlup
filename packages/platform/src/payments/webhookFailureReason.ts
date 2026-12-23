@@ -32,6 +32,17 @@ const REASONS = new Set([
   "payment_truth_failure_class_invalid", "payment_truth_readback_invalid", "payment_truth_reconciliation_fingerprint_conflict",
   "payment_truth_reconciliation_invalid", "payment_truth_refusal_classification_required", "payment_truth_settlement_money_mismatch",
   "payment_truth_terminal_outcome_invalid",
+  // Preparing and finalizing an attempt.
+  "payment_control_inline_retry_context_mismatch", "payment_control_inline_retry_invalid_context",
+  "payment_control_inline_retry_order_not_payable", "payment_control_inline_retry_predecessor_mismatch",
+  "payment_control_provider_attempt_finalize_active_attempt_mismatch", "payment_control_provider_attempt_finalize_attempt_not_found",
+  "payment_control_provider_attempt_finalize_fingerprint_mismatch", "payment_control_provider_attempt_finalize_idempotency_conflict",
+  "payment_control_provider_attempt_finalize_intent_mismatch", "payment_control_provider_attempt_finalize_intent_not_found",
+  "payment_control_provider_attempt_finalize_intent_terminal", "payment_control_provider_attempt_finalize_invalid_input",
+  "payment_control_provider_attempt_finalize_invalid_next_action", "payment_control_provider_attempt_finalize_not_prepared",
+  "payment_control_provider_attempt_prepare_idempotency_conflict", "payment_control_provider_attempt_prepare_intent_not_found",
+  "payment_control_provider_attempt_prepare_intent_not_retryable", "payment_control_provider_attempt_prepare_invalid_flow",
+  "payment_control_provider_attempt_prepare_invalid_input", "payment_control_subscription_not_chargeable",
   // Stored methods.
   "payment_method_ref_active_requires_active_status", "payment_method_ref_expired_cannot_be_active", "payment_method_ref_invalid_input",
   "missing_provider_method_ref", "payment_method_cross_client", "payment_method_invalid", "payment_method_revoked",
@@ -261,8 +272,8 @@ function databaseReason(code: unknown): string {
 /** Stands for a field that exists or can exist but was not run. It is not the same as an absent field. */
 const SKIPPED = Symbol("skipped");
 
-/** Reads a stored field of the error or its class. An accessor or a proxy belongs to the host: running it could start work. */
-function read(error: unknown, key: "message" | "code" | "cause"): unknown {
+/** Reads a stored field of a value or its class. An accessor or a proxy belongs to the host: running it could start work. */
+export function readStoredField(error: unknown, key: "message" | "code" | "cause" | "diagnosticCode" | "purpose" | "paymentEventId"): unknown {
   let holder = error;
   while (holder != null && !types.isProxy(holder)) {
     const field = Object.getOwnPropertyDescriptor(holder, key);
@@ -276,7 +287,7 @@ function read(error: unknown, key: "message" | "code" | "cause"): unknown {
 function ownReason(error: unknown, message: unknown): string {
   const listed = typeof message === "string" ? listedReason(message) : undefined;
   if (listed) return listed;
-  const sqlState = read(error, "code");
+  const sqlState = readStoredField(error, "code");
   // A skipped code may name a database cause, so nothing weaker than a whole listed message may decide.
   if (sqlState === SKIPPED) return "unclassified";
   // A message names a connection failure only when the driver supplied no code.
@@ -294,9 +305,9 @@ export function webhookFailureReason(error: unknown, raised?: { readonly message
   try {
     // The innermost named error wins. Each error is read once, so a chain that refers to itself ends there.
     const seen = new Set<unknown>();
-    for (let current = error; current != null && current !== SKIPPED && seen.size < 8 && !seen.has(current); current = read(current, "cause")) {
+    for (let current = error; current != null && current !== SKIPPED && seen.size < 8 && !seen.has(current); current = readStoredField(current, "cause")) {
       seen.add(current);
-      const own = ownReason(current, current === error && raised ? raised.message : read(current, "message"));
+      const own = ownReason(current, current === error && raised ? raised.message : readStoredField(current, "message"));
       if (own !== "unclassified") reason = own;
     }
   } catch { return "unclassified"; }

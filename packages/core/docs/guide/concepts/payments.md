@@ -129,6 +129,29 @@ run several providers, give each ingress or PostgreSQL rail its own
 After you fix the cause,
 have the provider deliver the event again and check that the delivery returns 200.
 
+### A payment that could not start
+
+When a payment cannot start, the PostgreSQL rail records one
+`provider_payment_start_failed` event. It goes to the rail's `operationalEvents`
+recorder, or to the server error log without one. The rail still throws the same
+error or returns the same result.
+
+| Field | Meaning |
+| --- | --- |
+| `stage` | `validate`, `scope`, `prepare`, `dispatch` or `finalize`. After `finalize`, check the provider: the payment may exist there. |
+| `reason` | A fixed platform or database code, a code from your adapter's `refusalCodes`, or `unclassified`. A provider that cannot be reached is `dispatch` with `unclassified`. |
+| `purpose` | `initial`, `renewal-unattended` or `recovery`. |
+| `attemptId` | The prepared attempt, or `null` if there is none yet. |
+
+A decline that the provider answered, and a repeat of an attempt that is already
+running, are not recorded.
+
+A verified payment can also match no order, name another attempt, or arrive
+after the order is closed. The webhook then returns 200 and no order changes.
+Without a recorder, the server error log gets one line with the event's name,
+its type and `evidenceId`, the row in `payment_provider_attempt_evidence`. That
+row holds the provider's payment id. Check there whether to refund the payment.
+
 When the order is cancelled or expired, the same owner retains a verified late
 capture for manual review. Authorized verification and recovery report
 `manual_review`, and the reconciliation worker stops claiming the attempt

@@ -1189,7 +1189,8 @@ export declare function createPostgresProviderPaymentRail(input: {
     resolveSavedMethodOwner: NonNullable<Parameters<typeof createVerifiedPaymentIngress>[0]["resolveSavedMethodOwner"]>;
     /** Select the native renewal result owner for this host's subscription population. */
     composeWebhook?: (event: NormalizedProviderPaymentWebhook, control: PaymentWebhookControlPort) => PaymentWebhookControlPort;
-    /** Receives this rail's payment events. Without it a failed webhook goes to the server error log. */
+    /** Receives this rail's payment events. Without it a failed webhook, a payment that could not start and
+     * a verified payment without an order go to the server error log. */
     operationalEvents?: Parameters<typeof createVerifiedPaymentIngress>[0]["operationalEvents"];
     /** Optional post-settlement hook run after method-ref upsert and lifecycle delivery, before HTTP 200 ACK. */
     afterProcessed?: (input: {
