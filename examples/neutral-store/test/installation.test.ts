@@ -183,6 +183,7 @@ function installation(identity = { login: 'demo_install', role: 'demo_install', 
       if (text.startsWith('SELECT definition,active')) return { rows: [promotions.get(String(values?.[0]))!] };
       if (text.startsWith('INSERT INTO public.price_entries') && values) prices.set(String(values[0]),
         Object.fromEntries(['id','price_list_id','variant_id','mode','min_qty','unit_price_minor','amount_kind','active','valid_from'].map((key,i) => [key, values[i]])));
+      if (text.startsWith('SELECT active, valid_to IS NULL AS open')) return { rows: [{ active: prices.get(String(values?.[0]))?.active, open: true, replaced: false }] };
       if (text.startsWith('SELECT id,price_list_id')) return { rows: [] };
       if (text.startsWith('SELECT id, price_list_id')) return { rows: [prices.get(String(values?.[0]))!] };
       // A tax-exclusive configuration also installs payment limits and tax coverage.

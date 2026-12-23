@@ -819,6 +819,9 @@
       "tests/postgres/subscriptionPublicRenewal.worker.mjs",
       "tests/postgres/subscriptionPublicRenewalFixture.ts"
     ],
+    "tests/postgres/neutralStoreRestart.test.ts": [
+      "@starter"
+    ],
     "tests/postgres/neutralStoreUuid.test.ts": [
       "@starter"
     ],
