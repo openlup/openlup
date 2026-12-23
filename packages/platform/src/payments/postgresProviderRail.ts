@@ -23,8 +23,7 @@ export interface PostgresProviderPaymentRail {
   control: ReturnType<typeof createPostgresProviderPaymentControlPort>;
   controlFor(executor: PaymentProviderExecutor): ReturnType<typeof createPostgresProviderPaymentControlPort>;
   reconciliation: ReturnType<typeof createPostgresPaymentProviderReconciliationPort>;
-  /** `executor` reads on a connection that the caller already holds. */
-  readAttempt(intentId: string, attemptId?: string | null, executor?: PaymentProviderExecutor): Promise<PostgresProviderAttemptSnapshot | null>;
+  readAttempt(intentId: string, attemptId?: string | null): Promise<PostgresProviderAttemptSnapshot | null>;
   execute(request: Parameters<PaymentAttemptPort["validateInput"]>[0]): Promise<{ execution: PaymentExecutionEnvelope; attempt: PreparedAttemptPersistenceResult }>;
   ingress: PaymentIngressPort;
 }
@@ -70,8 +69,8 @@ export function createPostgresProviderPaymentRail(input: {
   return {
     provider, mode: input.mode, adapter: input.adapter, control, reconciliation,
     controlFor: executor => createPostgresProviderPaymentControlPort(executor, input.truth),
-    async readAttempt(intentId: string, attemptId: string | null = null, executor: PaymentProviderExecutor = input.executor) {
-      const value = (await executor.query("SELECT public.payment_provider_attempt_read($1::uuid,$2::uuid) AS response", [intentId, attemptId])).rows[0]?.response;
+    async readAttempt(intentId: string, attemptId: string | null = null) {
+      const value = (await input.executor.query("SELECT public.payment_provider_attempt_read($1::uuid,$2::uuid) AS response", [intentId, attemptId])).rows[0]?.response;
       if (value == null) return null;
       return snapshot.parse(value);
     },

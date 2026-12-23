@@ -176,8 +176,7 @@ async function readOpenPayment(
       intentId = rows[0]?.id;
     }
     if (!intentId) return undefined;
-    // On the caller's connection: a caller that holds one must not wait for a second from the same pool.
-    const priorAttempt = await paymentRail.readAttempt(intentId, null, db);
+    const priorAttempt = await paymentRail.readAttempt(intentId);
     const declined = priorAttempt?.intentStatus === 'failed' && priorAttempt.paymentAttempt.status === 'failed';
     if (
       !priorAttempt
@@ -871,26 +870,30 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     let session: PoolClient | undefined;
     let locked = false;
     const key = command(context, 'checkout');
+    const release = async () => {
+      const held = session;
+      session = undefined;
+      if (!held) return;
+      try { if (locked) await held.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [key]); held.release(); }
+      catch { held.release(true); }
+    };
     try {
       if (!only(payload, ['action', 'checkoutScope']) || (payload.action !== 'resume' && payload.action !== 'abandon')
         || !isConfiguredLocale(payload.locale, context.config.market) || !continuable(context.commandKey)) return refused('starter_input_invalid');
       const scope = payload.checkoutScope === undefined ? undefined : checkoutScope(context);
       if (payload.checkoutScope !== scope) return refused('starter_checkout_session_changed');
-      // Every step runs on the session holding the key lock, so the answer agrees with a create holding it.
+      // Every decision runs on the session holding the key lock, so the answer agrees with a create holding it.
       session = await db.connect();
       await session.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [key]);
       locked = true;
-      return await continueCheckout(session, payload.action, key, context, scope);
+      return await continueCheckout(session, release, payload.action, key, context, scope);
     } catch (error) { return failure(error); }
     finally {
-      if (session) {
-        try { if (locked) await session.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [key]); session.release(); }
-        catch { session.release(true); }
-      }
+      await release();
       await setTimeout(Math.max(0, context.config.purchase.responseFloorMs - (performance.now() - started)));
     }
   };
-  async function continueCheckout(session: PoolClient, action: 'resume' | 'abandon', key: string, context: ActionContext, scope?: string) {
+  async function continueCheckout(session: PoolClient, release: () => Promise<void>, action: 'resume' | 'abandon', key: string, context: ActionContext, scope?: string) {
     const order = await readOwnedDraft(session, key, context.actor.customerRef, '', channelKey);
     // A scoped lookup can prove absence only when no draft exists under the key.
     if (scope !== undefined && order && context.actor.customerRef && !order.owned) return refused('starter_checkout_session_changed');
@@ -920,8 +923,10 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       if (!admitted) return { ...success(present(order)), replayed: true };
       const issued = await continuationToken(session, order.id);
       if (issued.refusal) return issued.refusal;
+      // The answer is decided. A slow provider must not keep a connection that a signed payment result may need.
+      await release();
       const paymentHandoff = await readActiveCardHandoff(
-        session,
+        db,
         hasOriginalCardReview(order.snapshot) ? receiptRail(order, context.config) : undefined,
         order.id,
         order.client_id,

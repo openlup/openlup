@@ -324,19 +324,9 @@ export async function groupPaymentReconciled(db: SubscriptionQueryExecutor, orde
   return rows[0]?.reconciled === true;
 }
 
-// The first renewal date counts from the payment. A subscription that starts after that date would be charged again at
-// once, so it counts from the start instead. It starts when it gets its renewal terms, which make it chargeable. This runs
-// in the transaction that writes them, after every wait for a lock, so no renewal can see the terms with a date that has
-// passed. A running subscription has older terms: a repeated payment event must not skip its due renewal.
-const firstRenewalFromStart = `UPDATE public.subscriptions s
-  SET next_cycle_at = clock_timestamp() + s.cadence_days * interval '1 day', updated_at = now()
-  WHERE s.status = 'active' AND s.next_cycle_at <= clock_timestamp()
-    AND EXISTS (SELECT FROM public.subscription_renewal_terms t WHERE t.subscription_id = s.id AND t.created_at = now())
-    AND s.id IN (SELECT subscription_id FROM public.subscription_activations WHERE order_id = $1
-      UNION SELECT subscription_id FROM public.subscription_purchase_group_links($1,NULL))`;
-
-/** Each activation step commits alone, together with the renewal date that a start in it needs. */
-function activationExecutor(pool: Pool, orderId: string, before?: (db: SubscriptionQueryExecutor) => Promise<void>): SubscriptionQueryExecutor {
+// Keep the native registration and resume commits independent. Serialize each
+// with provider results and allocations, including on a redelivered capture.
+export function groupActivationExecutor(pool: Pool, orderId: string, intentId: string): SubscriptionQueryExecutor {
   const runner = createPostgresTransactionRunner(pool);
   return {
     query: (sql, values) => {
@@ -344,23 +334,12 @@ function activationExecutor(pool: Pool, orderId: string, before?: (db: Subscript
       // pool has none. Let PostgreSQL answer the probe on the pool itself.
       if (sql.startsWith('SAVEPOINT ')) return pool.query(sql, values);
       return runner.withTransaction(async db => {
-        await before?.(db);
-        const result = await db.query(sql, values);
-        await db.query(firstRenewalFromStart, [orderId]);
-        return result;
+        await db.query('SELECT public.payment_provider_lock_aggregate($1)', [intentId]);
+        if (!await groupPaymentReconciled(db, orderId, intentId)) throw new Error('refund_reconciliation_required');
+        return db.query(sql, values);
       });
     },
   };
-}
-
-// Keep the native registration and resume commits independent. Serialize each
-// with provider results and allocations, including on a redelivered capture.
-// A sandbox payment has no provider result to wait for: its intent is null.
-export function groupActivationExecutor(pool: Pool, orderId: string, intentId: string | null): SubscriptionQueryExecutor {
-  return activationExecutor(pool, orderId, intentId === null ? undefined : async db => {
-    await db.query('SELECT public.payment_provider_lock_aggregate($1)', [intentId]);
-    if (!await groupPaymentReconciled(db, orderId, intentId)) throw new Error('refund_reconciliation_required');
-  });
 }
 
 /** Operator retry for one initial order. Resolve both the accepted receipt and
@@ -567,7 +546,7 @@ export function createAcquisitionRenewalBinding(db: Pool): AcquisitionRenewalBin
         cadenceDays: quote.context!.cadenceDays!, shippingAmountMinor: (quote.shippingGross?.amountMinor ?? 0) - (quote.shippingDiscountGross?.amountMinor ?? 0),
         acquisitionRef: (quote.context as NonNullable<typeof quote.context> & { acquisitionTerms: { sourcePromotionId: string } }).acquisitionTerms.sourcePromotionId,
         lines: renewalLines(input.acceptedQuote), renewalTerms };
-      return (await activateNativePurchaseWithRenewal(activationExecutor(db, input.orderId), { orderId: input.orderId,
+      return (await activateNativePurchaseWithRenewal(db, { orderId: input.orderId,
         idempotencyKey: `activate:${input.orderId}`, capturedReference: input.capturedReference, facts,
         ...(input.beforeRenewalCompletion ? { beforeRenewalCompletion: input.beforeRenewalCompletion } : {}),
         ...(input.editWindowHours === undefined ? {} : { editWindowHours: input.editWindowHours }) })).renewalAttachment;
@@ -667,14 +646,14 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
     };
     if ((quote.context as { renewalGroups?: unknown } | undefined)?.renewalGroups) {
       await beforeRenewalCompletion(null);
-      const executor = groupActivationExecutor(db, input.orderId, payment.channel_key === 'sandbox' ? null : payment.id);
+      const executor = payment.channel_key === 'sandbox' ? db : groupActivationExecutor(db, input.orderId, payment.id);
       const result = await activateNativePurchaseGroups(executor, {
         orderId: input.orderId, idempotencyKey: `activate:${input.orderId}`, capturedReference: input.capturedReference, facts,
         ...editWindow,
       });
       return { renewalAttachment: result.renewalAttachment, subscriptionId: result.groups.find(group => group.subscriptionId)?.subscriptionId ?? null };
     }
-    const result = await activateNativePurchaseWithRenewal(activationExecutor(db, input.orderId), {
+    const result = await activateNativePurchaseWithRenewal(db, {
       orderId: input.orderId,
       idempotencyKey: `activate:${input.orderId}`,
       capturedReference: input.capturedReference,

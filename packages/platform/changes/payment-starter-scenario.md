@@ -13,6 +13,3 @@ The payment contract now states who creates the provider's customer: with
 Compatibility: subjects without the scenario pass and fail as before, and their
 `cases` do not change. The report lists them in the new optional
 `withoutStarter`.
-
-`readAttempt` of the PostgreSQL payment rail takes an optional third argument, a
-connection that the caller already holds.
