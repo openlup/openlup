@@ -580,6 +580,18 @@ function runQuoteProof({ configuration, multiSize, ownerUrl, runtimeUrl }: Await
         clockShiftSeconds=0;
       }
       assert.ok(left.every(ms=>ms>0&&ms<=60_000),'introductory offer, ms left with the application clock behind, ahead: '+left);
+      // An offer that ends in 30 s keeps its own end, also when the quote takes 5 s.
+      await owner.query("UPDATE public.commerce_promotion_definitions SET definition=jsonb_set(definition,'{valid_to}',to_jsonb(clock_timestamp()+interval '30 seconds')) WHERE promotion_id=$1",[acquisition]);
+      const ending=[];
+      for (const seconds of [-120,0,120]) {
+        clockShiftSeconds=seconds;
+        const slow=await quotes.quote(input,context);
+        clockShiftSeconds=seconds+5;
+        ending.push(Date.parse(quotes.public(slow).validUntil)-Date.now());
+        clockShiftSeconds=0;
+      }
+      assert.ok(ending.every(ms=>ms>0&&ms<=25_000),'offer that ends in 30 s, ms left after 5 s: '+ending);
+      await owner.query("UPDATE public.commerce_promotion_definitions SET definition=jsonb_set(definition,'{valid_to}','null') WHERE promotion_id=$1",[acquisition]);
       assert.equal(Object.hasOwn(projection.acquisitionTerms,'sourcePromotionId'),false);
       assert.equal(current.snapshot.quote.lines[0].unitPriceGross.amountMinor,1420);
       assert.equal(current.snapshot.quote.subtotalGross.amountMinor,4260);

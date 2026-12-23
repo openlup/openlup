@@ -153,12 +153,11 @@ function orderCoupon(rows: PromotionRow[], code: string): PromotionRow {
   return row;
 }
 
-/** The database time judges the offer. The buyer's clock follows the application, so the time left counts from there. */
-function introductoryFreshness(terms: ResolvedAcquisitionTerms, atTime: string) {
+/** The database time judges the offer. The browser gets the time left on the application clock, which was read with it. */
+function introductoryFreshness(terms: ResolvedAcquisitionTerms, { atTime, hostTime }: { atTime: string; hostTime: number }) {
   const judged = acquisitionProjectionFreshness(projectAcquisitionTerms(terms), atTime);
-  const now = Date.now();
-  return { ...judged, observedAt: new Date(now).toISOString(),
-    validUntil: new Date(now + Date.parse(judged.validUntil) - Date.parse(judged.observedAt)).toISOString() };
+  return { ...judged, observedAt: new Date(hostTime).toISOString(),
+    validUntil: new Date(hostTime + Date.parse(judged.validUntil) - Date.parse(judged.observedAt)).toISOString() };
 }
 
 export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: AcquisitionPredecessors, keyring?: PromotionAcceptanceKeyring, exclusiveTax?: UsExclusiveQuoteBindings) {
@@ -198,7 +197,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       if ((replay.quote.context as { starterRequest?: string } | undefined)?.starterRequest !== requestIdentity) throw new Error('starter_command_conflict');
       // The accepted request is rebuilt from the stored snapshot, so a refreshed
       // acceptance can be verified against the first order's terms.
-      return { atTime: explicitTime ?? await databaseTime(db), request: acceptedRequest(request, replay), snapshot: replay, token: null, terms: (replay.quote.context as { acquisitionTerms?: ResolvedAcquisitionTerms }).acquisitionTerms,
+      return { atTime: explicitTime ?? await databaseTime(db), hostTime: Date.now(), request: acceptedRequest(request, replay), snapshot: replay, token: null, terms: (replay.quote.context as { acquisitionTerms?: ResolvedAcquisitionTerms }).acquisitionTerms,
         projection: projectQuote(replay, config.quote.acquisition.minimumProductPayableMinor), termsRevision: config.legal.revision, locale };
     }
     if (selected.cart.mode === 'subscription' && payload.acquisitionCapability !== ACQUISITION_TERMS_CAPABILITY) {
@@ -216,7 +215,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       });
     }
     // Every part of a fresh quote uses this one time.
-    const atTime = explicitTime ?? await databaseTime(db);
+    const atTime = explicitTime ?? await databaseTime(db), hostTime = Date.now();
     // A replay above only depends on the accepted snapshot. Resolve fresh selections on this checkout connection.
     const current = selected.selection?.lines.some(line => line.bundle) ? await resolveBundleCards(db, config, atTime) : config;
     const admitted = validateCheckoutCart(current, payload.cart, context.quoteProducts, context.bundleEdit ? 'bundle_only' : 'checkout');
@@ -370,7 +369,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         requestIdentity,
         atTime,
         // The adapter and the posting after payment use the application clock and refuse a later tax date.
-        taxTime: explicitTime ?? new Date(Math.min(Date.parse(atTime), Date.now())).toISOString(),
+        taxTime: explicitTime ?? new Date(Math.min(Date.parse(atTime), hostTime)).toISOString(),
         offerContext,
         requireDestination: options?.requireDestination === true,
       });
@@ -379,6 +378,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       const accepted = acceptedRequest(request, snapshot);
       return {
         atTime,
+        hostTime,
         request: accepted,
         snapshot,
         expectedOneTimePromotion: snapshot.quote.discounts.length ? reviewedDefinition : undefined,
@@ -467,7 +467,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       ...(terms ? { acquisitionTerms: terms } : {}),
       ...(snapshot.quote.context.shippingTerms ? { shippingTerms: snapshot.quote.context.shippingTerms } : {}),
       keyring: requireKeyring(keyring) }) : null;
-    return { atTime, request: accepted, snapshot, token, terms, recurringPins: pins, ...(coupon ? { expectedOneTimePromotion: coupon } : {}), projection: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor),
+    return { atTime, hostTime, request: accepted, snapshot, token, terms, recurringPins: pins, ...(coupon ? { expectedOneTimePromotion: coupon } : {}), projection: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor),
       termsRevision: config.legal.revision, locale };
   }
   return { quote, verify(observed: Awaited<ReturnType<typeof quote>>, payload: Record<string, unknown>) {
@@ -549,7 +549,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       projected = inclusive;
     }
     const expires = !isInclusiveQuoteSnapshot(snap) && snap.quote.context?.reviewExpiresAt;
-    const freshness = observed.terms ? introductoryFreshness(observed.terms, observed.atTime)
+    const freshness = observed.terms ? introductoryFreshness(observed.terms, observed)
       : typeof expires === 'string' ? { validUntil: expires } : undefined;
     const { taxMinor: rawTaxMinor, ...projectionWithoutTax } = observed.projection;
     const projectionBase = taxPendingAddress
