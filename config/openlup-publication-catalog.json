@@ -9470,6 +9470,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/payments/operationalDiagnostic.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/payments/paymentAttemptMetadata.ts",
       "class": "public-output"
     },
@@ -9499,6 +9503,10 @@
     },
     {
       "path": "packages/platform/src/payments/paymentSafetyConformance.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/payments/paymentStartFailure.ts",
       "class": "public-output"
     },
     {
@@ -13211,6 +13219,10 @@
     },
     {
       "path": "packages/platform/test/payments/nativeInstant.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/payments/paymentStartFailure.test.ts",
       "class": "public-output"
     },
     {
