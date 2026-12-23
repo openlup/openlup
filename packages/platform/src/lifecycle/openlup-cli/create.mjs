@@ -111,7 +111,7 @@ export async function runCreate(args, { emit, refuse, renderFinding, cliFinding,
   }
 
   const start = `cd ${JSON.stringify(directory)} && ./lifecycle up`;
-  const origin = `http://127.0.0.1:${process.env.OPENLUP_STARTER_PORT || 4319}`;
+  const origin = "http://127.0.0.1:4319";
   const addresses = { shop: `${origin}/`, customer: `${origin}/account`, operator: `${origin}/admin` };
   emit({ command: "create", state: "complete", exitCode: 0, release, directory: target, start, addresses }, [
     `Created an OpenLup ${release} store in ${target}.`,
@@ -119,6 +119,7 @@ export async function runCreate(args, { emit, refuse, renderFinding, cliFinding,
     `Shop: ${addresses.shop}`,
     `Customer panel: ${addresses.customer}`,
     `Operator panel: ${addresses.operator}`,
+    "If port 4319 is taken, set OPENLUP_STARTER_PORT to a free port before you start.",
     "Sign-in email is captured locally. The operator panel first needs an administrator:",
     "  see bootstrapFirstAdministrator in node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md.",
     "Then read AGENTS.md in the store. Your brand, products and prices go in owned/.",

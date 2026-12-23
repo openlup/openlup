@@ -9,7 +9,8 @@ const commit = "a".repeat(40);
 const lock = JSON.stringify({ name: "store", lockfileVersion: 3, requires: true, packages: { "": { name: "store" } } });
 // Stands in for the release's extractor: records its arguments and leaves an installable package.
 const extractor = `import { mkdirSync, writeFileSync, copyFileSync } from "node:fs";
-const [target, ...options] = process.argv.slice(2);
+import { argv } from "node:process";
+const [target, ...options] = argv.slice(2);
 mkdirSync(target, { recursive: true });
 writeFileSync(target + "/package.json", JSON.stringify({ name: "store", scripts: { postinstall: "node installed.mjs" } }));
 writeFileSync(target + "/installed.mjs", 'import { writeFileSync } from "node:fs"; writeFileSync("installed", "");');
