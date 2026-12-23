@@ -25,11 +25,12 @@ const refusal = (error: unknown): Refusal => {
 type ReturnDecision = { state: Blocked | 'payable'; target?: OrderRefundTarget; approvedMinor?: number; refunds?: Preview['found'] };
 
 /**
- * Reasons that send the operator to another way of paying. What the return says comes first, so that a return whose
- * refund is already found or recorded is never paid again there. Every other reason has its own next step or questions
- * the money, and stays in front.
+ * Reasons that send the operator to another way of paying, or to a step that may never end. What the return says comes
+ * first, so that a return whose refund is already found or recorded is never paid again there. A return that is still
+ * owed shows the reason itself. Every other reason questions the money, and stays in front.
  */
-const paidElsewhere: ReadonlySet<Blocked | null> = new Set<Blocked>(['provider', 'renewal', 'renewal_simulator', 'tax_simulator', 'tax_items', 'tax_provider', 'tax_part']);
+const returnFirst: ReadonlySet<Blocked | null> = new Set<Blocked>(['provider', 'renewal', 'renewal_simulator', 'tax_simulator', 'tax_items', 'tax_provider', 'tax_part',
+  'tax_sale', 'group']);
 
 export type RefundTax = Pick<ReturnType<typeof createTaxPosting>, 'corrects' | 'correct' | 'postPaidOrder'>;
 
@@ -117,7 +118,7 @@ export function composeOrderRefunds(pool: Pool, rail?: RefundRail, taxPosting?: 
       if (!order) return { ok: false, code: 'starter_order_not_found' };
       const { row, simulated, settled } = order;
       const spent = order.blocked === 'refunded';
-      const returned = input.returnRef && (!order.blocked || spent || paidElsewhere.has(order.blocked)) ? await readReturn(input.returnRef, row.id) : null;
+      const returned = input.returnRef && (!order.blocked || spent || returnFirst.has(order.blocked)) ? await readReturn(input.returnRef, row.id) : null;
       // When nothing is left to refund, only a refund that covers the whole return can still be named.
       let blocked = returned && returned.state !== 'payable' && (!spent || returned.refunds?.length) ? returned.state : order.blocked;
       const target: OrderRefundTarget = returned?.target ?? input.target ?? { kind: 'remaining' };

@@ -567,11 +567,26 @@ mode that supports the reversal and its recovery. Then the panel refunds:
   reviewed procedure instead of an amount.
 
 The store refunds such an order only after its sale is recorded at the tax
-provider. Until then **Check the outcome** tries to record it. If the tax
-provider refuses the sale for good, refund the amount in the payment provider's
-dashboard. No tax was reported, so none has to be reversed. The order then stays
-under review. After the signed refund event the store reverses the tax of exactly that refund. If the reversal fails, the
-order shows that the tax correction is waiting, and no further refund can start.
+provider. Until then **Check the outcome** tries to record it.
+
+If the tax provider refuses the sale for good, no tax was reported and none has
+to be reversed. Then:
+
+1. Open the order and look at its refunds. For a received return, open the return
+   too. If the return names a refund that paid it, choose that refund and stop.
+2. Refund the amount once in the payment provider's dashboard.
+3. An ordinary one-time order stays under review from then on. For an order that
+   mixes a subscription with one-time items or groups, run the procedure for an
+   externally refunded order below. It records the refund and then stops with
+   `tax_transaction_refund_unproven`, because no sale is recorded.
+4. After that, open the received return and choose the recorded refund there.
+
+The order keeps showing that its sale is not recorded, also after this refund.
+That is no reason to refund it again.
+
+For a sale that is recorded, the store reverses the tax of exactly the refund that
+its signed event confirms. If the reversal fails, the order shows that the tax
+correction is waiting, and no further refund can start.
 The repeated event, the renewal command and **Check the outcome** each repeat
 only the reversal. None of them sends money. A repeat first looks up the
 earlier reversal. If that does not confirm it, the store sends the same request
@@ -602,8 +617,8 @@ nor another return of the same item is then paid. Open the return and decide:
   back and choose the new refund.
 
 The refund that you choose must cover all units of the return. A return that was
-paid by two smaller refunds stays open, and so does one that you paid with a
-different amount in the provider's dashboard. Compare those refunds with the
+paid by two smaller refunds stays open, and so does one that you paid in the
+provider's dashboard with less than its units cost. Compare those refunds with the
 approved amount, send only what is missing and add an order note.
 
 One refund can pay for several returns. Record it on each of them. The store
@@ -618,8 +633,9 @@ version already showed as settled, with one settled refund of the same units and
 amount and no other return like it. Look through the open returns under **Finance** before you send
 a new refund.
 
-To go back, start the previous host again. The column stays and changes nothing
-for it. The database still refuses a second payout of a return under its
+To go back, first finish the tax corrections that still wait with **Check the
+outcome**, because the previous host does not repeat them. Then start that host
+again. The column stays and changes nothing for it. The database still refuses a second payout of a return under its
 documented key.
 
 ### Let an order from a test account pass the price check

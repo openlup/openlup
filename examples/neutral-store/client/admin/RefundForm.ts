@@ -9,6 +9,11 @@ type Target = NonNullable<Preview['offer']>['target'];
 /** The form also tells a return without a single matching refund, and one that a recorded refund paid, from the rest. */
 type Steps = Block | 'return_refund_parts' | 'return_refunded';
 
+/** Which refund a return with its own approved amount can still be matched to. */
+const matchedAmount = (pl: boolean) => pl
+  ? 'Sklep łączy zwrot pieniędzy z tym zwrotem towaru tylko wtedy, gdy obejmuje on te sztuki po zapłaconej cenie, z dostawą albo bez. Po każdej innej kwocie zwrot towaru zostanie na liście. Dodaj notatkę do zamówienia, żeby nikt nie zapłacił drugi raz.'
+  : 'The store connects a refund to this return only when it covers these units at the price paid, with or without delivery. After any other amount the return stays in the list. Add an order note, so that nobody pays it again.';
+
 /** What the operator does next when the store does not send the refund. */
 function nextSteps(blocked: Steps, pl: boolean): readonly string[] {
   const reopen = pl ? 'Otwórz zamówienie ponownie. Zwrot jest zakończony, gdy widzisz „Zwrócono pieniądze” i saldo bez uwag.'
@@ -63,8 +68,8 @@ function nextSteps(blocked: Steps, pl: boolean): readonly string[] {
     return_waiting: ['Towar jeszcze nie dotarł.', 'Potwierdź odbiór pozycji, a potem zwróć pieniądze.'],
     return_items: ['Jedna z tych pozycji ma kilka cen, więc sama ilość nie wskazuje kwoty.', 'Otwórz zamówienie i zwróć pozycje tam. Potem wróć tutaj i wskaż ten zwrot.'],
     return_amount: ['Zatwierdzona kwota różni się od zapłaconej ceny zwróconych sztuk. Sklep zwraca całe sztuki po zapłaconej cenie.',
-      '1. Aby oddać cenę tych sztuk, otwórz zamówienie i zwróć pozycje tam. Potem wróć tutaj i wskaż ten zwrot.',
-      '2. Inną kwotę zwróć w panelu dostawcy płatności. Sklep nie połączy takiego zwrotu z tym zwrotem towaru, więc zostanie on na liście. Dodaj notatkę do zamówienia, żeby nikt nie zapłacił drugi raz.'],
+      '1. Aby oddać cenę tych sztuk, otwórz zamówienie i zwróć pozycje tam. Jeśli kwota obejmuje dostawę, zwróć tam wszystko, co pozostało. Potem wróć tutaj i wskaż ten zwrot.',
+      '2. Inną kwotę zwróć w panelu dostawcy płatności. ' + matchedAmount(pl)],
     return_refund_found: ['Zwrot z tego zamówienia obejmuje już takie sztuki. Sklep nie wie, czy zapłacił za ten zwrot towaru. Nic nie wysłano.',
       '1. Jeśli zapłacił, wskaż go poniżej. Sklep zapisze to i nie wyśle pieniędzy.',
       '2. Jeśli nie, na przykład był to gest dobrej woli, otwórz zamówienie i zwróć przyjęte sztuki. Potem wróć tutaj i wskaż ten nowy zwrot.'],
@@ -115,8 +120,8 @@ function nextSteps(blocked: Steps, pl: boolean): readonly string[] {
     return_waiting: ['The goods have not arrived.', 'Confirm receipt of the items, then refund.'],
     return_items: ['One of these items was sold at more than one price, so its quantity alone does not give the amount.', 'Open the order and refund the items there. Then come back and choose that refund here.'],
     return_amount: ['The approved amount differs from the price paid for the returned units. The store refunds whole units at the price paid.',
-      '1. To pay the price of these units, open the order and refund the items there. Then come back and choose that refund here.',
-      '2. Refund a different amount in the payment provider’s dashboard. The store cannot connect such a refund to this return, so the return stays in the list. Add an order note, so that nobody pays it again.'],
+      '1. To pay the price of these units, open the order and refund the items there. If the amount includes the delivery, refund everything that is left there. Then come back and choose that refund here.',
+      '2. Refund any other amount in the payment provider’s dashboard. ' + matchedAmount(pl)],
     return_refund_found: ['A refund of this order already covers units like these. The store cannot tell whether it paid for this return. Nothing was sent.',
       '1. If it did, choose it below. The store records this and sends no money.',
       '2. If it did not, for example because it was a goodwill refund, open the order and refund the received units. Then come back and choose that new refund here.'],
@@ -262,6 +267,7 @@ export function RefundForm({ orderId, returnId, locale, disabled = false, onDone
     : preview.blocked === 'refunded' && returnId && preview.refundedMinor < preview.paidMinor ? 'return_refunded' : preview.blocked;
   if (steps && !unanswered) return h('section', { 'data-testid': 'refund-form', 'data-refund-blocked': preview.blocked }, title, answer,
     nextSteps(steps, pl).map((step, index) => h('p', { key: index }, step)),
+    steps === 'provider' && preview.approvedMinor !== null && h('p', null, matchedAmount(pl)),
     ['pending', 'unknown', 'tax_sale', 'tax_correction'].includes(steps) && h('button', { type: 'button', disabled: busy || disabled, onClick: () => void check() },
       pl ? 'Sprawdź wynik' : 'Check the outcome'),
     returnId && preview.found.length > 0 && h('form', { onSubmit: link, 'data-testid': 'return-link-form' },

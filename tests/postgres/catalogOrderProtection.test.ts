@@ -19,7 +19,7 @@ import { demoIdentifier } from "../../examples/neutral-store/owned/demo-seed.ts"
 import { addBundle, addProduct, editableCart } from "../../examples/neutral-store/shared/cart-draft.ts";
 import { emptyCart } from "../../examples/neutral-store/shared/offer.ts";
 import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
-import { createNativeRenewalCodec, createPostgresPurchaseRenewalWriter, createPostgresRenewalStore, createPostgresSubscriptionCommandStore } from "@openlup/platform/subscriptions";
+import { createNativeRenewalCodec, createPostgresPurchaseRenewalWriter, createPostgresRenewalStore, createPostgresSubscriptionCommandStore, resolveNativePurchaseGroupRefund } from "@openlup/platform/subscriptions";
 import { createPostgresCommercePriceAuthorityReadPort, createPostgresCommerceReconciliationReadPort } from "@openlup/platform/commerce/server/postgres";
 import { canonicalCatalogPriceSetupCommand, createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore } from "@openlup/platform/pricing";
 import type { CatalogFactsProvenance } from "@openlup/platform/pricing/contracts";
@@ -1116,10 +1116,11 @@ it("shows for every reason to send no refund whether the return is already paid,
       tax_correction: { row: { correction_due: true } },
       unpaid: { row: { intent_status: "open" } },
       recorded: { row: { metadata: { source: "admin_manual_refund" } } },
+    };
+    // The way out of these is another way to pay, or a step that may never end. The answer of the return comes first.
+    const yields: Record<string, Case> = {
       group: { row: { group_open: true }, then: { group_open: false } },
       tax_sale: { row: connected("lines", "sale_pending"), then: connected("lines", "ready") },
-    };
-    const yields: Record<string, Case> = {
       provider: { row: { channel_key: "another-provider" } },
       renewal: { row: { channel_key: card, renewal: true } },
       renewal_simulator: { row: { renewal: true } },
@@ -1147,11 +1148,11 @@ it("shows for every reason to send no refund whether the return is already paid,
     const all = (row: Record<string, unknown>) => Promise.all(returns.map(returnRef => shown(row, returnRef)));
     const answers = ["return_refund_found:1", "return_refund_found:0", "refunded", "return_waiting"];
     expect(await all({})).toEqual([...answers, null]);
-    for (const [reason, { row, then }] of Object.entries(stays)) {
-      expect.soft(await all(row), reason).toEqual(returns.map(() => reason));
+    for (const [reason, { row }] of Object.entries(stays)) expect.soft(await all(row), reason).toEqual(returns.map(() => reason));
+    for (const [reason, { row, then }] of Object.entries(yields)) {
+      expect.soft(await all(row), reason).toEqual([...answers, reason]);
       if (then) expect.soft(await all(then), reason + " after its next step").toEqual([...answers, null]);
     }
-    for (const [reason, { row }] of Object.entries(yields)) expect.soft(await all(row), reason).toEqual([...answers, reason]);
     // Nothing is left to refund, so only a refund that covers the return can still be named.
     expect.soft(await all(refunded), "refunded").toEqual(["return_refund_found:1", ...returns.slice(1).map(() => "refunded")]);
     for (const row of [{}, yields.provider!.row]) {
@@ -1187,6 +1188,32 @@ it("lets the operator name a refund from the provider's dashboard while the stor
     expect(await shown()).toEqual(["refunded", "settled", 0]);
     expect(await enqueuePartialRefund(f.runtime, returnRef)).toEqual(expect.any(String));
     expect(sends).toHaveLength(0);
+  }, units(2, 50));
+});
+
+it("names the own refund of a subscription group in the return of its goods, and offers no second one", async () => {
+  await cardPurchase(async ({ orderId, clientId, refunds, ledger, sends, deliver }) => {
+    // The group was paid for and never activated, so its two units are refunded on their own.
+    await f.owner.query("INSERT INTO public.subscription_purchase_groups(order_id,cadence_days,source_ordinals) VALUES($1,28,'{1}')", [orderId]);
+    const shown = async (returnRef?: string) => {
+      const preview = await refunds.preview({ orderId, ...(returnRef ? { returnRef } : {}) });
+      if (!preview.ok) throw new Error(preview.code);
+      return [preview.value.blocked, preview.value.offer, preview.value.found.map(refund => refund.amountMinor)];
+    };
+    const returnRef = await approvedReturn(orderId, clientId, { 1: 1 });
+    expect(await shown(returnRef)).toEqual(["group", null, []]);
+    const resolve = () => resolveNativePurchaseGroupRefund(f.runtime, orderId, 28), { lines } = await resolve();
+    expect(await ledger.request({ orderId, idempotencyKey: randomUUID(), target: { kind: "lines", lines } })).toMatchObject({ status: "pending", amountMinor: 2000 });
+    expect(await deliver()).toMatchObject({ status: 200 });
+    expect(await resolve()).toEqual({ status: "refunded", lines: [] });
+    expect([await shown(returnRef), await shown()]).toEqual([["return_refund_found", null, [2000]], ["group", null, []]]);
+    const pay = () => refunds.refund({ orderId, returnRef, target: refundLine, confirmed: { amountMinor: 1000, refundedMinor: 2000 }, commandKey: randomUUID() });
+    expect(await pay()).toEqual({ ok: false, code: "order_refund_review_required" });
+    const preview = await refunds.preview({ orderId, returnRef });
+    expect(await refunds.linkReturn({ returnRef, refundRef: preview.ok ? preview.value.found[0]!.refundId : "" })).toMatchObject({ ok: true });
+    expect(await shown(returnRef)).toEqual(["refunded", null, []]);
+    expect(await pay()).toEqual({ ok: false, code: "order_refund_review_required" });
+    expect(sends).toHaveLength(1);
   }, units(2, 50));
 });
 

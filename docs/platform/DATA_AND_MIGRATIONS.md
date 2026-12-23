@@ -2818,7 +2818,9 @@ The same migration stores in `commerce_return_receipts.refund_id` which refund p
 return. `payment_return_refund` alone decides whether a return is payable, and
 `payment_return_refund_link` records an operator's decision. A payout for a return is
 decided under the order lock that reserves its money. Both writers require
-`READ COMMITTED`. The backfill links only the pairs that 1.17.1 showed as settled.
+`READ COMMITTED`. The backfill links only the pairs that 1.17.1 showed as settled and
+the refund that it made for a returned whole order under the key of the return, also
+while that refund is pending or unknown.
 Trace each refund from its request through the signed
 event and transition to its item or shipping position and the remaining
 balance. A signed `full-reversal` qualifies only when its reason is `refund`
