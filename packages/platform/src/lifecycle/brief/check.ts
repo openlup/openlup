@@ -216,9 +216,9 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
     if ("problem" in input) { add(path, input.problem); return; }
     const facts = readImageFacts(input.bytes);
     const image = (observed: string, fix: string) => add(path, { code: "brief_image_invalid", observed,
-      cause: `An image is a JPEG, PNG, WebP or AVIF file of at most ${MAX_IMAGE_SIDE} pixels on a side. SVG is refused because it can hold scripts.`, fix });
+      cause: `An image is a JPEG, PNG, WebP or AVIF file that declares at most ${MAX_IMAGE_SIDE} pixels on a side. SVG is refused because it can hold scripts.`, fix });
     if (!facts) image("The file is not a readable JPEG, PNG, WebP or AVIF image.", "Export the image as JPEG, PNG, WebP or AVIF");
-    else if (Math.max(facts.width, facts.height) > MAX_IMAGE_SIDE) image(`The image is ${facts.width} by ${facts.height} pixels.`, "Make the image smaller");
+    else if (Math.max(facts.width, facts.height) > MAX_IMAGE_SIDE) image(`The image declares ${facts.width} by ${facts.height} pixels.`, "Make the image smaller");
   }
 
   /** Rules between fields. Each one runs only on values that passed their own rule. */

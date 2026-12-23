@@ -4655,8 +4655,10 @@ console.log(JSON.stringify(report));
 - **GTIN.** Leave `gtin` out when a product has none. A supplied number must be
   valid. A number in an internal range is refused, because it is not a GS1 GTIN.
 - **Files.** Product files and images stay inside the folder of the brief. An
-  image is JPEG, PNG, WebP or AVIF by content, at most 5 MB and 6000 pixels on a
-  side. A brief or product file has at most 3 MB.
+  image is JPEG, PNG, WebP or AVIF by content. It has at most 5 MB and declares at
+  most 6000 pixels on a side. The check reads the size that the file declares. It
+  does not decode the picture, so it does not find a damaged one. A brief or
+  product file has at most 3 MB.
 - **Result.** A `valid` report holds the brief in normal form, with products
   inline and amounts in minor units. A `refused` report lists up to 100 findings
   and counts the rest. Each finding has a `code`, the file, a JSON pointer, the

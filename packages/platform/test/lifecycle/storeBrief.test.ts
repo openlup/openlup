@@ -1,9 +1,11 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { checkStoreBrief, storeBriefJsonSchema } from "../../src/lifecycle/index.js";
+import encoded from "./fixtures/brief-images.json" with { type: "json" };
 
 const storeSchema = z.fromJSONSchema(storeBriefJsonSchema as z.core.JSONSchema.JSONSchema);
 const recheck = "run the check again";
@@ -24,15 +26,14 @@ const webpOf = (kind: string, ...body: number[]) => Buffer.concat([Buffer.from(`
 const vp8 = (width: number) => webpOf("VP8 ", 0, 0, 0, 0x9d, 1, 0x2a, width & 255, width >> 8, 0x2c, 1);
 const vp8l = (width: number) => webpOf("VP8L", 0x2f, (width - 1) & 255, ((width - 1) >> 8) | 0xc0, 0x4a, 0);
 const webp = Buffer.concat([Buffer.from("RIFF\x20\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0", "latin1"), Buffer.from([0x8f, 1, 0, 0x2b, 1, 0]), Buffer.alloc(8)]);
+const box = (name: string, ...content: Buffer[]) => {
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(8 + Buffer.concat(content).length, 0); head.write(name, 4, "latin1");
+  return Buffer.concat([head, ...content]);
+};
 function avif(...sizes: [number, number][]) {
-  const boxes = sizes.map(([width, height]) => {
-    const box = Buffer.alloc(20);
-    box.writeUInt32BE(20, 0); box.write("ispe", 4, "latin1"); box.writeUInt32BE(width, 12); box.writeUInt32BE(height, 16);
-    return box;
-  });
-  const head = Buffer.alloc(12);
-  head.writeUInt32BE(12 + 20 * sizes.length, 0); head.write("meta", 4, "latin1");
-  return Buffer.concat([Buffer.from("\0\0\0\x14ftypavif\0\0\0\0mif1", "latin1"), head, ...boxes]);
+  const declared = sizes.map(([width, height]) => { const size = Buffer.alloc(12); size.writeUInt32BE(width, 4); size.writeUInt32BE(height, 8); return box("ispe", size); });
+  return Buffer.concat([box("ftyp", Buffer.from("avif\0\0\0\0mif1", "latin1")), box("meta", Buffer.alloc(4), box("iprp", box("ipco", ...declared)))]);
 }
 
 const product = (index = 1): Record<string, unknown> => ({
@@ -106,6 +107,11 @@ describe("checkStoreBrief accepts", () => {
     expect(report.findings).toEqual([]);
     expect(report.brief?.store.mode).toBe("test_store");
     expect(report.brief?.shipping).toEqual({ flatMinor: 500 });
+  });
+
+  // Complete pictures of 96 by 64 pixels, written by the named programs and compressed.
+  it.each(Object.entries(encoded))("reads a real %s", async (_, content) => {
+    expect((await check(brief(), { "images/hero.png": gunzipSync(Buffer.from(content, "base64")) })).findings).toEqual([]);
   });
 
   it.each([["JPEG", jpeg], ["JPEG with a table first", jpegWithTable], ["WebP", webp], ["lossy WebP", vp8(400)], ["lossless WebP", vp8l(400)], ["AVIF", avif([160, 90], [1600, 900])]])("reads a %s image whatever its name", async (_, bytes) => {
@@ -339,11 +345,30 @@ describe("checkStoreBrief refuses", () => {
     // The long side counts, also next to a declared size with a larger area.
     for (const long of [[7000, 100], [100, 7000]] as [number, number][])
       for (const sizes of [[long, [1000, 1000]], [[1000, 1000], long]] as [number, number][][]) expect(await image(avif(...sizes))).toEqual(["brief_image_invalid"]);
+    // A size with an empty side is no picture. It neither hides nor replaces the real one.
+    expect(await image(avif([6000, 4000], [0, 6500]))).toEqual([]);
+    expect(await image(avif([0, 6500]))).toEqual(["brief_image_invalid"]);
     expect(await image(Buffer.alloc(5_000_001))).toEqual(["brief_file_refused"]);
     const linked = await check({ ...brief(), brand: { ...brief().brand, hero: { ...brief().brand.hero, image: "linked/hero.png" } } }, {}, folder => symlink(join(folder, "images"), join(folder, "linked")));
     expect(spots(linked)).toEqual([["brief_file_refused", "brief.json", null, null, "/brand/hero/image"]]);
     const csv = await check({ ...brief(), products: { file: "products.csv" } }, { "real.csv": `${header}\n${line()}` }, folder => symlink(join(folder, "real.csv"), join(folder, "products.csv")));
     expect(spots(csv)).toEqual([["brief_file_refused", "brief.json", null, null, "/products/file"]]);
+  });
+
+  it("refuses an image whose structure it does not know", async () => {
+    const image = (content: Buffer) => check(brief(), { "images/hero.png": content }).then(report => report.findings.map(finding => finding.observed));
+    const unknown = ["The file is not a readable JPEG, PNG, WebP or AVIF image."];
+    // These markers have no length or do not belong before the frame header, so what follows them says nothing about the size.
+    for (const marker of [0x00, 0x01, 0xc8, 0xd0, 0xd7, 0xd8, 0xd9, 0xda, 0xdc, 0xf0]) {
+      expect(await image(Buffer.concat([jpeg.subarray(0, 20), Buffer.from([0xff, marker, 0, 2]), jpeg.subarray(20)]))).toEqual(unknown);
+    }
+    expect(await image(Buffer.concat([jpeg.subarray(0, 20), Buffer.from([0xff, 0xff, 0xff]), jpeg.subarray(20)]))).toEqual([]);
+    const damaged = (bytes: Buffer, at: number) => { const copy = Buffer.from(bytes); copy[at]! ^= 1; return copy; };
+    for (const at of [0, 4, 7, 11]) expect(await image(damaged(png(10, 10), at))).toEqual(unknown);
+    expect(await image(damaged(vp8(400), 23))).toEqual(unknown);
+    expect(await image(damaged(vp8l(400), 20))).toEqual(unknown);
+    const size = avif([10, 10]);
+    expect(await image(damaged(size, size.indexOf("ipco")))).toEqual(unknown);
   });
 
   it.each([
