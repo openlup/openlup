@@ -27,5 +27,6 @@ The subscription then starts without a new charge, and the order leaves the
 list. If either date has passed, do not deliver the event again, because the first
 renewal would be due at once. Contact the buyer instead. In both cases the next
 `./lifecycle renewal` run posts the missing sale while its tax calculation is
-valid. An expired calculation cannot be posted. That sale stays under
-`taxPosting.unposted` until you reconcile it at the tax provider.
+valid. An expired calculation cannot be posted. Reconcile that sale
+at the tax provider. It stays under `taxPosting.unposted`, because OpenLup cannot
+see that work.

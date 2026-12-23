@@ -469,7 +469,8 @@ Never enable `offlineMixedCard` for an external account.
 Tax posting never decides whether a paid subscription starts or renews. The
 webhook records the payment, starts or renews the subscription, and posts the
 sale last. If tax definitely refuses, the webhook returns 200 and the paid order
-keeps the pending sale. If the tax provider is unavailable or its reply is lost, the
+keeps the pending sale. If the tax provider is unavailable, reports a conflicting
+reference, or its reply is lost, the
 webhook returns 503, so the payment provider delivers the event again. The
 subscription has started in both cases. Each run of
 `./lifecycle renewal --configuration "$CONFIGURATION"` posts every paid,
@@ -492,8 +493,8 @@ refund event again, or reverse the sale at the tax provider.
 `tax_sale_unconfirmed` means that OpenLup never received a confirmation of the
 sale: check at the tax provider whether it exists, and reverse it there if it does.
 OpenLup cannot see that work, so the order stays listed. A refund that an operator
-records by hand stops a sale that is not sent yet. It reverses no sale that is
-already posted or being sent. Mixed and grouped orders
+records by hand stops a sale whose posting has not begun. It reverses no sale. If
+posting has begun, or the sale is posted, the order is listed. Mixed and grouped orders
 keep the refund procedure below.
 
 Four cases need a check at the tax provider: a full refund that an operator

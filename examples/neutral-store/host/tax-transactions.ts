@@ -497,7 +497,7 @@ export function createTaxTransactionWebhookProcessor(deps: {
         intent: 'apply',
       };
       // A full refund can be recorded after the sale was selected, also during the wait above. A refund recorded by hand
-      // brings no event that reverses a sale, so read the order again as the last step before the send.
+      // brings no event that reverses a sale, so read the order again as the last step before the send. From here the posting is under way.
       if (!usesRefundPositions(order) && (await readOrder(db, order.id))?.status === 'refunded') return { action: 'skipped_refunded_order' };
       taxLifecycle.reserveCommit(
         commitRequest,
