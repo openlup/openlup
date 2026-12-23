@@ -7,14 +7,14 @@ import { el } from './dom.ts';
 import { isPolish } from '../shared/routes.ts';
 
 /**
- * A quote with acquisition terms carries a discount that only a first subscription order gets. A later quote for a
- * known buyer drops it, so the price is announced with that condition.
+ * A quote with acquisition terms carries discounts, over its first two deliveries, that only a first subscription
+ * gets. A later quote for a known buyer drops them, so the price is announced with that condition.
  */
 export function firstOrderNote(context: PageContext, quote: object): HTMLElement | null {
   return 'acquisitionTerms' in quote && quote.acquisitionTerms !== undefined
     ? el('p', { 'data-first-order-discount': '' }, isPolish(context.locale)
-      ? 'Rabat dotyczy tylko pierwszego zamówienia subskrypcyjnego.'
-      : 'The discount applies to your first subscription order only.')
+      ? 'Rabat powitalny obowiązuje tylko przy pierwszej subskrypcji.'
+      : 'The welcome discount applies to your first subscription only.')
     : null;
 }
 

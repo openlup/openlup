@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { savedAddressValidation } from '../owned/acquisition-policy.ts';
 import assert from 'node:assert/strict';
 import pg from 'pg';
 import type { ZodType } from 'zod';
@@ -341,6 +342,8 @@ test('mapped action inputs pass the database composition’s request checks', as
       const reviewGrant = `review-grant:${reference}`;
       const partner = { company: 'Example', country: 'ZZ', firstName: 'Alex', lastName: 'Example', email: contact };
       const transition = { id: 'case', expectedVersion: 1, status: 'contacted' };
+      // The postal code follows the store's own address policy, which an upgrade does not replace.
+      const savedPostalCode = savedAddressValidation(config.market.country).local.isValidPostalCode('10001') ? '10001' : 'AB1234';
       const rows = {
         'account.read': withExtra(accountSchemas.nativeAccountReadInput, {}),
         'account.orders': { gate: accountSchemas.accountOrdersInput, admitted: {}, body: { orderRef: false }, lane: 'FROM owned_orders' },
@@ -351,7 +354,7 @@ test('mapped action inputs pass the database composition’s request checks', as
         'account.consent': { gate: accountSchemas.consentInput, admitted: {}, body: { purpose: false }, lane: 'connect', refusal: 'host_binding_required' },
         'account.billing': withExtra(accountSchemas.billingInput, { action: 'delete', profileId: reference }, 'customer_billing_profile_delete'),
         'account.addresses': withExtra(accountSchemas.addressesInput, { action: 'upsert', kind: 'shipping',
-          line1: 'Example', city: 'Example', postalCode: '10001' }, 'customer_saved_address_upsert_atomic'),
+          line1: 'Example', city: 'Example', postalCode: savedPostalCode }, 'customer_saved_address_upsert_atomic'),
         'account.defaults': withExtra(accountSchemas.defaultsInput, { checkoutKind: 'one_time' }, 'customer_default_address_hints'),
         'account.paymentPreference': withExtra(accountSchemas.paymentPreferenceInput, { action: 'read' }, 'customer_preferences_read'),
         'account.deliveryPreference': withExtra(accountSchemas.deliveryPreferenceInput, { action: 'read' }, 'customer_preferences_read'),

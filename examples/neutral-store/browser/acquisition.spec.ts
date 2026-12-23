@@ -47,13 +47,13 @@ test('a discounted first-subscription purchase settled through the sandbox', asy
   await page.getByRole('spinbutton').first().fill('1');
   await page.getByLabel(copy[market.defaultLocale].purchaseMode, { exact: true }).selectOption('subscription');
   await page.getByRole('button', { name: copy[market.defaultLocale].addBox, exact: true }).click();
-  await expect(page.locator('[data-first-order-discount]')).toBeVisible();
+  await expect(page.locator('[data-first-order-discount]')).toHaveText(/first subscription only|pierwszej subskrypcji/);
   await page.getByRole('button', { name: copy[market.defaultLocale].checkout, exact: true }).click();
   await page.getByLabel(copy[market.defaultLocale].email, { exact: true }).fill(`acquisition-${crypto.randomUUID()}@example.test`);
   await page.getByLabel(copy[market.defaultLocale].email, { exact: true }).blur();
   await expect(page.locator('main')).toContainText(`${quoteCopy[market.defaultLocale].second}:`);
   await expect(page.locator('.summary')).toBeVisible();
-  await expect(page.locator('[data-first-order-discount]')).toBeVisible();
+  await expect(page.locator('[data-first-order-discount]')).toHaveText(/first subscription only|pierwszej subskrypcji/);
   const consent = page.locator('input[name="termsAccepted"]');
   await expect(consent).not.toBeChecked();
   await consent.check();
@@ -4401,6 +4401,7 @@ for (const locale of market.locales) {
   test(`${locale}: account preferences address forms normalize, default, delete and roll back atomically on event failure`, async ({ page }) => {
     const f = await preferencesCustomer(page, locale); await page.goto(routes.account[locale]);
     const section = page.locator('#account-preferences'); await accessible(section);
+    await expect(section).toContainText('10001-1234');
     const form = section.locator('form').filter({ has: page.getByRole('heading', { name: copy[locale].addSavedAddress, exact: true }) });
     await form.locator('[name=label]').fill('Home'); await form.locator('[name=contactPhone]').fill('(202) 555-0143');
     await form.locator('[name=line1]').fill('Saved Street 1'); await form.locator('[name=city]').fill('Example City'); await form.locator('[name=postalCode]').fill('10001 1234');

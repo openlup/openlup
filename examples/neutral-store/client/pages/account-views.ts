@@ -384,11 +384,7 @@ export function accountPreferences(context: PageContext): HTMLElement {
   const book = el('div', { 'data-address-book': '', 'aria-live': 'polite' }), receipt = el('div', { role: 'status', 'aria-live': 'polite' });
   const list = { receipt, onSuccess: showBook };
   const section = el('section', { id: 'account-preferences', class: 'panel' }, el('h2', {}, context.t('accountPreferences')),
-    el('p', {}, context.t('preferencesEffect')), el('p', {}, context.t('savedAddressCommitNote')),
-    // The formats of the shipped address policy; a store for another country states its own.
-    ['US', 'ZZ'].includes(context.config.market.country) ? el('p', { 'data-address-formats': '' }, isPolish(context.locale)
-      ? 'Formaty amerykańskie: kod ZIP 10001 lub 10001-1234, telefon 10 cyfr, np. (202) 555-0143.'
-      : 'US formats: ZIP code 10001 or 10001-1234, 10-digit phone such as (202) 555-0143.') : null);
+    el('p', {}, context.t('preferencesEffect')), el('p', {}, context.t('savedAddressCommitNote')));
   const addressFields = (row: Record<string, unknown> = {}): FieldSpec[] => {
     const text = (name: string) => typeof row[name] === 'string' ? String(row[name]) : '';
     return [{ name: 'kind', label: 'addressKind', type: 'select', value: text('kind') || 'shipping', options: [
