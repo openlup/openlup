@@ -975,12 +975,16 @@ test('coming back from the provider\'s page proves nothing: the buyer waits unti
     'checkout.recovery': [{ ok: true, value: { originalOrderRef: latest, latestOrderRef: latest, recoverable: true, recoveryKind: 'retry_existing' } }],
     'checkout.payment': [{ ok: true, value: { orderRef: latest, attemptRef: null, state: null, paymentBlocked: false, canTokenPay: true, methodKey: null } }],
     'checkout.read': [{ ok: true, value: { ...order, paymentHandoff: providerHandoff } },
+      { ok: true, value: { ...order, paymentHandoff: { ...providerHandoff, url: `${providerPage}/next` } } },
       { ok: true, value: { ...order, paymentPending: { attemptRef: attempt } } }, { ok: true, value: { orderRef: latest, status: 'paid' } }],
   } });
   flow.begin();
   await settle();
   const linked = flow.getSnapshot().payment;
   assert.deepEqual(linked.kind === 'awaiting_payment' && [linked.view, linked.destination], ['redirect', providerPage]);
+  await tick();
+  const moved = flow.getSnapshot().payment;
+  assert.deepEqual(moved.kind === 'awaiting_payment' && moved.destination, `${providerPage}/next`, 'the link follows the provider');
   await tick();
   const waiting = flow.getSnapshot().payment;
   assert.deepEqual(waiting.kind === 'awaiting_payment' && [waiting.view, waiting.destination, waiting.anchor], ['redirect', undefined, 'awaiting_authority']);

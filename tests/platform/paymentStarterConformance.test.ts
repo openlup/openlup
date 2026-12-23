@@ -86,6 +86,7 @@ describe("the starter scenario of the payment conformance runner", () => {
     ["HANDOFF_MISSING", { execute: async (input, run) => ({ ...await run(input), handoff: { kind: "redirect", url: "http://pay.example.test/1" } }) }],
     ["ATTEMPT_ID_NOT_SENT", { execute: (input, run) => run({ ...input, attemptId: undefined }) }],
     ["PAYMENT_NOT_VERIFIED", { evidence: evidence => ({ ...evidence, money: { amountMinor: 1, currency: "XTS" } }) }],
+    ["PAYMENT_NOT_VERIFIED", { evidence: evidence => ({ ...evidence, provider: "another-provider" }) }],
     ["PAYMENT_REFERENCE_CHANGED", { evidence: evidence => ({ ...evidence, providerPaymentRef: "another-id" }) }],
     ["INTENT_NOT_REPORTED", { evidence: evidence => ({ ...evidence, intentRef: null }) }],
     ["METHOD_NOT_SAVED", { evidence: ({ reusableMethod: _method, ...evidence }) => evidence }],
@@ -97,6 +98,14 @@ describe("the starter scenario of the payment conformance runner", () => {
     } }],
   ])("reports %s alone and says what to change", async (code, broken) => {
     expect(await codes(broken)).toEqual([code]);
+  });
+
+  it("names every missing fact also when verification throws, and keeps the error", async () => {
+    const thrown = new Error("signature library missing");
+    const broken: Break = { evidence: () => { throw thrown; },
+      execute: async (input, run) => ({ ...await run(input), handoff: { kind: "redirect", url: "http://pay.example.test/1" } }) };
+    expect(await codes(broken)).toEqual(["HANDOFF_MISSING", "PAYMENT_NOT_VERIFIED"]);
+    await expect(runPaymentAdapterConformance([subject(broken)])).rejects.toMatchObject({ cause: thrown });
   });
 
   it("accepts a stated reason when the provider cannot carry the attempt identifier", async () => {

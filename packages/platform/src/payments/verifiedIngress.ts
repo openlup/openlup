@@ -265,6 +265,10 @@ export function createVerifiedPaymentIngress({
         });
         if (applied.kind === CAPTURE_REVIEW_RESULT_KIND || applied.kind === PROTECTED_FAILURE_RESULT_KIND) {
           stage = "acknowledge";
+          if (applied.kind === CAPTURE_REVIEW_RESULT_KIND && !applied.replayed && operationalEvents === silent) {
+            // The stored review is the record; without a recorder this line is what points to it.
+            writeDiagnosticLine("provider_payment_result_manual_review", { eventType, evidenceId: rowId(ingested.paymentEventId) });
+          }
           sendSuccess(res, {
             provider, providerEventId: event.providerEventId, paymentEventId: ingested.paymentEventId,
             replayed: applied.replayed, acknowledged: true,

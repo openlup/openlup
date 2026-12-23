@@ -130,12 +130,15 @@ export function createPostgresProviderPaymentRail(input: {
               ? "sca_required"
               : null);
         const mergedRequestPayload = facts ? { ...facts.requestPayload, ...requestPayload } : requestPayload;
-        const responsePayload = facts?.responsePayload ?? {
-          diagnostics: execution.diagnostics,
+        const dispatchFacts = {
           dispatchKind: execution.dispatch.kind,
           outcomeKind: execution.outcome.kind,
           ...(execution.outcome.kind === "decline" ? { refusalCode: execution.outcome.refusal.code } : {}),
         };
+        // The proof that nothing was sent must outlive this process, also next to the adapter's own facts.
+        const responsePayload = facts?.responsePayload
+          ? { ...facts.responsePayload, ...(execution.dispatch.kind === "notDispatched" ? dispatchFacts : {}) }
+          : { diagnostics: execution.diagnostics, ...dispatchFacts };
         const attempt = await control.finalizeProviderAttempt({ idempotencyKey: `${request.attemptRef}:finalize`,
           paymentIntentId: request.intentRef, paymentAttemptId: prepared.paymentAttemptId,
           providerIdempotencyKey: request.providerIdempotencyKey, providerRequestFingerprint: request.fingerprint,

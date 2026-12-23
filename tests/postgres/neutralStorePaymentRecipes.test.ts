@@ -90,11 +90,11 @@ function purchase(mode: 'one_time' | 'subscription', email = `buyer-${randomUUID
     cart: { schemaVersion: 1, configuration: config.id, mode, ...(mode === 'subscription' ? { cadenceDays: config.offer.defaultCadenceDays } : {}),
       lines: [{ sku: config.offer.products[0]!.sku, quantity: Math.max(1, config.offer.minUnits) }] } };
 }
-async function buy(store: Awaited<ReturnType<typeof host>>, mode: 'one_time' | 'subscription', email?: string, cart?: object) {
+async function buy(store: Awaited<ReturnType<typeof host>>, mode: 'one_time' | 'subscription', email?: string, cart?: object, key?: string) {
   const details = { ...purchase(mode, email), ...(cart ? { cart } : {}) };
   const quote = await store.act('offer.validate', details);
   expect(quote, JSON.stringify(quote)).toMatchObject({ ok: true });
-  return store.act('checkout.create', { ...details, ...quote.value.renewalNotice, quoteAcceptance: quote.value.quoteAcceptance, expectedTotal: quote.value.expectedTotal });
+  return store.act('checkout.create', { ...details, ...quote.value.renewalNotice, quoteAcceptance: quote.value.quoteAcceptance, expectedTotal: quote.value.expectedTotal }, key);
 }
 const facts = async (orderRef: string) => (await owner.query(`SELECT o.status,
     (SELECT json_agg(a.status) FROM public.payment_provider_attempts a JOIN public.commerce_settlement_intents i ON i.id=a.settlement_intent_id WHERE i.order_id=o.id) AS attempts,
@@ -167,6 +167,36 @@ describe('a provider with its own payment page', () => {
       provider.state.customerCallFails = false;
       expect(await buy(store, 'subscription', email)).toMatchObject({ ok: true, value: { paymentHandoff: { kind: 'redirect' } } });
     } finally { line.mockRestore(); await store.close(); }
+  }, 60_000);
+
+  it.each(['checkout.create', 'resume', 'abandon'] as const)('finishes closing the order through %s when the host stopped halfway', async how => {
+    const provider = createHostedPageProvider(), store = await host(createHostedPageAdapter(provider, { currency: config.market.currency }));
+    const line = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const email = `buyer-${randomUUID()}@example.test`, key = randomUUID();
+      provider.state.customerCallFails = true;
+      await owner.query("ALTER TABLE public.commerce_orders ADD CONSTRAINT fixture_close_fault CHECK (status <> 'cancelled') NOT VALID");
+      try { expect(await buy(store, 'subscription', email, undefined, key)).toMatchObject({ ok: false }); }
+      finally { await owner.query('ALTER TABLE public.commerce_orders DROP CONSTRAINT fixture_close_fault'); }
+      const { rows: [order] } = await owner.query('SELECT o.id FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id WHERE c.email=$1', [email]);
+      expect(await facts(order.id)).toMatchObject({ status: 'pending_payment', attempts: ['processing'], holds: ['held'] });
+      const answer = how === 'checkout.create' ? await buy(store, 'subscription', email, undefined, key)
+        : await store.act('checkout.continuation', { action: how, locale: config.market.defaultLocale }, key);
+      expect(answer).toMatchObject(how === 'abandon' ? { ok: true, value: { abandoned: true } }
+        : { ok: false, code: how === 'resume' ? 'starter_checkout_not_payable' : 'starter_purchase_unavailable' });
+      expect(await facts(order.id)).toMatchObject({ status: 'cancelled', attempts: ['failed'], holds: ['released'], subscriptions: null });
+    } finally { line.mockRestore(); await store.close(); }
+  }, 60_000);
+
+  it('waits for the first attempt when nobody knows whether the provider received it', async () => {
+    const adapter = createHostedPageAdapter(createHostedPageProvider(), { currency: config.market.currency });
+    const store = await host({ ...adapter, attemptPort: { ...adapter.attemptPort, execute: async () => ({
+      outcome: { kind: 'attempt', status: 'processing' }, dispatch: { kind: 'unknown' }, diagnostics: {} }) } });
+    try {
+      const { value: { orderRef, token } } = await buy(store, 'one_time');
+      expect((await store.act('checkout.read', { orderRef, token })).value).toMatchObject({ status: 'pending_payment', paymentPending: { attemptRef: expect.any(String) } });
+      expect(await facts(orderRef)).toMatchObject({ status: 'pending_payment', attempts: ['processing'], holds: ['held'] });
+    } finally { await store.close(); }
   }, 60_000);
 
   it('passes on no address that is not https or that carries user info', async () => {
@@ -255,6 +285,23 @@ describe('a paid subscription that starts late', () => {
       expect(await store.webhook(provider.settle(paymentOf(value.paymentHandoff.url), 'paid', paidAt))).toBe(200);
       expect((await dates(value.orderRef)).map(row => row.next_cycle_at.getTime())).toEqual([paidAt.getTime() + cadence * day]);
     } finally { await store.close(); }
+  }, 60_000);
+
+  it('counts from the try that completes the start, not from an earlier one that failed', async () => {
+    const provider = createHostedPageProvider(), store = await host(createHostedPageAdapter(provider, { currency: config.market.currency }));
+    const line = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { value } = await buy(store, 'subscription');
+      const event = provider.settle(paymentOf(value.paymentHandoff.url), 'paid', new Date(Date.now() - (cadence + 5) * day));
+      expect(await interrupted(() => store.webhook(event))).toBe(503);
+      // A day passes before the provider repeats the event.
+      const [failed] = await dates(value.orderRef);
+      await owner.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at-interval '1 day' WHERE id=$1", [failed!.id]);
+      const before = Date.now();
+      expect(await store.webhook(event)).toBe(200);
+      const [started] = await dates(value.orderRef);
+      expect(started!.next_cycle_at.getTime()).toBeGreaterThanOrEqual(before + cadence * day);
+    } finally { line.mockRestore(); await store.close(); }
   }, 60_000);
 
   it('counts from the repair when an interrupted start is completed after the renewal date', async () => {

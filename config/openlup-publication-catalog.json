@@ -9618,6 +9618,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/payments/starterConformance.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/payments/stripe/classifyDecline.ts",
       "class": "public-output"
     },
@@ -32210,6 +32214,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/helpers/recipeShapedPaymentAdapter.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/helpers/riskControlFixture.ts",
       "class": "public-output"
     },
@@ -32375,6 +32383,10 @@
     },
     {
       "path": "tests/platform/packWorkspaceTarball.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/platform/paymentStarterConformance.test.ts",
       "class": "public-output"
     },
     {
@@ -33551,6 +33563,10 @@
     },
     {
       "path": "tests/postgres/neutralStorePaidMail.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStorePaymentRecipes.test.ts",
       "class": "public-output"
     },
     {

@@ -328,13 +328,16 @@ export async function groupPaymentReconciled(db: SubscriptionQueryExecutor, orde
 // once, so it counts from the start instead. Only a subscription that starts now moves: `starting` must exclude a running
 // one, because a repeated payment event would otherwise skip its due renewal.
 const countFirstRenewalFromStart = (starting: string) => `UPDATE public.subscriptions s
-  SET next_cycle_at = now() + s.cadence_days * interval '24 hours', updated_at = now()
-  WHERE s.status = 'active' AND s.next_cycle_at <= now() AND ${starting}`;
-// Without renewal terms a subscription cannot be charged yet.
+  SET next_cycle_at = greatest(s.next_cycle_at, now() + s.cadence_days * interval '24 hours'), updated_at = now()
+  WHERE s.status = 'active' AND ${starting}`;
+// Without renewal terms a subscription cannot be charged yet, so it has not started. An earlier try may have moved the date
+// and then failed. The payment time still shows that the original date has passed, so this try counts from now again.
 const firstRenewalOfSubscription = countFirstRenewalFromStart(`s.id = $1
-  AND NOT EXISTS (SELECT FROM public.subscription_renewal_terms t WHERE t.subscription_id = s.id)`);
+  AND NOT EXISTS (SELECT FROM public.subscription_renewal_terms t WHERE t.subscription_id = s.id)
+  AND (s.next_cycle_at <= now() OR EXISTS (SELECT FROM public.commerce_settlement_intents i WHERE i.order_id = $2
+    AND i.status = 'settled' AND i.settled_at + s.cadence_days * interval '24 hours' <= now()))`);
 // A group gets its terms in the statement that creates it. Its creation time is then the time of this transaction.
-const firstRenewalOfNewGroups = countFirstRenewalFromStart(`s.created_at = now()
+const firstRenewalOfNewGroups = countFirstRenewalFromStart(`s.created_at = now() AND s.next_cycle_at <= now()
   AND s.id IN (SELECT subscription_id FROM public.subscription_purchase_group_links($1,NULL))`);
 
 // Keep the native registration and resume commits independent. Serialize each
@@ -622,7 +625,7 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
     // Replaying the same order retries the immutable record, including after an acknowledgement loss.
     const beforeRenewalCompletion = async (id: string | null) => {
       subscriptionId = id;
-      if (id !== null) await db.query(firstRenewalOfSubscription, [id]);
+      if (id !== null) await db.query(firstRenewalOfSubscription, [id, input.orderId]);
       const context = quote.context as Record<string, unknown> | undefined;
       const disclosure = readStoredTermsDisclosure(context?.termsDisclosure);
       const issue = disclosureIssue(disclosure, explicitPricingMode ?? 'gross_fixed',

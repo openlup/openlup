@@ -12,7 +12,7 @@ const REMEDIES = {
   CUSTOMER_NOT_REUSED: "key the provider's customer on clientId, so that a second attempt finds the same customer",
   HANDOFF_MISSING: "return the https address of the payment page, or the client confirmation, as handoff",
   ATTEMPT_ID_NOT_SENT: "copy attemptId to the provider's metadata under PAYMENT_ATTEMPT_METADATA_KEY, or state in attemptIdSent why it cannot be carried",
-  PAYMENT_NOT_VERIFIED: "verify the provider's signed success event as money evidence with outcome succeeded and the paid amount",
+  PAYMENT_NOT_VERIFIED: "verify the provider's signed success event as money evidence with your providerKind as provider, outcome succeeded and the paid amount",
   PAYMENT_REFERENCE_CHANGED: "return at the start the payment id that the signed event names; the store finds the attempt by it",
   INTENT_NOT_REPORTED: "return the store's intentRef from the signed or authenticated provider metadata; the store finds the buyer by it",
   METHOD_NOT_SAVED: "return the active reusableMethod with its customer in the evidence of a paid first subscription payment",
@@ -29,6 +29,7 @@ export async function runPaymentStarterScenario(subject: PaymentAdapterTestSubje
   const failures = new Set<PaymentStarterFailureCode>();
   const requireFact = (value: boolean, code: PaymentStarterFailureCode) => { if (!value) failures.add(code); return value; };
   let attempts = 0;
+  let cause: unknown;
   // The inputs come from here and not from the fixture, so a fixture cannot supply what the starter does not have.
   const start = async (input: Partial<ExecutionInput>, refused: PaymentStarterFailureCode) => {
     const number = ++attempts;
@@ -40,7 +41,7 @@ export async function runPaymentStarterScenario(subject: PaymentAdapterTestSubje
     try {
       adapter.attemptPort.validateInput(request);
       execution = await adapter.attemptPort.execute({ ...request, attemptId });
-    } catch { /* A thrown refusal is reported like a returned one. */ }
+    } catch (error) { cause ??= error; }
     if (!execution || !requireFact(execution.outcome.kind === "attempt" && execution.dispatch.kind === "dispatched", refused)) {
       failures.add(refused);
       return null;
@@ -50,8 +51,10 @@ export async function runPaymentStarterScenario(subject: PaymentAdapterTestSubje
     return { execution, intentRef };
   };
   const paid = async ({ execution, intentRef }: { execution: PaymentExecutionEnvelope; intentRef: string }): Promise<VerifiedPaymentEvidence | null> => {
-    const evidence = await adapter.verifyPort.verifyAndNormalize(await starter.successEvent(execution));
-    if (evidence.kind !== "money" || evidence.outcome !== "succeeded" || evidence.money?.amountMinor !== money.amountMinor
+    let evidence: Awaited<ReturnType<typeof adapter.verifyPort.verifyAndNormalize>> | undefined;
+    try { evidence = await adapter.verifyPort.verifyAndNormalize(await starter.successEvent(execution)); }
+    catch (error) { cause ??= error; }
+    if (evidence?.kind !== "money" || evidence.provider !== adapter.capabilities.providerKind || evidence.outcome !== "succeeded" || evidence.money?.amountMinor !== money.amountMinor
       || evidence.money.currency !== money.currency) {
       failures.add("PAYMENT_NOT_VERIFIED");
       return null;
@@ -91,7 +94,8 @@ export async function runPaymentStarterScenario(subject: PaymentAdapterTestSubje
       }
     }
   }
-  if (failures.size) throw new Error([...failures].map(code => `payment_adapter_starter:${code}: ${REMEDIES[code]}`).join("\n"));
+  if (failures.size) throw new Error([...failures].map(code => `payment_adapter_starter:${code}: ${REMEDIES[code]}`).join("\n"),
+    cause === undefined ? {} : { cause });
 }
 
 /** Shaped like the identifiers of a starter database. */

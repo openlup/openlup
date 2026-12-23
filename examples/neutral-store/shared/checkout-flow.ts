@@ -1726,7 +1726,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     const openAttempt = redirect?.attemptRef ?? waiting;
     if (typeof openAttempt === 'string') {
       const answer: RereadAnswer = { kind: 'pending', attempt: JSON.stringify([inspected.orderRef, openAttempt]) };
-      const key = JSON.stringify(['provider', inspected.orderRef, openAttempt, redirect !== null]);
+      const key = JSON.stringify(['provider', inspected.orderRef, openAttempt, redirect?.url ?? null]);
       if (keep && shownAttempt?.key === key && shownAttempt.epoch === viewEpoch) return answer;
       const state = redirect ? storefrontAnchor.state.awaiting_payment : storefrontAnchor.state.awaiting_authority;
       showState({ kind: 'awaiting_payment', anchor: state, view: 'redirect', guidance: false, order: safeOrder(result.value),

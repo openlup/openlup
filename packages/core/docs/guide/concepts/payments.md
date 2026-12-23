@@ -151,6 +151,8 @@ after the order is closed. The webhook then returns 200 and no order changes.
 Without a recorder, the server error log gets one line with the event's name,
 its type and `evidenceId`, the row in `payment_provider_attempt_evidence`. That
 row holds the provider's payment id. Check there whether to refund the payment.
+A recorder does not receive a payment held for manual review; read those from the
+attempt, as described below.
 
 When the order is cancelled or expired, the same owner retains a verified late
 capture for manual review. Authorized verification and recovery report
