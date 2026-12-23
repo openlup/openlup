@@ -1674,6 +1674,13 @@ describe("every field the runner fills or ticks: one decision (ADR-003 Decision 
     expect(verdict.result).toBe(result);
   });
 
+  it("looks for a consent before the checkout twice, each time for quietMs, and once for the checkout action", async () => {
+    const { verdict, double } = await run("lost_response_reload", {}, bounds);
+    expect(verdict.result).toBe("passed");
+    const email = double.findTimeouts.findIndex(([name]) => name === "field:email");
+    expect(double.findTimeouts.slice(0, email)).toEqual([["field:terms_accepted", 5], ["action:proceed_to_checkout", 50], ["field:terms_accepted", 5]]);
+  });
+
   // A custom arrange that types every field but the one under test, so the runner's own typing meets it at the rearrange.
   const arrangeWithout = (skipped: string): StorefrontAdapter => ({
     async arrange({ page, buyer }) {
