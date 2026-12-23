@@ -448,7 +448,13 @@ test('capability preview distinguishes selection restrictions and never asserts 
   care.actions.active = care.actions.active.filter(action => action !== 'slide');
   assert.equal(report().customerAccount.activeReschedule.policy, 'disabled');
   assert.equal(report().customerAccount.supportContact.configuration, 'declared');
+  delete current.soleStore;
+  assert.equal(report().customerAccount.supportContact.file, 'owned/store.config.ts');
+  assert.match(report().bundles.recheck, /offer\.bundleSales in owned\/store\.config\.ts\./u);
   assert.equal(report().customerAccount.runtime, 'unknown');
+  current.soleStore = 'a'.repeat(16);
+  assert.equal(report().customerAccount.supportContact.file, 'your store brief: brand.supportEmail');
+  assert.match(report().bundles.recheck, /offer\.bundleSales in the function storeFromBrief\./u);
   assert.equal(JSON.stringify(report()).includes(current.supportEmail), false);
   assert.deepEqual(report().customerAccount.routes.map(route => route.locale), current.market.locales);
   assert.equal(profileCapabilities(current, versions, false).packages.stockWaitTimeline, 'missing');

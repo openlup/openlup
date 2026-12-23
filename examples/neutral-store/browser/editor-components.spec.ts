@@ -74,7 +74,7 @@ test('classic explicit review shows server money, signed delta and the preview c
   await expect(page.getByTestId('price-review')).toContainText('150.00');
   await expect(page.getByTestId('price-review')).toContainText('+');
   await expect(page.getByTestId('price-review')).toContainText('Shipping');
-  await expect(page.getByTestId('price-review')).toContainText('Tax included');
+  await expect(page.getByTestId('price-review')).toContainText('Including any tax');
   await expect(page.locator('main')).toContainText('Current package');
   await expect(page.locator('main')).toContainText('Every 28 days');
   await expect(page.locator('[data-edit-cutoff] time')).toHaveAttribute('datetime', cutoff);
