@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { emailTransportMessageId, guardEmailTransport, type EmailEgressPolicy, type EmailTransport } from '@openlup/platform/communications';
+import { createGuardedEmailTransport, emailTransportMessageId, guardEmailTransport, type EmailEgressPolicy, type EmailTransport } from '@openlup/platform/communications';
 import type { TransactionalDeliveryReceipt, TransactionalDeliveryReceiptStore } from '@openlup/platform/communications/contracts';
 
 export interface StoreEmailMessage {
@@ -21,11 +21,58 @@ const fixes = {
   invalid_recipient: 'Set OPENLUP_EMAIL_TEST_RECIPIENT to one approved mailbox.',
   missing_credential: 'Supply the test credential through OPENLUP_EMAIL_API_KEY.',
   adapter_unavailable: 'Check the createOwnedTestEmailTransport export and imports in owned/email-transport.ts.',
-  adapter_unconfigured: 'Configure the test sender in createOwnedTestEmailTransport.',
+  adapter_unconfigured: 'In owned/email-transport.ts choose a ready sender with testEmailProvider, or configure your own in createOwnedTestEmailTransport.',
+  provider_unavailable: 'Set testEmailProvider in owned/email-transport.ts to a function that imports an installed provider entry with createTestEmailSender.',
+  provider_settings_invalid: 'Correct the OPENLUP_EMAIL_* settings for the email provider that owned/email-transport.ts selects.',
   adapter_unadmitted: 'Use createGuardedEmailTransport with the supplied policy in createOwnedTestEmailTransport.',
   adapter_failed: 'Check createOwnedTestEmailTransport initialization with the offline preview.',
 } as const;
 type EmailIssue = keyof typeof fixes;
+
+type EmailSettings = Readonly<Record<string, string | undefined>>;
+interface TestEmailSender {
+  readonly providerKind: string;
+  sendTest: Parameters<typeof createGuardedEmailTransport>[0]['send'];
+}
+/** The parts of `owned/email-transport.ts` that test mode reads. A file from an earlier release has no `testEmailProvider`. */
+export interface OwnedTestEmail {
+  testEmailProvider?: (() => Promise<{ createTestEmailSender(input: { settings: EmailSettings }): TestEmailSender }>) | null;
+  createOwnedTestEmailTransport?: StoreEmailOptions['createTransport'];
+}
+/** Only the names of known settings leave a provider's refusal, never its text. */
+const emailSettings = ['OPENLUP_EMAIL_FROM', 'OPENLUP_EMAIL_TEST_RECIPIENT', 'OPENLUP_EMAIL_API_KEY'];
+class ProviderIssue extends Error {
+  readonly issue: 'provider_unavailable' | 'provider_settings_invalid';
+  readonly settings: readonly string[];
+  constructor(issue: ProviderIssue['issue'], settings: readonly string[] = []) {
+    super('starter_email_' + issue);
+    this.issue = issue;
+    this.settings = settings;
+  }
+}
+
+/** The chosen ready sender comes first. Its failure is reported and never replaced by the store's own factory. */
+export async function testEmailTransport(owned: OwnedTestEmail | undefined, env: EmailSettings): Promise<StoreEmailOptions['createTransport']> {
+  const load = owned?.testEmailProvider;
+  if (env.OPENLUP_EMAIL_MODE !== 'test' || load === undefined || load === null) return owned?.createOwnedTestEmailTransport;
+  let create: Awaited<ReturnType<typeof load>>['createTestEmailSender'] | undefined;
+  try { create = (await load()).createTestEmailSender; } catch { /* Reported below without the loader's text. */ }
+  return policy => {
+    if (typeof create !== 'function') throw new ProviderIssue('provider_unavailable');
+    try {
+      const sender = create({ settings: env }) as TestEmailSender | null | undefined;
+      if (typeof sender?.sendTest !== 'function' || !sender.providerKind) throw new ProviderIssue('provider_unavailable');
+      return createGuardedEmailTransport({ policy, providerKind: sender.providerKind,
+        send: (message, decision) => sender.sendTest(message, decision) });
+    } catch (error) {
+      if (error instanceof ProviderIssue) throw error;
+      const refusal = error as { code?: unknown; problems?: readonly { setting?: unknown }[] } | null;
+      if (refusal?.code !== 'provider_settings_invalid') throw error;
+      throw new ProviderIssue('provider_settings_invalid',
+        emailSettings.filter(name => refusal.problems?.some(problem => problem.setting === name)));
+    }
+  };
+}
 
 export type EmailAuthorization = () => Promise<boolean | 'defer'>;
 export interface StoreEmailDelivery {
@@ -66,7 +113,7 @@ export function createStoreEmailDelivery(input: StoreEmailOptions & {
   const allowed = env.OPENLUP_EMAIL_TEST_RECIPIENT ?? '';
   const credential = env.OPENLUP_EMAIL_API_KEY?.trim() ?? '';
   let transport: EmailTransport | null = null;
-  let issue: EmailIssue | undefined;
+  let issue: EmailIssue | undefined, refused: readonly string[] = [];
   if (requested !== 'capture' && requested !== 'disabled' && requested !== 'test') issue = 'invalid_mode';
   else if (requested === 'test') {
     if (!mailbox(from)) issue = 'invalid_sender';
@@ -83,7 +130,10 @@ export function createStoreEmailDelivery(input: StoreEmailOptions & {
         if (!candidate) issue = 'adapter_unconfigured';
         else if (guardEmailTransport(candidate) !== candidate) issue = 'adapter_unadmitted';
         else transport = candidate;
-      } catch { issue = 'adapter_failed'; }
+      } catch (error) {
+        issue = error instanceof ProviderIssue ? error.issue : 'adapter_failed';
+        if (error instanceof ProviderIssue) refused = error.settings;
+      }
     }
   }
   const mode = requested === 'capture' || requested === 'disabled' ? requested
@@ -92,7 +142,8 @@ export function createStoreEmailDelivery(input: StoreEmailOptions & {
   return {
     mode,
     ...(mode === 'test' ? { testProfile: 'test_' + digest(emailBinding(from, allowed)).slice(0, 40) } : {}),
-    ...(issue ? { issue: { code: issue, fix: fixes[issue] } } : {}),
+    ...(issue ? { issue: { code: issue, fix: refused.length
+      ? fixes[issue].replace('the OPENLUP_EMAIL_* settings', refused.join(', ')) : fixes[issue] } } : {}),
     matchesTestMessage({ recipient, templateReference, subject, body }, fingerprint, reference) {
       return mode === 'test' && recipient === allowed && reference.startsWith(emailBinding(from, allowed) + ':')
         && fingerprint === digest(JSON.stringify([from, templateReference, recipient, subject, body]));

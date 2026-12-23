@@ -419,7 +419,7 @@
       {
         "symbol": "createOwnedTestEmailTransport",
         "file": "owned/email-transport.ts",
-        "host": "host/native-composition.ts",
+        "host": "host/email-delivery.ts",
         "limit": "It sends only in test mode and only to the one approved test recipient."
       }
     ],
@@ -438,7 +438,7 @@
         "instead": {
           "symbol": "createOwnedTestEmailTransport",
           "file": "owned/email-transport.ts",
-          "note": "It takes a { providerKind, sendTest } sender that you write for the provider, not the recipe's transport. It sends only in test mode and only to the one approved test recipient."
+          "note": "It does not take the recipe's transport. Set testEmailProvider in the same file to the import of a package entry that exports createTestEmailSender, or pass your own { providerKind, sendTest } sender. It sends only in test mode and only to the one approved test recipient."
         }
       },
       {
@@ -570,6 +570,8 @@
     "release-inputs/openlup-core-v1.17.0/manifest.json",
     "release-inputs/openlup-core-v1.17.0/package-lock.json",
     "release-inputs/openlup-core-v1.17.0/snapshot.json",
+    "release-inputs/openlup-core-v1.17.1/manifest.json",
+    "release-inputs/openlup-core-v1.17.1/package-lock.json",
     "release-inputs/openlup-core-v1.17.1/snapshot.json"
   ]
 }

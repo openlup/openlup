@@ -316,9 +316,9 @@ In starters with the email test adapter, `OPENLUP_EMAIL_MODE=test` can send
 real sign-in and order mail to one approved address. The renewal pass also
 selects parcel, return, confirmed refund and document availability notices.
 For the events that need simulation and the required test settings, see
-“Email delivery and preview” in the starter ownership guide. The factory
-defaults to no sender. Missing test settings or a missing sender pause these
-messages. Set `OPENLUP_EMAIL_MODE=disabled` to leave queued mail untouched.
+“Email delivery and preview” in the starter ownership guide. One owned setting,
+`testEmailProvider`, chooses a ready sender of the installed package. It defaults
+to none. Missing test settings or a missing sender pause these messages. Set `OPENLUP_EMAIL_MODE=disabled` to leave queued mail untouched.
 Subscription notices keep their separate local capture.
 
 Shipping fee and free-delivery threshold are owned offer values passed to the
