@@ -198,6 +198,26 @@ it("keeps the running database and the last good file when a step fails", () => 
   unchanged();
 }, 400_000);
 
+it("gives an existing store the commands after its usual start", () => {
+  const released = JSON.parse(readFileSync(join(starter, "release-inputs/openlup-core-v1.17.1/snapshot.json"), "utf8")).files["compose.yaml"] as string;
+  const store = createStore("existing"), path = join(store.directory, "compose.yaml");
+  writeFileSync(path, released);
+  succeed(store, ["up", "--configuration", "coffee"], { COMPOSE_PROJECT_NAME: store.project, OPENLUP_STARTER_PORT: store.port });
+  shop(store, "CREATE TABLE paid_order (id text); INSERT INTO paid_order VALUES ('existing-1')");
+  writeFileSync(path, compose);
+  const file = backup(store), refused = refuse(store, ["restore", file], "starter_restore_update_required");
+  // The printed command works as it is, in a shell that knows nothing about the store.
+  const [, project, port, args] = /`COMPOSE_PROJECT_NAME=(\S+) OPENLUP_STARTER_PORT=(\d+) \.\/lifecycle (up --configuration \S+)`/u.exec(refused.stderr)!;
+  expect([project, port]).toEqual([store.project, store.port]);
+  succeed(store, args!.split(" "), { COMPOSE_PROJECT_NAME: project, OPENLUP_STARTER_PORT: port });
+  succeed(store, ["restore", file]);
+  expect(orders(store)).toBe("existing-1");
+
+  writeFileSync(join(store.directory, "package-lock.json"), '{"packages":{"node_modules/@openlup/platform":{"version":"1.2.2"}}}');
+  refuse(store, ["restore", file], "starter_restore_version_newer");
+  expect(refuse(store, ["backup"], "starter_runtime_project_mismatch", { COMPOSE_PROJECT_NAME: "another" }).stderr).toContain("Unset COMPOSE_PROJECT_NAME");
+}, 400_000);
+
 it("moves a store to a new server with the file and the store directory", () => {
   const old = start("old", "coffee"), file = backup(old, "--stop");
   expect(application(old).State.Running).toBe(false);

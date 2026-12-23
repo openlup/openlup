@@ -17,6 +17,9 @@ services:
       POSTGRES_HOST_AUTH_METHOD: reject
       POSTGRES_INITDB_ARGS: --auth-local=reject --auth-host=reject
     env_file: *starter-handoff
+    labels:
+      # Compose does not recreate the database when only `database_auth` below changes. Raise this number with it.
+      com.openlup.starter.login-rules: '2'
     entrypoint:
       - /bin/sh
       - -ec

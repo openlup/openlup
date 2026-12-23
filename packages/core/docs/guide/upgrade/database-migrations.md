@@ -746,6 +746,9 @@ For the local starter, use its own commands below instead of these steps.
 Run both commands in the store's directory. They work only on the store that
 `./lifecycle up` started there, and name it before they do anything.
 
+A store from an earlier version gets the commands with the starter files upgrade.
+Run its usual `./lifecycle up` once before the first restore.
+
 ```sh
 ./lifecycle backup
 ```
@@ -766,10 +769,10 @@ with the backup's own configuration. If anything fails before the exchange, the
 store keeps its current database. Restore only files that you made yourself.
 
 A restore takes the store back to the time of the backup. Later orders are no
-longer in the shop. The previous database stays on the server under a dated
-name, such as `neutral_store_before_20270110_091500`. It also contains customer
-data and takes disk space, and the starter has no command that puts it back or
-removes it. To be able to return, run `./lifecycle backup` before the restore.
+longer in the shop. The previous database and its catalogue builds stay under a
+dated name, such as `neutral_store_before_20270110_091500`. They take disk space,
+and that database contains customer data. The starter has no command that puts it
+back or removes it. To be able to return, run `./lifecycle backup` before the restore.
 Compare later payments and messages with your providers before you accept sales.
 
 To move a store to another server:
@@ -777,7 +780,7 @@ To move a store to another server:
 1. Run `./lifecycle backup --stop`. The shop stops, so no later order is missed.
 2. Copy the store directory without `.context` to the new server. Copy the
    backup file too, but keep it outside the store directory.
-3. There, run `./lifecycle restore <file>`. If you use another
+3. There, run `npm ci`, then `./lifecycle restore <file>`. If you use another
    `COMPOSE_PROJECT_NAME`, set it and add `--from <store>` with the old name.
    Set `OPENLUP_STARTER_PORT` for a port other than 4319.
 
