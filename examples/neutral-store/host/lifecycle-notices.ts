@@ -2,6 +2,7 @@ import { editCutoff } from '@openlup/platform/account-support';
 import { formatCurrencyMinor } from '@openlup/platform/market-packs';
 import type { Locale } from '../shared/locales.ts';
 import { isPolish, resolveLocale } from '../shared/locales.ts';
+import { signMail } from '../shared/store-sign.ts';
 import { customerCauseForFailureClass } from '@openlup/core/payment';
 import { createHash } from 'node:crypto';
 import { generateCheckoutRecoveryToken } from '@openlup/platform/commerce/server';
@@ -338,9 +339,9 @@ export function createLifecycleNoticeHost(input: {
           ? `${String(payload.amountMinor)} ${payload.currency} (${copy.minorUnits})` : copy.unknown;
         const url = token ? new URL(routes.repair[locale], input.publicOrigin) : null;
         if (url && token) url.searchParams.set('token', token);
-        const lines = upcoming
-          ? [subject, ...describeUpcoming(payload, locale, config)]
-          : reconcile ? [subject] : [subject, `${copy.amount}: ${amount}`];
+        const lines = [signMail(config, subject, locale), ...(upcoming
+          ? describeUpcoming(payload, locale, config)
+          : reconcile ? [] : [`${copy.amount}: ${amount}`])];
         if (['payment_failed', 'payment_expired', 'payment_recovery'].includes(notice.kind)) {
           const cause = customerCauseForFailureClass(typeof payload.failureClass === 'string' ? payload.failureClass : null);
           const descriptions = { needs_confirmation: copy.needsConfirmation, method_cannot_recur: copy.cannotRecur,
@@ -606,7 +607,7 @@ export function createCareCapture(input: { config: StoreConfig; publicOrigin: st
     return bind(key, { kind: 'operator_escalation', messageKey: key, notificationId: notice.notificationId,
       caseId: notice.caseId, subscriptionId: null, recipient: recipient.email, locale,
       recipientReference: `operator:${hash(recipient.email)}`, templateReference: `template:${notice.templateSlug}:${locale}`,
-      subject: text.careOperatorSubject, body: `${text.careOperatorSubject}\n${text.careOperatorCase}: ${notice.caseId}` });
+      subject: text.careOperatorSubject, body: signMail(input.config, `${text.careOperatorSubject}\n${text.careOperatorCase}: ${notice.caseId}`, locale) });
   };
   const bindWinback: NativeWinbackOptions['bind'] = async recipient => {
     const key = `winback:${recipient.subscriptionId}`, locale = localeFor(recipient.country), text = portalCopy[locale];
@@ -614,7 +615,7 @@ export function createCareCapture(input: { config: StoreConfig; publicOrigin: st
     return bind(key, { kind: 'winback', messageKey: key, subscriptionId: recipient.subscriptionId, caseId: null,
       recipient: recipient.email, locale, recipientReference: `client:${recipient.clientId}`,
       templateReference: `template:subscriber-winback-v1:${locale}`, subject: text.careWinbackSubject,
-      body: `${text.careWinbackSubject}\n${text.careAccountLink}: ${url.href}`, accountUrl: url.href });
+      body: signMail(input.config, `${text.careWinbackSubject}\n${text.careAccountLink}: ${url.href}`, locale), accountUrl: url.href });
   };
   return { bindOperator, bindWinback, delivery: {
     async send(command: TransactionalDeliveryCommand) { if (!await read(command.idempotencyKey)) return fail(); return engine.send(command); },
