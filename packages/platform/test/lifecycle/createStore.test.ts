@@ -21,23 +21,23 @@ let root: string;
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), "create-store-")); vi.spyOn(process.stderr, "write").mockReturnValue(true); });
 afterEach(() => { vi.restoreAllMocks(); rmSync(root, { recursive: true, force: true }); });
 
-function sourceArchive(): Buffer {
+function sourceArchive(source: string): Buffer {
   const file = join(root, "source", `openlup-${commit}`, "examples/neutral-store/extract.mjs");
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, extractor);
+  writeFileSync(file, source);
   execFileSync("tar", ["-czf", join(root, "source.tar.gz"), "-C", join(root, "source"), `openlup-${commit}`]);
   return readFileSync(join(root, "source.tar.gz"));
 }
 
-interface Result { state: string; exitCode: number; code?: string; release?: string; start?: string; addresses?: Record<string, string>; findings?: { fix: string; observed: string }[] }
+interface Result { state: string; text?: string; operator?: Record<string, string>; exitCode: number; code?: string; release?: string; start?: string; addresses?: Record<string, string>; findings?: { fix: string; observed: string }[] }
 
 /** `available` releases have both inputs; every other release answers 404 as before qualification. */
-async function create(args: string[], available: string[], published = available) {
-  const archive = sourceArchive();
+async function create(args: string[], available: string[], published = available, source = extractor) {
+  const archive = sourceArchive(source);
   const urls: string[] = [];
   const results: Result[] = [];
   await runCreate(args, {
-    emit: (value: Result) => { results.push(value); },
+    emit: (value: Result, text: string) => { results.push({ ...value, text }); },
     refuse: (exitCode: number, code: string, observed: string, fix: string) => { results.push({ state: "refused", exitCode, code, findings: [{ observed, fix }] }); },
     renderFinding: () => "",
     cliFinding: (_code: string, observed: string, _cause: string, fix: string) => ({ observed, fix }),
@@ -74,6 +74,24 @@ describe("openlup create", () => {
     expect(result).toMatchObject({ state: "complete", exitCode: 0, release: version, start: `cd ${target} && ./lifecycle up` });
     const options = JSON.parse(readFileSync(join(target, "options.json"), "utf8")) as string[];
     expect(options[options.indexOf("--set-version") + 1]).toBe(version);
+  });
+
+  it.each([[true], [false]])("names the operator commands only when the created store has them (%s)", async has => {
+    const source = has ? `${extractor}
+mkdirSync(target + "/installation"); writeFileSync(target + "/installation/operator-roster.ts", "");` : extractor;
+    const { result } = await create([join(root, "store"), "--release", "1.16.0"], ["1.16.0"], undefined, source);
+    expect(result.state).toBe("complete");
+    expect(result.operator).toEqual(has ? { create: "./lifecycle operator <e-mail>", signInCode: "./lifecycle sign-in-code <e-mail>" } : undefined);
+    for (const command of ["./lifecycle operator <e-mail>", "./lifecycle sign-in-code <e-mail>"]) expect(result.text!.includes(command)).toBe(has);
+    expect(result.text!.includes("bootstrapFirstAdministrator")).toBe(!has);
+    for (const address of [result.addresses!.operator, result.addresses!.customer]) expect(result.text).toContain(address);
+  });
+
+  it("looks for a file of the starter that has these commands", () => {
+    const starter = new URL("../../../../examples/neutral-store/", import.meta.url);
+    expect(existsSync(new URL("installation/operator-roster.ts", starter))).toBe(true);
+    const usage = readFileSync(new URL("lifecycle.mjs", starter), "utf8");
+    expect(usage).toContain("| operator <e-mail> | sign-in-code <e-mail> |");
   });
 
   it("offers the newest older release that has its inputs, and leaves no directory", async () => {

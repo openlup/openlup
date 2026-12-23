@@ -85,6 +85,7 @@ function offers(days: Numbers, defaultDays: number, skus: readonly string[]): Su
 const inputs = {
   supplements: {
     id: 'supplements',
+    mode: 'demo',
     inventory: { renewalProtection: { revision: 'starter-1', renewalProtectionDays: 14 } },
     checkoutRecoveryReminders: { revision: 'starter-1',
       abandonedCart: [{ stage: 'first', afterHours: 1 }, { stage: 'gentle', afterHours: 24 }, { stage: 'last', afterHours: 72 }],
@@ -187,11 +188,12 @@ const inputs = {
       { code: 'fulfillment_exception', label: { en: 'Fulfillment exception', pl: 'Wyjątek realizacji' } },
       { code: 'manual_support', label: { en: 'Manual support', pl: 'Obsługa ręczna' } },
     ] },
-    legal: { revision: 'demo-1', returnsDays: 14, demoOnly: true },
+    legal: { revision: 'demo-1', returnsDays: 14 },
     features: { reviews: true, acquisition: true, research: true, partners: true, risk: false, normalizedIngest: true },
   },
   coffee: {
     id: 'coffee',
+    mode: 'demo',
     inventory: { renewalProtection: { revision: 'starter-1', renewalProtectionDays: 14 } },
     checkoutRecoveryReminders: { revision: 'starter-1',
       abandonedCart: [{ stage: 'first', afterHours: 1 }, { stage: 'gentle', afterHours: 24 }, { stage: 'last', afterHours: 72 }],
@@ -287,7 +289,7 @@ const inputs = {
       { code: 'fulfillment_exception', label: { en: 'Fulfillment exception', pl: 'Wyjątek realizacji' } },
       { code: 'manual_support', label: { en: 'Manual support', pl: 'Obsługa ręczna' } },
     ] },
-    legal: { revision: 'demo-1', returnsDays: 14, demoOnly: true },
+    legal: { revision: 'demo-1', returnsDays: 14 },
     features: { reviews: true, acquisition: true, research: true, partners: true, risk: false, normalizedIngest: true },
   },
 };

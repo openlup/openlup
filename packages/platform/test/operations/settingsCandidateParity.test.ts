@@ -61,6 +61,8 @@ const EXCLUDED_STARTER_POLICY_EXPORTS: Readonly<Record<string, string>> = {
     'Configuration factory assembled into store.config.ts (config.renewal), whose business-policy fields are declared in owned/settings-host.ts.',
   'renewal.config.ts#demoSubscriptionCare':
     'Configuration factory assembled into store.config.ts (config.renewal.subscriptionCare), whose business-policy fields are declared in owned/settings-host.ts.',
+  'store.config.ts#configurationFromBrief':
+    'Factory that turns a checked store brief into the same configuration type. The business-policy fields of that type are declared in owned/settings-host.ts.',
   'store.config.ts#defaultConfigurationId':
     'Default configuration selector ID used by selectConfiguration, not a business policy setting.',
 };

@@ -1994,6 +1994,19 @@ test('default sandbox composition retains the pinned extraction bytes', async ()
   } finally { await rm(target, { recursive: true, force: true }); }
 });
 
+test('every command that creates a store writes its mode', () => withScaffold(async (target, run) => {
+  const skeleton = await realpath(await mkdtemp(resolve(tmpdir(), 'mode-skeleton-')));
+  try {
+    assert.equal(run().status, 0);
+    await execFileAsync(process.execPath, ['extract.mjs', skeleton, '--skeleton'], { cwd: root });
+    for (const directory of [target, skeleton]) {
+      const text = await readFile(resolve(directory, 'owned/store.config.ts'), 'utf8');
+      assert.equal(text.match(/^\s+mode: 'demo',$/gmu)?.length, Object.keys(configurations).length, directory);
+      assert.doesNotMatch(text, /demoOnly/u);
+    }
+  } finally { await rm(skeleton, { recursive: true, force: true }); }
+}));
+
 test('settings check accepts custom snake_case returns.reasons and rejects malformed codes', async () => {
   for (const configuration of Object.keys(configurations)) {
     const checked = await starterSettings(configuration, ['check']);

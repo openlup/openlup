@@ -96,7 +96,7 @@ export async function seedQuoteAuthority(config: StoreConfig, seed: ReturnType<t
   }
   const promotionsToSeed: Array<readonly [Record<string, unknown>, boolean]> = [
     ...(offer.enabled ? [[definition, true] as const] : []),
-    [bundle, true] as const,
+    ...(config.soleStore ? [] : [[bundle, true] as const]),
   ];
   for (const [expected, active] of promotionsToSeed) {
     await connection.query(`INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active)

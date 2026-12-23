@@ -106,6 +106,8 @@ function project(receipt: TransactionalDeliveryReceipt): StoreEmailResult {
 /** Never expose the rendered message or the provider's raw response in diagnostics. */
 export function createStoreEmailDelivery(input: StoreEmailOptions & {
   receipts: TransactionalDeliveryReceiptStore;
+  /** Accepted first lines. A message without one of them is refused. */
+  signs?: readonly string[] | undefined;
 }): StoreEmailDelivery {
   const { receipts, env } = input;
   const requested = env.OPENLUP_EMAIL_MODE ?? 'capture';
@@ -156,6 +158,7 @@ export function createStoreEmailDelivery(input: StoreEmailOptions & {
     },
     async send({ messageKey, templateReference, recipient, subject, body }, capture, signal, authorize) {
       if (mode === 'disabled' || mode === 'unavailable') return { state: mode };
+      if (input.signs && !input.signs.some(sign => body.startsWith(sign + '\n'))) return { state: 'refused' };
       if (!messageKey.trim() || !templateReference.trim() || !body.trim() || !subject.trim()
         || (mode === 'test' && /[\r\n]/u.test(subject))) return { state: 'refused' };
       const idempotencyKey = keyFor(messageKey);

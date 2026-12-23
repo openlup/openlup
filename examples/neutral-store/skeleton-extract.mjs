@@ -8,6 +8,7 @@ export const skeletonOwnedFiles = Object.freeze([
   'owned/store.config.ts',
   'owned/catalogue.ts',
   'owned/copy.ts',
+  'owned/brief.ts',
   'owned/policies.ts',
   'owned/payment-rail.ts',
   'owned/adapters.ts',
@@ -67,6 +68,12 @@ const ownedBundles = {
       "import type { Product } from '../shared/config.ts';",
       "import type { EditorProduct, SubscriptionEditorConfig } from '../shared/subscription-edit.ts';",
     ],
+    'owned/brief-store.ts': [
+      "import type { StoreBrief } from '@openlup/platform/lifecycle';",
+      "import type { StoreConfig } from '../shared/config.ts';",
+      "import type { SubscriptionOffers } from '../shared/subscription-offer.ts';",
+      "import { range, set } from '../shared/policy.ts';",
+    ],
     'owned/store.config.ts': [
       "import { market } from './market.config.ts';",
       "import { quoteConfigurations } from './quote.config.ts';",
@@ -76,6 +83,9 @@ const ownedBundles = {
       "import type { SubscriptionOffers } from '../shared/subscription-offer.ts';",
       "import { choices, set, range, type Numbers } from '../shared/policy.ts';",
       "import { subscriptionEditing } from './subscription-editing.ts';",
+      "import { brief, briefKey } from './brief.ts';",
+      "import { storeFromBrief } from './brief-store.ts';",
+      "import type { StoreBrief } from '@openlup/platform/lifecycle';",
     ],
   },
   'owned/catalogue.ts': {
@@ -83,11 +93,19 @@ const ownedBundles = {
       "import { createCatalogProductTypeRegistry, type CatalogPackInput, type CatalogProductTypeInput } from '@openlup/platform/catalog';",
     ],
   },
+  // `./lifecycle up --brief` writes this file, so it stays separate.
+  'owned/brief.ts': {
+    'owned/brief.ts': [
+      "import type { StoreBrief } from '@openlup/platform/lifecycle';",
+    ],
+  },
   'owned/copy.ts': {
     'owned/market.config.ts': [
       "import type { Locale as PlatformLocale } from '@openlup/platform/communications/contracts';",
+      "import { hasBrief } from './brief.ts';",
     ],
     'owned/copy.ts': [
+      "import { hasBrief } from './brief.ts';",
       "import type { LocaleCopy } from '../shared/locales.ts';",
       "import type { CopyKey } from '../shared/copy-keys.ts';",
       "export type { CopyKey } from '../shared/copy-keys.ts';",
@@ -175,6 +193,8 @@ const ownedShimTargets = {
   'quote.config.ts': 'store.config.ts',
   'acquisition-addresses.ts': 'store.config.ts',
   'subscription-editing.ts': 'store.config.ts',
+  'brief-store.ts': 'store.config.ts',
+  'brief.ts': 'brief.ts',
   'catalogue.ts': 'catalogue.ts',
   'market.config.ts': 'copy.ts',
   'copy.ts': 'copy.ts',
@@ -498,6 +518,7 @@ function skeletonAgentsMd() {
     '| `owned/store.config.ts` | Merchant | Store, renewal, quote, acquisition addresses, and subscription editing config |',
     '| `owned/catalogue.ts` | Merchant | Catalogue definitions and publication conformance rules |',
     '| `owned/copy.ts` | Merchant | Market locales and localized storefront/editor/quote/renewal copy |',
+    '| `owned/brief.ts` | Merchant | The store brief; `./lifecycle up --brief <file>` writes it |',
     '| `owned/policies.ts` | Merchant | Acquisition, renewal, shipping, and settings-host policies |',
     '| `owned/payment-rail.ts` | Merchant | Payment adapter and embedded payment element bindings |',
     '| `owned/adapters.ts` | Merchant | Email, fulfillment, invoicing, tax, and demo-seed adapters |',
@@ -551,7 +572,7 @@ function skeletonReadmeMd() {
     '',
     '## Structure',
     '',
-    '- `owned/`: 8 consolidated merchant files (`owned/store.config.ts`, `owned/catalogue.ts`, `owned/copy.ts`, `owned/policies.ts`, `owned/payment-rail.ts`, `owned/adapters.ts`, `owned/host-mount.ts`, `owned/storefront-proof.json`).',
+    '- `owned/`: 9 consolidated merchant files (`owned/store.config.ts`, `owned/catalogue.ts`, `owned/copy.ts`, `owned/brief.ts`, `owned/policies.ts`, `owned/payment-rail.ts`, `owned/adapters.ts`, `owned/host-mount.ts`, `owned/storefront-proof.json`).',
     '- `owned/client/`: pre-scaffolded React + Vite storefront views and SSR entry (`owned/client/src/main.tsx`, `owned/client/src/entry-server.tsx`).',
     '- `package.json`: merchant-owned dependencies and scripts.',
     '- `_managed/`: OpenLup-managed runtime, `/operator`, shared contracts, and compatibility shims (do not edit; refreshed cleanly by `npm run upgrade`).',
@@ -692,6 +713,8 @@ export function projectToSkeletonSnapshot(snapshot) {
     projected[dest] = skeletonManagedContent(path, content);
   }
   for (const [shim, target] of Object.entries(ownedShimTargets)) {
+    // An upgraded skeleton has no brief file, and no managed module imports it.
+    if (shim === 'brief.ts') continue;
     projected[`_managed/owned/${shim}`] = `export * from '../../owned/${target}';\n`;
   }
   projected['_managed/owned/fragments.ts'] = [
@@ -787,7 +810,7 @@ async function writeSkeleton(source, ownership, bundles, { target, provenance, a
     await chmod(dest, mode);
   };
 
-  // 1. Write the 8 consolidated merchant files under owned/
+  // 1. Write the 9 consolidated merchant files under owned/
   for (const [path, content] of bundles) await write(path, content);
   await write('owned/storefront-proof.json', JSON.stringify({
     ...templateManifest.proofDefaults,
