@@ -100,6 +100,7 @@ test('mapped action inputs pass the database composition’s request checks', as
     if (sql.includes('oms_control_resolve_operator') || sql.includes('WHERE orders.id = $1')
       || sql.includes('FROM public.catalog_bundles')) return { rows: [] };
     if (stopAt && sql.includes(stopAt)) throw reachedLane;
+    if (sql.includes('AS as_of')) return { rows: [{ as_of: new Date().toISOString() }] };
     if (sql.includes('rolsuper, rolbypassrls')) return { rows: [{ login: 'starter_runtime', role: 'starter_runtime', rolsuper: false, rolbypassrls: false }] };
     if (sql.includes('AS checkout_ledger')) return { rows: [{ present: true, executable: true }] };
     if (sql.includes('FROM public.commerce_settings')) return { rows: [{ value_text: JSON.stringify(settings[values?.[0] as keyof typeof settings]) }] };

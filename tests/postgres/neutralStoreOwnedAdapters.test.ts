@@ -1175,9 +1175,18 @@ it('reviews mixed US lines with separate CA tax, net renewals and no order or pa
   expect(original.projection.lines).toMatchObject([{ ...renew, unitMinor: 5000 }, { ...once, sku: main, unitMinor: 5264 }]);
   const reviewed = { quoteAcceptance: original.token };
   quotes.verify(await quotes.quote(both, context, undefined, new Date(Date.now() + 1000).toISOString()), reviewed);
-  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(quotes.public(original).validUntil));
+  // A one-time net price is chosen at the quote time too. No price was valid at this earlier time.
+  const onlyOnce = { ...payload, cart: { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null,
+    lines: [{ sku: main, quantity: config.offer.minUnits }] } };
+  expect((await quotes.quote(onlyOnce, context)).projection.lines).toMatchObject([{ sku: main, unitMinor: 5264 }]);
+  await expect(quotes.quote(onlyOnce, context, undefined, '1999-01-01T00:00:00.000Z')).rejects.toThrow('base_price_not_found');
+  // The review ends at the time of the new quote. The application clock does not end it early or keep it open.
+  const { validUntil } = quotes.public(original);
+  const late = await quotes.quote(both, context, undefined, validUntil);
+  expect(() => quotes.verify(late, reviewed)).toThrow('starter_quote_refresh_required');
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(validUntil));
   try {
-    expect(() => quotes.verify(original, reviewed)).toThrow('starter_quote_refresh_required');
+    quotes.verify(original, reviewed);
   } finally { clock.mockRestore(); }
   for (const change of [{ ...both, line1: '202 Market St' }, { ...both, cart: { ...both.cart, lines: [
     { ...renew, mode: 'one_time' }, { ...once, sku: main, mode: 'subscription' },

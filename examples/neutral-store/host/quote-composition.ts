@@ -25,7 +25,7 @@ import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { resolveLocale, type Locale } from '../shared/locales.ts';
 import { routes } from '../shared/routes.ts';
 import { projectStarterQuoteView } from './quote-view.ts';
-import { matchesAdmittedBox, resolveBundleCards } from './bundle-cards.ts';
+import { databaseTime, matchesAdmittedBox, resolveBundleCards } from './bundle-cards.ts';
 import { assertNoAcquisitionCampaign, type AcquisitionPredecessors } from './acquisition-predecessors.ts';
 import { ExclusiveQuoteRefusal, executeUsExclusiveQuote, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 
@@ -156,7 +156,7 @@ function orderCoupon(rows: PromotionRow[], code: string): PromotionRow {
 export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: AcquisitionPredecessors, keyring?: PromotionAcceptanceKeyring, exclusiveTax?: UsExclusiveQuoteBindings) {
   async function quote(payload: Record<string, unknown>, context: ActionContext & {
     bundleEdit?: { action: 'edit_checkout_bundle'; subscriptionId: string; expectedTemplateVersion: number; bundleLineKey: string; nextCycleAt: string | null };
-  }, replay?: QuoteSnapshot, atTime = new Date().toISOString(),
+  }, replay?: QuoteSnapshot, explicitTime?: string,
     offerContext?: ReturnType<typeof checkoutOfferContext>, options?: { requireDestination?: boolean; preview?: PromotionRow }) {
     const config = context.config;
     const selected = parseCheckoutCart(config.id, payload.cart);
@@ -190,7 +190,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       if ((replay.quote.context as { starterRequest?: string } | undefined)?.starterRequest !== requestIdentity) throw new Error('starter_command_conflict');
       // The accepted request is rebuilt from the stored snapshot, so a refreshed
       // acceptance can be verified against the first order's terms.
-      return { request: acceptedRequest(request, replay), snapshot: replay, token: null, terms: (replay.quote.context as { acquisitionTerms?: ResolvedAcquisitionTerms }).acquisitionTerms,
+      return { atTime: explicitTime ?? await databaseTime(db), request: acceptedRequest(request, replay), snapshot: replay, token: null, terms: (replay.quote.context as { acquisitionTerms?: ResolvedAcquisitionTerms }).acquisitionTerms,
         projection: projectQuote(replay, config.quote.acquisition.minimumProductPayableMinor), termsRevision: config.legal.revision, locale };
     }
     if (selected.cart.mode === 'subscription' && payload.acquisitionCapability !== ACQUISITION_TERMS_CAPABILITY) {
@@ -207,6 +207,8 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         delivery2DiscountBps: config.quote.acquisition.enabled ? config.quote.acquisition.delivery2DiscountBps : 0,
       });
     }
+    // Every part of a fresh quote uses this one time.
+    const atTime = explicitTime ?? await databaseTime(db);
     // A replay above only depends on the accepted snapshot. Resolve fresh selections on this checkout connection.
     const current = selected.selection?.lines.some(line => line.bundle) ? await resolveBundleCards(db, config, atTime) : config;
     const admitted = validateCheckoutCart(current, payload.cart, context.quoteProducts, context.bundleEdit ? 'bundle_only' : 'checkout');
@@ -366,6 +368,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       await retainRenewalGroups(db, snapshot, admitted.selection?.subscription);
       const accepted = acceptedRequest(request, snapshot);
       return {
+        atTime,
         request: accepted,
         snapshot,
         expectedOneTimePromotion: snapshot.quote.discounts.length ? reviewedDefinition : undefined,
@@ -454,7 +457,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       ...(terms ? { acquisitionTerms: terms } : {}),
       ...(snapshot.quote.context.shippingTerms ? { shippingTerms: snapshot.quote.context.shippingTerms } : {}),
       keyring: requireKeyring(keyring) }) : null;
-    return { request: accepted, snapshot, token, terms, recurringPins: pins, ...(coupon ? { expectedOneTimePromotion: coupon } : {}), projection: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor),
+    return { atTime, request: accepted, snapshot, token, terms, recurringPins: pins, ...(coupon ? { expectedOneTimePromotion: coupon } : {}), projection: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor),
       termsRevision: config.legal.revision, locale };
   }
   return { quote, verify(observed: Awaited<ReturnType<typeof quote>>, payload: Record<string, unknown>) {
@@ -467,7 +470,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       const keys = requireKeyring(keyring);
       const expiry = v2 && typeof payload.quoteAcceptance === 'string'
         ? /^us-mixed-v1\.(\d{13})\.[a-f0-9]{64}$/.exec(payload.quoteAcceptance)?.[1] : undefined;
-      if (v2 && (!expiry || Number(expiry) <= Date.now())) throw new Error('starter_quote_refresh_required');
+      if (v2 && (!expiry || Number(expiry) <= Date.parse(observed.atTime))) throw new Error('starter_quote_refresh_required');
       const tokenMatches = (actual: unknown, expected: string) => {
         if (typeof actual !== 'string') return false;
         const left = Buffer.from(actual, 'utf8'), right = Buffer.from(expected, 'utf8');
@@ -536,7 +539,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       projected = inclusive;
     }
     const expires = !isInclusiveQuoteSnapshot(snap) && snap.quote.context?.reviewExpiresAt;
-    const freshness = observed.terms ? acquisitionProjectionFreshness(projectAcquisitionTerms(observed.terms), new Date().toISOString())
+    const freshness = observed.terms ? acquisitionProjectionFreshness(projectAcquisitionTerms(observed.terms), observed.atTime)
       : typeof expires === 'string' ? { validUntil: expires } : undefined;
     const { taxMinor: rawTaxMinor, ...projectionWithoutTax } = observed.projection;
     const projectionBase = taxPendingAddress

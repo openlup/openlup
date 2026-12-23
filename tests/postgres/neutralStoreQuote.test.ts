@@ -55,6 +55,17 @@ function removeQuoteConsumer() {
   if (scratch) rmSync(scratch,{ recursive: true,force: true });
 }
 
+// Moves only the application clock. PostgreSQL keeps its own time.
+const applicationClock = String.raw`
+        const HostDate = Date;
+        let clockShiftSeconds = 0;
+        globalThis.Date = class extends HostDate {
+          constructor(...args) { if (args.length) super(...args); else super(HostDate.now() + clockShiftSeconds * 1000); }
+          static now() { return HostDate.now() + clockShiftSeconds * 1000; }
+          static [Symbol.hasInstance](value) { return HostDate[Symbol.hasInstance].call(HostDate, value); }
+        };
+`;
+
 const shippingScript = String.raw`
   import assert from 'node:assert/strict';
   import pg from 'pg';
@@ -1193,6 +1204,135 @@ describe.sequential('installed quote proofs', () => {
     } finally { await database.teardown(); }
   }, postgresSetupTimeoutMs);
 
+  it('judges discounts and subscription changes at the database time when the application clock differs', async () => {
+    const database = clonedQuoteCaseFixture('supplements', false);
+    try {
+      const fixture = await database.setup();
+      const script = applicationClock + String.raw`
+        import assert from 'node:assert/strict';
+        import pg from 'pg';
+        import {bindScenarioServer} from ${JSON.stringify(scenarioHelper)};
+        import {selectConfiguration} from './application/owned/store.config.ts';
+        import {applyDemoSeed} from './application/installation/install.ts';
+        import {buildDemoSeed} from './application/owned/demo-seed.ts';
+        import {readStarterCatalogueRules} from './application/host/editor-catalogue.ts';
+        import {composeNativeBindings} from './application/host/native-composition.ts';
+        import {createOriginPolicy} from './application/host/origin-policy.ts';
+        import {composeSubscriptionEditors,readEditorSubscriptions} from './application/host/subscription-editors.ts';
+        const config = selectConfiguration(fixture.configuration);
+        config.features.acquisition = config.quote.acquisition.enabled = false;
+        config.renewal.enabled = true;
+        const keyring = {current:'fixture-only-acceptance-key-00000000000000'};
+        const {server,base,port} = await bindScenarioServer();
+        const {createApplication} = await import('./application/host/server.ts');
+        const owner = new pg.Pool({connectionString:fixture.ownerUrl});
+        const runtime = new pg.Pool({connectionString:fixture.runtimeUrl});
+        let bindings;
+        try {
+          const db = await owner.connect();
+          try {
+            await applyDemoSeed(config,{connection:db,installRole:'postgres',runtimeRole:'starter_runtime',
+              catalogueRules:readStarterCatalogueRules(),close:async()=>{}});
+          } finally {db.release();}
+          bindings = await composeNativeBindings(fixture.runtimeUrl,createOriginPolicy(config,port),config,keyring);
+          server.on('request',createApplication(bindings).listeners('request')[0]);
+          const seed = buildDemoSeed(config);
+          const sku = seed.skus.find(row=>row.sku===config.offer.products[0].sku);
+          const quantity = config.offer.minUnits, currency = config.market.currency;
+          const action = async (operation,body) => (await fetch(base+'/api/actions/'+operation,{method:'POST',
+            headers:{Origin:base,'Content-Type':'application/json','X-Starter-Request':'1','Idempotency-Key':crypto.randomUUID()},
+            body:JSON.stringify(body)})).json();
+          const buyer = mode => ({locale:'en',configuration:config.id,country:config.market.country,
+            termsAccepted:true,termsRevision:config.legal.revision,email:crypto.randomUUID()+'@example.test',
+            firstName:'Example',lastName:'Buyer',phone:'00000',line1:'1 Example Lane',city:'Example',postalCode:'00000',
+            acquisitionCapability:'subscription-acquisition.v1',cart:{schemaVersion:1,configuration:config.id,mode,
+              cadenceDays:mode==='subscription' ? config.offer.defaultCadenceDays : null,lines:[{sku:sku.sku,quantity}]}});
+          const skewed = async (seconds,work) => {
+            clockShiftSeconds = seconds;
+            try { return await work(); } finally { clockShiftSeconds = 0; }
+          };
+          // A discount that ended one minute ago, and one that starts in a minute.
+          const discounts = [];
+          for (const [clock,seconds,from,to] of [['behind',-120,-600,-60],['ahead',120,60,600]]) {
+            const id = 'clock-'+clock;
+            const {rows:[window]} = await owner.query("SELECT to_jsonb(clock_timestamp()+$1*interval '1 second') AS valid_from," +
+              "to_jsonb(clock_timestamp()+$2*interval '1 second') AS valid_to",[from,to]);
+            await owner.query('INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active) VALUES($1,$2,true)',[id,
+              {id,name:'Timed savings',status:'active',code:null,trigger_type:'automatic',discount_type:'percentage',discount_value:20,
+                applies_to_kind:'order_total',applies_to_payload:{cart_mode:'one_time'},stacking_rule:'exclusive',eligibility:{},
+                region_availability:[config.market.country],...window,redemption_limit_global:null,redemption_limit_per_customer:null,
+                promotion_engine_version:'promotion-engine.v2',benefit_lane:'product',benefit_kind:'target_percentage',
+                benefit_value_bps:2000,benefit_value_minor:null,v2_mirror_of:null}]);
+            const input = buyer('one_time');
+            discounts.push(await skewed(seconds,async () => {
+              const {value} = await action('offer.validate',input);
+              const made = await action('checkout.create',{...input,expectedTotal:value.expectedTotal,quoteAcceptance:value.quoteAcceptance});
+              return [clock,value.discountMinor,made.ok ? made.value.total.amountMinor-value.totalMinor : made.code];
+            }));
+            await owner.query('UPDATE public.commerce_promotion_definitions SET active=false WHERE promotion_id=$1',[id]);
+          }
+
+          // Each subscription is bought at the present price before the planned change.
+          const subscribe = async () => {
+            const input = buyer('subscription'), {value:quote,code} = await action('offer.validate',input);
+            assert.ok(quote,code);
+            const made = await action('checkout.create',{...input,...quote.renewalNotice,quoteAcceptance:quote.quoteAcceptance,expectedTotal:quote.expectedTotal});
+            assert.equal(made.ok,true,made.code);
+            const paid = await action('payment.simulate',{orderRef:made.value.orderRef,token:made.value.token,outcome:'captured'});
+            assert.equal(paid.value.renewalAttachment,'complete',JSON.stringify(paid));
+            const {rows:[{subscription_id:id}]} = await owner.query('SELECT subscription_id FROM public.subscription_renewal_attachments WHERE order_id=$1',[made.value.orderRef]);
+            const principalRef = crypto.randomUUID();
+            const {rows:[{id:customerRef}]} = await owner.query('UPDATE public.clients SET principal_id=$2 WHERE id=(SELECT client_id FROM public.subscriptions WHERE id=$1) RETURNING id',[id,principalRef]);
+            return {id,actor:{principalRef,customerRef,operatorRef:null}};
+          };
+          const plan = async (minor,startsIn) => {
+            const {rows:[row]} = await owner.query("UPDATE public.price_entries SET valid_to=clock_timestamp()+$2*interval '1 second' " +
+              "WHERE variant_id=$1 AND mode='one_time' AND active AND valid_to IS NULL RETURNING id,valid_to::text AS at",[sku.id,startsIn]);
+            await owner.query("INSERT INTO public.price_entries(price_list_id,variant_id,mode,min_qty,unit_price_minor,amount_kind,active,valid_from) " +
+              "SELECT price_list_id,variant_id,mode,min_qty,$2,amount_kind,true,$3 FROM public.price_entries WHERE id=$1",[row.id,minor,row.at]);
+          };
+          const editors = composeSubscriptionEditors(runtime,keyring);
+          const [before,after] = await Promise.all([subscribe(),subscribe()]);
+          const change = async subject => {
+            const context = {config,actor:subject.actor,commandKey:crypto.randomUUID()};
+            const [current] = await readEditorSubscriptions(runtime,subject.actor);
+            const request = {subscriptionId:subject.id,planDays:config.offer.defaultCadenceDays,
+              base:[{variantId:sku.id,qty:Math.max(quantity+1,config.subscriptionOffers.classic.minimumBaseUnits)}],expectedTemplateVersion:current.templateVersion};
+            const preview = await editors['subscription.preview']({request,locale:'en'},context);
+            assert.equal(preview.ok,true,preview.code);
+            assert.ok(preview.value.quoteHash,JSON.stringify(preview));
+            const saved = await editors['subscription.command']({request:{...request,acceptedQuoteHash:preview.value.quoteHash},locale:'en'},context);
+            assert.equal(saved.ok,true,saved.code);
+            const {rows:[line]} = await owner.query('SELECT unit_price_minor::int AS minor FROM public.subscription_lines WHERE subscription_id=$1',[subject.id]);
+            return line.minor;
+          };
+          const present = (await owner.query("SELECT unit_price_minor::int AS minor FROM public.price_entries WHERE variant_id=$1 AND mode='one_time' AND active",[sku.id])).rows[0].minor;
+          const recurring = (await owner.query('SELECT unit_price_minor::int AS minor FROM public.subscription_lines WHERE subscription_id=$1',[before.id])).rows[0].minor;
+          await plan(present*2,60);
+          const early = await skewed(120,() => change(before));
+          await owner.query("UPDATE public.price_entries SET active=false WHERE variant_id=$1 AND mode='one_time' AND valid_to IS NULL",[sku.id]);
+          await owner.query("UPDATE public.price_entries SET valid_to=NULL WHERE variant_id=$1 AND mode='one_time' AND active",[sku.id]);
+          await plan(present*2,0);
+          const late = await skewed(-120,() => change(after));
+          assert.deepEqual({discounts,edits:{ahead:early,behind:late}},{
+            discounts:[['behind',0,0],['ahead',0,0]],
+            // The planned price doubles. It applies only once the database reaches its start.
+            edits:{ahead:3700,behind:7410},
+          },JSON.stringify({discounts,edits:{ahead:early,behind:late},recurring}));
+        } finally {
+          server.close();
+          await Promise.all([bindings?.close(),owner.end(),runtime.end()]);
+        }
+      `;
+      writeFileSync(join(consumer,'clock-difference.mjs'), `const fixture = ${JSON.stringify(fixture)};\n${script}`);
+      try {
+        execFileSync(process.execPath, ['clock-difference.mjs'], { cwd: consumer, timeout: 30_000, stdio: 'pipe' });
+      } catch (error) {
+        throw new Error((error as { stderr?: Buffer }).stderr?.toString() ?? 'Clock difference child failed', { cause: error });
+      }
+    } finally { await database.teardown(); }
+  }, postgresSetupTimeoutMs);
+
   it('keeps one checkout key across a refused total and a lost create without a second order', async () => {
     const database = clonedQuoteCaseFixture('supplements', false);
     try {
@@ -1830,7 +1970,7 @@ describe.sequential('installed quote proofs', () => {
     afterAll(database.teardown, postgresTeardownTimeoutMs);
 
     it('quotes a released and activated SKU in both modes through the installed host', () => {
-      const script = String.raw`
+      const script = applicationClock + String.raw`
         import assert from 'node:assert/strict';
         import { createHash, randomUUID } from 'node:crypto';
         import { readFileSync } from 'node:fs';
@@ -1945,13 +2085,13 @@ describe.sequential('installed quote proofs', () => {
           const released = await publish(draftId,1,release.payload,null);
           assert.deepEqual(await dispatchAction(bindings,'storefront.catalogue',{},context), {ok:true,value:{products:config.offer.products}});
           assert.deepEqual(await seedQuote(),original);
-          const price = (variantId,unitPriceMinor) => transaction(async db => {
+          const price = (variantId,unitPriceMinor,expected={entryId:null,unitPriceMinor:null}) => transaction(async db => {
             await db.query('SET LOCAL ROLE authenticated');
             await db.query("SELECT set_config('request.jwt.claims',$1,true)",[JSON.stringify({sub:actorId,role:'authenticated'})]);
             const priceListId = demoIdentifier(config,'price-list',config.market.currency);
             const price = await createCatalogPriceSetupHandler({store:createPostgresCatalogPriceSetupStore(db),
               authorizeOperator:async()=>({actorId})}).apply({schemaVersion:1,commandKey:randomUUID(),variantId,priceListId,
-                mode:'one_time',minQty:1,amountKind:'gross',unitPriceMinor,expected:{entryId:null,unitPriceMinor:null}},undefined);
+                mode:'one_time',minQty:1,amountKind:'gross',unitPriceMinor,expected},undefined);
             assert.equal(price.outcome,'committed',JSON.stringify(price));
           });
           await price(release.payload.skus[0].id,2700);
@@ -1974,10 +2114,11 @@ describe.sequential('installed quote proofs', () => {
               mounted = await composeNativeBindings(fixture.runtimeUrl,createOriginPolicy(quoteConfig,port),quoteConfig,
                 {current:'fixture-only-acceptance-key-00000000000000'});
               server.on('request',createApplication(mounted,quoteConfig,port).listeners('request')[0]);
-              await check(async payload => (await fetch(base+'/api/actions/offer.validate',{
+              const action = async (operation,payload) => (await fetch(base+'/api/actions/'+operation,{
                 method:'POST',headers:{Origin:base,'Content-Type':'application/json','X-Starter-Request':'1',
                   'Idempotency-Key':randomUUID()},body:JSON.stringify(payload),
-              })).json());
+              })).json();
+              await check(payload => action('offer.validate',payload),action);
             } finally {
               await new Promise(resolve=>{server.close(resolve);server.closeIdleConnections();});
               await mounted?.close();
@@ -2011,6 +2152,55 @@ describe.sequential('installed quote proofs', () => {
             assert.equal(subscribe.value.mode,'subscription');
             assert.equal(subscribe.value.currency,config.market.currency);
             assert.deepEqual(subscribe.value.lines,[{sku,quantity:1,baseUnitMinor:2700,unitMinor:2560,lineMinor:2560}]);
+          });
+          // The page, the quote and the purchase judge a price at one database time, whatever the application clock says.
+          quoteConfig.purchase.stock.quantities[sku] = 100;
+          await withMountedQuote(quoteConfig,async (validate,action) => {
+            const variantId = release.payload.skus[0].id, listId = demoIdentifier(config,'price-list',config.market.currency);
+            const retire = () => owner.query("UPDATE public.price_entries SET active=false WHERE variant_id=$1",[variantId]);
+            // A long-standing price, so an application clock that is behind still sees it.
+            const standing = async () => {
+              await retire();
+              await price(variantId,2700);
+              return (await owner.query("UPDATE public.price_entries SET valid_from=valid_from-interval '10 minutes' WHERE variant_id=$1 AND active RETURNING id",[variantId])).rows[0].id;
+            };
+            const changes = {
+              async first() { await retire(); await price(variantId,3100); },
+              async changed() { await price(variantId,3100,{entryId:await standing(),unitPriceMinor:2700}); },
+              // Both windows stay active, as for a price planned in advance.
+              async planned(startsIn) {
+                const { rows:[row] } = await owner.query("UPDATE public.price_entries SET valid_to=clock_timestamp()+$2*interval '1 second' WHERE id=$1 RETURNING valid_to::text AS at",[await standing(),startsIn]);
+                await owner.query("INSERT INTO public.price_entries(price_list_id,variant_id,mode,min_qty,unit_price_minor,amount_kind,active,valid_from) VALUES($1,$2,'one_time',1,3100,'gross',true,$3)",[listId,variantId,row.at]);
+              },
+            };
+            const buy = async minor => {
+              const answer = await action('checkout.create',{...publishedRequest,locale:'en',configuration:config.id,country:config.market.country,
+                termsAccepted:true,termsRevision:config.legal.revision,email:randomUUID()+'@example.test',firstName:'Example',lastName:'Buyer',
+                phone:'00000',line1:'1 Example Lane',city:'Example',postalCode:'00000',
+                expectedTotal:{amountMinor:minor,currency:config.market.currency}});
+              return answer.ok ? answer.value.total.amountMinor : answer.code;
+            };
+            const observed = [];
+            for (const [clock,seconds] of [['behind',-120],['ahead',120]]) for (const change of ['first','changed','planned']) {
+              await changes[change](clock === 'ahead' ? 60 : 0);
+              clockShiftSeconds = seconds;
+              try {
+                const page = await dispatchAction(bindings,'storefront.catalogue',{},context);
+                const quoted = await validate(publishedRequest);
+                observed.push([clock,change,page.value.products.find(item=>item.sku===sku)?.unitPrice.amountMinor ?? null,
+                  quoted.ok ? quoted.value.totalMinor : quoted.code,await buy(2700),await buy(3100)]);
+              } finally { clockShiftSeconds = 0; }
+            }
+            const refused = 'starter_quote_price_changed';
+            // Clock, change, page, quote, purchase reviewed at 2700, purchase reviewed at 3100.
+            assert.deepEqual(observed,[
+              ['behind','first',3100,3100,refused,3100],
+              ['behind','changed',3100,3100,refused,3100],
+              ['behind','planned',3100,3100,refused,3100],
+              ['ahead','first',3100,3100,refused,3100],
+              ['ahead','changed',3100,3100,refused,3100],
+              ['ahead','planned',2700,2700,2700,refused],
+            ],JSON.stringify(observed));
           });
           const cart = seedRequest.cart;
           const servicing = await editorQuotePorts(runtime,config).quotePort.createServerAuthoritativeQuote({

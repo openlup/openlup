@@ -1310,17 +1310,17 @@ export async function executeUsExclusiveQuote(input: {
        JOIN public.price_entries price
          ON price.variant_id = sku.id AND price.active AND price.mode IN ('one_time', 'any')
         AND price.min_qty <= req.qty AND price.amount_kind = 'net'
-        AND price.valid_from <= now() AND (price.valid_to IS NULL OR price.valid_to > now())
+        AND price.valid_from <= $6::timestamptz AND (price.valid_to IS NULL OR price.valid_to > $6::timestamptz)
        JOIN public.price_lists list
          ON list.id = price.price_list_id AND list.status = 'active'
         AND list.currency = $1 AND list.region_code = $2 AND list.amount_basis = 'tax_exclusive'
-        AND list.valid_from <= now() AND (list.valid_to IS NULL OR list.valid_to > now())
+        AND list.valid_from <= $6::timestamptz AND (list.valid_to IS NULL OR list.valid_to > $6::timestamptz)
        WHERE sku.status = 'active'
          AND sku.sellable_standalone = true
        ORDER BY (price.mode = 'one_time') DESC, price.min_qty DESC, price.id`,
       // The v1 storefront always uses the base tier.
       [config.market.currency, config.market.country, once.map(line => line.sku), once.map(line => selection ? line.quantity : 1),
-        once.map(line => line.lineKey)],
+        once.map(line => line.lineKey), atTime],
     );
     for (const row of priceRows) {
       const key = String(row.line_key);
