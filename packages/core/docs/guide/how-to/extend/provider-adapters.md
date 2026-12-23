@@ -162,8 +162,12 @@ starter. It reports every missing fact at once, as
 `payment_adapter_starter:<CODE>: <what to change>`. A subject without the
 scenario is listed in `withoutStarter`. The check does not qualify a provider.
 
-The signed event must name the payment id that `execute` returned, and the
-store's `intentRef`. The starter does not support a provider that names a
+An adapter with a redirect also needs `readback`: the store does not keep the
+address and reads it again for a buyer who comes back. Without it the starter
+offers no purchase.
+
+The signed event must name the payment id that `execute` returned, the store's
+`intentRef`, `capturedAmountBasis` and the provider's time. The starter does not support a provider that names a
 different payment id after the buyer paid.
 
 ### Card and wallet payment template

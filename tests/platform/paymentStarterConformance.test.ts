@@ -5,9 +5,11 @@ import type { PaymentAdapter, PaymentExecutionEnvelope, VerifiedPaymentEvidence 
 import { createHostedPageAdapter, createHostedPageProvider } from "../helpers/recipeShapedPaymentAdapter.js";
 
 type Input = Parameters<PaymentAdapter["attemptPort"]["execute"]>[0];
+type Read = PaymentAdapter["readbackPort"]["readPayment"];
 interface Break {
   capabilities?: Partial<PaymentAdapter["capabilities"]>;
   execute?: (input: Input, run: (input: Input) => Promise<PaymentExecutionEnvelope>) => Promise<PaymentExecutionEnvelope>;
+  readback?: (input: Parameters<Read>[0], read: Read) => ReturnType<Read>;
   evidence?: (evidence: VerifiedPaymentEvidence) => VerifiedPaymentEvidence;
   attemptIdSent?: NonNullable<PaymentAdapterTestSubject["starter"]>["attemptIdSent"];
 }
@@ -21,6 +23,8 @@ function subject(broken: Break = {}): PaymentAdapterTestSubject {
         dispatch: { kind: "dispatched", providerPaymentRef: "baseline-payment" }, diagnostics: {} };
       return broken.execute ? broken.execute(input, value => sound.attemptPort.execute(value)) : sound.attemptPort.execute(input);
     } },
+    readbackPort: { ...sound.readbackPort, readPayment: input => broken.readback
+      ? broken.readback(input, value => sound.readbackPort.readPayment(value)) : sound.readbackPort.readPayment(input) },
     verifyPort: { async verifyAndNormalize(input) {
       const evidence = await sound.verifyPort.verifyAndNormalize(input);
       return evidence.kind === "money" && broken.evidence ? broken.evidence(evidence) : evidence;
@@ -87,6 +91,12 @@ describe("the starter scenario of the payment conformance runner", () => {
     ["ATTEMPT_ID_NOT_SENT", { execute: (input, run) => run({ ...input, attemptId: undefined }) }],
     ["PAYMENT_NOT_VERIFIED", { evidence: evidence => ({ ...evidence, money: { amountMinor: 1, currency: "XTS" } }) }],
     ["PAYMENT_NOT_VERIFIED", { evidence: evidence => ({ ...evidence, provider: "another-provider" }) }],
+    ["PAYMENT_NOT_VERIFIED", { evidence: ({ capturedAmountBasis: _basis, ...evidence }) => evidence }],
+    ["PAYMENT_NOT_VERIFIED", { evidence: evidence => ({ ...evidence, providerOccurredAt: null }) }],
+    ["READBACK_UNAVAILABLE", { readback: async (input, read) => {
+      const { handoff: _handoff, ...open } = await read(input) as { handoff?: unknown } & Awaited<ReturnType<typeof read>>;
+      return open as Awaited<ReturnType<typeof read>>;
+    } }],
     ["PAYMENT_REFERENCE_CHANGED", { evidence: evidence => ({ ...evidence, providerPaymentRef: "another-id" }) }],
     ["INTENT_NOT_REPORTED", { evidence: evidence => ({ ...evidence, intentRef: null }) }],
     ["METHOD_NOT_SAVED", { evidence: ({ reusableMethod: _method, ...evidence }) => evidence }],
@@ -106,6 +116,11 @@ describe("the starter scenario of the payment conformance runner", () => {
       execute: async (input, run) => ({ ...await run(input), handoff: { kind: "redirect", url: "http://pay.example.test/1" } }) };
     expect(await codes(broken)).toEqual(["HANDOFF_MISSING", "PAYMENT_NOT_VERIFIED"]);
     await expect(runPaymentAdapterConformance([subject(broken)])).rejects.toMatchObject({ cause: thrown });
+  });
+
+  it("keeps earlier findings when the author's metadata callback throws", async () => {
+    const execute: Break["execute"] = async (input, run) => ({ ...await run(input), handoff: { kind: "redirect", url: "http://pay.example.test/1" } });
+    expect(await codes({ execute, attemptIdSent: () => { throw new TypeError("no metadata"); } })).toEqual(["ATTEMPT_ID_NOT_SENT", "HANDOFF_MISSING"]);
   });
 
   it("accepts a stated reason when the provider cannot carry the attempt identifier", async () => {

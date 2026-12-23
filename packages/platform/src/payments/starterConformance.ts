@@ -1,5 +1,5 @@
 import type { PaymentAttemptPort, PaymentExecutionEnvelope } from "./contracts/adapter.js";
-import type { VerifiedPaymentEvidence } from "./contracts/evidence.js";
+import type { PaymentReadbackEnvelope, VerifiedPaymentEvidence } from "./contracts/evidence.js";
 import { selectCheckoutMethodFamily } from "./checkoutMethodFamily.js";
 import type { PaymentAdapterTestSubject, PaymentStarterScenario } from "./paymentTestingScenarios.js";
 
@@ -11,8 +11,9 @@ const REMEDIES = {
   CUSTOMER_NOT_REPORTED: "return persistence.customerProviderRef",
   CUSTOMER_NOT_REUSED: "key the provider's customer on clientId, so that a second attempt finds the same customer",
   HANDOFF_MISSING: "return the https address of the payment page, or the client confirmation, as handoff",
+  READBACK_UNAVAILABLE: "support readback and return the open payment as pending with its redirect address; the store never keeps that address",
   ATTEMPT_ID_NOT_SENT: "copy attemptId to the provider's metadata under PAYMENT_ATTEMPT_METADATA_KEY, or state in attemptIdSent why it cannot be carried",
-  PAYMENT_NOT_VERIFIED: "verify the provider's signed success event as money evidence with your providerKind as provider, outcome succeeded and the paid amount",
+  PAYMENT_NOT_VERIFIED: "verify the provider's signed success event as money evidence with your providerKind as provider, outcome succeeded, the paid amount, capturedAmountBasis \"provider_capture_v1\" and the provider's time as providerOccurredAt",
   PAYMENT_REFERENCE_CHANGED: "return at the start the payment id that the signed event names; the store finds the attempt by it",
   INTENT_NOT_REPORTED: "return the store's intentRef from the signed or authenticated provider metadata; the store finds the buyer by it",
   METHOD_NOT_SAVED: "return the active reusableMethod with its customer in the evidence of a paid first subscription payment",
@@ -46,8 +47,11 @@ export async function runPaymentStarterScenario(subject: PaymentAdapterTestSubje
       failures.add(refused);
       return null;
     }
-    if (typeof starter.attemptIdSent === "function") requireFact(starter.attemptIdSent() === attemptId, "ATTEMPT_ID_NOT_SENT");
-    else requireFact(starter.attemptIdSent.unsupported.trim().length > 0, "ATTEMPT_ID_NOT_SENT");
+    if (typeof starter.attemptIdSent === "function") {
+      let sent: string | null = null;
+      try { sent = starter.attemptIdSent(); } catch (error) { cause ??= error; }
+      requireFact(sent === attemptId, "ATTEMPT_ID_NOT_SENT");
+    } else requireFact(starter.attemptIdSent.unsupported.trim().length > 0, "ATTEMPT_ID_NOT_SENT");
     return { execution, intentRef };
   };
   const paid = async ({ execution, intentRef }: { execution: PaymentExecutionEnvelope; intentRef: string }): Promise<VerifiedPaymentEvidence | null> => {
@@ -55,7 +59,8 @@ export async function runPaymentStarterScenario(subject: PaymentAdapterTestSubje
     try { evidence = await adapter.verifyPort.verifyAndNormalize(await starter.successEvent(execution)); }
     catch (error) { cause ??= error; }
     if (evidence?.kind !== "money" || evidence.provider !== adapter.capabilities.providerKind || evidence.outcome !== "succeeded" || evidence.money?.amountMinor !== money.amountMinor
-      || evidence.money.currency !== money.currency) {
+      || evidence.money.currency !== money.currency || evidence.capturedAmountBasis !== "provider_capture_v1"
+      || !Number.isFinite(Date.parse(evidence.providerOccurredAt ?? ""))) {
       failures.add("PAYMENT_NOT_VERIFIED");
       return null;
     }
@@ -63,21 +68,31 @@ export async function runPaymentStarterScenario(subject: PaymentAdapterTestSubje
     requireFact(evidence.intentRef === intentRef, "INTENT_NOT_REPORTED");
     return evidence;
   };
-  const interactive = (execution: PaymentExecutionEnvelope) => requireFact(execution.handoff?.kind === "client-confirmed"
-    || (execution.handoff?.kind === "redirect" && isBuyerAddress(execution.handoff.url)), "HANDOFF_MISSING");
+  const interactive = async ({ execution, intentRef }: { execution: PaymentExecutionEnvelope; intentRef: string }) => {
+    const redirect = execution.handoff?.kind === "redirect";
+    requireFact(execution.handoff?.kind === "client-confirmed" || isRedirect(execution.handoff), "HANDOFF_MISSING");
+    if (!redirect || execution.dispatch.kind !== "dispatched") return;
+    let read: PaymentReadbackEnvelope | undefined;
+    try {
+      read = await adapter.readbackPort?.readPayment({ expectedMoney: money, purpose: "active_checkout", identity: { provider: adapter.capabilities.providerKind,
+        providerPaymentRef: execution.dispatch.providerPaymentRef, intentRef, attemptRef: starterId(200 + attempts) } });
+    } catch (error) { cause ??= error; }
+    requireFact(adapter.capabilities.readback === "supported" && read?.kind === "pending" && isRedirect(read.handoff)
+      && read.observedMoney.amountMinor === money.amountMinor && read.observedMoney.currency === money.currency, "READBACK_UNAVAILABLE");
+  };
 
   const oneTimeFamily = selectCheckoutMethodFamily(adapter.capabilities, "one_time");
   if (requireFact(oneTimeFamily !== null, "METHOD_FAMILY_UNAVAILABLE")) {
     const started = await start({ orderMode: "one_time", methodSelection: { family: oneTimeFamily! } }, "PAYMENT_REFUSED");
-    if (started) { interactive(started.execution); await paid(started); }
+    if (started) { await interactive(started); await paid(started); }
   }
   const family = selectCheckoutMethodFamily(adapter.capabilities, "subscription_cycle");
   if (adapter.capabilities.unattended === "supported" && requireFact(family !== null, "METHOD_FAMILY_UNAVAILABLE")) {
     const first = { orderMode: "subscription_cycle", saveForFutureUse: true, methodSelection: { family: family! } } as const;
     const started = await start(first, "CUSTOMER_REFUSED");
+    if (started) await interactive(started);
     const repeated = started && await start(first, "CUSTOMER_REFUSED");
     if (started) {
-      interactive(started.execution);
       const customer = started.execution.persistence?.customerProviderRef;
       if (requireFact(Boolean(customer), "CUSTOMER_NOT_REPORTED") && repeated) {
         requireFact(repeated.execution.persistence?.customerProviderRef === customer, "CUSTOMER_NOT_REUSED");
@@ -101,6 +116,9 @@ export async function runPaymentStarterScenario(subject: PaymentAdapterTestSubje
 /** Shaped like the identifiers of a starter database. */
 function starterId(number: number): string {
   return `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
+}
+function isRedirect(handoff: PaymentExecutionEnvelope["handoff"]): boolean {
+  return handoff?.kind === "redirect" && isBuyerAddress(handoff.url);
 }
 function isBuyerAddress(value: string): boolean {
   try { const url = new URL(value); return url.protocol === "https:" && !url.username && !url.password; } catch { return false; }

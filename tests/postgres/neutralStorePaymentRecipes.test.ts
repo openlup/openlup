@@ -60,7 +60,7 @@ afterAll(async () => {
 }, postgresTeardownTimeoutMs);
 
 interface Handoff { kind: string; url: string; attemptRef: string }
-interface Value { orderRef: string; token: string; status: string; paymentHandoff: Handoff; quoteAcceptance: string; expectedTotal: unknown; renewalNotice?: object }
+interface Value { abandoned?: boolean; orderRef: string; token: string; status: string; paymentHandoff: Handoff; quoteAcceptance: string; expectedTotal: unknown; renewalNotice?: object }
 type Answer = { ok: boolean; code?: string; value: Value };
 
 /** The real starter host over HTTP with one mounted adapter, or with the sandbox payment. */
@@ -188,15 +188,42 @@ describe('a provider with its own payment page', () => {
     } finally { line.mockRestore(); await store.close(); }
   }, 60_000);
 
-  it('waits for the first attempt when nobody knows whether the provider received it', async () => {
-    const adapter = createHostedPageAdapter(createHostedPageProvider(), { currency: config.market.currency });
-    const store = await host({ ...adapter, attemptPort: { ...adapter.attemptPort, execute: async () => ({
-      outcome: { kind: 'attempt', status: 'processing' }, dispatch: { kind: 'unknown' }, diagnostics: {} }) } });
+  it('finishes several interrupted closings at once', async () => {
+    const provider = createHostedPageProvider(), store = await host(createHostedPageAdapter(provider, { currency: config.market.currency }));
+    const line = vi.spyOn(console, 'error').mockImplementation(() => {}), keys = Array.from({ length: 6 }, () => randomUUID());
     try {
-      const { value: { orderRef, token } } = await buy(store, 'one_time');
+      provider.state.customerCallFails = true;
+      await owner.query("ALTER TABLE public.commerce_orders ADD CONSTRAINT fixture_close_fault CHECK (status <> 'cancelled') NOT VALID");
+      try { for (const key of keys) expect(await buy(store, 'subscription', undefined, undefined, key)).toMatchObject({ ok: false }); }
+      finally { await owner.query('ALTER TABLE public.commerce_orders DROP CONSTRAINT fixture_close_fault'); }
+      const abandon = (key: string) => store.act('checkout.continuation', { action: 'abandon', locale: config.market.defaultLocale }, key);
+      // More buyers than the store has connections. Two that release the same stock at once may be asked to repeat.
+      const answers = await Promise.all(keys.map(abandon));
+      for (const [index, answer] of answers.entries()) {
+        if (!answer.ok) expect(answer.code).toBe('starter_purchase_unavailable');
+        expect((answer.ok ? answer : await abandon(keys[index]!)).value).toMatchObject({ abandoned: true });
+      }
+    } finally { line.mockRestore(); await store.close(); }
+  }, 60_000);
+
+  it.each<[string, PaymentAdapter['attemptPort']['execute']]>([
+    ['the adapter does not know', async () => ({ outcome: { kind: 'attempt', status: 'processing' }, dispatch: { kind: 'unknown' }, diagnostics: {},
+      // The adapter's own stored facts must not pass for the platform's proof that nothing was sent.
+      persistence: { providerSessionId: null, nextActionKind: null, requestPayload: {}, responsePayload: { dispatchKind: 'notDispatched', refusalCode: 'soft_retryable' }, customerProviderRef: null } })],
+    ['the call broke off', async () => { throw new Error('socket hang up'); }],
+  ])('waits for the first attempt when nobody knows whether the provider received it: %s', async (_name, execute) => {
+    const adapter = createHostedPageAdapter(createHostedPageProvider(), { currency: config.market.currency });
+    const store = await host({ ...adapter, attemptPort: { ...adapter.attemptPort, execute } });
+    const line = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const email = `buyer-${randomUUID()}@example.test`, key = randomUUID();
+      await buy(store, 'one_time', email, undefined, key);
+      const again = await buy(store, 'one_time', email, undefined, key);
+      expect(again, JSON.stringify(again)).toMatchObject({ ok: true, value: { status: 'pending_payment' } });
+      const { orderRef, token } = again.value;
       expect((await store.act('checkout.read', { orderRef, token })).value).toMatchObject({ status: 'pending_payment', paymentPending: { attemptRef: expect.any(String) } });
-      expect(await facts(orderRef)).toMatchObject({ status: 'pending_payment', attempts: ['processing'], holds: ['held'] });
-    } finally { await store.close(); }
+      expect(await facts(orderRef)).toMatchObject({ status: 'pending_payment', attempts: [expect.stringMatching(/^(created|processing)$/u)], holds: ['held'] });
+    } finally { line.mockRestore(); await store.close(); }
   }, 60_000);
 
   it('passes on no address that is not https or that carries user info', async () => {
@@ -216,13 +243,16 @@ describe('a provider with its own payment page', () => {
 
   it('asks for a method the page can show, and refuses before an order when there is none', async () => {
     const count = async () => Number((await owner.query('SELECT count(*) FROM public.commerce_orders')).rows[0].count);
-    for (const [families, mode, expected] of [
+    for (const [families, mode, expected, readback = 'supported'] of [
       [['wallet'], 'one_time', 'wallet'], [['bank-redirect'], 'one_time', 'bank-redirect'],
       [['bank-redirect'], 'subscription', null], [['ach'], 'one_time', null],
+      // Without a readback the store could not give the address again.
+      [['card'], 'one_time', null, 'unsupported'],
     ] as const) {
       const provider = createHostedPageProvider(), seen: Record<string, unknown>[] = [];
-      const store = await host(createHostedPageAdapter(provider, { currency: config.market.currency, seen,
-        captureFlows: [{ kind: 'hosted_checkout', handoff: 'redirect', methodFamilies: families }] }));
+      const adapter = createHostedPageAdapter(provider, { currency: config.market.currency, seen,
+        captureFlows: [{ kind: 'hosted_checkout', handoff: 'redirect', methodFamilies: families }] });
+      const store = await host({ ...adapter, capabilities: { ...adapter.capabilities, readback } });
       try {
         const before = await count();
         if (expected) {
@@ -301,6 +331,25 @@ describe('a paid subscription that starts late', () => {
       expect(await store.webhook(event)).toBe(200);
       const [started] = await dates(value.orderRef);
       expect(started!.next_cycle_at.getTime()).toBeGreaterThanOrEqual(before + cadence * day);
+    } finally { line.mockRestore(); await store.close(); }
+  }, 60_000);
+
+  it('compares calendar days, as the first date was counted, also over a clock change', async () => {
+    const provider = createHostedPageProvider(), store = await host(createHostedPageAdapter(provider, { currency: config.market.currency }));
+    const line = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { value } = await buy(store, 'subscription');
+      const paidAt = new Date(Date.now() - cadence * day - 1_800_000), event = provider.settle(paymentOf(value.paymentHandoff.url), 'paid', paidAt);
+      // A zone whose clocks go back between the payment and now: the first date is an hour later than the same number of 24-hour days.
+      const { rows: [{ name: database }] } = await owner.query('SELECT current_database() AS name');
+      const rule = (at: Date) => `M${at.getUTCMonth() + 1}.${Math.min(4, Math.ceil(at.getUTCDate() / 7))}.${at.getUTCDay()}`;
+      const [forward, back] = [90, 10].map(days => rule(new Date(Date.now() - days * day)));
+      await owner.query(`ALTER DATABASE "${database}" SET timezone TO 'AAA0BBB-1,${forward},${back}'`);
+      const shifted = await host(createHostedPageAdapter(provider, { currency: config.market.currency }));
+      try {
+        expect(await shifted.webhook(event)).toBe(200);
+        expect((await dates(value.orderRef)).map(row => row.next_cycle_at.getTime())).toEqual([paidAt.getTime() + cadence * day + 3_600_000]);
+      } finally { await shifted.close(); await owner.query(`ALTER DATABASE "${database}" RESET timezone`); }
     } finally { line.mockRestore(); await store.close(); }
   }, 60_000);
 

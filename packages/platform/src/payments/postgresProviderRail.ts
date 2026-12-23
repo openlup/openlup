@@ -135,9 +135,9 @@ export function createPostgresProviderPaymentRail(input: {
           outcomeKind: execution.outcome.kind,
           ...(execution.outcome.kind === "decline" ? { refusalCode: execution.outcome.refusal.code } : {}),
         };
-        // The proof that nothing was sent must outlive this process, also next to the adapter's own facts.
+        // The proof that nothing was sent must outlive this process. The adapter's own facts can neither hide nor imitate it.
         const responsePayload = facts?.responsePayload
-          ? { ...facts.responsePayload, ...(execution.dispatch.kind === "notDispatched" ? dispatchFacts : {}) }
+          ? { ...facts.responsePayload, ...(execution.dispatch.kind === "notDispatched" || "dispatchKind" in facts.responsePayload ? dispatchFacts : {}) }
           : { diagnostics: execution.diagnostics, ...dispatchFacts };
         const attempt = await control.finalizeProviderAttempt({ idempotencyKey: `${request.attemptRef}:finalize`,
           paymentIntentId: request.intentRef, paymentAttemptId: prepared.paymentAttemptId,

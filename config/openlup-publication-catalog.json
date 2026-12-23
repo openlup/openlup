@@ -32386,11 +32386,11 @@
       "class": "public-output"
     },
     {
-      "path": "tests/platform/paymentStarterConformance.test.ts",
+      "path": "tests/platform/partners/partnerAcquisitionParity.test.ts",
       "class": "public-output"
     },
     {
-      "path": "tests/platform/partners/partnerAcquisitionParity.test.ts",
+      "path": "tests/platform/paymentStarterConformance.test.ts",
       "class": "public-output"
     },
     {
