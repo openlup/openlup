@@ -44,7 +44,7 @@ run `npm ci`. Then write `brief.json` in that directory:
 Leave out `plans` when no product has `subscribable: true`. Add images as
 `brand.hero.image` and `products[].image`, with paths inside the folder of the
 brief. A product can also have `gtin`, `imageAlt` and `warning`. The
-[brief reference](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#store-brief)
+[brief reference](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#store-brief)
 describes every field and limit.
 
 ## Start the store
