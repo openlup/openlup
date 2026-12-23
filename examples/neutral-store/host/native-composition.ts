@@ -63,6 +63,7 @@ import type { InvoiceProviderPort } from '@openlup/platform/invoicing/contracts'
 import type { CreateExclusiveQuoteResponse } from '@openlup/platform/commerce/server/native-checkout';
 import type { CreateQuoteResponse } from '@openlup/platform/pricing';
 import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, operatorPurchaseFacts, repairPaidActivation, singleActivationPending } from './acquisition-predecessors.ts';
+import { databaseHealth } from './health.ts';
 import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type VerifiedActor } from './bindings.ts';
 import { referenceCardProvider, createUsTaxLifecycleBridge, matchesMixedPaymentScope, type UsTaxLifecycleBridge, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { composeReturnRefunds } from './return-refund.ts';
@@ -1281,6 +1282,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   };
   return {
     personalData,
+    requesterKey,
+    health: databaseHealth(connectionString),
     authHandlers,
     ...(activePaymentRail ? {
       paymentWebhook: {
