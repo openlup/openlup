@@ -4,34 +4,34 @@ The foundation of OpenLup, the open-source AI commerce engine: subscription-firs
 
 [![Node >=24](https://img.shields.io/badge/node-%3E%3D24-339933)](https://nodejs.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6)](https://www.typescriptlang.org)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/LICENSE)
 [![npm provenance](https://img.shields.io/badge/npm-provenance-CB3837)](https://www.npmjs.com/package/@openlup/core)
 
-[Reader Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/docs/guide/README.md) ·
-[Changelog](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/CHANGELOG.md) ·
-[Upgrade Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/docs/guide/upgrade/README.md) ·
-[Stability Policy](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/docs/guide/reference/stability.md#public-api) ·
-[Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/AGENTS.md)
+[Reader Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/README.md) ·
+[Changelog](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/CHANGELOG.md) ·
+[Upgrade Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/upgrade/README.md) ·
+[Stability Policy](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/reference/stability.md#public-api) ·
+[Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/AGENTS.md)
 
 ## What's new in 1.17.0
 
 - The Core runtime and exports are unchanged. Install Core together with the matching Platform and Outbox packages.
 - The upgrade guide covers 15 native migrations, a starter refusal for providers mounted on unused seams, and the steps for paid orders whose subscription never started.
 
-Read [Upgrading to 1.17.0](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/docs/guide/upgrade/v1-17-0.md) before you upgrade.
+Read [Upgrading to 1.17.0](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/upgrade/v1-17-0.md) before you upgrade.
 
 ## What's new in 1.16.0
 
 - `v2` checkout observations (`StorefrontReadinessObservation` on `./readiness`) can record validated virtual boxes (`line.bundle`) and renewal groups alongside SKU lines.
 - `buildLineBreakdown` (`./pricing`) emits `reason_code: "subscription_price_fallback"` `mode_discount` entries when fallback pricing resolves below the one-time anchor, and `openlup-context mcp --checkout-report` surfaces `currentReadiness: "unverified"` with optional `client` and `recheck` summaries.
 
-Read [Upgrading to 1.16.0](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/docs/guide/upgrade/v1-16-0.md) before you upgrade.
+Read [Upgrading to 1.16.0](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/upgrade/v1-16-0.md) before you upgrade.
 
 ## What's new in 1.15.0
 
 Installed context search recognizes more English and Polish terms for renewals, delivery delays, offer selection and refund reconciliation.
 
-Read [Upgrading to 1.15.0](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/docs/guide/upgrade/v1-15-0.md) before you upgrade.
+Read [Upgrading to 1.15.0](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/upgrade/v1-15-0.md) before you upgrade.
 
 ## Which `@openlup/*` package do I need?
 
@@ -55,7 +55,7 @@ import { platformEnvSchema } from "@openlup/core/platform-runtime";
 const env = platformEnvSchema.parse({ APP_BASE_URL: "https://shop.example" });
 ```
 
-Declaration maps connect `dist/` declarations to shipped `src/`; JavaScript source maps are not shipped. Read the [Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/AGENTS.md) for the compiled wiring example and application ownership boundaries, or start with the [Adoption Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/docs/guide/start/adopt-from-npm.md) and [Tutorial](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/docs/guide/start/tutorial.md).
+Declaration maps connect `dist/` declarations to shipped `src/`; JavaScript source maps are not shipped. Read the [Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/AGENTS.md) for the compiled wiring example and application ownership boundaries, or start with the [Adoption Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/start/adopt-from-npm.md) and [Tutorial](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/start/tutorial.md).
 
 ## Package Surface Maturity
 
@@ -80,14 +80,14 @@ Declaration maps connect `dist/` declarations to shipped `src/`; JavaScript sour
 | `./standard-schema` | kernel | experimental | `smoke/standardSchemaStandalone.test.ts` |
 | `./testing` | testing | testing | `smoke/testingStandalone.test.ts` |
 
-The table follows `release-gates.json`: stable exports follow SemVer from `1.0.0`; experimental and testing exports are excluded; `./package.json` exports the manifest itself. See the [release evidence boundary](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/docs/guide/reference/stability.md#release-evidence) and [glossary](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/docs/guide/glossary.md).
+The table follows `release-gates.json`: stable exports follow SemVer from `1.0.0`; experimental and testing exports are excluded; `./package.json` exports the manifest itself. See the [release evidence boundary](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/reference/stability.md#release-evidence) and [glossary](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/glossary.md).
 
 ## Key Domain Contracts
 
 - **Subscriptions & bundles (`./subscription`, `./bundle`):** Renewal cycle math, payment-retry timing, monotonic late-delivery clamping (a late delivery extends the next cycle and never stacks deliveries), bundle composition and cadence contracts.
 - **Pricing, promotions & catalog (`./pricing`, `./promo`, `./catalog`, `./inventory`):** Integer minor-unit pricing, offer quotes, promotion eligibility, and catalogue contract validation.
 - **Payments, fulfillment & shipping (`./payment`, `./fulfillment`, `./shipping`, `./risk`):** Status mapping, tracking progress, current-parcel projection, canonical fact parsers and bounded scheme-retry helpers. `withinSchemeRetryCeiling` checks only its local 15-attempt/30-day bound; the host and provider enforce decline advice and scheme rules.
-- **Partners & marketing (`./partners`, `./marketing/research`):** Inquiry and research contracts; see [Compose marketing handlers](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/docs/guide/how-to/build/marketing.md) and [offline catalogue extension recipes](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/docs/guide/how-to/extend/catalogue-extension.md).
+- **Partners & marketing (`./partners`, `./marketing/research`):** Inquiry and research contracts; see [Compose marketing handlers](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/how-to/build/marketing.md) and [offline catalogue extension recipes](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/how-to/extend/catalogue-extension.md).
 - **Infrastructure contracts (`./outbox`, `./readiness`, `./standard-schema`, `./platform-runtime`):** Pure ports and readiness admission contracts consumed by `@openlup/outbox` and `@openlup/platform`.
 
 ## Readiness contract
@@ -95,11 +95,11 @@ The table follows `release-gates.json`: stable exports follow SemVer from `1.0.0
 `./readiness` evaluates inert package contributions against a complete host inventory and bounded schema observation (`checkReadiness`). Only `ready` admits a candidate; `unknown` and `unsatisfied` retain the serving candidate. Readiness helpers never run migrations, lease jobs, or activate modules — the host owns database access, transactions, and admission policy.
 
 - **Catalog registry checks:** Optional `ReadinessInput.catalogRegistry` verifies live product-type references and installed definition digests; missing versions or mismatched digests report `registry_missing_referenced_version`, while incomplete or malformed observations report `unknown`.
-- **Grouped PostgreSQL catalog probes:** `buildGroupedPostgresSchemaProbe` and `decodeGroupedPostgresSchemaRows` inspect PostgreSQL table, column, and function shapes in one bound query without performing I/O. See the [grouped PostgreSQL schema probe reference](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#core-grouped-postgresql-schema-probe) for shape fields and decoder invariants.
+- **Grouped PostgreSQL catalog probes:** `buildGroupedPostgresSchemaProbe` and `decodeGroupedPostgresSchemaRows` inspect PostgreSQL table, column, and function shapes in one bound query without performing I/O. See the [grouped PostgreSQL schema probe reference](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#core-grouped-postgresql-schema-probe) for shape fields and decoder invariants.
 
 ### Module readiness
 
-Selected `./readiness` modules retain independent schema requirements across ordered layers (`kernel`, `rail`, `capability`, `implementation`). See [module contributions, identity, and readiness](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/docs/platform/ARCHITECTURE_AND_EXTENSIONS.md#contributions-seams-and-readiness) for selection, bindings, and diagnostics.
+Selected `./readiness` modules retain independent schema requirements across ordered layers (`kernel`, `rail`, `capability`, `implementation`). See [module contributions, identity, and readiness](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/docs/platform/ARCHITECTURE_AND_EXTENSIONS.md#contributions-seams-and-readiness) for selection, bindings, and diagnostics.
 
 ## For AI Coding Agents
 
@@ -127,11 +127,11 @@ Connect an MCP client over stdio (`search_openlup_context` and `read_openlup_fil
 }
 ```
 
-Add `--json` for structured hits (including per-symbol `maturity`), `--code` for a bounded application source scan, or `--package-code` for installed sources and guide links. Search an exact symbol for its public export. See [Core agent context internals](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/docs/platform/DEVELOPMENT_AND_RELEASE.md#core-agent-context-internals) for workspace hoisting, scan limits, and MCP framing rules.
+Add `--json` for structured hits (including per-symbol `maturity`), `--code` for a bounded application source scan, or `--package-code` for installed sources and guide links. Search an exact symbol for its public export. See [Core agent context internals](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/docs/platform/DEVELOPMENT_AND_RELEASE.md#core-agent-context-internals) for workspace hoisting, scan limits, and MCP framing rules.
 
 ## Upgrading & Compatibility
 
 - **Release channel & provenance:** Published to npm on the `latest` dist-tag with OIDC provenance from annotated release tags (`openlup-core-v<version>`).
-- **SemVer & open unions:** Stable subpaths follow the [stable API contract](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/docs/guide/reference/stability.md#public-api). Unions and literal sets are open — additions are minor, so consumers must keep a default branch for unknown values.
-- **Upgrade the set together:** Pin exact versions and read [CHANGELOG.md](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/CHANGELOG.md) and the [Upgrade Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/docs/guide/upgrade/README.md) before upgrading.
-- **Contributing from source:** See [CONTRIBUTING.md](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/CONTRIBUTING.md) and [Core local verification from source](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/docs/platform/DEVELOPMENT_AND_RELEASE.md#core-local-verification-from-source) for monorepo checks, neutrality scans, and tarball budgets.
+- **SemVer & open unions:** Stable subpaths follow the [stable API contract](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/reference/stability.md#public-api). Unions and literal sets are open — additions are minor, so consumers must keep a default branch for unknown values.
+- **Upgrade the set together:** Pin exact versions and read [CHANGELOG.md](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/CHANGELOG.md) and the [Upgrade Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/upgrade/README.md) before upgrading.
+- **Contributing from source:** See [CONTRIBUTING.md](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/CONTRIBUTING.md) and [Core local verification from source](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/docs/platform/DEVELOPMENT_AND_RELEASE.md#core-local-verification-from-source) for monorepo checks, neutrality scans, and tarball budgets.

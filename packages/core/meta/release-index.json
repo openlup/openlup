@@ -1,7 +1,35 @@
 {
   "schemaVersion": 1,
-  "currentVersion": "1.17.0",
+  "currentVersion": "1.17.1",
   "releases": [
+    {
+      "version": "1.17.1",
+      "previousVersion": "1.17.0",
+      "actionRequired": false,
+      "subpathsAdded": [],
+      "symbolsAdded": [],
+      "symbolsDeprecated": [],
+      "sqlAdded": [],
+      "settingsDelta": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "starterEntriesCount": 0,
+      "changes": [
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "A new platform schema installs on PostgreSQL 16.16 again. With 1.17.0 and earlier, PostgreSQL 16.16 and 17.12 stopped the installation at `20261129160026_commerce_orders_tax_columns.sql` with..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "The managed starter empties the cart once the order placed from it reads as paid in the same tab.",
+          "migration": "Upgrading replaces the managed starter files. If you customized `shared/checkout-flow.ts`, `shared/storefront-bindings.ts`, `shared/cart-draft.ts`, `shared/checkout-browser.ts` or the managed checkout pages, reconcile them together. An..."
+        }
+      ]
+    },
     {
       "version": "1.17.0",
       "previousVersion": "1.16.0",
@@ -52,323 +80,323 @@
       "changes": [
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "A buyer can ask for help with one upcoming subscription shipment, for example to move its date. Staff can suggest a date. Only the buyer's own confirmation moves the renewal. A request alone...",
+          "audience": "npm",
           "migration": "Apply `20261219231814_customer_shipment_requests.sql` before the updated host, because the starter's support request list reads the new function. The migration adds `public.customer_shipment_requests()` for `service_role`. It changes no..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "A separate tax-inclusive starter store can sell boxes whose contents buyers choose. Administrators create a version, set its choices, limits and price, preview it and activate it. Only one version...",
+          "audience": "npm",
           "migration": "Existing stores require no changes. To try it, copy `templates/selectable-box.ts` to `owned/selectable-box.ts` in a new store before its first installation and follow the instructions in that file. The profile turns off the..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Administrators can schedule or withdraw the installed first-subscription offer and one one-time order code under **Promotions**. The panel shows a sample price before confirmation. All dates are...",
+          "audience": "npm",
           "migration": "Apply the platform migrations before the updated host. Existing promotions stay unchanged until you schedule them. If the reply to **Apply** is lost, choose **Retry confirmation** on the same page before you reload it. After a change,..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Administrators of a tax-inclusive starter can now take a product from draft to sale without writing JSON:",
+          "audience": "npm",
           "migration": "The product form needs the size choices in `owned/catalogue.ts`. If your copy has none, the form refuses with `starter_catalogue_declaration_required`. Merge the sizes from the new starter copy, or keep using the full JSON editor. The..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Buyers can enter one discount code at the starter checkout. The field appears for one-time carts without boxes in stores with tax-inclusive prices. A code that does not apply is refused with...",
+          "audience": "npm",
           "migration": "The managed upgrade preserves `owned/client/src/checkout.tsx`. Your current copy keeps working, but it shows no discount code field. If the file matches the starter version you installed, replace it with..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "In the starter's support requests, staff can open the order, invoice and payment behind an invoice correction request with **Review invoice and payment**. When the document cannot be matched to an..."
+          "summary": "In the starter's support requests, staff can open the order, invoice and payment behind an invoice correction request with **Review invoice and payment**. When the document cannot be matched to an...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "Payment adapters receive an `attemptId` in `execute`, new for every attempt. Copy it to the provider's metadata under `PAYMENT_ATTEMPT_METADATA_KEY`, so that a payment can be found after a lost..."
+          "summary": "Payment adapters receive an `attemptId` in `execute`, new for every attempt. Copy it to the provider's metadata under `PAYMENT_ATTEMPT_METADATA_KEY`, so that a payment can be found after a lost...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Stores can assign support exceptions to staff without an external ticket system. A case starts with the duty lead. An active administrator can claim it, transfer it to a colleague who accepts it,...",
+          "audience": "npm",
           "migration": "Apply `20261219231811_support_assignments.sql` before the updated host and care worker, including when you keep an external ticket system. Both call functions from this migration. Without it: - **Exceptions** opens and pages, but every..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "The native starter can hide unavailable recurring purchases on product and bundle listings, in both carts and in the configurator. Buyers retain their saved selection until they remove or...",
+          "audience": "npm",
           "migration": "Omit `purchase.deliveryAlignment` to keep current behavior. The managed upgrade updates the shared cart editor and clean client template. It preserves `owned/client/`. Before opting in, replace pristine copies of `main.tsx`,..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "The native starter can require automatic delivery alignment before admitting a new subscription or mixed cart. One-time purchases and existing order continuations keep their behavior.",
+          "audience": "npm",
           "migration": "No change is required to keep existing behavior. The managed upgrade preserves `owned/settings-host.ts`. For settings discovery, replace a pristine copy with the new starter copy or merge the `purchase.deliveryAlignment` entry into a..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "The starter accepts version 4 catalogue drafts and shows the lifecycle of each published SKU. The example product type offers small and large sizes. A single SKU can still omit the size axis.",
+          "audience": "npm",
           "migration": "The managed upgrade preserves `owned/catalogue.ts`. If your copy matches the 1.16.0 starter, replace it with the new starter copy to use sizes. For a customized copy, merge the optional size dimension, axis and matching variant..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "The starter can check essential store actions during local verification and before admitting an external storefront proof. A missing registration identifies the action and the file to repair.",
+          "audience": "npm",
           "migration": "To opt in after upgrading the managed starter, add distinct `store.*` names to `host.requiredOperations` in `owned/storefront-proof.json`. Keep the same declaration in the trusted proof runner. Omitting the list preserves the existing..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "The starter profile report (`node host/capabilities.ts <configuration> --json`) shows the configured boxes: `bundles.configured` counts them, and `bundles.cards` lists the code, pricing rule and..."
+          "summary": "The starter profile report (`node host/capabilities.ts <configuration> --json`) shows the configured boxes: `bundles.configured` counts them, and `bundles.cards` lists the code, pricing rule and...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "The starter's **Exceptions** list can show who owns a case and when it is due. With native assignment enabled, staff can claim, transfer and accept cases. Without it, keep using your external...",
+          "audience": "npm",
           "migration": "Apply the platform migrations before the updated host and care worker. Native assignment stays off until the database owner adds a roster row."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "The starter's `ownership.json` now records which provider seams its host calls and which it refuses, under `providerSeams`. `openlup recipe plan`, `add` and `doctor` read this record before they...",
+          "audience": "npm",
           "migration": "The managed upgrade replaces `ownership.json`. If you changed that file, keep your changes and add the new `providerSeams` entry."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "The starter's operator panel guides staff through more order and return work:",
+          "audience": "npm",
           "migration": "No change is required to keep these actions off. If you already supply your own `issueReturnRefund`, the starter now calls it only for an approved, received full return of the whole order, with no earlier refund, recorded dispute or..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "The storefront proof file accepts the optional string `buyer.address_region`. The test runner types a declared region before the postal code and requires its field on each delivery step, including..."
+          "summary": "The storefront proof file accepts the optional string `buyer.address_region`. The test runner types a declared region before the postal code and requires its field on each delivery step, including...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "When `purchase.deliveryAlignment` is set to `auto_align` before the first `./lifecycle up`, the local demo installer changes the new database from `off` to `auto_align`. Wait until setup finishes...",
+          "audience": "npm",
           "migration": "Existing stores require no changes. On restart, including after an interrupted first setup, the installer preserves the mode. For an opted-in store, check `deliveryAlignment` in the progress output and confirm it with `SELECT..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "`node host/capabilities.ts <configuration> --json --proposal` in the starter reads a planned cart from standard input and checks it against the declared rules before you build a client. For..."
+          "summary": "`node host/capabilities.ts <configuration> --json --proposal` in the starter reads a planned cart from standard input and checks it against the declared rules before you build a client. For...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
+          "summary": "`createTestEmailSender` in the experimental `@openlup/platform/communications/resend` subpath is a ready test-mode sender. It reads the existing `OPENLUP_EMAIL_*` settings that you pass in and...",
           "audience": "npm",
-          "subpath": "@openlup/platform/communications/resend",
-          "summary": "`createTestEmailSender` in the experimental `@openlup/platform/communications/resend` subpath is a ready test-mode sender. It reads the existing `OPENLUP_EMAIL_*` settings that you pass in and..."
+          "subpath": "@openlup/platform/communications/resend"
         },
         {
           "kind": "feature",
+          "summary": "Check a description of a new store with the experimental `checkStoreBrief` from `@openlup/platform/lifecycle`. It reads an `openlup.brief/v1` JSON file with products inline, in JSON or in CSV,...",
           "audience": "npm",
-          "subpath": "@openlup/platform/lifecycle",
-          "summary": "Check a description of a new store with the experimental `checkStoreBrief` from `@openlup/platform/lifecycle`. It reads an `openlup.brief/v1` JSON file with products inline, in JSON or in CSV,..."
+          "subpath": "@openlup/platform/lifecycle"
         },
         {
           "kind": "feature",
+          "summary": "Use `compareCommerceConversions` from `@openlup/platform/marketing/server` to compare buyer and server purchase and refund observations against a reconciliation batch. It sends no events and...",
           "audience": "npm",
-          "subpath": "@openlup/platform/marketing/server",
-          "summary": "Use `compareCommerceConversions` from `@openlup/platform/marketing/server` to compare buyer and server purchase and refund observations against a reconciliation batch. It sends no events and..."
+          "subpath": "@openlup/platform/marketing/server"
         },
         {
           "kind": "feature",
+          "summary": "`createPostgresPromotionSchedule` from `@openlup/platform/promotions` lets an administrator schedule or withdraw two kinds of promotion:",
           "audience": "npm",
           "subpath": "@openlup/platform/promotions",
-          "summary": "`createPostgresPromotionSchedule` from `@openlup/platform/promotions` lets an administrator schedule or withdraw two kinds of promotion:",
           "migration": "Apply `20261219231815_promotion_schedule.sql`, then `20261219231816_acquisition_window.sql`, before the updated package. The updated checkout calls these functions even if you never schedule a promotion. The first migration adds a..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "A paid one-time order with a discount code no longer blocks price changes for 24 hours in a store without purchase selection version 2. The order needs tax-inclusive prices and complete, matching...",
+          "audience": "npm",
           "migration": "Apply `20261219231823_promotion_review_guard.sql` together with the updated checkout host. It replaces one check function and changes no order, price or table. The host now records the reviewed code on each new order. Orders with a code..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "A subscription renewal that waits because its last paid order has no parcel now has an exit. The hold ends when the last outstanding parcel of that order reaches the customer. In `auto_align` the...",
+          "audience": "npm",
           "migration": "Apply `20261219231824_alignment_missing_parcel_exit.sql`. It replaces two functions, lets the service role call `subscription_delivery_alignment_resolve_case` and changes no stored row. The modes `off` and `shadow` open no new hold. A..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "A verified payment webhook that ends in the generic 503 now records why. Each failed delivery emits one `provider_payment_webhook_failed` event with the last step that started and a fixed reason..."
+          "summary": "A verified payment webhook that ends in the generic 503 now records why. Each failed delivery emits one `provider_payment_webhook_failed` event with the last step that started and a fixed reason...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "First prices, price changes and subscription price plans are blocked while a store order from the last 24 hours cannot be verified. The check now recognises more orders. All of them need...",
+          "audience": "npm",
           "migration": "Apply these files in order, together with the updated checkout host: - `20261219231817_one_time_selection_guard.sql` - `20261219231818_direct_subscription_guard.sql` - `20261219231819_provider_price_guard.sql` -..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "In a starter store that sells only subscriptions, the cart now starts as a subscription. Product cards showed \"This product is unavailable for the selected purchase mode\", and a product could not...",
+          "audience": "npm",
           "migration": "The managed upgrade preserves `owned/client/`. If you own a client, replace an unchanged `owned/client/src/storefront-views.tsx` from the updated template, or merge the `UnitPrice` purchase mode into your copy, and rebuild. Otherwise..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "In starters with a tax adapter, a refused tax posting no longer stops a paid first subscription from starting. The payment webhook starts or renews the subscription and then posts the sale. A...",
+          "audience": "npm",
           "migration": "No database step is required. Schedule `./lifecycle renewal --configuration \"$CONFIGURATION\"` for the configuration that charges tax, also when renewals are off. `./lifecycle upgrade` delivers the changed `host/` files. If you edited..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "Native checkout now refuses a quote when its promotion no longer matches what was approved. Request a fresh quote and ask the buyer to review it again.",
+          "audience": "npm",
           "migration": "Once a promotion is scheduled, change it only through the promotion schedule API or the starter's **Promotions** panel. Do not edit its database row. Custom checkouts should handle both codes by requesting a new quote."
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "New full starter extractions verify installed release inputs before creating a thin storefront. Finish any pending upgrade, remove duplicate OpenLup packages and run `npm ci` in the parent. Check..."
+          "summary": "New full starter extractions verify installed release inputs before creating a thin storefront. Finish any pending upgrade, remove duplicate OpenLup packages and run `npm ci` in the parent. Check...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "New starter accounts include retained shipping in the next renewal estimate and label pending tax. A claimed renewal shows its fixed amount before a payment is prepared. A missing starter..."
+          "summary": "New starter accounts include retained shipping in the next renewal estimate and label pending tax. A claimed renewal shows its fixed amount before a payment is prepared. A missing starter...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "New starters check the owned modules before writing a thin storefront skeleton. If `starter_skeleton_port_required` names a customized file, keep your application and transfer the changes to a..."
+          "summary": "New starters check the owned modules before writing a thin storefront skeleton. If `starter_skeleton_port_required` names a customized file, keep your application and transfer the changes to a...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "Provider recipes can now use `.ts` relative imports, which the starter host needs to load them. `openlup recipe verify` accepts these imports and `openlup recipe scaffold` writes them....",
+          "audience": "npm",
           "migration": "A recipe installed or scaffolded with an earlier version may use relative imports that end in `.js`. The starter host then stops with `ERR_MODULE_NOT_FOUND`. Change those endings to `.ts`, then run `npx --no -- openlup recipe verify..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "Recheck native PostgreSQL newsletter permission before provider subscribe and update calls. Preserve suppression across subsequent preference edits.",
+          "audience": "npm",
           "migration": "Apply `20261219231809_account_sync_grant.sql` before upgrading native workers. Record an explicit local grant before queuing positive membership work. Custom stores can implement `CommunicationSyncStore.canDispatchMarketing` to recheck..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "Review requests, their follow-ups and one-time reorder reminders now wait for all current parcels to arrive with tracking evidence. The planner and dispatch claim count from the last arrival and...",
+          "audience": "npm",
           "migration": "Apply `20261219231810_retention_delivery_window.sql`. Existing message windows, winback policy, intent keys and permissions stay unchanged."
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Starter configuration refusals name the rejected field and its rule, for example `legal.demoOnly` or `offer.products[0].media`. Codes stay the same, except that the code of an unsupported language..."
+          "summary": "Starter configuration refusals name the rejected field and its rule, for example `legal.demoOnly` or `offer.products[0].media`. Codes stay the same, except that the code of an unsupported language...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "Starter order messages without a private link now go to the buyer's current address after an email correction. Messages with a private link stay held with `starter_checkout_mail_identity_changed`,...",
+          "audience": "npm",
           "migration": "No database step is required. Before you use test mode, review the open payment cases, because the care pass now tries to send their messages. If you customized `host/order-mail.ts`, `host/paid-mail.ts`, `host/post-purchase-mail.ts` or..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "Subscription package edits now check the deadline again when the buyer confirms. A confirmation at or after the deadline is refused with `subscription_edit_window_closed`, even if the preview was...",
+          "audience": "npm",
           "migration": "No database step is required. After upgrading, buyers with an open preview must preview the change again. If you call these editors directly, handle both codes. For a closed window, tell the buyer that this renewal can no longer be edited."
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "The experimental `checkStoreBrief` reads each image path once, also when many products name it. A refused price or shipping amount names the largest accepted amount. Text with control characters,..."
+          "summary": "The experimental `checkStoreBrief` reads each image path once, also when many products name it. A refused price or shipping amount names the largest accepted amount. Text with control characters,...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "The lifecycle runner's renewal-at-risk warnings no longer stop at the first page of candidates. Before, the scan applied its limit before it removed subscriptions with an open dunning case, and...",
+          "audience": "npm",
           "migration": "Apply `20261219231808_at_risk_scan_page.sql` before deploying the updated package; the updated lifecycle runner calls the new function. The forward only adds the function."
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "The live preview check of a scaffolded storefront client (`browser/dev-loop.proof.ts`) no longer reloads the page while Vite reloads it. When both reloads met, the browser refused one of them and..."
+          "summary": "The live preview check of a scaffolded storefront client (`browser/dev-loop.proof.ts`) no longer reloads the page while Vite reloads it. When both reloads met, the browser refused one of them and...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "The local starter checks Docker before startup, names a missing Buildx after a failed build, and reports startup stages on stderr."
+          "summary": "The local starter checks Docker before startup, names a missing Buildx after a failed build, and reports startup stages on stderr.",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "The managed starter keeps a consent tick given right after editing checkout details when the new quote returns the terms on screen, and shows a next renewal date and price only for an active...",
+          "audience": "npm",
           "migration": "Upgrading replaces the managed starter files. If you customized `shared/checkout-flow.ts`, `shared/checkout-review.ts`, `client/quote-acceptance.ts` or the managed checkout page, reconcile them together: `createCheckoutReview` now..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "The operator's **Exceptions** list opens and pages when case ownership cannot be read, for example because the assignment migration is missing or the duty lead is no longer an active...",
+          "audience": "npm",
           "migration": "No action is required. An integration that pages `operator.exceptionsList` must pass the returned `next` back unchanged as `after`, because it can now contain `order`."
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "The starter box editor checks prices and stock at one database timestamp. After a price change, a difference between the application and database clocks no longer makes a conflicting price look..."
+          "summary": "The starter box editor checks prices and stock at one database timestamp. After a price change, a difference between the application and database clocks no longer makes a conflicting price look...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "The starter host refuses to start with a database when a fulfillment, email or invoicing provider is mounted on a seam that the host never calls. The refusals...",
+          "audience": "npm",
           "migration": "If a store mounts `fulfillmentAdapters`, `emailTransport` or `invoiceProvider` under `providerBindings` in `owned/host-mount.ts`, or returns `mode: 'provider'` from the matching factory in `owned/`, remove it before the upgrade. The..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "The starter's buyer pages no longer show developer output. After an action, a buyer sees a short localized message instead of \"Observed response\" and raw fields. Orders, the buyer of an invoice,...",
+          "audience": "npm",
           "migration": "Existing stores need no change to `owned/` files. A store that relied on the raw output, for example in a demo or a browser test, can set `demoDiagnostics: true` in `owned/store.config.ts` and restart the host. Remove it before real..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "The starter's managed tests use a fixed demo store instead of the first configuration in `owned/`; only its languages follow `owned/market.config.ts`. A store can change its brand, market, prices..."
+          "summary": "The starter's managed tests use a fixed demo store instead of the first configuration in `owned/`; only its languages follow `owned/market.config.ts`. A store can change its brand, market, prices...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "The starter's operator panel and the buyer's account now show when an order is already paid but its subscription is not active or lacks its renewal terms. The buyer sees \"Already paid. Do not pay..."
+          "summary": "The starter's operator panel and the buyer's account now show when an order is already paid but its subscription is not active or lacks its renewal terms. The buyer sees \"Already paid. Do not pay...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "The starter's storefront rendering test copies the files and directories in `owned/`, except the client in `owned/client`. It follows links and skips a dangling link, a pipe or a socket. Before,..."
+          "summary": "The starter's storefront rendering test copies the files and directories in `owned/`, except the client in `owned/client`. It follows links and skips a dangling link, a pipe or a socket. Before,...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "The storefront proof looks once more for a skipped consent on the page before checkout, when the checkout action is visible. Before, a quote that arrived late could bring the consent after the..."
+          "summary": "The storefront proof looks once more for a skipped consent on the page before checkout, when the checkout action is visible. Before, a quote that arrived late could bring the consent after the...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "When a card is refused in an unattended renewal, the starter's test transport passes recognized issuer advice and decline codes to the payment adapter. Advice takes precedence: `do_not_try_again`..."
+          "summary": "When a card is refused in an unattended renewal, the starter's test transport passes recognized issuer advice and decline codes to the payment adapter. Advice takes precedence: `do_not_try_again`...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "`./lifecycle mail-reconcile` in the starter compares accepted messages with the database time. Before, it used the time of the host. A slow host clock skipped a message whose status check was due..."
+          "summary": "`./lifecycle mail-reconcile` in the starter compares accepted messages with the database time. Before, it used the time of the host. A slow host clock skipped a message whose status check was due...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "`./lifecycle up` reports a missing Docker Compose plugin instead of a failed database. A price seed conflict explains what a currency change needs, and the guide covers a new country. With..."
+          "summary": "`./lifecycle up` reports a missing Docker Compose plugin instead of a failed database. A price seed conflict explains what a currency change needs, and the guide covers a new country. With...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "`RECIPE_AST_GREP_RULES` again contains valid rules. In 1.16.0 the ambient fetch rule lost its regex escapes, so ast-grep refused to parse it. Regenerate any copies you wrote from this export."
+          "summary": "`RECIPE_AST_GREP_RULES` again contains valid rules. In 1.16.0 the ambient fetch rule lost its regex escapes, so ast-grep refused to parse it. Regenerate any copies you wrote from this export.",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "`openlup recipe plan`, `add` and `doctor` now say whether your store calls the seam that a recipe names. Before, they pointed to seams that the starter refuses or does not have, and reported...",
+          "audience": "npm",
           "migration": "The commands read `providerSeams` in the starter's managed `ownership.json`, which the managed upgrade adds. Until then, and in a custom host, they report `OPENLUP_W_RECIPE_SEAM_UNKNOWN` and do not fail. If `doctor` starts to fail in..."
         }
       ]
@@ -1508,230 +1536,6 @@
           "kind": "fix",
           "summary": "Fixed `VercelBlobStorage.listDetailed(prefix)` to return blobs and their upload timestamps from every page in provider order. Invalid pagination rejects with `blob_list_pagination_invalid`.",
           "audience": "npm"
-        }
-      ]
-    },
-    {
-      "version": "1.8.0",
-      "previousVersion": "1.7.0",
-      "actionRequired": true,
-      "subpathsAdded": [
-        "@openlup/platform/marketing/testing"
-      ],
-      "symbolsAdded": [
-        "AddressDeliverability",
-        "AddressValidationCapabilities",
-        "AddressValidationConformanceEvidence",
-        "AddressValidationFailureReason",
-        "AddressValidationInput",
-        "AddressValidationLedgerEntry",
-        "AddressValidationPort",
-        "AddressValidationPortTestSubject",
-        "AddressValidationResult",
-        "AddressValidationScenarioHarness",
-        "CONVERSION_EVENT_CONTRACT_VERSION",
-        "CONVERSION_EVENT_NAMES",
-        "CarrierTrackingCapabilities",
-        "CarrierTrackingCheckpoint",
-        "CarrierTrackingConformanceEvidence",
-        "CarrierTrackingFailureReason",
-        "CarrierTrackingLedgerEntry",
-        "CarrierTrackingLookupRequest",
-        "CarrierTrackingPort",
-        "CarrierTrackingPortTestSubject",
-        "CarrierTrackingRegisterRequest",
-        "CarrierTrackingResult",
-        "CarrierTrackingScenarioHarness",
-        "CarrierTrackingSnapshot",
-        "CarrierTrackingStatus",
-        "ConsentPushChannel",
-        "ConsentPushConformanceAdapter",
-        "ConsentPushConformanceEvidence",
-        "ConsentPushConformanceFixture",
-        "ConsentPushConformanceSubject",
-        "ConsentPushReceipt",
-        "ConversionConsentDecision",
-        "ConversionConsentState",
-        "ConversionEventActionSource",
-        "ConversionEventAdapterTestSubject",
-        "ConversionEventBatchResult",
-        "ConversionEventCapabilities",
-        "ConversionEventConformanceEvidence",
-        "ConversionEventLedgerEntry",
-        "ConversionEventLineItem",
-        "ConversionEventName",
-        "ConversionEventPayload",
-        "ConversionEventPort",
-        "ConversionEventQualification",
-        "ConversionEventRefusalReason",
-        "ConversionEventResult",
-        "ConversionEventScenarioHarness",
-        "ConversionPayloadValidationResult",
-        "ConversionUserIdentifiers",
-        "EcommerceEventsConformanceAdapter",
-        "EcommerceEventsConformanceEvidence",
-        "EcommerceEventsConformanceFixture",
-        "EcommerceEventsConformanceSubject",
-        "NormalizedHashedIdentifiers",
-        "PaymentAuthorizationCaptureRequest",
-        "PaymentAuthorizationCaptureResult",
-        "PaymentMethodFamily",
-        "PaymentRefundCreateRequest",
-        "PaymentRefundCreateResult",
-        "PostgresTaxInclusiveInvoicePosition",
-        "PostgresTaxInclusiveInvoicePositionInputLine",
-        "PostgresTaxInclusiveInvoiceProjection",
-        "PostgresTaxInclusiveInvoiceProjectionInput",
-        "SmsPurpose",
-        "SmsSendRefusalReason",
-        "SmsSendRequest",
-        "SmsSendResult",
-        "SmsTransport",
-        "SmsTransportCapabilities",
-        "SmsTransportConformanceAdapter",
-        "SmsTransportConformanceEvidence",
-        "SmsTransportConformanceFixture",
-        "SmsTransportConformanceSubject",
-        "ValidatedPostalAddress",
-        "assertConversionConsent",
-        "conversionEventBatchResultSchema",
-        "conversionEventCapabilitiesSchema",
-        "conversionEventResultSchema",
-        "createConsentPushReceipt",
-        "createOpaqueSubjectReference",
-        "createSyncReceipt",
-        "evaluateConversionConsent",
-        "guardSmsSendRequest",
-        "hashConversionUserIdentifiers",
-        "isValidE164Phone",
-        "normalizeAndHashEmail",
-        "normalizeAndHashName",
-        "normalizeAndHashPhone",
-        "normalizeAndHashPostalCode",
-        "projectConversionEventStaticCapabilities",
-        "projectPostgresTaxInclusiveInvoicePositions",
-        "resolveConsentPushChannel",
-        "runAddressValidationPortConformance",
-        "runCarrierTrackingPortConformance",
-        "runConsentPushPortConformance",
-        "runConversionEventPortConformance",
-        "runEcommerceEventsPortConformance",
-        "runSmsTransportConformance",
-        "summarizeConversionEventBatch",
-        "validateConversionEventPayload",
-        "withSmsSendGuards"
-      ],
-      "symbolsDeprecated": [],
-      "sqlAdded": [
-        "db/platform/migrations/20261206194000_catalog_sku_product_tax_class_override.sql"
-      ],
-      "settingsDelta": {
-        "added": [],
-        "removed": [],
-        "changed": [
-          "pricing.mixedTaxRates"
-        ]
-      },
-      "starterEntriesCount": 1,
-      "changes": [
-        {
-          "kind": "feature",
-          "summary": "Opt-in tax-inclusive EU/VAT invoice projection and mixed-VAT documentation",
-          "audience": "npm",
-          "migration": "Additive exports (`projectPostgresTaxInclusiveInvoicePositions` and its TypeScript interfaces) on `@openlup/platform/invoicing` and optional `localDocumentTaxMode?: \"none\" | \"captured_inclusive_vat\"` on `createPostgresInvoiceStore` /..."
-        },
-        {
-          "kind": "feature",
-          "summary": "Per-product and per-SKU tax class overrides on governed catalogue publications",
-          "audience": "npm",
-          "migration": "`catalog.CatalogPublishedProduct`, `catalog.CatalogPublishedProductV3`, `catalog.CatalogPublishedSku`, and `catalog.CatalogPublishedSkuV3` add optional `taxClass?: string | null` / `taxClassOverride?: string | null` fields; apply..."
-        },
-        {
-          "kind": "feature",
-          "summary": "`openlup recipe doctor` and read-only `openlup recipe mcp`",
-          "audience": "npm"
-        },
-        {
-          "kind": "feature",
-          "summary": "SMS transport contract, SMS MarketingSync extensions, and communications conformance runners",
-          "audience": "npm",
-          "subpath": "@openlup/platform/communications"
-        },
-        {
-          "kind": "feature",
-          "summary": "SMS transport contract, SMS MarketingSync extensions, and communications conformance runners",
-          "audience": "npm",
-          "subpath": "@openlup/platform/communications/contracts"
-        },
-        {
-          "kind": "feature",
-          "summary": "SMS transport contract, SMS MarketingSync extensions, and communications conformance runners",
-          "audience": "npm",
-          "subpath": "@openlup/platform/communications/testing"
-        },
-        {
-          "kind": "feature",
-          "summary": "Server-side `ConversionEventPort`, PII hashing helpers, and conformance runner",
-          "audience": "npm",
-          "subpath": "@openlup/platform/marketing",
-          "migration": "Additive exports on `@openlup/platform/marketing`, `@openlup/platform/marketing/contracts`, `@openlup/platform/marketing/server`, and the new testing subpath `@openlup/platform/marketing/testing` require no SQL schema migration and..."
-        },
-        {
-          "kind": "feature",
-          "summary": "Server-side `ConversionEventPort`, PII hashing helpers, and conformance runner",
-          "audience": "npm",
-          "subpath": "@openlup/platform/marketing/contracts",
-          "migration": "Additive exports on `@openlup/platform/marketing`, `@openlup/platform/marketing/contracts`, `@openlup/platform/marketing/server`, and the new testing subpath `@openlup/platform/marketing/testing` require no SQL schema migration and..."
-        },
-        {
-          "kind": "feature",
-          "summary": "Server-side `ConversionEventPort`, PII hashing helpers, and conformance runner",
-          "audience": "npm",
-          "subpath": "@openlup/platform/marketing/server",
-          "migration": "Additive exports on `@openlup/platform/marketing`, `@openlup/platform/marketing/contracts`, `@openlup/platform/marketing/server`, and the new testing subpath `@openlup/platform/marketing/testing` require no SQL schema migration and..."
-        },
-        {
-          "kind": "feature",
-          "summary": "Server-side `ConversionEventPort`, PII hashing helpers, and conformance runner",
-          "audience": "npm",
-          "subpath": "@openlup/platform/marketing/testing",
-          "migration": "Additive exports on `@openlup/platform/marketing`, `@openlup/platform/marketing/contracts`, `@openlup/platform/marketing/server`, and the new testing subpath `@openlup/platform/marketing/testing` require no SQL schema migration and..."
-        },
-        {
-          "kind": "feature",
-          "summary": "PaymentAdapter US hardening (`ach`, `refundCreate`, `authorizationCaptureSplit`, `event-delta` refunds, `hmac-sha1`)",
-          "audience": "npm",
-          "subpath": "@openlup/platform/payments/contracts"
-        },
-        {
-          "kind": "feature",
-          "summary": "PaymentAdapter US hardening (`ach`, `refundCreate`, `authorizationCaptureSplit`, `event-delta` refunds, `hmac-sha1`)",
-          "audience": "npm",
-          "subpath": "@openlup/platform/payments/testing"
-        },
-        {
-          "kind": "feature",
-          "summary": "PaymentAdapter US hardening (`ach`, `refundCreate`, `authorizationCaptureSplit`, `event-delta` refunds, `hmac-sha1`)",
-          "audience": "npm",
-          "subpath": "@openlup/platform/recipe-guardrails"
-        },
-        {
-          "kind": "feature",
-          "summary": "Vendor-neutral carrier tracking and address validation ports in `@openlup/platform/shipping`",
-          "audience": "npm",
-          "subpath": "@openlup/platform/shipping"
-        },
-        {
-          "kind": "feature",
-          "summary": "Vendor-neutral carrier tracking and address validation ports in `@openlup/platform/shipping`",
-          "audience": "npm",
-          "subpath": "@openlup/platform/shipping/contracts"
-        },
-        {
-          "kind": "feature",
-          "summary": "Vendor-neutral carrier tracking and address validation ports in `@openlup/platform/shipping`",
-          "audience": "npm",
-          "subpath": "@openlup/platform/shipping/testing"
         }
       ]
     }

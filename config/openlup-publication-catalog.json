@@ -114,6 +114,10 @@
       "class": "public-output"
     },
     {
+      "path": ".github/workflows/postgres-newest-minor-weekly.yml",
+      "class": "public-output"
+    },
+    {
       "path": ".github/workflows/publish-package.yml",
       "class": "public-output"
     },
@@ -2787,6 +2791,10 @@
     },
     {
       "path": "examples/neutral-store/release-inputs/openlup-core-v1.17.0/snapshot.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.17.1/snapshot.json",
       "class": "public-output"
     },
     {
@@ -33603,6 +33611,10 @@
     },
     {
       "path": "tests/postgres/newPurchaseStockNative.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/newestPostgresMinor.test.ts",
       "class": "public-output"
     },
     {
