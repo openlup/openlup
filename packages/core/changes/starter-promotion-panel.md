@@ -9,7 +9,8 @@ tax-inclusive stores that do not use purchase selection version 2.
 
 The panel manages one code per store. After the first save, you can change its
 percentage, limit and dates, but not its text. It cannot take over a code that
-was added to the database another way, or reuse the text of such a code. Each paid order with the code blocks price changes for 24 hours.
+was added to the database another way, or reuse the text of such a code. Each
+paid order with the code blocks price changes for 24 hours.
 
 Migration: Apply the platform migrations before the updated host. Existing
 promotions stay unchanged until you schedule them. If the reply to **Apply** is
