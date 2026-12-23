@@ -12210,6 +12210,20 @@
           }
         ],
         "dataStatements": []
+      },
+      {
+        "row": "renewal-order-first-parcel",
+        "path": "db/platform/migrations/20261219231825_renewal_order_first_parcel.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.fulfillment_operator_create_order(text,uuid,text,uuid,jsonb)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "090b7b1ff38398b32be5b47d6774c344f8a3350348ed088430db3362b009d04f"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -18732,6 +18746,17 @@
           "signature": "public.subscription_delivery_alignment_on_delivery()",
           "beforeSha256": "ad606d43739f3caeaaf366fb861d84880cc7d38b5f6d9379e7c9f0fd60b82e1c",
           "afterSha256": "f72b9b72dcca4edda05e30118009373de26e3b9d427cab2838331e727ef23322"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231825_renewal_order_first_parcel.sql",
+      "sha256": "2b6a97aa740be8a9429a17178c01f0ec6756ab81eab95027b290236ccd8acaf2",
+      "functions": [
+        {
+          "signature": "public.fulfillment_operator_create_order(text,uuid,text,uuid,jsonb)",
+          "beforeSha256": "090b7b1ff38398b32be5b47d6774c344f8a3350348ed088430db3362b009d04f",
+          "afterSha256": "2a39d91b96d32b82704a12bffb18659edd3c41daaec21c27640901d49518eb26"
         }
       ]
     }

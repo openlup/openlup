@@ -712,8 +712,22 @@ binding and review paid history and outstanding deliveries as described
 under [Control modes](../../concepts/subscriptions.md#control-modes).
 Removing the configuration field leaves the database mode unchanged.
 
+Automatic alignment holds a renewal until the last paid order has a
+delivered parcel. The store must therefore be able to record parcels. The
+demo installer adds a manual port, `starter-manual`, to
+`public.fulfillment_ports` on every start and reports `manualFulfillmentPort`
+in the progress output. It never enables a port that an operator turned off.
+In **Orders**, choose **Prepare the first parcel**, then record the label,
+the handoff and the delivery. No carrier is contacted. If the order will
+never be sent, choose **Release renewal** once the renewal is due and waits,
+and record the reason. The next
+renewal then charges the customer. In a database that the demo installer
+does not manage, register the port of your own fulfillment before you select
+`auto_align`.
+
 When the requirement is set, the native storefront lists recurring offers
-only while the database reports `auto_align`. A subscription-only store
+only while the database reports `auto_align` and has a fulfillment port that
+accepts parcels. A subscription-only store
 can have an empty catalogue. The account and existing payment routes remain
 available. If the catalogue read fails, reload the page after restoring the
 connection. Buyers can remove unavailable items or explicitly choose another
@@ -721,7 +735,8 @@ eligible mode. [Update an owned client](own-the-client.md#keep-a-mode-per-cart-l
 before enabling this requirement.
 
 The native host checks the mode at quote time and again for a new order,
-holding the control row through draft commit. A missing row or another mode
+holding the control row through draft commit. A missing row, another mode or
+a store without a port that accepts parcels
 returns `purchase_mode_unavailable`, even if the cart still displays the offer.
 Verify the database and request a fresh quote before retrying. One-time carts
 and existing orders can continue. This check covers admission only. A later

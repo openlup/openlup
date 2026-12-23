@@ -2918,6 +2918,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/fulfillment-port.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/intake-operation-schemas.ts",
       "class": "public-output"
     },

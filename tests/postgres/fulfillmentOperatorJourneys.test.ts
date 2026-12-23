@@ -517,6 +517,28 @@ for (const generation of lifecycleProfiles) describe(`operator parcel journeys o
     expect((await h.owner.query('SELECT id FROM public.fulfillment_shipments WHERE order_id=$1', [f.order])).rows).toEqual([]);
     expect((await h.owner.query('SELECT id FROM public.fulfillment_dispatch_refs WHERE order_id=$1', [f.order])).rows).toEqual([]);
   });
+  it.each(['proven', 'unlinked', 'other_cycle', 'unpaid', 'stock_released', 'stock_held', 'stock_short'] as const)('creates the first parcel of a renewal order only on its own cycle and consumed stock: %s', async proof => {
+    const f = await subject(h.owner, false), renewal = await renewalFixture(h.owner), reservation = randomUUID();
+    const operation = (linked: boolean) => linked ? renewal.operation : null, fingerprint = "CASE WHEN $3::uuid IS NULL THEN NULL ELSE repeat('a',64) END";
+    await h.owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES($1,'3pl',true)", [`f1-${f.order}`]);
+    await h.owner.query(`UPDATE public.subscription_cycles SET status=$2,renewal_operation_id=$3,renewal_operation_fingerprint=${fingerprint} WHERE id=(SELECT subscription_cycle_id FROM public.commerce_orders WHERE id=$1)`,
+      [renewal.order, proof === 'unpaid' ? 'payment_pending' : 'paid', operation(proof !== 'other_cycle')]);
+    await h.owner.query(`UPDATE public.commerce_orders SET metadata=$2,subscription_cycle_id=(SELECT subscription_cycle_id FROM public.commerce_orders WHERE id=$4),renewal_operation_id=$3,renewal_operation_fingerprint=${fingerprint} WHERE id=$1`,
+      [f.order, { deliveryContactOverride: contact() }, operation(proof !== 'unlinked'), renewal.order]);
+    // The charge of a renewal consumes its stock before any parcel exists.
+    await h.owner.query("INSERT INTO public.fulfillment_inventory_reservations(id,renewal_operation_id,operation_fingerprint,source_key,status,terminal_reason,expires_at) VALUES($1,$2,repeat('a',64),$3,$4::text,CASE WHEN $4::text='released' THEN 'refused' END,CASE WHEN $4::text='held' THEN now()+interval '1 day' END)",
+      [reservation, renewal.operation, f.source, proof === 'stock_released' ? 'released' : proof === 'stock_held' ? 'held' : 'consumed']);
+    await h.owner.query("INSERT INTO public.fulfillment_inventory_reservation_lines(reservation_id,operation_fingerprint,sku,quantity) VALUES($1,repeat('a',64),$2,$3)", [reservation, f.sku, proof === 'stock_short' ? 1 : 2]);
+    const refusal = { proven: undefined, unlinked: 'order_mode_unproven', other_cycle: 'order_mode_unproven', unpaid: 'subscription_cycle_not_paid',
+      stock_released: 'missing_inventory_reservation', stock_held: 'missing_inventory_reservation', stock_short: 'missing_inventory_reservation' }[proof];
+    if (refusal) await expect(creation(f)).rejects.toThrow(refusal);
+    else {
+      expect(await creation(f)).toMatchObject({ orderId: f.order, replayed: false });
+      expect(await creation(f)).toMatchObject({ orderId: f.order, replayed: true });
+      expect((await h.owner.query('SELECT status FROM public.fulfillment_inventory_reservations WHERE id=$1', [reservation])).rows).toEqual([{ status: 'consumed' }]);
+    }
+    expect((await h.owner.query('SELECT id FROM public.fulfillment_shipments WHERE order_id=$1', [f.order])).rows).toHaveLength(refusal ? 0 : 1);
+  });
   it.each(['failed', 'other_provider'] as const)('does not treat a %s operator attempt as same-provider success', async attempt => {
     const f = await dispatchSubject(), run = selected(f);
     await commerce(f).recordCommerceFulfillmentProviderAttempt({ idempotencyKey: `attempt-${randomUUID()}`, fulfillmentOrderId: f.shipment!, actorUserId: f.actor,
