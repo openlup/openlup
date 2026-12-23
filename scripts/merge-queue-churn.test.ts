@@ -85,14 +85,15 @@ describe('merge queue churn', () => {
         ...(name === 'managed-services' ? { dependencyGuardFailed: false } : {}) }] });
     const names = ['0', '1', '2', '3,5', '4', '6', '7', '8', '9', '10', '11', '1,2', '1,6', '2,4', '7,8']
       .map(groups => `install-browser (${groups})`);
-    names.push('install-starter', 'install-fixture', 'install-fixture (managed)', 'install-fixture (owned)', 'managed-services', 'blob-s3',
+    names.push('install-starter', 'install-starter (extract)', 'install-starter (stores)', 'install-starter (application)', 'install-fixture', 'install-fixture (managed)', 'install-fixture (owned)', 'managed-services', 'blob-s3',
       'managed-services-leg (fenced-stock)', 'managed-services-leg (restore,fenced-cloudsql)', 'managed-services-leg (replay,fenced-provided)');
     const unknown = 'install-browser (12)';
     const unknownFixturePart = 'install-fixture (unknown)';
+    const unknownStarterPart = 'install-starter (unknown)';
     const unknownManagedLeg = 'managed-services-leg (unknown)';
-    const report = buildQueueChurnReport({ since, until, coverage, events: [], attempts: [...names, unknown, unknownFixturePart, unknownManagedLeg].map((name, index) => shard(index + 1, name)) });
+    const report = buildQueueChurnReport({ since, until, coverage, events: [], attempts: [...names, unknown, unknownFixturePart, unknownStarterPart, unknownManagedLeg].map((name, index) => shard(index + 1, name)) });
     expect(report.groups.failures.map(({ jobName, groupSha: commit }: { jobName: string; groupSha: string }) => [jobName, commit]))
-      .toEqual([...names, 'unknown', 'unknown', 'unknown'].map(name => [name, groupSha]));
+      .toEqual([...names, 'unknown', 'unknown', 'unknown', 'unknown'].map(name => [name, groupSha]));
   });
 
   it('keeps an incomplete migration sample distinct from verified churn', () => {
