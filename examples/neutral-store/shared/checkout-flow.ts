@@ -1616,7 +1616,9 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
    * One status read. Only the machine below calls it, once at a time. A loop reading ends at any definite refusal; the
    * first load, an action's answer and a return fall back from the recovery read to the order read. A loop reading or a
    * return keeps a view whose attempt and state are unchanged. A read with no host answer never re-renders.
-   * A doubt raised here reads the order anew within the same budget; cut short, the next reading does it.
+   * A doubt raised here reads the order anew within the same budget; cut short, the next reading does it. While an action
+   * of the shown view is in flight, a refused payment read raises one on every kind of reading, and only the order can
+   * replace the view.
    */
   const inspect = async (kind: StatusReadKind, reading: StatusRereadBudget): Promise<RereadAnswer> => {
     if (kind === 'action') doubt = null;
@@ -1661,13 +1663,16 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       }
       let execution: Record<string, unknown> | null = null;
       if (!value.terminalStatus && typeof value.latestOrderRef === 'string') {
-        const read = await ask({ operation: 'checkout.payment', input: { action: 'inspect', orderRef: value.latestOrderRef, token: credential.token } });
+        const open = value.recoverable === true || isRecord(value.recreatedExecution);
+        // A refusal in doubt of an order not named open leaves the answer to the order read below, also during an action.
+        const read = !open && doubt?.read.ok === false && doubts(value.latestOrderRef) ? doubt.read
+          : await ask({ operation: 'checkout.payment', input: { action: 'inspect', orderRef: value.latestOrderRef, token: credential.token } });
         if (read === null) return noAnswer;
         if (!paymentReplyMatches(read, value.latestOrderRef)) return unauthorized();
         // An expired order that can be recreated is offered below at once. An order not named open is left to the read below.
-        if (!read.ok && loop && !canRecreateCheckout(value)) {
+        if (!read.ok && (loop && !canRecreateCheckout(value) || actionInFlight())) {
           if (!doubts(value.latestOrderRef)) return raiseDoubt(value.latestOrderRef, read, loop);
-          if (value.recoverable === true || isRecord(value.recreatedExecution)) return refuseRead(read.code);
+          if (open) return refuseRead(read.code);
         }
         execution = read.ok && isRecord(read.value) ? read.value : null;
         const admittedExecution = value.recoverable === true && value.recoveryKind !== 'recreate_expired'
@@ -1719,7 +1724,8 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       }
     }
     const result = await ask({ operation: 'checkout.read', input: credential as ActionInput });
-    if (result === null) return noAnswer;
+    // Behind a payment read in doubt, a refused order read keeps the view of an action in flight as well.
+    if (result === null || !result.ok && doubt && actionInFlight()) return noAnswer;
     if (!result.ok || !isRecord(result.value)) return refuseRead(result.ok ? 'starter_recovery_unavailable' : result.code);
     // An order-bearing read must name the requested order; a token-only read names the order its token established.
     if (typeof result.value.orderRef !== 'string' || (origin !== undefined ? !sameOrderRef(result.value.orderRef, origin) : !credential.token)) {
@@ -1771,7 +1777,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     if (execution === null) return noAnswer;
     if (!paymentReplyMatches(execution, inspected.orderRef)) return unauthorized();
     // Without a token the reader is the signed-in customer, whose read is refused once the order is paid.
-    if (!execution.ok && (loop || !inspected.token) && !doubts(inspected.orderRef)) return raiseDoubt(inspected.orderRef, execution, loop);
+    if (!execution.ok && (loop || !inspected.token || actionInFlight()) && !doubts(inspected.orderRef)) return raiseDoubt(inspected.orderRef, execution, loop);
     // A loop reading of a pending attempt already shown ends at a definite refusal of the payment read, and never shows
     // the form below. Elsewhere the refusal keeps the form, and the host refuses a second attempt while one is pending.
     if (!execution.ok && loop && shownAttempt !== null) return refuseRead(execution.code);
@@ -1847,7 +1853,6 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       slot.key = commandKey;
       slot.prior = input;
       const result = await options.transport(slot.operation, values, commandKey);
-      doubt = null; // The action may have started a new payment.
       if (!isCurrent()) return;
       const limit = operationLimits[slot.operation];
       update({ output: result.ok ? { kind: 'result', details: slot.display ? slot.display(result.value) : result.value }
@@ -1858,6 +1863,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     } catch {
       if (isCurrent()) update({ output: { kind: 'refusal', code: 'starter_transport_unavailable' } });
     } finally {
+      doubt = null; // The action may have started a new payment, also when its answer was lost.
       slot.busy = false;
       if (viewEpoch === shownView) { payment = refreshActions(payment); publish(); }
     }
