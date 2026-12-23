@@ -3219,7 +3219,7 @@ evidence-gated `commerce.order.refund_processed` path. Monetary readback through
 `payment_refund_readback` requires accepted same-currency evidence. A status-only
 refund cannot produce that financial notice. The native rail supports the two
 reference payment providers through declarative profiles; a third provider needs
-a profile declaration plus its adapter. Refund creation and live-provider activation remain separate work.
+a profile declaration plus its adapter. The reference card adapter can create refunds. Live-provider activation remains separate work.
 See the [native payment limits](https://github.com/openlup/openlup/blob/main/docs/platform/DATA_AND_MIGRATIONS.md#module-catalogues-and-installed-histories).
 
 The additive provider recovery factories read bounded evidence and use the existing
@@ -3482,8 +3482,9 @@ For capture-time qualification, supply `client.ownAccountRef` from the verified
 installed credential account and record that same reference in the local qualification.
 Importing creates no I/O or default binding. The adapter advertises the host
 currency list as a frozen copy; the frozen exported descriptor keeps an empty list.
-Account-specific readiness remains pending TEST verification. Exact absence,
-refund creation and split authorization/capture are unsupported. Cancellation
+Account-specific readiness remains pending TEST verification. Refund creation is
+enabled only when the injected client has `createRefund` and `listRefunds`. Exact
+absence and split authorization/capture are unsupported. Cancellation
 is enabled only when the injected client supplies it. See the
 [A2 ledger](https://github.com/openlup/openlup/blob/main/docs/platform/plans/oss-a2-payment-adapters.md) for the current
 preview boundary and the host's responsibilities.

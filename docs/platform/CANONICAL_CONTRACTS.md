@@ -52,8 +52,9 @@ are emitted as the `disputed` money outcome with the original payment identity
 and the dispute amount the provider reports, which can differ from the payment amount. Readback preserves
 `active_checkout` and `recovery` semantics, rejects mismatched identity/money,
 and keeps uncertainty unknown. Close requires injected cancellation; incomplete
-metadata search never enables exact absence. Refund creation and a split
-between authorization and capture remain unsupported. Account-dependent offers
+metadata search never enables exact absence. Refund creation requires an
+injected client with `createRefund` and `listRefunds`. A split between
+authorization and capture remains unsupported. Account-dependent offers
 remain pending TEST evidence; see [A2](plans/oss-a2-payment-adapters.md).
 
 The `payments/tpay` example uses asynchronous injected certificate resolution

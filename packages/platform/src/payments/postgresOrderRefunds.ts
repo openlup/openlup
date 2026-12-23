@@ -51,14 +51,34 @@ export interface OrderRefundReceipt extends Omit<OrderRefundSummary, "status"> {
   } | null;
 }
 
+/**
+ * What a target would return, before anything is reserved.
+ * @experimental
+ */
+export interface OrderRefundPreview {
+  /** Settled refunds before this one. */
+  refundedMinor: number;
+  amountMinor: number;
+  currency: string;
+  positions: OrderRefundPosition[];
+}
+
+/** @experimental */
+export type OrderRefundConfirmation = Pick<OrderRefundPreview, "refundedMinor" | "amountMinor">;
+
 type Key = Pick<OrderRefundCommand, "orderId" | "idempotencyKey">;
-type RefundAdapter = Pick<PaymentAdapter, "createRefund"> & {
+type RefundAdapter = Pick<PaymentAdapter, "createRefund" | "findRefund"> & {
   capabilities: Pick<PaymentAdapter["capabilities"], "providerKind" | "supportedCurrencies" | "refundCreate" | "refundObservation">;
 };
 
 /** @experimental */
 export interface PostgresOrderRefunds {
-  request(input: OrderRefundCommand): Promise<OrderRefundReceipt | { status: "unsupported" }>;
+  /** With `confirmed`, a different amount or earlier total refuses before the provider is called. */
+  request(input: OrderRefundCommand & { confirmed?: OrderRefundConfirmation }): Promise<OrderRefundReceipt | { status: "unsupported" }>;
+  /** Match the open request with an applied signed event. Returns null without an open request. */
+  settle(input: { orderId: string }): Promise<OrderRefundReceipt | null>;
+  /** Resolve a lost reply by lookup, then settle. Never sends a refund. */
+  recheck(input: { orderId: string }): Promise<OrderRefundReceipt | null>;
   /** Unknown dispatches require the provider-confirmed key as verified providerAuditPayload.refundIdempotencyKey. */
   reconcile(input: Key & { providerEventId: string; providerRefundRef: string }): Promise<OrderRefundReceipt>;
   /** Assign verified externally initiated money. Never dispatches a refund. */
@@ -85,6 +105,31 @@ const response = summary.extend({
   replayed: z.boolean(), evidenceId: z.guid().nullable(),
 });
 
+const preview = z.object({ refundedMinor: minor, amountMinor: minor, currency: z.string().length(3), positions: z.array(position) });
+
+/**
+ * @experimental
+ * Read the exact amount for the operator's confirmation. Authorize in the host.
+ */
+export async function previewOrderRefund(db: PaymentProviderExecutor,
+  input: { orderId: string; target: OrderRefundTarget }): Promise<OrderRefundPreview> {
+  const result = await db.query("SELECT public.payment_order_refund_preview($1::uuid,$2::jsonb) AS preview",
+    [input.orderId, JSON.stringify(input.target)]);
+  return preview.parse(result.rows[0]?.preview);
+}
+
+/**
+ * @experimental
+ * Refund a purchase that the built-in simulator captured. No money moves, so
+ * the receipt is settled at once in one transaction. A repeated key returns it.
+ */
+export async function refundSimulatedOrder(db: PaymentProviderExecutor,
+  input: OrderRefundCommand & { confirmed: OrderRefundConfirmation }): Promise<OrderRefundSummary & { id: string; replayed: boolean }> {
+  const result = await db.query("SELECT public.payment_simulator_refund_request($1::uuid,$2,$3::jsonb,$4,$5) AS receipt",
+    [input.orderId, input.idempotencyKey, JSON.stringify(input.target), input.confirmed.refundedMinor, input.confirmed.amountMinor]);
+  return summary.extend({ id: z.guid(), replayed: z.boolean() }).parse(result.rows[0]?.receipt);
+}
+
 function receipt(row: z.infer<typeof response>): OrderRefundReceipt {
   const { id, status, currency, amountMinor, positions, replayed, evidenceId, fromMinor } = row;
   return { id, status, currency, amountMinor, positions: summary.shape.positions.parse(positions), replayed,
@@ -110,7 +155,7 @@ export function createPostgresOrderRefunds({ db, adapter }: {
   adapter: RefundAdapter;
 }): PostgresOrderRefunds {
   const { capabilities } = adapter;
-  const apply = async (input: Key, action: "reserve" | "accept" | "refuse" | "reconcile" | "external",
+  const apply = async (input: Key, action: "reserve" | "accept" | "refuse" | "absent" | "reconcile" | "external",
     target?: OrderRefundTarget, event?: string, ref?: string) => {
     const result = await db.query(
       "SELECT public.payment_order_refund($1::uuid,$2,$3,$4,$5::jsonb,$6,$7,$8::text[]) AS result",
@@ -126,6 +171,11 @@ export function createPostgresOrderRefunds({ db, adapter }: {
     [orderId, !owner, owner?.clientId ?? null, owner?.principalId ?? null]);
     return result.rows[0] ? summary.array().parse(result.rows[0].refunds ?? []) : null;
   };
+  const settle = async (orderId: string) => {
+    const result = await db.query("SELECT public.payment_order_refund_settle($1::uuid) AS result", [orderId]);
+    const row: unknown = result.rows[0]?.result;
+    return row ? response.extend({ idempotencyKey: z.string().min(1) }).parse(row) : null;
+  };
   return {
     async request(input) {
       if (capabilities.refundCreate !== "supported" || capabilities.refundObservation !== "supported"
@@ -133,6 +183,10 @@ export function createPostgresOrderRefunds({ db, adapter }: {
       const key = { orderId: input.orderId, idempotencyKey: input.idempotencyKey };
       const held = await apply(key, "reserve", input.target);
       if (!held.dispatch) return receipt(held);
+      if (input.confirmed && (input.confirmed.amountMinor !== held.amountMinor || input.confirmed.refundedMinor !== held.fromMinor)) {
+        await apply(key, "refuse");
+        throw new Error("payment_refund_amount_changed");
+      }
       let result: PaymentRefundCreateResult;
       try {
         result = await adapter.createRefund({
@@ -150,7 +204,28 @@ export function createPostgresOrderRefunds({ db, adapter }: {
       if (result?.kind !== "accepted" || result.money?.amountMinor !== held.amountMinor
         || result.money.currency !== held.currency || typeof result.providerRefundRef !== "string"
         || !result.providerRefundRef.trim()) return receipt(held);
-      return receipt(await apply(key, "accept", undefined, undefined, result.providerRefundRef));
+      // The provider has accepted the refund. A dispute or an event that does not match must not
+      // turn this request into a failure, so it stays open for review.
+      const accepted = await apply(key, "accept", undefined, undefined, result.providerRefundRef).catch(() => held);
+      // The signed event can arrive before the provider's reply.
+      const settled = accepted.status === "pending" ? await settle(input.orderId).catch(() => null) : null;
+      return receipt({ ...accepted, ...settled, replayed: accepted.replayed });
+    },
+    async settle(input) {
+      const row = await settle(input.orderId);
+      return row && receipt(row);
+    },
+    async recheck(input) {
+      const open = await settle(input.orderId);
+      if (open?.status !== "unknown" || !adapter.findRefund) return open && receipt(open);
+      const key = { orderId: input.orderId, idempotencyKey: open.idempotencyKey };
+      const found = await adapter.findRefund({ providerPaymentRef: open.providerPaymentRef, providerIdempotencyKey: open.id });
+      if (found.kind === "absent") return receipt(await apply(key, "absent"));
+      if (found.kind !== "found" || !found.providerRefundRef.trim() || found.money.amountMinor !== open.amountMinor
+        || found.money.currency !== open.currency) return receipt(open);
+      if (found.status === "failed") return receipt(await apply(key, "refuse"));
+      const accepted = await apply(key, "accept", undefined, undefined, found.providerRefundRef);
+      return receipt(await settle(input.orderId) ?? accepted);
     },
     async reconcile(input) {
       return receipt(await apply(input, "reconcile", undefined, input.providerEventId, input.providerRefundRef));

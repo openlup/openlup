@@ -120,6 +120,9 @@ operator.privacyApproveExport | Approve a pending personal data export request |
 operator.privacyExecuteErasure | Execute an eligible personal data erasure request | Host privacy erasure execution handler
 operator.privacyListRequests | List personal data export and erasure requests
 operator.recovery | Issue payment recovery for an eligible failed renewal | Active communications operator record
+operator.refundCheck | Look up an unanswered or unconfirmed order refund without sending money
+operator.refundOrder | Refund a paid order or a received return in full or by item | Commerce operator record
+operator.refundPreview | Show the exact refund amount or the next step when the store cannot send it
 operator.release | Release an order fulfillment hold | Commerce operator record
 operator.replacement | Request a replacement shipment
 operator.returnApprove | Approve a return request | Commerce operator record

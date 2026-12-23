@@ -41,7 +41,8 @@ export const settlementAdjustmentColumns = `
       -- non-additive. Snapshots can explain many distinct increments of one operation.
       AND CASE WHEN r.observation_kind='event-delta' THEN
         a.provider_ref=coalesce(re.payload#>>'{openlupEvidence,refund,operationId}',re.provider_event_id)
-        ELSE a.provider_ref IS NULL END
+        -- A refund that the store sent keeps its own reference beside the running total.
+        ELSE a.provider_ref IS NULL OR a.from_minor+a.amount_minor=r.amount_minor END
       AND a.amount_minor=CASE WHEN r.observation_kind='cumulative-snapshot' THEN
         r.amount_minor-(SELECT coalesce(max(prior.amount_minor),0) FROM public.payment_refund_evidence prior
           WHERE prior.payment_intent_id=r.payment_intent_id AND prior.payment_attempt_id=r.payment_attempt_id
