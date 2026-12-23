@@ -82,6 +82,9 @@ const addressId = '00000000-0000-4000-8000-0000000000a3', profileId = '00000000-
 const subscriptionId = '00000000-0000-4000-8000-0000000000a5', attemptRef = '00000000-0000-4000-8000-0000000000a6';
 const correctionRef = '00000000-0000-4000-8000-0000000000a7';
 const store = Object.values(configurations)[0]!;
+/** A store in the US offers no saved address for a subscription. A generated store changes `store`, so each case sets its own country. */
+const choosing = { ...store, market: { ...store.market, country: 'PL' }, purchase: { ...store.purchase, taxBasis: 'tax_inclusive' } } as typeof store;
+const salesTax = { ...store, market: { ...store.market, country: 'US' } } as typeof store;
 const currency = store.market.currency, total = { amountMinor: 12345, currency };
 const clientId = '00000000-0000-4000-8000-0000000000a8', caseRef = 'acquisition-case:00000000-0000-4000-8000-0000000000a9';
 const review = { contractVersion: 'commerce.order-review.v1', reviewRef: 'order-review:00000000-0000-4000-8000-0000000000aa', rating: 4, comment: 'Good', moderation: 'pending', createdAt: '2030-01-06T12:00:00Z' };
@@ -494,7 +497,7 @@ for (const locale of store.market.locales) {
     install(t, changed);
     const { subscriptionPortal } = await import('../client/pages/account.ts');
     const { readAccountData } = await import('../shared/account-client.ts');
-    const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account' }), readAccountData()));
+    const section = show(subscriptionPortal(pageContext({ config: choosing, locale, key: 'account' }), readAccountData()));
     await settle();
     const card = within(section, 'data-subscription');
     const press = (label: string) => card.all().find(node => node.tagName === 'BUTTON' && node.textContent === label)!.fire('click');
@@ -522,6 +525,21 @@ for (const locale of store.market.locales) {
     assert.deepEqual(announced(card), [copy[locale].addressNextParcel], 'a form that no refresh replaces does not confirm the change again');
   });
 
+  test(`${locale}: a store with US sales tax confirms an address change and offers no saved address`, async t => {
+    const changed: Record<string, unknown> = { 'account.read': accountWith([liveRow]), 'subscription.address': changedAddress };
+    install(t, changed);
+    const { subscriptionPortal } = await import('../client/pages/account.ts');
+    const { readAccountData } = await import('../shared/account-client.ts');
+    const section = show(subscriptionPortal(pageContext({ config: salesTax, locale, key: 'account' }), readAccountData()));
+    await settle();
+    const card = within(section, 'data-subscription');
+    assert.ok(!card.all().some(node => node.tagName === 'BUTTON' && node.textContent === copy[locale].savedAddressLoad));
+    changed['account.read'] = accountWith([{ ...liveRow, nextCycleAt: '2099-01-21T12:00:00Z' }]);
+    formOf(card, copy[locale].save).fire('submit');
+    await settle();
+    assert.deepEqual(announced(card), [copy[locale].addressNextParcel]);
+  });
+
   test(`${locale}: an edit removes the confirmation of a subscription card and keeps a refusal or an unknown outcome`, async t => {
     const row = { ...liveRow, careRevision: 'a'.repeat(64) }, sent = held();
     const changed: Record<string, unknown> = { 'account.read': accountWith([row]), 'subscription.command': sent.send, 'subscription.savedAddress': sent.send, 'subscription.address': sent.send };
@@ -544,7 +562,7 @@ for (const locale of store.market.locales) {
     };
     let day = 20;
     for (const [name, { value, message, open }] of Object.entries(forms)) for (const end of ['answer', 'refuse', 'lose'] as const) {
-      const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account' }), readAccountData()));
+      const section = show(subscriptionPortal(pageContext({ config: choosing, locale, key: 'account' }), readAccountData()));
       await settle();
       const card = within(section, 'data-subscription'), form = await open(card);
       form.fire('submit');
@@ -665,7 +683,7 @@ for (const locale of store.market.locales) {
     for (const [used, name] of [[profileId, `Home, Ada Buyer, Second Street 88, 00-002 Exampletown, ${store.market.country}`],
       [addressId, `Home, Ada Buyer, Example Street 1, 00-001 Exampletown, ${store.market.country}`], [documentRef, '']] as const) {
       changed['account.read'] = accountWith([{ ...liveRow, shippingSavedAddressId: used }]);
-      const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account' }), readAccountData()));
+      const section = show(subscriptionPortal(pageContext({ config: choosing, locale, key: 'account' }), readAccountData()));
       await settle();
       const load = async () => { section.all().find(node => node.tagName === 'BUTTON' && node.textContent === copy[locale].savedAddressLoad)!.fire('click'); await settle(); };
       await load();
@@ -941,7 +959,7 @@ for (const locale of store.market.locales) {
     install(t, changed);
     const { subscriptionPortal } = await import('../client/pages/account.ts');
     const { readAccountData } = await import('../shared/account-client.ts');
-    const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account' }), readAccountData()));
+    const section = show(subscriptionPortal(pageContext({ config: choosing, locale, key: 'account' }), readAccountData()));
     await settle();
     const card = within(section, 'data-subscription', subscriptionId), neighbour = within(section, 'data-subscription', second);
     const dom = document as unknown as { activeElement: FakeNode | null; body: FakeNode };
@@ -1521,7 +1539,7 @@ test('demo diagnostics keep the raw answer of a change after the card is drawn a
   let day = 20;
   const again = () => { changed['account.read'] = accountWith([{ ...liveRow, nextCycleAt: `2099-01-${++day}T12:00:00Z` }]); };
   again();
-  const section = show(subscriptionPortal(pageContext({ config: { ...store, demoDiagnostics: true }, locale, key: 'account' }), readAccountData()));
+  const section = show(subscriptionPortal(pageContext({ config: { ...choosing, demoDiagnostics: true }, locale, key: 'account' }), readAccountData()));
   await settle();
   const card = within(section, 'data-subscription');
   const press = async (label: string) => { section.all().find(node => node.tagName === 'BUTTON' && node.textContent === label)!.fire('click'); await settle(); };
@@ -1604,6 +1622,27 @@ test('an operator form stays editable while its request runs, and an edit drops 
   sent.calls[3]!.answer(requests(addressId));
   await settle();
   assert.ok(!reload.off && panel.textContent.includes(addressId) && dom.activeElement === dom.body);
+});
+
+test('a wrong entry in a form is refused without turning its buttons off', async t => {
+  install(t);
+  const { actionForm } = await import('../client/forms.ts');
+  const dom = document as unknown as { activeElement: FakeNode | null };
+  for (const key of ['admin', 'account']) {
+    const form = show(actionForm(pageContext({ config: store, locale: store.market.defaultLocale, key }), { operation: 'ingest.submit', submit: 'ingestAction',
+      fields: [{ name: 'order', label: 'ingestJson', type: 'textarea' }], transform: () => { throw new Error('starter_input_invalid'); } }));
+    const submit = form.all().find(node => node.tagName === 'BUTTON')!, lock = form.children.find(node => node.className === 'lock')!;
+    let locked = 0;
+    // A browser drops the focus as soon as the group around it is off.
+    Object.defineProperty(lock, 'disabled', { get: () => false, set: () => { ++locked; } });
+    dom.activeElement = submit;
+    form.fire('submit');
+    await settle();
+    assert.ok(form.textContent.includes('starter_input_invalid') || key === 'account');
+    assert.ok(form.all().find(node => node.className === 'action-result')!.textContent);
+    assert.equal(locked, 0, key);
+    assert.equal(dom.activeElement, submit, key);
+  }
 });
 
 test('a buyer read gives the focus back when it is refused or lost', async t => {

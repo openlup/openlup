@@ -185,7 +185,8 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
       output.replaceChildren(refusal(context, code));
       focusFailure();
     };
-    void oneAtATime(own, async () => {
+    // This check starts no request, so it does not turn the controls off.
+    const read = () => {
       let values: ActionInput = {};
       for (const { spec, control } of controls) {
         values[spec.name] = spec.type === 'checkbox'
@@ -194,11 +195,12 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
       }
       try {
         if (options.transform) values = options.transform(values);
-        values = { ...values, ...options.input?.(), locale: context.locale };
-      } catch {
-        showLocalRefusal('starter_input_invalid');
-        return;
-      }
+        return { ...values, ...options.input?.(), locale: context.locale };
+      } catch { showLocalRefusal('starter_input_invalid'); }
+    };
+    const entered = read();
+    if (entered) void oneAtATime(own, async () => {
+      let values: ActionInput = entered;
       const input = JSON.stringify(values);
       const { locale: _locale, ...reviewed } = values;
       const keyBefore = options.continuationKey?.();
