@@ -1,4 +1,4 @@
-import { createElement as h, useCallback, useEffect, useState } from 'react';
+import { createElement as h, useCallback, useEffect, useRef, useState } from 'react';
 import { isOperationValue, type OperationValue } from '../api.ts';
 import type { StoreConfig } from '../../shared/config.ts';
 import type { Locale } from '../../shared/locales.ts';
@@ -37,12 +37,12 @@ type WorkspaceMeta = OperationValue<'operator.workspaceMetadata'>;
 
 const backgroundWorkCopy = {
   renewals_off: {
-    en: 'Subscription renewals are off. Subscriptions are sold, but no renewal is charged or shipped. Order mail still goes out. To start renewals, set enabled to true in owned/renewal.config.ts and start the store again.',
-    pl: 'Odnowienia subskrypcji są wyłączone. Subskrypcje są sprzedawane, ale żadne odnowienie nie jest pobierane ani wysyłane. Maile o zamówieniach wychodzą normalnie. Aby włączyć odnowienia, ustaw enabled na true w owned/renewal.config.ts i uruchom sklep ponownie.',
+    en: 'Subscription renewals are off. Subscriptions are sold, but no renewal is charged or shipped. Order mail does not depend on this setting. To start renewals, set enabled to true in owned/renewal.config.ts and start the store again.',
+    pl: 'Odnowienia subskrypcji są wyłączone. Subskrypcje są sprzedawane, ale żadne odnowienie nie jest pobierane ani wysyłane. Maile o zamówieniach nie zależą od tego ustawienia. Aby włączyć odnowienia, ustaw enabled na true w owned/renewal.config.ts i uruchom sklep ponownie.',
   },
   stopped: {
-    en: 'The background worker of this store is not running. Order mail, reminders and renewals wait. Start the host with --worker, or read its output if it already has that option.',
-    pl: 'Proces działający w tle nie pracuje. Maile o zamówieniach, przypomnienia i odnowienia czekają. Uruchom sklep z opcją --worker, a jeśli już ją ma, sprawdź jego komunikaty.',
+    en: 'This host runs no background work now. Order mail, reminders and renewals need a host started with --worker, or your own schedule for ./lifecycle renewal, ./lifecycle care and ./lifecycle checkout-recovery. If this host has --worker, its worker ended and starts again: read the host output.',
+    pl: 'Ten host nie wykonuje teraz pracy w tle. Maile o zamówieniach, przypomnienia i odnowienia wymagają hosta uruchomionego z opcją --worker albo własnego harmonogramu poleceń ./lifecycle renewal, ./lifecycle care i ./lifecycle checkout-recovery. Jeśli ten host ma opcję --worker, jego proces się zakończył i startuje ponownie: sprawdź komunikaty hosta.',
   },
 } as const;
 
@@ -66,34 +66,37 @@ export function AdminShell({
   const [meta, setMeta] = useState<WorkspaceMeta | 'loading' | 'sign-in' | 'error'>('loading');
   const [tab, setTab] = useState<AdminTabId>(initialTab);
 
-  const refreshMetadata = useCallback(async (signal?: AbortSignal, background = false) => {
-    const res = await callAdminOp('operator.workspaceMetadata', { locale }, { ...(signal ? { signal } : {}) });
+  const reading = useRef<AbortController | null>(null);
+
+  /** Every read of the workspace goes through here. A new one cancels the previous one, so only the latest answer shows. */
+  const refreshMetadata = useCallback(async (background = false) => {
+    reading.current?.abort();
+    const { signal } = reading.current = new AbortController();
+    const res = await callAdminOp('operator.workspaceMetadata', { locale }, { signal });
     if (isAbortedResult(res, signal)) return;
     const next = !res.ok ? res.code === 'operator_required' ? 'sign-in' as const : 'error' as const
       : isOperationValue('operator.workspaceMetadata', res.value) ? res.value : 'error' as const;
-    if (!background) { setMeta(next); return; }
-    // A refresh behind an open page keeps that page, and what is typed there, unless the sign-in ended or changed.
+    // A read behind an open page keeps that page, and what is typed there, unless the sign-in ended or changed.
     setMeta(shown => {
-      if (typeof shown === 'string' || next === 'error') return shown;
+      if (!background || typeof shown === 'string') return next;
+      if (next === 'error') return shown;
       if (next === 'sign-in' || next.operator.principalId !== shown.operator.principalId) return 'sign-in';
       return JSON.stringify(next) === JSON.stringify(shown) ? shown : next;
     });
   }, [locale]);
   // The views load their data again when this function changes, so it stays the same one.
-  const onUnauthorized = useCallback(() => { setTab(initialTab()); setMeta('sign-in'); }, []);
+  const onUnauthorized = useCallback(() => { reading.current?.abort(); setTab(initialTab()); setMeta('sign-in'); }, []);
   const open = typeof meta === 'object';
 
   useEffect(() => {
-    const controller = new AbortController();
-    void refreshMetadata(controller.signal);
-    return () => controller.abort();
+    void refreshMetadata();
+    return () => reading.current?.abort();
   }, [refreshMetadata]);
 
   useEffect(() => {
     if (!open) return;
-    const controller = new AbortController();
-    const timer = setInterval(() => void refreshMetadata(controller.signal, true), 60_000);
-    return () => { clearInterval(timer); controller.abort(); };
+    const timer = setInterval(() => void refreshMetadata(true), 60_000);
+    return () => clearInterval(timer);
   }, [open, refreshMetadata]);
 
   if (meta === 'error') {
@@ -143,7 +146,7 @@ export function AdminShell({
         'aria-selected': tab === item.id,
         'data-testid': `admin-tab-${item.id}`,
         onClick: () => {
-          if (item.id !== tab) { clearAdminTarget(); void refreshMetadata(undefined, true); }
+          if (item.id !== tab) { clearAdminTarget(); void refreshMetadata(true); }
           setTab(item.id);
         },
       }, item.label)),

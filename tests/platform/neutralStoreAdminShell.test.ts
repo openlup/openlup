@@ -13,15 +13,19 @@ const workspace = (backgroundWork: string[], principalId = operator) => ({ ok: t
     adminInvite: true, adminRemove: true },
   storeAdminActions: [], backgroundWork,
 } });
-let answer: unknown, reads: number, host: HTMLElement, root: Root;
+let answer: unknown, hold: ((value: unknown) => void)[] | undefined, reads: number, viewCode: string, host: HTMLElement, root: Root;
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   reads = 0;
+  hold = undefined;
+  viewCode = "starter_unavailable";
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-    if (!url.endsWith("operator.workspaceMetadata")) return { ok: false, json: async () => ({ ok: false, code: "starter_unavailable" }) };
+    if (!url.endsWith("operator.workspaceMetadata")) return { ok: false, json: async () => ({ ok: false, code: viewCode }) };
     reads++;
+    // This answer arrives when the test says so, also after the read was cancelled.
+    if (hold) { const late = await new Promise(done => { hold!.push(done); }); return { ok: true, json: async () => late }; }
     if (answer instanceof Error) throw answer;
     return { ok: true, json: async () => answer };
   }));
@@ -33,9 +37,9 @@ afterEach(async () => {
   document.body.replaceChildren(); vi.unstubAllGlobals(); vi.useRealTimers();
 });
 
-const open = async (first: unknown) => {
+const open = async (first: unknown, locale: "en" | "pl" = "en") => {
   answer = first;
-  await act(async () => root.render(createElement(AdminShell, { locale: "en", config: Object.values(configurations)[0]! })));
+  await act(async () => root.render(createElement(AdminShell, { locale, config: Object.values(configurations)[0]! })));
 };
 const minute = () => act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
 const notices = () => [...host.querySelectorAll('[data-testid="background-work-notice"]')].map(node => node.textContent!);
@@ -43,7 +47,7 @@ const typed = () => host.querySelector<HTMLInputElement>("input")!;
 
 it("shows each notice about background work and reads them again every minute and on a change of tab", async () => {
   await open(workspace(["stopped", "renewals_off"]));
-  expect(notices()).toEqual([expect.stringContaining("not running"), expect.stringContaining("renewals are off")]);
+  expect(notices()).toEqual([expect.stringContaining("runs no background work"), expect.stringContaining("renewals are off")]);
   answer = workspace(["renewals_off"]);
   await minute();
   expect(notices()).toEqual([expect.stringContaining("renewals are off")]);
@@ -82,4 +86,38 @@ it("asks for a sign-in when it ended or belongs to another operator", async () =
     await act(async () => root.unmount());
     root = createRoot(host);
   }
+});
+
+it("shows only the latest answer when an older one arrives after it", async () => {
+  await open(workspace([]));
+  const reply = (index: number, value: unknown) => act(async () => { hold![index]!(value); });
+  const tab = (id: string) => act(async () => host.querySelector<HTMLElement>(`[data-testid="admin-tab-${id}"]`)!.click());
+  // A timed read and a read for a change of tab.
+  hold = [];
+  await minute();
+  await tab("staff");
+  await reply(1, workspace(["stopped"]));
+  expect(notices()).toHaveLength(1);
+  await reply(0, workspace([]));
+  expect(notices()).toHaveLength(1);
+  // A read for the previous locale.
+  hold = [];
+  await tab("customers");
+  await open(undefined, "pl");
+  await reply(1, workspace(["renewals_off"]));
+  await reply(0, workspace([]));
+  expect(notices()).toEqual([expect.stringContaining("Odnowienia subskrypcji są wyłączone")]);
+});
+
+it("keeps the sign-in page when an answer arrives after the session ended", async () => {
+  await open(workspace([]));
+  hold = [];
+  // The next page asks for its data, and the server says that the session ended. The read of the workspace still runs.
+  viewCode = "operator_required";
+  await act(async () => host.querySelector<HTMLElement>('[data-testid="admin-tab-staff"]')!.click());
+  expect(host.querySelector('[data-testid="admin-workspace-shell"]')).toBeNull();
+  // Another refusal must not hide a page that opened again.
+  viewCode = "starter_unavailable";
+  await act(async () => { hold![0]!(workspace([])); });
+  expect(host.querySelector('[data-testid="admin-workspace-shell"]')).toBeNull();
 });

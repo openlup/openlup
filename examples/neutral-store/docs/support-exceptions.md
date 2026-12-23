@@ -23,7 +23,7 @@ under **Provision operator rosters** in
 Verify both active administrators in [Diagnostics](customization.md#check-operator-access-and-stock).
 The [background worker](ownership.md#background-worker) runs the care job every
 five minutes. Refresh the case after the next run. If ownership is still unknown,
-check the result of `care` in Diagnostics before assigning.
+check in Diagnostics that the worker runs and that `care` did not fail before assigning.
 
 1. Check the responsible operator and UTC deadline. The lead is responsible
    until an active administrator selects **Claim**.
@@ -61,7 +61,7 @@ any extension, or the source target when the case has no assignment.
 The fixture host has no financial case history.
 
 The starter assigns a one-hour P1 target to open indeterminate payments,
-unconfirmed renewal payments, manual net renewal reviews, paid activation gaps and refund balances marked
+manual net renewal reviews, paid activation gaps and refund balances marked
 for payment review. Shipment exceptions without a successor, active holds,
 waiting stock cases and failed document issuance, submission or delivery
 have a four-hour P2 target. These are illustrative elapsed-time targets in
@@ -125,27 +125,6 @@ reads `payment_order_refund_review_orders()`, which computes a refund balance
 only for orders with refund, dispute or held-group evidence. Activation gaps
 still check purchase-group links for each paid order, so measure read time on
 the store's volume before adopting the query.
-
-### A renewal payment is not confirmed
-
-**Renewal payment not confirmed** means that the run that asked for this payment
-ended before the store saved the provider's reference. The payment may already
-have been taken. A renewal that still runs does not appear here. The store does
-not charge this renewal again by itself, and the case stays until the renewal has
-a result.
-
-1. Open the linked order. Note its amount, its currency and the subscription ID.
-2. Look for that payment at the payment provider before you do anything else.
-3. If the payment exists, do not collect again. Give the provider's payment
-   reference and the case reference to the person who operates the store. They must
-   record the result for the original renewal. The starter has no button and no command for it.
-4. If the provider has no such payment, give them that answer. Do not create a new
-   order for the same delivery.
-
-A search at the provider is not part of the starter. The renewal binding accepts
-one. A reference that it finds removes the case from this list, but it does not
-finish the renewal by itself. If you add a search, watch such renewals with
-`./lifecycle renewal --diagnostics`.
 
 ### A paid order has no tracking
 

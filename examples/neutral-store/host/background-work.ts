@@ -5,8 +5,8 @@ import type { StoreConfig } from '../shared/config.ts';
 export type BackgroundJobName = 'renewal' | 'care' | 'checkout-recovery';
 export interface BackgroundJobReport {
   job: BackgroundJobName;
-  /** `partial`: the job ran, but some of its items failed. `busy`: another run of the same job was active. */
-  state: 'done' | 'partial' | 'busy' | 'disabled' | 'failed';
+  /** `finished`: the pass ended. It says nothing about single messages or renewals. `failed`: it threw or was refused. */
+  state: 'finished' | 'failed';
   code?: string;
   finishedAt: string;
 }

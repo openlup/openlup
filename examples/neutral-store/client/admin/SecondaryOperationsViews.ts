@@ -473,11 +473,6 @@ const backgroundJobs = {
   care: ['Subscription reminders', 'Przypomnienia o subskrypcjach'],
   'checkout-recovery': ['Unfinished checkouts', 'Niedokończone zakupy'],
 } as const;
-const backgroundResults = {
-  done: ['done', 'wykonane'], partial: ['some items failed', 'część się nie udała'], busy: ['another run was active', 'trwał inny przebieg'],
-  disabled: ['off', 'wyłączone'], failed: ['failed', 'błąd'],
-} as const;
-
 export function DiagnosticsAndActionsView({
   locale,
   workspace,
@@ -552,8 +547,12 @@ export function DiagnosticsAndActionsView({
     diag?.backgroundWork ? h('section', { 'data-testid': 'background-work' },
       h('h3', null, pl ? 'Praca w tle' : 'Background work'),
       h('p', null, backgroundStates[diag.backgroundWork.state][pl ? 1 : 0]),
+      h('p', null, pl
+        ? 'Koniec przebiegu nie oznacza, że wysłano każdy mail i zamknięto każdą sprawę. Maile pokazuje Komunikacja, a sprawy Wyjątki i Windykacja.'
+        : 'The end of a run does not mean that all mail was sent or every case was solved. Communications shows mail. Exceptions and Dunning show cases.'),
       h('ul', null, diag.backgroundWork.jobs.map(({ job, state, code, finishedAt }) => h('li', { key: job },
-        `${backgroundJobs[job][pl ? 1 : 0]} · ${job === 'renewal' && state === 'disabled' ? pl ? 'maile wykonane, odnowienia wyłączone' : 'mail done, renewals off' : backgroundResults[state][pl ? 1 : 0]}${code ? ` (${code})` : ''} · ${finishedAt}`)))) : null,
+        `${backgroundJobs[job][pl ? 1 : 0]} · ${state === 'failed' ? pl ? 'ostatni przebieg przerwał błąd' : 'last run failed'
+          : pl ? 'ostatni przebieg zakończył się' : 'last run ended'}${code ? ` (${code})` : ''} · ${finishedAt}`)))) : null,
     diag?.access ? h('section', null,
       h('h3', null, pl ? 'Dostęp na zmianie' : 'Shift access'),
       h('p', null, pl ? 'Aktywne konto · ' : 'Active account · ', operator.email && operator.email + ' · ', operator.role, ' · ', operator.principalId, ' · ', diag.checkedAt),

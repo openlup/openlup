@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { backgroundNotices, noBackgroundWork, sellsSubscriptions, superviseWorker, type BackgroundWork,
   type WorkerMessage } from '../host/background-work.ts';
-import { jobOutcome, runWorker, type WorkerJob } from '../host/worker.ts';
+import { runWorker, type WorkerJob } from '../host/worker.ts';
 import { configurations } from '../owned/store.config.ts';
 import { parseHostArguments, type StoreConfig } from '../shared/config.ts';
 
@@ -65,7 +65,7 @@ test('a worker that ends starts again, gets the address over its private channel
       appendFileSync(log, JSON.stringify({ start, seen: process.argv.concat(Object.values(env)).join(' ').includes(start.connectionString) }) + '\\n');
       const first = readFileSync(log, 'utf8').split('\\n').length === 2;
       process.send({ state: 'working' });
-      process.send({ report: { job: 'care', state: 'done', finishedAt: '2026-01-01T00:00:0' + (first ? 1 : 2) + '.000Z' } },
+      process.send({ report: { job: 'care', state: 'finished', finishedAt: '2026-01-01T00:00:0' + (first ? 1 : 2) + '.000Z' } },
         () => { if (first) process.exit(1); });
       process.on('SIGTERM', () => process.exit(0));
       setInterval(() => {}, 1000);
@@ -129,12 +129,12 @@ test('a stalled job holds back no other job and no check of the lock, and a stop
   let release = () => {}, stalled = 0, active = 0, overlapped = false;
   const starts: number[] = [];
   const worker = running([
-    { name: 'renewal', everySeconds: 1, run: () => { stalled += 1; return new Promise(done => { release = () => done({ state: 'done' }); }); } },
+    { name: 'renewal', everySeconds: 1, run: () => { stalled += 1; return new Promise(done => { release = () => done({}); }); } },
     { name: 'care', everySeconds: 1, async run() {
       starts.push(performance.now());
       overlapped ||= active > 0;
       active += 1; await wait(600); active -= 1;
-      return { state: 'done' };
+      return {};
     } },
   ]);
   await until(() => starts.length === 4);
@@ -144,10 +144,8 @@ test('a stalled job holds back no other job and no check of the lock, and a stop
   assert.equal(overlapped, false);
   assert.equal(stalled, 1);
   assert.deepEqual(worker.reports('renewal'), []);
-  assert.match(statements[0]!, /^BEGIN ISOLATION LEVEL READ COMMITTED$/u);
-  assert.match(statements[1]!, /idle_in_transaction_session_timeout/u);
-  assert.match(statements[2]!, /pg_try_advisory_xact_lock/u);
-  assert.ok(statements.length > 13 && statements.slice(3).every(text => text === 'SELECT 1'));
+  assert.match(statements[0]!, /pg_try_advisory_lock/u);
+  assert.ok(statements.length > 11 && statements.slice(1).every(text => text === 'SELECT 1'));
 
   worker.stop();
   let ended = false;
@@ -160,18 +158,32 @@ test('a stalled job holds back no other job and no check of the lock, and a stop
   assert.equal(starts.length, 4, 'nothing starts after a stop');
 });
 
-test('only a code of the starter itself is shown, and a failed job runs again', async t => {
+test('a run is finished or failed, no private text is shown, and a failed job runs again', async t => {
   lockSession(t);
-  const failures = ['privatetoken', 'private.example 10.0.0.1', 'starter_Private', 'starter_provider_not_ready'];
+  const refused = (code: string) => ({ kind: 'refused', code, paidMail: { failures: 1 } });
+  const runs: [object, string][] = [
+    [new Error('privatetoken'), 'starter_worker_job_failed'], [new Error('private.example 10.0.0.1'), 'starter_worker_job_failed'],
+    [new Error('starter_Private'), 'starter_worker_job_failed'], [new Error('starter_provider_not_ready'), 'starter_provider_not_ready'],
+    [refused('private text'), 'starter_worker_job_failed'], [refused('starter_example_code'), 'starter_example_code'],
+    // These commands ended in an ordinary way. What they left undone is in their own records.
+    [refused('busy'), 'finished'], [refused('disabled'), 'finished'],
+    [{ messages: { sent: 1, failed: 2 }, emailIssue: 'private text' }, 'finished'],
+  ];
+  const waiting = runs.map(([result]) => result);
   const worker = running([{ name: 'care', everySeconds: 0.02, async run() {
-    if (failures.length) throw new Error(failures.shift());
-    return { state: 'done' };
+    const next = waiting.shift() ?? {};
+    if (next instanceof Error) throw next;
+    return next;
   } }]);
-  await until(() => worker.reports('care').length > 4);
+  await until(() => worker.reports('care').length >= runs.length);
   worker.stop();
   await worker.done;
-  assert.deepEqual(worker.reports('care').slice(0, 5).map(({ state, code }) => code ?? state), ['starter_worker_job_failed',
-    'starter_worker_job_failed', 'starter_worker_job_failed', 'starter_provider_not_ready', 'done']);
+  const reports = worker.reports('care').slice(0, runs.length);
+  assert.deepEqual(reports.map(({ state, code }) => code ?? state), runs.map(([, shown]) => shown));
+  for (const report of reports) {
+    assert.equal(report.state, report.code ? 'failed' : 'finished');
+    assert.deepEqual(Object.keys(report).sort(), [...(report.code ? ['code'] : []), 'finishedAt', 'job', 'state']);
+  }
 });
 
 /** Run the real worker file and return what it printed. */
@@ -194,37 +206,4 @@ test('a worker that cannot go on prints one line with a code, and no address, me
     assert.deepEqual(realWorker('postgresql://127.0.0.1:1/store', `process.once('message', () => { setImmediate(() => { ${raise}; }); });`),
       { status: 1, stderr: '', stdout: line });
   }
-});
-
-test('each command result has one state and code, and a pass that left work undone is never reported as done', () => {
-  const mail = { failures: 0 }, clean = { failed: 0 }, ready = { ok: true };
-  const care = { autoResume: clean, messages: clean, retention: clean };
-  const cases: [keyof typeof jobOutcome, object, string, string?, boolean?][] = [
-    ['renewal', { diagnostics: { state: 'completed' }, paidMail: mail }, 'done'],
-    ['renewal', { diagnostics: { state: 'busy' }, paidMail: mail }, 'busy'],
-    ['renewal', { diagnostics: { state: 'disabled' }, paidMail: mail }, 'disabled'],
-    ['renewal', { diagnostics: { state: 'refused' }, code: 'starter_example_code', paidMail: mail }, 'failed', 'starter_example_code'],
-    ['renewal', { diagnostics: { state: 'refused' }, code: 'private text', paidMail: mail }, 'failed', 'starter_worker_job_failed'],
-    ['renewal', { diagnostics: { state: 'row_failure' }, paidMail: mail }, 'partial', 'renewal_row_error'],
-    ['renewal', { diagnostics: { state: 'disabled' }, paidMail: { ...mail, emailIssue: 'example' } }, 'partial', 'order_mail_unavailable'],
-    ['renewal', { diagnostics: { state: 'completed' }, paidMail: { failures: 1 } }, 'partial', 'order_mail_failed'],
-    ['renewal', { diagnostics: { state: 'completed' }, paidMail: mail, taxPosting: { unposted: [{}] } }, 'partial', 'tax_posting_pending'],
-    ['care', care, 'done'],
-    ['care', { kind: 'refused', code: 'busy' }, 'busy'],
-    ['care', { kind: 'refused', code: 'disabled' }, 'disabled'],
-    ['care', { ...care, emailIssue: 'example' }, 'partial', 'notice_mail_unavailable'],
-    ...(['autoResume', 'messages', 'retention'] as const).map(part =>
-      ['care', { ...care, [part]: { failed: 1 } }, 'partial', 'care_item_failed'] as [keyof typeof jobOutcome, object, string, string]),
-    ['recovery', { enqueued: ready, delivered: mail }, 'done'],
-    ['recovery', { enqueued: { ...ready, skipped: true, reason: 'lease_active' } }, 'busy'],
-    ['recovery', { enqueued: { ...ready, skipped: true, reason: 'checkout_recovery_disabled' } }, 'disabled'],
-    ['recovery', { enqueued: { ...ready, skipped: true, reason: 'job_disabled' } }, 'disabled'],
-    ['recovery', { enqueued: { ...ready, skipped: true, reason: 'other' } }, 'failed', 'checkout_recovery_not_claimed'],
-    ['recovery', { enqueued: { ok: false } }, 'failed', 'checkout_recovery_enqueue_failed'],
-    ['recovery', { enqueued: ready, delivered: mail }, 'partial', 'checkout_mail_unavailable', true],
-    ['recovery', { enqueued: ready, delivered: { failures: 1 } }, 'partial', 'checkout_mail_failed'],
-  ];
-  for (const [job, result, state, code, mailUnavailable = false] of cases)
-    assert.deepEqual((jobOutcome[job] as (value: unknown, unavailable: boolean) => unknown)(result, mailUnavailable),
-      { state, ...(code ? { code } : {}) }, JSON.stringify([job, result]));
 });

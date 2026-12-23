@@ -5,13 +5,22 @@ import pg from 'pg';
 import type { StoreConfig } from '../shared/config.ts';
 import type { BackgroundJobName, BackgroundJobReport, WorkerMessage, WorkerStart } from './background-work.ts';
 
-type Outcome = Pick<BackgroundJobReport, 'state' | 'code'>;
-export interface WorkerJob { name: BackgroundJobName; everySeconds: number; run(): Promise<Outcome> }
+/** `run` is one pass of an existing command. It returns the result of that command. */
+export interface WorkerJob { name: BackgroundJobName; everySeconds: number; run(): Promise<object> }
 
-const outcome = (state: Outcome['state'], code?: string): Outcome => ({ state, ...(code ? { code } : {}) });
 /** The starter's own codes are public. Any other text could be private, also a single word, so it gets one name. */
 const publicCode = (value: unknown): string =>
   typeof value === 'string' && /^starter_[a-z0-9_]{1,80}$/u.test(value) ? value : 'starter_worker_job_failed';
+
+/** A pass has failed when it threw or when the command refused it. Busy and switched off are ordinary ends. Everything
+ * else in the result stays with the command: mail, for example, is sent before a renewal pass can be busy. */
+async function pass(job: WorkerJob): Promise<Pick<BackgroundJobReport, 'state' | 'code'>> {
+  try {
+    const result: { kind?: unknown; code?: unknown } = await job.run();
+    if (result.kind !== 'refused' || result.code === 'busy' || result.code === 'disabled') return { state: 'finished' };
+    return { state: 'failed', code: publicCode(result.code) };
+  } catch (error) { return { state: 'failed', code: publicCode(error instanceof Error ? error.message : undefined) }; }
+}
 
 async function waitUntil(at: number, signal: AbortSignal) {
   // One timer holds at most 2^31-1 ms, which is less than the longest permitted cadence.
@@ -21,9 +30,9 @@ async function waitUntil(at: number, signal: AbortSignal) {
 }
 
 /**
- * Hold one lock and run each job in its own loop, so that a stalled job delays neither another job nor the check of the
- * lock. The lock lets one worker act for a store. Another one waits and takes over when the first one ends. The lock
- * only saves work: the claim of each renewal and message is what keeps a payment or a message from happening twice.
+ * Hold one session lock and run each job in its own loop, so that a stalled job delays neither another job nor the check
+ * of the lock. The lock lets one worker act for a store. Another one waits and takes over when the first one ends. The
+ * lock only saves work: the claim of each renewal and message is what keeps a payment or a message from happening twice.
  */
 export async function runWorker(input: {
   connectionString: string;
@@ -41,29 +50,19 @@ export async function runWorker(input: {
     keepAlive: true, connectionTimeoutMillis: 10_000, query_timeout: 10_000 });
   const finished = new AbortController();
   const lost = () => { if (!finished.signal.aborted) input.lost(); };
-  /** The lock belongs to a transaction that stays open. A pooler that hands out a connection per transaction then keeps
-   * this one for the worker. With READ COMMITTED and no other statement than the check below, the open transaction
-   * holds no snapshot between checks, so it does not hold back the cleanup of old rows. */
-  async function acquire() {
-    await lock.query('BEGIN ISOLATION LEVEL READ COMMITTED');
-    await lock.query("SELECT set_config(name,'0',true) FROM pg_settings WHERE name IN ('idle_in_transaction_session_timeout','transaction_timeout')");
-    const { rows } = await lock.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS held', [`neutral-store-worker:${input.configuration}`]);
-    if (rows[0]?.held === true) return true;
-    await lock.query('ROLLBACK');
-    return false;
-  }
+  const acquire = async () => (await lock.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS held',
+    [`neutral-store-worker:${input.configuration}`])).rows[0]?.held === true;
   async function checkLock() {
-    // The first check follows at once: it ends the statement with parameters above, which keeps its snapshot until then.
     while (!finished.signal.aborted) {
-      await lock.query('SELECT 1');
       await waitUntil(performance.now() + pollMs, finished.signal);
+      await lock.query('SELECT 1');
     }
   }
   /** The next start is one interval after the previous one. A run that takes longer delays it, and missed starts are not made up. */
   async function repeat(job: WorkerJob) {
     while (!signal.aborted) {
       const next = performance.now() + job.everySeconds * 1000;
-      const result = await job.run().catch(error => outcome('failed', publicCode(error instanceof Error ? error.message : undefined)));
+      const result = await pass(job);
       report({ report: { job: job.name, ...result, finishedAt: new Date().toISOString() } });
       await waitUntil(next, signal);
     }
@@ -86,48 +85,16 @@ export async function runWorker(input: {
   }
 }
 
-type Result<Run extends (...args: never[]) => Promise<unknown>> = Awaited<ReturnType<Run>>;
-
-/** What the panel and the log say about one finished pass, from the result of the same command. */
-export const jobOutcome = {
-  renewal(result: Result<typeof import('./scheduled-renewal.ts').runScheduledRenewal>): Outcome {
-    const renewals = result.diagnostics?.state;
-    if (renewals === 'refused') return outcome('failed', publicCode('code' in result ? result.code : undefined));
-    if (renewals === 'row_failure') return outcome('partial', 'renewal_row_error');
-    if ('emailIssue' in result.paidMail && result.paidMail.emailIssue) return outcome('partial', 'order_mail_unavailable');
-    if (result.paidMail.failures > 0) return outcome('partial', 'order_mail_failed');
-    if (result.taxPosting?.unposted.length) return outcome('partial', 'tax_posting_pending');
-    return outcome(renewals === 'busy' || renewals === 'disabled' ? renewals : 'done');
-  },
-  care(result: Result<typeof import('./scheduled-renewal.ts').runScheduledCare>): Outcome {
-    if ('kind' in result) return outcome(result.code === 'busy' ? 'busy' : 'disabled');
-    if (result.emailIssue) return outcome('partial', 'notice_mail_unavailable');
-    return result.autoResume.failed || result.messages.failed || result.retention.failed
-      ? outcome('partial', 'care_item_failed') : outcome('done');
-  },
-  recovery(result: Result<typeof import('./paid-mail.ts').runCheckoutRecovery>, mailUnavailable: boolean): Outcome {
-    const { enqueued } = result;
-    if ('skipped' in enqueued && enqueued.skipped) {
-      if (enqueued.reason === 'lease_active') return outcome('busy');
-      return ['checkout_recovery_disabled', 'job_disabled'].includes(enqueued.reason ?? '')
-        ? outcome('disabled') : outcome('failed', 'checkout_recovery_not_claimed');
-    }
-    if (!('delivered' in result) || !result.delivered) return outcome('failed', 'checkout_recovery_enqueue_failed');
-    if (mailUnavailable) return outcome('partial', 'checkout_mail_unavailable');
-    return result.delivered.failures > 0 ? outcome('partial', 'checkout_mail_failed') : outcome('done');
-  },
-};
-
 /** The same jobs as the `renewal`, `care` and `checkout-recovery` commands. */
 export function storeWorkerJobs(connectionString: string, config: StoreConfig, publicOrigin: string): WorkerJob[] {
   return [
     { name: 'renewal', everySeconds: config.renewal.cadenceSeconds, async run() {
       const { runScheduledRenewal } = await import('./scheduled-renewal.ts');
-      return jobOutcome.renewal(await runScheduledRenewal(connectionString, config, { diagnostics: true, publicOrigin, email: { env } }));
+      return runScheduledRenewal(connectionString, config, { publicOrigin, email: { env } });
     } },
     { name: 'care', everySeconds: 300, async run() {
       const { runScheduledCare } = await import('./scheduled-renewal.ts');
-      return jobOutcome.care(await runScheduledCare(connectionString, config, { publicOrigin, email: { env } }));
+      return runScheduledCare(connectionString, config, { publicOrigin, email: { env }, summary: false });
     } },
     { name: 'checkout-recovery', everySeconds: 300, async run() {
       const { runCheckoutRecovery } = await import('./paid-mail.ts');
@@ -135,7 +102,9 @@ export function storeWorkerJobs(connectionString: string, config: StoreConfig, p
       const pool = new pg.Pool({ connectionString });
       try {
         const delivery = await composeStoreEmail(connectionString, pool, { env });
-        return jobOutcome.recovery(await runCheckoutRecovery({ executor: pool, config, publicOrigin, delivery }), !!delivery.issue);
+        const result = await runCheckoutRecovery({ executor: pool, config, publicOrigin, delivery });
+        if (!result.enqueued.ok) throw new Error('checkout_recovery_enqueue_failed');
+        return result;
       } finally { await pool.end(); }
     } },
   ];

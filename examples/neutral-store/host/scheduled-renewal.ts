@@ -431,6 +431,8 @@ export async function loadDueProviderMethods(pool: Pick<pg.Pool, 'query'>, asOf:
 /** One bounded local scheduled invocation. No timer, HTTP mutation or settings seed. */
 export async function runScheduledCare(connectionString: string, config: StoreConfig, options: {
   publicOrigin?: string; now?: () => string; capture?: PrivateCapture; email?: StoreEmailOptions;
+  /** False writes no private summary of this pass. The worker repeats it every five minutes. Message evidence stays. */
+  summary?: boolean;
 } = {}) {
   assertSubscriptionCare(config.renewal.subscriptionCare);
   const pool = new pg.Pool({ connectionString, max: 4 });
@@ -459,7 +461,7 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
     if (!metadata) throw new Error('starter_care_artifact_required');
     const version: unknown = JSON.parse(readFileSync(metadata, 'utf8')).version;
     if (typeof version !== 'string') throw new Error('starter_care_artifact_required');
-    const publicOrigin = config.publicOrigin ?? options.publicOrigin ?? 'http://127.0.0.1:4319';
+    const publicOrigin = options.publicOrigin ?? config.publicOrigin ?? 'http://127.0.0.1:4319';
     const email = await scheduledEmail(receipts, options.email);
     const local = createLifecycleNoticeHost({ config, publicOrigin, withTransaction, capture, receipts, email });
     const extra = createCareCapture({ config, publicOrigin, capture, receipts, email });
@@ -487,8 +489,7 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
           const messages = deferred ? { sent: 0, failed: 0, deferred: true } : await notices.run(config.renewal.subscriptionCare.batchLimit);
           const retention = await winback.run(config.renewal.subscriptionCare.batchLimit);
           const result = { autoResume, messages, retention, emailMode: email.mode, ...(email.issue ? { emailIssue: email.issue } : {}) };
-          // The worker runs this often. A run without any work leaves no file.
-          if (email.issue || autoResume.scanned || messages.sent || messages.failed || retention.scanned) await capture.writeOnce(`subscription-care-run:${claim.runId}`, JSON.parse(JSON.stringify(result)));
+          if (options.summary !== false) await capture.writeOnce(`subscription-care-run:${claim.runId}`, JSON.parse(JSON.stringify(result)));
           if (!await ledger.finishJobRun(name, claim.runId, invocation, email.issue || autoResume.failed || messages.failed || retention.failed ? 'failed' : 'success', {
             checked: autoResume.scanned + retention.scanned, updated: autoResume.resumed + messages.sent + retention.sent,
             failures: autoResume.failed + messages.failed + retention.failed, skipped: false,

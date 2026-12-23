@@ -836,7 +836,7 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
   const started = performance.now();
   let bindings = pendingBindings();
   let mode: ApplicationMode;
-  let startWorker: (() => ReturnType<typeof superviseWorker>) | undefined;
+  let startWorker: ((publicOrigin: string) => ReturnType<typeof superviseWorker>) | undefined;
   let worker: ReturnType<typeof superviseWorker> | undefined;
   if (options.dataMode === 'fixture') {
     const { createFixtureHost } = await import('./fixture-mode.ts');
@@ -876,8 +876,7 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
         publicationPassword, { readinessJobs: true, backgroundWork: () => worker?.read() ?? noBackgroundWork(), ...slotOptions, ...taxBindingOption });
     }
     if (connectionString && options.worker) {
-      startWorker = () => superviseWorker({ connectionString, configuration: config.id,
-        publicOrigin: config.publicOrigin ?? `http://127.0.0.1:${configuredPort}` });
+      startWorker = publicOrigin => superviseWorker({ connectionString, configuration: config.id, publicOrigin });
     }
     mode = { dataMode: connectionString ? 'database' : 'preview', ...(cutover ? { cutover } : {}) };
   }
@@ -895,9 +894,10 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
     process.exit(1);
   });
   server.listen(configuredPort, host, () => {
-    worker = startWorker?.();
     const address = server.address();
     const port = address && typeof address !== 'string' ? address.port : configuredPort;
+    // The same origins that admit a request, so a link in the worker's mail opens this host.
+    worker = startWorker?.(origins[0]?.origin ?? `http://127.0.0.1:${port}`);
     const addresses = options.publicOrigins ? origins.map(origin => origin.origin).join(', ') : `http://127.0.0.1:${port}`;
     if (mode.dataMode === 'fixture') {
       if (configuredPort === 0) process.stdout.write(`storefront proof phase host: ${Math.round(performance.now() - started)} ms\n`);

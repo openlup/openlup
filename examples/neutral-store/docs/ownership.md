@@ -533,10 +533,12 @@ from start to start. A job that takes longer than its interval starts again when
 it ends, and missed starts are not made up.
 
 You can start more than one host for the same store. One worker holds a lock in
-the database and works. The others stand by and take over when it stops. The lock
-also works through a connection pooler in transaction mode. It occupies one
-connection while the worker runs. If the worker crashes, the host starts it again,
+the database and works. The others stand by and take over when it stops. Each
+worker occupies one connection for that lock. If the worker crashes, the host starts it again,
 after one second at first and at most one minute later.
+
+Give the host a direct database connection, or a pooler in session mode. The worker
+and its jobs hold session locks, and a pooler in transaction mode breaks them.
 
 A crash can interrupt a renewal. The worker continues it after its five-minute
 lease ends and makes no second charge:
@@ -544,22 +546,32 @@ lease ends and makes no second charge:
 - If the provider's reference for the payment was saved, the worker reads the
   result at the provider and finishes the renewal.
 - If the crash came after the provider took the payment and before the reference
-  was saved, the worker cannot read the result. The renewal waits. The operator
-  sees **Renewal payment not confirmed** in
-  [Exceptions](support-exceptions.md#a-renewal-payment-is-not-confirmed).
+  was saved, the worker cannot read the result. The renewal waits, and the store
+  does not charge it again. The operator panel gives no notice of it yet. A person
+  must look at the payment provider for renewal payments taken just before the crash.
+  `./lifecycle renewal` reports such a renewal with the reason
+  `prepared_attempt_ack_missing`, or as `lease_active` while the worker's lease runs.
 
-The operator panel shows the worker and the last result of each job under
-**Diagnostics**. Every page says when the worker does not run, and when renewals
-are off for a store that sells subscriptions. Both can apply at once. The panel
-reads this again every minute and when you change the tab. The output of the host
-shows a changed result or a failure of the worker as one line with a code. It
-contains no message, address or stack. With `OPENLUP_EMAIL_MODE=test`, the worker
-sends mail to the approved test address without a further command.
+The operator panel shows the worker and the end of each job's last run under
+**Diagnostics**. A run is `finished` when it ended, also when another run held the
+job or the job is switched off. It is `failed`, with a code, when it stopped on an
+error or was refused. `finished` does not mean that all mail was sent or every
+renewal was paid. **Communications** shows mail. **Exceptions** and **Dunning** show
+cases. For the full result of one pass, run its command by hand.
+
+Every page says when this host runs no background work, and when renewals are off
+for a store that sells subscriptions. Both can apply at once. The panel reads this
+again every minute and when you change the tab. The output of the host shows a
+changed state or a failure of the worker as one line with a code. It contains no
+message, address or stack. The care command leaves a private summary of each pass in
+`.context/captured-messages`. The worker leaves none.
+With `OPENLUP_EMAIL_MODE=test`, the worker sends mail to the approved test address
+without a further command.
 
 To use your own scheduler, start the host without `--worker` and run
 `./lifecycle renewal`, `./lifecycle care` and `./lifecycle checkout-recovery`.
-The panel then reports that background work is not running. The worker
-does not run `mail-reconcile`.
+The panel then says that this host runs no background work. It cannot see your
+scheduler. The worker does not run `mail-reconcile`.
 
 ## Email delivery and preview
 

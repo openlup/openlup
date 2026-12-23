@@ -1,10 +1,11 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { Pool } from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
@@ -13,7 +14,8 @@ import { applyDemoSeed, demonstrationMarker } from '../../examples/neutral-store
 import { dispatchAction, type ApplicationBindings } from '../../examples/neutral-store/host/bindings.ts';
 import { superviseWorker } from '../../examples/neutral-store/host/background-work.ts';
 import { composeNativeBindings } from '../../examples/neutral-store/host/native-composition.ts';
-import { readExceptions } from '../../examples/neutral-store/host/support-exceptions.ts';
+import { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
+import { runScheduledCare } from '../../examples/neutral-store/host/scheduled-renewal.ts';
 import { createOriginPolicy } from '../../examples/neutral-store/host/origin-policy.ts';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
 import type { StoreConfig } from '../../examples/neutral-store/shared/config.ts';
@@ -30,15 +32,16 @@ const home = process.cwd(), execArgv = process.execArgv;
 const workers: ReturnType<typeof superviseWorker>[] = [];
 
 /** The child process loads the store's own configuration. This switches renewals on there, moves its clock to a day
- * after the next cycle, so that every new subscription is due, and can end it right after a charge, or before the
- * reference of that charge is saved. */
-function childOptions(crashOnce?: string, unsaved = false) {
+ * after the next cycle, so that every new subscription is due, can end it right after a charge, and can give the
+ * store a public address. */
+function childOptions(crashOnce?: string, storeOrigin?: string) {
   const setup = `
     import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
     import pg from ${JSON.stringify(import.meta.resolve('pg'))};
     import { configurations } from ${moduleUrl('owned/store.config.ts')};
     Object.assign(configurations[${JSON.stringify(base.id)}].renewal, { enabled: ${crashOnce !== 'off'}, cadenceSeconds: 1 });
     configurations[${JSON.stringify(base.id)}].renewal.sandbox.initial = 'succeeded';
+    ${storeOrigin ? `configurations[${JSON.stringify(base.id)}].publicOrigin = ${JSON.stringify(storeOrigin)};` : ''}
     const RealDate = Date, ahead = ${(config.offer.defaultCadenceDays + 1) * 86_400_000};
     globalThis.Date = class extends RealDate {
       constructor(...input) { if (input.length) super(...input); else super(RealDate.now() + ahead); }
@@ -47,10 +50,6 @@ function childOptions(crashOnce?: string, unsaved = false) {
     const mark = ${JSON.stringify(crashOnce ?? '')}, query = pg.Client.prototype.query;
     pg.Client.prototype.query = function (sql, ...rest) {
       const text = typeof sql === 'string' ? sql : sql?.text;
-      if (${unsaved} && !existsSync(mark) && /^SELECT public\\.commerce_acknowledge_subscription_renewal_attempt/u.test(text ?? '')) {
-        writeFileSync(mark, '');
-        process.kill(process.pid, 'SIGKILL');
-      }
       // The simulated provider takes the money in this statement.
       if (!/subscription_record_sandbox_renewal_observation/u.test(text ?? '')) return query.call(this, sql, ...rest);
       appendFileSync('charge-calls', 'x');
@@ -167,7 +166,7 @@ it('two workers renew a due subscription once and write each order mail once', a
   expect(await paidMails()).toHaveLength(2);
   expect(pair.find(worker => worker.read().state === 'standby')!.read().jobs).toEqual([]);
   expect(pair.find(worker => worker.read().state === 'working')!.read().jobs.find(({ job }) => job === 'renewal'))
-    .toMatchObject({ state: 'done' });
+    .toMatchObject({ state: 'finished' });
 
   // The waiting worker takes over when the first one ends.
   const [first, second] = pair[0]!.read().state === 'working' ? pair : [pair[1]!, pair[0]!];
@@ -183,7 +182,8 @@ it('a worker that is killed right after the charge starts again and finishes tha
   childOptions(crashed);
   const worker = work();
   await waitFor(() => expect(existsSync(crashed)).toBe(true));
-  await waitFor(() => expect(worker.read().jobs.find(({ job }) => job === 'renewal')).toMatchObject({ state: 'busy' }));
+  // The next process ends its first pass at once: the killed run still holds the job.
+  await waitFor(() => expect(worker.read().jobs.find(({ job }) => job === 'renewal')).toMatchObject({ state: 'finished' }));
   expect(await charges(subscriptionId)).toEqual({ ...once, settled: 0 });
   // The killed run keeps its job lease, and the renewal its own lease of five minutes. The test ends both waits early.
   await owner.query("UPDATE public.subscription_renewal_operations SET lease_expires_at=claimed_at+interval '1 millisecond' WHERE subscription_id=$1",
@@ -196,55 +196,12 @@ it('a worker that is killed right after the charge starts again and finishes tha
   expect(await chargeCalls()).toBe(1);
 }, 120_000);
 
-/** What the operator sees in Exceptions for one subscription. */
-const exceptions = async (subscriptionId: string) => (await readExceptions(runtime, { scope: { kind: 'subscription', id: subscriptionId } },
-  config.id, randomUUID()))!.items;
-
-it('an operator sees a renewal whose payment reference was lost, and no renewal that still runs', async () => {
-  const { subscriptionId } = await buySubscription();
-  const crashed = join(directory, 'crashed');
-  childOptions(crashed, true);
-  const worker = work();
-  await waitFor(() => expect(existsSync(crashed)).toBe(true));
-  await waitFor(() => expect(worker.read().jobs.find(({ job }) => job === 'renewal')).toMatchObject({ state: 'busy' }));
-  const operation = async () => (await owner.query(`SELECT id, state, external_attempt_ref, claim_generation::int AS generation,
-    operation_fingerprint FROM public.subscription_renewal_operations WHERE subscription_id=$1`, [subscriptionId])).rows[0]!;
-  const lost = await operation();
-  expect(lost).toMatchObject({ state: 'attempt_prepared', external_attempt_ref: null, generation: 1 });
-  expect(await exceptions(subscriptionId)).toEqual([]);
-
-  await owner.query(`UPDATE public.subscription_renewal_operations SET claimed_at=now()-interval '10 minutes',
-    attempt_prepared_at=now()-interval '10 minutes', lease_expires_at=now()-interval '5 minutes' WHERE id=$1`, [lost.id]);
-  const { rows: [order] } = await owner.query('SELECT order_id AS id FROM public.commerce_settlement_intents WHERE renewal_operation_id=$1', [lost.id]);
-  const shown = { kind: 'renewal_unconfirmed', reference: `renewal_unconfirmed:${lost.id}`, subscriptionId, orderId: order!.id,
-    team: 'payments', priority: 'P1', action: 'inspect_order' };
-  expect(await exceptions(subscriptionId)).toMatchObject([shown]);
-
-  // The next run takes a new lease and cannot find the payment. It charges nothing, and the case stays.
-  const freeJob = () => owner.query("UPDATE public.platform_job_controls SET lease_until=now()-interval '1 second' WHERE job_name=$1",
-    [`subscription-renewal:${config.renewal.population}`]);
-  await freeJob();
-  await waitFor(async () => expect((await operation()).generation).toBe(2));
-  await waitFor(() => expect(worker.read().jobs.find(({ job }) => job === 'renewal')).toMatchObject({ state: 'done' }));
-  expect(await operation()).toMatchObject({ state: 'attempt_prepared', external_attempt_ref: null });
-  expect(await exceptions(subscriptionId)).toMatchObject([shown]);
-  expect(existsSync(join(directory, 'charge-calls'))).toBe(false);
-
-  // The provider's answer arrives. The next run finishes the renewal and the case is gone.
-  const reference = `sandbox-renewal:${lost.id}:succeeded:${new Date().toISOString()}`;
-  await owner.query('SELECT public.commerce_acknowledge_subscription_renewal_attempt($1,$2,$3,now())', [lost.id, lost.operation_fingerprint, reference]);
-  await owner.query("SELECT public.subscription_record_sandbox_renewal_observation($1,$2,$3,'succeeded',now())", [lost.id, lost.operation_fingerprint, reference]);
-  await owner.query("UPDATE public.subscription_renewal_operations SET lease_expires_at=claimed_at+interval '1 millisecond' WHERE id=$1", [lost.id]);
-  await waitFor(async () => expect(await charges(subscriptionId)).toEqual(once));
-  expect(await exceptions(subscriptionId)).toEqual([]);
-}, 120_000);
-
 it('with renewals off the worker still writes order mail and charges nothing', async () => {
   const { orderRef, subscriptionId } = await buySubscription();
   childOptions('off');
   const worker = work();
   await waitFor(async () => expect(await paidMails()).toContain(`order_${orderRef}`));
-  await waitFor(() => expect(worker.read().jobs.find(({ job }) => job === 'renewal')).toMatchObject({ state: 'disabled' }));
+  await waitFor(() => expect(worker.read().jobs.find(({ job }) => job === 'renewal')).toMatchObject({ state: 'finished' }));
   expect(await charges(subscriptionId)).toEqual({ operations: 0, orders: 0, settled: 0, observed: 0 });
 }, 60_000);
 
@@ -261,8 +218,8 @@ it('a worker that loses its lock ends at once, also while a job is blocked, and 
     await waitFor(() => expect(worker.read().state).toBe('working'));
     await waitFor(async () => expect((await owner.query(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type='Lock'`)).rows[0].n)
       .toBeGreaterThan(0));
-    // The open transaction of the lock holds no snapshot, so it holds back no cleanup of old rows.
-    await waitFor(async () => expect(await lockSession()).toMatchObject([{ state: 'idle in transaction', backend_xmin: null }]));
+    // The lock belongs to the session, so no transaction stays open and holds back the cleanup of old rows.
+    await waitFor(async () => expect(await lockSession()).toMatchObject([{ state: 'idle', backend_xmin: null }]));
     const [first] = await lockSession();
     await owner.query('SELECT pg_terminate_backend($1)', [first!.pid]);
     await waitFor(async () => {
@@ -274,41 +231,88 @@ it('a worker that loses its lock ends at once, also while a job is blocked, and 
   } finally { await blocker.query('ROLLBACK').catch(() => {}); blocker.release(); }
 }, 60_000);
 
-it('a care pass leaves a private run file only when it had work', async () => {
+it('the care command keeps its private summary of every pass, and the worker writes none', async () => {
   await buySubscription();
   childOptions('off');
-  const pass = async () => {
-    const worker = work();
-    await waitFor(() => expect(worker.read().jobs.find(({ job }) => job === 'care')).toMatchObject({ state: 'done' }));
-    await worker.stop();
-    return careRuns();
+  const worker = work();
+  await waitFor(() => expect(worker.read().jobs.find(({ job }) => job === 'care')).toMatchObject({ state: 'finished' }));
+  await worker.stop();
+  expect(await careRuns()).toEqual([]);
+  // The evidence of each delivered notice stays.
+  expect((await captured()).length).toBeGreaterThan(0);
+
+  await buySubscription();
+  const { host: server, password } = new URL(runtimeUrl);
+  const command = async () => {
+    const { stdout } = await promisify(execFile)(process.execPath, [...process.execArgv, '--experimental-strip-types', '--no-warnings',
+      fileURLToPath(new URL('../../examples/neutral-store/lifecycle.mjs', import.meta.url)), 'care',
+      '--configuration', base.id, '--database-url', `postgresql://starter_runtime@${server}/neutral_store`], { cwd: directory, env: { ...process.env, PGPASSWORD: password } });
+    return JSON.parse(stdout.trim().split('\n').at(-1)!);
   };
-  // The first pass sends the notices of the new subscription. The next ones find nothing to do.
-  const first = await pass();
-  expect(first).toHaveLength(1);
-  expect(first[0]!.record).toMatchObject({ messages: { sent: expect.toSatisfy((sent: number) => sent > 0), failed: 0 } });
-  expect(await pass()).toEqual(first);
-  expect(await pass()).toEqual(first);
+  const busy = await command(), idle = await command();
+  expect(busy).toMatchObject({ messages: { sent: expect.toSatisfy((sent: number) => sent > 0), failed: 0 } });
+  expect(idle).toMatchObject({ autoResume: { scanned: 0 }, messages: { sent: 0, failed: 0 }, retention: { scanned: 0 } });
+  const summaries = (await careRuns()).map(({ record }) => record);
+  expect(summaries).toHaveLength(2);
+  expect(summaries).toEqual(expect.arrayContaining([busy, idle]));
+
+  // The summary is written before the ledger completes the run.
+  const states: string[] = [], capture = createPrivateCapture();
+  await runScheduledCare(runtimeUrl, config, { capture: { ...capture, async writeOnce(key, record) {
+    if (key.startsWith('subscription-care-run:')) states.push((await owner.query('SELECT status FROM public.platform_job_runs WHERE id=$1', [key.split(':')[1]])).rows[0].status);
+    await capture.writeOnce(key, record);
+  } } });
+  expect(states).toEqual(['running']);
 }, 90_000);
+
+it('a command that fails as a whole is a failed run without private text, and the other jobs go on', async () => {
+  childOptions('off');
+  const rename = (from: string, to: string) => owner.query(`ALTER FUNCTION public.${from}(integer,jsonb,timestamptz) RENAME TO ${to}`);
+  await rename('commerce_enqueue_checkout_recovery_reminders', 'test_hidden_reminders');
+  try {
+    const worker = work();
+    await waitFor(() => expect(worker.read().jobs).toHaveLength(3));
+    expect(Object.fromEntries(worker.read().jobs.map(({ job, state, code }) => [job, code ?? state])))
+      .toEqual({ renewal: 'finished', care: 'finished', 'checkout-recovery': 'starter_worker_job_failed' });
+  } finally { await rename('test_hidden_reminders', 'commerce_enqueue_checkout_recovery_reminders'); }
+}, 60_000);
+
+/** Start the real host file and stop it after the check. */
+async function host(port: number, extra: string[], check: () => Promise<void>) {
+  const address = join(directory, 'database-url');
+  await writeFile(address, runtimeUrl, { mode: 0o600 });
+  const child = spawn(process.execPath, [...process.execArgv, fileURLToPath(new URL('../../examples/neutral-store/host/server.ts', import.meta.url)),
+    '--configuration', base.id, '--port', String(port), '--database-url-file', address, ...extra], { cwd: directory, stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '';
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { output += data; });
+  const ended = new Promise(done => child.once('exit', done));
+  try {
+    await waitFor(() => expect(output).toContain(`http://127.0.0.1:${port}`));
+    await check();
+  } finally { child.kill('SIGTERM'); await ended; }
+  return output;
+}
+
+it('a renewal receipt links to the public address of the real host', async () => {
+  for (const [port, storeOrigin] of [[4874, undefined], [4875, 'https://store.example.test']] as const) {
+    const { subscriptionId } = await buySubscription();
+    childOptions(undefined, storeOrigin);
+    await host(port, ['--worker'], async () => {
+      await waitFor(async () => expect(await charges(subscriptionId)).toEqual(once));
+      const { rows: [renewal] } = await owner.query(`SELECT o.id FROM public.commerce_orders o
+        JOIN public.subscription_renewal_operations op ON op.id=o.renewal_operation_id WHERE op.subscription_id=$1`, [subscriptionId]);
+      await waitFor(async () => {
+        const receipt = (await paidRecords()).find(record => record.orderId === `order_${renewal!.id}`);
+        expect(JSON.stringify(receipt).match(/https?:\/\/[^\s"\\]+/gu)).toEqual([`${storeOrigin ?? `http://127.0.0.1:${port}`}/account?sub=${subscriptionId}#subscriptions`]);
+      });
+    });
+  }
+}, 120_000);
 
 it('the real host does the work with --worker, and none without it', async () => {
   const { orderRef } = await buySubscription();
   const bought = await captured();
   childOptions('off');
-  const address = join(directory, 'database-url');
-  await writeFile(address, runtimeUrl, { mode: 0o600 });
-  const host = async (port: number, extra: string[], check: () => Promise<void>) => {
-    const child = spawn(process.execPath, [...process.execArgv, fileURLToPath(new URL('../../examples/neutral-store/host/server.ts', import.meta.url)),
-      '--configuration', base.id, '--port', String(port), '--database-url-file', address, ...extra], { cwd: directory, stdio: ['ignore', 'pipe', 'pipe'] });
-    let output = '';
-    for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { output += data; });
-    const ended = new Promise(done => child.once('exit', done));
-    try {
-      await waitFor(() => expect(output).toContain(`http://127.0.0.1:${port}`));
-      await check();
-    } finally { child.kill('SIGTERM'); await ended; }
-    return output;
-  };
   const silent = await host(4872, [], async () => { await settle(); });
   expect(silent).not.toContain('background work');
   expect(await captured()).toEqual(bought);
@@ -318,6 +322,6 @@ it('the real host does the work with --worker, and none without it', async () =>
     await waitFor(async () => expect(await paidMails()).toContain(`order_${orderRef}`));
     expect(await lockSession()).toHaveLength(1);
   });
-  expect(working).toContain('background work: {"job":"renewal","state":"disabled"}');
+  expect(working).toContain('background work: {"job":"renewal","state":"finished"}');
   await waitFor(async () => expect(await lockSession()).toEqual([]));
 }, 90_000);

@@ -14,7 +14,7 @@ async function change(pool: Pool, storeId: string, reference: string, at: string
     await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1||':'||$2,0))", [storeId, reference]);
     const { rows } = await db.query(`${exceptionSources}
       SELECT public.support_assignment_change($1,$2,p.witness,
-        CASE WHEN p.kind IN ('stock','hold','payment','activation','renewal_unconfirmed')
+        CASE WHEN p.kind IN ('stock','hold','payment','activation')
           OR (p.kind='refund' AND p.reference='refund:'||p.witness) THEN p.due END,
         $3,$4,$5,coalesce($6::timestamptz,clock_timestamp())) AS result
       FROM (SELECT 1) target LEFT JOIN projected p ON p.reference=$2`,
