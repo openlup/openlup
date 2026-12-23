@@ -5,11 +5,12 @@ export { set, range, contains, choices, maximum, type Numbers } from './policy.t
 
 // Mirror checkoutCommandSchemas.ts's private transport bounds for startup validation.
 export const MAX_CHECKOUT_LINE_QUANTITY = 99;
-const MAX_CHECKOUT_LINES = 50;
+export const MAX_CHECKOUT_LINES = 50;
 
 /** A store sells a purchase mode when at least one product permits it. */
 export const sellsMode = (config: { readonly offer: { readonly products: readonly { readonly permittedPurchaseModes: readonly string[] }[] } },
   mode: string) => config.offer.products.some(product => product.permittedPurchaseModes.includes(mode));
+export const soldModes = (config: Parameters<typeof sellsMode>[0]) => (['one_time', 'subscription'] as const).filter(mode => sellsMode(config, mode));
 
 export interface SubscriptionOffer {
   days: Numbers;
@@ -38,6 +39,47 @@ export function quantityChoices(offer: SubscriptionOffer, sku: string, days: num
 }
 export function admitsLine(offer: SubscriptionOffer, sku: string, days: number, quantity: number): boolean {
   return contains(offer.days,days) && Object.hasOwn(offer.bySku,sku) && offer.bySku[sku]!.some(rule => contains(rule.days,days) && contains(rule.quantities,quantity));
+}
+type CartLine = { sku: string; quantity: number };
+/**
+ * The smallest cart checkout accepts in a purchase mode: one product where possible, at the default cadence where
+ * possible. Only a minimum that no single product reaches takes several products. Undefined when no cart reaches it.
+ */
+export function minimumCart(
+  { products, minUnits, maxUnits, cadenceDays, defaultCadenceDays }: { readonly minUnits: number; readonly maxUnits: number;
+    readonly products: readonly { readonly sku: string; readonly permittedPurchaseModes: readonly string[] }[];
+    readonly cadenceDays: readonly number[]; readonly defaultCadenceDays: number },
+  classic: SubscriptionOffer | undefined, mode: 'one_time' | 'subscription',
+): { cadence: number | null; lines: readonly CartLine[] } | undefined {
+  const plan = mode === 'subscription' ? classic : undefined;
+  if (mode === 'subscription' && !plan) return;
+  const least = plan ? Math.max(minUnits, plan.checkoutMinimumBaseUnits ?? plan.minimumBaseUnits) : minUnits;
+  const most = Math.min(maxUnits, plan?.maximumUnits ?? Infinity);
+  const maximumLines = Math.min(MAX_CHECKOUT_LINES, plan?.maximumBaseLines ?? Infinity);
+  const skus = products.filter(product => product.permittedPurchaseModes.includes(mode)).map(product => product.sku);
+  const cadences = plan ? [...new Set([defaultCadenceDays, ...cadenceDays])].filter(days => contains(plan.checkoutDays ?? plan.days, days)) : [null];
+  const quantities = (sku: string, cadence: number | null, from: number, to: number) =>
+    Array.from({ length: Math.max(0, Math.min(to, MAX_CHECKOUT_LINE_QUANTITY) - from + 1) }, (_, index) => from + index)
+      .filter(quantity => cadence === null || admitsLine(plan!, sku, cadence, quantity));
+  for (const cadence of cadences) for (const sku of skus) {
+    const [quantity] = quantities(sku, cadence, least, most);
+    if (quantity !== undefined) return { cadence, lines: [{ sku, quantity }] };
+  }
+  if (least > Math.min(skus.length, maximumLines) * MAX_CHECKOUT_LINE_QUANTITY) return;
+  for (const cadence of cadences) {
+    // The fewest lines found for each number of units, one product at a time.
+    const carts = new Map<number, readonly CartLine[]>([[0, []]]);
+    for (const sku of skus) {
+      if (carts.has(least)) break;
+      const admitted = quantities(sku, cadence, 1, most);
+      for (const [units, lines] of [...carts]) for (const quantity of admitted) {
+        const total = units + quantity;
+        if (total <= most && lines.length < maximumLines && lines.length + 1 < (carts.get(total)?.length ?? Infinity)) carts.set(total, [...lines, { sku, quantity }]);
+      }
+    }
+    const reached = Math.min(...[...carts.keys()].filter(units => units >= least));
+    if (Number.isFinite(reached)) return { cadence, lines: carts.get(reached)! };
+  }
 }
 export function admitsTerms(offer: SubscriptionOffer, days: number,
   base: readonly { sku: string; qty: number }[], addons: readonly { sku: string; qty: number }[] = []): boolean {

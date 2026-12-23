@@ -17,8 +17,9 @@ import {
   assertRunnerIsolates, checkoutProofFile, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict,
   failedStorefrontVerdict, fixtureOutcomes, fixtureRecheck, fixtureScenarioSession, loadProofConfigurations, openStorefrontObserver, positiveStorefrontVerdict, proofOwnsCheckout, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, needsPurchaseProbe, postgresProofOutcomes, storefrontProofWidths,
   starterStorefrontCommands, starterStorefrontKeyHeader, startFixtureHost, storefrontBuildIdentity, storefrontRunnerOptions, storefrontTestTimeoutMs, summaryClientDigest, writeStorefrontVerdict,
-  type CheckoutCreate, type StorefrontProof,
+  storeScenario, type CheckoutCreate, type StorefrontProof,
 } from './storefront-proof-kit.ts';
+import { sellsMode } from '../shared/subscription-offer.ts';
 import { matchesClientPrefix, ownedAssetPrefix } from '../client-unit.mjs';
 import { fixtureScenarioAddress, fixtureStateList } from '../host/fixture-states.ts';
 import { clientBuildHeader } from '../host/client-builds.ts';
@@ -169,6 +170,7 @@ for (const mode of fixtureProject || externalTarget ? [] : ['one_time', 'subscri
   test(`storefront proof price parity ${mode}`, async ({ baseURL, playwright }, info) => {
     test.skip(info.project.name !== proof.configuration, `the storefront proof runs only in ${proof.configuration}`);
     const config = configurations[proof.configuration]!;
+    test.skip(!sellsMode(config, mode), `${proof.configuration} sells no ${mode} purchases`);
     test.skip(config.purchase.taxBasis === 'tax_exclusive', 'needs_provider: exclusive fixture tax is fictional and has no native destination-tax parity');
     const entry = proof.proofFile.routes?.selectionEntry?.[mode];
     expect(entry, `Set routes.selectionEntry.${mode} in the store proof file`).toBeDefined();
@@ -235,6 +237,7 @@ for (const mode of fixtureProject || externalTarget ? [] : ['one_time', 'subscri
 if (!fixtureProject && !externalTarget) test('storefront proof replays a historical checkout without a reviewed total', async ({ request, baseURL }, info) => {
   test.skip(info.project.name !== proof.configuration, `the storefront proof runs only in ${proof.configuration}`);
   const config = configurations[proof.configuration]!;
+  test.skip(!sellsMode(config, 'one_time'), `${proof.configuration} sells no one_time purchases`);
   const entry = proof.proofFile.routes?.selectionEntry?.one_time;
   expect(entry).toBeDefined();
   const selection = (await import('../shared/selection-entry.ts'))
@@ -614,12 +617,14 @@ function measureCheckout(page: Page, origin: string, matchesCreate: typeof start
   } };
 }
 
-for (const scenario of storefrontScenarios) {
+for (const catalogued of storefrontScenarios) {
   const widths = declaredWidths();
   for (const width of storefrontProofWidths(fixtureProject ? 'fixture_preview' : 'postgres_sandbox', widths)) {
-    test(`storefront proof ${scenario.id} at ${String(width)}`, async ({ page, baseURL }, info) => {
+    test(`storefront proof ${catalogued.id} at ${String(width)}`, async ({ page, baseURL }, info) => {
       const fixture = info.project.metadata.dataMode === 'fixture';
       test.skip(!fixture && (!widths.includes(width) || info.project.name !== proof.configuration), `The database proof uses the declared configuration and widths.`);
+      const scenario = storeScenario(catalogued, configurations[proof.configuration]) ?? catalogued;
+      test.skip(!storeScenario(catalogued, configurations[proof.configuration]), `${proof.configuration} sells no ${catalogued.purchaseMode} purchases`);
       test.setTimeout(storefrontTestTimeoutMs(scenario));
       await page.setViewportSize({ width, height: 900 });
       const tier = fixture ? 'fixture_preview' : 'postgres_sandbox';
@@ -668,6 +673,8 @@ for (const scenario of storefrontScenarios) {
         checkout?.close();
       });
       if (result.kind !== 'verdict') throw new Error('starter_storefront_run_stopped');
+      // A guest buys in every purchase mode: no scenario on the database may depend on an account session.
+      if (!fixture) expect((await page.context().cookies()).filter(cookie => cookie.name === 'starter_session'), 'the buyer stays a guest').toEqual([]);
       const observed = documentBuilds.values();
       const verdict = { ...result.verdict, ...(purchaseEvidence ? { purchaseEvidence } : {}), ...(checkout ? { checkoutCreates: checkout.creates } : {}), steps: result.verdict.steps.map(step => {
         if (step.path === null) return { ...step, clientBuild: null };
@@ -1846,8 +1853,8 @@ for (const condition of ['enabled', 'disabled', 'moving'] as const) {
     test.skip(info.project.metadata.dataMode !== 'fixture' || Boolean(proof.client), 'The planted offer runs against the managed fixture client.');
     const width = proof.proofFile.widths[0]!;
     await page.setViewportSize({ width, height: 900 });
-    const scenario = 'lost_response_reload';
-    const session = fixtureScenarioSession(page, baseURL!, scenario, proof.configuration);
+    const scenario = storeScenario(storefrontScenarios.find(item => item.id === 'lost_response_reload')!, configurations[proof.configuration])!;
+    const session = fixtureScenarioSession(page, baseURL!, scenario.id, proof.configuration);
     const offer = '[data-openlup-action="continue_payment"]';
     let planted = false;
     let clicks = 0;

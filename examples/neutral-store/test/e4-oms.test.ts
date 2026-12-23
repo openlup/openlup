@@ -7,6 +7,7 @@ import { type ActionContext } from '../host/bindings.ts';
 import { returnRequestCreateSchema } from '@openlup/platform/commerce';
 import { createCustomerSavedAddressRequestSchemas } from '@openlup/platform/shipping';
 import { customerAccountPolicy, savedAddressValidation } from '../owned/acquisition-policy.ts';
+import { demoSavedAddressValidation } from './fixtures/demo-store.ts';
 
 const context: ActionContext = { actor: { customerRef: null, operatorRef: 'verified-operator' },
   commandKey: 'hold-command-123456', config: Object.values(configurations)[0]! };
@@ -21,25 +22,39 @@ test('upgraded stores retain the merchant phone policy until they opt into marke
   }), selected);
 });
 
+const address = { kind: 'shipping', line1: '1 Example Lane', city: 'Example' };
+/** What the saved-address action does with an input: refuse it before storage, or reach the store. */
+async function savedAddress(config: ActionContext['config'], input: object) {
+  const ref = 'abcdefab-cdef-4abc-8def-abcdefabcdef';
+  const queries: string[] = [];
+  const pool = { query(sql: string | { text: string }) { queries.push(typeof sql === 'string' ? sql : sql.text); throw new Error('invalid_address_store'); } } as unknown as Pool;
+  const customer = { ...context, config, actor: { principalRef: ref, customerRef: ref, operatorRef: null } };
+  const result = await composeE4Capabilities(pool, async () => false)['account.addresses']!({ ...input, action: 'upsert' }, customer)
+    .catch((error: Error) => error.message);
+  return { result, queries };
+}
+
+test('the demo address format normalizes a saved address and refuses other formats', () => {
+  const schema = createCustomerSavedAddressRequestSchemas(demoSavedAddressValidation('ZZ')).customerAddressUpsertRequestSchema;
+  const input = { ...address, idempotencyKey: context.commandKey, postalCode: ' ab 1234 ', contactPhone: '1234 5678' };
+  assert.deepEqual(schema.safeParse(input), { success: true, data: { ...input, country: 'ZZ', postalCode: 'AB1234',
+    contactPhone: '+99912345678', recipientName: null, companyName: null, taxId: null } });
+  assert.equal(schema.safeParse({ ...input, contactPhone: '+99912345678' }).success, true);
+  for (const invalid of [{ postalCode: '12345' }, { contactPhone: '500100100' }]) assert.equal(schema.safeParse({ ...input, ...invalid }).success, false);
+});
+
 for (const config of Object.values(configurations)) {
-  test(`${config.id}: owned local saved-address format accepts and refuses before storage`, async () => {
+  test(`${config.id}: a saved address reaches storage only in the format of the owned policy`, async () => {
     const schema = createCustomerSavedAddressRequestSchemas(savedAddressValidation(config.market.country)).customerAddressUpsertRequestSchema;
-    const input = { kind: 'shipping', line1: '1 Example Lane', city: 'Example', postalCode: ' ab 1234 ', contactPhone: '1234 5678' };
-    assert.deepEqual(schema.safeParse({ ...input, idempotencyKey: context.commandKey }), { success: true, data: {
-      ...input, idempotencyKey: context.commandKey, country: config.market.country, postalCode: 'AB1234', contactPhone: '+99912345678',
-      recipientName: null, companyName: null, taxId: null,
-    } });
-    assert.equal(schema.safeParse({ ...input, idempotencyKey: context.commandKey, contactPhone: '+99912345678' }).success, true);
-    const ref = 'abcdefab-cdef-4abc-8def-abcdefabcdef';
-    const customer = { ...context, config, actor: { principalRef: ref, customerRef: ref, operatorRef: null } };
-    let queries = 0;
-    const pool = { query() { queries++; throw new Error('invalid_address_store'); } } as unknown as Pool;
-    const action = composeE4Capabilities(pool, async () => false)['account.addresses']!;
-    for (const invalid of [{ postalCode: '12345' }, { contactPhone: '500100100' }]) {
-      assert.equal(schema.safeParse({ ...input, idempotencyKey: context.commandKey, ...invalid }).success, false);
-      assert.deepEqual(await action({ ...input, ...invalid, action: 'upsert' }, customer), { ok: false, code: 'starter_input_invalid' });
+    const postalCodes = [' ab 1234 ', '12345', '00-950', 'SW1A 1AA', '1234 AB'], phones = ['1234 5678', '500100100', '2025550143', '+12025550143'];
+    for (const postalCode of [...postalCodes, '', ' ', '\u2603']) for (const contactPhone of [...phones, '\u2603']) {
+      const input = { ...address, postalCode, contactPhone };
+      const accepted = schema.safeParse({ ...input, idempotencyKey: context.commandKey }).success;
+      if (!postalCode.trim() || postalCode === '\u2603' || contactPhone === '\u2603') assert.equal(accepted, false, JSON.stringify(input));
+      const { result, queries } = await savedAddress(config, input);
+      if (accepted) assert.match(queries.join(), /customer_saved_address_upsert_atomic/u, JSON.stringify(input));
+      else assert.deepEqual({ result, queries }, { result: { ok: false, code: 'starter_input_invalid' }, queries: [] }, JSON.stringify(input));
     }
-    assert.equal(queries, 0);
   });
 }
 

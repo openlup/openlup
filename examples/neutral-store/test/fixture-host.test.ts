@@ -30,12 +30,12 @@ import { fixtureBuildInputDigest, fixtureBuildOutputsPresent } from '../host/cli
 import { admitApplicationClient } from '../client-unit.mjs';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
-import { parseHostArguments, type StoreConfig } from '../shared/config.ts';
+import { assertConfig, parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import { configureBox, pick } from '../templates/configure-box.ts';
 import { addBundle, addProduct, bundleSlots } from '../shared/cart-draft.ts';
 import { emptyCart, parseCheckoutCart, validateCheckoutCart } from '../shared/offer.ts';
 import { checkQuoteResponseParity, parseSelectionEntry } from '../shared/selection-entry.ts';
-import { range, set } from '../shared/subscription-offer.ts';
+import { range, sellsMode, set } from '../shared/subscription-offer.ts';
 import { checkoutCompletionUrl, resolveRoute } from '../shared/routes.ts';
 import { checkoutQuoteReview, isOperationValue, operationTypes, type OperationInput, type TypedOperation } from '../shared/operation-types.ts';
 import { act } from '../shared/transport.ts';
@@ -264,7 +264,9 @@ test('every owned proof configuration opens the fixture states and quotes its se
     const host = await start(t, fixtureArgs, undefined, undefined, id);
     for (const state of storefrontFixtureStates) {
       const response = await host.get(`/api/fixtures/state/${state.id}`);
-      const unavailable = state.id === 'checkout.tax_added' && store.purchase.taxBasis !== 'tax_exclusive';
+      const unavailable = state.id === 'checkout.tax_added' ? store.purchase.taxBasis !== 'tax_exclusive'
+        : ['cart.disclosures_and_consent', 'cart.sign_in_before_recurring_assent', 'cart.mode_switch_conflict'].includes(state.id)
+          && !sellsMode(store, 'subscription');
       assert.equal(response.status, unavailable ? 409 : 303, state.id);
     }
     const { cookie } = await host.open('/');
@@ -277,6 +279,84 @@ test('every owned proof configuration opens the fixture states and quotes its se
       assert.equal(quoted.value.expectedTotal.currency, store.market.currency);
     }
   });
+});
+
+/** The demo store with every product limited to one purchase mode, and the proof file that lists only that mode. */
+function singleModeStore(mode: 'one_time' | 'subscription') {
+  const store = structuredClone(config);
+  for (const product of store.offer.products) Object.assign(product, { permittedPurchaseModes: [mode] });
+  const { selectionEntry, ...others } = demoStorefrontProof.routes!;
+  const directory = mkdtempSync(join(tmpdir(), 'openlup-single-mode-'));
+  const file = pathToFileURL(join(directory, 'storefront-proof.json'));
+  writeFileSync(file, JSON.stringify({ ...demoStorefrontProof, configurations: [store.id], routes: { ...others, selectionEntry: { [mode]: selectionEntry![mode] } } }));
+  return { store, file, remove: () => rmSync(directory, { recursive: true, force: true }) };
+}
+
+test('a store that sells one purchase mode opens every fixture scenario it can sell and names why the others are refused', async t => {
+  for (const mode of ['subscription', 'one_time'] as const) await t.test(mode, async t => {
+    const { store, file, remove } = singleModeStore(mode);
+    t.after(remove);
+    const server = createApplication(undefined, store, 0, { dataMode: 'fixture', fixture: await createFixtureHost(store, undefined, file) });
+    t.after(() => server.close());
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    for (const scenario of storefrontScenarios) {
+      const response: Response = await fetch(`http://127.0.0.1:${address.port}/api/fixtures/scenario/${scenario.id}`, { redirect: 'manual' });
+      if (mode === 'one_time' && scenario.purchaseMode === 'subscription') {
+        assert.equal(response.status, 409, scenario.id);
+        const refusal = await response.json();
+        assert.equal(refusal.code, 'starter_fixture_selection_entry_required');
+        assert.match(refusal.observed, /needs a subscription, and .+ sells none/u);
+      } else {
+        assert.equal(response.status, 303, scenario.id);
+        assert.match(response.headers.get('location')!, new RegExp(`mode=${mode}(?:&|$)`, 'u'), scenario.id);
+      }
+    }
+  });
+});
+
+test('a mixed store opens the subscription cart states with its subscription entry and the others with its one-time entry', async t => {
+  const host = await start(t, fixtureArgs);
+  for (const [state, mode] of [['cart.disclosures_and_consent', 'subscription'], ['cart.sign_in_before_recurring_assent', 'subscription'],
+    ['cart.mode_switch_conflict', 'subscription'], ['cart.with_selection', 'one_time']] as const) {
+    const response = await fetch(`${host.origin}/api/fixtures/state/${state}`, { redirect: 'manual' });
+    assert.equal(response.status, 303, await response.text());
+    assert.match(response.headers.get('location') ?? '', new RegExp(`mode=${mode}(?:&|$)`, 'u'), state);
+  }
+});
+
+test('the preview of a store with delivery alignment lists its configured products', async t => {
+  const host = await start(t, fixtureArgs, undefined, owned => { owned.purchase.deliveryAlignment = 'auto_align'; });
+  // The buyer pages show no product until this action answers.
+  const response = await fetch(`${host.origin}/api/actions/storefront.catalogue`, { method: 'POST',
+    headers: { origin: host.origin, 'content-type': 'application/json', 'x-starter-request': '1', 'idempotency-key': randomUUID() }, body: '{}' });
+  const answer = await response.json();
+  assert.equal(answer.ok, true, JSON.stringify(answer));
+  assert.deepEqual(answer.value.products.map(({ sku }: { sku: string }) => sku), config.offer.products.map(({ sku }) => sku));
+});
+
+test('the preview refuses a minimum that no cart of the configured products reaches, and no store that can sell', async t => {
+  const { store, file, remove } = singleModeStore('one_time');
+  t.after(remove);
+  const [first, second] = store.offer.products;
+  Object.assign(store.offer, { minUnits: 100, maxUnits: 100, bundleOffers: undefined, products: [first] });
+  store.purchase.stock.quantities = { [first!.sku]: 100 };
+  assert.doesNotThrow(() => assertConfig(store), 'a published catalogue can hold more products, so startup does not judge');
+  await assert.rejects(() => createFixtureHost(store, undefined, file),
+    /starter_fixture_minimum_unreachable\nObserved: .+\nCause: .+\nFix: .+offer\.minUnits.+\nRecheck: .+/u);
+  store.offer.products = [first!, second!];
+  await assert.doesNotReject(() => createFixtureHost(store, undefined, file), 'two products reach 100 units together');
+  // One line holds at most 99 units, so only a cart with both modes reaches 100 units of one product.
+  store.offer.products = [{ ...first!, permittedPurchaseModes: ['one_time', 'subscription'] }];
+  store.quote.acquisition.enabled = false;
+  store.offer.purchaseSelectionVersion = 2;
+  const cart = validateCheckoutCart(store, { schemaVersion: 2, configuration: store.id,
+    subscription: { offerVersion: 'classic', cadenceDays: store.offer.defaultCadenceDays },
+    lines: (['subscription', 'one_time'] as const).map(mode => ({ lineKey: mode, mode, sku: first!.sku, quantity: 50 })) });
+  assert.equal(cart.ok, true, JSON.stringify(cart));
+  await assert.doesNotReject(() => createFixtureHost(store, undefined, file));
 });
 
 test('demo journey: fixture addresses select isolated scripts and reopen clears the old session', async t => {
