@@ -86,27 +86,48 @@ export async function runWorker(input: {
   }
 }
 
+type Result<Run extends (...args: never[]) => Promise<unknown>> = Awaited<ReturnType<Run>>;
+
+/** What the panel and the log say about one finished pass, from the result of the same command. */
+export const jobOutcome = {
+  renewal(result: Result<typeof import('./scheduled-renewal.ts').runScheduledRenewal>): Outcome {
+    const renewals = result.diagnostics?.state;
+    if (renewals === 'refused') return outcome('failed', publicCode('code' in result ? result.code : undefined));
+    if (renewals === 'row_failure') return outcome('partial', 'renewal_row_error');
+    if ('emailIssue' in result.paidMail && result.paidMail.emailIssue) return outcome('partial', 'order_mail_unavailable');
+    if (result.paidMail.failures > 0) return outcome('partial', 'order_mail_failed');
+    if (result.taxPosting?.unposted.length) return outcome('partial', 'tax_posting_pending');
+    return outcome(renewals === 'busy' || renewals === 'disabled' ? renewals : 'done');
+  },
+  care(result: Result<typeof import('./scheduled-renewal.ts').runScheduledCare>): Outcome {
+    if ('kind' in result) return outcome(result.code === 'busy' ? 'busy' : 'disabled');
+    if (result.emailIssue) return outcome('partial', 'notice_mail_unavailable');
+    return result.autoResume.failed || result.messages.failed || result.retention.failed
+      ? outcome('partial', 'care_item_failed') : outcome('done');
+  },
+  recovery(result: Result<typeof import('./paid-mail.ts').runCheckoutRecovery>, mailUnavailable: boolean): Outcome {
+    const { enqueued } = result;
+    if ('skipped' in enqueued && enqueued.skipped) {
+      if (enqueued.reason === 'lease_active') return outcome('busy');
+      return ['checkout_recovery_disabled', 'job_disabled'].includes(enqueued.reason ?? '')
+        ? outcome('disabled') : outcome('failed', 'checkout_recovery_not_claimed');
+    }
+    if (!('delivered' in result) || !result.delivered) return outcome('failed', 'checkout_recovery_enqueue_failed');
+    if (mailUnavailable) return outcome('partial', 'checkout_mail_unavailable');
+    return result.delivered.failures > 0 ? outcome('partial', 'checkout_mail_failed') : outcome('done');
+  },
+};
+
 /** The same jobs as the `renewal`, `care` and `checkout-recovery` commands. */
 export function storeWorkerJobs(connectionString: string, config: StoreConfig, publicOrigin: string): WorkerJob[] {
   return [
     { name: 'renewal', everySeconds: config.renewal.cadenceSeconds, async run() {
       const { runScheduledRenewal } = await import('./scheduled-renewal.ts');
-      const result = await runScheduledRenewal(connectionString, config, { diagnostics: true, publicOrigin, email: { env } });
-      const renewals = result.diagnostics?.state;
-      if (renewals === 'refused') return outcome('failed', publicCode('code' in result ? result.code : undefined));
-      if (renewals === 'row_failure') return outcome('partial', 'renewal_row_error');
-      if ('emailIssue' in result.paidMail && result.paidMail.emailIssue) return outcome('partial', 'order_mail_unavailable');
-      if (result.paidMail.failures > 0) return outcome('partial', 'order_mail_failed');
-      if (result.taxPosting?.unposted.length) return outcome('partial', 'tax_posting_pending');
-      return outcome(renewals === 'busy' || renewals === 'disabled' ? renewals : 'done');
+      return jobOutcome.renewal(await runScheduledRenewal(connectionString, config, { diagnostics: true, publicOrigin, email: { env } }));
     } },
     { name: 'care', everySeconds: 300, async run() {
       const { runScheduledCare } = await import('./scheduled-renewal.ts');
-      const result = await runScheduledCare(connectionString, config, { publicOrigin, email: { env } });
-      if ('kind' in result) return outcome(result.code === 'busy' ? 'busy' : 'disabled');
-      if (result.emailIssue) return outcome('partial', 'notice_mail_unavailable');
-      return result.autoResume.failed || result.messages.failed || result.retention.failed
-        ? outcome('partial', 'care_item_failed') : outcome('done');
+      return jobOutcome.care(await runScheduledCare(connectionString, config, { publicOrigin, email: { env } }));
     } },
     { name: 'checkout-recovery', everySeconds: 300, async run() {
       const { runCheckoutRecovery } = await import('./paid-mail.ts');
@@ -114,16 +135,7 @@ export function storeWorkerJobs(connectionString: string, config: StoreConfig, p
       const pool = new pg.Pool({ connectionString });
       try {
         const delivery = await composeStoreEmail(connectionString, pool, { env });
-        const result = await runCheckoutRecovery({ executor: pool, config, publicOrigin, delivery });
-        const { enqueued } = result;
-        if ('skipped' in enqueued && enqueued.skipped) {
-          if (enqueued.reason === 'lease_active') return outcome('busy');
-          return ['checkout_recovery_disabled', 'job_disabled'].includes(enqueued.reason ?? '')
-            ? outcome('disabled') : outcome('failed', 'checkout_recovery_not_claimed');
-        }
-        if (!('delivered' in result) || !result.delivered) return outcome('failed', 'checkout_recovery_enqueue_failed');
-        if (delivery.issue) return outcome('partial', 'checkout_mail_unavailable');
-        return result.delivered.failures > 0 ? outcome('partial', 'checkout_mail_failed') : outcome('done');
+        return jobOutcome.recovery(await runCheckoutRecovery({ executor: pool, config, publicOrigin, delivery }), !!delivery.issue);
       } finally { await pool.end(); }
     } },
   ];

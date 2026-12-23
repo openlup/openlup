@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { backgroundNotices, noBackgroundWork, sellsSubscriptions, superviseWorker, type BackgroundWork,
   type WorkerMessage } from '../host/background-work.ts';
-import { runWorker, type WorkerJob } from '../host/worker.ts';
+import { jobOutcome, runWorker, type WorkerJob } from '../host/worker.ts';
 import { configurations } from '../owned/store.config.ts';
 import { parseHostArguments, type StoreConfig } from '../shared/config.ts';
 
@@ -194,4 +194,37 @@ test('a worker that cannot go on prints one line with a code, and no address, me
     assert.deepEqual(realWorker('postgresql://127.0.0.1:1/store', `process.once('message', () => { setImmediate(() => { ${raise}; }); });`),
       { status: 1, stderr: '', stdout: line });
   }
+});
+
+test('each command result has one state and code, and a pass that left work undone is never reported as done', () => {
+  const mail = { failures: 0 }, clean = { failed: 0 }, ready = { ok: true };
+  const care = { autoResume: clean, messages: clean, retention: clean };
+  const cases: [keyof typeof jobOutcome, object, string, string?, boolean?][] = [
+    ['renewal', { diagnostics: { state: 'completed' }, paidMail: mail }, 'done'],
+    ['renewal', { diagnostics: { state: 'busy' }, paidMail: mail }, 'busy'],
+    ['renewal', { diagnostics: { state: 'disabled' }, paidMail: mail }, 'disabled'],
+    ['renewal', { diagnostics: { state: 'refused' }, code: 'starter_example_code', paidMail: mail }, 'failed', 'starter_example_code'],
+    ['renewal', { diagnostics: { state: 'refused' }, code: 'private text', paidMail: mail }, 'failed', 'starter_worker_job_failed'],
+    ['renewal', { diagnostics: { state: 'row_failure' }, paidMail: mail }, 'partial', 'renewal_row_error'],
+    ['renewal', { diagnostics: { state: 'disabled' }, paidMail: { ...mail, emailIssue: 'example' } }, 'partial', 'order_mail_unavailable'],
+    ['renewal', { diagnostics: { state: 'completed' }, paidMail: { failures: 1 } }, 'partial', 'order_mail_failed'],
+    ['renewal', { diagnostics: { state: 'completed' }, paidMail: mail, taxPosting: { unposted: [{}] } }, 'partial', 'tax_posting_pending'],
+    ['care', care, 'done'],
+    ['care', { kind: 'refused', code: 'busy' }, 'busy'],
+    ['care', { kind: 'refused', code: 'disabled' }, 'disabled'],
+    ['care', { ...care, emailIssue: 'example' }, 'partial', 'notice_mail_unavailable'],
+    ...(['autoResume', 'messages', 'retention'] as const).map(part =>
+      ['care', { ...care, [part]: { failed: 1 } }, 'partial', 'care_item_failed'] as [keyof typeof jobOutcome, object, string, string]),
+    ['recovery', { enqueued: ready, delivered: mail }, 'done'],
+    ['recovery', { enqueued: { ...ready, skipped: true, reason: 'lease_active' } }, 'busy'],
+    ['recovery', { enqueued: { ...ready, skipped: true, reason: 'checkout_recovery_disabled' } }, 'disabled'],
+    ['recovery', { enqueued: { ...ready, skipped: true, reason: 'job_disabled' } }, 'disabled'],
+    ['recovery', { enqueued: { ...ready, skipped: true, reason: 'other' } }, 'failed', 'checkout_recovery_not_claimed'],
+    ['recovery', { enqueued: { ok: false } }, 'failed', 'checkout_recovery_enqueue_failed'],
+    ['recovery', { enqueued: ready, delivered: mail }, 'partial', 'checkout_mail_unavailable', true],
+    ['recovery', { enqueued: ready, delivered: { failures: 1 } }, 'partial', 'checkout_mail_failed'],
+  ];
+  for (const [job, result, state, code, mailUnavailable = false] of cases)
+    assert.deepEqual((jobOutcome[job] as (value: unknown, unavailable: boolean) => unknown)(result, mailUnavailable),
+      { state, ...(code ? { code } : {}) }, JSON.stringify([job, result]));
 });
