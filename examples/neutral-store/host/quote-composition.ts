@@ -361,6 +361,8 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         actor: context.actor,
         requestIdentity,
         atTime,
+        // The adapter and the posting after payment use the application clock and refuse a later tax date.
+        taxTime: explicitTime ?? new Date(Math.min(Date.parse(atTime), Date.now())).toISOString(),
         offerContext,
         requireDestination: options?.requireDestination === true,
       });

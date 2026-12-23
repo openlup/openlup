@@ -8,6 +8,9 @@ priced product could not be bought. An ended or not yet started automatic
 discount could be charged. A subscription change could keep a price that was
 not in effect.
 
+The tax date of a new quote is the earlier of the database and application
+times, so tax can be posted after payment when the application clock is behind.
+
 Accept the managed host files together. No installed policy change is required.
 A quote now fails when PostgreSQL cannot return its time. Subscription changes
 saved while the clocks differed keep their stored price. Review them if a

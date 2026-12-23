@@ -77,7 +77,8 @@ Call the resulting port's `resolvePrice` with the variant, region, currency,
 channel, purchase mode and optional `atTime`. Without `atTime`, resolution uses
 the application clock. PostgreSQL judges the purchase by its own clock. For a
 quote that a buyer can accept, read `clock_timestamp()` once and pass that value
-as `atTime`, or as `now` to `createDbBackedCommerceQuotePort`.
+as `atTime`. The `now` option of `createDbBackedCommerceQuotePort` is a function,
+for example `now: () => value`.
 
 The read scope shares raw histories and batches entry reads. Allocate it once
 per request and discard it afterwards: it retains successful and failed reads,

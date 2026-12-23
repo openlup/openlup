@@ -1199,12 +1199,14 @@ export async function executeUsExclusiveQuote(input: {
   actor: { customerRef: string | null; principalRef?: string };
   requestIdentity: string;
   atTime: string;
+  /** Tax instant, when it differs from the quote time. */
+  taxTime?: string;
   offerContext?: Record<string, unknown> | undefined;
   requireDestination?: boolean;
   resolvePromotions?: (subtotal: number, extra?: { sku: string; amountMinor: number }) =>
     Promise<QuoteShippingPromotionResult & { definitionDigest?: string }>;
 }): Promise<ExclusiveQuoteSnapshot> {
-  const { bindings, db, config, cart, products, payload, actor, requestIdentity, atTime, offerContext, requireDestination = false } = input;
+  const { bindings, db, config, cart, products, payload, actor, requestIdentity, atTime, taxTime = atTime, offerContext, requireDestination = false } = input;
   const cfg: StarterExclusiveTaxConfig | undefined = config.purchase.taxExclusive;
   if (!cfg) throw new Error('starter_quote_unavailable');
   if (cart.mode !== 'one_time' && cart.mode !== 'subscription') throw new Error('purchase_mode_unavailable');
@@ -1528,10 +1530,10 @@ export async function executeUsExclusiveQuote(input: {
     },
   };
 
-  // Whole-second UTC taxDate required by tax adapter; quoteCutoff strictly later.
-  const nowMs = Math.floor(Date.parse(atTime) / 1000) * 1000;
-  const taxDate = new Date(nowMs).toISOString();
-  const quoteCutoff = new Date(nowMs + 20 * 60_000).toISOString();
+  // Whole-second UTC instants required by the tax adapter. PostgreSQL judges the cutoff.
+  const wholeSecond = (at: string) => Math.floor(Date.parse(at) / 1000) * 1000;
+  const taxDate = new Date(wholeSecond(taxTime)).toISOString();
+  const quoteCutoff = new Date(wholeSecond(atTime) + 20 * 60_000).toISOString();
 
   const recipientName = `${String(payload.firstName ?? 'Guest').trim() || 'Guest'} ${String(payload.lastName ?? 'Customer').trim() || 'Customer'}`.trim();
   const contactPhone = String(payload.phone ?? '+12125550100').trim() || '+12125550100';

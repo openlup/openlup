@@ -11,7 +11,8 @@ import { pathToFileURL } from 'node:url';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type * as Identity from '@openlup/platform/identity';
-import type { TaxReverseRequestV1 } from '@openlup/platform/tax/contracts';
+import type { TaxCommitRequestV1, TaxReverseRequestV1 } from '@openlup/platform/tax/contracts';
+import type { StripeTaxAdapterOptions, StripeTaxCaptureBinding } from '@openlup/platform/tax/stripe';
 import type * as Migrations from '@openlup/platform/migrations';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
@@ -1503,6 +1504,79 @@ describe.sequential('binds a mixed test card capture to its original card and re
   it('fences a group before its method receipt', () => exerciseCard('fence'), 120_000);
   it('renews choice boxes alone and in groups', () => exerciseCard('boxes'), 120_000);
 });
+
+it('posts the tax of a paid subscription through Stripe when the application clock differs from the database', async () => {
+  const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
+  const { composeNativeBindings } = await installed('host/native-composition.ts');
+  const { dispatchAction } = await installed('host/bindings.ts');
+  const { buildUsTaxMarketPack, createDeterministicUsTaxClient, createUsTaxLifecycleBridge } = await installed('host/us-exclusive-tax.ts');
+  const { ownedPaymentAdapters: [paymentAdapter] } = await installed('owned/payment-rail.ts');
+  const { createStripeTaxAdapter, makeStripeTaxRequestDigest } =
+    createRequire(join(app, 'package.json'))('@openlup/platform/tax/stripe') as typeof import('@openlup/platform/tax/stripe');
+  const config = buildUsConfiguration();
+  const connection = new URL(runtimeUrl);
+  connection.password = 'synthetic-conformance';
+  const actor = { customerRef: null, operatorRef: null, requesterKey: 'c'.repeat(64), requestOrigin: baseURL };
+  const now = () => new Date();
+  // One provider account. It never repeats a calculation ID.
+  const client = createDeterministicUsTaxClient({ accountRef: ownAccountRef, mode: 'test' }, undefined, now);
+  const observed: unknown[] = [];
+  for (const [clock, seconds] of [['behind', -120], ['ahead', 120]] as const) {
+    // The adapter reads the bridge's accepted quotes and the captures that the webhook reserves.
+    const reservations = new Map<string, NonNullable<ReturnType<StripeTaxAdapterOptions['effects']['commit']>>>();
+    const lifecycle = createUsTaxLifecycleBridge({ config, now, adapter: createStripeTaxAdapter({
+      installationRef: config.purchase.taxExclusive!.installationRef, marketPack: buildUsTaxMarketPack(config), now,
+      client,
+      effects: {
+        accepted: ref => lifecycle.getAcceptedByEvidenceDigest(ref.evidenceDigest),
+        commit: ref => reservations.get(ref), reverse: () => undefined, findTransactionIdByReference: () => undefined,
+      },
+    }) });
+    const taxLifecycle = { ...lifecycle, reserveCommit(request: TaxCommitRequestV1, capture: StripeTaxCaptureBinding, before: string) {
+      reservations.set(request.transactionRef, { capture, send: { kind: 'ready', before },
+        requestDigest: makeStripeTaxRequestDigest({ operation: 'commit', request, capture }) });
+    } };
+    const input = {
+      configuration: config.id, locale: 'en', acquisitionCapability: ACQUISITION_TERMS_CAPABILITY,
+      country: 'US', subdivisionCode: 'CA', email: `clock-${clock}@example.test`, phone: '4155550123',
+      firstName: 'Example', lastName: 'Buyer', line1: '1 Market Street', city: 'San Francisco', postalCode: '94105',
+      termsAccepted: true, termsRevision: config.legal.revision,
+      cart: { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays,
+        lines: [{ sku: config.offer.products[0]!.sku, quantity: 2 }] },
+    };
+    const commandKey = randomUUID(), started = Date.now();
+    // Move only the application clock. PostgreSQL and the payment provider keep the real time.
+    vi.useFakeTimers({ toFake: ['Date'], now: started + seconds * 1000 });
+    const bindings = await composeNativeBindings(connection.href, { secureCookies: false, originFor: () => null },
+      config, { current: randomUUID() }, undefined, { taxLifecycle, paymentAdapter, paymentRailMode: 'test' });
+    const call = (operation: string, payload: object) => dispatchAction(bindings, operation, payload, { actor, commandKey, config });
+    try {
+      const quote = await call('offer.validate', input);
+      expect(quote, quote.code).toMatchObject({ ok: true });
+      const { expectedTotal, quoteAcceptance, renewalNotice: { disclosureVersion, renderedDisclosure } } = quote.value;
+      const made = await call('checkout.create', { ...input, expectedTotal, quoteAcceptance, disclosureVersion, renderedDisclosure });
+      expect(made, made.code).toMatchObject({ ok: true });
+      const { rows: [attempt] } = await installer!.query(`SELECT i.id, pa.provider_attempt_id FROM public.commerce_settlement_intents i
+        JOIN public.payment_provider_attempts pa ON pa.settlement_intent_id=i.id WHERE i.order_id=$1`, [made.value.orderRef]);
+      vi.setSystemTime(started + (seconds + 30) * 1000);
+      const { rawBody, signature } = signGatewayWebhook({ id: `evt_clock_${clock}`, type: 'payment.succeeded',
+        createdAt: new Date(started).toISOString(), providerPaymentRef: attempt.provider_attempt_id, intentRef: attempt.id,
+        amountMinor: expectedTotal.amountMinor, currency: 'USD', customerRef: `cus_clock_${clock}`,
+        paymentMethodRef: `pm_clock_${clock}`, setupFutureUsage: 'off_session' });
+      const paid = await bindings.paymentWebhook.receive({ rawBody, receivedAt: new Date().toISOString(),
+        headers: { 'x-card-gateway-signature': signature } });
+      const { rows: [order] } = await installer!.query(`SELECT o.status, t.status AS tax,
+        EXISTS (SELECT 1 FROM public.subscription_activations a WHERE a.order_id=o.id) AS active
+        FROM public.commerce_orders o LEFT JOIN public.tax_transactions t ON t.order_id=o.id WHERE o.id=$1`, [made.value.orderRef]);
+      observed.push([clock, paid.status, order]);
+    } finally {
+      await bindings.close();
+      vi.useRealTimers();
+    }
+  }
+  const posted = { status: 'paid', tax: 'committed', active: true };
+  expect(observed).toEqual([['behind', 200, posted], ['ahead', 200, posted]]);
+}, 120_000);
 
 async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
   const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
