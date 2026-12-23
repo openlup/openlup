@@ -445,3 +445,33 @@ it.each(lifecycleProfiles.flatMap(profile => [
     expect(dispatch).not.toHaveBeenCalled();
   } finally { await h.close(); }
 }, witnessTimeout);
+
+it.each(['arrival', 'release'] as const)('a renewal claimed while its paid order had no parcel is charged exactly once after %s', async exit => {
+  const f = await seed();
+  await h.pool.query('DELETE FROM public.fulfillment_shipments WHERE id=$1', [f.shipment]);
+  await h.pool.query("SELECT public.subscription_delivery_alignment_set_mode('auto_align')");
+  const db = await h.pool.connect();
+  try {
+    const r = runtime(db);
+    const due = async (asOf: string) => (await r.store.listDue(100, asOf)).find(item => item.subscriptionId === f.subscription);
+    const held = await runOneAutomaticSubscriptionRenewal(r.deps, (await due(NOW))!, NOW);
+    expect(held).toMatchObject({ status: 'deferred', reason: 'delivery_alignment_manual_review' });
+    const claim = (await r.store.readRenewal(held.identityKey))!;
+    expect(claim).toMatchObject({ state: 'claimed', cycleId: null });
+    if (exit === 'arrival') {
+      await db.query("INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,create_idempotency_key) VALUES($1::uuid,$2,'fixture-port','3pl',$1::text)", [f.shipment, f.order]);
+      expect(await arrival(f.shipment)).toMatchObject({ disposition: 'aligned' });
+    } else {
+      await db.query(`SELECT public.subscription_delivery_alignment_resolve_case(id,'operator_confirmed','the order cannot be sent')
+        FROM public.subscription_delivery_alignment_cases WHERE predecessor_order_id=$1`, [f.order]);
+    }
+    const later = new Date(new Date(claim.leaseExpiresAt!).getTime() + 1).toISOString();
+    const offered = (await due(later))!;
+    expect(new Date(offered.scheduledAt).toISOString()).toBe(exit === 'arrival' ? '2026-10-02T12:00:00.000Z' : AT);
+    expect(await runOneAutomaticSubscriptionRenewal(r.deps, offered, later)).toMatchObject({ status: 'awaiting_provider' });
+    expect(await runOneAutomaticSubscriptionRenewal(r.deps, offered, later)).not.toMatchObject({ status: 'deferred' });
+    expect(r.execute).toHaveBeenCalledTimes(1);
+    expect((await db.query("SELECT scheduled_at FROM public.subscription_cycles WHERE subscription_id=$1 AND status='payment_pending'", [f.subscription])).rows)
+      .toEqual([{ scheduled_at: new Date(offered.scheduledAt) }]);
+  } finally { db.release(); }
+});

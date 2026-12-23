@@ -2634,6 +2634,14 @@ function has its own before/after pin; no table or capture/restore membership is
 added. The [fulfillment recipe](../../packages/core/docs/guide/how-to/build/fulfillment.md#bind-replacement-and-customer-alignment)
 owns host composition.
 
+`20261219231824_alignment_missing_parcel_exit.sql` replaces the delivery trigger
+function and renewal admission, with the same invoker rights and search path. A
+case without a shipment and with a known cycle number becomes `protected` when
+a parcel of its order arrives, inside the existing subscription lock. Unknown
+history, dunning and existing successor artifacts keep manual review. Admission
+now reads a settled case back when the order has no parcel. The service role can
+execute `subscription_delivery_alignment_resolve_case`.
+
 ## Native offer-policy inputs
 
 The native `20261122170000_offer_policy_readiness_inputs` unit supplies unbound

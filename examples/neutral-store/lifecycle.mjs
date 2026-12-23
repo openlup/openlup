@@ -79,6 +79,9 @@ function physicalReport({ code, path, observed, cause, fix, recheck, subject }) 
   const safeSubject = subject.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char => `\\u{${char.codePointAt(0).toString(16)}}`);
   return installationReport(refusal(code, path, observed, cause, fix, recheck)) + `Subject: ${safeSubject}\n`;
 }
+function guidedReport({ code, guidance }) {
+  return `${code}\nPath: ${guidance.path}\nFix: ${guidance.fix}\n`;
+}
 function commandRefusal(error, stage, allowLegacy = false) {
   const known = installationFinding(error) ?? physicalFinding(error);
   if (typeof error?.causeText === 'string' && starterGuidance(error.code))
@@ -533,11 +536,11 @@ if (command === 'refusals') {
   let final, handoff, unlock, unlockProject, dataVolume;
   try {
     const selected = lifecycleOptions(args);
-    const { assertConfig, isConfigurationId, parseStarterPort } = await import('./shared/config.ts');
+    const { assertConfig, assertConfigurationId, parseStarterPort } = await import('./shared/config.ts');
     stage = '/configuration';
     const owner = await import('./owned/store.config.ts');
     const config = ownedConfiguration(owner, selected);
-    if (json && !isConfigurationId(config.id)) throw starterDiagnostic('starter_configuration_invalid');
+    if (json) assertConfigurationId(config.id);
     configuration = config.id;
     assertConfig(config);
     stage = '/arguments';
@@ -645,9 +648,8 @@ if (command === 'refusals') {
       (error instanceof Error && starterGuidance(error.message) ? error.message : 'starter_demo_start_failed');
     const finding = physicalFinding(error);
     const fullRefusal = error instanceof Error && starterGuidance(code) && error.message.startsWith(`${code}\nObserved: `);
-    if (diagnostic?.guidance?.path === 'owned/host-mount.ts') {
-      process.stderr.write(`${diagnostic.code}\nPath: ${diagnostic.guidance.path}\nFix: ${diagnostic.guidance.fix}\n`);
-    } else process.stderr.write(finding ? physicalReport(finding) : fullRefusal ? `${error.message}\n` : `${code}\n`);
+    if (!finding && diagnostic?.guidance?.fix) process.stderr.write(guidedReport(diagnostic));
+    else process.stderr.write(finding ? physicalReport(finding) : fullRefusal ? `${error.message}\n` : `${code}\n`);
     process.exitCode = 2;
   }
 } else if (command === 'install') {
@@ -663,13 +665,14 @@ if (command === 'refusals') {
     const [installation, owner] = await Promise.all([
       import('./installation/install.ts'), import('./owned/store.config.ts'),
     ]).catch(error => {
-      if (json && readStarterDiagnostic(error)) throw error;
+      const diagnostic = readStarterDiagnostic(error);
+      if (json ? diagnostic : diagnostic?.guidance?.fix && !physicalFinding(error)) throw error;
       throw installationFailure(error);
     });
     const config = ownedConfiguration(owner, selected);
     if (json) {
-      const { assertConfig, isConfigurationId } = await import('./shared/config.ts');
-      if (!isConfigurationId(config.id)) throw starterDiagnostic('starter_configuration_invalid');
+      const { assertConfig, assertConfigurationId } = await import('./shared/config.ts');
+      assertConfigurationId(config.id);
       configuration = config.id;
       assertConfig(config);
     }
@@ -682,9 +685,10 @@ if (command === 'refusals') {
       const finding = physicalFinding(error);
       let report = finding ? physicalReport(finding) : installationReport(error);
       if (!report) {
+        const diagnostic = readStarterDiagnostic(error);
         const code = error instanceof Error ? error.message : 'starter_installation_failed';
         const hint = [error?.hint, error?.cause?.hint].find(value => typeof value === 'string' && value.trim());
-        report = `${code}\n${hint ? hint.trim().replace(/\s+/gu, ' ').slice(0, installationHintLimit) + '\n' : ''}`;
+        report = diagnostic?.guidance?.fix ? guidedReport(diagnostic) : `${code}\n${hint ? hint.trim().replace(/\s+/gu, ' ').slice(0, installationHintLimit) + '\n' : ''}`;
       }
       process.exitCode = 2;
       await new Promise((resolve, reject) => process.stderr.write(report, error => error ? reject(error) : resolve()));

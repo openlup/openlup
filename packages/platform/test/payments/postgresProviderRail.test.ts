@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createPostgresProviderPaymentRail } from "../../src/payments/postgresProviderRail.js";
-import type { PaymentAdapter, TransientSecret } from "../../src/payments/contracts/index.js";
+import { PAYMENT_ATTEMPT_METADATA_KEY, selectCheckoutMethodFamily } from "../../src/payments/index.js";
+import type { PaymentAdapter, PaymentAttemptPort, TransientSecret } from "../../src/payments/contracts/index.js";
 
 const INTENT_ID = "11111111-1111-4111-8111-111111111111";
 const ATTEMPT_ID = "22222222-2222-4222-8222-222222222222";
@@ -149,6 +150,77 @@ describe("createPostgresProviderPaymentRail persistence fallback", () => {
       expect(serialized).not.toContain(TRANSIENT_HANDOFF);
       expect(serialized).not.toContain("https://provider.example.test/checkout/redirect-token");
     }
+  });
+
+  const handoffs = {
+    redirect: { kind: "redirect", url: "https://provider.example.test/checkout/redirect-token" },
+    client: { kind: "client-confirmed", payload: TRANSIENT_HANDOFF },
+    none: undefined,
+  } as const;
+  function executeWith(port: Partial<PaymentAttemptPort>, extra: object = {}) {
+    const { executor, calls } = createRecordingExecutor();
+    const base = buildCustomAdapter(handoffs.client);
+    const rail = createPostgresProviderPaymentRail({ executor, mode: "test",
+      adapter: { ...base, attemptPort: { ...base.attemptPort, ...port } },
+      truth: { contractVersion: "payment.truth.v1", provider: "custom_psp", providerReference: "test-ref", environment: "test" },
+      resolveMethodOwner: async () => null, resolveSavedMethodOwner: async () => null });
+    const request = { attemptRef: "checkout:order:attempt", intentRef: INTENT_ID, fingerprint: "order", providerIdempotencyKey: "key",
+      money: { amountMinor: 1000, currency: "EUR" }, mode: "test" as const, purpose: "initial" as const, ...extra };
+    return { calls, request, result: rail.execute(request) };
+  }
+
+  it.each([
+    ["redirect", "none", "redirect", false], ["3ds_challenge", "client", "3ds_challenge", false],
+    ["qr_code", "none", "qr_code", false], ["blik_code_prompt", "none", "blik_code_prompt", false],
+    ["sca_required", "redirect", "sca_required", false],
+    [null, "client", "sca_required", false], [null, "redirect", "redirect", false], [null, "none", null, false],
+    ["dropin_session", "client", "sca_required", true], ["payment_link", "redirect", "redirect", true], ["", "none", null, true],
+  ] as const)("stores next action %s with handoff %s as %s", async (reported, handoff, stored, replaced) => {
+    const { calls, result } = executeWith({ execute: async () => ({
+      outcome: { kind: "attempt", status: "requires_action" },
+      dispatch: { kind: "dispatched", providerPaymentRef: "remote-77" },
+      handoff: handoffs[handoff], diagnostics: {},
+      persistence: { providerSessionId: null, nextActionKind: reported, requestPayload: {}, responsePayload: { providerStatus: "open" } },
+    }) });
+    expect((await result).attempt.nextActionKind).toBe(stored);
+    const finalized = calls.find(call => call.text.includes("payment_provider_attempt_finalize"))!;
+    const recorded = JSON.stringify(finalized.values);
+    expect(recorded).toContain("providerStatus");
+    expect(recorded.includes("nextActionKindReplaced")).toBe(replaced);
+    if (reported && replaced) expect(recorded).not.toContain(reported);
+  });
+
+  it("gives the adapter the prepared row's identifier and never a caller's value", async () => {
+    const validated: object[] = [], executed: Parameters<PaymentAttemptPort["execute"]>[0][] = [];
+    const { request, result } = executeWith({
+      validateInput: input => { validated.push(input); },
+      execute: async input => {
+        executed.push(input);
+        return { outcome: { kind: "attempt", status: "processing" },
+          dispatch: { kind: "dispatched", providerPaymentRef: "remote-77" }, diagnostics: {} };
+      },
+    }, { attemptId: "99999999-9999-4999-8999-999999999999" });
+    await result;
+    expect(validated).toHaveLength(1);
+    expect(validated[0]).not.toHaveProperty("attemptId");
+    expect(executed).toEqual([{ ...request, attemptId: ATTEMPT_ID }]);
+    expect(PAYMENT_ATTEMPT_METADATA_KEY).toBe("openlup_attempt_id");
+  });
+});
+
+describe("selectCheckoutMethodFamily", () => {
+  type Flow = PaymentAdapter["capabilities"]["captureFlows"][number];
+  const flow = (handoff: Flow["handoff"], ...methodFamilies: Flow["methodFamilies"]): Flow => ({ kind: "flow", handoff, methodFamilies });
+  it.each([
+    ["card before the others", [flow("redirect", "bank-redirect", "wallet"), flow("client-confirmed", "card")], "card", "card"],
+    ["wallet without a card", [flow("redirect", "bank-redirect", "wallet")], "wallet", "wallet"],
+    ["bank redirect for one-time only", [flow("redirect", "bank-redirect")], "bank-redirect", null],
+    ["no family that needs further input", [flow("redirect", "ach", "one-time-code")], null, null],
+    ["no flow the page cannot show", [flow("customer-authorization", "card")], null, null],
+    ["no flow at all", [], null, null],
+  ] as const)("chooses %s", (_name, captureFlows, oneTime, subscription) => {
+    expect(selectCheckoutMethodFamily({ captureFlows }, "one_time")).toBe(oneTime);
+    expect(selectCheckoutMethodFamily({ captureFlows }, "subscription_cycle")).toBe(subscription);
   });
 });
 

@@ -1,4 +1,4 @@
-import { admitsLine, choices, contains, MAX_CHECKOUT_LINE_QUANTITY, recurringTemplateRule } from './subscription-offer.ts';
+import { admitsLine, choices, contains, MAX_CHECKOUT_LINE_QUANTITY, recurringTemplateRule, sellsMode } from './subscription-offer.ts';
 import { isPolish } from './locales.ts';
 import type { BundleCard, Locale, PurchaseMode, StoreConfig } from './config.ts';
 import type { StarterCatalogueItem } from './catalogue-products.ts';
@@ -443,8 +443,11 @@ export function evaluateOffer(
   return { ok: true, cart, quote: { ...quote, mode: cart.mode, cadenceDays: cart.cadenceDays } };
 }
 
+/** A cart starts with one-time purchases, or with a subscription in a store that sells nothing else. */
 export function emptyCart(config: StoreConfig): Cart {
-  return { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null, lines: [] };
+  const recurring = !sellsMode(config, 'one_time') && sellsMode(config, 'subscription');
+  return { schemaVersion: 1, configuration: config.id, mode: recurring ? 'subscription' : 'one_time',
+    cadenceDays: recurring ? config.offer.defaultCadenceDays : null, lines: [] };
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
