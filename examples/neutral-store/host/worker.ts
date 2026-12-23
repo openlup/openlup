@@ -1,6 +1,7 @@
 import { env } from 'node:process';
 import { setTimeout as wait } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { getSystemErrorMap } from 'node:util';
 import pg from 'pg';
 import type { StoreConfig } from '../shared/config.ts';
 import { starterDiagnosticCode } from '../shared/refusals.ts';
@@ -129,12 +130,13 @@ export function storeWorkerJobs(connectionString: string, config: StoreConfig, p
   return jobs.map(job => ({ ...job, stuckAfterSeconds: Math.max(900, 2 * job.everySeconds) }));
 }
 
-/** The last line of a worker that cannot go on. The text of an error can hold an address or a credential, so only a
- * short system or database code goes with it. */
+/** The last line of a worker that cannot go on. The text of an error can hold an address or a credential, so only the
+ * name of a system error or the code of a database error goes with it. */
 function fail(code: string, error?: unknown): never {
   const cause = (error as { code?: unknown } | null | undefined)?.code;
+  const known = error instanceof pg.DatabaseError || [...getSystemErrorMap().values()].some(([name]) => name === cause);
   process.stdout.write(`background work: ${JSON.stringify({ state: 'failed', code,
-    ...(typeof cause === 'string' && /^[A-Z0-9]{4,20}$/u.test(cause) ? { cause } : {}) })}\n`);
+    ...(known ? { cause } : {}) })}\n`);
   process.exit(1);
 }
 

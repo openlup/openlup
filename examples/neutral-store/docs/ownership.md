@@ -551,9 +551,11 @@ with the supplied settings, and longer with a larger `renewal.leaseSeconds`:
 - If the reference was not saved, the worker cannot know whether the provider took
   the payment. The renewal waits, and the store
   does not charge it again. The worker's lines do not name such a renewal, so
-  a person must look for it with the next command and check it at the payment provider.
-  `./lifecycle renewal` reports it with the reason
-  `prepared_attempt_ack_missing`, or as `lease_active` while a run still holds it.
+  a person must look for it and check it at the payment provider. A renewal pass by
+  hand lists it with the reason `prepared_attempt_ack_missing`, or as `lease_active`
+  while a run still holds it. For the supplied container, run
+  `docker compose --project-name "$(cat .context/compose-project)" exec -T application ./lifecycle renewal --configuration "$CONFIGURATION"`
+  from the application directory, with the ID of your configuration.
 
 To see that the worker runs, read the output of the host. For the supplied
 container, use `docker logs` with the container's name, or

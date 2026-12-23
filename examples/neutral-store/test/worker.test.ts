@@ -257,8 +257,11 @@ test('a worker that cannot go on prints one line with a code, and no address, me
   const refused = realWorker('postgresql://private-user:private-word@127.0.0.1:1/private-store');
   assert.deepEqual(refused, { status: 1, stderr: '',
     stdout: 'background work: {"state":"failed","code":"starter_worker_stopped","cause":"ECONNREFUSED"}\n' });
+  assert.equal(realWorker('postgresql://127.0.0.1:1/store', `import pg from ${JSON.stringify(import.meta.resolve('pg'))};
+    process.once('message', () => { setImmediate(() => { throw Object.assign(new pg.DatabaseError('private-word', 1, 'error'), { code: '28P01' }); }); });`).stdout,
+  'background work: {"state":"failed","code":"starter_worker_stopped","cause":"28P01"}\n');
   const line = 'background work: {"state":"failed","code":"starter_worker_stopped"}\n';
-  for (const raise of ["throw new Error('private-word')", "Promise.reject(new Error('private-word'))", "throw Object.assign(new Error('x'), { code: 'private-word' })"]) {
+  for (const raise of ["throw new Error('private-word')", "Promise.reject(new Error('private-word'))", "throw Object.assign(new Error('x'), { code: 'ORDER20260401A' })"]) {
     assert.deepEqual(realWorker('postgresql://127.0.0.1:1/store', `process.once('message', () => { setImmediate(() => { ${raise}; }); });`),
       { status: 1, stderr: '', stdout: line });
   }
