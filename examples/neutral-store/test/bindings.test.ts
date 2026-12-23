@@ -351,7 +351,7 @@ test('mapped action inputs pass the database composition’s request checks', as
         'account.consent': { gate: accountSchemas.consentInput, admitted: {}, body: { purpose: false }, lane: 'connect', refusal: 'host_binding_required' },
         'account.billing': withExtra(accountSchemas.billingInput, { action: 'delete', profileId: reference }, 'customer_billing_profile_delete'),
         'account.addresses': withExtra(accountSchemas.addressesInput, { action: 'upsert', kind: 'shipping',
-          line1: 'Example', city: 'Example', postalCode: 'AB1234' }, 'customer_saved_address_upsert_atomic'),
+          line1: 'Example', city: 'Example', postalCode: '10001' }, 'customer_saved_address_upsert_atomic'),
         'account.defaults': withExtra(accountSchemas.defaultsInput, { checkoutKind: 'one_time' }, 'customer_default_address_hints'),
         'account.paymentPreference': withExtra(accountSchemas.paymentPreferenceInput, { action: 'read' }, 'customer_preferences_read'),
         'account.deliveryPreference': withExtra(accountSchemas.deliveryPreferenceInput, { action: 'read' }, 'customer_preferences_read'),

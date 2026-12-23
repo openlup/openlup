@@ -1731,7 +1731,7 @@ test.describe(() => {
           await form.getByLabel(managed ? 'Street and building' : 'Street address').fill('Main Street 2');
           await form.getByLabel('Postal code').fill('00-001');
           await form.getByLabel('City').fill('Example City');
-          await form.getByLabel('Phone').fill('+999123456789');
+          await form.getByLabel('Phone').fill('+12025550143');
           const save = form.getByRole('button', { name: managed ? 'Save' : 'Save address', exact: true });
           await save.click();
           const retryAddress = card.getByRole('button', { name: managed ? /Try again — Change subscription destination/ : 'Retry pending action — Update delivery address' });

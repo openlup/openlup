@@ -6,7 +6,7 @@ import type { PageContext } from '../context.ts';
 import type { Cart, CheckoutSelection, OfferIssue, OfferResult } from '../../shared/offer.ts';
 import { addBundle, addProduct, saleBundleCards, cartModes, followsProductModes, staleSelection, bundleChoices, bundleSlots, editableCart, lineProductLabel, selectionLineLabel, lineActions, lineCadence, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan } from '../../shared/cart-draft.ts';
 import { bindCatalogueOffers, emptyCart, validateCart, validateCheckoutCart } from '../../shared/offer.ts';
-import { nativeUnitPrice, refreshLiveQuote, clearLiveQuote } from '../live-quote.ts';
+import { firstOrderNote, nativeUnitPrice, refreshLiveQuote, clearLiveQuote } from '../live-quote.ts';
 import { isPolish, productPath, routes } from '../../shared/routes.ts';
 import { resolveProp65Warning } from '../../shared/config.ts';
 import { selectCatalogueProduct } from '../../shared/catalogue-products.ts';
@@ -22,6 +22,7 @@ import {
 
 function fixtureQuoteSummary(context: PageContext, quote: Parameters<PageContext['fragments']['checkoutSummary']>[1]) {
   const summary = context.fragments.checkoutSummary(context, quote);
+  append(summary, firstOrderNote(context, quote));
   if (quote.taxIncluded === false && quote.taxMinor !== undefined && document.querySelector('[data-openlup-fixture-banner]')) {
     appendQuoteTax(context, summary, quote);
   }

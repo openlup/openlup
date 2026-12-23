@@ -24,18 +24,18 @@ test('upgraded stores retain the merchant phone policy until they opt into marke
 for (const config of Object.values(configurations)) {
   test(`${config.id}: owned local saved-address format accepts and refuses before storage`, async () => {
     const schema = createCustomerSavedAddressRequestSchemas(savedAddressValidation(config.market.country)).customerAddressUpsertRequestSchema;
-    const input = { kind: 'shipping', line1: '1 Example Lane', city: 'Example', postalCode: ' ab 1234 ', contactPhone: '1234 5678' };
+    const input = { kind: 'shipping', line1: '1 Example Lane', city: 'Example', postalCode: ' 10001 1234 ', contactPhone: '(202) 555-0143' };
     assert.deepEqual(schema.safeParse({ ...input, idempotencyKey: context.commandKey }), { success: true, data: {
-      ...input, idempotencyKey: context.commandKey, country: config.market.country, postalCode: 'AB1234', contactPhone: '+99912345678',
+      ...input, idempotencyKey: context.commandKey, country: config.market.country, postalCode: '10001-1234', contactPhone: '+12025550143',
       recipientName: null, companyName: null, taxId: null,
     } });
-    assert.equal(schema.safeParse({ ...input, idempotencyKey: context.commandKey, contactPhone: '+99912345678' }).success, true);
+    assert.equal(schema.safeParse({ ...input, idempotencyKey: context.commandKey, contactPhone: '+12025550143' }).success, true);
     const ref = 'abcdefab-cdef-4abc-8def-abcdefabcdef';
     const customer = { ...context, config, actor: { principalRef: ref, customerRef: ref, operatorRef: null } };
     let queries = 0;
     const pool = { query() { queries++; throw new Error('invalid_address_store'); } } as unknown as Pool;
     const action = composeE4Capabilities(pool, async () => false)['account.addresses']!;
-    for (const invalid of [{ postalCode: '12345' }, { contactPhone: '500100100' }]) {
+    for (const invalid of [{ postalCode: 'AB1234' }, { postalCode: '1234' }, { contactPhone: '555000111' }]) {
       assert.equal(schema.safeParse({ ...input, idempotencyKey: context.commandKey, ...invalid }).success, false);
       assert.deepEqual(await action({ ...input, ...invalid, action: 'upsert' }, customer), { ok: false, code: 'starter_input_invalid' });
     }

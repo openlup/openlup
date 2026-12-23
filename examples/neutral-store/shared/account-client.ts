@@ -416,7 +416,8 @@ export function renewalFacts(sub: Pick<PortalSubscription, 'status' | 'editCutof
     : t('Estimate before any additional tax', 'Szacunkowo przed dodatkowym podatkiem'), price(charge, locale)].join(' — ')
     : t('Next amount unknown', 'Kwota jeszcze nieznana'));
   if (!frozen && charge?.regularAmountMinor !== undefined) rows.push([
-    t('Regular estimate before additional tax', 'Szacunkowa regularna kwota przed dodatkowym podatkiem'),
+    charge.taxStatus === 'included' ? t('Regular estimate including tax', 'Szacunkowa regularna kwota z podatkiem')
+      : t('Regular estimate before additional tax', 'Szacunkowa regularna kwota przed dodatkowym podatkiem'),
     price({ currency: charge.currency, amountMinor: charge.regularAmountMinor }, locale),
   ].join(' — '));
   if (sub.review) return [...rows, ...renewalGuidance(sub.review, locale)];
