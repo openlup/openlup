@@ -742,23 +742,47 @@ Use this table to choose the logins:
 ### Back up and restore the starter
 
 The starter admits `starter_install` only to the store database and `postgres`
-only to the `postgres` database, so each step has its own login. Run these
-commands in the store's directory. They keep the old database under another name.
+only to the `postgres` database, so each step has its own login. Both blocks use
+the project that `./lifecycle up` recorded in this directory, so they reach this
+store even when several run on one machine. They stop at the first failure.
+
+Back up from the store's directory. The first command stops the shop, so no
+order is missed. If you only wanted a backup, start it again with `./lifecycle up`.
+If you start this store with your own `COMPOSE_PROJECT_NAME` or
+`OPENLUP_STARTER_PORT`, set them for every start.
 
 ```sh
-docker compose stop application
-docker compose exec -T database pg_dump -U starter_install -Fc neutral_store > store.dump
-docker compose exec -T database psql -U postgres -c 'ALTER DATABASE neutral_store RENAME TO neutral_store_before'
-docker compose exec -T database psql -U postgres -c 'CREATE DATABASE neutral_store OWNER starter_install'
-docker compose exec -T database pg_restore -U starter_install --exit-on-error -d neutral_store < store.dump
-docker compose exec -T database psql -U postgres -c "COMMENT ON DATABASE neutral_store IS 'openlup-neutral-store-demo-v1'"
-./lifecycle up
+(
+set -eu
+PROJECT=$( (cd .context && cat compose-project) 2>/dev/null) && [ -n "$PROJECT" ] ||
+  { printf '%s\n' 'Run ./lifecycle up first.' >&2; exit 1; }
+docker compose --project-name "$PROJECT" stop application
+docker compose --project-name "$PROJECT" exec -T database pg_dump -U starter_install -Fc neutral_store > store.dump
+)
 ```
 
-The starter refuses a database without that comment. To move to another server,
-also save the roles with
-`docker compose exec -T database pg_dumpall -U postgres --roles-only > roles.sql`
-and create them there before the database.
+Restore into the same store, or into a new one. For a new store or server, run
+`./lifecycle up` there first with the same package version. That creates its
+logins and an empty database. Copy `store.dump` into its directory, then run:
+
+```sh
+(
+set -eu
+PROJECT=$( (cd .context && cat compose-project) 2>/dev/null) && [ -n "$PROJECT" ] ||
+  { printf '%s\n' 'Run ./lifecycle up first.' >&2; exit 1; }
+[ -s store.dump ] || { printf '%s\n' 'store.dump is missing or empty.' >&2; exit 1; }
+docker compose --project-name "$PROJECT" stop application
+docker compose --project-name "$PROJECT" exec -T database psql -U postgres -c 'ALTER DATABASE neutral_store RENAME TO neutral_store_before'
+docker compose --project-name "$PROJECT" exec -T database psql -U postgres -c 'CREATE DATABASE neutral_store OWNER starter_install'
+docker compose --project-name "$PROJECT" exec -T database pg_restore -U starter_install --exit-on-error -d neutral_store < store.dump
+docker compose --project-name "$PROJECT" exec -T database psql -U postgres -c "COMMENT ON DATABASE neutral_store IS 'openlup-neutral-store-demo-v1'"
+COMPOSE_PROJECT_NAME="$PROJECT" ./lifecycle up
+)
+```
+
+The starter refuses a database without that comment. The old database stays as
+`neutral_store_before`. If a step fails, start no sales: rename the incomplete
+`neutral_store` and give the old database its name back.
 
 ### Restore with 1.17.1 or earlier
 
@@ -771,8 +795,9 @@ then run the check again. No SQL is needed.
 If you cannot update yet and use `qualified-v2` or `qualified-admin`, run this
 SQL in the restored database as a superuser. It stores each owner's default
 grant again and gives nobody a new right. Run it after every restore. It also
-repairs an upgrade that has stopped with this message. For `legacy`, update the
-packages.
+repairs an upgrade that has stopped with this message. In the starter,
+`starter_install` on `neutral_store` runs it, before you repeat `./lifecycle up`.
+For `legacy`, update the packages.
 
 ```sql
 DO $$
