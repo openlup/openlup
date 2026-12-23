@@ -1156,10 +1156,28 @@ test('createUsTaxLifecycleBridge evicts least-recently-used entries at maxCacheE
   assert.deepEqual(inclusiveLimited, { ok: false, code: 'starter_attempt_limited' });
 });
 
+test('a refund is not recorded while a posting never ends, and an order without tax never waits', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2031-01-01T00:00:00.000Z') });
+  let calculation: string | null = 'calculation', recorded = 0;
+  const pool = { query: async () => ({ rows: [{ tax_calculation_id: calculation }] }),
+    connect: async () => ({ query: async () => ({ rows: [{ held: false }] }), release() {} }) };
+  const posting = createTaxPosting({ pool: pool as never, taxLifecycle: {} as never, includeSubscriptions: true });
+  const refund = () => posting.refund({ orderId: 'a', refundKind: 'full', operationId: 'a', refundEvidenceRef: 'refund:a',
+    occurredAt: '2031-01-01T00:00:00.000Z' }, async () => { recorded += 1; return { kind: 'applied' } as never; });
+  const waiting = assert.rejects(refund(), /^Error: tax_posting_in_progress$/u);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  t.mock.timers.tick(10_001);
+  await waiting;
+  assert.equal(recorded, 0);
+  calculation = null;
+  await refund();
+  assert.equal(recorded, 1);
+});
+
 test('slow tax calls hold at most two connections and record every waiting refund once', async () => {
   let open = 0, most = 0, resume = () => {};
   const settled = new Promise<void>(resolve => { resume = resolve; }), recorded: string[] = [];
-  const pool = { async connect() {
+  const pool = { query: async () => ({ rows: [{ tax_calculation_id: 'calculation' }] }), async connect() {
     most = Math.max(most, open += 1);
     return { query: async () => ({ rows: [{ held: true }] }), release: () => { open -= 1; } };
   } };

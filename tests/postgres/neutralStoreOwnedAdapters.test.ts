@@ -2836,6 +2836,19 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
       expect([commits(), reversals()]).toEqual(counts);
       expect(await state(unsent.orderId)).toMatchObject({ order: 'refunded', tax: 'pending' });
     }
+    // The order is cancelled after its payment and the store keeps the money, so its sale is still due until a refund.
+    tax('unsent');
+    const cancelled = [await start(), await start()], at = new Date().toISOString();
+    for (const { orderId, charge } of cancelled) {
+      expect(await deliver(charge, 'evt_cancelled_' + orderId, at)).toBe(503);
+      await installer!.query("UPDATE public.commerce_orders SET status='cancelled',cancelled_at=now() WHERE id=$1", [orderId]);
+    }
+    tax('');
+    expect(await refund(cancelled[1]!.charge, 'evt_cancelled_refund')).toBe(200);
+    expect(await deliver(cancelled[0]!.charge, 'evt_cancelled_' + cancelled[0]!.orderId, at)).toBe(200);
+    expect(await state(cancelled[0]!.orderId)).toMatchObject({ order: 'cancelled', tax: 'committed' });
+    expect(worker().taxPosting).toEqual(nothing);
+    expect(await state(cancelled[1]!.orderId)).toMatchObject({ order: 'refunded', tax: 'pending' });
     // The refund arrives while a worker is posting. It waits, then reverses the posted sale and names its posted lines.
     tax('refuse');
     const during = await start();

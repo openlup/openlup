@@ -624,6 +624,7 @@ type RefundInput = Parameters<TaxTransactionWebhookProcessor['onPaymentRefunded'
 type ApplyPaymentResult = () => ReturnType<NonNullable<PaymentWebhookControlPort['applyPaymentResult']>>;
 
 /** Paid orders whose sale is not posted yet: one order, or all of them. A fully refunded order needs no posting.
+ * An order cancelled after its payment does, until the money is returned.
  * A mixed or grouped order does, because the operator refund procedure corrects its posted sale position by position.
  * The settled payment event names the capture, so every repeat sends the same request. */
 async function unpostedSales(db: PgQueryExecutor, orderId: string | null) {
@@ -635,7 +636,8 @@ async function unpostedSales(db: PgQueryExecutor, orderId: string | null) {
        JOIN public.payment_truth_events t ON t.settlement_intent_id=i.id
        WHERE i.order_id=o.id AND i.status='settled' AND t.state='settled' AND t.outcome='captured'
        ORDER BY t.created_at, t.id LIMIT 1) truth ON true
-     WHERE o.tax_calculation_id IS NOT NULL AND o.status IN ('paid','fulfillment_pending','fulfilled','refunded')
+     WHERE o.tax_calculation_id IS NOT NULL AND (o.status IN ('paid','fulfillment_pending','fulfilled','refunded')
+         OR (o.status='cancelled' AND truth.source_event_id IS NOT NULL))
        AND coalesce(public.tax_transaction_read(o.id)->>'status','pending')='pending'
        AND ($1::uuid IS NULL OR o.id=$1::uuid)
      ORDER BY o.paid_at, o.id`,
@@ -726,20 +728,15 @@ export function createTaxPosting({ pool, taxLifecycle, includeSubscriptions }: {
     },
 
     /** A full refund waits for a posting that is under way, is then recorded, and reverses the sale. No sale starts in between.
-     * If the posting takes too long, the refund is recorded without the lock and the event must come again for the tax. */
+     * If the posting takes too long, nothing is recorded and the event must come again. An order without tax never waits. */
     async refund(input: RefundInput, record: ApplyPaymentResult): Promise<Awaited<ReturnType<ApplyPaymentResult>>> {
-      let entered = false;
-      try {
-        return await withOrder(input.orderId, 10_000, async (_db, processor) => {
-          entered = true;
-          const applied = await record();
-          if (applied.kind !== CAPTURE_REVIEW_RESULT_KIND && applied.kind !== PROTECTED_FAILURE_RESULT_KIND) await processor.onPaymentRefunded(input);
-          return applied;
-        });
-      } catch (error) {
-        if (!entered && postingReason(error) === 'tax_posting_in_progress') await record();
-        throw error;
-      }
+      const { rows } = await pool.query('SELECT tax_calculation_id FROM public.commerce_orders WHERE id=$1::uuid', [input.orderId]);
+      if (!rows[0]?.tax_calculation_id) return record();
+      return withOrder(input.orderId, 10_000, async (_db, processor) => {
+        const applied = await record();
+        if (applied.kind !== CAPTURE_REVIEW_RESULT_KIND && applied.kind !== PROTECTED_FAILURE_RESULT_KIND) await processor.onPaymentRefunded(input);
+        return applied;
+      });
     },
   };
 }

@@ -10,8 +10,9 @@ the others under `taxPosting.unposted`. If the tax provider is unavailable or it
 reply is lost, the webhook still answers 503, so the payment provider delivers
 the event again.
 
-Migration: No database step is required. Schedule `./lifecycle renewal` in every
-store with a tax adapter, also when renewals are off. `./lifecycle upgrade`
+Migration: No database step is required. Schedule
+`./lifecycle renewal --configuration "$CONFIGURATION"` for the configuration that
+charges tax, also when renewals are off. `./lifecycle upgrade`
 delivers the changed `host/` files. If you edited one of them, the upgrade plan
 stops and names it. Reconcile that file before you apply.
 
