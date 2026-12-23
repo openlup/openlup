@@ -5238,10 +5238,6 @@
       "class": "public-output"
     },
     {
-      "path": "packages/platform/changes/postgres-newest-minor.md",
-      "class": "public-output"
-    },
-    {
       "path": "packages/platform/jobs-catalog.json",
       "class": "public-output"
     },

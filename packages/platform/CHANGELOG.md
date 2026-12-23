@@ -10,6 +10,28 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.17.1]
+
+- Publishable on the npm `latest` dist-tag as `1.17.1`, from tag
+  `openlup-platform-v1.17.1`.
+
+A new platform schema installs on PostgreSQL 16.16 again. With 1.17.0 and
+earlier, PostgreSQL 16.16 and 17.12 stopped the installation at
+`20261129160026_commerce_orders_tax_columns.sql` with `cannot alter table
+"commerce_orders" because function catalog_order_line_sum_acceptance(...) uses
+its row type`. PostgreSQL 16.15 and older 16 releases are not affected.
+
+If you cannot update yet, create the database on PostgreSQL 16.15. If an
+installation has stopped with this error, keep the database, update the packages
+and run the migrations again: they continue from the stopped step. A database
+that already has the 1.16.0 or 1.17.0 schema can move to 16.16 now.
+
+The migration files, their checksums and the final schema are unchanged.
+
+A new installation on another major version, such as PostgreSQL 17, is now
+refused before the first migration. Before, it was refused only after all of
+them had run. An existing database keeps its behaviour.
+
 ## [1.17.0]
 
 - Publishable on the npm `latest` dist-tag as `1.17.0`, from tag
@@ -1164,62 +1186,3 @@ Admin policies on legacy tables accepted any `admin_users` row.
 In 1.16.0 `authenticated` loses `INSERT` and full `SELECT` on `public.customer_account_events`, and the customer insert policy is dropped; browser sessions keep `SELECT` on `id`, `client_id`, `event_type`, `entity_type`, `entity_id`, `occurred_at` and `created_at` only. `anon` loses `SELECT` and `INSERT` on `public.admin_users`. Admin policies on the legacy tester, waitlist, business inquiry and e-mail webhook attempt tables and one legacy event table now require `public.is_admin_user()`, an active membership with the `admin` role, so inactive and non-admin members lose browser access to them. Only `service_role` may execute those five functions, and only `service_role` may execute `commerce_canonical_customer_email` and `identity_find_auth_user_by_email`, which are new in 1.16.0. Where the `openlup_mcp_reader` role exists, it loses `EXECUTE` on these functions except `commerce_canonical_customer_email`, and on `submit_feedback_by_hash`. It also loses table-wide `SELECT` on `public.feedback` and `public.commerce_order_feedback` and keeps `SELECT` on named columns only: every `feedback` column except `hash`, and every `commerce_order_feedback` column except `token` and `effect_token`. Tables that `postgres` creates in `public` no longer grant `SELECT` to `anon` and `authenticated` by default; existing tables keep their grants.
 
 Migration: Move any browser write or `payload` read of account events, and any browser call to the functions above, to a server path. A reader query on the two feedback tables must select named columns instead of `*`. Any newly added managed-rail table intended for direct browser reads must declare an explicit `GRANT SELECT` alongside RLS policies.
-
-## [1.15.0]
-
-- Publishable on the npm `latest` dist-tag as `1.15.0`, from tag
-  `openlup-platform-v1.15.0`.
-
-Customer account mutation schemas accept a ten-digit local phone number
-when configured with calling code 1. Existing nine-digit policies are unchanged.
-
-Migration: No database change is required. Select the new policy in the
-account host when serving this numbering plan.
-
-New subscription drafts using the acquisition adapter protect campaign
-selection through commit, including an empty region. A concurrent definition
-write can require a fresh quote even if it concerns another region. Saved
-receipts retain their original terms.
-
-Migration: Apply the native forward `20261207140022_promotion_scope_lock.sql`
-before upgrading the checkout server. The runtime needs execute access to
-`public.commerce_lock_promotion_scope()` through the service role. No direct
-write grant is required.
-
-- The scheduler HTTP entry refuses malformed bearer headers with 401 and treats blank or non-string cron configuration as missing (503). The shared comparison refuses empty credentials.
-
-Migration: Set a nonblank string for `CRON_SECRET`. Whitespace-only configuration previously returned 401.
-
-- Offer pricing excludes a product for missing prices only when no sibling quote fails for another reason.
-- Classic package edits refuse a currency change between current and desired prices, including frozen comparisons.
-- When a changed quote has no context, `mergeSubscriptionAgreedQuote` accepts an optional complete `fallbackContext` from the host. A live context wins as a whole. Without either, the default subscription context uses the requested cadence and an empty list of promo codes.
-
-Migration: No action required. Supply only trusted subscription context when opting into the fallback.
-
-An automatic renewal with a prepared payment attempt now returns
-`awaiting_provider` when the original payment channel is unavailable.
-Restore that channel to reconcile the original attempt on a later run.
-
-Settlement reads now require an active activation record before counting a
-subscription purchase. They reject malformed typed refund evidence and include
-verified native sandbox renewals in test reports. Repeat affected reads to
-refresh saved totals.
-
-Migration: Grant the dedicated reporting role read access to
-`subscription_renewal_outcomes` before updating the reader. No schema change
-is required.
-
-The PostgreSQL reconciliation reader can match cumulative and incremental
-refunds against complete statements, distinguish confirmed zero from missing
-coverage, and report disputes and refund allocations separately.
-The card adapter now retains signed mode and account scope for new disputes.
-Existing events without scope are not backfilled.
-
-Migration: Existing settlement reads are unchanged. To opt in, grant the
-dedicated reporting role read access to payment provider transitions and
-order refund requests. Configure a trusted statement source for exact totals.
-See the orders guide. No schema change is required.
-
-Native subscription hosts can use `admitStockWaitShipment` to create the
-shipment and resume a paid stock wait in one transaction. `stockWaitTimeline`
-summarizes an operator case and suggests the next check.
