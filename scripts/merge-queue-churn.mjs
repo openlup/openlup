@@ -737,6 +737,7 @@ export async function observeTimeline(read, pr, report, { includeSignature = fal
       if (includeSignature) {
         const signature = row.beforeCommit?.signature;
         removal.githubSigned = signature?.isValid === true && signature.wasSignedByGitHub === true;
+        removal.noCommit = row.beforeCommit === null;
       }
       results.push(removal);
     } else if (row.__typename === 'MergedEvent') {

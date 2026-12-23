@@ -37,7 +37,7 @@ interface SupabaseMaybeSingleQuery {
 
 async function maybeSingle(builder: SupabaseMaybeSingleQuery): Promise<Record<string, unknown> | null> {
   const { data, error } = await builder.maybeSingle();
-  if (error) throw error instanceof Error ? error : new Error("paid_email_dispatch_scope_lookup_failed");
+  if (error) throw error instanceof Error ? error : new Error("paid_email_dispatch_scope_lookup_failed", { cause: error });
   return data && typeof data === "object" ? data as Record<string, unknown> : null;
 }
 

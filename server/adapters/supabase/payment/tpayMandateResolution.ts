@@ -81,7 +81,7 @@ async function readActiveTpayBlikMethodRefs(
     .eq("method_kind", "blik_payid")
     .eq("status", "active")
     .eq("active", true);
-  if (error) throw error instanceof Error ? error : new Error("supabase_query_failed");
+  if (error) throw error instanceof Error ? error : new Error("supabase_query_failed", { cause: error });
   const rows = Array.isArray(data) ? data : data ? [data] : [];
   return rows.map((row) => {
     const record = asRecord(row);
@@ -142,7 +142,7 @@ export async function readActiveTpayBlikMethodRef(
 
 async function maybeSingle(query: TpayQueryBuilder): Promise<Record<string, unknown> | null> {
   const { data, error } = await query.maybeSingle();
-  if (error) throw error instanceof Error ? error : new Error("supabase_query_failed");
+  if (error) throw error instanceof Error ? error : new Error("supabase_query_failed", { cause: error });
   return data && typeof data === "object" ? data as Record<string, unknown> : null;
 }
 
