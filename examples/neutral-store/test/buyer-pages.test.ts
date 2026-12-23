@@ -1319,7 +1319,7 @@ for (const locale of store.market.locales) {
     }
   });
 
-  test(`${locale}: a request list that arrives after its shipment offers no new request`, async t => {
+  for (const end of ['answer', 'lose'] as const) test(`${locale}: a request list that ends after its shipment (${end}) offers no new request and keeps the reference`, async t => {
     const support = held(), changed: Record<string, unknown> = { 'account.read': accountWith([liveRow]) };
     install(t, changed);
     const { subscriptionPortal } = await import('../client/pages/account.ts');
@@ -1342,7 +1342,7 @@ for (const locale of store.market.locales) {
     changed['account.read'] = accountWith([{ ...liveRow, nextCycleAt: '2099-02-20T12:00:00Z' }]);
     section.all().find(node => node.tagName === 'BUTTON' && node.textContent === copy[locale].careRead)!.fire('click');
     await settle();
-    support.calls[0]!.answer(list);
+    if (end === 'answer') support.calls[0]!.answer(list); else support.calls[0]!.lose();
     await settle();
     assert.ok(help.isConnected && help.textContent.includes(correctionRef), help.textContent);
     assert.deepEqual(requests().map(node => node.textContent), []);

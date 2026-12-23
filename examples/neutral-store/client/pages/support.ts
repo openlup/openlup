@@ -83,7 +83,7 @@ function supportPanel(context: PageContext, orderRef?: string, shipment?: { subs
     actions.replaceChildren();
     const result = await actWithNewKey('account.support', { action: 'list', shipment });
     if (!result.ok || !isOperationValue('account.support', result.value)) {
-      output.textContent = pl ? 'Zgłoszenia są niedostępne. Sprawdź logowanie.' : 'Requests unavailable. Check your sign-in.';
+      append(output, el('p', {}, pl ? 'Zgłoszenia są niedostępne. Sprawdź logowanie.' : 'Requests unavailable. Check your sign-in.'));
       return;
     }
     const rows = result.value.requests.filter(r => !orderRef || r.entityId === orderRef.toLowerCase());
