@@ -334,6 +334,40 @@ it("operator availability follows installed checkout priority, sync time and act
   } finally { await bindings.close(); }
 });
 
+it("an operator records a stock count once, repeats it safely and cannot overwrite a newer count", async () => {
+  const config = structuredClone(selectConfiguration()), principalId = randomUUID(), counted = "OP-COUNT";
+  const url = new URL(resource!.connectionString); url.username = "starter_runtime"; url.password = "synthetic-runtime";
+  await installRenewalStockProtectionPolicy(db, config.inventory.renewalProtection);
+  await installCheckoutRecoveryReminderSchedule(db, config.checkoutRecoveryReminders);
+  await db.query(`WITH product AS (INSERT INTO public.catalog_products(slug,name) VALUES ('op-count','Counted item') RETURNING id)
+    INSERT INTO public.catalog_skus(product_id,sku,title) SELECT id,$1,$1 FROM product`, [counted]);
+  const bindings = await composeNativeBindings(url.toString(), createOriginPolicy(config, 4319), config);
+  try {
+    await db.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES ($1,'counter@example.test')", [principalId]);
+    await db.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+      VALUES ($1,'admin','active','legacy',now())`, [principalId]);
+    const session = await createPostgresSessionStore(db, false).issuer("operator").issue({ principalId, email: "counter@example.test", role: "admin" });
+    const record = (quantity: number, commandKey: string, code = counted, sessionToken: string | null = session.accessToken) =>
+      bindings.actions["operator.stockCount"]!({ sku: code, quantity }, { config, commandKey,
+        actor: { operatorRef: sessionToken && principalId, customerRef: null, ...(sessionToken && { sessionToken }) } });
+    const stored = async () => (await db.query(`SELECT source_key,for_sale_quantity::int AS quantity FROM public.fulfillment_stock_current WHERE sku=$1`, [counted])).rows;
+    const first = randomUUID();
+    expect(await record(40, first, counted, null)).toEqual({ ok: false, code: "operator_required" });
+    expect(await record(-1, first)).toEqual({ ok: false, code: "starter_input_invalid" });
+    expect(await record(1, first, "OP-UNKNOWN")).toEqual({ ok: false, code: "operator_stock_sku_unknown" });
+    expect(await stored()).toEqual([]);
+    expect(await record(40, first)).toEqual({ ok: true, value: { sku: counted, quantity: 40 } });
+    expect(await record(40, first)).toMatchObject({ ok: true, value: { sku: counted, quantity: 40 }, replayed: true });
+    expect(await record(41, first)).toEqual({ ok: false, code: "operator_stock_count_superseded" });
+    expect(await stored()).toEqual([{ source_key: `starter-demo:${config.id}`, quantity: 40 }]);
+    expect(await record(12, randomUUID())).toMatchObject({ ok: true, value: { quantity: 12 } });
+    expect(await record(40, first)).toEqual({ ok: false, code: "operator_stock_count_superseded" });
+    expect(await stored()).toMatchObject([{ quantity: 12 }]);
+    config.purchase.stock.staleAfter = "2020-01-01T00:00:00.000Z";
+    expect(await record(5, randomUUID())).toEqual({ ok: false, code: "operator_stock_policy_expired" });
+  } finally { await bindings.close(); }
+});
+
 it("restricted native startup refuses drift before serving or writing, with installer-only policy writes", async () => {
   const config = structuredClone(Object.values(configurations)[0]!);
   // Deliberately avoid assuming a built-in configuration ID.

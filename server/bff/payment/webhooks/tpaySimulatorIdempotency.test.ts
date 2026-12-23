@@ -99,7 +99,7 @@ describe("Tpay simulator webhook re-delivery idempotency", () => {
     const handler = await loadHandler();
     const res = createResponse();
 
-    await handler(request({ providerPaymentId: PROVIDER_PAYMENT_ID, resultStatus: "succeeded" }), res);
+    await handler(request({ providerPaymentId: PROVIDER_PAYMENT_ID, resultStatus: "succeeded", amountMinor: 41540 }), res);
 
     expect(rpc).toHaveBeenCalledTimes(2);
     expect(res.status).toHaveBeenCalledWith(200);
@@ -107,6 +107,17 @@ describe("Tpay simulator webhook re-delivery idempotency", () => {
       ok: true,
       data: expect.objectContaining({ replayed: true }),
     }));
+  });
+
+  it.each([undefined, 0, -1])("refuses a success with the amount %s before any database call", async (amountMinor) => {
+    enableSimulator();
+    const handler = await loadHandler();
+    const res = createResponse();
+
+    await handler(request({ providerPaymentId: PROVIDER_PAYMENT_ID, resultStatus: "succeeded", amountMinor }), res);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(mockCreateClient).not.toHaveBeenCalled();
   });
 
   it("completes the two-event awaiting-mandate flow: an apply replay still binds the alias method-ref", async () => {
@@ -122,6 +133,7 @@ describe("Tpay simulator webhook re-delivery idempotency", () => {
     await handler(request({
       providerPaymentId: PROVIDER_PAYMENT_ID,
       resultStatus: "succeeded",
+      amountMinor: 41540,
       aliasResult: "accepted",
       clientId: "11111111-1111-4111-8111-111111111111",
       providerMethodRef: "payid_e2e_case4_accepted",
@@ -147,7 +159,7 @@ describe("Tpay simulator webhook re-delivery idempotency", () => {
     const handler = await loadHandler();
     const res = createResponse();
 
-    await handler(request({ providerPaymentId: PROVIDER_PAYMENT_ID, resultStatus: "succeeded" }), res);
+    await handler(request({ providerPaymentId: PROVIDER_PAYMENT_ID, resultStatus: "succeeded", amountMinor: 41540 }), res);
 
     expect(res.status).toHaveBeenCalledWith(503);
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
@@ -164,7 +176,7 @@ describe("Tpay simulator webhook re-delivery idempotency", () => {
     const handler = await loadHandler();
     const res = createResponse();
 
-    await handler(request({ providerPaymentId: PROVIDER_PAYMENT_ID, resultStatus: "succeeded" }), res);
+    await handler(request({ providerPaymentId: PROVIDER_PAYMENT_ID, resultStatus: "succeeded", amountMinor: 41540 }), res);
 
     expect(res.status).toHaveBeenCalledWith(409);
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
@@ -177,12 +189,12 @@ describe("Tpay simulator webhook re-delivery idempotency", () => {
     vi.stubEnv(SIMULATOR_SECRET_KEY, "too-short");
     const handler = await loadHandler();
     const unconfigured = createResponse();
-    await handler(request({ providerPaymentId: PROVIDER_PAYMENT_ID, resultStatus: "succeeded" }), unconfigured);
+    await handler(request({ providerPaymentId: PROVIDER_PAYMENT_ID, resultStatus: "succeeded", amountMinor: 41540 }), unconfigured);
     expect(unconfigured.status).toHaveBeenCalledWith(503);
 
     vi.stubEnv(SIMULATOR_SECRET_KEY, SIMULATOR_SECRET);
     const unauthorized = createResponse();
-    await handler(request({ providerPaymentId: PROVIDER_PAYMENT_ID, resultStatus: "succeeded" }, { authorization: "Bearer wrong" }), unauthorized);
+    await handler(request({ providerPaymentId: PROVIDER_PAYMENT_ID, resultStatus: "succeeded", amountMinor: 41540 }, { authorization: "Bearer wrong" }), unauthorized);
     expect(unauthorized.status).toHaveBeenCalledWith(401);
     expect(mockCreateClient).not.toHaveBeenCalled();
   });

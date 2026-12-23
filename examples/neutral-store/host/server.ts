@@ -262,6 +262,23 @@ function checkCutover(expected: StarterCutover, jobs: ReturnType<typeof resolveS
   }
 }
 
+/** Names an unexpected failure for the operator's log. A database message can quote buyer data, so only a code-like message is written. */
+function unexpectedFailure(url: string | undefined, error: unknown): string {
+  const operation = /^\/api\/actions\/([\w.-]{1,200})(?:\?|$)/u.exec(url ?? '')?.[1] ?? 'another request';
+  if (!(error instanceof Error)) return `starter_dependency_unavailable: ${operation}, a value that is not an error\n`;
+  const { name, message } = error, stack = typeof error.stack === 'string' ? error.stack : '';
+  const parts = [operation, /^\w{1,60}$/u.test(name) ? name : 'Error'];
+  if ('code' in error && typeof error.code === 'string' && /^\w{1,60}$/u.test(error.code)) parts.push(`code ${error.code}`);
+  if (message.length <= 80 && /^[a-z\d]+(?:_[a-z\d]+)+$/iu.test(message)) parts.push(message);
+  // The stack repeats the message, which can hold lines that look like a frame. Only the text after it is the stack.
+  const start = stack.indexOf(message);
+  const frame = start < 0 ? undefined : stack.slice(start + message.length).split('\n')
+    .find(line => line.length <= 500 && line.startsWith('    at ') && !/node_modules|node:/u.test(line));
+  const place = /([\w.-]{1,80}\.[cm]?[jt]s:\d{1,7}):\d{1,7}\)?$/u.exec(frame ?? '')?.[1];
+  if (place) parts.push(`at ${place}`);
+  return `starter_dependency_unavailable: ${parts.join(', ')}\n`;
+}
+
 export function createApplication(bindings: ApplicationBindings = pendingBindings(), overrideConfig?: StoreConfig, overridePort?: number,
   mode: ApplicationMode = { dataMode: 'preview' }, mount: unknown = ownedStoreMount, viteDevSlot?: ViteDevSlot) {
   const activeConfig = overrideConfig ?? config;
@@ -311,7 +328,7 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   const server = createServer((request, response) => {
     void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode, storeOperations, modulePath, viteDevSlot?.current, providerWebhookRoutes, cronRoutes).catch((error: unknown) => {
       // Actionable host refusals reach the operator's log; the buyer only sees the dependency code.
-      if (error instanceof Error && error.message.startsWith('OPENLUP_E_')) process.stderr.write(`${error.message}\n`);
+      process.stderr.write(error instanceof Error && error.message.startsWith('OPENLUP_E_') ? `${error.message}\n` : unexpectedFailure(request.url, error));
       if (!response.headersSent) sendJson(response, 503, { ok: false, code: 'starter_dependency_unavailable' });
       else response.end();
     });

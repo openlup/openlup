@@ -38,29 +38,30 @@ test('native public intake, operator authority, quotas and restart persistence',
         .map(line => JSON.parse(line)).filter(message => message.email === email); }
       catch { return []; }
     };
-    const previous = messages().at(-1)?.token;
+    const secret = () => messages().at(-1)?.[kind === 'operator' ? 'code' : 'token'] ?? '';
+    const previous = secret();
     let requested = Date.now();
     if (kind === 'operator') {
       await page.goto(routes.admin[locale]);
-      const request = page.locator('#operator-sign-in form').first();
-      await request.getByLabel(copy[locale].email, { exact: true }).fill(email);
-      const response = page.waitForResponse(item => item.url().endsWith('/api/actions/auth.operator'));
-      await request.getByRole('button', { name: copy[locale].operatorRequestSignIn, exact: true }).click();
+      const request = page.getByTestId('operator-otp-auth').locator('form').first();
+      await request.locator('[type=email]').fill(email);
+      const response = page.waitForResponse(item => item.url().endsWith('/api/auth/operator/otp/request'));
+      await request.locator('[type=submit]').click();
       expect((await (await response).json()).ok).toBe(true);
     } else expect((await action('auth.request', { email })).body.ok).toBe(true);
     requested = Date.now();
     let token = '';
     await expect.poll(() => {
-      token = messages().at(-1)?.token ?? '';
-      return token !== previous && /^[A-Za-z0-9_-]{43}$/.test(token);
+      token = secret();
+      return token !== previous && /^(?:\d{6}|[A-Za-z0-9_-]{43})$/.test(token);
     }).toBe(true);
     if (kind === 'operator') {
-      const redemption = page.locator('#operator-sign-in form').nth(1);
-      await redemption.getByLabel(copy[locale].operatorToken, { exact: true }).fill(token);
-      const response = page.waitForResponse(item => item.url().endsWith('/api/actions/auth.operator'));
-      await redemption.getByRole('button', { name: copy[locale].operatorRedeemToken, exact: true }).click();
+      const redemption = page.getByTestId('operator-otp-auth').locator('form').nth(1);
+      await redemption.locator('[inputmode=numeric]').fill(token);
+      const response = page.waitForResponse(item => item.url().endsWith('/api/auth/operator/otp/verify'));
+      await redemption.locator('[type=submit]').click();
       expect((await (await response).json()).ok).toBe(true);
-      expect(await redemption.locator('[name=token]').evaluate(input => (input as HTMLInputElement).value.length === 0)).toBe(true);
+      await expect(page.getByTestId('operator-otp-auth')).toHaveCount(0);
     } else expect((await action('auth.verify', { token })).body.ok).toBe(true);
     return requested;
   };
@@ -147,6 +148,9 @@ test('native public intake, operator authority, quotas and restart persistence',
     try { return (await page.request.get(`${baseURL}/api/config`)).status(); }
     catch { return 0; }
   }).toBe(200);
+  // PostgreSQL keeps the session across a restart; signing out ends it.
+  expect((await action('operator.partners')).body.ok).toBe(true);
+  await action('auth.signOut');
   expect((await action('operator.partners')).body.code).toBe('operator_required');
   expectNativeBindings((await action('application.status')).body.value.bindings);
   // Native operator challenges are limited to one per minute; keep the actual limit.
