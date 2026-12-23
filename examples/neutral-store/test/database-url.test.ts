@@ -1,10 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import { once } from 'node:events';
-import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,7 +37,7 @@ test('scheduled and recovery commands connect with the URL from a private file',
   for (const command of commands) {
     const before = connections;
     const child = spawn(process.execPath, ['--experimental-strip-types', 'lifecycle.mjs', ...command,
-      '--configuration', 'supplements', '--database-url-file', file], { cwd: root, env: environment() });
+      '--configuration', 'coffee', '--database-url-file', file], { cwd: root, env: environment() });
     let output = '';
     child.stdout.on('data', bytes => { output += String(bytes); });
     child.stderr.on('data', bytes => { output += String(bytes); });
@@ -53,7 +52,7 @@ test('a missing or wrong database URL file is refused by name', t => {
   const wrong = join(directory(t), 'database-url');
   writeFileSync(wrong, `mysql://starter_runtime:${password}@127.0.0.1/neutral_store`);
   for (const [file, code] of [[`${wrong}-missing`, 'starter_database_url_file_unreadable'], [wrong, 'starter_runtime_connection_required']]) {
-    const run = spawnSync(process.execPath, ['--experimental-strip-types', 'lifecycle.mjs', 'renewal', '--configuration', 'supplements',
+    const run = spawnSync(process.execPath, ['--experimental-strip-types', 'lifecycle.mjs', 'renewal', '--configuration', 'coffee',
       '--database-url-file', file!], { cwd: root, env: environment(), encoding: 'utf8' });
     assert.notEqual(run.status, 0);
     assert.match(run.stderr, new RegExp(`${code}\\nObserved: .+\\nCause: .+\\nFix: .+\\nRecheck: Repeat the command`, 'u'));
