@@ -219,6 +219,18 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     if (channel === referenceCardProvider) return stripeReady(config, { ...order.snapshot.quote.context });
     return channel === offlineCardProvider ? offlineCard : !channel || quoteOptions.sandboxWrites;
   };
+  /** Why the mounted adapter cannot sell this purchase here, or undefined. The checkout page draws only a card form. */
+  const saleRefusal = (mode: 'one_time' | 'subscription') => {
+    if (!paymentRail || offlineCard) return undefined;
+    const { captureFlows, unattended } = paymentRail.adapter.capabilities;
+    if (!captureFlows.some(flow => flow.handoff === 'client-confirmed' && flow.methodFamilies.includes('card'))) return 'it declares no card form for the checkout page';
+    return mode === 'subscription' && unattended !== 'supported' ? 'it cannot charge a saved card for a renewal' : undefined;
+  };
+  // The owner reads the reason here; a buyer only learns that the purchase is not available.
+  const unsold = { one_time: saleRefusal('one_time'), subscription: saleRefusal('subscription') };
+  if (unsold.subscription) {
+    console.warn(`Payment adapter "${channelKey}" cannot sell ${unsold.one_time ? 'in this store' : 'subscriptions in this store, only one-time orders'}: ${unsold.subscription}.`);
+  }
   const receiptRail = (order: Receipt, config: ActionContext['config']) =>
     order.selection_channel === 'sandbox' || !matchesReceipt(order, config) ? undefined : paymentRail;
   const stripeInstalled = async (session: Pick<PoolClient, 'query'>) =>
@@ -315,6 +327,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     if (!admitOfferValidate(context)) return refused('starter_attempt_limited');
     try {
       const parsed = parseCheckoutCart(context.config.id, payload.cart);
+      if (parsed.ok && saleRefusal(parsed.cart.mode)) return refused('purchase_mode_unavailable');
       if (parsed.ok && parsed.cart.mode === 'subscription' && context.config.purchase.deliveryAlignment === 'auto_align'
         && !await automaticAlignmentEnabled(db)) return refused('purchase_mode_unavailable');
       if (parsed.ok && parsed.selection && context.config.purchase.taxExclusive?.channelKey === referenceCardProvider
@@ -437,6 +450,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           && (paymentRail.adapter.capabilities.unattended !== 'supported' || paymentRail.provider !== channelKey)) {
           return refused('purchase_mode_unavailable');
         }
+        if (saleRefusal(offer.cart.mode)) return refused('purchase_mode_unavailable');
         if (payload.termsAccepted !== true) return refused('starter_terms_required');
         if (offer.cart.mode === 'subscription') {
           if (context.config.purchase.taxBasis === 'tax_exclusive') {
@@ -737,7 +751,9 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
             clientId: contact.clientId,
             ...(quote.mode === 'subscription' ? { saveForFutureUse: true } : {}),
             methodSelection: { family: 'card' },
-          });
+          }, { expireUnsentOrder: true });
+          // The rail has already expired this order and freed its stock. This answer lets the page offer a new purchase.
+          if (execution.dispatch.kind === 'notDispatched') return refused('starter_checkout_not_payable');
           if (execution.handoff?.kind === 'client-confirmed') {
             paymentHandoff = {
               kind: 'client-confirmed',

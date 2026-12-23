@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { PostgresPaymentTruthOptions } from "./contracts/truth.js";
-import { createPostgresPreparedAttemptPersistencePort, type PaymentProviderExecutor } from "./postgresPreparedAttempt.js";
+import { createPostgresPreparedAttemptPersistencePort, decodeProviderAttempt, finalizeAttemptArgs, type PaymentProviderExecutor } from "./postgresPreparedAttempt.js";
+import type { PreparedAttemptPersistencePort } from "./contracts/preparedAttempt.js";
 
 export interface ProviderPaymentIntentInput {
   idempotencyKey: string;
@@ -50,6 +51,21 @@ export function createPostgresProviderPaymentControlPort(db: PaymentProviderExec
   const cadenceJson = serializeRetryCadence(options.retryCadence);
   return {
     ...createPostgresPreparedAttemptPersistencePort(db),
+    /** The provider certainly received nothing. One statement finalizes the attempt and expires it with its one-time order,
+     * which releases the stock. Nothing is saved when either part is refused, so the attempt then counts as unknown. */
+    async expireUnsentAttempt(input: Parameters<PreparedAttemptPersistencePort["finalizeProviderAttempt"]>[0] & { failureClass: string }) {
+      const row = (await db.query(
+        `WITH finalized AS MATERIALIZED (
+           SELECT public.payment_provider_attempt_finalize($1,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb) AS response)
+         SELECT response, public.payment_provider_result_apply($12,$2::uuid,NULL::uuid,'expired',now(),'payment_not_sent',$13,'execution',$14,$15,$16) AS applied
+           FROM finalized`,
+        [...finalizeAttemptArgs(input), `${input.idempotencyKey}:unsent`, input.failureClass,
+          options.dunningTemplateSlug, options.recoveryUrlPath, options.recoveryTemplateSlug])).rows[0];
+      const saved = decodeProviderAttempt(row?.response);
+      // An order that closed in the meantime keeps its own end, and its attempt stays as finalized.
+      const applied = z.object({ paymentResult: z.object({ kind: z.string() }) }).safeParse(row?.applied);
+      return applied.success && applied.data.paymentResult.kind === "state_changed" ? { ...saved, status: "expired" as const } : saved;
+    },
     async createIntent(input: ProviderPaymentIntentInput) {
       const parsed = z.object({ paymentIntent: z.object({ id: z.guid(), paymentId: z.guid(), orderId: z.guid(),
         status: z.string(), amountMinor: z.number().int().positive(), currency: z.string(), replayed: z.boolean() }) }).safeParse(

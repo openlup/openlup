@@ -32206,6 +32206,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/helpers/recipeShapedPaymentAdapter.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/helpers/riskControlFixture.ts",
       "class": "public-output"
     },
@@ -33547,6 +33551,10 @@
     },
     {
       "path": "tests/postgres/neutralStorePaidMail.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStorePaymentRecipes.test.ts",
       "class": "public-output"
     },
     {

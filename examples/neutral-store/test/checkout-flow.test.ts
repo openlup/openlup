@@ -1417,3 +1417,15 @@ test('unresolved prior payment keeps the expired checkout away from another purc
   const payment = flow.getSnapshot().payment;
   assert.deepEqual(payment.kind === 'refused' && [payment.code, payment.next], ['starter_recovery_payment_unresolved', null]);
 });
+
+test('an order whose payment was never sent offers a new purchase at once', async t => {
+  const { flow } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' }, replies: {
+    'offer.validate': [{ ok: true, value: quote }],
+    'checkout.create': [{ ok: false, code: 'starter_checkout_not_payable' }],
+  } });
+  flow.begin();
+  await reviewed(flow);
+  await flow.placeOrder();
+  await settle();
+  assert.equal(flow.getSnapshot().continuation.separate, true);
+});

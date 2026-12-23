@@ -150,7 +150,7 @@ test('a provider without unattended payments refuses a fresh subscription before
   const db = { query, async connect() { return { query, release() {} }; } } as unknown as Pool;
   const actions = composePurchaseCapabilities(db, {} as never, undefined, {} as never, {
     paymentRail: { provider: 'demo-provider', adapter: {
-      capabilities: { providerKind: 'demo-provider', supportedCurrencies: ['XTS'], unattended: 'unsupported' },
+      capabilities: { captureFlows: [{ kind: 'card_payment', handoff: 'client-confirmed', methodFamilies: ['card'] }], providerKind: 'demo-provider', supportedCurrencies: ['XTS'], unattended: 'unsupported' },
     } } as never,
   });
   for (const sku of [config.offer.products[0]!.sku, 'NEW-GOVERNED-SIZE']) {
@@ -181,7 +181,7 @@ test('an older native installation cannot create a mixed US order with only the 
   const actions = composePurchaseCapabilities(db, {} as never, undefined, {} as never, {
     offlineMixedCard: true, exclusiveTax: { offline: true } as never, keyring: { current: 'x'.repeat(32) },
     paymentRail: { provider: 'card_gateway', mode: 'test', adapter: {
-      capabilities: { unattended: 'supported', readback: 'supported' },
+      capabilities: { captureFlows: [{ kind: 'card_payment', handoff: 'client-confirmed', methodFamilies: ['card'] }], unattended: 'supported', readback: 'supported' },
     } } as never,
   });
   const result = await actions['checkout.create']!({

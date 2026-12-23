@@ -126,6 +126,24 @@ that a checkout page can show for your declared `captureFlows`: `card`, then
 `wallet`, then `bank-redirect` for one-time orders. It returns null if no flow
 hands over a redirect or a client confirmation.
 
+The starter sells through an adapter only if it can take the payment to its end:
+
+- It must declare a `client-confirmed` flow with `card`, because the checkout page
+  draws only a card form. The starter does not open a provider's own payment page.
+- A subscription also needs `unattended: "supported"`. Without a charge for a
+  renewal, only one-time orders are sold.
+
+For another adapter the starter prints the reason when it starts and refuses the
+purchase with `purchase_mode_unavailable` before an order exists.
+
+If the provider certainly received nothing, return `notDispatched`. The starter
+then expires the order and frees its stock, so the buyer can order again. Another
+host asks the payment rail for this with `expireUnsentOrder`.
+
+A signed event with a saved method must name the store's `intentRef`. The starter
+finds the method's owner through it, and answers an event without it with an
+error so that the provider repeats it.
+
 ### Card and wallet payment template
 
 Construct `createStripePaymentAdapter` from the card/wallet protocol entry listed

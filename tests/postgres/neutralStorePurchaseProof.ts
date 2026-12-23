@@ -125,7 +125,8 @@ async function resumeHolds(state, afterHold) {
     await afterHold?.();
     const calls = [];
     const paymentRail = {
-      provider: 'fixture', mode: 'test', adapter: { capabilities: { unattended: 'supported', readback: 'supported' }, readbackPort: {} },
+      provider: 'fixture', mode: 'test', adapter: { capabilities: { captureFlows: [{ kind: 'card_payment', handoff: 'client-confirmed', methodFamilies: ['card'] }],
+        unattended: 'supported', readback: 'supported' }, readbackPort: {} },
       controlFor(session) { calls.push('control'); return createPostgresProviderPaymentControlPort(session, config.purchase.sandbox); },
       async readAttempt() { calls.push('read'); return null; },
       async execute() { calls.push('execute'); throw new Error('unexpected provider execution'); },

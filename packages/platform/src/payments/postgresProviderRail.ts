@@ -23,7 +23,9 @@ export interface PostgresProviderPaymentRail {
   controlFor(executor: PaymentProviderExecutor): ReturnType<typeof createPostgresProviderPaymentControlPort>;
   reconciliation: ReturnType<typeof createPostgresPaymentProviderReconciliationPort>;
   readAttempt(intentId: string, attemptId?: string | null): Promise<PostgresProviderAttemptSnapshot | null>;
-  execute(request: Parameters<PaymentAttemptPort["validateInput"]>[0]): Promise<{ execution: PaymentExecutionEnvelope; attempt: PreparedAttemptPersistenceResult }>;
+  /** With `expireUnsentOrder`, a first payment of which the provider certainly received nothing expires its order and frees
+   * the stock. Without it the attempt keeps the status that the adapter reports, or `processing` for a decline, and the host decides. */
+  execute(request: Parameters<PaymentAttemptPort["validateInput"]>[0], options?: { readonly expireUnsentOrder?: boolean }): Promise<{ execution: PaymentExecutionEnvelope; attempt: PreparedAttemptPersistenceResult }>;
   ingress: PaymentIngressPort;
 }
 /** The kinds the attempt row accepts. Finalizing with another one fails after the provider call. */
@@ -71,7 +73,7 @@ export function createPostgresProviderPaymentRail(input: {
       if (value == null) return null;
       return snapshot.parse(value);
     },
-    async execute(supplied: Parameters<PaymentAttemptPort["validateInput"]>[0]) {
+    async execute(supplied: Parameters<PaymentAttemptPort["validateInput"]>[0], options?: { readonly expireUnsentOrder?: boolean }) {
       // Only the prepared row names the attempt; a caller's own value never reaches the adapter.
       const { attemptId: _callerAttemptId, ...own } = supplied as Parameters<PaymentAttemptPort["execute"]>[0];
       // Admission and dispatch must see the same scoped request across the database await.
@@ -122,14 +124,17 @@ export function createPostgresProviderPaymentRail(input: {
         outcomeKind: execution.outcome.kind,
         ...(execution.outcome.kind === "decline" ? { refusalCode: execution.outcome.refusal.code } : {}),
       };
-      const attempt = await control.finalizeProviderAttempt({ idempotencyKey: `${request.attemptRef}:finalize`,
+      const finalize = { idempotencyKey: `${request.attemptRef}:finalize`,
         paymentIntentId: request.intentRef, paymentAttemptId: prepared.paymentAttemptId,
         providerIdempotencyKey: request.providerIdempotencyKey, providerRequestFingerprint: request.fingerprint,
         providerAttemptId,
         providerSessionId,
         attemptStatus: execution.outcome.kind === "attempt" ? execution.outcome.status : "processing",
         nextActionKind, requestPayload: mergedRequestPayload,
-        responsePayload: kindUnknown ? { ...responsePayload, nextActionKindReplaced: true } : responsePayload });
+        responsePayload: kindUnknown ? { ...responsePayload, nextActionKindReplaced: true } : responsePayload };
+      const attempt = options?.expireUnsentOrder && request.purpose === "initial" && execution.dispatch.kind === "notDispatched"
+        ? await control.expireUnsentAttempt({ ...finalize, failureClass: execution.dispatch.evidence.reason.code })
+        : await control.finalizeProviderAttempt(finalize);
       return { execution, attempt };
     },
     ingress: createVerifiedPaymentIngress({ provider, verifyPort: input.adapter.verifyPort, paymentControlPort: webhook,
