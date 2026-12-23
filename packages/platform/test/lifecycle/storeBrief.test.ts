@@ -355,6 +355,19 @@ describe("checkStoreBrief refuses", () => {
     expect(spots(csv)).toEqual([["brief_file_refused", "brief.json", null, null, "/products/file"]]);
   });
 
+  it("names the declared size of an image that is too large", async () => {
+    const wideJpeg = Buffer.from(jpeg);
+    wideJpeg.writeUInt16BE(7000, jpeg.length - 23);
+    const wideCanvas = Buffer.from(webp);
+    wideCanvas.writeUIntLE(6999, 24, 3);
+    const animated = Buffer.from(avif([7000, 300]));
+    animated.write("avis", 8, "latin1");
+    for (const bytes of [wideJpeg, png(7000, 300), vp8(7000), vp8l(7000), wideCanvas, avif([7000, 300]), animated]) {
+      const report = await check(brief(), { "images/hero.png": bytes });
+      expect(report.findings.map(finding => finding.observed)).toEqual(["The image declares 7000 by 300 pixels."]);
+    }
+  });
+
   it("refuses an image whose structure it does not know", async () => {
     const image = (content: Buffer) => check(brief(), { "images/hero.png": content }).then(report => report.findings.map(finding => finding.observed));
     const unknown = ["The file is not a readable JPEG, PNG, WebP or AVIF image."];

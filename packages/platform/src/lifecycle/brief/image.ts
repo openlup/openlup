@@ -61,7 +61,8 @@ export function readImageFacts(bytes: Buffer): ImageFacts | undefined {
   if (text(0, 16) === "\x89PNG\r\n\x1a\n\0\0\0\rIHDR") [format, size] = ["png", [bytes.readUInt32BE(16), bytes.readUInt32BE(20)]];
   else if (bytes.readUIntBE(0, 3) === 0xffd8ff) [format, size] = ["jpeg", jpegSize(bytes)];
   else if (text(0, 4) === "RIFF" && text(8, 12) === "WEBP") [format, size] = ["webp", webpSize(bytes)];
-  else if (text(4, 12) === "ftypavif") [format, size] = ["avif", avifSize(bytes)];
+  // `avis` is an animated AVIF.
+  else if (text(4, 12) === "ftypavif" || text(4, 12) === "ftypavis") [format, size] = ["avif", avifSize(bytes)];
   else return undefined;
   return size && size[0] > 0 && size[1] > 0 ? { format, width: size[0], height: size[1] } : undefined;
 }

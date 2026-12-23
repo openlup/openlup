@@ -12742,6 +12742,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/lifecycle/fixtures/brief-images.json",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/lifecycle/fixtures/recipe-catalog/index.json",
       "class": "public-output"
     },
