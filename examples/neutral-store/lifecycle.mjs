@@ -428,7 +428,7 @@ if (command === 'refusals') {
         try {
           const { worker, unconfirmed } = JSON.parse(composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs',
             'background-status', '--configuration', configuration]).stdout);
-          if (typeof worker !== 'boolean' || !Number.isInteger(unconfirmed)) throw new Error('starter_background_status_invalid');
+          if (typeof worker !== 'boolean' || !Number.isInteger(unconfirmed)) throw new Error('invalid background status');
           say(worker ? `A background worker runs for the configuration ${configuration}.`
             : `No background worker is connected for the configuration ${configuration}. ${log}`);
           if (unconfirmed) say('In the database of this store: ' + unconfirmedRenewals(unconfirmed));
