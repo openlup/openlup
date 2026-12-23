@@ -353,16 +353,20 @@ for (const config of Object.values(configurations)) {
       assert.equal(seed.products[index]!.description, product.description[config.market.defaultLocale]);
       const sku = seed.skus.find(row => row.sku === product.sku)!;
       assert.equal(sku.product_id, seed.products[index]!.id);
-      const oneTime = seed.prices.find(row => row.variant_id === sku.id && row.mode === 'one_time')!;
-      assert.equal(oneTime.unit_price_minor, product.unitPrice.amountMinor);
-      assert.equal(oneTime.price_list_id, seed.priceLists[0]!.id);
-      assert.equal(seed.prices.filter(row => row.variant_id === sku.id).length, product.permittedPurchaseModes.length);
+      const prices = seed.prices.filter(row => row.variant_id === sku.id);
+      assert.deepEqual(prices.map(row => row.mode).sort(), [...product.permittedPurchaseModes].sort());
+      for (const row of prices) assert.equal(row.price_list_id, seed.priceLists[0]!.id);
+      const oneTime = prices.find(row => row.mode === 'one_time');
+      if (oneTime) assert.equal(oneTime.unit_price_minor, product.unitPrice.amountMinor);
     }
     const changed = structuredClone(config);
-    changed.offer.products[0]!.unitPrice.amountMinor++;
+    for (const product of changed.offer.products) product.unitPrice.amountMinor++;
     const updated = buildDemoSeed(changed);
-    assert.equal(updated.prices[0]!.id, seed.prices[0]!.id);
-    assert.equal(updated.prices[0]!.unit_price_minor, seed.prices[0]!.unit_price_minor + 1);
+    assert.deepEqual(updated.prices.map(row => row.id), seed.prices.map(row => row.id));
+    const configured = new Set(seed.skus.filter(row => config.offer.products.some(product => product.sku === row.sku)).map(row => row.id));
+    for (const [index, row] of seed.prices.entries()) {
+      if (row.mode === 'one_time' && configured.has(row.variant_id)) assert.equal(updated.prices[index]!.unit_price_minor, row.unit_price_minor + 1);
+    }
   });
 
   test(`${config.id}: install composes one transactional idempotent catalogue and address registry seed and closes its connection`, async () => {

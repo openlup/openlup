@@ -307,8 +307,16 @@ async function buildShippedProofFromConfigurations(configurations: Record<string
   const id = Object.keys(configurations)[0]!;
   const config = configurations[id]!;
   const locale = config.market.defaultLocale;
-  const firstProduct = config.offer.products.at(0)!;
-  const units = config.offer.minUnits;
+  const { admitsLine } = await import('../shared/subscription-offer.ts');
+  const { offer, subscriptionOffers: { classic } } = config;
+  // Each link opens a cart that checkout accepts: a product sold in that mode, at that mode's minimum.
+  const entry = (mode: 'one_time' | 'subscription') => {
+    const units = mode === 'one_time' ? offer.minUnits
+      : Math.max(offer.minUnits, classic.checkoutMinimumBaseUnits ?? classic.minimumBaseUnits);
+    const product = offer.products.find(({ sku, permittedPurchaseModes }) => permittedPurchaseModes.includes(mode)
+      && (mode === 'one_time' || admitsLine(classic, sku, offer.defaultCadenceDays, units))) ?? offer.products[0]!;
+    return buildSelectionEntryPath(locale, mode, product.sku, units);
+  };
   return deepFreeze({
     formatVersion: 1 as const,
     configurations: [id],
@@ -316,8 +324,8 @@ async function buildShippedProofFromConfigurations(configurations: Record<string
     routes: {
       surfaces: { product: routes.catalog[locale], cart: routes.cart[locale], checkout: routes.checkout[locale], account: routes.account[locale] },
       selectionEntry: {
-        one_time: buildSelectionEntryPath(locale, 'one_time', firstProduct.sku, units),
-        subscription: buildSelectionEntryPath(locale, 'subscription', firstProduct.sku, units),
+        one_time: entry('one_time'),
+        subscription: entry('subscription'),
       },
     },
     changedPayloadPolicy: 'refuse_changed',

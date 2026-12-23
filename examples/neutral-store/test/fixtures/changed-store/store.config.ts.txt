@@ -62,7 +62,7 @@ const inputs = {
     market: { country: 'US', currency: 'USD', timezone: 'America/New_York', ...market },
     offer: {
       layout: 'cards',
-      minUnits: 1,
+      minUnits: 2,
       maxUnits: 12,
       shippingMinor: 600,
       freeShippingFromMinor: 6000,
