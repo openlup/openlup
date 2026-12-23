@@ -208,7 +208,7 @@ describe("a verified webhook that ends in the generic 503", () => {
     expect(f.recorded.mock.calls[0]![0].details.reason).toBe(reason);
   });
 
-  it.each([["paymentIntentId", {}], ["paymentEventId", {}], ["replayed", { paymentIntentId: null }]] as const)(
+  it.each([["paymentIntentId", {}], ["replayed", { paymentIntentId: null }]] as const)(
     "names the ingest step when its receipt cannot be read: %s", async (field, receipt) => {
       const applyPaymentResult = vi.fn(async () => ({ replayed: false }));
       const base = { paymentEventId: LOCAL_EVENT, paymentIntentId: "intent-1", paymentAttemptId: "attempt-1", replayed: false, occurredAt: AT, ...receipt };
@@ -218,33 +218,6 @@ describe("a verified webhook that ends in the generic 503", () => {
       expect(f.recorded.mock.calls.map(([event]) => event.details.stage)).toEqual(["event_ingest"]);
       expect(applyPaymentResult).not.toHaveBeenCalled();
     });
-
-  it("looks up the result handler before the event id and names a failed lookup", async () => {
-    const apply = vi.fn(async () => ({ replayed: false }));
-    let decoded = false, broken = false;
-    const receipt = { paymentIntentId: "intent-1", paymentAttemptId: "attempt-1", replayed: false, occurredAt: AT,
-      get paymentEventId() { decoded = true; return LOCAL_EVENT; } };
-    const control = { ingestPaymentEvent: async () => receipt, get applyPaymentResult() {
-      if (broken || decoded) throw new Error("payment_webhook_apply_result_unavailable");
-      return apply;
-    } };
-    const recorded = vi.fn<Recorder>();
-    const ingress = createVerifiedPaymentIngress({ provider: "provider-a", verifyPort: { verifyAndNormalize: async () => money },
-      paymentControlPort: control, operationalEvents: recorded });
-    expect((await ingress.receive(input)).status).toBe(200);
-    expect(apply).toHaveBeenCalledOnce();
-    broken = true;
-    expect(await ingress.receive(input)).toMatchObject(FAILED);
-    expect(recorded.mock.calls.at(-1)![0].details.stage).toBe("result_apply");
-  });
-
-  it("names the setup close step when its check fails", async () => {
-    const f = fixture({ evidence: setup, afterProcessed: async ({ event }) => {
-      Object.defineProperty(event, "eventType", { get() { throw new Error("unreadable"); } });
-    } });
-    expect(await f.receive()).toMatchObject(FAILED);
-    expect(f.recorded.mock.calls[0]![0].details.stage).toBe("setup_close");
-  });
 
   it("lets a database code decide before a driver message", async () => {
     const f = applyFails(Object.assign(new Error("timeout expired"), { code: "55P03" }));

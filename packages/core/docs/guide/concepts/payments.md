@@ -112,7 +112,7 @@ the server error log.
 | Field | Meaning |
 | --- | --- |
 | `eventType` | Which normalized event failed, or `null` when it failed before the event was normalized. |
-| `stage` | The step that failed, for example `event_ingest`, `result_apply` or `after_processed`. |
+| `stage` | The last step that started before the failure, for example `event_ingest`, `result_apply` or `after_processed`. |
 | `reason` | A fixed code, for example `tax_transaction_commit_failed:tax_reference_conflict` or `database_unavailable`. |
 
 The list covers known errors of OpenLup's own webhook steps. If your adapter

@@ -245,23 +245,16 @@ export function createVerifiedPaymentIngress({
       const ingested = await ports.paymentControlPort.ingestPaymentEvent(event);
       if (ingested.occurredAt) event = { ...event, occurredAt: ingested.occurredAt };
       const resultStatus = mapResultStatus(event, refundEvidencePolicy);
-      // A failure to read the ingest receipt still belongs to the ingest step.
-      const matched = resultStatus && ingested.paymentIntentId;
-      stage = "result_apply";
-      const control = ports.paymentControlPort;
-      const applyPaymentResult = matched ? control.applyPaymentResult : undefined;
-      stage = "event_ingest";
-      if (resultStatus && matched && applyPaymentResult) {
-        const command: Parameters<typeof applyPaymentResult>[0] = {
+      if (resultStatus && ingested.paymentIntentId && ports.paymentControlPort.applyPaymentResult) {
+        stage = "result_apply";
+        const applied = await ports.paymentControlPort.applyPaymentResult({
           idempotencyKey: `provider-webhook:${provider}:${event.providerEventId}:apply`,
-          paymentIntentId: matched,
+          paymentIntentId: ingested.paymentIntentId,
           paymentEventId: ingested.paymentEventId,
           resultStatus,
           occurredAt: event.occurredAt,
           failureReason: event.eventType === "payment.failed" ? "provider_webhook_failed" : null,
-        };
-        stage = "result_apply";
-        const applied = await applyPaymentResult.call(control, command);
+        });
         if (applied.kind === CAPTURE_REVIEW_RESULT_KIND || applied.kind === PROTECTED_FAILURE_RESULT_KIND) {
           stage = "acknowledge";
           sendSuccess(res, {
@@ -311,8 +304,8 @@ export function createVerifiedPaymentIngress({
       // Reached only when every setup mutation above resolved (a throw 5xx's →
       // provider redelivers into a still-'received' row). Runs on replays too,
       // so redelivery self-heals rows stuck from before this closer existed.
-      stage = "setup_close";
       if (resultStatus === null && event.eventType.startsWith("setup.")) {
+        stage = "setup_close";
         if (ports.paymentControlPort.markSetupEventProcessed) {
           await ports.paymentControlPort.markSetupEventProcessed({ paymentEventId: ingested.paymentEventId });
         }
