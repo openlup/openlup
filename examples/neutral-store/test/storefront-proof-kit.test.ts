@@ -14,11 +14,12 @@ import { once } from 'node:events';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { runStorefrontScenario, serializeStorefrontVerdict, storefrontFixtureStates, storefrontScenarios,
   type PageHandle, type StorefrontAdapter, type StorefrontCommandMatcher, type StorefrontScenario } from '@openlup/platform/storefront/testing';
-import { digestStorefrontFiles, parseStorefrontVerdict, storefrontSellStatus, verifyApp, type CheckoutGoal, type StorefrontVerdict } from '@openlup/platform/lifecycle';
+import { digestStorefrontFiles, parseStorefrontVerdict, storefrontFlows, storefrontSellStatus, verifyApp, type CheckoutGoal, type StorefrontVerdict } from '@openlup/platform/lifecycle';
 import {
   assertRunnerIsolates, requireCommerceStep, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, fixtureOutcomes, fixtureWidths, formatStorefrontProofSummary,
   judgeStorefrontVerdict, needsPurchaseProbe, postgresProofOutcomes, readStorefrontProof, readStorefrontRunManifest, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
   starterStorefrontCommands, starterStorefrontKeyHeader, storefrontBuildIdentity, storefrontProofReadiness, storefrontProofReport, storefrontRunnerOptions, storefrontTestTimeoutMs, writeStorefrontVerdict, type StorefrontProof,
+  buildShippedProofFromConfigurations, checkoutProofFile, publishGateFlows, storeScenario,
 } from '../browser/storefront-proof-kit.ts';
 import { assertFixtureMarker, writeStatesSheet } from '../browser/states-sheet.ts';
 import { operations, type Operation } from '../shared/api.ts';
@@ -26,8 +27,10 @@ import { actionPath, act } from '../shared/transport.ts';
 import { sandboxOutcomeAttribute } from '../shared/storefront-bindings.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { validateCart } from '../shared/offer.ts';
+import { minimumCart, sellsMode, set, type SubscriptionOffer } from '../shared/subscription-offer.ts';
 import { pick } from '../templates/configure-box.ts';
 import { routes } from '../shared/routes.ts';
+import type { StoreConfig } from '../shared/config.ts';
 import { configurations } from '../owned/store.config.ts';
 import { demoStorefrontProof, selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { createVerificationInput } from '../verification-input.ts';
@@ -780,12 +783,13 @@ test('the owned one-time selection entry is independent of the managed cart', as
 test('selection assignments are validated without an owned client', async () => {
   const declaration = JSON.parse(await shippedText());
   const path = 'owned/storefront-proof.json';
-  for (const [mode, name] of [['one_time', 'owned'], ['typo', 'owned'], ['typo', 'managed']]) {
+  const sold = Object.keys(shippedStorefrontProof.routes!.selectionEntry!)[0]!;
+  for (const [mode, name] of [[sold, 'owned'], ['typo', 'owned'], ['typo', 'managed']]) {
     declaration.host = { selectionEntryClients: { [mode!]: name } };
     const app = await application({ [path]: JSON.stringify(declaration) });
     assertFourParts(await refusalOf(() => readStorefrontProof(app, 'fixture_preview')), 'starter_storefront_surface_client_mismatch');
   }
-  declaration.host = { selectionEntryClients: { one_time: 'managed' } };
+  declaration.host = { selectionEntryClients: { [sold]: 'managed' } };
   const app = await application({ [path]: JSON.stringify(declaration) });
   assert.equal((await readStorefrontProof(app, 'fixture_preview')).client, undefined);
 });
@@ -1562,7 +1566,7 @@ test('K10: every action and state of an admitted scenario is referenced from sto
 test('K11: each shipped selection entry parses into a cart the proof configuration accepts, in its mode', () => {
   const config = configurations[shippedStorefrontProof.configurations[0]!]!;
   const entries = shippedStorefrontProof.routes?.selectionEntry ?? {};
-  assert.deepEqual(Object.keys(entries).sort(), ['one_time', 'subscription']);
+  assert.deepEqual(Object.keys(entries).sort(), ['one_time', 'subscription'].filter(mode => sellsMode(config, mode)));
   for (const [mode, path] of Object.entries(entries)) {
     const url = new URL(path, 'http://127.0.0.1');
     assert.equal(url.pathname, routes.cart[config.market.defaultLocale]);
@@ -1572,6 +1576,66 @@ test('K11: each shipped selection entry parses into a cart the proof configurati
     assert.equal(parsed.candidate.mode, mode);
     const valid = validateCart(config, parsed.candidate);
     assert.equal(valid.ok, true, `${mode}: ${JSON.stringify(valid)}`);
+  }
+});
+
+test('K11: a store that sells one purchase mode gets a link for that mode only', async () => {
+  for (const mode of ['one_time', 'subscription'] as const) {
+    const config = structuredClone(selectDemoConfiguration());
+    for (const product of config.offer.products) Object.assign(product, { permittedPurchaseModes: [mode] });
+    const { routes } = await buildShippedProofFromConfigurations({ [config.id]: config });
+    assert.deepEqual(Object.keys(routes!.selectionEntry!), [mode]);
+  }
+});
+
+test('K11: a minimum above the line limit gets a link with several products that checkout accepts', async () => {
+  const config = structuredClone(selectDemoConfiguration());
+  Object.assign(config.offer, { minUnits: 120, maxUnits: 150 });
+  for (const product of config.offer.products) Object.assign(product, { permittedPurchaseModes: ['one_time'] });
+  const { routes } = await buildShippedProofFromConfigurations({ [config.id]: config });
+  const parsed = parseSelectionEntry(config, new URL(routes!.selectionEntry!.one_time!, 'http://127.0.0.1').searchParams);
+  assert.ok(parsed.kind === 'read');
+  assert.equal(parsed.candidate.lines.length, 2);
+  assert.equal(parsed.candidate.lines.reduce((units, line) => units + line.quantity, 0), 120);
+  const valid = validateCart(config, parsed.candidate);
+  assert.equal(valid.ok, true, JSON.stringify(valid));
+});
+
+test('K11: the smallest cart follows the plan lines and quantities, and is absent when no cart reaches the minimum', () => {
+  const product = (sku: string, mode = 'subscription') => ({ sku, permittedPurchaseModes: [mode] });
+  const offer = (minUnits: number, products: ReturnType<typeof product>[]) => ({ minUnits, maxUnits: 1000, products, cadenceDays: [30, 60], defaultCadenceDays: 30 });
+  const plan = (maximumBaseLines: number, bySku: SubscriptionOffer['bySku']): SubscriptionOffer => ({ days: set(30, 60), defaultDays: 30, minimumBaseUnits: 1,
+    maximumUnits: 1000, maximumBaseLines, maximumAddonLines: 1, bySku });
+  const three = [product('A'), product('B'), product('C')];
+  const rules = { A: [{ days: set(30, 60), quantities: set(10) }], B: [{ days: set(30, 60), quantities: set(30) }], C: [{ days: set(60), quantities: set(50) }] };
+  assert.deepEqual(minimumCart(offer(30, three), plan(2, rules), 'subscription'), { cadence: 30, lines: [{ sku: 'B', quantity: 30 }] });
+  assert.deepEqual(minimumCart(offer(35, three), plan(2, rules), 'subscription'), { cadence: 60, lines: [{ sku: 'C', quantity: 50 }] });
+  assert.deepEqual(minimumCart(offer(75, three), plan(2, rules), 'subscription'), { cadence: 60, lines: [{ sku: 'B', quantity: 30 }, { sku: 'C', quantity: 50 }] });
+  assert.equal(minimumCart(offer(85, three), plan(2, rules), 'subscription'), undefined);
+  assert.equal(minimumCart(offer(85, three), plan(3, rules), 'subscription')?.lines.length, 3);
+  assert.equal(minimumCart(offer(1, three), undefined, 'subscription'), undefined);
+  // The plan's own minimum counts when it is higher, and no cart may pass the maximum.
+  assert.deepEqual(minimumCart(offer(1, three), { ...plan(2, rules), minimumBaseUnits: 25 }, 'subscription'), { cadence: 30, lines: [{ sku: 'B', quantity: 30 }] });
+  assert.equal(minimumCart({ ...offer(75, three), maxUnits: 79 }, plan(2, rules), 'subscription'), undefined);
+  assert.equal(minimumCart(offer(75, three), { ...plan(2, rules), maximumUnits: 79 }, 'subscription'), undefined);
+  assert.equal(minimumCart(offer(100, [product('A', 'one_time')]), undefined, 'one_time'), undefined);
+  assert.deepEqual(minimumCart(offer(198, [product('A', 'one_time'), product('B', 'one_time')]), undefined, 'one_time')?.lines.map(line => line.quantity), [99, 99]);
+});
+
+test('a store runs every scenario it can sell: one-time scenarios move to its subscription cart, subscription scenarios are left out', () => {
+  const only = (mode: 'one_time' | 'subscription') => {
+    const config = structuredClone(selectDemoConfiguration());
+    for (const product of config.offer.products) Object.assign(product, { permittedPurchaseModes: [mode] });
+    return storefrontScenarios.map(item => storeScenario(item, config));
+  };
+  assert.deepEqual(storefrontScenarios.map(item => storeScenario(item, selectDemoConfiguration())), storefrontScenarios);
+  assert.deepEqual(only('one_time'), storefrontScenarios.map(item => item.purchaseMode === 'one_time' ? item : undefined));
+  const moved = only('subscription');
+  assert.deepEqual(moved.map(item => item?.id), storefrontScenarios.map(({ id }) => id));
+  assert.ok(moved.every(item => item?.purchaseMode === 'subscription'));
+  assert.doesNotMatch(JSON.stringify(moved.map(item => [item!.steps, item!.control])), /quote_ready/u);
+  for (const [index, item] of storefrontScenarios.entries()) {
+    assert.deepEqual([moved[index]!.safety, moved[index]!.budget, moved[index]!.steps.length], [item.safety, item.budget, item.steps.length], item.id);
   }
 });
 
@@ -1835,6 +1899,67 @@ test('P11 T5 row 3: every expected verdict green exits 0 with the summary and th
   assert.equal(report.exitCode, 0, report.text);
   assert.match(report.text, /^storefront proof: tier postgres_sandbox; .*; 1 passed, 1 safety_only, 1 not_run \(declared\), 0 other$/mu);
   assert.match(report.text, /unreachable at 1280: tier_unreachable \(whole scenario\)/u);
+});
+
+test('the report names the scenarios that a one-time store leaves out, and a run with none left is red', async () => {
+  const store = structuredClone(selectDemoConfiguration());
+  for (const product of store.offer.products) Object.assign(product, { permittedPurchaseModes: ['one_time'] });
+  const oneTime = { ...proof, configuration: store.id, configurations: { [store.id]: store } };
+  const recurring = { ...scenario('recurring', [], 'block_read'), purchaseMode: 'subscription' as const };
+  const directory = await application();
+  const verdict = verdictFor(admitted, 'passed');
+  await writeStorefrontVerdict(directory, verdict);
+  await recordStorefrontRun(directory, tag, { runId: verdict.runId, scenario: verdict.scenario, width: verdict.width! });
+  const report = await storefrontProofReport(directory, tag, { proof: oneTime, identity, scenarios: [admitted, recurring], playwrightExit: 0 });
+  assert.match(report.text, /configures no subscription products: recurring$/mu);
+  const none = await storefrontProofReport(directory, tag, { proof: oneTime, identity, scenarios: [recurring], playwrightExit: 0 });
+  assert.equal(none.exitCode, 1);
+  assert.match(none.text, /no requested scenario applies to this store/u);
+  assert.deepEqual([report.notApplicable, none.notApplicable], [['recurring'], ['recurring']]);
+});
+
+test('the publish gate requires exactly the registered scenarios that the store can run', () => {
+  const required = (store: StoreConfig, scenarioId?: string) => {
+    const notApplicable = storefrontScenarios.filter(item => !storeScenario(item, store)).map(({ id }) => id);
+    return publishGateFlows(storefrontFlows, 'fixture_preview', notApplicable, scenarioId)
+      .flatMap(flow => flow.tiers.flatMap(tier => tier.scenarios.map(({ id }) => id))).sort();
+  };
+  const selling = (...permittedPurchaseModes: ('one_time' | 'subscription')[]) => {
+    const store = structuredClone(selectDemoConfiguration());
+    for (const product of store.offer.products) Object.assign(product, { permittedPurchaseModes });
+    return store;
+  };
+  const registered = storefrontFlows.flatMap(flow => flow.tiers.filter(({ id }) => id === 'fixture_preview')
+    .flatMap(tier => tier.scenarios.map(({ id }) => id))).sort();
+  const recurring = new Set(storefrontScenarios.filter(item => item.purchaseMode === 'subscription').map(({ id }) => id));
+  assert.ok(registered.some(id => recurring.has(id)));
+  assert.deepEqual(required(selling('one_time', 'subscription')), registered);
+  assert.deepEqual(required(selling('subscription')), registered);
+  assert.deepEqual(required(selling('one_time')), registered.filter(id => !recurring.has(id)));
+  assert.deepEqual([...new Set(required(selling('one_time'), 'stale_quote'))], ['stale_quote']);
+});
+
+test('verification reports the purchase modes of each configuration', async () => {
+  const { storefront } = await createVerificationInput();
+  assert.deepEqual(storefront?.purchaseModes, Object.fromEntries(Object.entries(configurations).map(([id, config]) =>
+    [id, (['one_time', 'subscription'] as const).filter(mode => config.offer.products.some(product => product.permittedPurchaseModes.includes(mode)))])));
+});
+
+test('the mixed purchase link takes products that sell in the modes it needs', async () => {
+  const store = structuredClone(selectDemoConfiguration());
+  Object.assign(store.offer, { purchaseSelectionVersion: 2 });
+  const file = await buildShippedProofFromConfigurations({ [store.id]: store });
+  const skus = async (modes: readonly (readonly ('one_time' | 'subscription')[])[]) => {
+    store.offer.products.forEach((product, index) => Object.assign(product, { permittedPurchaseModes: modes[index] ?? modes.at(-1) }));
+    const { routes } = await checkoutProofFile(file, store);
+    return routes === file.routes ? 'unchanged' : new URLSearchParams(routes!.selectionEntry!.subscription!.split('?')[1]).getAll('line').map(line => line.split(':')[2]);
+  };
+  const [first, second, third] = store.offer.products.map(product => product.sku);
+  assert.deepEqual(await skus([['one_time', 'subscription']]), [first, first, second]);
+  assert.deepEqual(await skus([['one_time'], ['one_time', 'subscription'], ['subscription']]), [second, second, first]);
+  assert.ok(third);
+  assert.equal(await skus([['subscription']]), 'unchanged');
+  assert.equal(await skus([['one_time']]), 'unchanged');
 });
 
 test('P11 T5 rows 4 and 5: a Playwright failure or one red scenario exits 1 and still reports every verdict', async () => {

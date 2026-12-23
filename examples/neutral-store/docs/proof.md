@@ -124,7 +124,9 @@ startup refuses with `starter_host_credential_file_exposed`.
   recovery email.
 - Open `GET /api/fixtures/scenario/<scenario-id>` for a scenario listed in
   `storefrontScenarios`. The selection entry uses the scenario's purchase
-  mode. Fill the buyer email with the run's subject and drive the normal
+  mode. A store that sells only subscriptions opens every scenario with its
+  subscription entry. A store that sells only one-time purchases refuses the
+  subscription scenarios. Fill the buyer email with the run's subject and drive the normal
   checkout and scripted payment actions.
 - Read `GET /api/fixtures/observer?subject=<encoded-email>` with the session
   cookie to fetch the ledger in `value`. A staged address uses the subject
@@ -335,7 +337,10 @@ directory, the verdict digests its files, and the build phase reports zero.
 With the option omitted, the proof builds its client locally.
 
 The runner spec runs every scenario of the installed catalogue at every width
-of the proof file, each with its control run. It writes one verdict per run to
+of the proof file, each with its control run. A store that sells only one-time
+purchases leaves out the subscription scenarios, and the report names them. Every run on
+the database buys as a guest: subscriptions too, with no sign-in and no code.
+The runner fails when the buyer holds an account session. It writes one verdict per run to
 `.context/storefront-verdicts/`. The command reads only the verdicts named in
 its own run manifest. It prints the build, install, migrate, seed and run times
 in milliseconds, the proof and sell-status summaries, and one line per finding.

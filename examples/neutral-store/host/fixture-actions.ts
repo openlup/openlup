@@ -14,6 +14,7 @@ import { createSessions } from './sessions.ts';
 import type { ActionInput, ActionResult } from '../shared/api.ts';
 import { fixtureRefusal, type StoreConfig } from '../shared/config.ts';
 import { isRecord, matchesExpectedTotal, parseCart, type Cart } from '../shared/offer.ts';
+import { defaultSellableCart } from '../shared/selection-entry.ts';
 import { operationTypes, type OperationValue } from '../shared/operation-types.ts';
 import { fixtureQuote } from './fixture-quote.ts';
 import { actionAdmissionDocs } from './origin-policy.ts';
@@ -123,6 +124,12 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     });
   };
   const checkoutScope = digest(JSON.stringify([config.id, sessionId]));
+  // With delivery alignment the buyer pages sell only what the catalogue answers. The preview sells every configured product.
+  if (config.purchase.deliveryAlignment) {
+    const catalogue = { ok: true as const, value: { products: [...config.offer.products] } };
+    actions['storefront.catalogue'] = async () => catalogue;
+    Object.assign(bindings, { resolveSaleCatalogue: async () => catalogue } satisfies Partial<ApplicationBindings>);
+  }
   actions['offer.validate'] = async input => {
     if (Array.isArray(input.promoCodes) && input.promoCodes.length) return refused('starter_promotion_codes_unsupported');
     if (quoteScriptState.quoteRefused) return refused('starter_quote_unavailable');
@@ -343,7 +350,9 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     if (!order?.ok) return input.action === 'resume' ? refused('starter_checkout_not_found') : success({ abandoned: false, ...(input.checkoutScope === undefined ? {} : { checkoutScope }) });
     const view = present(order.value, input.action === 'resume', input.action === 'resume');
     if (input.action === 'resume') return view.status === 'expired'
-      ? refused('starter_checkout_not_payable') : success(view, true);
+      ? refused('starter_checkout_not_payable')
+      // The host attests the review it accepted at create, so a resumed payment form opens without a second assent.
+      : success({ ...view, ...(view.paymentHandoff ? { originalReviewAccepted: true as const } : {}) }, true);
     if (view.status === 'paid') return refused('starter_checkout_paid');
     return view.status === 'expired' ? success({ abandoned: false, orderRef: view.orderRef, status: view.status })
       : refused('starter_checkout_not_abandonable');
@@ -944,12 +953,8 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
       const result = await script.create({ subject: 'address', commandKey: state, fingerprint: state });
       if (!result.ok) throw new Error(result.code);
       // Freeze a deterministic baseline quote so payment-status always displays the order total (R-02).
-      const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('one_time')) ?? config.offer.products[0];
-      const mode = product?.permittedPurchaseModes.includes('one_time') ? 'one_time' : product?.permittedPurchaseModes[0];
-      const seeded = product && mode
-        ? await quote({ schemaVersion: 1, configuration: config.id, mode,
-            cadenceDays: mode === 'subscription' ? config.offer.defaultCadenceDays : null,
-            lines: [{ sku: product.sku, quantity: config.offer.minUnits }] }) : undefined;
+      const cart = defaultSellableCart(config, 'one_time', null);
+      const seeded = cart.lines.length ? await quote(cart) : undefined;
       return present(result.value, true, false, seeded?.ok ? amountsOf(seeded.value) : undefined).token!;
     },
   };
