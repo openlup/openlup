@@ -173,6 +173,9 @@ export function createPageInteraction(input: {
     await page.navigate(entryPath);
     if (scenario.budget.creates === 0) return true;
     if (typeof buyer.terms_accepted === "boolean") {
+      // A page can show its consent only with the quote, so the consent's short wait starts when the buyer can proceed.
+      const { observed, target } = resolve("action", "proceed_to_checkout");
+      await lookup(step, observed, target, timeoutMs);
       const preConsent = await fillField(step, "terms_accepted", buyer.terms_accepted, "best_effort");
       if (preConsent !== "filled" && preConsent !== "skipped") return false;
     }

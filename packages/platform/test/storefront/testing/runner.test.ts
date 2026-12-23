@@ -1639,6 +1639,35 @@ describe("every field the runner fills or ticks: one decision (ADR-003 Decision 
     }
   });
 
+  it.each([0, 30])("gives a consent before the checkout when the quote arrives after %d ms", async (arrival) => {
+    const double = storeDouble();
+    const names = (target: Parameters<typeof double.page.find>[0]) => "value" in target ? target.value : null;
+    let waited = 0, accepted = false, inCart = false;
+    // The cart shows its consent and the checkout action with the quote, and refuses the checkout without the consent.
+    const page: typeof double.page = { ...double.page,
+      async navigate(path) { waited = 0; accepted = false; inCart = true; return double.page.navigate(path); },
+      async find(target, options) {
+        if (!inCart || !["terms_accepted", "proceed_to_checkout"].includes(String(names(target)))) return double.page.find(target, options);
+        waited += Math.min(Math.max(0, arrival - waited), options.timeoutMs);
+        return waited < arrival ? null : double.page.find({ attribute: "action", value: "proceed_to_checkout" }, options);
+      },
+      async fill(target, value, options) {
+        if (!inCart || names(target) !== "terms_accepted") return double.page.fill(target, value, options);
+        accepted = value === true;
+        return true;
+      },
+      async perform(target, options) {
+        if (inCart && names(target) === "proceed_to_checkout") {
+          if (!accepted) return true;
+          inCart = false;
+        }
+        return double.page.perform(target, options);
+      } };
+    const verdict = verdictOf(await runStorefrontScenario(options(double, "lost_response_reload", { ...bounds, page })));
+    expect(verdict.findings).toEqual([]);
+    expect(verdict.result).toBe("passed");
+  });
+
   // A custom arrange that types every field but the one under test, so the runner's own typing meets it at the rearrange.
   const arrangeWithout = (skipped: string): StorefrontAdapter => ({
     async arrange({ page, buyer }) {
