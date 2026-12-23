@@ -9778,6 +9778,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/payments/webhookFailureReason.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/portability/filesystemObjects.ts",
       "class": "public-output"
     },
@@ -13435,6 +13439,10 @@
     },
     {
       "path": "packages/platform/test/payments/verifiedIngress.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/payments/verifiedIngressFailure.test.ts",
       "class": "public-output"
     },
     {

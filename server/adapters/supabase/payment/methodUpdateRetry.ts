@@ -76,7 +76,7 @@ export async function scheduleRetryOnDurableMethodUpdate(
     p_requested_at: event.occurredAt,
     p_entry: METHOD_REF_WEBHOOK_ENTRY,
   });
-  if (error) throw error instanceof Error ? error : new Error("subscription_recovery_retry_failed");
+  if (error) throw error instanceof Error ? error : new Error("subscription_recovery_retry_failed", { cause: error });
 
   const result = data && typeof data === "object" ? data as Record<string, unknown> : {};
   return {
@@ -146,7 +146,7 @@ async function readOpenDunningCaseId(
 
 async function readRow(builder: MethodUpdateRetryQueryBuilder): Promise<Record<string, unknown> | null> {
   const { data, error } = await builder.maybeSingle();
-  if (error) throw error instanceof Error ? error : new Error("method_update_retry_lookup_failed");
+  if (error) throw error instanceof Error ? error : new Error("method_update_retry_lookup_failed", { cause: error });
   return data && typeof data === "object" ? data as Record<string, unknown> : null;
 }
 

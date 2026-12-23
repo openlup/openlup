@@ -1,6 +1,7 @@
 import { CAPTURE_REVIEW_RESULT_KIND, PROTECTED_FAILURE_RESULT_KIND } from "./paymentProviderReconciliationEvidence.js";
 import type { PaymentIngressPort, PaymentVerifyNormalizePort, RefundEvidencePolicy, VerifiedMethodEvidence, VerifiedPaymentEvidence } from "./contracts/evidence.js";
 import { attachReusableMethodOwner, projectVerifiedEvidence } from "./verifiedEvidenceProjection.js";
+import { webhookFailureReason, type WebhookStage } from "./webhookFailureReason.js";
 const PAYMENT_WEBHOOK_EVENT_TYPES = [
   "payment.succeeded",
   "payment.failed",
@@ -108,10 +109,20 @@ export interface PaymentWebhookProcessingPorts {
 type IngressResponse = Awaited<ReturnType<PaymentIngressPort["receive"]>>;
 type OperationalEventRecorder = (event: { name: string; domain: string; surface: string; details: Record<string, unknown> }) => void;
 
+const silent: OperationalEventRecorder = () => {};
+
+/** Runs a diagnostic now and preserves the payment response when it throws or rejects later. */
+function settleDiagnostic(write: () => unknown): void {
+  void (async () => {
+    try { await write(); }
+    catch { /* The diagnostic is lost; the response is not. */ }
+  })();
+}
+
 /** Verified ingress boundary; persistence and transport response writing belong to the host. */
 export function createVerifiedPaymentIngress({
   provider, verifyPort, paymentControlPort, methodRefPort, afterProcessed, createPorts, resolveMethodOwner, resolveSavedMethodOwner,
-  refundEvidencePolicy = "require-evidence", operationalEvents = () => {},
+  refundEvidencePolicy = "require-evidence", operationalEvents = silent,
 }: {
   provider: string;
   verifyPort: PaymentVerifyNormalizePort;
@@ -133,6 +144,17 @@ export function createVerifiedPaymentIngress({
     }
   }
 
+  /** The only trace of a generic 503. Without a host recorder it goes to the server error log. */
+  function recordFailure(details: { eventType: string | null; stage: string; reason: string }): void {
+    const name = "provider_payment_webhook_failed";
+    settleDiagnostic(() => {
+      if (operationalEvents !== silent) return operationalEvents({ name, domain: "payment", surface: "webhook", details });
+      // Every value is a fixed word, so the line needs no serializer that a host could have extended.
+      const line = Object.entries(details).map(([key, value]) => `"${key}":${value === null ? "null" : `"${value}"`}`).join(",");
+      return console.error(name, `{${line}}`);
+    });
+  }
+
   return { async receive(input) {
     let evidence;
     try { evidence = await verifyPort.verifyAndNormalize(input); }
@@ -144,6 +166,9 @@ export function createVerifiedPaymentIngress({
     }
     const verifiedEvidence = evidence;
     let event: NormalizedProviderPaymentWebhook | undefined;
+    let stage: WebhookStage = "historical_replay";
+    // For the failure event only: a plain copy taken before host hooks see the event.
+    let eventType: string | null = null;
     const res: IngressResponse = { status: 503, data: {} };
     const sendSuccess = (target: IngressResponse, data: Record<string, unknown>) => { target.status = 200; target.data = data; };
     const sendBffError = (target: IngressResponse, code: string, error: string) => {
@@ -172,6 +197,7 @@ export function createVerifiedPaymentIngress({
           return;
         }
       }
+      stage = "evidence";
       if (verifiedEvidence.kind === "money" && verifiedEvidence.provider === provider
         && verifiedEvidence.outcome === "succeeded" && verifiedEvidence.money === null) {
         const { configuredAmountMinor, paidAmountMinor, currency, malformedAmounts } = verifiedEvidence.providerAuditPayload ?? {};
@@ -210,7 +236,9 @@ export function createVerifiedPaymentIngress({
         sendBffError(res, "BAD_REQUEST", "Provider webhook route mismatch");
         return;
       }
+      eventType = event.eventType;
 
+      stage = "method_owner";
       if (verifiedEvidence.kind === "method" && verifiedEvidence.reusableMethod && resolveMethodOwner) {
         const owner = await resolveMethodOwner(verifiedEvidence);
         event = attachReusableMethodOwner(event, verifiedEvidence, owner ?? undefined);
@@ -219,13 +247,17 @@ export function createVerifiedPaymentIngress({
         const owner = await resolveSavedMethodOwner(verifiedEvidence);
         event = attachReusableMethodOwner(event, verifiedEvidence, owner ?? undefined);
       }
+      stage = "composition";
       const ports = createPorts
         ? await createPorts(event)
         : { paymentControlPort: paymentControlPort as PaymentWebhookControlPort, methodRefPort, afterProcessed };
       if (!ports.paymentControlPort) throw new Error("Provider webhook port unavailable");
-      const ingested = await ports.paymentControlPort.ingestPaymentEvent(event); if (ingested.occurredAt) event = { ...event, occurredAt: ingested.occurredAt };
+      stage = "event_ingest";
+      const ingested = await ports.paymentControlPort.ingestPaymentEvent(event);
+      if (ingested.occurredAt) event = { ...event, occurredAt: ingested.occurredAt };
       const resultStatus = mapResultStatus(event, refundEvidencePolicy);
       if (resultStatus && ingested.paymentIntentId && ports.paymentControlPort.applyPaymentResult) {
+        stage = "result_apply";
         const applied = await ports.paymentControlPort.applyPaymentResult({
           idempotencyKey: `provider-webhook:${provider}:${event.providerEventId}:apply`,
           paymentIntentId: ingested.paymentIntentId,
@@ -235,6 +267,7 @@ export function createVerifiedPaymentIngress({
           failureReason: event.eventType === "payment.failed" ? "provider_webhook_failed" : null,
         });
         if (applied.kind === CAPTURE_REVIEW_RESULT_KIND || applied.kind === PROTECTED_FAILURE_RESULT_KIND) {
+          stage = "acknowledge";
           sendSuccess(res, {
             provider, providerEventId: event.providerEventId, paymentEventId: ingested.paymentEventId,
             replayed: applied.replayed, acknowledged: true,
@@ -254,6 +287,7 @@ export function createVerifiedPaymentIngress({
         // Fires once per unique provider event (`!replayed`): the ingest RPC is
         // idempotent on (provider, provider_event_id), so PSP re-delivery is a
         // natural throttle.
+        stage = "unmatched_payment_report";
         operationalEvents({
           name: "provider_payment_unmatched_out_of_band",
           domain: "payment",
@@ -269,19 +303,25 @@ export function createVerifiedPaymentIngress({
           },
         });
       }
+      stage = "method_reference";
       if (ports.methodRefPort) {
         const method = await ports.methodRefPort.upsertFromWebhook(event);
         if (method?.usable === false) event = { ...event, reusableMethod: null };
       }
+      stage = "after_processed";
       if (ports.afterProcessed) {
         await ports.afterProcessed({ event, ingested, resultStatus });
       }
       // Reached only when every setup mutation above resolved (a throw 5xx's →
       // provider redelivers into a still-'received' row). Runs on replays too,
       // so redelivery self-heals rows stuck from before this closer existed.
-      if (resultStatus === null && event.eventType.startsWith("setup.") && ports.paymentControlPort.markSetupEventProcessed) {
-        await ports.paymentControlPort.markSetupEventProcessed({ paymentEventId: ingested.paymentEventId });
+      if (resultStatus === null && event.eventType.startsWith("setup.")) {
+        stage = "setup_close";
+        if (ports.paymentControlPort.markSetupEventProcessed) {
+          await ports.paymentControlPort.markSetupEventProcessed({ paymentEventId: ingested.paymentEventId });
+        }
       }
+      stage = "acknowledge";
       sendSuccess(res, {
         provider,
         providerEventId: event.providerEventId,
@@ -289,7 +329,8 @@ export function createVerifiedPaymentIngress({
         replayed: ingested.replayed,
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const raised = error instanceof Error ? { message: error.message } : undefined;
+      const message = raised ? raised.message : String(error);
       // A genuine idempotency conflict (same key, different payload) is a client
       // 409, not a transient 5xx — a 503 would make the provider retry a request
       // that can never succeed. The method-ref RPC raises this on a fingerprint
@@ -364,6 +405,8 @@ export function createVerifiedPaymentIngress({
         return;
       }
       sendBffError(res, "UPSTREAM_UNAVAILABLE", "Provider webhook processing failed");
+      // Every value comes from a fixed list. Identifiers and configured names stay out: any of them can hold private data.
+      recordFailure({ eventType, stage, reason: webhookFailureReason(error, raised) });
     }
     }
   } };

@@ -140,7 +140,7 @@ async function confirmViaWrapper(
     p_payment_method_kind: args.methodRef ? "blik_payid" : null,
     p_occurred_at: args.occurredAt,
   });
-  if (error) throw error instanceof Error ? error : new Error("commerce_webhook_confirm_failed");
+  if (error) throw error instanceof Error ? error : new Error("commerce_webhook_confirm_failed", { cause: error });
   const envelope = readObject(asRecord(data), "webhookSubscriptionConfirm");
   const confirmation = readObjectOrNull(envelope, "confirmation");
   return {
@@ -250,7 +250,7 @@ async function linkMethodRefToSubscription(
     p_subscription_id: subscriptionId,
     p_method_ref_id: methodRefId,
   });
-  if (error) throw error instanceof Error ? error : new Error("payment_method_ref_link_failed");
+  if (error) throw error instanceof Error ? error : new Error("payment_method_ref_link_failed", { cause: error });
 }
 
 async function upsertActiveTpayBlikMethodRefFromWebhook(
@@ -288,12 +288,12 @@ async function upsertActiveTpayBlikMethodRefFromWebhook(
     },
     p_raw_provider_payload: input.event.rawPayload,
   });
-  if (error) throw error instanceof Error ? error : new Error("tpay_method_ref_upsert_failed");
+  if (error) throw error instanceof Error ? error : new Error("tpay_method_ref_upsert_failed", { cause: error });
 }
 
 async function maybeSingle(query: TpayQueryBuilder): Promise<Record<string, unknown> | null> {
   const { data, error } = await query.maybeSingle();
-  if (error) throw error instanceof Error ? error : new Error("supabase_query_failed");
+  if (error) throw error instanceof Error ? error : new Error("supabase_query_failed", { cause: error });
   return data && typeof data === "object" ? data as Record<string, unknown> : null;
 }
 
