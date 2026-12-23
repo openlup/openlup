@@ -7,7 +7,7 @@ import type {
   PaymentVerifyNormalizePort,
   TransientSecret,
 } from "@openlup/platform/payments/contracts";
-import type { FixturePayAdapterConfig } from "./client-contract.js";
+import type { FixturePayAdapterConfig } from "./client-contract.ts";
 
 export const FIXTURE_PAY_PROVIDER_KIND = "fixture_pay" as const;
 

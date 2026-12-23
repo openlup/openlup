@@ -27,6 +27,7 @@ import {
 import { renderAddText } from "./render.mjs";
 import { resolveWorkspaceContext } from "./semverCompat.mjs";
 import { verifyRecipeAtPath } from "./verify.mjs";
+import { VITEST_MISSING_FIX, VITEST_MISSING_MESSAGE } from "./vitestRunner.mjs";
 
 export async function runAddSubcommand({ values, positionals, isJson, cwd, fetchImpl, emit, refuse, renderFinding }) {
   if (
@@ -206,6 +207,16 @@ export async function runAddSubcommand({ values, positionals, isJson, cwd, fetch
       "Choose a destination directory with no symlink ancestors.",
     );
     return;
+  }
+
+  if (values.verify === true) {
+    // Verification resolves Vitest from the destination, which can belong to another application.
+    let existing = destAbs;
+    while (!(await statOrNull(existing))) existing = dirname(existing);
+    if (!(await resolveWorkspaceContext(existing, cwd)).vitestEntry) {
+      refuse(74, "OPENLUP_E_RECIPE_VITEST_MISSING", VITEST_MISSING_MESSAGE, VITEST_MISSING_FIX);
+      return;
+    }
   }
 
   const recipeIdSuffix = `${sep}${recipeId.split("/").join(sep)}`;

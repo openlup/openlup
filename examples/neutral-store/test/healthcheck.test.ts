@@ -96,7 +96,7 @@ test('lifecycle serializes the same project across clones with different TMPDIRs
     const project = basename(directory).toLowerCase();
     // Run the contender while the first command holds the lock for inspection.
     await writeFile(resolve(directory, 'docker'), `#!/bin/sh
-if [ "$1" = version ] || [ "$1" = buildx ]; then exit 0; fi
+if [ "$1" = version ] || [ "$2" = version ]; then exit 0; fi
 if [ "$1" = volume ]; then exit 0; fi
 if [ "$2" = -f ]; then shift 2; fi
 if [ "$2" = config ] || [ "$4" = config ]; then
@@ -173,7 +173,7 @@ test('lifecycle passes the resolved port to Compose and configures the probe aut
     const bin = resolve(directory, 'bin');
     await mkdir(bin);
     await writeFile(resolve(bin, 'docker'), `#!/bin/sh
-if [ "$1" = buildx ] || [ "$1" = version ]; then exit 0; fi
+if [ "$1" = version ] || [ "$2" = version ]; then exit 0; fi
 if [ "$1" = ps ]; then
   [ "$2" = -aq ] && [ "$4" = label=com.docker.compose.project=${project} ] || exit 5
   case "$MAPPING" in
@@ -241,7 +241,7 @@ if [ "$4" = "-f" ]; then
   /bin/cat > override.json
   if [ "$FAIL_APP" = 1 ]; then exit 1; fi
 fi
-if [ "$4" = logs ]; then echo "application | starter_runtime_database_auth_failed"; fi
+if [ "$4" = logs ]; then echo "application | ${'$'}{APP_CODE:-starter_runtime_database_auth_failed}"; fi
 if [ "$4" = run ]; then printf '{"formatVersion":1,"state":"satisfied","exitCode":0,"configuration":"%s","packs":[],"findings":[]}\\n' "${config.id}"; fi
 if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_runtime_database_auth_failed\\n'; exit 2; fi
 `, { mode: 0o755 });
@@ -297,6 +297,9 @@ if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_ru
           env: { PATH: bin, HOME: home, OPENLUP_STARTER_PORT: String(address.port), MAPPING: 'override', ...extra } });
       for (const selector of [undefined, 'compose.yaml:custom.yml:compose.override.yaml']) {
         await writeFile(resolve(directory, 'custom.yml'), 'services: {}');
+        const unusedSeam = JSON.parse(run('up', { COMPOSE_FILE: selector, FAIL_APP: '1', APP_CODE: 'starter_email_provider_unused' }).stdout).findings[0];
+        assert.equal(unusedSeam.code, 'starter_email_provider_unused');
+        assert.match(unusedSeam.fix, /providerBindings\.emailTransport.*owned\/email-transport\.ts.*no order or account email would reach the provider/u);
         await writeFile(resolve(directory, 'commands'), '');
         await writeFile(resolve(directory, 'filters'), '');
         const failed = run('up', { COMPOSE_FILE: selector, FAIL_APP: '1' });

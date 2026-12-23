@@ -9,7 +9,7 @@ import type {
   CarrierRateQuoteRequest,
   CarrierRateQuoteResult,
 } from "@openlup/platform/shipping/contracts";
-import type { FixtureShipAdapterConfig } from "./client-contract.js";
+import type { FixtureShipAdapterConfig } from "./client-contract.ts";
 
 export const FIXTURE_SHIP_PROVIDER_KIND = "fixture_ship" as const;
 
