@@ -844,7 +844,9 @@ version 1 cart, three parameters describe the selection.
   number of at most 9 digits without sign, fraction or leading zeros; the cart's
   own rules then refuse `0` and anything above 99 or the store's limits. A `+` is
   never valid, encoded or not: no grammar admits it. At most 50 lines are read.
-- `mode`: `one_time` (the default when absent) or `subscription`, given at most once.
+- `mode`: `one_time` or `subscription`, given at most once. When it is absent, the
+  store's start mode applies: `subscription` when every product in the owned
+  configuration permits only subscriptions, otherwise `one_time`.
 - `cadence`: subscription cadence in days, given at most once: a positive whole
   number of at most 9 digits without sign or leading zeros, which the store must
   offer for the selection. Absent means `offer.defaultCadenceDays`. It is ignored,

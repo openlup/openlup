@@ -13,7 +13,7 @@ import { supportedLocales } from '../shared/locales.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import { decideSelectionEntry, parseSelectionEntry, selectionEntryCopy, selectionEntryParameter, selectionEntryPath,
   settleCatalogueRequest, withoutSelectionEntry, type SelectionEntryCatalogue } from '../shared/selection-entry.ts';
-import { addProduct, cartModes, createBrowserCart, editableCart, lineActions, removeCartLine, staleSelection, withPlan } from '../shared/cart-draft.ts';
+import { addProduct, cartModes, createBrowserCart, editableCart, lineActions, removeCartLine, saleBundleCards, staleSelection, withPlan } from '../shared/cart-draft.ts';
 import { range, set } from '../shared/subscription-offer.ts';
 
 const root = new URL('..', import.meta.url).pathname;
@@ -581,4 +581,23 @@ test('a store that sells one purchase mode offers only that mode and marks a sav
   const saved = { schemaVersion: 1 as const, configuration: both.id, mode: 'one_time' as const, cadenceDays: null, lines: line };
   assert.equal(staleSelection(both, both.offer.products, saved), false);
   assert.equal(staleSelection(recurring, recurring.offer.products, saved), true);
+});
+
+test('a store that sells one purchase mode offers only that mode for each cart line and bundle', () => {
+  const offered = (config: StoreConfig) => {
+    config.offer.purchaseSelectionVersion = 2;
+    config.offer.bundleSales = true;
+    config.quote.acquisition.enabled = false;
+    const [product] = config.offer.products;
+    config.offer.bundleOffers = [{ code: 'PAIR', title: { pl: 'Pair', en: 'Pair' }, permittedPurchaseModes: ['one_time', 'subscription'],
+      contents: [{ sku: product!.sku, quantity: 2 }] }];
+    const { products, defaultCadenceDays } = config.offer;
+    const mode = emptyCart(config).mode;
+    const cart = withPlan(config, [{ lineKey: 'line-1', sku: product!.sku, quantity: 1, mode }],
+      mode === 'subscription' ? defaultCadenceDays : null);
+    return [lineActions(config, cart, cart.lines[0]!, product, products).options,
+      saleBundleCards(config, products).flatMap(card => card.permittedPurchaseModes)];
+  };
+  assert.deepEqual(offered(structuredClone(selectDemoConfiguration())), [['one_time', 'subscription'], ['one_time', 'subscription']]);
+  for (const mode of ['one_time', 'subscription'] as const) assert.deepEqual(offered(limited(mode)), [[mode], [mode]]);
 });

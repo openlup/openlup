@@ -657,8 +657,9 @@ limit is introduced.
 
 Set `permittedPurchaseModes` on every product in `owned/store.config.ts` to the
 one mode you sell. The cart then starts in that mode, and the storefront offers
-no other. A saved cart in the other mode stays until the buyer changes or
-removes it.
+no other for these products. A product published from the database catalogue also
+permits one-time purchases. A saved cart in the other mode stays until the buyer
+changes or removes it.
 
 A store that sells both modes starts the cart with one-time purchases. An empty
 cart takes the mode of the first product when that product permits no one-time
