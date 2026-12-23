@@ -57,8 +57,8 @@ function makeClient(seed: Seed, options: MakeClientOptions = {}): SupabaseClient
           return builder;
         },
         or(expr: string) {
-          // expr: "slug.ilike.%term%,name.ilike.%term%"
-          const term = expr.split("ilike.%")[1]?.split("%")[0] ?? "";
+          // expr: slug.ilike."%term%",name.ilike."%term%"
+          const term = expr.split('ilike."%')[1]?.split("%")[0] ?? "";
           rows = rows.filter(
             (r) =>
               String(r.slug ?? "").includes(term) || String(r.name ?? "").includes(term),

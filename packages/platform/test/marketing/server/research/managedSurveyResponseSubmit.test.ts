@@ -39,6 +39,15 @@ describe("managed survey response submit", () => {
     expect(deps.delivery.deliver).not.toHaveBeenCalled();
   });
 
+  it.each([["203.0.113.8", "203.0.113.8"], [null, "unknown"]])("uses the address %s from the host instead of the request header", async (address, limited) => {
+    const deps = { ...fixture({ notifyTo: [] }), resolveClientIp: () => address };
+
+    await createManagedSurveyResponseSubmit(deps)(request, new Headers({ "x-forwarded-for": "198.51.100.9" }));
+
+    expect(deps.gateway.checkRateLimit).toHaveBeenCalledWith(expect.objectContaining({ ip: limited }));
+    expect(deps.gateway.insert).toHaveBeenCalledWith(expect.objectContaining({ ip: address }));
+  });
+
   it("preserves the row when the admin policy denies notification", async () => {
     const deps = fixture({ policyAllowed: false });
 

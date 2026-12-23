@@ -742,7 +742,7 @@ function readPath(row: Row, column: string): unknown {
 }
 
 function matchClause(row: Row, clause: string): boolean {
-  const match = clause.match(/^(.+)\.ilike\.%(.*)%$/);
+  const match = clause.match(/^(.+)\.ilike\."%(.*)%"$/);
   if (!match) return false;
   const value = readPath(row, match[1]);
   return typeof value === "string" && value.toLowerCase().includes(match[2].toLowerCase());

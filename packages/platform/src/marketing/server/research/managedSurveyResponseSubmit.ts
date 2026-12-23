@@ -34,6 +34,11 @@ export interface ManagedSurveyResponseSubmitDeps {
   fromEmail: string;
   windowMinutes: number;
   maxPerIp: number;
+  /**
+   * Returns the address that the host trusts, or `null` when it is unknown. When omitted,
+   * the first `x-forwarded-for` value is used, which a caller can choose.
+   */
+  resolveClientIp?: (headers: Headers | undefined) => string | null;
   now?: () => Date;
 }
 
@@ -42,7 +47,7 @@ export function createManagedSurveyResponseSubmit(deps: ManagedSurveyResponseSub
   return async (request: ResearchSurveySubmitRequest, headers?: Headers): Promise<ResearchSurveySubmitResponse> => {
     if (!validRequest(request)) return { ok: false, error: "invalid_response_data" };
     const table = request.surveyType === "producer" ? "survey_responses_producer" : "survey_responses_consumer";
-    const ip = readIp(headers);
+    const ip = deps.resolveClientIp ? deps.resolveClientIp(headers) : readIp(headers);
     const rate = await deps.gateway.checkRateLimit({ table, ip: ip ?? "unknown", windowMinutes: deps.windowMinutes, maxPerIp: deps.maxPerIp, now: now() });
     if (rate === "unavailable") return { ok: false, error: "survey_rate_limit_unavailable" };
     if (rate === "limited") return { ok: false, error: "survey_rate_limited" };
