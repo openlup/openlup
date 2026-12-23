@@ -203,7 +203,10 @@ async function main(args) {
       const appArgument = "'" + values.app.replaceAll("'", "'\"'\"'") + "'";
       const selection = goal ? " --checkout '" + values.checkout.replaceAll("'", "'\"'\"'") + "'" : "";
       const recheck = `openlup verify --app ${appArgument}${selection}${json ? " --json" : ""}`;
-      const findings = report.findings.map(finding => ({ ...finding, recheck }));
+      const findings = report.findings.map(finding =>
+        finding.code === "OPENLUP_E_SET_MISMATCH" && finding.subject === "inventory_incomplete"
+          ? { ...finding, code: "OPENLUP_E_APP_UNKNOWN", recheck }
+          : { ...finding, recheck });
       const exitCode = report.state === "ready" ? 0 : report.state === "unknown" ? 2 : 1;
       const goalReport = report.storefront?.checkoutGoal;
       const checkout = goalReport && { ...goalReport, ...(goalReport.goal.schemaVersion === 2 ? { recheck } : {}), findings: goalReport.findings.map(row =>

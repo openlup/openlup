@@ -543,6 +543,7 @@ describe("opt-in checkout goal", () => {
     };
     expect(await verifyApp(app, goal)).toMatchObject({ state: "ready", storefront: { checkoutGoal: { ok: true } } });
     for (const loadedPackages of [[], app.loadedPackages.slice(0, 2), [...app.loadedPackages, app.loadedPackages[0]!],
+      [...app.loadedPackages, { ...app.loadedPackages[0]!, version: "invalid" }],
       app.loadedPackages.map(pkg => ({ ...pkg, version: "1.10.0" }))]) {
       const report = await verifyApp({ ...app, loadedPackages }, goal);
       expect(report.storefront?.checkoutGoal?.ok).toBe(false);
