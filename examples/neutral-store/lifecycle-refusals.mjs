@@ -263,17 +263,17 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_database_url_file_exposed: {
     cause: 'Files in the static root can be served over HTTP.',
     fix: 'Pass a private file outside the static root to --database-url-file.',
-    recheck: 'Start the host again with the corrected arguments.',
+    recheck: 'Repeat the command with the corrected file.',
   },
   starter_database_url_file_unreadable: {
     cause: 'The database URL file is missing, unreadable or empty.',
     fix: 'Pass a readable private file containing the runtime connection string to --database-url-file.',
-    recheck: 'Start the host again with the corrected arguments.',
+    recheck: 'Repeat the command with the corrected file.',
   },
   starter_database_url_options_conflict: {
-    cause: 'The host accepts only one source for the database URL.',
+    cause: 'A command accepts only one source for the database URL.',
     fix: 'Use either --database-url with a password-free runtime URL or --database-url-file with a private file.',
-    recheck: 'Start the host again with the corrected arguments.',
+    recheck: 'Repeat the command with one of them.',
   },
   starter_proof_database_url_invalid: {
     cause: 'The command requires a PostgreSQL URL with an explicit login and database.',
@@ -479,8 +479,10 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_runtime_credential_mount_failed: { cause: 'Compose could not mount the private credential file.', fix: 'Restore the source and Docker access to the private state directory.', recheck: up },
   starter_runtime_credential_read_failed: { cause: 'The mounted runtime credential could not be read.', fix: 'Remove any extra hard links, restore the file bind from the correct project, and start that project again.', recheck: up },
   starter_runtime_database_lock_held: { cause: 'The data volume contains postmaster.pid and PostgreSQL may still own it.', fix: 'Run `docker ps --filter volume=<volume>`. Stop every container using the volume and follow the starter guide to archive a stale lock before retrying.', recheck: up },
-  starter_runtime_database_auth_failed: { cause: 'The runtime login or database identity was refused.', fix: 'Rerun the installer through lifecycle up using the retained file and database volume.', recheck: up },
-  starter_runtime_connection_required: { fix: 'Supply the starter runtime database connection.', recheck: up },
+  starter_runtime_database_auth_failed: { cause: 'The runtime login or database identity was refused.', fix: 'With --database-url-file, correct the login and the password in that file. In Compose, rerun the installer through lifecycle up using the retained file and database volume.', recheck: 'Repeat the command with that file, or run `./lifecycle up` in Compose.' },
+  starter_database_command_failed: { cause: 'The command could not finish its work with the database from --database-url-file.', fix: 'Check that the server is reachable, that its TLS settings match the URL in the file, and that the store is installed in that database.', recheck: 'Repeat the command.' },
+  starter_runtime_database_address_unsupported: { cause: 'The mounted runtime credential belongs only to the Compose database service.', fix: 'Remove --database-url to use the Compose database, or pass a private --database-url-file for another server.', recheck: 'Repeat the command with the corrected option.' },
+  starter_runtime_connection_required: { fix: 'Pass --database-url-file with a private file that holds the starter_runtime connection string.', recheck: 'Repeat the command with that file.' },
   [ownedClientImportRefusalCode]: ownedClientImportGuidance,
   starter_owned_client_ownership_conflict: {
     cause: 'The extraction inventory overlaps the store-owned client directory.',
