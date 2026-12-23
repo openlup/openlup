@@ -157,7 +157,7 @@ describe('merge queue churn', () => {
           steps: [{ name: ordinal === 1 ? 'Require all eight full-root shards and pgTAP to succeed'
             : 'Require all full-root shards and pgTAP to succeed', conclusion: 'failure' }] },
       ] }] : { ...run, workflow_id: mismatched && ordinal === 2 ? 99 : run.workflow_id, run_attempt: ordinal, status: 'completed', conclusion: 'failure',
-        updated_at: time(ordinal === 1 ? -15 : 5) };
+        run_started_at: time(ordinal === 1 ? -40 : 0), updated_at: time(ordinal === 1 ? -15 : 5) };
     };
     const evidence = await collectQueueChurn({ since, until }, read);
     const report = buildQueueChurnReport(evidence);
@@ -166,7 +166,7 @@ describe('merge queue churn', () => {
     expect(requested.filter(request => request.includes('/attempts/'))).toHaveLength(4);
     expect(report.partial).toEqual(['events', 'attempts', 'migrations', 'latency']);
     expect(report.latency.unknown.entryToMerge).toMatchObject({ medianSeconds: null, missing: 1 });
-    expect(report.groups.observedJobSeconds).toBe(4);
+    expect(report.groups).toMatchObject({ observedJobSeconds: 4, retryJobSeconds: 4 });
     expect(report.missing.events).not.toContain('PR #5 timeline incomplete page 1');
     mismatched = true;
     const invalid = buildQueueChurnReport(await collectQueueChurn({ since, until }, read));
@@ -176,6 +176,38 @@ describe('merge queue churn', () => {
       'run 19 attempt 2 metadata identity unavailable', 'run 19 attempt 2 job identity mismatch',
     ]));
   });
+});
+
+it('distinguishes fresh job IDs from fresh executions on a partial rerun', async () => {
+  const run = { repository: { full_name: 'openlup/openlup', id: 1376035358 }, id: 20, event: 'merge_group',
+    workflow_id: 361484090, path: '.github/workflows/published-tree-ci.yml', run_attempt: 2, head_sha: 'a'.repeat(40) };
+  const collect = (retryStart?: string) => collectQueueChurn({ since, until }, async (args: string[]) => {
+    const path = args.find(arg => arg.startsWith('repos/'));
+    if (path?.includes('/workflows/')) return [{ workflow_runs: [run], total_count: 1 }];
+    const ordinal = Number(/\/attempts\/(\d)/u.exec(path ?? '')?.[1]);
+    if (!ordinal) throw new Error('unrelated read');
+    if (!path?.includes('/jobs')) return { ...run, run_attempt: ordinal, status: 'completed', conclusion: 'failure',
+      updated_at: time(ordinal === 1 ? 8 : 20), run_started_at: ordinal === 2 ? retryStart : undefined };
+    const job = (id: number, start: number, finish: number | null, conclusion = 'failure') => ({
+      run_id: run.id, run_attempt: ordinal, head_sha: run.head_sha, id, name: 'dco', conclusion,
+      started_at: time(start), completed_at: finish === null ? null : time(finish),
+    });
+    const jobs = ordinal === 1 ? [job(1, 1, 5, 'success'), job(2, 5, 8)] : [
+      job(3, 1, 5, 'success'), job(4, 5, 8), job(5, 10, 15), job(6, 16, 20, 'success'),
+      job(7, 9, 10), job(8, 9, 11), job(9, 10, null), job(10, 12, 11), job(11, 10, null, 'skipped'),
+    ];
+    return [{ jobs, total_count: jobs.length }];
+  });
+  const evidence = await collect(time(10));
+  expect(evidence.attempts[1].jobs).toMatchObject([{ reused: true }, { reused: true }, { id: '5' }, { id: '6' }, { id: '11' }]);
+  const report = buildQueueChurnReport(evidence);
+  expect(report.missing.attempts).toContain('run 20 attempt 2 job timing ambiguous');
+  expect(report.groups).toMatchObject({ observedJobSeconds: 16, retryJobSeconds: 9, failures: [{ jobId: '2' }, { jobId: '5' }] });
+  for (const start of [undefined, 'invalid']) {
+    const incomplete = buildQueueChurnReport(await collect(start));
+    expect(incomplete.missing.attempts).toContain('run 20 attempt 2 start unavailable');
+    expect(incomplete.groups).toMatchObject({ observedJobSeconds: 7, retryJobSeconds: 0, failedAttemptsWithoutProducer: 1 });
+  }
 });
 
 it('preserves independent review failures when another required job also failed', () => {

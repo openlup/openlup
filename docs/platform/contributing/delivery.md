@@ -603,6 +603,12 @@ For read-only queue diagnostics, run
 `node scripts/merge-queue-churn.mjs --github <since-UTC> <until-UTC> markdown`.
 It reports elapsed job time, including the subset spent on repeated attempts,
 and exits with status 2 for partial evidence.
+For live retries, only jobs starting at or after the attempt start count toward
+elapsed time within the window. Jobs that finished before that start are
+carried forward even if GitHub assigned new IDs. Missing or invalid timing and
+jobs starting before the boundary but finishing at or after it make the report
+partial. Both carried and ambiguous jobs are excluded from time and first
+failure attribution. Mark carried jobs with `reused: true` in offline evidence.
 Use `--offline [json|markdown] < evidence.json` for a saved sanitized
 evidence object. Add `--stdin < envelope.json` to the live command to supply
 an object with optional `priorSnapshot`, `subjects` and `attestations`.

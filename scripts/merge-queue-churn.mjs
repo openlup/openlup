@@ -61,7 +61,7 @@ function uniqueRows(rows, field) {
 }
 
 function firstFailedJob(jobs) {
-  const failures = jobs.filter(job => ['failure', 'timed_out'].includes(job.conclusion));
+  const failures = jobs.filter(job => !job.reused && ['failure', 'timed_out'].includes(job.conclusion));
   const roots = failures.filter(job => job.dependencyGuardFailed !== true);
   if (roots.some(job => timestamp(job.completedAt) === null ||
       (aggregateGuards.has(job.name) && job.dependencyGuardFailed !== false))) return null;
@@ -787,13 +787,27 @@ async function collectAttempt(read, run, ordinal, report) {
   const exactJobs = jobs.filter(job => job.run_id === run.id && job.run_attempt === ordinal && job.head_sha === run.head_sha);
   if (pages.status !== 'fulfilled') report(`run ${run.id} attempt ${ordinal} jobs unavailable`);
   else if (exactJobs.length !== jobs.length) report(`run ${run.id} attempt ${ordinal} job identity mismatch`);
+  const retryStart = timestamp(meta?.run_started_at);
+  if (ordinal > 1 && retryStart === null) report(`run ${run.id} attempt ${ordinal} start unavailable`);
   return { id: `${run.id}:${ordinal}`, groupSha: run.head_sha, conclusion: meta?.conclusion ?? null,
     sourceHead: null, complete: meta ? meta.status === 'completed' : null,
     completedAt: meta?.status === 'completed' ? meta.updated_at : null,
-    jobs: exactJobs.map(job => ({
-      id: String(job.id), name: typeof job.name === 'string' ? job.name.slice(0, 96).replace(/[^\w ()/,.-]/gu, '?') : 'unknown', conclusion: job.conclusion, startedAt: job.started_at, completedAt: job.completed_at,
-      dependencyGuardFailed: guardFailureEvidence(job),
-    })) };
+    jobs: exactJobs.flatMap(job => {
+      let reused = false;
+      if (ordinal > 1 && job.conclusion !== 'skipped') {
+        if (retryStart === null) return [];
+        // GitHub can assign a fresh job ID to an earlier execution on a partial rerun.
+        const start = timestamp(job.started_at), finish = timestamp(job.completed_at);
+        if (start === null || finish === null || finish < start || (start < retryStart && finish >= retryStart)) {
+          report(`run ${run.id} attempt ${ordinal} job timing ambiguous`);
+          return [];
+        }
+        reused = finish < retryStart;
+      }
+      return [{ id: String(job.id), name: typeof job.name === 'string' ? job.name.slice(0, 96).replace(/[^\w ()/,.-]/gu, '?') : 'unknown',
+        conclusion: job.conclusion, startedAt: job.started_at, completedAt: job.completed_at,
+        ...(reused ? { reused: true } : {}), dependencyGuardFailed: guardFailureEvidence(job) }];
+    }) };
 }
 
 async function observeInBatches(inputs, size, observe) {
