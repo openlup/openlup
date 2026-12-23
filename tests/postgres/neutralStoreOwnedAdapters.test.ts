@@ -3193,10 +3193,28 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     expect(answers).toEqual({ amount: 200, currency: 200, attempt: 503, used: 200, provider: 200 });
   }, 240_000);
 
-  it('settles an event that was accepted earlier without an attempt when the provider sends it again', async () => {
+  it('assigns the case, and settles an event that was accepted earlier without an attempt when the provider sends it again', async () => {
     tax('');
-    const other = await lostRenewal(), at = new Date().toISOString();
+    const other = await lostRenewal(), lead = randomUUID(), at = new Date().toISOString();
     await other.leaseEnds();
+    // The case has an owner, and its age is the age of the attempt.
+    const { reconcileSupportAssignments } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/support-assignments.ts')).href);
+    const { exceptionSources } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/support-exceptions.ts')).href);
+    const supervisor = randomUUID();
+    for (const id of [lead, supervisor]) {
+      await installer!.query('INSERT INTO public.platform_human_principals(principal_id,email) VALUES ($1,$2)', [id, id + '@example.invalid']);
+      await installer!.query(`INSERT INTO public.platform_human_memberships(principal_id, role, membership_state, membership_provenance, membership_accepted_at)
+        VALUES ($1,'admin','active','legacy',now())`, [id]);
+    }
+    await installer!.query('INSERT INTO public.support_assignment_roster(store_id,lead_id,supervisor_id) VALUES($1,$2,$3)', [config.id, lead, supervisor]);
+    try {
+      await reconcileSupportAssignments(runtime!, config.id);
+      const { rows } = await runtime!.query(`${exceptionSources} SELECT public.support_assignment_head($1,p.reference,p.witness) AS assignment
+        FROM projected p WHERE p.reference=$2`, [config.id, 'renewal_unconfirmed:' + other.operation]);
+      expect(rows).toMatchObject([{ assignment: { status: 'assigned', ownerId: lead, ageUnknown: false } }]);
+    } finally {
+      await installer!.query('DELETE FROM public.support_assignment_roster WHERE store_id=$1', [config.id]);
+    }
     // An event that the store accepted before and could not match stays without an attempt. When the provider sends it
     // again, the status check at the provider gives the result.
     await installer!.query("UPDATE public.subscription_renewal_operations SET external_attempt_ref='pi_other', external_attempt_acknowledged_at=now() WHERE id=$1", [other.operation]);

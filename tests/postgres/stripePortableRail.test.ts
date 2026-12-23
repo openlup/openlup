@@ -1150,10 +1150,14 @@ describe("reviewed native execution boundaries", () => {
       expect(stored.payment_attempt_id).toBeNull();
       const observed = { ...payment(`pi_early_${f.operation}`, "succeeded"), amount_received: 200 };
       // Another renewal can have the same price, so its payment is refused by the local intent that it names.
-      fake.enqueue("read", { kind: "success", value: { ...observed, metadata: { paymentIntentId: randomUUID() } } });
-      expect(await local.ingress.receive(event)).toEqual(first);
-      expect((await state())[0]).toEqual(before[0]);
-      expect((await state())[1]).toMatchObject({ state: "attempt_prepared" });
+      // Each delivery reads once and stops. A delivery that accepts the first read would use the second one to settle.
+      for (let read = 0; read < 2; read += 1) fake.enqueue("read", { kind: "success", value: { ...observed, metadata: { paymentIntentId: randomUUID() } } });
+      for (let repeat = 0; repeat < 2; repeat += 1) {
+        expect(await local.ingress.receive(event)).toEqual(first);
+        expect((await state())[0]).toEqual(before[0]);
+        expect((await state())[1]).toMatchObject({ state: "attempt_prepared" });
+      }
+      fake.assertDrained();
       for (let read = 0; read < 2; read += 1) fake.enqueue("read", { kind: "success",
         value: { ...observed, metadata: { paymentIntentId: prepared.settlementIntentId } } });
       // The readback has no time, so the result takes the time of the signed event.
