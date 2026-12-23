@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { env as processEnv, pid } from 'node:process';
@@ -69,7 +70,8 @@ test('one command writes the store of a brief, repeats without a change and refu
   const owned = () => Object.fromEntries(['owned', 'public/media'].flatMap(folder => readdirSync(join(app, folder), { recursive: true, withFileTypes: true })
     .filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name))).map(path => [path, createHash('sha256').update(readFileSync(path)).digest('hex')]));
   /** Runs the real settings command of the installed platform package. */
-  const cli = [root, join(root, '../..')].map(folder => join(folder, 'node_modules/@openlup/platform/src/lifecycle/openlup.mjs')).find(file => existsSync(file))!;
+  const cli = createRequire(import.meta.url).resolve.paths('@openlup/platform')!.map(folder => join(folder, '@openlup/platform/src/lifecycle/openlup.mjs')).find(file => existsSync(file));
+  assert.ok(cli, 'the installed platform package has the openlup command');
   const settings = async (cwd: string, ...args: string[]) => {
     const { stdout, stderr } = await children.run(process.execPath, [cli, 'settings', ...args, '--app', './owned/settings-host.ts'], { cwd });
     assert.ok(stdout, stderr);
@@ -146,7 +148,7 @@ test('one command writes the store of a brief, repeats without a change and refu
     await createCheckoutRecoveryDelivery('http://127.0.0.1:4319', async ({ email, subject, body, orderRef }) => {
       const result = await delivery.send({ messageKey: orderRef, templateReference: 'recovery', recipient: email, subject, body }, async () => { sent.push(subject); });
       assert.equal(result.state, state);
-    })({ email: 'buyer@example.test', rawToken: 'synthetic', orderRef: 'order', expiresAt: '2030-01-01T00:00:00.000Z', locale: 'en',
+    })({ email: 'buyer@example.test', rawToken: 'synthetic', orderRef: 'order', expiresAt: '2030-01-01T00:00:00.000Z', locale: config.market.defaultLocale,
       context: { config, actor: { customerRef: null, operatorRef: null }, commandKey: 'test' } });
     // Other mails name the brand only in the body.
     const signIn = identityMail(config, delivery, join(home, mode));
