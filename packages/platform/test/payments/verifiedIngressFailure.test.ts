@@ -303,6 +303,19 @@ describe("a verified webhook that ends in the generic 503", () => {
     expect(closed).toHaveBeenCalledOnce();
   });
 
+  it("keeps the response and the event when the classification itself fails", async () => {
+    const message = "canceling statement due to lock timeout", split = String.prototype.split;
+    const spy = vi.spyOn(String.prototype, "split").mockImplementation(function (this: string, ...args: [string]) {
+      if (String(this) === message) throw new Error("x");
+      return split.apply(this, args);
+    } as typeof split);
+    try {
+      const f = applyFails(Object.assign(new Error(message), { code: "55P03" }));
+      expect(await f.receive()).toEqual(FAILED);
+      expect(f.recorded.mock.calls).toEqual([[failureEvent({ reason: "unclassified" })]]);
+    } finally { spy.mockRestore(); }
+  });
+
   it("answers and records from one read of the error message", async () => {
     let reads = 0;
     const error = Object.defineProperty(new Error(), "message", { get() { if (reads++) throw new Error("second read"); return "tax_transaction_not_found"; } });

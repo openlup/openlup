@@ -263,12 +263,15 @@ function ownReason(error: unknown, message: unknown): string {
  * `raised` holds the message that the caller already read from `error`, so that both decide on the same text. */
 export function webhookFailureReason(error: unknown, raised?: { readonly message: unknown }): string {
   let reason = "unclassified";
-  // The innermost named error wins. Each error is read once, so a chain that refers to itself ends there.
-  const seen = new Set<unknown>();
-  for (let current = error; current != null && seen.size < 8 && !seen.has(current); current = read(current, "cause")) {
-    seen.add(current);
-    const own = ownReason(current, current === error && raised ? raised.message : read(current, "message"));
-    if (own !== "unclassified") reason = own;
-  }
+  // Nothing that a host changes in its runtime may turn a diagnosis into another response.
+  try {
+    // The innermost named error wins. Each error is read once, so a chain that refers to itself ends there.
+    const seen = new Set<unknown>();
+    for (let current = error; current != null && seen.size < 8 && !seen.has(current); current = read(current, "cause")) {
+      seen.add(current);
+      const own = ownReason(current, current === error && raised ? raised.message : read(current, "message"));
+      if (own !== "unclassified") reason = own;
+    }
+  } catch { return "unclassified"; }
   return reason;
 }
