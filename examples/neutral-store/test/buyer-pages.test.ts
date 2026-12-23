@@ -628,7 +628,7 @@ for (const locale of store.market.locales) {
     // Without the consent to charge it, the next renewal does not charge a working method.
     assert.deepEqual(await payment({ payment: { ...plainRow.payment, unattendedChargeAuthorizedAt: null } }, link),
       [title, pl ? 'Sprawdź metodę płatności przed kontynuowaniem.' : 'Check your payment method before continuing.']);
-    assert.deepEqual(await payment({}, link), [title, pl ? 'Metoda płatności jest gotowa do następnego odnowienia.' : 'Your payment method is ready for the next renewal.']);
+    assert.deepEqual(await payment({}, link), [title, pl ? 'Nie ma znanych problemów z metodą płatności.' : 'No problem is known with your payment method.']);
     assert.deepEqual(await payment({ action: { ...blockedAction, blockedReason: 'payment_failed' } }, ''),
       [title, pl ? 'Ostatnia płatność za odnowienie nie powiodła się.' : 'The last renewal payment did not go through.']);
     assert.deepEqual(await payment({ action: { ...blockedAction, blockedReason: 'payment_expired' } }, ''),
@@ -639,7 +639,7 @@ for (const locale of store.market.locales) {
     const preparing = pl ? 'Przygotowujemy odnowienie, a jego kwota jest ustalona.' : 'Your renewal is being prepared and its amount is fixed.';
     const reasons = { payment_failed: pl ? 'Ostatnia płatność za odnowienie nie powiodła się.' : 'The last renewal payment did not go through.',
       payment_blocked: friendlyAccountError('payment_blocked', locale), payment_expired: friendlyAccountError('payment_expired', locale) };
-    const method = { healthy: pl ? 'Metoda płatności jest gotowa do następnego odnowienia.' : 'Your payment method is ready for the next renewal.',
+    const method = { healthy: pl ? 'Nie ma znanych problemów z metodą płatności.' : 'No problem is known with your payment method.',
       method_missing: pl ? 'Sprawdź metodę płatności przed kontynuowaniem.' : 'Check your payment method before continuing.' };
     for (const status of SUBSCRIPTION_RECORD_STATUSES) for (const nextCycleAt of [liveRow.nextCycleAt, null])
       for (const source of [null, 'retained_terms', 'frozen_claim', 'frozen_obligation']) for (const blockedReason of [null, 'payment_failed', 'payment_blocked', 'payment_expired'] as const)
@@ -1313,7 +1313,39 @@ for (const locale of store.market.locales) {
       assert.ok(section.all().some(node => node.textContent.includes(text) && !node.children.some(child => child.tagName !== '#TEXT') && visible(node)), `${change}: ${end}`);
       // The buyer can send the same request again after a lost answer.
       if (end === 'lose') assert.ok(ask.isConnected && !ask.disabled, change);
+      // The store refuses a new request for the earlier shipment, so none can replace this answer.
+      const requests = () => help.all().filter(node => node.tagName === 'FIELDSET').flatMap(node => node.children).filter(node => node.tagName === 'BUTTON');
+      assert.deepEqual(requests(), [ask], `${change}: ${end}`);
     }
+  });
+
+  test(`${locale}: a request list that arrives after its shipment offers no new request`, async t => {
+    const support = held(), changed: Record<string, unknown> = { 'account.read': accountWith([liveRow]) };
+    install(t, changed);
+    const { subscriptionPortal } = await import('../client/pages/account.ts');
+    const { readAccountData } = await import('../shared/account-client.ts');
+    const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account' }), readAccountData()));
+    await settle();
+    const help = within(section, 'data-shipment-requests');
+    help.open = true;
+    help.fire('toggle');
+    await settle();
+    const requests = () => help.all().filter(node => node.tagName === 'FIELDSET').flatMap(node => node.children);
+    const list = { next: null, requests: [{ kind: 'shipment', topic: 'item', requestId: correctionRef, entityId: subscriptionId, nextCycleAt: liveRow.nextCycleAt,
+      status: 'pending', actor: 'customer', requestedAt: '2030-01-04T12:00:00Z' }] };
+    changed['account.support'] = list;
+    requests()[0]!.fire('click');
+    await settle();
+    changed['account.support'] = support.send;
+    requests().at(-1)!.fire('click');
+    await settle();
+    changed['account.read'] = accountWith([{ ...liveRow, nextCycleAt: '2099-02-20T12:00:00Z' }]);
+    section.all().find(node => node.tagName === 'BUTTON' && node.textContent === copy[locale].careRead)!.fire('click');
+    await settle();
+    support.calls[0]!.answer(list);
+    await settle();
+    assert.ok(help.isConnected && help.textContent.includes(correctionRef), help.textContent);
+    assert.deepEqual(requests().map(node => node.textContent), []);
   });
 
   test(`${locale}: a change is confirmed when its subscription leaves the account or cannot be read again`, async t => {

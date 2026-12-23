@@ -95,7 +95,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     evidence.addEventListener('input', () => { receipt.replaceChildren(); });
     const card = el('article', { class: 'panel', id: `subscription-${row.subscriptionId}`, tabindex: -1,
       'data-subscription': row.subscriptionId }, el('h3', {}, row.subscriptionId), lock);
-    return { row, card, lock, evidence, actions, slot, change: undefined as CardChange | undefined, help: undefined as { cycle: string; panel: HTMLElement | null; sent: boolean } | undefined, present: true, interaction: undefined as Interaction | undefined,
+    return { row, card, lock, evidence, actions, slot, change: undefined as CardChange | undefined, help: undefined as { cycle: string; panel: HTMLElement | null; sent: boolean; end?: () => void } | undefined, present: true, interaction: undefined as Interaction | undefined,
       pending: new Map<Write, Pending>(), cancelKey: '', reason: '', message: undefined as HTMLElement | undefined, receipt };
   }
   function cancellable(card: ReturnType<typeof makeCard>) {
@@ -116,7 +116,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
   /** A help panel leaves the card with its shipment. One that sent a request stays in the section, with its answer and its retry. */
   function dropHelp(card: ReturnType<typeof makeCard>, cycle: string | null) {
     if (!card.help || card.help.cycle === cycle) return;
-    if (card.help.sent) append(sentHelp, card.help.panel);
+    if (card.help.sent) { card.help.end?.(); append(sentHelp, card.help.panel); }
     card.help = undefined;
   }
   async function refresh(account = readAccountData(), saved = false) {
@@ -161,7 +161,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     // A renewal under way counts whatever the status is now. A claim fixes the amount before any order or payment exists.
     const { source } = nextCharge ?? {}, pending = source === 'frozen_obligation' || source === 'frozen_claim' ? buyerCopy[source][context.locale] : '';
     if (status !== 'active' || !nextCycleAt) return pending || buyerCopy.noRenewal[context.locale];
-    return `${pending} ${payment?.healthState === 'healthy' && payment.unattendedChargeAuthorizedAt ? buyerCopy.paymentReady[context.locale] : friendlyAccountError('missing_payment_method', context.locale)}`.trim();
+    return `${pending} ${payment?.healthState === 'healthy' && payment.unattendedChargeAuthorizedAt ? buyerCopy.paymentNoProblem[context.locale] : friendlyAccountError('missing_payment_method', context.locale)}`.trim();
   }
   /** The card keeps a confirmation when a refresh redraws its forms. An edit in one of them removes it, unlike a refusal. */
   function confirm(card: ReturnType<typeof makeCard>, key?: CopyKey, value?: unknown) {
@@ -178,9 +178,8 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     if (cycle) {
       append(evidence, el('p', {}, `${context.t('careNext')}: ${date(context, cycle)}`));
       // A redraw keeps the open panel of the same shipment, and with it a request that still waits for its answer.
-      const help = card.help ??= { cycle, sent: false,
-        panel: shipmentRequestPanel(context, row, suggestion => void reviewDate(card, suggestion), () => { help.sent = true; }) };
-      append(evidence, help.panel);
+      const help = card.help ??= { cycle, sent: false, panel: null };
+      append(evidence, help.panel ??= shipmentRequestPanel(context, row, suggestion => void reviewDate(card, suggestion), help));
     }
     // The charge has its own date. A pending payment keeps it, a claim has no payment yet, and other terms need a scheduled cycle.
     if (row.nextCharge?.chargeAt && (row.nextCharge.source === 'frozen_obligation' || cycle && row.nextCharge.source !== 'frozen_claim')) append(evidence, el('p', { 'data-next-charge': row.nextCharge.chargeAt },

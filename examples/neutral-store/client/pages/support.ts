@@ -7,7 +7,9 @@ import { append, button, el, link } from '../dom.ts';
 import { buyerCopy, dateText } from '../buyer-view.ts';
 
 type ReviewDate = (suggestion: DateSuggestion) => void;
-export function shipmentRequestPanel(context: PageContext, row: { subscriptionId: string; nextCycleAt: string | null }, review: ReviewDate, onSend: () => void) {
+/** `end` leaves only the buttons of sent requests, because the store accepts new ones for the current shipment only. */
+type ShipmentHelp = { sent: boolean; end?: () => void };
+export function shipmentRequestPanel(context: PageContext, row: { subscriptionId: string; nextCycleAt: string | null }, review: ReviewDate, help: ShipmentHelp) {
   const { subscriptionId, nextCycleAt } = row;
   if (!nextCycleAt) return null;
   const pl = isPolish(context.locale);
@@ -16,7 +18,7 @@ export function shipmentRequestPanel(context: PageContext, row: { subscriptionId
   // An account can display many agreements. Load only the shipment the buyer opens.
   panel.addEventListener('toggle', () => {
     if (panel.open && panel.childElementCount === 1)
-      append(panel, supportPanel(context, undefined, { subscriptionId, nextCycleAt }, review, onSend));
+      append(panel, supportPanel(context, undefined, { subscriptionId, nextCycleAt }, review, help));
   });
   if (context.query.get('sub') === subscriptionId && context.query.has('shipmentRequest')) panel.open = true;
   return panel;
@@ -28,10 +30,11 @@ export function requestPanel(context: PageContext, orderRef?: string) {
   return panel;
 }
 
-function supportPanel(context: PageContext, orderRef?: string, shipment?: { subscriptionId: string; nextCycleAt: string }, review?: ReviewDate, onSend?: () => void) {
+function supportPanel(context: PageContext, orderRef?: string, shipment?: { subscriptionId: string; nextCycleAt: string }, review?: ReviewDate, help?: ShipmentHelp) {
   const pl = isPolish(context.locale);
   const output = el('div', { role: 'status' });
-  const actions = el('fieldset');
+  const actions = el('fieldset'), sent = new Set<Element>(); let ended = false;
+  if (help) help.end = () => { ended = true; actions.replaceChildren(...[...actions.children].filter(node => sent.has(node))); };
   const panel = el('section', { class: 'panel', 'data-support-requests': '' },
     el('h2', {}, pl ? 'Twoje zgłoszenia' : 'Your requests'),
     el('p', {}, shipment
@@ -58,7 +61,7 @@ function supportPanel(context: PageContext, orderRef?: string, shipment?: { subs
     const submit = button(label, async () => {
       if (!key) return;
       actions.disabled = true;
-      onSend?.();
+      sent.add(submit); if (help) help.sent = true;
       const result = await act('account.support', input, key);
       if (result.ok && isOperationValue('account.support', result.value) && result.value.requests[0]) {
         output.replaceChildren(description(result.value.requests[0]));
@@ -89,6 +92,7 @@ function supportPanel(context: PageContext, orderRef?: string, shipment?: { subs
     if (requested && !rows.some(row => row.requestId === requested)) {
       output.prepend(el('p', {}, pl ? 'Propozycja nie dotyczy obecnej przesyłki.' : 'The suggestion does not apply to this shipment.'));
     }
+    if (ended) return;
     const open = (kind: string) => rows.some(r => r.kind === kind && r.status !== 'declined');
     if (shipment) {
       const topics = shipmentTopics(pl);
