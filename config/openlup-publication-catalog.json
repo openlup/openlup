@@ -2466,6 +2466,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/installation/operator-roster.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/installation/quote-seed.ts",
       "class": "public-output"
     },

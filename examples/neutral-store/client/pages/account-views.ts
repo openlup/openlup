@@ -344,7 +344,8 @@ export function orderPortal(context: PageContext): HTMLElement {
       const card = el('article', { class: 'panel', 'data-order': order.orderId }, el('h3', {}, link(orderRef, routes.account[context.locale] + '?order=' + encodeURIComponent(orderRef))),
         orderView(context, summary.details), ...summary.lines.map(line => el('p', {}, line.text)),
         ...refundFacts(order, context.locale).map(text => el('p', {}, text)));
-      append(card, tasks(orderRef));
+      append(card, el('a', { 'data-order-detail': '', href: routes.account[context.locale] + '?' + new URLSearchParams({ order: orderRef }) },
+        isPolish(context.locale) ? 'Szczegóły zamówienia i dostawa' : 'Order details and delivery'), ' · ', tasks(orderRef));
       if (order.recoverableCheckout === true) append(card, actionForm(context, { operation: 'checkout.recoveryStart', submit: 'completeOrderPayment',
         input: () => ({ orderRef: order.orderId }), onSuccess(value) {
           if (!isRecord(value)) return;
