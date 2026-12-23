@@ -33,6 +33,7 @@ import { actionAdmissionDocs, createOriginPolicy, admitHost, admitRequest, previ
 import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
 import { handleAuthHttpRequest } from './auth-routes.ts';
 import type { createFixtureHost } from './fixture-mode.ts';
+import { superviseWorker } from './background-work.ts';
 
 const paymentElementPath = '/api/payment-element.js';
 const fixturePaymentElement = '/assets/fixture-payment-element.js';
@@ -865,6 +866,8 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
   const started = performance.now();
   let bindings = pendingBindings();
   let mode: ApplicationMode;
+  let startWorker: ((publicOrigin: string) => ReturnType<typeof superviseWorker>) | undefined;
+  let worker: ReturnType<typeof superviseWorker> | undefined;
   if (options.dataMode === 'fixture') {
     const { createFixtureHost } = await import('./fixture-mode.ts');
     mode = { dataMode: 'fixture', fixture: await createFixtureHost(config, options.fixtureDefaultState, undefined,
@@ -908,6 +911,9 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
         options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined,
         publicationPassword, { readinessJobs: true, ...slotOptions, ...taxBindingOption });
     }
+    if (connectionString && options.worker) {
+      startWorker = publicOrigin => superviseWorker({ connectionString, configuration: config.id, publicOrigin });
+    }
     mode = { dataMode: connectionString ? 'database' : 'preview', ...(cutover ? { cutover } : {}) };
   }
   const viteDevSlot: ViteDevSlot | undefined = attachViteDev ? {} : undefined;
@@ -926,6 +932,8 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
   server.listen(configuredPort, host, () => {
     const address = server.address();
     const port = address && typeof address !== 'string' ? address.port : configuredPort;
+    // The jobs get the origin that this host uses itself.
+    worker = startWorker?.(origins[0]?.origin ?? `http://127.0.0.1:${port}`);
     const addresses = options.publicOrigins ? origins.map(origin => origin.origin).join(', ') : `http://127.0.0.1:${port}`;
     if (mode.dataMode === 'fixture') {
       if (configuredPort === 0) process.stdout.write(`storefront proof phase host: ${Math.round(performance.now() - started)} ms\n`);
@@ -939,7 +947,8 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
     closing = true;
     const hasViteDev = Boolean(viteDevSlot?.current);
     const finishClose = () => {
-      server.close(() => { void bindings.close().finally(() => { process.exitCode = 0; }); });
+      const workerStopped = worker?.stop();
+      server.close(() => { void Promise.allSettled([workerStopped, bindings.close()]).then(() => { process.exitCode = 0; }); });
       server.closeIdleConnections();
       if (hasViteDev) server.closeAllConnections();
     };

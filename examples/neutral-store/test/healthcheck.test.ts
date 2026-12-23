@@ -93,6 +93,7 @@ if [ "$2" = config ]; then printf '{"name":"healthcheck"}'; exit 0; fi
 if [ "$4" = "-f" ]; then /bin/cat > override.json; if [ "$FAIL_APP" = 1 ]; then exit 1; fi; fi
 if [ "$4" = logs ]; then echo "application | $APP_CODE"; fi
 if [ "$4" = run ]; then printf 'openlup-install-report:{"formatVersion":1,"state":"satisfied","exitCode":0,"configuration":"%s","packs":[],"findings":[]}\\n' "${config.id}"; fi
+if [ "$9" = background-status ]; then if [ -z "${'$'}{STATUS:-}" ]; then echo private-text; exit 2; fi; printf '%s\\n' "$STATUS"; exit 0; fi
 if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_runtime_database_auth_failed\\n'; exit 2; fi
 `, { mode: 0o755 });
     const up = (value?: string, ...args: string[]) => spawnSync(process.execPath, ['lifecycle.mjs', 'up', ...args],
@@ -123,7 +124,7 @@ if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_ru
       const result = up(value);
       assert.equal(result.status, 0, result.stderr);
       const port = value ? Number(value) : 4319;
-      assert.deepEqual((await readFile(resolve(directory, 'calls'), 'utf8')).trim().split('\n'), Array(6).fill(String(port)));
+      assert.deepEqual((await readFile(resolve(directory, 'calls'), 'utf8')).trim().split('\n'), Array(7).fill(String(port)));
       assert.equal(await readFile(resolve(directory, '.context/compose-project'), 'utf8'), 'healthcheck\n');
       const { services: { application } } = JSON.parse(await readFile(resolve(directory, 'override.json'), 'utf8'));
       assert.deepEqual(application.command.slice(0, 4), ['node', '--experimental-strip-types', 'lifecycle.mjs', 'serve-demo']);
@@ -131,6 +132,26 @@ if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_ru
       assert.equal(Object.hasOwn(application, 'environment'), false);
       assert.deepEqual(application.healthcheck, applicationHealthcheck(publicOrigin, port));
       if (publicOrigin) assert.match(application.healthcheck.test[3], /port:6000,.*Host:"store\.example\.test:4443"/u);
+    }
+    // After a successful start, one line each says what is true about the worker and about renewals.
+    const log = 'Read the output of the host: docker compose --project-name healthcheck logs application\n';
+    const runs = `A background worker runs for the configuration ${config.id}.\n`;
+    for (const [status, lines] of [
+      ['{"worker":true}', runs],
+      ['{"worker":false}', `No background worker is connected for the configuration ${config.id}. ${log}`],
+      ...['', 'no json', '{}'].map(status => [status, `The background worker could not be checked. ${log}`]),
+    ] as [string, string][]) for (const file of ['owned/store.config.ts', 'owned/renewal.config.ts']) {
+      // Only the full layout has a file of its own for renewals.
+      if (file === 'owned/renewal.config.ts') await writeFile(resolve(directory, file), '');
+      else await rm(resolve(directory, 'owned/renewal.config.ts'), { force: true });
+      const started = (...args: string[]) => spawnSync(process.execPath, ['lifecycle.mjs', 'up', ...args],
+        { cwd: directory, env: { PATH: bin, HOME: home, STATUS: status }, encoding: 'utf8' });
+      const result = started();
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, lines + `Renewals are off, so no subscription is charged again. To renew subscriptions, set 'enabled: true' in ${file} and run ./lifecycle up again.\n`);
+      const structured = started('--json');
+      assert.equal(structured.status, 0);
+      assert.deepEqual(Object.keys(JSON.parse(structured.stdout)).sort(), ['command', 'configuration', 'exitCode', 'findings', 'formatVersion', 'packs', 'state']);
     }
     await assert.rejects(readdir(resolve(directory, '.context/.compose-operation')), { code: 'ENOENT' });
     const failed = spawnSync(process.execPath, ['lifecycle.mjs', 'up', '--json'],

@@ -56,7 +56,7 @@ function writeStore(read: (path: string) => string) {
   const files = Object.fromEntries(managed.map(path => [path, read(path)]));
   for (const [path, contents] of Object.entries({ ...files,
     "package.json": '{"type":"module"}',
-    "owned/store.config.ts": 'export const selectConfiguration = (id = "supplements") => ({ id });',
+    "owned/store.config.ts": 'export const selectConfiguration = (id = "supplements") => ({ id, renewal: { enabled: false } });',
     "shared/config.ts": `export const assertConfig = () => {}, assertConfigurationId = () => {}, isConfigurationId = () => true, parseStarterPort = () => ${port};`,
     "Dockerfile": `FROM ${databaseImage} AS source\nCOPY node /usr/local/bin/node\n# The real image declares no volume of its own.\nFROM scratch\nCOPY --from=source / /\n`,
     ".dockerignore": "*\n!node\n",

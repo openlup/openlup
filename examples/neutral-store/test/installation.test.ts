@@ -942,7 +942,8 @@ test('lifecycle up, serve-demo, checkout-recovery and CLI delegation preserve na
     await writeFile(resolve(directory, 'node_modules/pg/package.json'), '{"type":"module","exports":"./index.js"}');
     await writeFile(resolve(directory, 'node_modules/pg/index.js'), `export default { Client: class {
       async connect() {} async end() {}
-      async query() { return { rows: [{ marker: ${JSON.stringify(demonstrationMarker)} }] }; }
+      async query(text, values) { return { rows: [{ marker: ${JSON.stringify(demonstrationMarker)}, allowed: true, n: 2,
+        yes: values?.[0] === 'neutral-store-worker:example' }] }; }
     }, Pool: class { async end() {} } };`);
     const reader = resolve(directory, 'host/runtime-database.ts');
     await writeFile(reader, (await readFile(reader, 'utf8')).replace("'/run/secrets/starter_runtime_password'",
@@ -959,6 +960,12 @@ test('lifecycle up, serve-demo, checkout-recovery and CLI delegation preserve na
     assert.equal(missing.code, 2);
     assert.equal(missing.stdout.trim(), 'starter_runtime_credential_read_failed');
     assert.equal(missing.stderr, '');
+    // `up` reads this in the container after the start. It prints the answer, or nothing when it cannot read.
+    assert.deepEqual(await invoke(['background-status', '--configuration', 'example'], true), { code: 2, stdout: '', stderr: '' });
+    await writeFile(resolve(directory, 'absent-password'), 'a'.repeat(64) + '\n', { mode: 0o444 });
+    assert.deepEqual(await invoke(['background-status', '--configuration', 'example'], true),
+      { code: 0, stdout: '{"worker":true}\n', stderr: '' });
+    await rm(resolve(directory, 'absent-password'));
 
     const usage = await invoke(['unknown-command']);
     assert.equal(usage.code, 2);

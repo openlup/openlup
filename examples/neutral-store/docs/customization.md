@@ -474,8 +474,9 @@ reference, or its reply is lost, the
 webhook returns 503, so the payment provider delivers the event again. The
 subscription has started in both cases. Each run of
 `./lifecycle renewal --configuration "$CONFIGURATION"` posts every paid,
-reportable sale that is still unposted, even with renewals turned off. Schedule
-that command with the runtime connection for the configuration that charges tax.
+reportable sale that is still unposted, even with renewals turned off. The
+[background worker](ownership.md#background-worker) does this for the configuration
+that the host serves. For another configuration, schedule the command with the runtime connection.
 Without the option it runs the default configuration. Its `taxPosting`
 result gives the number `posted` and lists `unposted` orders with a fixed reason.
 A sale whose tax calculation requires no report is never listed. `tax_sale_not_postable`
@@ -1141,8 +1142,11 @@ waits for that delivery. If the order will never be sent, choose **Release
 renewal** once the renewal is due and waits, and record the reason. `operator.releaseRenewalHold` ends the wait
 for this order only, and the next renewal charges the customer. It is refused
 with `starter_renewal_hold_parcel_undelivered` while a prepared parcel is not delivered, and
-with `starter_renewal_hold_not_found` when no renewal waits for the order. A
-refunded order without a parcel still holds the renewal, so its order tools
+with `starter_renewal_hold_not_found` when no renewal waits for the order.
+A repeated request with the same command key returns its first successful
+answer, even while a parcel is not delivered, and releases nothing more. A
+renewal of the same order that starts to wait later needs a new key.
+A refunded order without a parcel still holds the renewal, so its order tools
 show **Release renewal** too.
 A prepared parcel of a subscription order cannot be cancelled, because the
 starter cannot replace it. Deliver it, or end the subscription.

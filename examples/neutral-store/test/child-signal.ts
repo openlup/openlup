@@ -74,6 +74,7 @@ function watchChild(command: string, args: readonly string[], options: SpawnOpti
   child.once('exit', (status, signal) => {
     exited = { status, signal };
     // Output written before the exit is already in the pipes; read it in this turn, never a descendant's later line.
+    // A descendant's line that arrives before this exit is seen counts: a pipe does not tell who wrote it.
     void nextTurn().then(() => { exitSettled = true; notify(); });
   });
   child.once('close', () => { closed = true; exitSettled = exited !== undefined; notify(); });

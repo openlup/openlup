@@ -438,6 +438,8 @@ export async function loadDueProviderMethods(pool: Pick<pg.Pool, 'query'>, asOf:
 /** One bounded local scheduled invocation. No timer, HTTP mutation or settings seed. */
 export async function runScheduledCare(connectionString: string, config: StoreConfig, options: {
   publicOrigin?: string; now?: () => string; capture?: PrivateCapture; email?: StoreEmailOptions;
+  /** False writes no private summary of this pass. The worker repeats it every five minutes. Message evidence stays. */
+  summary?: boolean;
 } = {}) {
   assertSubscriptionCare(config.renewal.subscriptionCare);
   const pool = new pg.Pool({ connectionString, max: 4 });
@@ -498,7 +500,7 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
           const messages = deferred ? { sent: 0, failed: 0, deferred: true } : await notices.run(config.renewal.subscriptionCare.batchLimit);
           const retention = await winback.run(config.renewal.subscriptionCare.batchLimit);
           const result = { autoResume, messages, retention, ...emailState };
-          await capture.writeOnce(`subscription-care-run:${claim.runId}`, JSON.parse(JSON.stringify(result)));
+          if (options.summary !== false) await capture.writeOnce(`subscription-care-run:${claim.runId}`, JSON.parse(JSON.stringify(result)));
           if (!await ledger.finishJobRun(name, claim.runId, invocation, email.issue || autoResume.failed || messages.failed || retention.failed ? 'failed' : 'success', {
             checked: autoResume.scanned + retention.scanned, updated: autoResume.resumed + messages.sent + retention.sent,
             failures: autoResume.failed + messages.failed + retention.failed, skipped: false,

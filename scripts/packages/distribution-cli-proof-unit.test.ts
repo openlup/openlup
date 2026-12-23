@@ -16,6 +16,7 @@ import { reconcileRenewalEnablement, targetRenewalEnablementEntry } from "./dist
 import {
   completeStarterRuntimeProof,
   mergeStarterCareFile,
+  mountedJobPass,
   needsStarterCareUpgrade,
   previousPublishedSet,
   ProofFailures,
@@ -69,6 +70,25 @@ it("explains how to repair an unresolved proof npm CLI without searching PATH", 
     vi.unstubAllEnvs();
     await rm(directory, { recursive: true });
   }
+});
+
+it("counts only a pass that the mounted job command reports itself", () => {
+  const line = (value: unknown) => `note\n${JSON.stringify(value)}\n`;
+  const paidMail = { ok: true, failures: 0 };
+  for (const [command, value, pass] of [
+    ["renewal", { renewals: [], retries: [], paidMail }, "completed"],
+    ["renewal", { paidMail }, "busy"],
+    ["renewal", { kind: "refused", code: "disabled", paidMail }, "none"],
+    ["care", { autoResume: { scanned: 0 }, messages: { sent: 0 }, retention: { scanned: 0 } }, "completed"],
+    ["care", { kind: "refused", code: "busy" }, "busy"],
+    ["care", { kind: "refused", code: "disabled" }, "none"],
+    ["checkout-recovery", { enqueued: { ok: true, enqueued_1h: 0 }, delivered: paidMail }, "completed"],
+    ["checkout-recovery", { enqueued: { ok: true, skipped: true, reason: "lease_active" } }, "busy"],
+    ["checkout-recovery", { enqueued: { ok: true, skipped: true, reason: "checkout_recovery_disabled" } }, "none"],
+    ["checkout-recovery", { enqueued: { ok: false } }, "none"],
+  ] as const) expect(mountedJobPass(command, line(value)), JSON.stringify([command, value])).toBe(pass);
+  for (const command of ["renewal", "care", "checkout-recovery"])
+    for (const silent of ["", "done", "null", "{}"]) expect(mountedJobPass(command, silent)).toBe("none");
 });
 
 it("requires a named retained-verdict test pass even when the runner exits zero", () => {
@@ -144,7 +164,7 @@ const adapterOperations = new Map([
   ["recipe", "assert"], ["digest", "createHash"], ["sha256", "createHash"],
   ["validateCandidateLockfile", "assert.equal,assert,assert"],
 ]);
-const pure = new Set("Array.isArray AbortSignal.timeout Object.assign Object.fromEntries Object.keys Object.values Buffer.concat Buffer.from Number String Boolean Math.round performance.now tmpdir join dirname resolve Set isIPv4 npmCliPath".split(" "));
+const pure = new Set("Array.isArray AbortSignal.timeout Object.assign Object.fromEntries Object.keys Object.values Buffer.concat Buffer.from Number String Boolean Math.round performance.now tmpdir join dirname resolve Set isIPv4 npmCliPath mountedJobPass".split(" "));
 const methods = new Set("at entries filter find includes indexOf map slice some every sort split startsWith endsWith trim toString test replace match push join equals get has values update digest toISOString".split(" "));
 const roles = new Set("identity retained verifier mark checkoutAction createSettledReceipt settledFacts readSettlementContinuity stoppedApplication upgrade identityOfFiles recover cutover fingerprint guard databaseIp tcpClient exerciseJobs refusal".split(" "));
 const delegates = new Set([...roles, ...contractRoots.flat(), "attempt", "keep", "finish"]);
