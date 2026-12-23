@@ -2,7 +2,7 @@ import { lstat, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 export const MAX_IMAGE_BYTES = 5_000_000;
-/** Room for 500 products with every text at its longest in ASCII. Other characters take two to four bytes each, so fewer such products fit. */
+/** Room for 500 products with every text at its longest in plain ASCII letters. Other text can take up to three times as many bytes. */
 export const MAX_TEXT_BYTES = 3_000_000;
 export type FileProblem = { code: string; observed: string; cause: string; fix: string };
 

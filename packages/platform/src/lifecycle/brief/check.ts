@@ -250,9 +250,13 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
 
     const plans = get<Json>("plans");
     const days = get<number[]>("plans", "cadencesDays");
+    const accepted = days?.filter((_, index) => get("plans", "cadencesDays", index) !== undefined);
+    if (accepted && new Set(accepted).size < accepted.length) {
+      add(["plans", "cadencesDays"], { code: "brief_plan_invalid", observed: "An interval is listed more than once.", cause: "Each delivery interval is listed once.", fix: "Remove the repeated interval" });
+    }
     const usual = get<number>("plans", "defaultCadenceDays");
-    if (days?.every((_, index) => get("plans", "cadencesDays", index) !== undefined) && usual !== undefined && !days.includes(usual)) {
-      add(["plans", "defaultCadenceDays"], { code: "brief_plan_invalid", observed: `${usual} is not in cadencesDays.`, cause: "The default interval is one of the offered intervals.", fix: `Write one of ${days.join(", ")}` });
+    if (days && accepted?.length === days.length && usual !== undefined && !days.includes(usual)) {
+      add(["plans", "defaultCadenceDays"], { code: "brief_plan_invalid", observed: `${usual} is not in cadencesDays.`, cause: "The default interval is one of the offered intervals.", fix: `Write one of ${[...new Set(days)].join(", ")}` });
     }
     const kind = get<string>("target", "kind");
     const origin = get<string>("target", "publicOrigin");

@@ -668,6 +668,8 @@ const mistakes = new Map<string, Mistake>([
   ["other default interval", mistake(["brief_plan_invalid /plans/defaultCadenceDays"], ["/plans/defaultCadenceDays", 45])],
   ["repeated interval", mistake(["brief_plan_invalid /plans/cadencesDays"], ["/plans/cadencesDays/1", 30])],
   ["refused intervals that are equal", mistake(["brief_plan_invalid /plans/cadencesDays/1", "brief_plan_invalid /plans/cadencesDays/2"], ["/plans/cadencesDays/1", 0], ["/plans/cadencesDays/2", 0])],
+  // zod treats a fraction more strictly than a number out of range.
+  ["fractional interval", mistake(["brief_plan_invalid /plans/cadencesDays/2"], ["/plans/cadencesDays/2", 30.5])],
   ["invisible character", mistake(["brief_text_invalid /brand/name"], ["/brand/name", "North\u202eleaf"])],
   ["price above the maximum", mistake(["brief_price_invalid /products/1/price"], ["/products/1/price", "100000000.00"])],
   ["no plans", mistake(["brief_plan_invalid /products/0/subscribable", "brief_plan_invalid /products/1/subscribable"], ["/plans", undefined])],
@@ -692,7 +694,7 @@ const dependent: [reason: string, one: string, others: string[]][] = [
   ["A refused list cannot be compared with the default.", "/plans/cadencesDays wrong", ["other default interval"]],
   ["A refused interval cannot be compared, and nothing repeats it.", "/plans/cadencesDays/0 wrong", ["other default interval", "repeated interval"]],
   ["A refused interval cannot be compared with the default.", "refused intervals that are equal", ["other default interval"]],
-  ["A refused list cannot be compared with the default.", "repeated interval", ["other default interval"]],
+  ["A refused interval cannot be compared with the default.", "fractional interval", ["other default interval"]],
   ["A discounted price needs the discount.", "/plans/discountPercent wrong", ["price below a cent"]],
   ["There are no products to compare.", "/products wrong", ["no plans"]],
   ["A product that is not an object has no values to compare.", "/products/0 wrong", ["no plans", "repeated slug", "repeated SKU", "repeated GTIN"]],
@@ -738,6 +740,7 @@ describe("one mistake in a brief does not hide another", () => {
   it.each<[string, Mistake["change"], string[]]>([
     ["an interval that is text and a repeated one", put("/plans/cadencesDays", ["30", 60, 60]), ["/plans/cadencesDays", "/plans/cadencesDays/0"]],
     ["a repeated interval next to refused ones", put("/plans/cadencesDays", [60, 0, 60, 0]), ["/plans/cadencesDays", "/plans/cadencesDays/1", "/plans/cadencesDays/3"]],
+    ["a repeated interval next to a fraction", put("/plans/cadencesDays", [30, 30, 30.5]), ["/plans/cadencesDays", "/plans/cadencesDays/2"]],
     ["only the values of refused intervals", put("/plans/cadencesDays", [60, 0, 0]), ["/plans/cadencesDays/1", "/plans/cadencesDays/2"]],
     ["a wrong origin of a local store", put("/target", { kind: "local", publicOrigin: "x" }), ["/target/publicOrigin", "/target/publicOrigin"]],
     ["a list with too many intervals", put("/plans/cadencesDays", Array(3_661).fill("northleaf-marker")), ["/plans/cadencesDays"]],

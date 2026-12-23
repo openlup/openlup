@@ -138,7 +138,6 @@ export const productList = field(z.array(product).min(1).max(MAX_PRODUCTS), "bri
   `A store has 1 to ${MAX_PRODUCTS} products, as a list or as { "file": "products.csv" }.`, `Give 1 to ${MAX_PRODUCTS} products`);
 
 const cadence = () => whole("a number of days", 1, MAX_CADENCE_DAYS, "brief_plan_invalid");
-const acceptedCadence = cadence();
 
 export const briefSchema = z.strictObject({
   format: field(z.literal(BRIEF_FORMAT), "brief_format_unsupported", "a brief format this version reads", `This version reads ${BRIEF_FORMAT}.`, `Write "${BRIEF_FORMAT}"`),
@@ -164,10 +163,7 @@ export const briefSchema = z.strictObject({
   }),
   products: productList,
   plans: z.strictObject({
-    cadencesDays: field(z.array(cadence()).min(1).max(MAX_CADENCE_DAYS)
-      // Runs next to a refused interval, so that both are reported. Only accepted intervals are compared.
-      .refine(days => days.every((day, index) => days.indexOf(day) === index || !acceptedCadence.safeParse(day).success),
-        { when: ({ value }) => Array.isArray(value) && value.length <= MAX_CADENCE_DAYS }), "brief_plan_invalid", "a list of delivery intervals",
+    cadencesDays: field(z.array(cadence()).min(1).max(MAX_CADENCE_DAYS), "brief_plan_invalid", "a list of delivery intervals",
       "Plans need at least one interval in days, each listed once.", "Write a list with each interval once, for example [30, 60]"),
     defaultCadenceDays: cadence(),
     discountPercent: amount("a discount", "brief_plan_invalid", 0, 9_999, "A discount is a percentage from 0 to 99.99.", "10", "a percentage"),
