@@ -419,6 +419,7 @@ if (command === 'refusals') {
       composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs', 'runtime-probe'], undefined,
         ({ stdout }) => [runtimeReadFailed, runtimeAuthFailed].includes(stdout?.trim()) ? stdout.trim() : undefined);
       progress('ready');
+      if (!json) process.stderr.write('Operator panel: run `./lifecycle operator <your e-mail>` once to create the operator.\n');
       final = installReport(configuration, packs);
     }
   } catch (error) {
@@ -680,7 +681,7 @@ if (command === 'refusals') {
         const { runScheduledCare, runScheduledRenewal } = await import('./host/scheduled-renewal.ts');
         let result;
         if (command === 'renewal') {
-          result = await runScheduledRenewal(connectionString, config, { diagnostics, email: { env } });
+          result = await runScheduledRenewal(connectionString, config, { publicOrigin, diagnostics, email: { env } });
         } else {
           result = await runScheduledCare(connectionString, config, { publicOrigin, email: { env } });
         }
@@ -698,6 +699,58 @@ if (command === 'refusals') {
       process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
       process.exitCode = 2;
     }
+  }
+} else if (command === 'operator' && runtimeMounted()) {
+  // Internal entry inside the application container. The host command below adds the rosters as the database owner.
+  const { createPostgresOperatorIdentityStore } = await import('@openlup/platform/identity');
+  const operators = createPostgresOperatorIdentityStore({ connectionString: runtimeConnectionString() });
+  let state = 'invited';
+  try { await operators.bootstrapFirstAdministrator({ email: args[0] }); }
+  catch (error) {
+    if (error?.message !== 'OPERATOR_BOOTSTRAP_ALREADY_INITIALIZED') throw error;
+    state = 'initialized';
+  } finally { await operators.close(); }
+  process.stdout.write(state + '\n');
+} else if (command === 'operator' || command === 'sign-in-code') {
+  try {
+    const [email, ...rest] = args;
+    if (!email || email.startsWith('--')) throw starterDiagnostic('starter_argument_value_required');
+    if (rest.length) throw starterDiagnostic('starter_argument_unknown');
+    if (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/iu.test(email) || email.length > 254) throw starterDiagnostic('starter_operator_email_invalid');
+    checkDocker(dockerPrerequisites);
+    const project = await recordedProject() ?? env.COMPOSE_PROJECT_NAME;
+    const compose = { args: ['compose', ...(project ? ['--project-name', project] : [])], env };
+    const notRunning = ({ stderr }) => /is not running|no such service|no container found/iu.test(stderr ?? '') ? 'starter_store_not_running' : undefined;
+    if (command === 'sign-in-code') {
+      const messages = composeRun(compose, ['exec', '-T', '--user', 'node', 'application', 'sh', '-c',
+        'test ! -e .context/captured-messages/identity.jsonl || cat .context/captured-messages/identity.jsonl'], undefined, notRunning).stdout;
+      const message = messages.split('\n').filter(Boolean).map(line => JSON.parse(line))
+        .findLast(row => row.email.toLowerCase() === email.toLowerCase());
+      if (!message || Date.parse(message.expiresAt) <= Date.now()) throw starterDiagnostic('starter_sign_in_code_missing');
+      process.stderr.write(`${message.code ? '6-digit code' : 'Token for the token form'}, valid until ${message.expiresAt}\n`);
+      process.stdout.write((message.code ?? message.token) + '\n');
+    } else {
+      composeRun(compose, ['exec', '-T', '--user', 'node', 'application', 'node', 'lifecycle.mjs', 'operator', email], undefined, notRunning);
+      const { operatorRosterSql } = await import('./installation/operator-roster.ts');
+      const { stdout } = composeRun(compose, ['exec', '-T', 'database', 'psql', '-XAtq', '-v', 'ON_ERROR_STOP=1', '-v', `email=${email}`,
+        '-U', 'starter_install', '-d', 'neutral_store'], operatorRosterSql, notRunning);
+      if (stdout.trim() !== '1') throw starterDiagnostic('starter_operator_exists');
+      // The port of the running container, because this shell may not have the variable that chose it.
+      const [container] = composeRun(compose, ['ps', '--format', 'json', 'application'], undefined, notRunning).stdout.trim().split('\n')
+        .flatMap(line => line ? JSON.parse(line) : []);
+      const port = container?.Publishers?.find(entry => entry.PublishedPort)?.PublishedPort;
+      if (!port) throw starterDiagnostic('starter_store_not_running');
+      const { routes } = await import('./shared/routes.ts');
+      const { market } = await import('./owned/market.config.ts');
+      process.stdout.write(`The operator is ready.
+1. Open http://127.0.0.1:${port}${routes.admin[market.defaultLocale]} and request a code for ${email}.
+2. Read the code with \`./lifecycle sign-in-code ${email}\` and enter it on the page.
+`);
+    }
+  } catch (error) {
+    const finding = commandRefusal(error, '/operator', true);
+    process.stderr.write(`${finding.code}\nFix: ${finding.fix}\n`);
+    process.exitCode = 2;
   }
 } else if (command === 'down') {
   let unlock;
@@ -785,7 +838,7 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else {
-  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | backup [--stop] | restore <file> [--from <store>] | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
+  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | operator <e-mail> | sign-in-code <e-mail> | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | backup [--stop] | restore <file> [--from <store>] | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
   process.exitCode = 2;
 }
 

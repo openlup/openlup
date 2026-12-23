@@ -33,6 +33,9 @@ type AdminTabId =
   | 'diagnostics'
   | `ext:${string}`;
 
+/** `code` means signed out with the code form on screen; `token` leaves sign-in to the token form of the page. */
+export type OperatorAccess = 'open' | 'code' | 'token';
+
 type WorkspaceMeta = OperationValue<'operator.workspaceMetadata'>;
 
 function initialTab(): AdminTabId {
@@ -47,10 +50,12 @@ export function AdminShell({
   locale,
   config,
   extensions = defaultAdminExtensions,
+  onAccess,
 }: {
   readonly locale: Locale;
   readonly config: StoreConfig;
   readonly extensions?: AdminWorkspaceExtensions;
+  readonly onAccess?: (access: OperatorAccess) => void;
 }) {
   const [meta, setMeta] = useState<WorkspaceMeta | 'loading' | 'sign-in' | 'error'>('loading');
   const [tab, setTab] = useState<AdminTabId>(initialTab);
@@ -68,6 +73,10 @@ export function AdminShell({
     return () => controller.abort();
   }, [refreshMetadata]);
 
+  const access = typeof meta === 'string' ? null : 'open';
+  useEffect(() => { if (access) onAccess?.(access); }, [access, onAccess]);
+  const onMethod = useCallback((code: boolean) => onAccess?.(code ? 'code' : 'token'), [onAccess]);
+
   if (meta === 'error') {
     const pl = (locale as string) === 'pl';
     return h('section', { className: 'panel' },
@@ -76,7 +85,7 @@ export function AdminShell({
         pl ? 'Spróbuj ponownie' : 'Try again'));
   }
   if (meta === 'sign-in') {
-    return h(OperatorAuthGate, { locale, onAuthenticated: () => { void refreshMetadata(); } });
+    return h(OperatorAuthGate, { locale, onMethod, onAuthenticated: () => { void refreshMetadata(); } });
   }
   if (meta === 'loading') {
     return h('section', { className: 'panel', 'data-testid': 'admin-workspace-loading' },

@@ -7,7 +7,8 @@ import { parseArgs, types } from "node:util";
 
 export { bindSettings } from "./openlup-cli/settings.mjs";
 
-const help = `openlup upgrade plan|apply --root DIR --from SNAPSHOT.json --to SNAPSHOT.json --schema-version N [--json]
+const help = `openlup create <directory> [--release X.Y.Z] [--json]
+openlup upgrade plan|apply --root DIR --from SNAPSHOT.json --to SNAPSHOT.json --schema-version N [--json]
 openlup upgrade impact --from <version> [--to <version>] [--manifest <path>] [--rail <managed|native>] [--exclude-starter] [--include-dormant] [--format <json|markdown>] [--json] [--root DIR]
 openlup doctor [--root DIR] [--receipt <path>] [--json]
 openlup agents sync [--root DIR] [--check] [--json]
@@ -21,6 +22,7 @@ openlup settings check --app <module> [--configuration <id> | --all-configuratio
 openlup jobs list|show|explain|doctor [--app <module>] [--json] [--help] (experimental, read-only)
 openlup recipe list|show|add|scaffold|verify|plan|doctor|mcp [--help] [--json] (experimental)
 
+To build a new store, start with create: npx @openlup/platform create my-store. It downloads the starter store of this release, with shop, checkout, customer panel and operator panel, and installs its packages. Do not assemble the store from the packages.
 Upgrade snapshots use the existing AppVersionSnapshot contract. All unlisted paths are application-owned; upstream-unchanged files preserve local edits. Apply requires an exclusive maintenance window. Rerun identical inputs to resume. No SQL, package installation or hooks run.
 Upgrade impact, doctor and agents sync delegate directly to the installed @openlup/core openlup-context tool offline.
 Verify loads no app implicitly. --app explicitly trusts and imports application code exporting createVerificationInput(); that module must only assemble observations and read-only probes, must not write stdout, and must close its own resources before returning/report completion. The CLI does not sandbox that module. Only the supplied schema observer is invoked by diagnosis; routes and jobs never run. Supplied storefront verdicts are read, never produced.
@@ -128,6 +130,11 @@ async function main(args) {
     if (exitCode !== undefined) process.exitCode = exitCode;
     return;
   }
+  if (args[0] === "create") {
+    const { runCreate } = await import("./openlup-cli/create.mjs");
+    await runCreate(args.slice(1), { emit, refuse, renderFinding, cliFinding, setJson: value => { json = value; } });
+    return;
+  }
   if (args[0] === "recipe") {
     validatingInput = false;
     const { runRecipeCommand } = await import("./recipeCli.mjs");
@@ -196,7 +203,10 @@ async function main(args) {
       const appArgument = "'" + values.app.replaceAll("'", "'\"'\"'") + "'";
       const selection = goal ? " --checkout '" + values.checkout.replaceAll("'", "'\"'\"'") + "'" : "";
       const recheck = `openlup verify --app ${appArgument}${selection}${json ? " --json" : ""}`;
-      const findings = report.findings.map(finding => ({ ...finding, recheck }));
+      const findings = report.findings.map(finding =>
+        finding.code === "OPENLUP_E_SET_MISMATCH" && finding.subject === "inventory_incomplete"
+          ? { ...finding, code: "OPENLUP_E_APP_UNKNOWN", recheck }
+          : { ...finding, recheck });
       const exitCode = report.state === "ready" ? 0 : report.state === "unknown" ? 2 : 1;
       const goalReport = report.storefront?.checkoutGoal;
       const checkout = goalReport && { ...goalReport, ...(goalReport.goal.schemaVersion === 2 ? { recheck } : {}), findings: goalReport.findings.map(row =>
@@ -223,7 +233,7 @@ async function main(args) {
     const { runCatalogue } = await import("./catalogueProject.mjs");
     await runCatalogue(positionals.join(" "), args, values.packs ?? values["trusted-packs"], json, { emit, refuse, renderFinding });
   } else {
-    refuse(64, "OPENLUP_E_CLI_INPUT", "Command or required options do not match the public syntax.", "Use openlup --help and explicit input paths.");
+    refuse(64, "OPENLUP_E_CLI_INPUT", "Command or required options do not match the public syntax.", "To build a new store, run openlup create <directory>. For other commands, use openlup --help and explicit input paths.");
   }
 }
 

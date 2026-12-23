@@ -17,7 +17,9 @@ npm ci
 
 Use Node 24, npm 11.19.0 and Docker with Compose and Buildx. The lifecycle installs the
 packaged PostgreSQL history and fictional catalogue, then serves
-`http://127.0.0.1:4319`. `./lifecycle down` stops the project while preserving data.
+`http://127.0.0.1:4319`. Run `./lifecycle operator <e-mail>` once to create the
+operator for `/admin`. `./lifecycle sign-in-code <e-mail>` shows the code that
+the operator or a customer requested. `./lifecycle down` stops the project while preserving data.
 `./lifecycle backup` writes the data to one file, and `./lifecycle restore <file>`
 brings it back or moves it to another server. Read “Back up and restore the
 starter” in `node_modules/@openlup/core/docs/guide/upgrade/database-migrations.md` first.

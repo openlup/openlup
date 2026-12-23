@@ -5,7 +5,7 @@ import { careAvailability, type CareAction, type PortalSubscription } from '../.
 import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
 import { isRecord } from '../../shared/offer.ts';
-import { cardReplacement, type CardChange, addressBlocker, addressRemedy, careEffect, careTarget, chargeTimingDate, friendlyAccountError, needsUSAddressRegion, readAccountData, renewalFacts, watchAccountSession, renewalDateTarget, requiresChargeTimingConfirmation, savedShippingAddresses, type CareWriteOp } from '../../shared/account-client.ts';
+import { cardReplacement, type CardChange, addressBlocker, addressRemedy, careEffect, careTarget, chargeTimingDate, friendlyAccountError, needsUSAddressRegion, readAccountData, renewalFacts, watchAccountSession, renewalDateTarget, rescheduleDays, requiresChargeTimingConfirmation, savedShippingAddresses, type CareWriteOp } from '../../shared/account-client.ts';
 import type { ActionInput, SubscriptionCancelFeedbackInput } from '../../shared/api.ts';
 import type { SubscriptionSaveOfferPresentation } from '@openlup/platform/subscriptions/contracts';
 import { isPolish, routes } from '../../shared/routes.ts';
@@ -35,20 +35,30 @@ export function accountPage(context: PageContext): HTMLElement {
       limits.replaceWith(nativeActions(context, ['N5', 'N8', 'N9'])!);
     }
   });
+  const signIn = link(context.t('signIn'), routes.auth[context.locale] + '?' + new URLSearchParams({ returnTo: accountReturn(context) }), 'button-link');
   const page = el('div', {}, el('h1', {}, context.t('account')),
     el('p', {}, context.t('accountBody')),
-    el('div', { class: 'actions' }, link(context.t('signIn'), routes.auth[context.locale] + '?' + new URLSearchParams({ returnTo: accountReturn(context) }), 'button-link'),
+    el('div', { class: 'actions' }, signIn,
       link(context.t('invoices'), routes.invoices[context.locale], 'button-link secondary'),
       link(context.t('support'), routes.support[context.locale], 'button-link secondary')),
     ...(limits ? [readPanel(context, 'account', 'account.read')] : []),
-    orderPortal(context), profileEditor(context, initialAccount),
-    accountPreferences(context), billingProfiles(context),
+    orderPortal(context),
     subscriptionPortal(context, initialAccount),
     subscriptionEditorEntries(context, initialAccount),
+    profileEditor(context, initialAccount), accountPreferences(context), billingProfiles(context),
     communicationChoices(context),
     limits,
     actionForm(context, { operation: 'auth.signOut', submit: 'signOut' }));
   context.onDispose(watchAccountSession(() => page.isConnected));
+  // Without a session every section can only refuse. One sentence and one button lead the buyer to the order.
+  void initialAccount.then(result => {
+    if (result.ok) signIn.remove();
+    else if (result.code === 'customer_session_required') page.replaceChildren(el('h1', {}, context.t('account')),
+      el('section', { class: 'panel', 'data-account-signed-out': '' }, el('p', {}, isPolish(context.locale)
+        ? 'Zaloguj się adresem e-mail z zamówienia, aby zobaczyć zamówienia i zarządzać subskrypcją. Nie potrzebujesz hasła ani wcześniejszej rejestracji.'
+        : 'Sign in with the e-mail address of your order to see your orders and manage your subscription. You need no password and no earlier registration.'),
+        el('div', { class: 'actions' }, signIn, link(context.t('support'), routes.support[context.locale], 'button-link secondary'))));
+  });
   return page;
 }
 
@@ -57,6 +67,7 @@ const labels: Record<CareAction, CopyKey> = { skip: 'careSkip', slide: 'reschedu
 const careRemedies = [
   ['starter_local_host_required starter_same_origin_required', 'Open the account on the configured store origin.', 'Otwórz konto pod skonfigurowanym adresem sklepu.'],
   ['starter_command_identity_required subscription_command_idempotency_conflict', 'Retry the original action with its original input and key.', 'Ponów pierwotną akcję z tymi samymi danymi i kluczem.'],
+  ['subscription_lifecycle_invalid_slide', 'Choose a date inside the range that the form names.', 'Wybierz datę z zakresu podanego w formularzu.'],
   ['starter_input_invalid', 'Reload the card and request the offer again if you want to use it.', 'Odśwież kartę i poproś ponownie o ofertę, jeśli chcesz z niej skorzystać.'],
   ['customer_session_required starter_subscription_not_found', 'Sign in and choose one of your subscriptions.', 'Zaloguj się i wybierz jedną ze swoich subskrypcji.'],
   ['starter_cancel_feedback_invalid_reason starter_cancel_feedback_reason_not_offered', 'Choose a current reason or skip feedback.', 'Wybierz aktualny powód lub pomiń opinię.'],
@@ -399,7 +410,11 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       fields.push({ name: 'confirmedChargeTiming', label: 'careConfirmed', type: 'checkbox' });
     }
     if (action === 'pause') fields.push(duration());
-    if (action === 'slide' && !suggestion) fields.push({ name: 'newNextCycleAt', label: 'careNext', type: 'date' });
+    if (action === 'slide' && !suggestion) {
+      const { min, max } = rescheduleDays(care.terms, now);
+      append(dialog, el('p', {}, isPolish(context.locale) ? `Wybierz datę od ${min} do ${max}.` : `Choose a date from ${min} to ${max}.`));
+      fields.push({ name: 'newNextCycleAt', label: 'careNext', type: 'date', min, max });
+    }
     const form = actionForm(context, { send: formSend(card, 'subscription.command', false), receipt: card.receipt, submit: labels[action], fields,
       answerView(result) {
         if (result && (result.ok || uncertainAction(result))) { close(); return null; }

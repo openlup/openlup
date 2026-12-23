@@ -24,6 +24,7 @@ import { subscriptionEditing } from '../owned/subscription-editing.ts';
 import { set } from '../shared/policy.ts';
 import { routes } from '../shared/routes.ts';
 import type { StoreConfig } from '../shared/config.ts';
+import { fillBuyer } from './buyer.ts';
 
 const PROVIDER_KIND = 'card_gateway';
 const WEBHOOK_SECRET = 'whsec_e2e_rosca_subscription_secret';
@@ -502,6 +503,7 @@ test('US governed subscription M3-A E2E: ROSCA/ARL UI order, O-19/D07 guard, off
     const emailInput = page.locator('input[name="email"]');
     const subdivisionInput = page.locator('input[name="subdivisionCode"]');
     await expect(subdivisionInput).toBeVisible();
+    await fillBuyer(page);
     const quoteRespPromise = page.waitForResponse(res => res.url().endsWith('/api/actions/offer.validate'));
     await emailInput.fill(buyerEmail);
     await subdivisionInput.fill('CA');
@@ -720,7 +722,10 @@ test('US governed subscription M3-A E2E: ROSCA/ARL UI order, O-19/D07 guard, off
       locale: primaryLocale,
       configuration: usConfig.id,
       country: 'US',
+      line1: '100 Market St',
+      city: 'San Francisco',
       subdivisionCode: 'CA',
+      postalCode: '94105',
       termsRevision: usConfig.legal.revision,
       acquisitionCapability: 'subscription-acquisition.v1',
       cart: { schemaVersion: 1, configuration: usConfig.id, mode: 'subscription', cadenceDays: 30, lines: [{ sku: primarySku, quantity: 1 }] },

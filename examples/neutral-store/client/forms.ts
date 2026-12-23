@@ -8,6 +8,7 @@ import { buyerAnswer, buyerCopy, isBuyerPage, showsDiagnostics, type BuyerText }
 import { bundleCards } from '../shared/cart-draft.ts';
 import { limitFor, nativeLimits, operationLimits, otherLimits } from '../shared/limits.ts';
 import { sandboxOutcomeAttribute } from '../shared/storefront-bindings.ts';
+import { isPolish } from '../shared/locales.ts';
 
 export function confirmCarrierCancellation(polish: boolean) {
   return polish
@@ -20,9 +21,11 @@ export interface FieldSpec {
   label: CopyKey | { label: string };
   type?: 'text' | 'password' | 'email' | 'tel' | 'number' | 'date' | 'textarea' | 'checkbox' | 'select';
   value?: string;
+  /** A fictional value that only the preview without a database fills in. A buyer of a store starts with an empty field. */
+  demo?: string;
   required?: boolean;
-  min?: number;
-  max?: number;
+  min?: number | string;
+  max?: number | string;
   maxLength?: number;
   pattern?: string;
   options?: Array<{ value: string; text: string }>;
@@ -90,18 +93,19 @@ export function field(context: PageContext, spec: FieldSpec): {
   control: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
 } {
   const id = `field-${++fieldCounter}`;
+  const value = spec.value ?? (document.querySelector('[data-openlup-fixture-banner]') ? spec.demo : undefined) ?? '';
   const attrs = {
     id, name: spec.name, required: spec.required ?? true,
     maxlength: spec.maxLength ?? 200, autocomplete: spec.autocomplete ?? 'off',
   };
   let control: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
   if (spec.type === 'textarea') {
-    control = el('textarea', { ...attrs, rows: 5, maxlength: spec.maxLength ?? 2000 }, spec.value ?? '');
+    control = el('textarea', { ...attrs, rows: 5, maxlength: spec.maxLength ?? 2000 }, value);
   } else if (spec.type === 'select') {
     control = el('select', attrs, ...(spec.options ?? []).map(option =>
       el('option', { value: option.value, selected: spec.value === option.value }, option.text)));
   } else {
-    control = el('input', { ...attrs, type: spec.type ?? 'text', value: spec.value ?? '',
+    control = el('input', { ...attrs, type: spec.type ?? 'text', value,
       pattern: spec.pattern, min: spec.min, max: spec.max, step: spec.type === 'number' ? 1 : undefined });
   }
   if (spec.onEdit) control.addEventListener('input', () => spec.onEdit!(control.value.trim()));
@@ -305,6 +309,20 @@ export function readPanel(context: PageContext, title: CopyKey, operation: Opera
   }, isBuyerPage(context) ? undefined : null), 'secondary');
   append(section, reload, output);
   return section;
+}
+
+/** Both stock forms show this text, because neither a parcel nor a renewal lowers the count. */
+export const stockCountAdvice = (pl: boolean) => pl
+  ? 'Policz sztuki na półce, także zarezerwowane w nowych zamówieniach. Odejmij te, które czekają na wysyłkę z opłaconych odnowień. Zapis zastępuje poprzedni stan tego SKU. Wysyłka go nie zmniejsza, więc po każdym przekazaniu paczek i po każdym odnowieniu zapisz nowy.'
+  : 'Count the units on the shelf, including those reserved for new orders. Leave out units that paid renewals still wait for. The entry replaces the last count of this SKU. Shipping does not lower it, so record a new count after each parcel handover and each renewal.';
+
+/** An operator's own count is the stock source of a store that no warehouse reports to. */
+export function stockCountForm(context: PageContext, sku: string, onSuccess: () => unknown): HTMLElement {
+  const pl = isPolish(context.locale);
+  return el('div', {}, el('p', {}, stockCountAdvice(pl)),
+    actionForm(context, { operation: 'operator.stockCount', submit: { label: pl ? 'Zapisz stan' : 'Record stock' }, input: () => ({ sku }),
+      fields: [{ name: 'quantity', type: 'number', min: 0, max: 1_000_000, label: { label: pl ? 'Sztuki' : 'Units' } }],
+      onSuccess: () => { void onSuccess(); } }));
 }
 
 export function refusal(context: PageContext, code: string, explanation?: string): HTMLElement {

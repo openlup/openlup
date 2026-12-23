@@ -41,7 +41,7 @@ import type { OwnedPaymentElement } from '../shared/payment-element.ts';
 import { assertReminderSchedule } from './checkout-reminders.ts';
 import { readCheckoutRecoveryReminderSchedule } from '@openlup/platform/commerce/server';
 import { createPostgresStockAvailability, readRenewalStockProtectionPolicy } from '@openlup/platform/inventory';
-import { createStoreEmailDelivery, type StoreEmailOptions } from './email-delivery.ts';
+import { createStoreEmailDelivery, testEmailTransport, type OwnedTestEmail, type StoreEmailOptions } from './email-delivery.ts';
 import { identityMail, signedBody } from './order-mail.ts';
 import { resolve } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
@@ -317,19 +317,18 @@ export async function loadOwnedTaxQuoteAdapter(): Promise<TaxCalculationPortV1 |
 
 export async function loadOwnedEmailModule() {
   const ownedEmail = new URL('../owned/email-transport.ts', import.meta.url);
-  return existsSync(ownedEmail) ? await import(ownedEmail.href) as {
+  return existsSync(ownedEmail) ? await import(ownedEmail.href) as OwnedTestEmail & {
     createOwnedEmailTransport?: (input?: { transport?: EmailTransport }) => {
       mode: 'sandbox' | 'provider';
       transport: EmailTransport;
     };
     readOwnedTestEmailStatus?: import('./email-status.ts').ReadEmailStatus;
-    createOwnedTestEmailTransport?: import('./email-delivery.ts').StoreEmailOptions['createTransport'];
   } : undefined;
 }
 
 export async function composeStoreEmail(connectionString: string, pool: pg.Pool, options: StoreEmailOptions) {
   const createTransport = options.createTransport ?? (options.env.OPENLUP_EMAIL_MODE === 'test'
-    ? (await loadOwnedEmailModule())?.createOwnedTestEmailTransport : undefined);
+    ? await testEmailTransport(await loadOwnedEmailModule(), options.env) : undefined);
   const receipts = createPostgresTransactionalDeliveryStore({ connectionString }, { pool });
   return createStoreEmailDelivery({ env: options.env, receipts, ...(createTransport ? { createTransport } : {}) });
 }
@@ -600,19 +599,9 @@ export async function composeNativeBindings(connectionString: string, origin: Or
               );
               if (rows[0]?.client_id) return { clientId: String(rows[0].client_id), subscriptionId: null };
             }
-            const providerPaymentRef = evidence.providerPaymentRef;
-            if (typeof providerPaymentRef === 'string' && providerPaymentRef.length > 0) {
-              const { rows } = await pool.query<{ client_id: string }>(
-                `SELECT o.client_id
-                 FROM public.payment_attempts a
-                 JOIN public.commerce_settlement_intents i ON i.id = a.payment_intent_id
-                 JOIN public.commerce_orders o ON o.id = i.order_id
-                 WHERE a.provider_attempt_id = $1 LIMIT 1`,
-                [providerPaymentRef],
-              );
-              if (rows[0]?.client_id) return { clientId: String(rows[0].client_id), subscriptionId: null };
-            }
-            return null;
+            // Only the store's intent names the owner. A saved method without one would leave a paid subscription without a card,
+            // so the event fails and the provider repeats it.
+            throw new Error('starter_payment_intent_missing');
           },
           composeWebhook: composeRenewalThenTax,
           afterProcessed: async ({ event, paymentIntentId, resultStatus }) => {

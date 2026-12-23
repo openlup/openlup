@@ -1714,6 +1714,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/browser/buyer.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/browser/card-payment-element.ts",
       "class": "public-output"
     },
@@ -2466,6 +2470,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/installation/operator-roster.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/installation/quote-seed.ts",
       "class": "public-output"
     },
@@ -2787,6 +2795,14 @@
     },
     {
       "path": "examples/neutral-store/release-inputs/openlup-core-v1.17.0/snapshot.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.17.1/manifest.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.17.1/package-lock.json",
       "class": "public-output"
     },
     {
@@ -3439,6 +3455,10 @@
     },
     {
       "path": "examples/neutral-store/test/quote-shipping.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/ready-email-sender.test.ts",
       "class": "public-output"
     },
     {
@@ -8826,6 +8846,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/lifecycle/openlup-cli/create.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/lifecycle/openlup-cli/jobs.mjs",
       "class": "public-output"
     },
@@ -12831,6 +12855,10 @@
     },
     {
       "path": "packages/platform/test/lifecycle/catalogueSchema.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/createStore.test.ts",
       "class": "public-output"
     },
     {
@@ -32218,6 +32246,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/helpers/recipeShapedPaymentAdapter.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/helpers/riskControlFixture.ts",
       "class": "public-output"
     },
@@ -33562,6 +33594,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/neutralStorePaymentRecipes.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/neutralStorePurchaseContinuation.test.ts",
       "class": "public-output"
     },
@@ -33571,6 +33607,10 @@
     },
     {
       "path": "tests/postgres/neutralStoreQuote.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreReadyMail.test.ts",
       "class": "public-output"
     },
     {
