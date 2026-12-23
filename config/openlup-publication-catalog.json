@@ -8838,6 +8838,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/lifecycle/openlup-cli/create.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/lifecycle/openlup-cli/jobs.mjs",
       "class": "public-output"
     },
@@ -12843,6 +12847,10 @@
     },
     {
       "path": "packages/platform/test/lifecycle/catalogueSchema.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/createStore.test.ts",
       "class": "public-output"
     },
     {
