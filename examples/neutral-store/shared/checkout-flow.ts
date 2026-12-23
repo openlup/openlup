@@ -798,6 +798,11 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       reviewDisclosure = null;
       publish();
     },
+    onWithdraw() {
+      recordedConsent = false;
+      clears += 1;
+      publish();
+    },
     onStateChange(state) {
       reviewState = { ...state };
       onReviewState();

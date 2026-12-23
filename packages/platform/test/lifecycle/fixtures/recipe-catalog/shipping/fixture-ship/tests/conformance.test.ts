@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { CARRIER_RATE_QUOTE_CONTRACT_VERSION } from "@openlup/platform/shipping";
 import { runShippingRateAdapterConformance } from "@openlup/platform/shipping/testing";
 import { validateRecipeManifest } from "@openlup/platform/recipe-guardrails";
-import { createFixtureShipAdapter } from "../server/index.js";
+import { createFixtureShipAdapter } from "../server/index.ts";
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const RECIPE_ROOT = resolve(THIS_DIR, "..");

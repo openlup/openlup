@@ -47,6 +47,9 @@ input with `updateReview`, then call `placeOrder()`.
   refresh, and `placeOrder()` reads a fresh review of the same details instead
   of creating an order. A changed total clears assent, so the buyer accepts the
   fresh review before any create.
+- A tick given while a new quote is read for changed buyer details stays only
+  when that quote returns the shown terms. `review.clears` increases whenever
+  assent is withdrawn.
 - For a card view, pass the card's `recordReturn` to `attachPaymentElement`
   from `@openlup/platform/storefront` unchanged. Show the card's frozen
   `amount` and `tax`, never a current quote.

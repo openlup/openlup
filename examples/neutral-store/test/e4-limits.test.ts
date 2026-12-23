@@ -2,9 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { configurations } from '../owned/store.config.ts';
 import { isOperation, operations, type ManagedOperation } from '../shared/api.ts';
-import { nativeLimits, operationLimits } from '../shared/limits.ts';
+import { nativeLimits, operationLimits, releaseLimits } from '../shared/limits.ts';
 import { dispatchAction, pendingBindings, type ActionContext } from '../host/bindings.ts';
 import { createApplication } from '../host/server.ts';
 import { actionAdmissionDocs } from '../host/origin-policy.ts';
@@ -69,4 +70,9 @@ test('the removed reader retains the HTTP 404 protocol', async () => {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
+});
+
+test('the storefront does not deny the first-subscription offer that checkout applies', () => {
+  assert.equal((releaseLimits as readonly string[]).includes('acquisitionInterim'), false);
+  assert.doesNotMatch(readFileSync(new URL('../client/pages/storefront.ts', import.meta.url), 'utf8'), /acquisitionInterim/u);
 });

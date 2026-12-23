@@ -1,13 +1,14 @@
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import https from "node:https";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runRecipeCommand } from "../../src/lifecycle/recipeCli.mjs";
+import { runRecipeNativeLoad } from "../../src/lifecycle/recipe-cli/vitestRunner.mjs";
 
 const execFileAsync = promisify(execFile);
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -731,6 +732,123 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     expect(nfBody.findings[0]?.code).toBe("OPENLUP_E_RECIPE_NOT_FOUND");
     expect(nfBody.tier2Alternatives.some((a) => a.id === tier2PaymentId && a.tier === 2)).toBe(true);
     expect(nfBody.suggestedScaffoldCommand).toContain("recipe scaffold --domain payments --provider nonexistent-pay");
+  });
+
+  it("installs and scaffolds recipes that Node loads from source without a bundler", async () => {
+    const appDir = await makeTempDir("openlup-recipe-cli-native-load-");
+    await fs.writeFile(join(appDir, "package.json"), '{"type":"module"}\n', "utf8");
+    // The fixture recipe and the scaffold import @openlup/* packages, so expose this workspace's install.
+    await fs.symlink(join(REPO_ROOT, "node_modules"), join(appDir, "node_modules"));
+    const added = await runCli(["recipe", "add", "payments/fixture-pay", "--catalog", CATALOG_DIR, "--json"], { cwd: appDir });
+    expect(added.exitCode).toBe(0);
+    const scaffolded = await runCli(["recipe", "scaffold", "--domain", "payments", "--provider", "acme-pay", "--json"], { cwd: appDir });
+    expect(scaffolded.exitCode).toBe(0);
+    const { dest } = JSON.parse(scaffolded.stdout) as { dest: string };
+    for (const recipe of ["owned/adapters/payments/fixture-pay", dest]) {
+      const loaded = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "--eval",
+        `await import(${JSON.stringify(pathToFileURL(join(appDir, recipe, "server/index.ts")).href)})`], { cwd: appDir, encoding: "utf8" });
+      expect(loaded.stderr).not.toContain("ERR_MODULE_NOT_FOUND");
+      expect(loaded.status).toBe(0);
+    }
+  });
+
+  it("reports a recipe that passes its suites but needs a bundler to load", async () => {
+    const appDir = await makeTempDir("openlup-recipe-cli-native-load-");
+    const dest = join(appDir, "owned/adapters/shipping/fixture-ship");
+    await runCli(["recipe", "add", "shipping/fixture-ship", "--catalog", CATALOG_DIR], { cwd: appDir });
+    const nativeLoad = async (cwd = appDir, ...flags: string[]) => {
+      const verified = await runCli(["recipe", "verify", dest, "--json", ...flags], { cwd });
+      expect(verified.exitCode).toBe(0);
+      return (JSON.parse(verified.stdout) as { stages: { nativeLoad: { state: string; output?: string } } }).stages.nativeLoad;
+    };
+    expect(await nativeLoad()).toMatchObject({ state: "failed", output: expect.stringContaining("@openlup/platform") });
+    await fs.symlink(join(REPO_ROOT, "node_modules"), join(appDir, "node_modules"));
+    expect(await nativeLoad()).toMatchObject({ state: "loads" });
+    // The check starts where the command runs, even when the dependencies are hoisted above it.
+    const nested = join(appDir, "apps/store");
+    await fs.mkdir(nested, { recursive: true });
+    const adapter = join(dest, "server/adapter.ts");
+    const source = await fs.readFile(adapter, "utf8");
+    await fs.writeFile(adapter, `${source}\nif (!process.cwd().endsWith("store")) throw new Error("started elsewhere");\n`, "utf8");
+    const skip = ["--skip-tests", "--skip-typecheck"];
+    expect(await nativeLoad(appDir, ...skip)).toMatchObject({ state: "failed", output: expect.stringContaining("started elsewhere") });
+    expect(await nativeLoad(nested, ...skip)).toMatchObject({ state: "loads" });
+    await fs.writeFile(adapter, source, "utf8");
+    const index = join(dest, "server/index.ts");
+    await fs.writeFile(index, (await fs.readFile(index, "utf8")).replace("./adapter.ts", "./adapter.js"), "utf8");
+    expect(await nativeLoad()).toMatchObject({ state: "failed", output: expect.stringContaining("adapter.js"), fix: expect.stringContaining("`.ts` name on disk") });
+    const human = await runCli(["recipe", "verify", dest]);
+    expect(human.stdout).toContain("Native Node load: WARN");
+    expect(human.stdout).toMatch(/Cannot find module .*adapter\.js[\s\S]*`\.ts` name on disk/u);
+    // Verification loads the entry that the manifest names, not the default one, which is still broken here.
+    const manifestPath = join(dest, "recipe.json");
+    const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8")) as { files: Record<string, unknown> };
+    manifest.files.serverEntry = "server/client-contract.ts";
+    await fs.writeFile(manifestPath, JSON.stringify(manifest), "utf8");
+    expect(await nativeLoad(appDir, ...skip)).toMatchObject({ state: "loads", serverEntry: "server/client-contract.ts" });
+  });
+
+  it("passes on what Node printed for a server entry that does not load, and trusts neither its exit code nor the caller's loader", async () => {
+    const applicationRoot = await makeTempDir("openlup-recipe-native-load-");
+    const recipeDir = join(applicationRoot, "owned/adapters/shipping/acme");
+    await fs.mkdir(join(recipeDir, "server"), { recursive: true });
+    const load = async (source: string, { serverEntry, ...options }: { serverEntry?: string; timeoutMs?: number } = {}) => {
+      await fs.writeFile(join(recipeDir, "server/index.ts"), source, "utf8");
+      return runRecipeNativeLoad(recipeDir, { files: { serverEntry } }, { applicationRoot, ...options });
+    };
+    expect(await load("export const ready = true; setInterval(() => {}, 1000);\n")).toMatchObject({ state: "loads" });
+    // The manifest names the entry, so a broken default entry does not matter.
+    await fs.writeFile(join(recipeDir, "server/declared.ts"), "export {};\n", "utf8");
+    expect(await load('import "./missing.js";\n', { serverEntry: "server/declared.ts" })).toMatchObject({ state: "loads", serverEntry: "server/declared.ts" });
+    for (const [source, output] of [
+      ['import "./missing.js";', "missing.js"],
+      ['throw new Error("\\nMissing file: folder  name");', "Error: \nMissing file: folder  name"],
+      ['console.warn("starting adapter"); throw "initialization failure";', "initialization failure"],
+      ["await new Promise(() => {});", "unsettled top-level await"],
+    ]) {
+      expect(await load(`${source}\n`)).toMatchObject({ state: "failed", output: expect.stringContaining(output!) });
+    }
+    const long = await load('process.stderr.write("\\n\\n  start" + "x".repeat(20_000) + "tail"); process.exit(1);\n');
+    // The cap counts the four leading bytes that trimming removes.
+    expect(long).toMatchObject({ state: "failed", output: `start${"x".repeat(16_384 - 4 - 5)}\n... [truncated]` });
+    expect(await load('process.stderr.write("\\n  short text  \\n"); process.exit(1);\n')).toMatchObject({ state: "failed", output: "short text" });
+    for (const code of [0, 13]) {
+      expect(await load(`process.exit(${code});\n`)).toMatchObject({
+        state: "failed", output: "", reason: `Node stopped with exit code ${code} before the import finished.`,
+      });
+    }
+    expect(await load("setInterval(() => {}, 1000); await new Promise(() => {});\n", { timeoutMs: 1500 })).toMatchObject({
+      state: "failed", reason: "Loading did not finish within 1.5 seconds.",
+    });
+    const hook = join(applicationRoot, "hook.mjs");
+    await fs.writeFile(hook, `import { registerHooks } from "node:module";
+registerHooks({ resolve: (specifier, context, next) => next(specifier.replace(/adapter\\.js$/u, "adapter.ts"), context) });\n`, "utf8");
+    await fs.writeFile(join(recipeDir, "server/adapter.ts"), "export {};\n", "utf8");
+    vi.stubEnv("NODE_OPTIONS", `--import=${pathToFileURL(hook).href}`);
+    try {
+      expect(await load('import "./adapter.js";\n')).toMatchObject({ state: "failed", output: expect.stringContaining("adapter.js") });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("refuses add --verify before writing when Vitest is missing", async () => {
+    const appDir = await makeTempDir("openlup-recipe-cli-no-vitest-");
+    await fs.writeFile(join(appDir, "package.json"), '{"type":"module"}\n', "utf8");
+    await fs.mkdir(join(appDir, "node_modules/@openlup"), { recursive: true });
+    await fs.symlink(join(REPO_ROOT, "node_modules/@openlup/platform"), join(appDir, "node_modules/@openlup/platform"));
+    const refused = await runCli(["recipe", "add", "payments/fixture-pay", "--catalog", CATALOG_DIR, "--verify", "--json"], { cwd: appDir });
+    expect(refused.exitCode).toBe(74);
+    expect(refused.stdout + refused.stderr).toContain("OPENLUP_E_RECIPE_VITEST_MISSING");
+    expect(refused.stdout + refused.stderr).toContain("npm install --save-dev vitest");
+    await expect(fs.access(join(appDir, "owned"))).rejects.toThrow();
+
+    // The destination decides, even when the calling directory has Vitest.
+    const dest = join(appDir, "owned/adapters/payments/fixture-pay");
+    const elsewhere = await runCli(["recipe", "add", "payments/fixture-pay", "--catalog", CATALOG_DIR, "--dest", dest, "--verify", "--json"], { cwd: REPO_ROOT });
+    expect(elsewhere.exitCode).toBe(74);
+    expect(elsewhere.stdout + elsewhere.stderr).toContain("OPENLUP_E_RECIPE_VITEST_MISSING");
+    await expect(fs.access(join(appDir, "owned"))).rejects.toThrow();
   });
 
   it("enforces single-source Manifest v1.1 validation, isolated tsc typecheck, --skip-typecheck, and vitest stderrSnippet", async () => {

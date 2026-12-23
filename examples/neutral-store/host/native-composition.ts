@@ -86,6 +86,7 @@ import { accountPolicyForMarket, portalResponder, composePortalCapabilities, com
 import { composeExistingCapabilities } from './e-composition.ts';
 import { composeSubscriptionEditors, readEditorSubscriptions } from './subscription-editors.ts';
 import { composeCatalogueStorefront } from './catalogue-storefront.ts';
+import { refuseUnusedProviderSeams } from './store-operations.ts';
 import { resolveBundleCards } from './bundle-cards.ts';
 import { catalogueWatchdogPrincipalId, startCatalogueReadinessJobs } from './catalogue-readiness-jobs.ts';
 import { operatorOrderInput } from '../shared/operator-operation-schemas.ts';
@@ -419,6 +420,12 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       };
     }).createOwnedInvoiceProvider?.(options?.invoiceProvider ? { provider: options.invoiceProvider } : {})
     : undefined;
+  // A mount counts even when the optional owned file that would compose it is absent.
+  refuseUnusedProviderSeams({
+    fulfillment: Boolean(options?.fulfillmentAdapters?.length) || ownedFulfillmentComposition?.mode === 'provider',
+    email: options?.emailTransport !== undefined || ownedEmailComposition?.mode === 'provider',
+    invoicing: options?.invoiceProvider !== undefined || ownedInvoiceComposition?.mode === 'provider',
+  });
   const pool = new pg.Pool({ connectionString, max: 4 });
   const publication = publicationPassword === undefined ? undefined : (() => {
     const url = new URL(connectionString);
@@ -1226,6 +1233,11 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   const acquisition = actions['acquisition.submit'];
   if (acquisition) authenticate.publicAcquisition = { action: acquisition, requester };
   const initialAdminEmail = env.OPENLUP_INITIAL_ADMIN_EMAIL?.trim().toLowerCase() || undefined;
+  // The HTTP answer stays the same for every address. Only the local operator of a captured mailbox sees this line.
+  const codeNotIssued = () => {
+    if (delivery.mode === 'capture') process.stderr.write('Sign-in code not captured: the address is not eligible, or its limit of 1 code per minute and 5 per hour is reached. Check the address. Wait a minute and request a new code, or up to an hour after five codes.\n');
+    return { delivered: false };
+  };
   const authHandlers: HostAuthHandlers = {
     oauthProviders,
     oauthCookieSecret,
@@ -1244,7 +1256,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     customerOtp: {
       async requestCode(targetEmail, locale) {
         const result = await customerOtpStore.issueCode(targetEmail);
-        if (!result.deliverable) return { delivered: false };
+        if (!result.deliverable) return codeNotIssued();
         const delivered = await identity.send('customer', { kind: 'customer_otp', email: result.email,
           code: result.code, expiresAt: result.expiresAt }, locale);
         return delivered ? { delivered, expiresAt: result.expiresAt } : { delivered };
@@ -1263,7 +1275,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
           bootstrap: input => operators.bootstrapFirstAdministrator(input),
         });
         const result = await operatorOtpStore.issueCode(targetEmail);
-        if (!result.deliverable) return { delivered: false };
+        if (!result.deliverable) return codeNotIssued();
         const delivered = await identity.send('operator', { kind: 'operator_otp', email: result.email,
           code: result.code, expiresAt: result.expiresAt }, locale);
         return delivered ? { delivered, expiresAt: result.expiresAt } : { delivered };

@@ -688,7 +688,7 @@ for (const returning of [false, true]) {
       disclosure: { locale, legalRevision: owned.legal.revision, cancelPath: routes.account[locale] + '#subscriptions',
         money: minor => intl.format(minor / 100) },
       validate: async input => ({ ok: true, value: managedOperations['offer.validate'].wire.parse(quotes.public(await quotes.quote(input, scope))) }),
-      isQuote: isOfferQuoteView, isActive: () => true, onClear() {}, onStateChange() {},
+      isQuote: isOfferQuoteView, isActive: () => true, onClear() {}, onWithdraw() {}, onStateChange() {},
       render(view) { if (view.kind === 'ready') revision = view.revision; },
     });
     t.after(() => review.dispose());

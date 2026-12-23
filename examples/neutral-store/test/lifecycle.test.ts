@@ -70,7 +70,7 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
       import { appendFileSync, readFileSync, unlinkSync } from 'node:fs';
       import { env } from 'node:process';
       const args = process.argv.slice(2), mode = env.ST1_CARRIER_CASE;
-      if (args[0] === 'buildx' || args[0] === 'version') {
+      if (args[0] === 'buildx' || args[0] === 'version' || (args[0] === 'compose' && args[1] === 'version')) {
         if (mode === 'missing-' + args[0]) {
           process.stderr.write('untrusted-engine-output');
           process.exit(1);
@@ -120,7 +120,8 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
       if (report.state === 'violated') assert.deepEqual(Object.keys(report.findings[0]).sort(), findingKeys);
       return { run, calls, report };
     };
-    for (const [mode, expected] of [['missing-buildx', /docker buildx version/u], ['missing-version', /Docker daemon/u]] as const) {
+    for (const [mode, expected] of [['missing-buildx', /docker buildx version/u], ['missing-version', /Docker daemon/u],
+      ['missing-compose', /docker compose version/u]] as const) {
       const probe = up(mode);
       assert.equal(probe.run.status, 2);
       assert.equal(probe.report.findings[0].code, 'starter_installation_failed');
@@ -164,7 +165,7 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
     assert.doesNotMatch(refusal.run.stderr, /runtime probe|ready/u);
     for (const [mode, code, fix] of [
       ['legacy-conflict', 'starter_catalogue_build_conflict', /Restore the original declaration and rules.*new pack version/u],
-      ['price-conflict', 'starter_price_seed_conflict', /owned price, discount or rounding inputs after seeding, restore the originals.*reconcile divergent seed rows with the original demo inputs.*close other active or open explicit subscription rows or withdraw pending rows.*rebuild a disposable demo/u],
+      ['price-conflict', 'starter_price_seed_conflict', /owned price, discount or rounding inputs after seeding, restore the originals.*reconcile divergent seed rows with the original demo inputs.*close other active or open explicit subscription rows or withdraw pending rows.*rebuild a disposable demo.*new market\.currency needs that rebuild.*Change the currency or country/u],
       ['driver', 'starter_installation_failed', /Compose availability/u],
     ] as const) {
       const { report, calls } = up(mode);

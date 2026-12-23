@@ -233,7 +233,7 @@ test('a store.orderBump proposal needs a fresh quote and consent before checkout
       money: String, cancelPath: '/account#subscriptions' },
     isQuote: isOfferQuoteView, isActive: () => true,
     validate: async request => (await action('offer.validate', request)).body,
-    render(view) { if (view.kind === 'ready') revision = view.revision; }, onStateChange() {}, onClear() {},
+    render(view) { if (view.kind === 'ready') revision = view.revision; }, onStateChange() {}, onClear() {}, onWithdraw() {},
   });
   t.after(() => review.dispose());
   await review.refresh(input);
