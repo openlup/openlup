@@ -643,7 +643,7 @@ starting the fixture host or running fixture proof or state capture.
 | `formatVersion` | `1`. |
 | `configurations` | The store configuration ids to prove. With managed pages alone, list exactly one. A declared client can prove several. Each id must exist in the store, and a supplied PostgreSQL database supports one configuration per run. |
 | `widths` | Viewport widths in CSS pixels; every scenario runs at each. |
-| `routes` | `surfaces`: a path per surface (`product`, `cart`, `checkout`, `account`), without query or fragment. `selectionEntry`: per purchase mode, a route that opens the cart with the first sellable product at its minimum quantity. |
+| `routes` | `surfaces`: a path per surface (`product`, `cart`, `checkout`, `account`), without query or fragment. `selectionEntry`: per purchase mode, a route that opens a cart at the store's minimum quantity. Repeat `line` for a minimum that needs several products. List only the modes the store sells. |
 | `changedPayloadPolicy` | `refuse_changed` or `update_in_place`: the policy your server applies; see [What the package owns and what you declare](#what-the-package-owns-and-what-you-declare). Absent or unknown reads as `refuse_changed`. |
 | `autoProgress` | Buyer actions your UI performs by itself. |
 | `buyer` | Buyer details the proof types instead of its defaults. In the platform runner, declare `buyer.address_region` when the checkout needs a state or province. The runner requires that field and types it before `postal_code` on each delivery step. Omit it for forms without a region field. `email` is refused: the e-mail names the run's buyer. |
@@ -818,8 +818,16 @@ pristine starter is in the store's own proof notes, docs/proof.md.
 
 Fixture host startup, proof and state capture require a readable format-1
 `owned/storefront-proof.json`. List each active configuration and its product,
-cart and checkout surface routes. Include a one-time selection entry and an
-entry for each other purchase mode the scenarios use.
+cart and checkout surface routes. Include a selection entry for each purchase
+mode the store sells.
+
+The proof follows the purchase modes in the store configuration:
+
+- A store that sells only subscriptions runs every scenario. One-time scenarios
+  use its subscription cart, where a ready quote also asks for consent.
+  The publish gate and `lifecycle verify` accept this form only from such a store.
+- A store that sells only one-time purchases leaves out the subscription
+  scenarios. The report names them.
 
 On macOS or Linux, install the Playwright Chromium headless shell, then run the
 fixture proof.
@@ -987,9 +995,10 @@ codes. Each prints what it observed, its cause, its fix and how to recheck.
 | `starter_storefront_scenario_unknown` | `--scenario` names an id the installed scenario catalogue does not have. | Name one of the ids it lists, or leave `--scenario` out. |
 | `starter_storefront_proof_file_unreadable` | The proof file exists but cannot be read as a file. | Make it a readable regular file. For PostgreSQL proof, you can remove it to use the shipped defaults. |
 | `starter_fixture_proof_unreadable` | Fixture startup could not read the owned proof file. | Create or repair `owned/storefront-proof.json` and rerun the fixture proof. |
-| `starter_fixture_proof_routes_required` | The file omits the active configuration, a required surface route or the one-time selection entry. | Add the configuration, product, cart and checkout routes, and the one-time entry. Rerun the fixture proof. |
+| `starter_fixture_minimum_unreachable` | No cart of the configured products reaches the minimum order in any purchase mode. Stores with `purchaseSelectionVersion: 2` or bundles are not checked. | Lower `offer.minUnits` or the subscription minimum, raise `offer.maxUnits`, or permit more products or quantities. Restart the preview. |
+| `starter_fixture_proof_routes_required` | The file omits the active configuration, a required surface route or the selection entry for one-time purchases. A store that sells only subscriptions needs the subscription entry instead. | Add the configuration, product, cart and checkout routes, and that entry. Rerun the fixture proof. |
 | `starter_fixture_tax_adapter_required` | `checkout.tax_added` was requested with inclusive prices. | Open it with a tax-exclusive configuration or choose a compatible fixture state. |
-| `starter_fixture_selection_entry_required` | The opened fixture state or scenario needs a missing purchase-mode selection entry. | Set `routes.selectionEntry` for that mode and reopen the fixture address or rerun the scenario. |
+| `starter_fixture_selection_entry_required` | The opened fixture state or scenario needs a missing purchase-mode selection entry, or a subscription that the store does not sell. | Set `routes.selectionEntry` for a mode the store sells and reopen the fixture address, or choose an address for one-time purchases. |
 | `storefront_proof_file_invalid` | The proof file is not a JSON object, or does not match format version 1 at the path it names. | Write it as format version 1 and correct that path. |
 | `storefront_proof_file_version_unsupported` | The installed parser does not know the file's `formatVersion`. | Install an `@openlup/platform` version that supports it, or write the file as format version 1. |
 | `starter_storefront_adapter_unsupported` | The proof file names `adapterModule`. | Remove `adapterModule`. |

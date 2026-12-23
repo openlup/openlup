@@ -29,6 +29,8 @@ export interface StorefrontPublishGateInput {
   readonly verdicts: readonly unknown[];
   readonly expectedBuild: StorefrontVerdict["build"];
   readonly configuration: string;
+  /** The purchase modes the configuration sells, read from the store under test. Absent means one-time sales are required. */
+  readonly purchaseModes?: readonly string[];
   readonly tiers?: readonly ("fixture_preview" | "postgres_sandbox" | (string & {}))[];
   readonly flows?: readonly StorefrontFlowDescriptor[];
   readonly declaredOperations?: Readonly<Record<string, string>>;
@@ -206,6 +208,7 @@ export function evaluateStorefrontPublishGate(input: StorefrontPublishGateInput)
       });
     }
   }
+  const purchaseModes = input.purchaseModes && { [input.configuration]: input.purchaseModes };
   if (input.checkoutGoal !== undefined) {
     // Filters limit the available observations, never the installed requirements.
     const judgedVerdicts = scopedVerdicts.filter(verdict => trusted.has(verdict) && descriptorList.some(flow => {
@@ -217,7 +220,7 @@ export function evaluateStorefrontPublishGate(input: StorefrontPublishGateInput)
           slot.id === verdict.tier && slot.scenarios.some(row => row.id === verdict.scenario)));
     }));
     const { checkoutGoal, flows } = assessCheckout(input.checkoutGoal, {
-      configurations: [input.configuration], build: input.expectedBuild, judgedVerdicts,
+      configurations: [input.configuration], build: input.expectedBuild, judgedVerdicts, purchaseModes,
       checkoutInventoryComplete: input.checkoutInventoryComplete,
       checkoutClient: input.checkoutClient, checkoutSelection: input.checkoutSelection,
       declaredOperations: input.declaredOperations, boundOperations: input.boundOperations,
@@ -230,6 +233,7 @@ export function evaluateStorefrontPublishGate(input: StorefrontPublishGateInput)
   const flows = descriptorList.map(flow => evaluateStorefrontFlow(flow, {
     build: input.expectedBuild,
     configurations: [input.configuration],
+    purchaseModes,
     verdicts: scopedVerdicts,
     declaredOperations: input.declaredOperations ?? {},
     boundOperations: input.boundOperations ?? [],

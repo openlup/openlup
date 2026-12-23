@@ -11,10 +11,10 @@ import { emptyCart, validateCart, validateCheckoutCart, type Cart, type OfferIss
 import { routes } from '../shared/routes.ts';
 import { supportedLocales } from '../shared/locales.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
-import { decideSelectionEntry, parseSelectionEntry, selectionEntryCopy, selectionEntryParameter, selectionEntryPath,
+import { decideSelectionEntry, defaultSellableCart, parseSelectionEntry, selectionEntryCopy, selectionEntryParameter, selectionEntryPath,
   settleCatalogueRequest, withoutSelectionEntry, type SelectionEntryCatalogue } from '../shared/selection-entry.ts';
 import { addProduct, cartModes, createBrowserCart, editableCart, lineActions, removeCartLine, saleBundleCards, staleSelection, withPlan } from '../shared/cart-draft.ts';
-import { range, set } from '../shared/subscription-offer.ts';
+import { minimumCart, range, set } from '../shared/subscription-offer.ts';
 
 const root = new URL('..', import.meta.url).pathname;
 const query = (path: string) => new URLSearchParams(path.slice(path.indexOf('?') + 1));
@@ -50,26 +50,18 @@ function refused(config: StoreConfig, path: string): OfferIssue[] {
 
 for (const config of Object.values(configurations)) {
   test(`${config.id}: a built selection reads back as the same cart in every purchase mode the store offers`, () => {
-    let modes = 0;
     for (const mode of ['one_time', 'subscription'] as const) {
-      const { minUnits, maxUnits } = config.offer;
-      const quantities = Array.from({ length: maxUnits - minUnits + 1 }, (_, index) => minUnits + index);
-      const sold = config.offer.products.filter(({ permittedPurchaseModes }) => permittedPurchaseModes.includes(mode));
-      if (!sold.length) continue;
-      modes++;
-      const offered = sold.flatMap(({ sku }) => quantities.map((quantity): Cart => {
-        const lines = [{ sku, quantity }];
-        return { schemaVersion: 1, configuration: config.id, mode,
-          cadenceDays: mode === 'subscription' ? admissibleCadence(config, lines) : null, lines };
-      })).find(cart => validateCart(config, cart).ok);
-      assert.ok(offered, mode);
+      const minimum = minimumCart(config.offer, config.subscriptionOffers.classic, mode);
+      // A published product, a bundle or a version 2 cart can still reach a minimum that this mode does not reach.
+      if (!minimum) continue;
+      const offered: Cart = { schemaVersion: 1, configuration: config.id, mode, cadenceDays: minimum.cadence, lines: [...minimum.lines] };
+      assert.equal(validateCart(config, offered).ok, true, mode);
       const path = selectionEntryPath(locale, offered);
       assert.ok(path.startsWith(`${routes.cart[locale]}?`));
       const parsed = parseSelectionEntry(config, query(path));
       assert.equal(parsed.kind, 'read');
       if (parsed.kind === 'read') assert.deepEqual(parsed.candidate, offered);
     }
-    assert.ok(modes > 0);
   });
 }
 
@@ -77,6 +69,7 @@ for (const config of Object.values(configurations)) {
 for (const config of Object.values(demoConfigurations)) {
   test(`${config.id}: a built selection reads back as the same cart in both purchase modes`, () => {
     for (const mode of ['one_time', 'subscription'] as const) {
+      assert.ok(minimumCart(config.offer, config.subscriptionOffers.classic, mode), mode);
       const offered = selection(config, mode);
       assert.equal(validateCart(config, offered).ok, true, mode);
       const path = selectionEntryPath(locale, offered);
@@ -600,4 +593,31 @@ test('a store that sells one purchase mode offers only that mode for each cart l
   };
   assert.deepEqual(offered(structuredClone(selectDemoConfiguration())), [['one_time', 'subscription'], ['one_time', 'subscription']]);
   for (const mode of ['one_time', 'subscription'] as const) assert.deepEqual(offered(limited(mode)), [[mode], [mode]]);
+});
+
+test('the default cart passes checkout validation in every kind of store', () => {
+  const selling = (modes: Cart['mode'][], offer: Partial<StoreConfig['offer']> = {}, minimumBaseUnits?: number) => {
+    const config = structuredClone(selectDemoConfiguration());
+    for (const product of config.offer.products) Object.assign(product, { permittedPurchaseModes: modes });
+    Object.assign(config.offer, offer);
+    if (minimumBaseUnits) Object.assign(config.subscriptionOffers.classic, { minimumBaseUnits, checkoutMinimumBaseUnits: minimumBaseUnits });
+    return config;
+  };
+  const both = selling(['one_time', 'subscription']);
+  const stores: [StoreConfig, Cart['mode'], Cart['mode']][] = [
+    [both, 'one_time', 'one_time'], [both, 'subscription', 'subscription'],
+    [selling(['subscription'], {}, 4), 'one_time', 'subscription'],
+    [selling(['one_time']), 'subscription', 'one_time'],
+    [selling(['one_time'], { minUnits: 100, maxUnits: 100 }), 'one_time', 'one_time'],
+  ];
+  for (const [config, requested, expected] of stores) {
+    const cart = defaultSellableCart(config, requested, null);
+    assert.equal(cart.mode, expected);
+    const checked = validateCheckoutCart(config, cart);
+    assert.ok(checked.ok, JSON.stringify(checked));
+  }
+  const other = both.offer.cadenceDays.find(days => days !== both.offer.defaultCadenceDays)!;
+  const kept = defaultSellableCart(both, 'subscription', other);
+  assert.equal(kept.cadenceDays, other);
+  assert.deepEqual(defaultSellableCart(selling([]), 'one_time', null), emptyCart(selling([])));
 });

@@ -103,6 +103,7 @@ test('mapped action inputs pass the database composition’s request checks', as
     if (sql.includes('oms_control_resolve_operator') || sql.includes('WHERE orders.id = $1')
       || sql.includes('FROM public.catalog_bundles')) return { rows: [] };
     if (stopAt && sql.includes(stopAt)) throw reachedLane;
+    if (sql.includes('AS as_of')) return { rows: [{ as_of: new Date().toISOString() }] };
     if (sql.includes('rolsuper, rolbypassrls')) return { rows: [{ login: 'starter_runtime', role: 'starter_runtime', rolsuper: false, rolbypassrls: false }] };
     if (sql.includes('AS checkout_ledger')) return { rows: [{ present: true, executable: true }] };
     if (sql.includes('FROM public.commerce_settings')) return { rows: [{ value_text: JSON.stringify(settings[values?.[0] as keyof typeof settings]) }] };
@@ -342,8 +343,8 @@ test('mapped action inputs pass the database composition’s request checks', as
       const reviewGrant = `review-grant:${reference}`;
       const partner = { company: 'Example', country: 'ZZ', firstName: 'Alex', lastName: 'Example', email: contact };
       const transition = { id: 'case', expectedVersion: 1, status: 'contacted' };
-      // The postal code follows the store's own address policy, which an upgrade does not replace.
-      const savedPostalCode = savedAddressValidation(config.market.country).local.isValidPostalCode('10001') ? '10001' : 'AB1234';
+      const { local } = savedAddressValidation(config.market.country);
+      const postalCode = ['AB1234', '12345', '00-950', 'SW1A 1AA', '1234 AB'].find(value => local.isValidPostalCode(local.normalizePostalCode(value)));
       const rows = {
         'account.read': withExtra(accountSchemas.nativeAccountReadInput, {}),
         'account.orders': { gate: accountSchemas.accountOrdersInput, admitted: {}, body: { orderRef: false }, lane: 'FROM owned_orders' },
@@ -353,8 +354,10 @@ test('mapped action inputs pass the database composition’s request checks', as
           { subscriptionRef: reference, shipmentRef: reference, deliveredConfirmed: true }, 'FROM public.fulfillment_shipments'),
         'account.consent': { gate: accountSchemas.consentInput, admitted: {}, body: { purpose: false }, lane: 'connect', refusal: 'host_binding_required' },
         'account.billing': withExtra(accountSchemas.billingInput, { action: 'delete', profileId: reference }, 'customer_billing_profile_delete'),
-        'account.addresses': withExtra(accountSchemas.addressesInput, { action: 'upsert', kind: 'shipping',
-          line1: 'Example', city: 'Example', postalCode: savedPostalCode }, 'customer_saved_address_upsert_atomic'),
+        // A store whose policy accepts none of these postal codes deletes an address instead.
+        'account.addresses': postalCode === undefined
+          ? withExtra(accountSchemas.addressesInput, { action: 'delete', addressId: reference }, 'customer_saved_address')
+          : withExtra(accountSchemas.addressesInput, { action: 'upsert', kind: 'shipping', line1: 'Example', city: 'Example', postalCode }, 'customer_saved_address_upsert_atomic'),
         'account.defaults': withExtra(accountSchemas.defaultsInput, { checkoutKind: 'one_time' }, 'customer_default_address_hints'),
         'account.paymentPreference': withExtra(accountSchemas.paymentPreferenceInput, { action: 'read' }, 'customer_preferences_read'),
         'account.deliveryPreference': withExtra(accountSchemas.deliveryPreferenceInput, { action: 'read' }, 'customer_preferences_read'),

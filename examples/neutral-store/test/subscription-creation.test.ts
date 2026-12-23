@@ -415,7 +415,7 @@ test('paid receipts keep each accepted interval even for repeated physical SKUs'
     if (sql.includes('accounting_documents')) return { rows: [] };
     if (sql.includes('commerce_order_items')) return { rows: quote.lines.map((_, i) => ({ quantity: 1, line_ordinal: i + 1, line_amount_minor: 100 })) };
     if (sql.includes('commerce_orders')) return { rows: [{ quote, principal_id: null, client_id: clientId, email: 'buyer@example.test',
-      contact_id: orderId, currency_code: 'USD', total_amount_minor: 300, tax_minor: 0, shipping_minor: 0, metadata: { orderDraftSnapshot: quote } }] };
+      contact_id: orderId, erased: false, currency_code: 'USD', total_amount_minor: 300, tax_minor: 0, shipping_minor: 0, metadata: { orderDraftSnapshot: quote } }] };
     return { rows: [] };
   } });
   const receipt = await paidOrderState(db, orderId);
@@ -481,7 +481,7 @@ test('upcoming reminder uses local cutoff across daylight saving and separates a
     const regular = renewalFacts({ status: 'active', editCutoffAt: null, nextCharge: {
       ...staged, taxStatus, chargeAt: payload.renewalAt, source: 'retained_terms',
     } }, configuredLocales[0]!).join(' ');
-    assert.match(regular, taxStatus === 'included' ? /Regular estimate including tax|regularna kwota z podatkiem/
+    assert.match(regular, taxStatus === 'included' ? /Regular estimate including any tax|regularna kwota z ewentualnym podatkiem/
       : /Regular estimate before additional tax|regularna kwota przed dodatkowym podatkiem/);
   }
   assert.match(text, /123[.,]45/);
