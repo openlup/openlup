@@ -34,7 +34,7 @@ describe('merge queue churn', () => {
       ],
     } });
     expect(report.timeline).toMatchObject({ entries: 1, actors: { app: 1 }, removals: { merged: 1, deliberate: 1 } });
-    expect(report.latency.unknown.entryToMerge).toEqual({ samples: 1, missing: 0, medianSeconds: 10, p95Seconds: 10 });
+    expect(report.latency.unknown.entryToMerge).toEqual({ samples: 1, missing: 0, medianSeconds: 10, p90Seconds: 10, p95Seconds: 10 });
     expect(report.latency.unknown.intentToEntry.medianSeconds).toBe(4);
     expect(report.timeline.removals).not.toHaveProperty('conflict');
   });
@@ -61,7 +61,13 @@ describe('merge queue churn', () => {
     expect(report.groups.failures).toEqual([{ attemptId: '11:1', jobId: '42', jobName: 'test-full-shard (3/8)',
       groupSha: null, sourceHead: null, completedAt: time(17), jobCompletedAt: time(15), url: 'https://github.com/openlup/openlup/actions/runs/11/job/42' }]);
     expect(report.groups.jobSeconds).toEqual({ failed: 27, cancelled: 5, superseded: 0, other: 0, unknown: 0 });
-    expect(report.groups).toMatchObject({ observedJobSeconds: 32, wastedJobSeconds: 32 });
+    expect(report.groups).toMatchObject({ observedJobSeconds: 32, wastedJobSeconds: 32, retryJobSeconds: 0 });
+    const retry = { id: '12:2', conclusion: 'success', completedAt: time(20), jobs: [
+      job('48', 'test', 'success', time(-5), time(20)),
+      job('49', 'typecheck', 'skipped', time(0), time(20)),
+    ] };
+    const repeated = buildQueueChurnReport({ since, until, coverage, events: [], attempts: [...attempts, retry] });
+    expect(repeated.groups).toMatchObject({ observedJobSeconds: 52, wastedJobSeconds: 32, retryJobSeconds: 20 });
   });
 
   it('recognizes exactly the historical and current full-root shard names', () => {
@@ -372,7 +378,7 @@ it('joins live timeline rows to an offline attestation by exact IDs and refuses 
     queue: [{ pr: 7, id: 'q-7' }], activeRunIds: [],
   } }, read);
   const report = buildQueueChurnReport(evidence);
-  expect(report.latency.unknown.entryToMerge).toEqual({ medianSeconds: 6, p95Seconds: 6, samples: 1, missing: 2 });
+  expect(report.latency.unknown.entryToMerge).toEqual({ medianSeconds: 6, p90Seconds: 6, p95Seconds: 6, samples: 1, missing: 2 });
   expect(report.linkage).toMatchObject({ attestedSource: 'independent-fixture', missing: { conflictingAttestations: 1, mergeAttempt: 2 } });
   expect(report.linkage.matchedEntries).toEqual([{ eventId: 'add-5', pr: 5, head, scope: 'unknown', intent: null, mergeEventId: 'merge-5' }]);
   invalidOrder = true;
@@ -399,7 +405,7 @@ it.each(['untimed producer', 'unclassified aggregate'])('marks first failure unk
   expect(report.groups.failures[0]?.jobId).toBeNull();
   expect(report.groups.failedAttemptsWithoutProducer).toBe(1);
   expect(report.missing.attempts).toContain('first failure evidence incomplete for 1 attempts');
-  expect(renderQueueChurnSummary(report)).toContain('ordinary intent to entry seconds, median unknown, p95 unknown');
+  expect(renderQueueChurnSummary(report)).toContain('ordinary intent to entry seconds, median unknown, p90 unknown, p95 unknown');
   expect(renderQueueChurnSummary(report)).toContain('Invalid proposed migration versions 0, invalid landed versions 0');
 });
 

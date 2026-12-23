@@ -173,6 +173,29 @@ describe("ci-timing-readout", () => {
     expect(md).toContain("| `test-full-shard` | 4 |");
   });
 
+  it("separates elapsed gate time from parallel runner time and missing observations", () => {
+    const run = { databaseId: 7, headSha: "a".repeat(40), attempt: 2, event: "push",
+      createdAt: "2026-01-01T10:00:00Z", conclusion: "success" };
+    const job = { startedAt: run.createdAt, completedAt: "2026-01-01T10:01:00Z", conclusion: "success" };
+    const jobs = ["dco", "test", "install-proof", "typecheck", "self-check", "gitleaks"].map(name => ({ ...job, name }));
+    const review = { ...job, name: "native-review", completedAt: "2026-01-01T10:02:00Z" };
+    const failed = { ...job, name: "test", conclusion: "failure" };
+    const result = computeTimingReadout([
+      { ...run, jobs },
+      { ...run, event: "pull_request", jobs },
+      { ...run, event: "merge_group", jobs: [...jobs, review] },
+      { ...run, jobs: [...jobs, jobs[0]] },
+      { ...run, conclusion: "cancelled", jobs: [failed, { ...review, conclusion: "skipped" }, { name: "pending" }] },
+      { ...run, conclusion: "failure", jobs: [failed, { ...failed, completedAt: "invalid" }] },
+    ]);
+    expect(result.samples[0]).toMatchObject({ runId: 7, headSha: run.headSha, attempt: 2, observedRunnerMs: 360000 });
+    expect(result.samples.map(sample => sample.requiredSuccessMs)).toEqual([60000, null, 120000, null, null, null]);
+    expect(result.samples[4]).toMatchObject({ firstFailureMs: 60000, missingDurations: 1 });
+    expect(result.samples[5].firstFailureMs).toBeNull();
+    expect(result.cancelledRunMinutes).toBe(1);
+    expect(formatTimingReadoutMarkdown(result)).toContain("cancelled runs:** 1.00");
+  });
+
   it("parses CLI arguments and executes offline from --input and stdin", () => {
     expect(parseTimingReadoutArgs(["--runs", "10", "--event", "merge_group", "--json", "--offline"])).toEqual({
       runs: 10,

@@ -586,9 +586,22 @@ to this repository with no bypass; its private key stays in the main-only
 Handoff's built-in workflow token is read-only. Activation and settings remain
 maintainer actions.
 
+For a read-only Published Tree CI sample, run
+`node scripts/ci-timing-readout.mjs --event pull_request --runs 20 --json`.
+Each sample identifies the run, head and attempt when available. Times start at
+run creation. First failure covers visible failed jobs. Required success covers
+successful runs with exactly one successful result per required job, including
+native review on PRs and merge groups. Missing or ambiguous elapsed times are
+null. Count missing durations separately. Cancelled run minutes include completed
+siblings. GitHub job snapshots can omit previous attempts, so use attempt-level
+records for costs and compare them separately with billing. Group by workflow
+revision and event before comparing percentiles. Use `--input runs.json` for
+a saved array of GitHub CLI run views with jobs and set `--runs` to the sample size.
+
 For read-only queue diagnostics, run
 `node scripts/merge-queue-churn.mjs --github <since-UTC> <until-UTC> markdown`.
-It reports elapsed job time and exits with status 2 for partial evidence.
+It reports elapsed job time, including the subset spent on repeated attempts,
+and exits with status 2 for partial evidence.
 Use `--offline [json|markdown] < evidence.json` for a saved sanitized
 evidence object. Add `--stdin < envelope.json` to the live command to supply
 an object with optional `priorSnapshot`, `subjects` and `attestations`.

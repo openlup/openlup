@@ -79,7 +79,7 @@ function latencySummary(samples) {
   const times = samples.filter(value => value !== null).sort((a, b) => a - b);
   const percentile = fraction => times[Math.ceil(times.length * fraction) - 1] ?? null;
   return { samples: times.length, missing: samples.length - times.length,
-    medianSeconds: percentile(0.5), p95Seconds: percentile(0.95) };
+    medianSeconds: percentile(0.5), p90Seconds: percentile(0.9), p95Seconds: percentile(0.95) };
 }
 
 function secondsBetween(start, end) {
@@ -459,7 +459,7 @@ export function buildQueueChurnReport(input, now = Date.now(), cwd = process.cwd
     if (!linked && inWindow(removal.createdAt)) unlinkedCollateralRemovals++;
   }
   const groups = { unlinkedCollateralRemovals, failedAttemptsWithoutProducer: 0, attempts: {}, runs: 0, syntheticHeads: 0, unknownSourceHeads: 0, latestReadiness: [], failures: [], missingTimestamps: 0, jobsWithoutTimings: 0, unfinishedAttempts: 0,
-    jobSeconds: { failed: 0, cancelled: 0, superseded: 0, other: 0, unknown: 0 } };
+    retryJobSeconds: 0, jobSeconds: { failed: 0, cancelled: 0, superseded: 0, other: 0, unknown: 0 } };
   const jobIds = new Set();
   const readiness = new Map();
   const windowRunIds = new Set();
@@ -507,7 +507,9 @@ export function buildQueueChurnReport(input, now = Date.now(), cwd = process.cwd
       if (start === null || finish === null || finish < start) {
         groups.jobsWithoutTimings++;
       } else {
-        groups.jobSeconds[bucket] += Math.max(0, Math.min(to, finish) - Math.max(from, start)) / 1000;
+        const seconds = Math.max(0, Math.min(to, finish) - Math.max(from, start)) / 1000;
+        groups.jobSeconds[bucket] += seconds;
+        if (run && Number(run[2]) > 1) groups.retryJobSeconds += seconds;
       }
     }
   }
@@ -572,11 +574,12 @@ export function renderQueueChurnSummary(report) {
     `- Conflict removals ${report.timeline.removals.conflict ?? 0}`,
     `- Check or timeout removals ${report.timeline.removals.checks ?? 0}`,
     `- Observed wasted job seconds ${report.groups.wastedJobSeconds} of ${report.groups.observedJobSeconds}`,
+    `- Observed retry job seconds (included above, all outcomes) ${report.groups.retryJobSeconds}`,
     `- Completed attempts with unknown source head ${report.groups.unknownSourceHeads}`,
     `- Current queue entries ${report.currentQueue?.length ?? 'unobserved'}`,
     ...Object.entries(report.latency).flatMap(([kind, sample]) => [
       ['intent to entry', sample.intentToEntry], ['entry to merge', sample.entryToMerge],
-    ].map(([label, values]) => `- ${kind} ${label} seconds, median ${values.medianSeconds ?? 'unknown'}, p95 ${values.p95Seconds ?? 'unknown'} (n=${values.samples}, missing=${values.missing})`)),
+    ].map(([label, values]) => `- ${kind} ${label} seconds, median ${values.medianSeconds ?? 'unknown'}, p90 ${values.p90Seconds ?? 'unknown'}, p95 ${values.p95Seconds ?? 'unknown'} (n=${values.samples}, missing=${values.missing})`)),
     `- Missing attempt timestamps ${report.groups.missingTimestamps}, unfinished attempts ${report.groups.unfinishedAttempts}, jobs with missing or censored timing ${report.groups.jobsWithoutTimings}`,
     `- Invalid proposed migration versions ${report.migrations.invalidProposed}, invalid landed versions ${report.migrations.invalidLanded}, unknown migration observations ${report.migrations.unknown}`,
     `- Verified migration renames before review ${report.migrations.beforeReview} and after review ${report.migrations.afterReview}`,
