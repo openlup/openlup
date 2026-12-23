@@ -472,7 +472,7 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
       };
       const returnRef = await received(1);
       expect(await shown(returnRef)).toEqual(["tax_sale", null, []]);
-      // The tax provider refuses the sale for good, so the operator refunds the unit in the payment provider's dashboard.
+      // The tax provider refuses the sale, and somebody refunds the unit in the payment provider's dashboard all the same.
       await expect(dashboard(1, 5363)).rejects.toThrow("tax_transaction_refund_unproven");
       expect([await shown(returnRef), await shown()]).toEqual([["return_refund_found", null, [5363]], ["tax_sale", null, []]]);
       const again = { orderId, returnRef, target: { kind: "lines" as const, lines: [{ sourceOrdinal: 1, quantity: 1 }] },
@@ -480,9 +480,10 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
       expect(await refunds.refund(again)).toEqual({ ok: false, code: "order_refund_review_required" });
       const preview = await refunds.preview({ orderId, returnRef });
       expect(await refunds.linkReturn({ returnRef, refundRef: preview.ok ? preview.value.found[0]!.refundId : "" })).toMatchObject({ ok: true });
-      expect([await shown(returnRef), await shown()]).toEqual([["refunded", null, []], ["tax_sale", null, []]]);
+      // The balance of an order stays under review until its sale and every correction are recorded, and so does its paid return.
+      expect([await shown(returnRef), await shown()]).toEqual([["review", null, []], ["tax_sale", null, []]]);
       expect(await refunds.refund({ ...again, commandKey: randomUUID() })).toEqual({ ok: false, code: "order_refund_review_required" });
-      // The paid return does not hide the sale from its next attempt.
+      // The paid return does not keep the sale from its next attempt.
       expect(await refunds.check(orderId)).toMatchObject({ value: { status: null, tax: "pending" } });
       tax.sale = "ok";
       expect(await refunds.check(orderId)).toMatchObject({ value: { status: null, tax: "done" } });

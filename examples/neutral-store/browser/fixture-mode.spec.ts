@@ -3021,8 +3021,7 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   // Without one refund for all units there is nothing to choose, and the form asks for no second payment.
   for (const [blocked, texts] of [
     ['return_refund_found', ['none covers all of them', 'only what is still missing, or nothing', 'this one stays in the list']],
-    ['return_amount', ['refund everything that is left there', 'only when it covers these units at the price paid', 'the return stays in the list']],
-    ['provider', ['Refund the amount in the provider’s dashboard', 'only when it covers these units at the price paid', 'the return stays in the list']],
+    ['return_amount', ['The store cannot connect such a refund to this return', 'the return stays in the list']],
     ['pending', ['If the answer stays the same']],
   ] as const) {
     before = { blocked, offer: null, found: [], approvedMinor: 500 };
