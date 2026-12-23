@@ -13,3 +13,5 @@ that mounts its own tax adapter should copy the first case of
 `owned/tax-adapter.test.ts`. A store that adds sales tax at checkout
 needs a mounted tax adapter; without one it cannot quote, and the PostgreSQL
 proof test reports that.
+The default links of the storefront proof kit now open a product, mode and
+quantity that checkout accepts.

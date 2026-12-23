@@ -10,8 +10,8 @@ import { subscriptionEditing } from './subscription-editing.ts';
 /** Explicit SKU expansion: new catalogue variants receive no commercial admission automatically. */
 function offers(days: Numbers, defaultDays: number, skus: readonly string[]): SubscriptionOffers {
   const common = { days, defaultDays, maximumUnits: 1782, maximumBaseLines: 6, maximumAddonLines: 12,
-    bySku: Object.fromEntries(skus.map(sku => [sku, [{ days, quantities: range(1, 99, 1) }]])) };
-  return { classic: { ...common, minimumBaseUnits: 1, checkoutMinimumBaseUnits: 1 }, sized: { ...common, minimumBaseUnits: 1 } };
+    bySku: Object.fromEntries(skus.map(sku => [sku, [{ days, quantities: range(2, 98, 2) }]])) };
+  return { classic: { ...common, minimumBaseUnits: 1, checkoutMinimumBaseUnits: 3 }, sized: { ...common, minimumBaseUnits: 1 } };
 }
 
 /**
@@ -77,7 +77,7 @@ const inputs = {
           details: { en: 'A test product with no real specification.' },
           media: '/media/dawn.svg', mediaAlt: { en: 'Bar Soap container' },
           contents: '1 piece', unitPrice: { amountMinor: 3900, currency: 'USD' },
-          permittedPurchaseModes: ['one_time', 'subscription'],
+          permittedPurchaseModes: ['one_time'],
         },
         {
           sku: 'HB-TOWEL', slug: 'linen-towel', title: 'Linen Towel',

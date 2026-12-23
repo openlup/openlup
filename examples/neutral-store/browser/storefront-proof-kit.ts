@@ -307,15 +307,30 @@ async function buildShippedProofFromConfigurations(configurations: Record<string
   const id = Object.keys(configurations)[0]!;
   const config = configurations[id]!;
   const locale = config.market.defaultLocale;
-  const { admitsLine } = await import('../shared/subscription-offer.ts');
-  const { offer, subscriptionOffers: { classic } } = config;
-  // Each link opens a cart that checkout accepts: a product sold in that mode, at that mode's minimum.
+  // The external gate builds these links from the target's configuration, so nothing here may import an owned file.
+  const { admitsLine, contains, MAX_CHECKOUT_LINE_QUANTITY } = await import('../shared/subscription-offer.ts');
+  const { products, minUnits, maxUnits, cadenceDays, defaultCadenceDays } = config.offer;
+  // A remote target's plan is not validated; without a readable one the link keeps the first product and minimum.
+  const offers: unknown = config.subscriptionOffers;
+  const plan = isRecord(offers) && isRecord(offers.classic) && isRecord(offers.classic.days) && isRecord(offers.classic.bySku)
+    ? config.subscriptionOffers.classic : undefined;
+  const cadences = plan ? [...new Set([defaultCadenceDays, ...cadenceDays])].filter(days => contains(plan.checkoutDays ?? plan.days, days)) : [];
+  // Each link opens the first one-product cart that checkout accepts in that mode, at the default cadence if possible.
   const entry = (mode: 'one_time' | 'subscription') => {
-    const units = mode === 'one_time' ? offer.minUnits
-      : Math.max(offer.minUnits, classic.checkoutMinimumBaseUnits ?? classic.minimumBaseUnits);
-    const product = offer.products.find(({ sku, permittedPurchaseModes }) => permittedPurchaseModes.includes(mode)
-      && (mode === 'one_time' || admitsLine(classic, sku, offer.defaultCadenceDays, units))) ?? offer.products[0]!;
-    return buildSelectionEntryPath(locale, mode, product.sku, units);
+    const subscription = mode === 'subscription' ? plan : undefined;
+    const least = subscription ? Math.max(minUnits, subscription.checkoutMinimumBaseUnits ?? subscription.minimumBaseUnits) : minUnits;
+    const most = Math.min(maxUnits, MAX_CHECKOUT_LINE_QUANTITY, subscription?.maximumUnits ?? Infinity);
+    for (const cadence of mode === 'one_time' ? [null] : cadences) {
+      for (const { sku, permittedPurchaseModes } of products) {
+        if (!permittedPurchaseModes.includes(mode)) continue;
+        for (let quantity = least; quantity <= most; quantity++) {
+          if (cadence !== null && !admitsLine(subscription!, sku, cadence, quantity)) continue;
+          const path = buildSelectionEntryPath(locale, mode, sku, quantity);
+          return cadence === null || cadence === defaultCadenceDays ? path : `${path}&cadence=${cadence}`;
+        }
+      }
+    }
+    return buildSelectionEntryPath(locale, mode, products[0]!.sku, minUnits);
   };
   return deepFreeze({
     formatVersion: 1 as const,

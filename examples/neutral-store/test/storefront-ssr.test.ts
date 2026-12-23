@@ -10,6 +10,7 @@ import { pendingBindings } from '../host/bindings.ts';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { build as viteBuild, createServer as createViteServer } from 'vite';
 import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
@@ -21,7 +22,7 @@ import { configurations, defaultConfigurationId } from '../owned/store.config.ts
 import { isConfiguredLocale } from '../shared/locales.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import { market } from '../owned/market.config.ts';
-import { selectDemoConfiguration } from './fixtures/demo-store.ts';
+import { demoConfigurations, selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { evaluateOffer } from '../shared/offer.ts';
 import { buildSsrOffersBySku } from '../host/server.ts';
 import { productPath, routes } from '../shared/routes.ts';
@@ -209,6 +210,8 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
         ...(mode === 'subscription' ? { recurringPrice: price, billingDurationDays: config.offer.defaultCadenceDays } : {}),
       };
     });
+    // An owner's product rules can refuse one mode at its minimum; the shipped demo must quote both.
+    if (isDeepStrictEqual(config, demoConfigurations[config.id])) assert.equal(quotedModes, 2);
     if (quotedModes === 2 && config.offer.subscriptionDiscountBps > 0) {
       const oneTime = expectedOffers.find(o => o.mode === 'one_time');
       const subscription = expectedOffers.find(o => o.mode === 'subscription');
