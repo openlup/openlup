@@ -775,6 +775,9 @@
     "tests/postgres/neutralStoreCataloguePacks.test.ts": [
       "@starter"
     ],
+    "tests/postgres/neutralStoreLifecycleMail.test.ts": [
+      "@starter"
+    ],
     "tests/postgres/neutralStoreOwnedAdapters.test.ts": [
       "@starter"
     ],

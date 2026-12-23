@@ -435,6 +435,12 @@ reminder records a suppression. The amount includes shipping and reflects
 the retained discount. For net pricing the amount excludes unsettled tax.
 Follow the account link to check which changes are still available.
 
+With `reconcileChanges` and `requireEnrollmentTerms`, the confirmation of a new
+subscription waits until its renewal terms exist. Its payload then includes
+`payload.enrollmentCharge` with the next charge, or `null` when there is no
+certain one. The result of `run()` counts the waiting confirmations in
+`waitingForTerms`. The planned date can still move when a parcel arrives late.
+
 After binding and before dispatch, the worker checks the exact renewal
 time, projected charge including items, and current recipient again.
 If these no longer match, it permanently stops dispatch for that reminder

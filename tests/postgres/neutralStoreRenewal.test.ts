@@ -8,6 +8,7 @@ import { Pool } from 'pg';
 import { createPostgresAccountLinkStore } from '@openlup/platform/identity';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
+import { formatCurrencyMinor } from '@openlup/platform/market-packs';
 import { applyDemoSeed, demonstrationMarker } from '../../examples/neutral-store/installation/install.ts';
 import { closePostgres, runPostgresContainer, waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
 import { pathToFileURL } from 'node:url';
@@ -886,7 +887,7 @@ it('captures one effective package, stock and parcel notice per source across bo
   config.renewal.notices.locale = 'en';
   const run = async (afterBind?: (kind: string) => Promise<void>, reconcileDeliverySchedule = true) => {
     const host = createLifecycleNoticeHost({ config, publicOrigin: 'http://localhost:4319', withTransaction: transaction, capture, receipts });
-    const worker = api.createPostgresLifecycleMessages({ ...host, reconcileChanges: true, reconcileDeliverySchedule,
+    const worker = api.createPostgresLifecycleMessages({ ...host, reconcileChanges: true, requireEnrollmentTerms: true, reconcileDeliverySchedule,
       async bind(notice, recipient) {
         const bound = await host.bind(notice, recipient);
         if (notice.subscriptionId === f.subscriptionId) await afterBind?.(notice.kind);
@@ -909,7 +910,7 @@ it('captures one effective package, stock and parcel notice per source across bo
     expect(await capture.read(activationKey)).toBeNull();
     expect(await receipts.readReceipt(activationKey)).toBeNull();
     await run();
-    await verify(activationKey, 'recurring total 300');
+    await verify(activationKey, `Next charge: ${formatCurrencyMinor(300, { currency: config.market.currency, locale: 'en' })}`);
     const resize = (await runtime.query("SELECT id FROM public.subscription_events WHERE subscription_id=$1 AND event_type='subscription.customer_self_service.resize_bundle'", [f.subscriptionId])).rows[0];
     const d = await deps(f.subscriptionId, 'succeeded');
     expect(await binding(d, () => now).services.run()).toMatchObject({ renewals: [{ reason: 'inventory_unavailable' }] });

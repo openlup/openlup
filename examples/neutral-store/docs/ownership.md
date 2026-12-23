@@ -313,9 +313,24 @@ The worker checks the recipient and delivery controls again after rendering.
 A package resize during enrollment rendering defers the confirmation until
 the next run. An eligible contact edit during rendering can also defer a
 staged confirmation. For an upcoming charge reminder, a changed recipient
-permanently stops that reminder instead. A paused enrollment omits the
-charge date. Address and package confirmations describe the accepted
+permanently stops that reminder instead. Address and package confirmations describe the accepted
 change even if the schedule moves.
+
+The confirmation of a new subscription names the next charge, its delivery cost,
+its planned date and, for a starter pack, the amount from the third delivery. The
+numbers come from the platform's estimate, which also serves the account page and
+the reminder. The confirmation waits until the renewal terms exist. The result of
+`./lifecycle care` counts the waiting ones in `messages.waitingForTerms`, with the
+time of the oldest. If that number does not fall, complete the start with
+`./lifecycle repair-activation <order>`. A paused subscription, a charge that is
+already due and terms that the estimate cannot read get a confirmation without
+numbers. It sends the buyer to the account.
+
+In test mode a send can be refused before the provider gets it, for example
+because the recipient is not approved. The text of a confirmation is then
+corrected before the next try. When the provider may have received a message, its
+text stays as it was. In capture mode the stored text is the delivery and never
+changes.
 
 With `reconcileChanges`, the host can detect a stale private capture or
 a changed mailbox after a recorded attempt during binding. The worker

@@ -1649,6 +1649,10 @@ type NoticeReceipt = {
 export interface NativeLifecycleMessagesOptions {
     /** Opt in to current, correlated renewal amounts and suppress obsolete reminders. */
     requireUpcomingCharge?: boolean;
+    /** With reconcileChanges, hold the confirmation of a new subscription until its renewal terms exist. A held one uses
+     * no attempt and no place in the batch, and run() reports it in `waitingForTerms`. The payload gains `enrollmentCharge`:
+     * the next charge from the same estimate as the reminder, or null when there is none. */
+    requireEnrollmentTerms?: boolean;
     /** Native care worker owns stock outbox messages, reactivations and current-state reconciliation. */
     reconcileChanges?: boolean;
     /** Return true to leave the customer messages of a subscription for another worker. No text, receipt or refusal is written.
@@ -1732,6 +1736,10 @@ export declare function createPostgresLifecycleMessages(options: NativeLifecycle
         skipped: number;
         busy: number;
         stale: number;
+        waitingForTerms?: {
+            count: number;
+            oldestAt: string | null;
+        };
     }>;
 };
 export {};

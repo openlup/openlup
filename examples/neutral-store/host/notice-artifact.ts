@@ -79,5 +79,10 @@ export function createNoticeArtifacts(capture: PrivateCapture) {
     async writeOnce(key: string, record: NoticeArtifactV1): Promise<void> {
       await capture.writeOnce(key, { ...validate(record, key) });
     },
+    /** Correct a text that never left the store. Refuses when the stored one is not `previous`. */
+    async replace(key: string, previous: NoticeArtifactV1, record: NoticeArtifactV1): Promise<void> {
+      if (!capture.replace) return fail();
+      await capture.replace(key, { ...validate(previous, key) }, { ...validate(record, key) });
+    },
   };
 }
