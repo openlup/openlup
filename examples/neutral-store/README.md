@@ -1131,6 +1131,10 @@ read. Omit `includeRecovery` to keep the ordinary work list.
 The Compose renewal invocation mounts the package’s paid-order email
 handler through [the paid-mail host](host/paid-mail.ts). With the recorded project and selected configuration, run
 `docker compose --project-name "$PROJECT" exec -T application ./lifecycle renewal --configuration "$CONFIGURATION"`.
+Outside Compose, put the `starter_runtime` connection string in a private file and
+pass `--database-url-file <file>`. `renewal`, `care`, `checkout-recovery`,
+`mail-status`, `mail-reconcile`, `order-evidence`, `activation-gaps` and
+`repair-activation` accept it. `--database-url` accepts only a URL without a password.
 The pass handles `commerce.order.paid.email` and selected
 [post-purchase notices](host/post-purchase-mail.ts).
 The Core vocabulary includes the sibling `commerce.settlement.settled` fact.

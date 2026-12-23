@@ -817,13 +817,15 @@ if (command === 'refusals') {
       if (diagnostics && args.indexOf('--diagnostics') !== args.lastIndexOf('--diagnostics'))
         throw starterDiagnostic('starter_argument_duplicate');
       const hostArgs = diagnostics ? args.filter(arg => arg !== '--diagnostics') : args;
-      const options = parseHostArguments(hostArgs, false);
+      const options = parseHostArguments(hostArgs, '--database-url-file');
       if (evidence && !options.configuration) throw starterDiagnostic('starter_order_evidence_unavailable');
       if ((repair || gaps) && !options.configuration) throw starterDiagnostic('starter_activation_repair_refused');
       const config = selectConfiguration(options.configuration);
       assertConfig(config);
-      const connectionString = runtimeConnectionString(options.databaseUrl);
-      if (!connectionString) throw new Error('starter_runtime_connection_required');
+      const connectionString = options.databaseUrlFile
+        ? await (await import('./host/database-url.ts')).readDatabaseUrl(options.databaseUrlFile)
+        : runtimeConnectionString(options.databaseUrl);
+      if (!connectionString) throw starterDiagnostic('starter_runtime_connection_required');
       const publicOrigin = config.publicOrigin ?? `http://127.0.0.1:${options.port}`;
       if (command === 'mail-status' || command === 'mail-reconcile') {
         const { reconcileStoreEmail } = await import('./host/email-status.ts');
@@ -944,7 +946,7 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else {
-  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
+  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\nEvery command that accepts --database-url <runtime-url> without a password also accepts --database-url-file <private-file> for a URL with one, except proof and mark-disposable.\n`);
   process.exitCode = 2;
 }
 

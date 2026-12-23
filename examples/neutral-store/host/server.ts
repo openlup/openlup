@@ -16,6 +16,7 @@ import { applicationRoot, clientRefusal, isWithin, matchesClientPrefix, readClie
 import { fixtureBuildInputDigest, clientAssetCandidate, clientBuildHeader, clientForPath, inspectClientBuilds } from './client-builds.ts';
 import { addHostPolicy, readHostPolicy } from './content-policy.ts';
 import { readQuoteAcceptanceKeyring } from './quote-secret.ts';
+import { readDatabaseUrl } from './database-url.ts';
 import { runtimeConnectionString, runtimeMounted, runtimeTarget } from './runtime-database.ts';
 import { checkoutScopeHeader, isOperation, isStoreOperation, operations } from '../shared/api.ts';
 import type { ActionResult } from '../shared/api.ts';
@@ -101,29 +102,6 @@ function hostOptionRefusal(code: string, observed: string, cause: string, fix: s
 
 function inServedRoot(path: string): boolean {
   return isWithin(managedRoot, path) || clientBuilds.some(build => isWithin(build.root, path));
-}
-
-async function readDatabaseUrl(file: string): Promise<string> {
-  const path = await realpath(file).catch(() => undefined);
-  if (inServedRoot(resolve(file)) || (path && inServedRoot(path))) {
-    throw fixtureStartupError(fixtureRefusal('starter_database_url_file_exposed',
-      'The database URL file is inside the static root.', 'Files in the static root can be served over HTTP.',
-      'Pass a private file outside the static root to --database-url-file.'));
-  }
-  const info = path && await stat(path).catch(() => undefined);
-  const url = path && info && info.isFile() && (await readFile(path, 'utf8').catch(() => '')).trim();
-  if (!url) {
-    throw fixtureStartupError(fixtureRefusal('starter_database_url_file_unreadable',
-      'The database URL file is missing, unreadable or empty.', 'The host needs a connection string from the supplied file.',
-      'Pass a readable private file containing the runtime connection string to --database-url-file.'));
-  }
-  const parsed = URL.parse(url);
-  if (parsed?.protocol !== 'postgresql:' && parsed?.protocol !== 'postgres:') {
-    throw fixtureStartupError(fixtureRefusal('starter_runtime_connection_required',
-      'The database URL file does not contain a PostgreSQL URL.', 'The host needs a PostgreSQL runtime connection.',
-      'Correct the runtime connection string in the private file.'));
-  }
-  return url;
 }
 
 async function assertPrivateHostFiles(files: readonly (string | undefined)[]): Promise<void> {
@@ -848,7 +826,7 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       ? (await readFile(publicationPasswordFile, 'utf8').catch(() => { throw new Error('starter_catalogue_publication_password_missing'); })).trim()
       : undefined;
     const connectionString = options.databaseUrlFile === undefined
-      ? runtimeConnectionString(options.databaseUrl) : await readDatabaseUrl(options.databaseUrlFile);
+      ? runtimeConnectionString(options.databaseUrl) : await readDatabaseUrl(options.databaseUrlFile, inServedRoot);
     if (cutover && !connectionString) throw new Error('starter_cutover_database_required');
     if (connectionString) {
       const { composeNativeBindings, loadOwnedTaxQuoteAdapter } = await import('./native-composition.ts');
