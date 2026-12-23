@@ -5,7 +5,7 @@ import { statusWire } from './application-status.ts';
 import type { StoreOperationName } from './api.ts';
 import { isPurchaseSelection, isRecord, matchesExpectedTotal, unsupportedCartField, type PurchaseSelection } from './offer.ts';
 import { configuredLocales } from './locales.ts';
-import { buyerPaymentAddress } from './payment-element.ts';
+import { buyerPaymentAddress } from './routes.ts';
 import { customerSupportInput, operatorSupportInput, supportResult } from './support.ts';
 import * as accountSchemas from './account-operation-schemas.ts';
 import * as intakeSchemas from './intake-operation-schemas.ts';

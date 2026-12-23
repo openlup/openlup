@@ -63,3 +63,11 @@ export const messageDestinations: readonly { id: string; route: RouteKey; query?
   { id: 'T07-14', route: 'tracking', query: 'shipment=invalid-demo-shipment' },
   { id: 'T07-15', route: 'review', query: 'grant=invalid-demo-grant' },
 ];
+
+/** A provider address that the buyer's page may link: `https:` and no user info, or null. */
+export function buyerPaymentAddress(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  let url: URL;
+  try { url = new URL(value); } catch { return null; }
+  return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
+}

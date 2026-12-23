@@ -1,13 +1,5 @@
 import { storefrontAnchor, type PaymentElementBinding } from '@openlup/platform/storefront';
 
-/** A provider address that the buyer's page may link: `https:` and no user info, or null. */
-export function buyerPaymentAddress(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  let url: URL;
-  try { url = new URL(value); } catch { return null; }
-  return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
-}
-
 /** Browser assets and policy are declared together by the application. */
 export interface OwnedPaymentElement {
   readonly modulePath: string;

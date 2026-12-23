@@ -4,7 +4,7 @@ import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { operationTypes } from '../shared/operation-types.ts';
 import { isConfiguredLocale, type Locale } from '../shared/locales.ts';
 import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
-import { routes } from '../shared/routes.ts';
+import { buyerPaymentAddress, routes } from '../shared/routes.ts';
 import { mintSandboxContinuation, sandboxDisabledRefusal } from './checkout-recovery.ts';
 import { isInitialCheckoutOrder, sameUuid } from './recurring-fence.ts';
 import { createHash } from 'node:crypto';
@@ -30,7 +30,6 @@ import { createPostgresFulfillmentStockSyncPort, FulfillmentStockReplayConflictE
 import { createPostgresSandboxPaymentSimulator, selectCheckoutMethodFamily, type PostgresProviderPaymentRail } from '@openlup/platform/payments';
 import type { PaymentMethodHandoff } from '@openlup/platform/payments/contracts';
 import type { PaymentFailureClass } from '@openlup/core/payment';
-import { buyerPaymentAddress } from '../shared/payment-element.ts';
 import { recordPendingTaxTransaction } from './tax-transactions.ts';
 import { ACQUISITION_TERMS_CAPABILITY, type CreateQuoteResponse } from '@openlup/platform/pricing';
 import { unsupportedSelection, type ApplicationBindings, type ActionContext } from './bindings.ts';
@@ -871,26 +870,30 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     let session: PoolClient | undefined;
     let locked = false;
     const key = command(context, 'checkout');
+    const release = async () => {
+      const held = session;
+      session = undefined;
+      if (!held) return;
+      try { if (locked) await held.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [key]); held.release(); }
+      catch { held.release(true); }
+    };
     try {
       if (!only(payload, ['action', 'checkoutScope']) || (payload.action !== 'resume' && payload.action !== 'abandon')
         || !isConfiguredLocale(payload.locale, context.config.market) || !continuable(context.commandKey)) return refused('starter_input_invalid');
       const scope = payload.checkoutScope === undefined ? undefined : checkoutScope(context);
       if (payload.checkoutScope !== scope) return refused('starter_checkout_session_changed');
-      // Every step runs on the session holding the key lock, so the answer agrees with a create holding it.
+      // Every decision runs on the session holding the key lock, so the answer agrees with a create holding it.
       session = await db.connect();
       await session.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [key]);
       locked = true;
-      return await continueCheckout(session, payload.action, key, context, scope);
+      return await continueCheckout(session, release, payload.action, key, context, scope);
     } catch (error) { return failure(error); }
     finally {
-      if (session) {
-        try { if (locked) await session.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [key]); session.release(); }
-        catch { session.release(true); }
-      }
+      await release();
       await setTimeout(Math.max(0, context.config.purchase.responseFloorMs - (performance.now() - started)));
     }
   };
-  async function continueCheckout(session: PoolClient, action: 'resume' | 'abandon', key: string, context: ActionContext, scope?: string) {
+  async function continueCheckout(session: PoolClient, release: () => Promise<void>, action: 'resume' | 'abandon', key: string, context: ActionContext, scope?: string) {
     const order = await readOwnedDraft(session, key, context.actor.customerRef, '', channelKey);
     // A scoped lookup can prove absence only when no draft exists under the key.
     if (scope !== undefined && order && context.actor.customerRef && !order.owned) return refused('starter_checkout_session_changed');
@@ -918,10 +921,12 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       if (!payable) return refused('starter_checkout_not_payable');
       if (!order.completed) return refused('starter_checkout_in_progress');
       if (!admitted) return { ...success(present(order)), replayed: true };
-      const issued = await continuationToken(session, order.id);
+      // As in create: reading the payment needs a connection and may ask the provider, so this one goes back first.
+      await release();
+      const issued = await continuationToken(db, order.id);
       if (issued.refusal) return issued.refusal;
       const paymentHandoff = await readActiveCardHandoff(
-        session,
+        db,
         hasOriginalCardReview(order.snapshot) ? receiptRail(order, context.config) : undefined,
         order.id,
         order.client_id,

@@ -624,18 +624,20 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
     // Replaying the same order retries the immutable record, including after an acknowledgement loss.
     const beforeRenewalCompletion = async (id: string | null) => {
       subscriptionId = id;
-      if (id !== null) await db.query(firstRenewalOfSubscription, [id]);
       const context = quote.context as Record<string, unknown> | undefined;
       const disclosure = readStoredTermsDisclosure(context?.termsDisclosure);
       const issue = disclosureIssue(disclosure, explicitPricingMode ?? 'gross_fixed',
         !!context && ('renewalScheduleRevision' in context || 'renewalLegalRevision' in context),
         context?.renewalScheduleRevision, context?.renewalLegalRevision, !!context && 'termsDisclosure' in context);
       if (issue) throw new Error(issue);
-      if (!disclosure) return;
-      const saved = await recordSubscriptionTermsAcceptance(db, {
-        ...disclosure, clientId: payment.client_id, orderId: input.orderId, subscriptionId: id,
-      });
-      if (!saved || Date.parse(saved.acceptedAt) !== Date.parse(disclosure.acceptedAt)) throw new Error('subscription_disclosure_mismatch');
+      if (disclosure) {
+        const saved = await recordSubscriptionTermsAcceptance(db, {
+          ...disclosure, clientId: payment.client_id, orderId: input.orderId, subscriptionId: id,
+        });
+        if (!saved || Date.parse(saved.acceptedAt) !== Date.parse(disclosure.acceptedAt)) throw new Error('subscription_disclosure_mismatch');
+      }
+      // Last, because the terms follow at once and make the subscription chargeable.
+      if (id !== null) await db.query(firstRenewalOfSubscription, [id]);
     };
     if (hasAcquisitionTerms(input.acceptedQuote)) {
       const renewalAttachment = await renewal.activate({ ...input, ...editWindow, settlementChannelKey: payment.channel_key, beforeRenewalCompletion });

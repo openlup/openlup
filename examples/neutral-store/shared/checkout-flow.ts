@@ -12,7 +12,7 @@ import type { Locale, StoreConfig } from './config.ts';
 import { checkoutContinuationCopy, operationLimits } from './limits.ts';
 import { isRecord, type Cart, type CheckoutSelection, type OfferQuote } from './offer.ts';
 import { selectionMode } from './cart-draft.ts';
-import { buyerPaymentAddress } from './payment-element.ts';
+import { buyerPaymentAddress } from './routes.ts';
 import { createCheckoutReview } from './checkout-review.ts';
 import { MAX_DISCLOSURE_BYTES, type RoscaDisclosure } from './rosca-disclosure.ts';
 import {

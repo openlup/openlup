@@ -93,6 +93,7 @@ describe("the starter scenario of the payment conformance runner", () => {
     ["PAYMENT_NOT_VERIFIED", { evidence: evidence => ({ ...evidence, provider: "another-provider" }) }],
     ["PAYMENT_NOT_VERIFIED", { evidence: ({ capturedAmountBasis: _basis, ...evidence }) => evidence }],
     ["PAYMENT_NOT_VERIFIED", { evidence: evidence => ({ ...evidence, providerOccurredAt: null }) }],
+    ["PAYMENT_NOT_VERIFIED", { evidence: evidence => ({ ...evidence, fingerprint: "bad-fingerprint" }) }],
     ["READBACK_UNAVAILABLE", { readback: async (input, read) => {
       const { handoff: _handoff, ...open } = await read(input) as { handoff?: unknown } & Awaited<ReturnType<typeof read>>;
       return open as Awaited<ReturnType<typeof read>>;
@@ -102,6 +103,12 @@ describe("the starter scenario of the payment conformance runner", () => {
     ["METHOD_NOT_SAVED", { evidence: ({ reusableMethod: _method, ...evidence }) => evidence }],
     ["METHOD_NOT_CHARGEABLE", { evidence: evidence => evidence.reusableMethod
       ? { ...evidence, reusableMethod: { ...evidence.reusableMethod, methodKind: "sepa_debit" } } : evidence }],
+    ["METHOD_NOT_CHARGEABLE", { evidence: evidence => evidence.reusableMethod
+      ? { ...evidence, reusableMethod: { ...evidence.reusableMethod, consentSnapshot: { recurringModel: "C" } } } : evidence }],
+    ["RENEWAL_REFUSED", { execute: async (input, run) => {
+      const result = await run(input);
+      return input.purpose === "renewal-unattended" ? { ...result, outcome: { kind: "attempt", status: "requires_action" } } : result;
+    } }],
     ["RENEWAL_REFUSED", { execute: async (input, run) => {
       if (input.purpose === "renewal-unattended") throw new Error("PAYER_REQUIRED");
       return run(input);
@@ -116,6 +123,11 @@ describe("the starter scenario of the payment conformance runner", () => {
       execute: async (input, run) => ({ ...await run(input), handoff: { kind: "redirect", url: "http://pay.example.test/1" } }) };
     expect(await codes(broken)).toEqual(["HANDOFF_MISSING", "PAYMENT_NOT_VERIFIED"]);
     await expect(runPaymentAdapterConformance([subject(broken)])).rejects.toMatchObject({ cause: thrown });
+  });
+
+  it("names two faults of one event together", async () => {
+    expect(await codes({ evidence: ({ capturedAmountBasis: _basis, ...evidence }) => ({ ...evidence, intentRef: null }) }))
+      .toEqual(["PAYMENT_NOT_VERIFIED", "INTENT_NOT_REPORTED"]);
   });
 
   it("keeps earlier findings when the author's metadata callback throws", async () => {

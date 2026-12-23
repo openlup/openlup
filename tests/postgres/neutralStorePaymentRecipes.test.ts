@@ -206,6 +206,16 @@ describe('a provider with its own payment page', () => {
     } finally { line.mockRestore(); await store.close(); }
   }, 60_000);
 
+  it('gives several returning buyers their payment pages at once', async () => {
+    const store = await host(createHostedPageAdapter(createHostedPageProvider(), { currency: config.market.currency })), keys = Array.from({ length: 6 }, () => randomUUID());
+    try {
+      const orders: Value[] = [];
+      for (const key of keys) orders.push((await buy(store, 'subscription', undefined, undefined, key)).value);
+      const answers = await Promise.all(keys.map(key => store.act('checkout.continuation', { action: 'resume', locale: config.market.defaultLocale }, key)));
+      expect(answers.map(answer => answer.value.paymentHandoff)).toEqual(orders.map(order => order.paymentHandoff));
+    } finally { await store.close(); }
+  }, 60_000);
+
   it.each<[string, PaymentAdapter['attemptPort']['execute']]>([
     ['the adapter does not know', async () => ({ outcome: { kind: 'attempt', status: 'processing' }, dispatch: { kind: 'unknown' }, diagnostics: {},
       // The adapter's own stored facts must not pass for the platform's proof that nothing was sent.
@@ -276,11 +286,11 @@ const day = 86_400_000;
 const dates = async (orderRef: string) => (await owner.query<{ id: string; cadence_days: number; next_cycle_at: Date }>(`SELECT s.id, s.cadence_days, s.next_cycle_at
   FROM public.subscriptions s WHERE s.status='active' AND s.id IN (SELECT subscription_id FROM public.subscription_activations WHERE order_id=$1
     UNION SELECT subscription_id FROM public.subscription_purchase_group_links($1,NULL)) ORDER BY s.cadence_days`, [orderRef])).rows;
-/** The payment is accepted, but its subscription cannot start because the buyer's agreement cannot be saved. */
-async function interrupted<T>(work: () => Promise<T>): Promise<T> {
-  await owner.query('ALTER TABLE public.subscription_terms_acceptances ADD CONSTRAINT fixture_acceptance_fault CHECK (false) NOT VALID');
+/** The payment is accepted, but its subscription cannot start because one of its records cannot be saved: by default the buyer's agreement. */
+async function interrupted<T>(work: () => Promise<T>, table = 'subscription_terms_acceptances'): Promise<T> {
+  await owner.query(`ALTER TABLE public.${table} ADD CONSTRAINT fixture_start_fault CHECK (false) NOT VALID`);
   try { return await work(); }
-  finally { await owner.query('ALTER TABLE public.subscription_terms_acceptances DROP CONSTRAINT fixture_acceptance_fault'); }
+  finally { await owner.query(`ALTER TABLE public.${table} DROP CONSTRAINT fixture_start_fault`); }
 }
 
 describe('a paid subscription that starts late', () => {
@@ -323,7 +333,7 @@ describe('a paid subscription that starts late', () => {
     try {
       const { value } = await buy(store, 'subscription');
       const event = provider.settle(paymentOf(value.paymentHandoff.url), 'paid', new Date(Date.now() - (cadence + 5) * day));
-      expect(await interrupted(() => store.webhook(event))).toBe(503);
+      expect(await interrupted(() => store.webhook(event), 'subscription_renewal_terms')).toBe(503);
       // A day passes before the provider repeats the event.
       const [failed] = await dates(value.orderRef);
       await owner.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at-interval '1 day' WHERE id=$1", [failed!.id]);

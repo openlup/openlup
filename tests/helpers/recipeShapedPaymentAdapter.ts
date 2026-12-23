@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { PAYMENT_ATTEMPT_METADATA_KEY } from "@openlup/platform/payments";
-import type { PaymentAdapter, VerifiedPaymentEvidence } from "@openlup/platform/payments/contracts";
+import type { PaymentAdapter, PaymentExecutionEnvelope, VerifiedPaymentEvidence } from "@openlup/platform/payments/contracts";
 
 interface ProviderPayment {
   id: string; status: "open" | "paid" | "failed"; amountMinor: number; currency: string; key: string;
@@ -66,7 +66,7 @@ export function createHostedPageAdapter(provider: ReturnType<typeof createHosted
       validateInput(input) {
         if (input.money.currency !== options.currency) throw new Error("HOSTED_CURRENCY_UNSUPPORTED");
       },
-      async execute(input) {
+      async execute(input): Promise<PaymentExecutionEnvelope> {
         options.seen?.push({ purpose: input.purpose, family: input.methodSelection?.family ?? null, attemptId: input.attemptId ?? null });
         let customer = input.customerRef ?? null;
         if (input.saveForFutureUse && !customer && input.clientId) {

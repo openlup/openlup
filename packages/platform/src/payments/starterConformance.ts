@@ -13,12 +13,12 @@ const REMEDIES = {
   HANDOFF_MISSING: "return the https address of the payment page, or the client confirmation, as handoff",
   READBACK_UNAVAILABLE: "support readback and return the open payment as pending with its redirect address; the store never keeps that address",
   ATTEMPT_ID_NOT_SENT: "copy attemptId to the provider's metadata under PAYMENT_ATTEMPT_METADATA_KEY, or state in attemptIdSent why it cannot be carried",
-  PAYMENT_NOT_VERIFIED: "verify the provider's signed success event as money evidence with your providerKind as provider, outcome succeeded, the paid amount, capturedAmountBasis \"provider_capture_v1\" and the provider's time as providerOccurredAt",
+  PAYMENT_NOT_VERIFIED: "verify the provider's signed success event as money evidence with your providerKind as provider, outcome succeeded, the paid amount, capturedAmountBasis \"provider_capture_v1\" the provider's time as providerOccurredAt and a SHA-256 fingerprint in lowercase hex",
   PAYMENT_REFERENCE_CHANGED: "return at the start the payment id that the signed event names; the store finds the attempt by it",
   INTENT_NOT_REPORTED: "return the store's intentRef from the signed or authenticated provider metadata; the store finds the buyer by it",
   METHOD_NOT_SAVED: "return the active reusableMethod with its customer in the evidence of a paid first subscription payment",
-  METHOD_NOT_CHARGEABLE: "report the saved method as card, or as wallet with consentSnapshot.recurringModel \"O\"",
-  RENEWAL_REFUSED: "accept the saved method with its customer for an unattended charge",
+  METHOD_NOT_CHARGEABLE: "report the saved method as card, or as another kind with consentSnapshot.recurringModel \"O\"",
+  RENEWAL_REFUSED: "accept the saved method with its customer for an unattended charge, without a step for the buyer",
 } as const;
 export type PaymentStarterFailureCode = keyof typeof REMEDIES;
 
@@ -60,10 +60,10 @@ export async function runPaymentStarterScenario(subject: PaymentAdapterTestSubje
     catch (error) { cause ??= error; }
     if (evidence?.kind !== "money" || evidence.provider !== adapter.capabilities.providerKind || evidence.outcome !== "succeeded" || evidence.money?.amountMinor !== money.amountMinor
       || evidence.money.currency !== money.currency || evidence.capturedAmountBasis !== "provider_capture_v1"
-      || !Number.isFinite(Date.parse(evidence.providerOccurredAt ?? ""))) {
+      || !Number.isFinite(Date.parse(evidence.providerOccurredAt ?? "")) || !/^[0-9a-f]{64}$/u.test(evidence.fingerprint)) {
       failures.add("PAYMENT_NOT_VERIFIED");
-      return null;
     }
+    if (evidence?.kind !== "money") return null;
     requireFact(execution.dispatch.kind === "dispatched" && evidence.providerPaymentRef === execution.dispatch.providerPaymentRef, "PAYMENT_REFERENCE_CHANGED");
     requireFact(evidence.intentRef === intentRef, "INTENT_NOT_REPORTED");
     return evidence;
@@ -101,11 +101,15 @@ export async function runPaymentStarterScenario(subject: PaymentAdapterTestSubje
       const method = evidence?.reusableMethod;
       if (evidence && requireFact(Boolean(method?.providerMethodRef) && method?.status === "active"
         && (!customer || method.providerCustomerRef === customer), "METHOD_NOT_SAVED")) {
-        requireFact(method!.methodKind === "card"
-          || (method!.methodKind === "wallet" && method!.consentSnapshot?.recurringModel === "O"), "METHOD_NOT_CHARGEABLE");
+        const recurringModel = method!.consentSnapshot?.recurringModel ?? null;
+        requireFact(recurringModel === "O" || (recurringModel === null && method!.methodKind === "card"), "METHOD_NOT_CHARGEABLE");
         const renewed = await start({ purpose: "renewal-unattended", ...(method!.providerCustomerRef ? { customerRef: method!.providerCustomerRef } : {}),
           storedMethod: { reference: method!.providerMethodRef, mandate: { recurringModel: "unscheduled" } } }, "RENEWAL_REFUSED");
-        if (renewed) await paid(renewed);
+        if (renewed) {
+          const { outcome } = renewed.execution;
+          requireFact(outcome.kind === "attempt" && outcome.status !== "requires_action", "RENEWAL_REFUSED");
+          await paid(renewed);
+        }
       }
     }
   }
