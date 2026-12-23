@@ -12,6 +12,13 @@ export interface BrowserCart {
   close(): void;
 }
 
+/** Whether two selections are the same choice; a reload rebuilds a stored cart with its fields in another order. */
+export function sameCart(left: CheckoutSelection, right: CheckoutSelection): boolean {
+  const ordered = (value: unknown) => JSON.stringify(value, (_key, item: unknown) => item && typeof item === 'object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
+  return ordered(left) === ordered(right);
+}
+
 export function createBrowserCart(config: StoreConfig, notice: (kind: 'storageUnavailable' | 'cartReset' | 'storageChanged') => void,
   products?: () => readonly StarterCatalogueItem[] | undefined): BrowserCart {
   const key = `neutral-store:cart:v1:${config.id}`;
