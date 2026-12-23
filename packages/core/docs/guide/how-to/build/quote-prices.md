@@ -433,9 +433,9 @@ out of browser components.
 - The buyer's device clock can be wrong. When the quote has `observedAt`, the time
   left is `validUntil - observedAt`. Count it from the moment the request was sent,
   then pass that end to `createQuoteSession`. Do this once per answer, and never on a
-  cached one. The starter does this in `shared/transport.ts` and removes `observedAt`
-  from the answer. If your client uses that transport, `validUntil` is already in
-  device time. Do not convert it again.
+  cached one. The transport of the starter does this and removes `observedAt` from
+  the answer. If your client uses that transport, `validUntil` is already in device
+  time. Do not convert it again.
 - Keep `notAcceptableReason`, `validUntil`, and recurring `disclosures` on
   `QuoteView`; `createQuoteSession` withdraws totals when stale, superseded, or
   refused, and clears consent whenever quote terms change.
