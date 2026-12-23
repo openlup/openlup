@@ -589,6 +589,7 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
           await page.reload();
           await expect(page.locator('[data-storage-notice]')).toBeVisible();
           await page.evaluate(() => sessionStorage.clear());
+          await fillBuyer(page, 'customer@example.test');
           const refresh = page.waitForResponse(response => response.url().endsWith('/api/actions/offer.validate')
             && response.request().postDataJSON().subdivisionCode === 'CA');
           await page.locator('input[name="subdivisionCode"]').fill('CA');

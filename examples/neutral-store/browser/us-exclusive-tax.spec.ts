@@ -270,7 +270,7 @@ test((owned ? 'owned client: ' : '') + 'US tax-exclusive M2-A1 journey: pricing 
           db: pool, config: usConfig, products: usConfig.offer.products,
           cart: { schemaVersion: 1, configuration: usConfig.id, mode: 'one_time', cadenceDays: null,
             lines: [{ sku: firstProduct.sku, quantity: 3 }] },
-          payload: { subdivisionCode: 'NY' }, actor: { customerRef: null }, requestIdentity: 'a'.repeat(64), atTime,
+          payload: { line1: '350 Fifth Ave', city: 'New York', subdivisionCode: 'NY', postalCode: '10001' }, actor: { customerRef: null }, requestIdentity: 'a'.repeat(64), atTime,
         });
       } finally {
         await lane.close();

@@ -1,4 +1,4 @@
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
@@ -1221,6 +1221,23 @@ it('reviews mixed US lines with separate CA tax, net renewals and no order or pa
   const preview = quotes.public(await quotes.quote({ ...both, subdivisionCode: undefined }, context));
   expect(preview).toMatchObject({ quoteAcceptance: null, subtotalMinor: 10264, renewalSchedule: { nextTotalMinor: 5500 } });
   expect(preview).not.toHaveProperty('taxMinor');
+  // Tax is asked only for the whole address of the buyer. Any missing part gives the answer without a state.
+  const { taxAdapter } = bindings;
+  const taxed: unknown[] = [];
+  bindings.taxAdapter = { ...taxAdapter, quote: async (request: Parameters<typeof taxAdapter.quote>[0]) => {
+    taxed.push(request.input.destination.address);
+    return taxAdapter.quote(request);
+  } };
+  const { line1: _street, city: _city, postalCode: _postalCode, ...stateOnly } = both;
+  for (const partial of [stateOnly, { ...both, line1: undefined }, { ...both, city: ' ' }, { ...both, postalCode: '' }]) {
+    const estimate = quotes.public(await quotes.quote(partial, context));
+    expect(Object.keys(estimate).sort()).toEqual(Object.keys(preview).sort());
+    expect(estimate).toMatchObject({ quoteAcceptance: null, totalMinor: preview.totalMinor, quoteView: preview.quoteView });
+  }
+  expect(taxed).toEqual([]);
+  const whole = quotes.public(await quotes.quote({ ...both, line1: '203 Market St' }, context));
+  expect(whole).toMatchObject({ totalMinor: original.projection.totalMinor, quoteAcceptance: expect.any(String) });
+  expect(taxed).toEqual([{ line1: '203 Market St', city: 'San Francisco', subdivisionCode: 'CA', postalCode: '94105', countryCode: 'US' }]);
   await expect(quotes.quote({ ...payload, cart: { ...payload.cart, lines: [renew, { ...once, lineKey: 'renew' }] } }, context))
     .rejects.toThrow('cart_invalid');
   bindings.taxAdapter = { ...bindings.taxAdapter, quote: async () => ({ kind: 'unavailable', code: 'tax_adapter_unavailable', effect: 'none' }) };
@@ -1451,6 +1468,10 @@ it('resumes one offline US mixed purchase and repairs it only with its captured 
       FROM public.commerce_settlement_intents i JOIN public.payment_provider_attempts pa ON pa.settlement_intent_id=i.id
       WHERE i.order_id=$1`, [orderRef]);
     expect(attempt).toMatchObject({ holds: 2, receipts: 1 });
+    // The order keeps the digest of the acceptance that the buyer presented and the host verified.
+    const { rows: [stored] } = await installer!.query(`SELECT metadata#>>'{catalogAdmissionSubmit,acceptanceTokenDigest}' AS digest
+      FROM public.commerce_orders WHERE id=$1`, [orderRef]);
+    expect(stored.digest).toBe(createHash('sha256').update(JSON.stringify(quoteAcceptance)).digest('hex'));
     delete config.offer.purchaseSelectionVersion;
     await bindings.close();
     bindings = await mount(false);

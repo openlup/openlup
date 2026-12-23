@@ -1898,3 +1898,73 @@ for (const locale of store.market.locales) test(`${locale}: a review without the
     assert.equal(row(known, 'data-tax-pending-address').length, 0, String(taxMinor));
   }
 });
+
+for (const locale of store.market.locales) test(`${locale}: checkout shows the host's estimate until the typed address is complete, and the order carries that address`, async t => {
+  const { executeUsExclusiveQuote } = await import('../host/us-exclusive-tax.ts');
+  const { createNativeQuoteService, projectQuote } = await import('../host/quote-composition.ts');
+  const taxExclusive = { installationRef: 'starter-demo:example', accountRef: 'acct_test_example', mode: 'test', channelKey: 'sandbox', providerKey: 'sandbox',
+    paymentAccountRef: 'acct_test_example', market: 'US', shipFromRef: 'origin-example', policyRevision: 'policy-v1', classMapRevision: 'class-map-v1',
+    defaultTaxClassKey: 'standard', shippingTaxClassKey: 'shipping', carrierRef: 'carrier-example', serviceRef: 'ground', registeredSubdivisions: ['NY', 'CA'],
+    origin: { line1: '1 Placeholder Way', city: 'San Francisco', postalCode: '94105', countryCode: 'US', subdivisionCode: 'CA' } };
+  const config = { ...store, id: `${store.id}-us`, market: { ...store.market, country: 'US' },
+    offer: { ...store.offer, products: store.offer.products.map(product => ({ ...product, permittedPurchaseModes: ['one_time'] })) },
+    purchase: { ...store.purchase, taxBasis: 'tax_exclusive', taxExclusive } } as unknown as typeof store;
+  const address = { subdivisionCode: 'NY', line1: '1 Example Lane', city: 'Example City', postalCode: '10001' };
+  const reviews: Array<Record<string, unknown>> = [], orders: Array<Record<string, unknown>> = [];
+  const price = { line_key: 'line-1', price_entry_id: addressId, price_list_id: profileId, unit_price_minor: 1000 };
+  /** The answer of the real host. There is no tax adapter to ask, so the test adds the tax of the complete address. */
+  const answer = async (payload: Record<string, unknown>, taxMinor?: number) => {
+    const snapshot = await executeUsExclusiveQuote({ bindings: {} as never, db: { query: async () => ({ rows: [price] }) } as never, config,
+      cart: payload.cart as never, products: config.offer.products, payload, actor: { customerRef: null }, requestIdentity: 'a'.repeat(64), atTime: new Date().toISOString() });
+    if (taxMinor !== undefined) {
+      const { quote } = snapshot;
+      Object.assign(quote, { taxTotal: { ...quote.taxTotal, amountMinor: taxMinor }, totalGross: { ...quote.totalGross, amountMinor: quote.totalGross.amountMinor + taxMinor },
+        context: { ...quote.context, taxCalculationId: addressId, subdivisionCode: address.subdivisionCode } });
+    }
+    return createNativeQuoteService({} as never, {} as never).public({ snapshot, request: { promoCodes: [] }, token: null, terms: undefined,
+      projection: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor), termsRevision: config.legal.revision, locale } as never);
+  };
+  // The page ends before its globals go, so no timer of its review stays behind.
+  const disposers: Array<() => void> = [];
+  t.after(() => { for (const dispose of disposers) dispose(); });
+  install(t, {
+    'offer.validate': async (input: Record<string, unknown>) => {
+      reviews.push(input);
+      const { subdivisionCode: _state, ...rest } = input;
+      const complete = Object.entries(address).every(([name, value]) => input[name] === value);
+      try {
+        return Response.json({ ok: true, value: { ...await (complete ? answer(rest, 80) : answer(input)), checkoutScope: 'c'.repeat(64) } });
+      } catch { return Response.json({ ok: false, code: 'starter_quote_unavailable' }); }
+    },
+    'checkout.create': async (input: Record<string, unknown>) => { orders.push(input); return Response.json({ ok: false, code: 'starter_example_refused' }); },
+  });
+  const tab = new Map<string, string>();
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: { getItem: (key: string) => tab.get(key) ?? null,
+    setItem: (key: string, value: string) => { tab.set(key, value); }, removeItem: (key: string) => { tab.delete(key); } } });
+  const { checkoutPage } = await import('../client/pages/checkout.ts');
+  const page = show(checkoutPage(pageContext({ config, locale, key: 'checkout', onDispose: run => { disposers.push(run); } })));
+  const type = async (name: string, value: string) => {
+    const control = page.all().find(node => node.tagName === 'INPUT' && node.name === name)!;
+    control.value = value;
+    control.fire('input');
+    control.fire('change');
+    await settle();
+  };
+  const shown = (attribute: string) => page.all().filter(node => node.hasAttribute(attribute)).length;
+  await settle();
+  for (const [name, value] of Object.entries({ firstName: 'Example', lastName: 'Buyer', email: 'buyer@example.test', phone: '2125550101' })) await type(name, value);
+  for (const [name, value] of Object.entries(address)) {
+    assert.deepEqual([shown('data-tax-pending-address'), shown('data-quote-tax')], [1, 0], `before ${name}`);
+    await type(name, value);
+    assert.equal(reviews.at(-1)![name], value);
+  }
+  assert.partialDeepStrictEqual(reviews.at(-1), address);
+  assert.deepEqual([shown('data-tax-pending-address'), shown('data-quote-tax')], [0, 1], 'the complete address has its tax');
+  const consent = page.all().find(node => node.name === 'termsAccepted')!;
+  consent.checked = true;
+  consent.fire('change');
+  formOf(page, copy[locale].placeOrder).fire('submit');
+  await settle();
+  assert.equal(orders.length, 1);
+  assert.partialDeepStrictEqual(orders[0], address);
+});
