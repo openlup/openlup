@@ -189,6 +189,7 @@ export function RefundForm({ orderId, returnId, locale, disabled = false, onDone
     setBusy(false);
     const answer = result.ok && isOperationValue('operator.refundCheck', result.value) ? result.value.status : undefined;
     setStatus(answer === undefined ? (pl ? 'Nie udało się sprawdzić wyniku. Spróbuj ponownie.' : 'Could not check the outcome. Try again.')
+      : answer === 'refused' ? (pl ? 'Zwrot nie doszedł do skutku. Kwota jest znów wolna i możesz zacząć od nowa.' : 'That refund did not go through. The amount is free again and you can start over.')
       : answer ? outcomes[answer] : (pl ? 'Nie ma otwartego zwrotu.' : 'No refund is open.'));
     await onDone();
     if (mounted.current) await load();

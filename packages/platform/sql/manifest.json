@@ -1237,10 +1237,10 @@
       },
       {
         "file": "db/platform/migrations/20261219231826_operator_order_refunds.sql",
-        "sha256": "b251f088bc587551fb7abbe5aff392d4928f32754b1b34092899a4bc806f6eec"
+        "sha256": "96886ecf603b7dd3b9658e6d99375da869510321d10d226afef7965c289bbb40"
       }
     ],
-    "objectInventorySha256": "9cdd68f1b706dc131c26c5f5c758d9b659bc212ad82cc50092f91560841d716d",
+    "objectInventorySha256": "e4ce4dfc27524152e8f0d2cdbe41b081af160b6efe3a367f5397769f6f59f0b9",
     "qualified": {
       "baseline": {
         "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2501,15 +2501,15 @@
         },
         {
           "file": "db/platform/migrations/20261219231826_operator_order_refunds.sql",
-          "sha256": "b251f088bc587551fb7abbe5aff392d4928f32754b1b34092899a4bc806f6eec"
+          "sha256": "96886ecf603b7dd3b9658e6d99375da869510321d10d226afef7965c289bbb40"
         }
       ],
       "objectInventorySha256": {
         "bootstrapMigrator": {
-          "withRestore": "d7f9d81f76f3e358356c99050f9850460a341ba7a140e9c18b5d14f348ce1f06"
+          "withRestore": "02ddf5f4c88f72338c83a98ce15db6015e69f3cf6d4a14558b40df0b7bcb46f0"
         },
         "separateMigrator": {
-          "withRestore": "c3b964a12f08817615c5ff8b2e286fb82ff8f2e588c81dc3fe1c9c300cdc5b72"
+          "withRestore": "f160edb2ae5aa901b9bc86e0e220c65da6455003a38ca24815df13ada46b40a2"
         }
       }
     },
@@ -3765,12 +3765,12 @@
         },
         {
           "file": "db/platform/migrations/20261219231826_operator_order_refunds.sql",
-          "sha256": "b251f088bc587551fb7abbe5aff392d4928f32754b1b34092899a4bc806f6eec"
+          "sha256": "96886ecf603b7dd3b9658e6d99375da869510321d10d226afef7965c289bbb40"
         }
       ],
       "objectInventorySha256": {
-        "installerManaged": "beb433638a54e5868337b7a77485f279f8c5fe5ba06fe07fb5bae5b0ed95cc32",
-        "operatorProvisioned": "10225495a91ba5a933a75bc5479fbdb09a89e14bf07c143fe1867ca164d0c0e8"
+        "installerManaged": "c9d6f4b1e3d3c45e127925711bdf2789d4653cf1cc8fbee3e051e41159a58da2",
+        "operatorProvisioned": "765bad88235f80419e937a29d6cba61a0b81a9a17ae78be7363a3a0df3dea89f"
       }
     }
   },
@@ -5318,7 +5318,7 @@
     {
       "file": "20261219231826_operator_order_refunds.sql",
       "source": "db/platform/migrations/20261219231826_operator_order_refunds.sql",
-      "sha256": "b251f088bc587551fb7abbe5aff392d4928f32754b1b34092899a4bc806f6eec"
+      "sha256": "96886ecf603b7dd3b9658e6d99375da869510321d10d226afef7965c289bbb40"
     },
     {
       "file": "q2_00000000000000_platform_baseline.sql",

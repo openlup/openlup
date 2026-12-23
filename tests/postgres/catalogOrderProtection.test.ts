@@ -17,7 +17,7 @@ import { addBundle, addProduct, editableCart } from "../../examples/neutral-stor
 import { emptyCart } from "../../examples/neutral-store/shared/offer.ts";
 import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
 import { createNativeRenewalCodec, createPostgresPurchaseRenewalWriter, createPostgresRenewalStore, createPostgresSubscriptionCommandStore } from "@openlup/platform/subscriptions";
-import { createPostgresCommercePriceAuthorityReadPort } from "@openlup/platform/commerce/server/postgres";
+import { createPostgresCommercePriceAuthorityReadPort, createPostgresCommerceReconciliationReadPort } from "@openlup/platform/commerce/server/postgres";
 import { canonicalCatalogPriceSetupCommand, createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore } from "@openlup/platform/pricing";
 import type { CatalogFactsProvenance } from "@openlup/platform/pricing/contracts";
 import type { NativeCheckoutDraftRequest } from "@openlup/platform/commerce/server/native-checkout";
@@ -686,6 +686,9 @@ it("sends one card refund for two clicks and opens prices after its signed event
     expect(await refunds.refund(rest)).toMatchObject({ ok: true, replayed: true, value: { status: "settled" } });
     expect(sends).toHaveLength(2);
     expect(await refunds.preview({ orderId })).toMatchObject({ value: { blocked: "refunded", refundedMinor: 1050 } });
+    expect((await createPostgresCommerceReconciliationReadPort(f.owner, { installation: "fixture",
+      provider: stripePaymentCapabilities.providerKind, account: "acct_fixture", mode: "test" }).read([orderId])).rows)
+      .toMatchObject([{ evidencedRefundMinor: "1050", allocationStatus: "complete", refundAllocations: [{ amountMinor: "1000" }, { amountMinor: "50" }] }]);
     await assertReadyOrder();
     await probePriceWrites(false);
     await edit(async db => {
@@ -777,6 +780,28 @@ it("refunds a return after a changed amount and after a released attempt, still 
     expect(await refunds.preview({ orderId, returnRef })).toMatchObject({ value: { blocked: "refunded" } });
     await assertReadyOrder();
   });
+});
+
+it("keeps prices open after a full refund of an activated acquisition subscription", async () => {
+  const row = await promotion(f.owner, v2("example:refund-activation", await fromYesterday(f.owner)));
+  const selected = f.pricing.selectAcquisitionTerms([row], await clock(f.owner), "ZZ", fixturePolicy)!;
+  const order = await startPurchase(f, { mode: "subscription", discount: row.id, terms: { ...selected.terms } });
+  await order.activate();
+  await assertReadyOrder();
+  await edit(async db => {
+    await db.query("SET LOCAL session_replication_role='replica'");
+    await db.query("UPDATE public.commerce_orders SET status='refunded' WHERE id=$1", [order.id]);
+    await evaluateEdited(db, claimRefusal);
+  });
+  const refunds = composeOrderRefunds(f.runtime);
+  const preview = await refunds.preview({ orderId: order.id });
+  if (!preview.ok || !preview.value.offer) throw new Error("no offer");
+  const { target, amountMinor, refundedMinor } = preview.value.offer;
+  expect(await refunds.refund({ orderId: order.id, target, confirmed: { amountMinor, refundedMinor }, commandKey: randomUUID() }))
+    .toMatchObject({ ok: true, value: { status: "settled" } });
+  expect(await val(f.owner, "SELECT status AS value FROM public.commerce_orders WHERE id=$1", [order.id])).toBe("refunded");
+  await assertReadyOrder();
+  await probePriceWrites(false);
 });
 
 it("keeps prices open after a card refund of an order with a discount code", async () => {

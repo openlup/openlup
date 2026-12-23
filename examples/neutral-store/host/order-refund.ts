@@ -65,6 +65,8 @@ export function composeOrderRefunds(pool: Pool, rail?: RefundRail) {
       : (row.observed ?? 0) > settled ? (!exclusive ? 'observed' : taxItems ? 'tax_items_observed' : 'tax_provider_observed')
       : row.status === 'refunded' ? (settled === row.total ? 'refunded' : 'review')
       : row.intent_status !== 'settled' || !['paid', 'fulfillment_pending', 'fulfilled'].includes(row.status) ? 'unpaid'
+      // Signed evidence that was not applied, such as a dispute, comes before any advice to refund elsewhere.
+      : !row.group_open && row.balance?.status === 'payment_review' ? 'review'
       : simulated && (row.renewal || exclusive) ? (row.renewal ? 'renewal_simulator' : 'tax_simulator')
       : row.renewal ? 'renewal' : exclusive ? (taxItems ? 'tax_items' : 'tax_provider')
       : !simulated && (!sends || row.channel_key !== rail?.provider) ? 'provider'

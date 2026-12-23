@@ -3482,8 +3482,9 @@ For capture-time qualification, supply `client.ownAccountRef` from the verified
 installed credential account and record that same reference in the local qualification.
 Importing creates no I/O or default binding. The adapter advertises the host
 currency list as a frozen copy; the frozen exported descriptor keeps an empty list.
-Account-specific readiness remains pending TEST verification. Exact absence,
-refund creation and split authorization/capture are unsupported. Cancellation
+Account-specific readiness remains pending TEST verification. Refund creation is
+enabled only when the injected client has `createRefund` and `listRefunds`. Exact
+absence and split authorization/capture are unsupported. Cancellation
 is enabled only when the injected client supplies it. See the
 [A2 ledger](https://github.com/openlup/openlup/blob/main/docs/platform/plans/oss-a2-payment-adapters.md) for the current
 preview boundary and the host's responsibilities.

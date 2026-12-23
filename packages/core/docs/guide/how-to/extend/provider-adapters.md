@@ -139,7 +139,8 @@ card/wallet flow. Construction performs no provider I/O.
 
 The adapter copies and freezes your currency list; the exported descriptor's
 list is empty. Cancellation is available only when your client implements it.
-Exact absence, refund creation and separate authorization/capture are
+Refund creation is available only when your client has `createRefund` and
+`listRefunds`. Exact absence of a payment and separate authorization/capture are
 unavailable. Establish account-specific readiness before live use.
 
 For portable PostgreSQL, the 0.42.0 source example

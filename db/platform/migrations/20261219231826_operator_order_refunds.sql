@@ -1237,6 +1237,81 @@ BEGIN
 END;
 $$;
 
+-- A refunded acquisition order keeps the terms it was sold with. The function
+-- above still refuses a refund without the store's own proof.
+CREATE OR REPLACE FUNCTION public.catalog_price_setup_assert_order_guards(p_at timestamptz) RETURNS void
+ LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  o record;
+  acquisition jsonb;
+BEGIN
+  IF p_at IS NULL THEN RAISE EXCEPTION 'catalog_price_setup_native_order_admission_unverified' USING ERRCODE = '55000'; END IF;
+  FOR o IN
+    WITH candidates AS MATERIALIZED (
+      SELECT id, metadata, created_at, status, paid_at, subscription_cycle_id, catalog_acceptance,
+        renewal_operation_id, recreated_from_order_id, recovery_root_order_id
+      FROM public.commerce_orders WHERE created_at >= p_at - interval '24 hours' AND created_at <= p_at
+        AND status IN ('paid','fulfillment_pending','fulfilled','refunded')
+    ), claim_rows AS (
+      SELECT c.id, c.adjustment_id, c.order_id, c.client_id, c.promotion_id, c.definition_fingerprint, c.amount_off_minor,
+        c.status, c.reserved_at, c.redeemed_at, c.released_at, c.release_reason, count(e.claim_id) AS event_count,
+        count(*) FILTER (WHERE e.transition = 'reserved' AND e.event_key = 'reserved:' || candidate.id::text
+          AND e.occurred_at = candidate.created_at) AS reserved_count,
+        count(*) FILTER (WHERE e.transition = 'redeemed' AND e.event_key = 'redeemed:paid') AS redeemed_count
+      FROM candidates candidate JOIN public.commerce_promotion_claims c ON c.order_id = candidate.id
+      LEFT JOIN public.commerce_promotion_claim_events e ON e.claim_id = c.id
+      GROUP BY c.id
+    ), claims AS (
+      SELECT order_id, jsonb_agg(to_jsonb(claim_rows)) AS data FROM claim_rows GROUP BY order_id
+    ), truth_rows AS (
+      SELECT i.order_id, t.id, t.source_event_id, t.event_fingerprint, t.ingest_idempotency_key,
+        t.settlement_intent_id, t.settlement_transition_id, t.state, t.outcome, t.amount_minor, t.currency_code,
+        t.source_evidence, t.review_required_at, t.occurred_at, t.settled_at
+      FROM candidates candidate JOIN public.commerce_settlement_intents i ON i.order_id = candidate.id
+      JOIN public.payment_truth_events t ON t.settlement_intent_id = i.id
+      WHERE i.channel_key = 'sandbox' AND i.status = 'settled'
+    ), truth AS (
+      SELECT order_id, jsonb_agg(to_jsonb(truth_rows) - 'order_id') AS data FROM truth_rows GROUP BY order_id
+    )
+    SELECT candidate.*, COALESCE(claims.data,'[]'::jsonb) AS claims, COALESCE(truth.data,'[]'::jsonb) AS truth,
+      candidate.metadata#>'{quoteSnapshot,quote,context}' AS context
+    FROM candidates candidate LEFT JOIN claims ON claims.order_id = candidate.id LEFT JOIN truth ON truth.order_id = candidate.id
+  LOOP
+    PERFORM public.catalog_price_setup_order_policy_pair(o.metadata);
+    acquisition := NULL;
+    IF isfinite(o.paid_at) AND o.subscription_cycle_id IS NOT NULL
+      AND o.catalog_acceptance IS NULL AND o.renewal_operation_id IS NULL
+      AND o.recreated_from_order_id IS NULL AND o.recovery_root_order_id IS NULL
+      AND o.context->>'mode' = 'subscription'
+      AND o.context#>>'{pricingPolicy,promotionEngineVersion}' = 'promotion-engine.v2'
+      AND o.context->>'acquisitionCapability' = 'subscription-acquisition.v1'
+      AND jsonb_typeof(o.context->'acquisitionTerms') = 'object'
+      AND o.metadata#>>'{catalogAdmissionSubmit,acceptanceTokenDigest}' ~ '^[0-9a-f]{64}$'
+      AND jsonb_array_length(o.claims) > 0 AND jsonb_array_length(o.truth) > 0
+    THEN
+      BEGIN
+        acquisition := public.catalog_price_setup_acquisition_terms(o.created_at);
+      EXCEPTION WHEN SQLSTATE '22023' OR SQLSTATE '55000' THEN
+        IF NOT ((SQLSTATE = '22023' AND SQLERRM = 'acquisition_terms_invalid')
+          OR (SQLSTATE = '55000' AND SQLERRM IN ('acquisition_terms_ambiguous','acquisition_terms_not_effective')))
+        THEN RAISE; END IF;
+      END;
+    END IF;
+    IF o.renewal_operation_id IS NOT NULL THEN
+      IF o.claims='[]'::jsonb AND public.catalog_price_setup_renewal_verified(o.id) THEN CONTINUE; END IF;
+    ELSIF public.catalog_price_setup_order_protection_verified(o.id, o.claims, o.truth, acquisition) THEN CONTINUE;
+    END IF;
+    IF jsonb_array_length(o.claims) > 0 THEN
+      RAISE EXCEPTION 'catalog_price_setup_native_order_claim_guard_unverified' USING ERRCODE = '55000';
+    END IF;
+    IF o.context#>>'{pricingPolicy,promotionEngineVersion}' = 'promotion-engine.v2' THEN
+      RAISE EXCEPTION 'catalog_price_setup_native_order_guard_unverified' USING ERRCODE = '55000';
+    END IF;
+    RAISE EXCEPTION 'catalog_price_setup_native_order_admission_unverified' USING ERRCODE = '55000';
+  END LOOP;
+END;
+$$;
+
 REVOKE ALL ON TABLE public.payment_simulator_refunds FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.payment_order_refund_positions_after(uuid,jsonb,jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.payment_order_refund_preview(uuid,jsonb) FROM PUBLIC;
