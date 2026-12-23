@@ -21,7 +21,7 @@ import type { CheckoutContinuationText } from './checkout-flow.ts';
 export { captureCompletionEntry };
 
 /** The localized line each storefront state anchor shows. */
-export { checkoutStateCopy } from './limits.ts';
+export { checkoutStateCopy, paymentConfirmingCopy } from './limits.ts';
 export { quoteStateAnchors } from './checkout-flow.ts';
 
 /** A starter buyer text of the flow (`CheckoutContinuationText`), with its request-limit wait filled in. */
