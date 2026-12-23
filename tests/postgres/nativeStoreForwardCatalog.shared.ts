@@ -924,6 +924,9 @@ function previewCatalogQuery(catalog: string, fields: PreviewCatalogField[]): st
   });
   if (catalog === "pg_class") overlays.push(`'relname', COALESCE(${previewToastName("a.id")}, x.relname::text)`);
   if (catalog === "pg_trigger") overlays.push(`'tgname', COALESCE(${previewRiName("a.id")}, x.tgname::text)`);
+  // PostgreSQL 16.16 stores a version marker of its own on every column.
+  if (catalog === "pg_attribute") overlays.push(`'attoptions', (SELECT array_agg(o.opt ORDER BY o.at)
+    FROM unnest(x.attoptions) WITH ORDINALITY o(opt, at) WHERE o.opt !~ '^pg_attver=[0-9]+$')`);
   // Keep $2 typed even for catalogs with no owner or ACL references.
   return `SELECT '${catalog}' AS kind, ${name} AS name,
     (to_jsonb(x) - ARRAY[${denied.map(key => `'${key}'`).join(", ")}])
