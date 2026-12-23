@@ -10,6 +10,7 @@ import { pendingBindings } from '../host/bindings.ts';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { build as viteBuild, createServer as createViteServer } from 'vite';
 import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
@@ -21,6 +22,7 @@ import { configurations, defaultConfigurationId } from '../owned/store.config.ts
 import { isConfiguredLocale } from '../shared/locales.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import { market } from '../owned/market.config.ts';
+import { demoConfigurations, selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { evaluateOffer } from '../shared/offer.ts';
 import { buildSsrOffersBySku } from '../host/server.ts';
 import { productPath, routes } from '../shared/routes.ts';
@@ -165,6 +167,7 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
       config.offer.minUnits,
       config.subscriptionOffers.classic.checkoutMinimumBaseUnits ?? config.subscriptionOffers.classic.minimumBaseUnits,
     );
+    let quotedModes = 0;
     const expectedOffers = product.permittedPurchaseModes.map(mode => {
       const minQty = 'minQuantity' in product && typeof product.minQuantity === 'number' ? product.minQuantity : 1;
       const qty = Math.max(minQty, mode === 'subscription' ? subMin : config.offer.minUnits);
@@ -173,6 +176,7 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
         cadenceDays: mode === 'subscription' ? config.offer.defaultCadenceDays : null,
         lines: [{ sku: product.sku, quantity: qty }],
       }, config.offer.products);
+      if (evaluated.ok) quotedModes++;
       const unitMinor = evaluated.ok ? evaluated.quote.lines[0]!.unitMinor : product.unitPrice.amountMinor;
       const price = formatDecimalAmount(toDisplayAmount(unitMinor, config.market.currency));
       return {
@@ -188,7 +192,9 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
         ...(mode === 'subscription' ? { recurringPrice: price, billingDurationDays: config.offer.defaultCadenceDays } : {}),
       };
     });
-    if (product.permittedPurchaseModes.includes('subscription') && config.offer.subscriptionDiscountBps > 0) {
+    // An owner's product rules can refuse one mode at its minimum; the shipped demo must quote both.
+    if (isDeepStrictEqual(config, demoConfigurations[config.id])) assert.equal(quotedModes, 2);
+    if (quotedModes === 2 && config.offer.subscriptionDiscountBps > 0) {
       const oneTime = expectedOffers.find(o => o.mode === 'one_time');
       const subscription = expectedOffers.find(o => o.mode === 'subscription');
       assert.ok(oneTime && subscription && oneTime.price !== subscription.price, 'subscription offer reflects discount');
@@ -358,7 +364,7 @@ test('React CheckoutView SSR respects catalogueUnavailable, refusal rendering, a
     const { CheckoutView } = await vite.ssrLoadModule('/src/checkout.tsx') as {
       CheckoutView: (props: Record<string, unknown>) => React.ReactElement;
     };
-    const cfg = configurations[defaultConfigurationId] ?? Object.values(configurations)[0]!;
+    const cfg = selectDemoConfiguration();
     const locale = cfg.market.defaultLocale;
     const store = structuredClone(cfg);
     store.purchase.deliveryAlignment = 'auto_align';
