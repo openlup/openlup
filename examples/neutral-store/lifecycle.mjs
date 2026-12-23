@@ -313,8 +313,8 @@ function assertProjectFolder(project, recorded) {
   // The advised command acts on this project only, also when another store now uses the old directory of a moved one.
   throw refusal('starter_runtime_project_other_store', '/installation', `${observed} Nothing was changed.`,
     'One Compose project holds the containers and the data of one store directory.',
-    `${observed} If you did not expect that, check COMPOSE_PROJECT_NAME: a value exported in the shell wins over \`.env\`. Give each store its own name.`
-      + (recorded ? ' If this directory is a copy for a new store, also remove `.context/compose-project` here.' : '')
+    `${observed} If you did not expect that, check COMPOSE_PROJECT_NAME: a value exported in the shell wins over \`.env\`. If this directory is a copy for a new store, give it a new name in \`.env\``
+      + (recorded ? ' and remove `.context/compose-project` here.' : '.')
       + ` If this directory should continue that store, stop its containers with \`docker compose --project-name ${project} down\`. That keeps the data.`,
     'Repeat the command.');
 }

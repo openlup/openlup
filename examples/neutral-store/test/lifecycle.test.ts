@@ -1627,6 +1627,7 @@ test('up, down, operator and sign-in-code refuse a Compose project that another 
       const answer = result.stderr + result.stdout;
       assert.ok(answer.includes(other) && answer.includes('COMPOSE_PROJECT_NAME') && answer.includes('store-a'), answer);
       assert.ok(answer.includes('docker compose --project-name store-a down'), answer);
+      assert.ok(answer.includes('a new name in `.env`'), answer);
       assert.equal(answer.includes('.context/compose-project'), recorded);
       assert.equal(existsSync(record), recorded);
     }
