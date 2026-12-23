@@ -8,7 +8,7 @@ more orders. All of them need tax-inclusive prices and complete, matching
 payment records:
 
 - one-time purchases made with purchase selection version 2 and paid through the
-  sandbox, without a discount code
+  sandbox, with or without a discount code
 - new subscriptions paid through the sandbox, without a first-subscription
   offer, discount, box or purchase selection
 - one-time purchases without a purchase selection or discount code, paid in a
@@ -25,7 +25,8 @@ example:
 
 - every order paid through a live provider. This check does not accept live
   payments.
-- paid one-time orders with a discount code
+- paid one-time orders with a discount code that do not use purchase selection
+  version 2
 - purchase selection version 2 orders paid in a provider's test mode and not
   refunded
 - new subscriptions paid through a provider, also in test mode

@@ -12,8 +12,9 @@ promotion, a whole percentage from 1 to 99 off the whole one-time order, no
 combination with other promotions, no eligibility rules, a total use limit, no
 limit per customer and `promotion-engine.v1`. Other existing codes are refused.
 
-A paid order with a discount code can block price changes for up to 24 hours,
-because the price check cannot verify it yet. Plan price changes around it.
+In a store without purchase selection version 2, a paid order with a discount
+code blocks price changes for 24 hours, because the price check cannot verify it
+yet. Plan price changes around it.
 
 The checkout can also show what the same items cost as a one-time purchase.
 
