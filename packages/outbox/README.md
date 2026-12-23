@@ -2,6 +2,14 @@
 
 The durable event rail of OpenLup, the open-source AI commerce engine. `@openlup/outbox` lets your Node.js application enqueue an event in the same PostgreSQL transaction as the change that caused it, then dispatch it at least once to typed handlers, with retry, snooze, discard, pruning and lease-bound scheduled jobs. Use it with `@openlup/core` alone or underneath `@openlup/platform`. Your application owns database transactions, credentials, drivers and handler idempotency.
 
+**Building a new store? Start here.** Do not assemble the store from the packages. From an empty folder, run:
+
+```sh
+npx @openlup/platform create my-store
+```
+
+It creates a working store with shop, guest checkout, subscriptions, customer panel and operator panel, then prints the command that starts it. Payments and email are simulated until you connect providers. Needs Node 24, npm, Git, tar and, to run the store, Docker. See [Customize the starter store](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/docs/guide/how-to/build/customize-the-starter.md).
+
 [![Node >=24](https://img.shields.io/badge/node-%3E%3D24-339933)](https://nodejs.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6)](https://www.typescriptlang.org)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/outbox/LICENSE)

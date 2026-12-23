@@ -15,6 +15,7 @@ import { copy } from '../owned/copy.ts';
 import { market } from '../owned/market.config.ts';
 import { configurations } from '../owned/store.config.ts';
 import { routes } from '../shared/routes.ts';
+import { fillBuyer } from './buyer.ts';
 
 const markup = `<!doctype html><html><head><meta charset="utf-8"><style>
   body { margin: 0; font: 16px sans-serif; } .box { display: block; width: 120px; height: 40px; margin: 4px; }
@@ -462,10 +463,9 @@ test.describe('page handle: the starter checkout page', () => {
     await page.getByRole('button', { name: t.addBox, exact: true }).click();
     await page.getByRole('button', { name: t.checkout, exact: true }).click();
     const email = `page-handle-${randomUUID()}@example.test`;
-    const quoted = page.waitForResponse(row => row.url().endsWith('/api/actions/offer.validate') && row.request().postDataJSON().email === email);
-    const field = page.getByLabel(t.email, { exact: true });
-    await field.fill(email);
-    await field.blur();
+    const quoted = page.waitForResponse(row => row.url().endsWith('/api/actions/offer.validate') && row.request().postDataJSON().email === email
+      && Boolean(row.request().postDataJSON().postalCode));
+    await fillBuyer(page, email);
     await (await quoted).finished();
     await expect(page.getByRole('complementary', { name: t.boxSummary })).toBeVisible();
     await page.getByLabel(t.termsAccept).check();

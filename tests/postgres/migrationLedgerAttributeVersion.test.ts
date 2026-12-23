@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createPostgresMigrationRunner } from "@openlup/platform/migrations";
 import { imageReference, readCiImage } from "../../scripts/ci-image-pull.mjs";
 import { disposableLabelArgs } from "../../scripts/disposable-docker.mjs";
+import { collectCatalogue } from "../../scripts/managed-restore-catalog.mjs";
 import {
   closePostgres, defaultPostgresImage, dockerAvailable, postgresSetupTimeoutMs,
   postgresTeardownTimeoutMs, runPostgresContainer, waitForPostgresTcpReady,
@@ -89,6 +90,25 @@ describe.each(postgresImages)("migration ledger on PostgreSQL $version", ({ vers
       attoptions: marker ? [expect.stringMatching(/^pg_attver=[0-9]+$/u)] : null, attfdwoptions: null,
     })));
     await assertReplay(pool);
+  });
+
+  // The managed restore tool admits PostgreSQL 17 only.
+  if (version === "17.12") it("restore parity ignores the version marker and keeps real column options", { timeout: 30_000, retry: 0 }, async () => {
+    const rows = async (sql: string) => (await pool.query({ text: sql, rowMode: "array" })).rows.map(([row]) => JSON.parse(row));
+    const session = { rows, value: async (sql: string) => (await rows(sql))[0] };
+    const columns = async (schema: string) => (await collectCatalogue(session, [schema])).objects
+      .filter(({ key }: { key: string[] }) => key[0] === "column").map(({ definition }: { definition: unknown }) => definition);
+    for (const schema of ["restore_source", "restore_target"]) {
+      await pool.query(`CREATE SCHEMA ${schema}`);
+      await pool.query(`CREATE TABLE ${schema}.item (id integer, label text)`);
+      await pool.query(`ALTER TABLE ${schema}.item ALTER COLUMN label SET (n_distinct = 5)`);
+    }
+    const markers = (await pool.query(`SELECT DISTINCT attoptions[1] AS marker FROM pg_catalog.pg_attribute
+      WHERE attname='id' AND attrelid IN ('restore_source.item'::regclass, 'restore_target.item'::regclass)`)).rows;
+    expect(markers).toHaveLength(2);
+    const source = await columns("restore_source");
+    expect(source).toEqual([expect.objectContaining({ options: null }), expect.objectContaining({ options: ["n_distinct=5"] })]);
+    expect(await columns("restore_target")).toEqual(source);
   });
 
   it("refuses a foreign option, including alongside an existing version marker", { timeout: 30_000, retry: 0 }, async () => {
