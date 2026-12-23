@@ -55,7 +55,7 @@ operator on every page. Send an optional `scope` with `kind` (order, customer
 or subscription) and UUID `id`. For one refund case, send the order scope
 and the exact `reference` from `operator.returnInspect` (`review.finance.reference`).
 The queue matches both before pagination. Pass the returned `next` as `after`
-with the same scope, reference and cutoff. The default limit is 25 and the maximum is 50.
+unchanged, with the same scope, reference and cutoff. The default limit is 25 and the maximum is 50.
 The live queue sorts by the effective deadline (`dueAt`) to the millisecond,
 then by case reference. It uses the current assignment deadline, including
 any extension, or the source target when the case has no assignment.
@@ -86,8 +86,16 @@ Choose **Overdue only** to show work due through the time of the first
 read on your device. Each page keeps the same inclusive `dueThrough` cutoff
 until refresh. The source time and age at read describe the current evidence.
 They never prove resolution. Refresh from the start after an update, a
-changed roster or a handoff. A failed secondary read can prevent safe
-pagination. Restore access and refresh before assigning work.
+changed roster or a handoff.
+
+If ownership cannot be read, for example because the assignment migration is
+missing or the duty lead is no longer an active administrator, the list still
+opens and pages. Every case then shows **Ownership unknown**, and the queue
+sorts by the source target. `next` carries `order: "source"`, so later pages
+keep that order even when ownership is readable again. In this state **Overdue
+only** and a cursor from the earlier deadline order return
+`support_queue_unavailable`. Clear the filter and refresh from the start. Restore
+access and refresh before assigning work.
 
 An empty list does not prove shipment or settlement. Open **Orders** to
 inspect a missing shipment. Open **Returns** to check a request and its
