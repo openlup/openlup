@@ -35,7 +35,9 @@ const refused = (code: string) => ({ ok: false as const, code });
 // Its subscription would then wait for a delivery that can never happen.
 async function preparedForSubscription(db: Pick<PoolClient, 'query'>, shipmentRef: string) {
   const { rowCount } = await db.query(`SELECT 1 FROM public.fulfillment_shipments s JOIN public.commerce_orders o ON o.id=s.order_id
-    WHERE s.id=$1 AND s.port_key=$2 AND o.subscription_cycle_id IS NOT NULL AND s.status<>'cancelled'`, [shipmentRef, manualFulfillmentPort]);
+    WHERE s.id=$1 AND s.port_key=$2 AND s.status<>'cancelled' AND (o.subscription_cycle_id IS NOT NULL
+      -- A paid first order gets its cycle only when its subscription starts, which can fail and be repaired later.
+      OR EXISTS(SELECT FROM public.subscription_activations a WHERE a.order_id=o.id))`, [shipmentRef, manualFulfillmentPort]);
   return Boolean(rowCount);
 }
 
@@ -275,7 +277,7 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
           AND NOT EXISTS(SELECT 1 FROM public.fulfillment_shipments r WHERE r.replaces_shipment_id=s.id) LIMIT 1`, [orderRef]);
       if (parcel) return refused('starter_renewal_hold_parcel_undelivered');
       const { rows } = await db.query(`SELECT id, state, metadata ? 'manualResolution' AS by_operator
-        FROM public.subscription_delivery_alignment_cases WHERE predecessor_order_id=$1 AND shipment_id IS NULL ORDER BY subscription_id`, [orderRef]);
+        FROM public.subscription_delivery_alignment_cases WHERE predecessor_order_id=$1 ORDER BY subscription_id`, [orderRef]);
       const waiting = rows.filter(row => ['protected', 'manual_review'].includes(row.state));
       // Only an earlier release by an operator makes this call a repeat. A delivery or a later paid cycle also ends a wait.
       if (!waiting.length && !rows.some(row => row.state === 'released' && row.by_operator)) return refused('starter_renewal_hold_not_found');

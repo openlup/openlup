@@ -517,7 +517,7 @@ for (const generation of lifecycleProfiles) describe(`operator parcel journeys o
     expect((await h.owner.query('SELECT id FROM public.fulfillment_shipments WHERE order_id=$1', [f.order])).rows).toEqual([]);
     expect((await h.owner.query('SELECT id FROM public.fulfillment_dispatch_refs WHERE order_id=$1', [f.order])).rows).toEqual([]);
   });
-  it.each(['proven', 'unlinked', 'other_cycle', 'unpaid', 'stock_released', 'stock_held', 'stock_short'] as const)('creates the first parcel of a renewal order only on its own cycle and consumed stock: %s', async proof => {
+  it.each(['proven', 'unlinked', 'other_cycle', 'unpaid', 'stock_released', 'stock_held', 'stock_short', 'late_payment'] as const)('creates the first parcel of a renewal order only on its own cycle and paid stock: %s', async proof => {
     const f = await subject(h.owner, false), renewal = await renewalFixture(h.owner), reservation = randomUUID();
     const operation = (linked: boolean) => linked ? renewal.operation : null, fingerprint = "CASE WHEN $3::uuid IS NULL THEN NULL ELSE repeat('a',64) END";
     await h.owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES($1,'3pl',true)", [`f1-${f.order}`]);
@@ -527,15 +527,21 @@ for (const generation of lifecycleProfiles) describe(`operator parcel journeys o
       [f.order, { deliveryContactOverride: contact() }, operation(proof !== 'unlinked'), renewal.order]);
     // The charge of a renewal consumes its stock before any parcel exists.
     await h.owner.query("INSERT INTO public.fulfillment_inventory_reservations(id,renewal_operation_id,operation_fingerprint,source_key,status,terminal_reason,expires_at) VALUES($1,$2,repeat('a',64),$3,$4::text,CASE WHEN $4::text='released' THEN 'refused' END,CASE WHEN $4::text='held' THEN now()+interval '1 day' END)",
-      [reservation, renewal.operation, f.source, proof === 'stock_released' ? 'released' : proof === 'stock_held' ? 'held' : 'consumed']);
+      [reservation, renewal.operation, f.source, proof === 'stock_released' ? 'released' : proof === 'stock_held' ? 'held' : proof === 'late_payment' ? 'committed' : 'consumed']);
     await h.owner.query("INSERT INTO public.fulfillment_inventory_reservation_lines(reservation_id,operation_fingerprint,sku,quantity) VALUES($1,repeat('a',64),$2,$3)", [reservation, f.sku, proof === 'stock_short' ? 1 : 2]);
-    const refusal = { proven: undefined, unlinked: 'order_mode_unproven', other_cycle: 'order_mode_unproven', unpaid: 'subscription_cycle_not_paid',
+    const refusal = { proven: undefined, late_payment: undefined, unlinked: 'order_mode_unproven', other_cycle: 'order_mode_unproven', unpaid: 'subscription_cycle_not_paid',
       stock_released: 'missing_inventory_reservation', stock_held: 'missing_inventory_reservation', stock_short: 'missing_inventory_reservation' }[proof];
     if (refusal) await expect(creation(f)).rejects.toThrow(refusal);
     else {
-      expect(await creation(f)).toMatchObject({ orderId: f.order, replayed: false });
+      const created = await creation(f);
+      expect(created).toMatchObject({ orderId: f.order, replayed: false });
       expect(await creation(f)).toMatchObject({ orderId: f.order, replayed: true });
-      expect((await h.owner.query('SELECT status FROM public.fulfillment_inventory_reservations WHERE id=$1', [reservation])).rows).toEqual([{ status: 'consumed' }]);
+      const status = async () => (await h.owner.query('SELECT status FROM public.fulfillment_inventory_reservations WHERE id=$1', [reservation])).rows[0].status;
+      expect(await status()).toBe(proof === 'late_payment' ? 'committed' : 'consumed');
+      // Stock that a late payment committed again is used once, by its parcel. Stock that the charge consumed is not used again.
+      const { rows: [{ answer }] } = await h.owner.query('SELECT public.fulfillment_consume_parcel_reservations($1,$2) AS answer', [randomUUID(), created.fulfillmentOrderId]);
+      expect(answer.consumedReservationIds).toEqual(proof === 'late_payment' ? [reservation] : []);
+      expect(await status()).toBe('consumed');
     }
     expect((await h.owner.query('SELECT id FROM public.fulfillment_shipments WHERE order_id=$1', [f.order])).rows).toHaveLength(refusal ? 0 : 1);
   });

@@ -1235,7 +1235,7 @@
     },
     {
       "file": "db/platform/migrations/20261219231825_renewal_order_first_parcel.sql",
-      "sha256": "2b6a97aa740be8a9429a17178c01f0ec6756ab81eab95027b290236ccd8acaf2"
+      "sha256": "a8559f5032d1a2d9bf885adbd45cc94a89e2ce54d1b09844614d9cd396b6bb12"
     }
   ],
   "objectInventorySha256": "4cf32de83b6eb4cce1a7f8548ce2a12a4c12c489000b1d0384ea369392de8bb5",
@@ -2499,7 +2499,7 @@
       },
       {
         "file": "db/platform/migrations/20261219231825_renewal_order_first_parcel.sql",
-        "sha256": "2b6a97aa740be8a9429a17178c01f0ec6756ab81eab95027b290236ccd8acaf2"
+        "sha256": "a8559f5032d1a2d9bf885adbd45cc94a89e2ce54d1b09844614d9cd396b6bb12"
       }
     ],
     "objectInventorySha256": {
@@ -3763,7 +3763,7 @@
       },
       {
         "file": "db/platform/migrations/20261219231825_renewal_order_first_parcel.sql",
-        "sha256": "2b6a97aa740be8a9429a17178c01f0ec6756ab81eab95027b290236ccd8acaf2"
+        "sha256": "a8559f5032d1a2d9bf885adbd45cc94a89e2ce54d1b09844614d9cd396b6bb12"
       }
     ],
     "objectInventorySha256": {

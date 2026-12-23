@@ -82,13 +82,14 @@ BEGIN
   RETURN jsonb_build_object('contractVersion','commerce.fulfillment.v0','fulfillmentOrderId',parcel.id,'orderId',parcel.order_id,'status',parcel.status,'replayed',true);
  END IF;
  -- The canonical opener captures only the new parcel's recorded reservation generation.
- -- A paid renewal has already consumed its stock, so its consumed reservation covers the parcel without a second use.
- -- Held renewal stock is not enough: the charge that paid the order consumes it.
+ -- The charge that paid a renewal consumed its stock, so the consumed reservation covers the parcel without a second use.
+ -- A late payment that arrived after the stock was released commits it again, and the parcel then consumes it at handoff.
+ -- Held renewal stock is not enough: no payment has claimed it.
  IF (NOT renewal AND NOT public.fulfillment_parcel_reservations_covered(parcel.id)) OR (renewal AND EXISTS(
   SELECT 1 FROM public.fulfillment_parcel_lines line WHERE line.shipment_id=parcel.id GROUP BY line.sku HAVING sum(line.quantity)>coalesce((
    SELECT sum(rl.quantity) FROM public.fulfillment_inventory_reservations r JOIN public.fulfillment_inventory_reservation_lines rl ON rl.reservation_id=r.id
    WHERE r.renewal_operation_id=purchase.renewal_operation_id AND r.operation_fingerprint=purchase.renewal_operation_fingerprint
-    AND r.status='consumed' AND rl.sku=line.sku),0))) THEN
+    AND r.status IN ('committed','consumed') AND rl.sku=line.sku),0))) THEN
   RAISE EXCEPTION 'commerce_fulfillment_missing_inventory_reservation' USING ERRCODE='22023'; END IF;
  IF destination_v2 THEN
   UPDATE public.fulfillment_shipments SET metadata=jsonb_build_object('actorId',p_actor_id) WHERE id=parcel.id;

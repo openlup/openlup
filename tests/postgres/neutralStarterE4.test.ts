@@ -696,6 +696,19 @@ it('gives an operator both ways out of a renewal held by an order without a parc
     }
     // A delivered order holds nothing, and a parcel on its way is the reason to wait, whatever happened before it.
     expect((await action('operator.releaseRenewalHold', { ...release, orderRef: sent.orderRef })).body.code).toBe('starter_renewal_hold_not_found');
+    // A delivery that could not move the renewal date leaves a wait for the operator.
+    expect((await installer.query(`UPDATE public.subscription_delivery_alignment_cases SET state='manual_review', manual_review_reason='open_dunning'
+      WHERE predecessor_order_id=$1 AND shipment_id=$2`, [sent.orderRef, shipmentRef])).rowCount).toBe(1);
+    expect((await action('operator.releaseRenewalHold', { ...release, orderRef: sent.orderRef })).body).toMatchObject({ ok: true, replayed: false, value: { released: 1 } });
+    // A paid order whose subscription has not started yet becomes the reason to wait as soon as it starts.
+    const pending = await purchase(false, parcelCookie, parcelEmail);
+    await runtime.query("SELECT public.commerce_record_settlement($1,id,'succeeded','late-start') FROM public.commerce_settlement_intents WHERE order_id=$2", [randomUUID(), pending]);
+    expect((await installer.query('SELECT status, subscription_cycle_id FROM public.commerce_orders WHERE id=$1', [pending])).rows).toEqual([{ status: 'paid', subscription_cycle_id: null }]);
+    const first = (await action('operator.prepareShipment', { orderRef: pending, confirmed: true })).body;
+    expect(first.ok).toBe(true);
+    expect((await action('operator.shipment', { orderRef: pending })).body.value.order).toMatchObject({ cancellationScope: null });
+    expect((await action('operator.cancelFulfillment', { shipmentRef: first.value.fulfillmentOrderId, confirmed: true, reason: 'changed plans' })).body.code)
+      .toBe('starter_fulfillment_subscription_parcel');
     for (const orderRef of [unsent.orderRef, early]) {
       expect((await action('operator.prepareShipment', { orderRef, confirmed: true })).body.ok).toBe(true);
       expect((await action('operator.releaseRenewalHold', { ...release, orderRef })).body.code).toBe('starter_renewal_hold_parcel_undelivered');
@@ -784,6 +797,17 @@ it('decides a release and a first parcel of one order in turn, whichever starts 
     expect((await released).body).toMatchObject({ ok: true, value: { released: 1 } });
     expect((await prepared).body).toMatchObject({ ok: true, replayed: false });
     expect(await state(unsent)).toEqual([{ state: 'released' }]);
+
+    // Renewal admission locks the subscription before the order, so a release that waits for the subscription holds no order yet.
+    const queued = await held();
+    await other.query('BEGIN');
+    await other.query(`SELECT 1 FROM public.subscriptions WHERE id IN (SELECT subscription_id
+      FROM public.subscription_delivery_alignment_cases WHERE predecessor_order_id=$1) FOR UPDATE`, [queued]);
+    const last = release(queued);
+    await blockedBy(pid);
+    await other.query('SELECT 1 FROM public.commerce_orders WHERE id=$1 FOR UPDATE NOWAIT', [queued]);
+    await other.query('ROLLBACK');
+    expect((await last).body).toMatchObject({ ok: true, value: { released: 1 } });
   } finally {
     await other.query('ROLLBACK');
     await other.query('SELECT public.subscription_delivery_alignment_set_mode($1)', [mode]);

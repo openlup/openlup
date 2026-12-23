@@ -2662,7 +2662,9 @@ execute `subscription_delivery_alignment_resolve_case`.
 ACL. A renewal order has no order draft, so its mode comes from the renewal
 operation that its order and its cycle both record. The charge of a renewal
 consumes its stock, so the consumed reservation of that operation covers the
-parcel when it holds every line. No stock is used twice. The cycle must still
+parcel when it holds every line. A late payment that arrives after the stock was
+released commits it again; that reservation covers the parcel too, and the
+parcel consumes it at handoff. No stock is used twice. The cycle must still
 be paid. An order that has neither a draft nor that link is still refused.
 
 ## Native offer-policy inputs
