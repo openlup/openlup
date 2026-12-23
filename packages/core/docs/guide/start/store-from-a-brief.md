@@ -73,7 +73,8 @@ The last line gives the address of the store. Add `--json` for a report on stdou
 
 ## Keep the generated files
 
-The command writes `owned/brief.ts` and the images in `public/media/`. Commit them.
+The command writes `owned/brief.ts` and the images in `public/media/`. The first
+start also points `owned/storefront-proof.json` at the new store. Commit them.
 Change the brief and repeat the command instead of editing `owned/brief.ts`.
 `owned/brief-store.ts` turns the brief into the configuration. Edit it for a
 setting that the brief does not have. Before you use the store with customers,

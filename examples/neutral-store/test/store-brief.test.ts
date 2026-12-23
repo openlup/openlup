@@ -163,6 +163,13 @@ test('one command writes the store of a brief, repeats without a change and refu
   assert.deepEqual([after.copy.heroTitle.en, after.offer.shippingMinor], ['A calmer day', 600]);
   assert.deepEqual(readFileSync(join(app, 'public', after.media.hero)), png(5));
   assert.equal(existsSync(join(app, 'public', config.media.hero)), false);
+
+  // Before the database exists every field may change, and the browser proof follows.
+  rmSync(join(app, 'volume'));
+  next.products[0]!.sku = 'MAG-60';
+  assert.equal((await up(next)).status, 0);
+  assert.deepEqual(JSON.parse(readFileSync(join(app, 'owned/storefront-proof.json'), 'utf8')).routes.selectionEntry,
+    { one_time: '/cart?mode=one_time&line=MAG-60%3A1', subscription: '/cart?mode=subscription&line=MAG-60%3A1' });
 });
 
 test('a store in the United States checks ZIP codes and telephone numbers of that country', { skip }, () => {

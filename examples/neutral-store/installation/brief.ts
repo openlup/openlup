@@ -103,10 +103,10 @@ export const brief: StoreBrief | null = ${JSON.stringify(brief, null, 2)};
   // The images come first, so an interrupted run never leaves a store that names a missing image.
   for (const [name, bytes] of images) await write(media(name), bytes);
   await write(file, source);
-  // The browser proof opens the store by its ID and one product, so it follows the first brief.
+  // The browser proof opens the store by its ID and one product, so it follows the brief until the database exists.
   const proofFile = resolve(root, 'owned/storefront-proof.json'), proofText = await readFile(proofFile, 'utf8').catch(() => undefined);
   const proof = proofText === undefined ? undefined : JSON.parse(proofText);
-  if (proof && !proof.configurations?.includes(brief.store.id)) {
+  if (proof && !volume) {
     const entry = (mode: string, sku: string | undefined) => sku && { [mode]: `/cart?${new URLSearchParams({ mode, line: `${sku}:1` })}` };
     const selectionEntry = { ...entry('one_time', brief.products[0]?.sku), ...entry('subscription', brief.products.find(product => product.subscribable)?.sku) };
     await write(proofFile, JSON.stringify({ ...proof, configurations: [brief.store.id], routes: { ...proof.routes, selectionEntry } }, null, 2) + '\n');
