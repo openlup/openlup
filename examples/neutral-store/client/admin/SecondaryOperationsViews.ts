@@ -475,7 +475,7 @@ const backgroundJobs = {
 } as const;
 const backgroundResults = {
   done: ['done', 'wykonane'], partial: ['some items failed', 'część się nie udała'], busy: ['another run was active', 'trwał inny przebieg'],
-  disabled: ['renewals or reminders off', 'odnowienia lub przypomnienia wyłączone'], failed: ['failed', 'błąd'],
+  disabled: ['off', 'wyłączone'], failed: ['failed', 'błąd'],
 } as const;
 
 export function DiagnosticsAndActionsView({
@@ -553,7 +553,7 @@ export function DiagnosticsAndActionsView({
       h('h3', null, pl ? 'Praca w tle' : 'Background work'),
       h('p', null, backgroundStates[diag.backgroundWork.state][pl ? 1 : 0]),
       h('ul', null, diag.backgroundWork.jobs.map(({ job, state, code, finishedAt }) => h('li', { key: job },
-        `${backgroundJobs[job][pl ? 1 : 0]} · ${backgroundResults[state][pl ? 1 : 0]}${code ? ` (${code})` : ''} · ${finishedAt}`)))) : null,
+        `${backgroundJobs[job][pl ? 1 : 0]} · ${job === 'renewal' && state === 'disabled' ? pl ? 'maile wykonane, odnowienia wyłączone' : 'mail done, renewals off' : backgroundResults[state][pl ? 1 : 0]}${code ? ` (${code})` : ''} · ${finishedAt}`)))) : null,
     diag?.access ? h('section', null,
       h('h3', null, pl ? 'Dostęp na zmianie' : 'Shift access'),
       h('p', null, pl ? 'Aktywne konto · ' : 'Active account · ', operator.email && operator.email + ' · ', operator.role, ' · ', operator.principalId, ' · ', diag.checkedAt),
