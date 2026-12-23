@@ -258,6 +258,8 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
         for (const [name, message] of others) test('scaffold preview ' + process.cwd(), () => { throw Object.assign(new Error(message.replaceAll('SPEC_URL', import.meta.url).replaceAll('SPEC_PATH', import.meta.filename)), { name }); });
         test('scaffold preview path', () => { const error = new Error('SIGTERM'); error.stack = error.stack.replaceAll(import.meta.url, import.meta.filename); throw error; });
         test('scaffold preview deadline', { timeout: 50 }, () => new Promise(done => setTimeout(done, 200)));
+        test('scaffold preview value', () => assert.equal(privateDetail, false, 'Owned preview listener stops'));
+        test('scaffold preview match', () => assert.match(privateDetail, /^example$/u, 'Preview proxies the managed operator route'));
       `);
       const run = vi.fn(async (file: string, args: string[], additions?: NodeJS.ProcessEnv) => {
         if (args[0] === 'lifecycle.mjs') {
@@ -283,6 +285,9 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
           ...others.map(([, , message]) => ['browser/dev-loop.proof.ts', `Failure: ${message}`, `${at} line 10`]),
           ['browser/dev-loop.proof.ts', `Failure: Error. ${withheld}`, `${at} line 11`],
           ['browser/dev-loop.proof.ts', 'Failure: The test reached its time limit', `${at} the test at line 12`],
+          // Node gives the values of these checks in fields of their own.
+          ['browser/dev-loop.proof.ts', 'Failure: Owned preview listener stops', `${at} line 13`],
+          ['browser/dev-loop.proof.ts', 'Failure: Preview proxies the managed operator route', `${at} line 14`],
         ]);
         // The scan reads the whole report, so a private value in any part of it withholds all of it.
         for (const part of [title, messages[0]!, withheld, 'OPENLUP_TEST_SCAFFOLD_BROWSER=1'])
