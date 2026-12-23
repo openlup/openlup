@@ -277,21 +277,21 @@ five of them: `customer_self_service_invalid_idempotency_key`,
 | `customer_self_service_invalid_address` | No address was sent, the address is not a delivery address of this customer, or the subscription is not active or paused. | Choose a delivery address of this customer for an active or paused subscription. |
 | `customer_self_service_invalid_bundle` | The bundle edit has no items, or its item lists are malformed. | Send at least one item, and send add-ons as a list. |
 | `customer_self_service_invalid_bundle_line` | A bundle item has no quantity or a quantity below one. | Send a whole quantity of at least one for every item. |
-| `customer_self_service_invalid_composition_constraint` | The bundle edit has no composition constraint, or sends it in a versioned wrapper. | Send the constraint as a plain object without `version` or `data`. |
-| `customer_self_service_invalid_idempotency_key` | The idempotency key is missing or shorter than eight characters. | Send a unique key of at least eight characters. |
+| `customer_self_service_invalid_composition_constraint` | The bundle edit has no composition constraint, sends one that is not an object, or sends it in a versioned wrapper. | Send the constraint as a plain object without `version` or `data`. |
+| `customer_self_service_invalid_idempotency_key` | The idempotency key is missing, or shorter than eight characters without surrounding spaces. | Send a unique key of at least eight characters. |
 | `customer_self_service_invalid_order_now` | The subscription is not active or has no next cycle to bring forward. | Reload the subscription and offer only the actions its state allows. |
-| `customer_self_service_invalid_pause_request_clock` | The request time is not usable, or a newer pause change already exists. | Reload the subscription and send the change again with the current time. |
+| `customer_self_service_invalid_pause_request_clock` | The request time is not a finite date, or the subscription was paused, resumed, cancelled, reactivated or given a new pause date after it. | Reload the subscription. If the change still applies, send it again with the current time. |
 | `customer_self_service_invalid_pause_resume_mode` | The pause date edit does not say whether to set or extend the date, or its request time is empty. | Send the mode `set` or `extend` and the current time as the request time. |
 | `customer_self_service_invalid_pause_resume_preset` | Setting a date needs a supported pause length, and extending a date does not accept one. | To set the date, send `2_weeks`, `1_month` or `2_months` as `pausePreset`. To extend it, leave `pausePreset` out. |
 | `customer_self_service_invalid_pause_resume_requires_dated` | Only a pause that already has an end date can be extended. | Set an end date for this pause instead. |
 | `customer_self_service_invalid_pause_resume_requires_indefinite` | An end date can be set only on a pause without one. | Extend the existing end date instead. |
 | `customer_self_service_invalid_pause_resume_status` | The subscription is not paused. | Reload the subscription and offer only the actions its state allows. |
-| `customer_self_service_invalid_pause_resume_window` | The subscription has no current pause, a newer pause replaced it, or the request time is before the pause began. | Reload the subscription and edit its current pause with the current time. |
-| `customer_self_service_invalid_portion_mode` | The portion mode is unknown. | Send `full` or `topper`. |
+| `customer_self_service_invalid_pause_resume_window` | The subscription has no current pause, a newer change replaced it, or the request time is before the pause began. | Reload the subscription and edit its current pause with the current time. |
+| `customer_self_service_invalid_portion_mode` | The portion mode is missing or unknown. | Send `full` or `topper`. |
 | `customer_self_service_invalid_quote_preview_prune_limit` | The clean-up limit for old quotes is out of range. | Set a limit from 1 to 10000. |
 | `customer_self_service_invalid_quote_preview_retention` | The retention period for old quotes is missing or negative. | Set a retention period of zero or more. |
 | `customer_self_service_invalid_recipe_qty` | An item has no quantity or a quantity below one. | Send a whole quantity of at least one for every item. |
-| `customer_self_service_invalid_recipe_set` | The edit has no items, its item lists are malformed, or its plan length is not positive. | Send at least one item and, for a package edit, a positive number of plan days. |
+| `customer_self_service_invalid_recipe_set` | The edit has no items, its item lists are malformed, or its plan length is missing or not positive. | Send at least one item and, for a package edit, a positive number of plan days. |
 | `customer_self_service_invalid_skip` | The subscription is not active or has no next cycle to skip. | Reload the subscription and offer only the actions its state allows. |
 | `customer_self_service_invalid_slide` | The new date is missing or outside the allowed range, or the subscription is not active. | Reload the subscription. If it is active, choose a date from 3 to 60 days after the request. |
 | `customer_self_service_invalid_transition` | The subscription's state does not allow the action, or the pause length is unknown. | Reload the subscription, offer only the actions its state allows, and send a supported pause length. |
@@ -303,10 +303,10 @@ five of them: `customer_self_service_invalid_idempotency_key`,
 | `customer_self_service_payment_method_not_chargeable` | The subscription has no payment method that can be charged for renewals. | Ask the customer to add or replace the payment method, then resume. |
 | `customer_self_service_quote_already_used` | Another request already used this quote. | Request a new quote for the edit and submit that one. |
 | `customer_self_service_quote_drift` | The edit differs from what the accepted quote covers. | Request a new quote for the edit and submit that one. |
-| `customer_self_service_quote_expired` | The quote expired. | Request a new quote for the edit and submit that one. |
-| `customer_self_service_quote_not_accepted` | The edit has no valid accepted quote. | Request a quote, let the customer accept it, and send its hash as `acceptedQuoteHash`. |
+| `customer_self_service_quote_expired` | The quote expired, or was recorded without an expiry time in the future. | Request a new quote for the edit and submit that one. |
+| `customer_self_service_quote_not_accepted` | The edit has no valid quote hash, or no recorded quote matches the subscription, action, hash and version. | Request a quote, let the customer accept it, and send its hash as `acceptedQuoteHash`. |
 | `customer_self_service_recipe_total_mismatch` | The new mix changes the total number of units. | Keep the current total, or use an action that changes the package size. |
-| `customer_self_service_stale_edit` | The subscription changed after the customer opened it, or the edit names no version. | Reload the subscription, send its current version as `expectedTemplateVersion`, and request a new quote. |
+| `customer_self_service_stale_edit` | The subscription changed after the customer opened it, or the edit names no valid version. | Reload the subscription, send its current version as `expectedTemplateVersion`, and request a new quote. |
 | `customer_self_service_unsupported_action` | The managed SQL no longer accepts this action name. | Use `update_plan_length` or `update_package_template`. |
 <!-- /generated:refusal-codes-managed-sql -->
 
