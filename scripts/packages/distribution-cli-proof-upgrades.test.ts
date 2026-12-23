@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { env } from "node:process";
 import ts from "typescript";
 import { resolveNpmCli } from "../local-toolchain.mjs";
+import { provesPublishedDevLoop } from "./exact-set-qualification.mjs";
 import { targetRenewalEnablementEntry } from "./distribution-cli-proof/starter-reconcile.ts";
 import { reminderInstallationTest, starterDisplayFiles, starterLifecycle, starterSettingsHost } from "./distribution-cli-proof.ts";
 
@@ -73,6 +74,11 @@ function sharedCandidateSeed(): CandidatePackSeed {
     throw error;
   }
 }
+it.each([
+  ["1.1.0", "darwin", false], ["1.9.0", "darwin", false], ["1.10.0", "darwin", true], ["2.0.0", "darwin", true], ["1.1.0", "linux", true],
+] as const)("skips only the published dev loop that misses edits on macOS: %s on %s", (release, platform, proven) => {
+  expect(provesPublishedDevLoop(release, platform)).toBe(proven);
+});
 it.each([false, true])("runs retained unpublished candidates and detects a newly required owned file: %s", async missing => {
   const root = mkdtempSync(join(tmpdir(), "upgrade-pair-unit-"));
   const failures: unknown[] = [];
@@ -158,7 +164,13 @@ ${renewalEntry}        ...Object.fromEntries(${JSON.stringify(starterKeys)}.map(
     const qualificationStarted = performance.now();
     const result = qualify();
     process.stdout.write(`Retained candidate ${missing} qualification child ${Math.round(performance.now() - qualificationStarted)} ms\n`);
-    expect(existsSync(receipt), result.stderr).toBe(true); const evidence = JSON.parse(readFileSync(receipt, "utf8")); expect(result.status, result.stderr).toBe(missing ? 1 : 0);
+    expect(existsSync(receipt), result.stderr).toBe(true); const evidence = JSON.parse(readFileSync(receipt, "utf8"));
+    // Every early failure also exits 1, so name the failed command and require the expected refusal before reading the evidence.
+    const failed = evidence.upgrade.checks.filter((check: { result: string }) => check.result !== "PASS").map(({ command }: { command: string[] }) => command.join(" "));
+    const diagnosis = `Qualification child exit ${result.status ?? result.signal ?? result.error?.message}; failed command: ${failed.join(", ") || "none"}\n${result.stderr.slice(-8_000)}`;
+    expect(failed, diagnosis).toEqual(missing ? ["npm test"] : []);
+    if (missing) expect(result.stderr, diagnosis).toMatch(/ENOENT[^\n]*owned\/new\.mjs/u);
+    expect(result.status, diagnosis).toBe(missing ? 1 : 0);
     expect(evidence).toMatchObject({ mode: "candidate", verificationSource: "candidate, local digest-verified", result: missing ? "FAIL" : "PASS", upgrade: { result: missing ? "FAIL" : "PASS" } });
     const smokes = evidence.upgrade.checks.filter(({ command }: { command: string[] }) =>
       command[0]?.endsWith("/node_modules/.bin/openlup") && command.includes("check") && command[1] === "settings");
