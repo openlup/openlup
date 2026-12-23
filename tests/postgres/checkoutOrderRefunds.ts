@@ -303,7 +303,7 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
   });
 
   it("refunds mixed items with their tax, and repeats only a tax reversal that failed", async () => {
-    await taxedPurchase(getEnv(), {}, async ({ orderId, total, refunds, sends, tax, deliver, posting, record, sale }) => {
+    await taxedPurchase(getEnv(), {}, async ({ orderId, total, refunds, untaxed, sends, tax, deliver, posting, record, sale }) => {
       const units = { kind: "lines", lines: [{ sourceOrdinal: 2, quantity: 1 }] } as const;
       const part = { orderId, target: units, confirmed: { amountMinor: 537, refundedMinor: 0 }, commandKey: randomUUID() };
       expect(await refunds.preview({ orderId })).toMatchObject({ value: { blocked: "tax_sale", offer: null } });
@@ -317,6 +317,7 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
       tax.reply = "refused";
       expect(await deliver()).toMatchObject({ status: 503 });
       expect(await refunds.preview({ orderId })).toMatchObject({ value: { blocked: "tax_correction", refundedMinor: 537, offer: null } });
+      expect(await untaxed.preview({ orderId })).toMatchObject({ value: { blocked: "tax_correction", offer: null } });
       expect(await posting.postUnposted()).toMatchObject({ corrected: 0, uncorrected: [{ orderRef: orderId, reason: "tax_correction_pending" }] });
       expect(await refunds.refund({ ...part, confirmed: { amountMinor: 536, refundedMinor: 537 }, commandKey: randomUUID() }))
         .toEqual({ ok: false, code: "order_refund_review_required" });
@@ -906,7 +907,7 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
 async function taxedPurchase(env: UsMixedInstallation, options: { plain?: boolean }, work: (shop: {
   orderId: string; total: number; sends: string[]; provider: { early: boolean };
   tax: { reply: "ok" | "lost" | "refused"; calls: TaxReverseRequestV1[]; reversed: Map<string, string> };
-  refunds: ReturnType<typeof composeOrderRefunds>; posting: ReturnType<typeof createTaxPosting>;
+  refunds: ReturnType<typeof composeOrderRefunds>; /** The same store without its tax connection. */ untaxed: ReturnType<typeof composeOrderRefunds>; posting: ReturnType<typeof createTaxPosting>;
   deliver: () => Promise<{ status: number }>; record: () => Promise<unknown>; sale: () => Promise<unknown>;
 }) => Promise<void>) {
   const provider = stripePaymentCapabilities.providerKind;
@@ -948,6 +949,7 @@ async function taxedPurchase(env: UsMixedInstallation, options: { plain?: boolea
   posting = createTaxPosting({ pool: env.runtime as Parameters<typeof createTaxPosting>[0]["pool"], taxLifecycle, includeSubscriptions: true });
   await work({ orderId, total, sends, provider: state, tax, deliver, posting,
     refunds: composeOrderRefunds(env.runtime as Parameters<typeof composeOrderRefunds>[0], { provider, mode: "test", adapter }, posting),
+    untaxed: composeOrderRefunds(env.runtime as Parameters<typeof composeOrderRefunds>[0], { provider, mode: "test", adapter }),
     sale: async () => (await env.runtime.query("SELECT public.tax_transaction_read($1) AS sale", [orderId])).rows[0].sale,
     async record() {
       if (!options.plain) return recordPostedPositions(env, orderId);

@@ -39,6 +39,7 @@ const orderSql = `SELECT o.id,o.status,o.currency_code,o.total_amount_minor::flo
     o.renewal_operation_id IS NOT NULL AS renewal, o.subscription_cycle_id IS NOT NULL AS subscription,
     i.channel_key, i.status AS intent_status, (public.payment_refund_readback(i.id)->>'refundCents')::float8 AS observed, public.payment_order_refund_balance(o.id) AS balance,
     i.id AS intent_id, public.payment_order_refund_tax(o.id) AS tax,
+    public.payment_order_refund_corrections(o.id)<>'[]'::jsonb AS correction_due,
     coalesce(public.payment_order_refunds(o.id),'[]'::jsonb) AS refunds,
     EXISTS (SELECT FROM public.subscription_purchase_group_links(o.id,NULL) g WHERE g.status<>'active') AS group_open,
     ARRAY(SELECT jsonb_build_object('sourceOrdinal',l.ordinal,'sku',s.sku,'title',s.title,'paidQuantity',l.paid,
@@ -81,7 +82,8 @@ export function composeOrderRefunds(pool: Pool, rail?: RefundRail, taxPosting?: 
       : row.metadata?.source === 'admin_manual_refund' ? 'recorded'
       // The provider confirmed money that no store refund explains.
       : (row.observed ?? 0) > settled ? (!exclusive ? 'observed' : taxItems ? 'tax_items_observed' : 'tax_provider_observed')
-      : tax?.state === 'correction_pending' ? 'tax_correction'
+      // A refund that the store sent stays here until its tax is reversed, also while the tax connection is missing.
+      : row.correction_due ? 'tax_correction' : row.tax?.state === 'correction_pending' ? 'tax_items_observed'
       : row.status === 'refunded' ? (settled === row.total ? 'refunded' : 'review')
       : row.intent_status !== 'settled' || !['paid', 'fulfillment_pending', 'fulfilled'].includes(row.status) ? 'unpaid'
       // Signed evidence that was not applied, such as a dispute, comes before any advice to refund elsewhere.
