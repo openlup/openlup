@@ -27,9 +27,9 @@ export function readProviderSettings<Name extends string>(
   const values = {} as Record<Name, string>;
   for (const setting of Object.keys(rules) as Name[]) {
     const { valid, cause, fix, optional } = rules[setting];
-    if (settings[setting] === undefined && optional) continue;
     const value = settings[setting] ?? "";
-    if (value === "" || !valid(value)) problems.push({ setting, observed: value === "" ? "missing" : "malformed", cause, fix });
+    if (settings[setting] === undefined && optional) continue;
+    if (value === "" || typeof value !== "string" || !valid(value)) problems.push({ setting, observed: value === "" ? "missing" : "malformed", cause, fix });
     values[setting] = value;
   }
   if (problems.length > 0) throw new ProviderSettingsError(problems);

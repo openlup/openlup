@@ -22,7 +22,7 @@ export function createResendTransport(input: {
 /** One plain ASCII address. Encoded and other reserved domain labels are refused, because a wrong one cannot be told apart safely. */
 const mailbox = (value: string) => value.length <= 254
   && /^(?=[^@]{1,64}@)[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:(?!..--)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{1,63}$/u.test(value);
-const mailboxCause = "Test mode sends real email, so it needs one plain address here, without a domain label that has hyphens in positions 3 and 4, such as an encoded international name.";
+const mailboxCause = "Test mode sends real email, so it needs one plain ASCII address here. Its last domain label has letters only, and no label has hyphens in positions 3 and 4, as encoded international names do.";
 
 /**
  * Ready sender for a store's test mode. It reaches one approved mailbox and nobody else.
@@ -52,8 +52,8 @@ function testSender(approved: string | null, request: typeof fetch | undefined):
     providerKind: "resend",
     async sendTest(callerMessage, callerDecision) {
       // The caller still owns both objects. Check and send one copy, so that no later change can reach the request.
-      const { from, to, subject, html, text, replyTo, idempotencyKey, attachments, signal } = callerMessage;
-      const message: EmailMessage = { from, to, subject, html,
+      const { from, to, subject, html, text, replyTo, idempotencyKey, attachments, signal }: Partial<EmailMessage> = callerMessage ?? {};
+      const message = { from, to, subject, html,
         ...(text === undefined ? {} : { text }), ...(replyTo === undefined ? {} : { replyTo }),
         ...(idempotencyKey === undefined ? {} : { idempotencyKey }), ...(signal === undefined ? {} : { signal }),
         ...(attachments ? { attachments: attachments.map(({ filename, content }) => ({ filename, content })) } : {}) };
@@ -67,7 +67,7 @@ function testSender(approved: string | null, request: typeof fetch | undefined):
         providerKind: "resend",
         policy: () => permitted ? decision : { mode: "blocked", reason: "test_recipient_refused" },
         send: (checked, context) => postResendEmail(checked, context, "openlup_environment", request ?? fetch, context.credential),
-      }).send(message);
+      }).send(message as EmailMessage);
     },
   };
 }

@@ -50,6 +50,12 @@ describe("the ready test sender", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it("refuses a missing message", async () => {
+    const request = accepted();
+    expect((await createTestEmailSender({ settings, fetch: request }).sendTest(null as never, decision)).outcome.ok).toBe(false);
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it("sends the request key of a message that computes it", async () => {
     const request = accepted();
     class Keyed { from = message.from; to = message.to; subject = message.subject; html = message.html; get idempotencyKey() { return "computed-key"; } }
@@ -134,6 +140,9 @@ describe("the ready test sender", () => {
       expect(refusal({ OPENLUP_EMAIL_FROM: address, OPENLUP_EMAIL_TEST_RECIPIENT: address }).problems).toMatchObject([
         { setting: "OPENLUP_EMAIL_FROM", observed: "malformed" }, { setting: "OPENLUP_EMAIL_TEST_RECIPIENT", observed: "malformed" }]);
     }
+    const untyped = refusal({ OPENLUP_EMAIL_FROM: "bad", OPENLUP_EMAIL_API_KEY: 42 as never });
+    expect(untyped.problems).toMatchObject([{ setting: "OPENLUP_EMAIL_FROM" }, { setting: "OPENLUP_EMAIL_API_KEY", observed: "malformed" }]);
+    expect(refusal({ OPENLUP_EMAIL_TEST_RECIPIENT: "qa@example.t3st" }).message).toContain("letters only");
     expect(refusal({ OPENLUP_EMAIL_MODE: "" }).problems).toMatchObject([{ setting: "OPENLUP_EMAIL_MODE", observed: "missing" }]);
     expect(refusal({ OPENLUP_EMAIL_MODE: "tset" }).problems).toMatchObject([{ setting: "OPENLUP_EMAIL_MODE", observed: "malformed" }]);
   });
