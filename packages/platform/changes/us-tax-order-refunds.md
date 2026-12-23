@@ -8,6 +8,10 @@
   host that reverses separately added sales tax after the refund settles.
   Without it, a refund of such an order is refused before the provider is called.
 
+- Send an unconfirmed tax reversal again under the same `reversalRef`. A custom
+  tax adapter must accept each reference only once, also when an operator
+  repeats the reviewed procedure.
+
 Migration: Apply `20261219231828_us_tax_order_refunds.sql` before updating the
 host. Without a tax adapter that supports the reversal, these orders keep the
 reviewed procedure.

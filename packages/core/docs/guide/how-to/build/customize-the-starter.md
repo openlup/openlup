@@ -4,7 +4,8 @@ Requires starter 1.4.0 or later; check `.starter-origin.json`.
 
 Change the starter's identity, presentation and offer rules in your application.
 Start with owned configuration and fragments. Own the client when the change
-reaches a page's structure or workflow.
+reaches a page's structure or workflow. To create a new store from a description,
+[start it from a brief](../../start/store-from-a-brief.md).
 
 ## Prepare the application
 
@@ -290,11 +291,85 @@ docker run --rm --network none \
 The command archives only the stale lock. Retry `./lifecycle up` for the same
 project, configuration, port, and volume. PostgreSQL replays its own recovery.
 
+## Choose the store mode
+
+Set `mode` in each configuration in `owned/store.config.ts`:
+
+| `mode` | Use it for | Database marker |
+| --- | --- | --- |
+| `demo` | A local demonstration with fictional data | One demo marker, shared by all demo configurations |
+| `test_store` | A separate store that takes no real payment | One marker for each configuration ID |
+| `live` | Not available in this version. Startup refuses with `store_live_not_available`. | None |
+
+A [store from a brief](../../start/store-from-a-brief.md) has its own marker in
+both modes. That marker also carries a digest of the products, prices, stock,
+plans and market, so such a store never shares a database.
+
+The marker is the comment of the database. Only the local installer writes it,
+when it creates the database. The host, the scheduled commands, the operator
+commands, connected settings and the installer compare it with the configuration
+before any other database statement. A difference stops the command with
+`store_marker_missing` or `store_mode_mismatch`. Use the database that belongs to
+the configuration. Do not edit the comment, and do not change `mode` to match a
+database.
+
+A demo database cannot become a test store. After a change from `demo` to
+`test_store`, start under a separate Compose project name, or
+[reset the disposable demo](#reset-an-interrupted-first-install). A restored
+database keeps its comment only with `pg_restore --create`, which uses the original
+database name. After any other restore the store refuses the database.
+
+In a `test_store`:
+
+- Each page and each e-mail starts with "Test store. No real payment is taken."
+  in the language of the page or message. Each response asks search engines not
+  to index it. A page without an explicit `<body>` tag is refused.
+- The payment simulator is the only payment method. An adapter in
+  `ownedPaymentAdapters` or `providerBindings.paymentAdapter`, or
+  `paymentRailMode: 'live'`, is refused with `payment_test_key_required`. The same
+  rule applies to `mode: 'demo'`.
+- `publicOrigin` needs HTTPS unless it is a loopback address.
+  `purchase.taxExclusive.mode` must be `test`.
+- `features.acquisition` must be `false`, because the fictional address list
+  belongs to a demo.
+- `./lifecycle proof postgres` creates its own database. It refuses
+  `--database-url` and `--target-url`. `./lifecycle browser` works only with
+  `demo` configurations.
+
+A local `test_store` from `./lifecycle up` is disposable. It uses the same seed
+as the demo, and its stock rows still use the `starter-demo:` source key.
+
+These checks prevent mistakes. They are not a security boundary against someone
+who can edit the application, own the database or change the process environment.
+These routes stay unchecked:
+
+- `npm run settings`, the packaged `openlup` command, with an address that you type
+- a host that you write around `composeNativeBindings` or `createApplication`
+- a payment adapter that such code passes directly to `composeNativeBindings` or
+  `runScheduledRenewal`
+
+With `npm run dev` and an owned client, the client's own development server sends
+the pages. The host cannot add the sign there.
+
+### Keep a store from an earlier release
+
+A configuration with `legal.demoOnly: true` and no `mode` keeps working. The host
+and the scheduled, operator and settings commands print one line that starts with
+`warning:` when the database has no marker, or when the store mounts a payment
+adapter. With `./lifecycle up`, read it in the log of the application container.
+The store is warned, not protected.
+
+Set `mode: 'demo'` and remove `legal.demoOnly` only when the local installer
+created the database and no payment adapter is mounted. The checks are then
+strict. This version has no supported move for other stores. A configuration
+with both fields is refused.
+
 ## Reset an interrupted first install
 
 An interruption after database creation but before its demonstration marker is
 written leaves an unmarked database. Startup refuses with
-`starter_seed_demonstration_database_required` rather than adopting it.
+`starter_seed_demonstration_database_required` rather than adopting it. For a
+`test_store` the code is `store_marker_missing`.
 From its application directory, set `PROJECT` to the exact name selected for
 the failed startup. Read the project record if it exists. The example uses
 the default name. Substitute the name selected for a custom project.
@@ -395,7 +470,9 @@ A fresh marked demo passes Publish readiness when both jobs provide current
 evidence. A price refusal on a retained demo can mask a sweep or watchdog
 refusal. Recheck after repairing the price list.
 
-For an unmarked installation, the owner can register the non-human watchdog
+This recipe is for a configuration from an earlier release, with
+`legal.demoOnly: true`. A configuration with `mode` does not start on an unmarked
+database. For an unmarked installation, the owner can register the non-human watchdog
 principal from the installed starter using the authenticated installer
 `psql` connection. Set `configuration` to the owned configuration ID.
 
@@ -730,8 +807,22 @@ binding and review paid history and outstanding deliveries as described
 under [Control modes](../../concepts/subscriptions.md#control-modes).
 Removing the configuration field leaves the database mode unchanged.
 
+Automatic alignment holds a renewal until the last paid order has a
+delivered parcel. The store must therefore be able to record parcels. The
+local installer adds a manual port, `starter-manual`, to
+`public.fulfillment_ports` on every start and reports `manualFulfillmentPort`
+in the progress output. It never enables a port that an operator turned off.
+In **Orders**, choose **Prepare the first parcel**, then record the label,
+the handoff and the delivery. No carrier is contacted. If the order will
+never be sent, choose **Release renewal** once the renewal is due and waits,
+and record the reason. The next
+renewal then charges the customer. In a database that the local installer
+does not manage, register the port of your own fulfillment before you select
+`auto_align`.
+
 When the requirement is set, the native storefront lists recurring offers
-only while the database reports `auto_align`. A subscription-only store
+only while the database reports `auto_align` and has a fulfillment port that
+accepts parcels. A subscription-only store
 can have an empty catalogue. The account and existing payment routes remain
 available. If the catalogue read fails, reload the page after restoring the
 connection. Buyers can remove unavailable items or explicitly choose another
@@ -739,7 +830,8 @@ eligible mode. [Update an owned client](own-the-client.md#keep-a-mode-per-cart-l
 before enabling this requirement.
 
 The native host checks the mode at quote time and again for a new order,
-holding the control row through draft commit. A missing row or another mode
+holding the control row through draft commit. A missing row, another mode or
+a store without a port that accepts parcels
 returns `purchase_mode_unavailable`, even if the cart still displays the offer.
 Verify the database and request a fresh quote before retrying. One-time carts
 and existing orders can continue. This check covers admission only. A later
@@ -1440,8 +1532,8 @@ creates the session. On an initialized demo, use an existing administrator or
 the [invitation recovery procedure](../../concepts/identity.md#first-administrator-bootstrap).
 
 Run the selected apply command below with the same `--configuration` as the
-running host when using a nondefault configuration. Apply checks the demo marker
-before requesting a challenge. Enter the email for the active administrator
+running host when using a nondefault configuration. Apply checks that the database
+belongs to the configuration before requesting a challenge. Enter the email for the active administrator
 account or its current invitation. After requesting a token, read it in a
 separate private terminal from the same directory:
 

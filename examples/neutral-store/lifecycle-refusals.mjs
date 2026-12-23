@@ -1,5 +1,5 @@
 import { buildGuidance, infrastructure, rulesRecheck, up } from './installation/refusals.ts';
-import { hostPortFix, ownedClientImportGuidance, ownedClientImportRefusalCode, unusedSeamGuidance } from './shared/refusals.ts';
+import { briefGuidance, hostPortFix, ownedClientImportGuidance, ownedClientImportRefusalCode, storeGuidance, unusedSeamGuidance } from './shared/refusals.ts';
 import { seedPhysicalGuidance } from './shared/seed-physical.ts';
 
 const retryBrowser = 'Run `./lifecycle browser` again.';
@@ -83,7 +83,7 @@ const applyRefusals = {
   OPENLUP_E_CATALOGUE_CONFIRMATION_INVALID: ['The terminal did not receive the required confirmation.', 'Approval requires explicit confirmation of the displayed proposal.', 'Review the displayed proposal and type approve only if you intend it.', 'Rerun in an interactive terminal and check that the review prompt appears.'],
   starter_catalogue_sign_in_incomplete: ['The sign-in prompt closed before receiving input.', 'The command needs an operator email and token.', 'Restart catalogue apply in an interactive terminal and complete operator sign-in.', 'Check the private mailbox for the latest token.'],
   OPENLUP_E_CATALOGUE_APPLY_UNAVAILABLE: ['The starter operation is unavailable.', infrastructure.cause, 'Check the running demo, installed packages and migrations, connection and TLS, and scoped routine access.', applyAgain],
-  starter_seed_demonstration_database_required: ['The database or configuration did not match the marked demo.', 'Apply requires an admitted demonstration store.', 'Select the intended marked demo. Use the normal human operator workflow for another store.'],
+  starter_seed_demonstration_database_required: ['The database or configuration did not match the running store.', 'Apply requires the database that the local installer marked for this configuration.', 'Use the database that belongs to this configuration. Use the normal human operator workflow for another store.'],
   starter_auth_invalid: ['The sign-in token was refused.', 'The token may be expired, used or invalid.', 'Request a fresh challenge and enter the newest unused token within ten minutes.', 'Recheck by signing in.'],
   operator_required: ['The administrator session could not be verified for this run.', 'Apply requires an active human administrator and a consistent identity.', 'Have an active human store administrator sign in and review the saved proposal.'],
   starter_same_origin_required: ['The host refused the request origin.', 'Catalogue requests must use the configured origin.', 'Use the origin of the running starter for the selected configuration and rerun.'],
@@ -253,6 +253,8 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     recheck: 'Run `npm run proof:postgres` again.',
   },
   starter_storefront_surface_client_mismatch: browser('Align the surface route, host.client.paths and host.surfaceClients.'),
+  ...storeGuidance,
+  ...briefGuidance,
   starter_configuration_invalid: checkConfig,
   starter_configuration_unknown: { fix: 'Select an ID exported by owned/store.config.ts.', recheck: up },
   starter_customer_session_binding_required: { fix: 'Restore the native customer session binding for the starter runtime.', recheck: up },

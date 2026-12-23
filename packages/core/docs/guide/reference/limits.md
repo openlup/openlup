@@ -116,7 +116,7 @@ capability declaration does not activate an adapter or install an execution path
 | Webhook intake for a polling-only provider | `unsupported` in phase `verify` | Schedule reconciliation through the declared page port instead; see [intake](../how-to/build/fulfillment.md#bind-provider-intake-and-reconciliation). |
 | Infer provider absence from an empty collection | Missing matches remain `unknown` with `local_missing`; the reference adapter declares no authoritative exact-absence capability | Inspect provider records through an authorized operator path; retain uncertainty until verified evidence can be reconciled. |
 | Automatically heal human holds, terminal provider exceptions or evidence without usable chronology | Only a proven machine exception hold with newer eligible evidence can heal automatically | Review and resolve the hold through authorized host operations; [intake](../how-to/build/fulfillment.md#bind-provider-intake-and-reconciliation) preserves those boundaries. |
-| Native commerce reads without recorded destination or line snapshots | `native_fulfillment_destination_unavailable` or `native_fulfillment_line_snapshot_unavailable` | Inspect the recorded order and destination through authorized host operations; do not infer missing historical facts. See [operator reads](../how-to/build/fulfillment.md#bind-operator-commands-and-reads). |
+| Native commerce reads without recorded destination or line snapshots | `native_fulfillment_destination_unavailable` or `native_fulfillment_line_snapshot_unavailable` | Inspect the recorded order and destination through authorized host operations; do not infer missing historical facts. A renewal order records no line snapshot by design; its reads name products from the catalogue. See [operator reads](../how-to/build/fulfillment.md#bind-operator-commands-and-reads). |
 | Replaying incomplete webhook tracking after polling enriched its transport metadata | Retained nullable carrier/service values can replace the polling-enriched reference values | Supply consistent admitted transport evidence or normalize it in the adapter; inspect and reconcile the reference through authorized host operations. Arrival and stock receipts retain their own replay fences. |
 
 Offline fulfilment adapter certification uses honestly built data fixtures and
@@ -217,7 +217,10 @@ In the tables, “—” means the boundary has no dedicated refusal code.
 | Seed without the installed bootstrap | Seeding stops before application startup. | `starter_installation_binding_required` |
 | Seed through a runtime login or role | Seeding stops rather than writing through the runtime identity. | `starter_seed_runtime_role_forbidden` |
 | Seed through a different install identity | Both the login and current role must match the install identity. | `starter_seed_install_role_required` |
-| Seed an unmarked database | The demonstration marker is required; the bootstrap also refuses a pre-existing unmarked database. | `starter_seed_demonstration_database_required` |
+| Seed an unmarked database | The marker of the configuration is required; the bootstrap also refuses a pre-existing unmarked database. | `starter_seed_demonstration_database_required` for a demo, `store_marker_missing` for a test store |
+| Use one database for a demo and a test store | Each [store mode](../how-to/build/customize-the-starter.md#choose-the-store-mode) has its own database. | `store_mode_mismatch` |
+| Run a live store | `mode: 'live'` is reserved. | `store_live_not_available` |
+| Mount a payment adapter in a store with `mode` | The host cannot see which key the adapter holds. Use the payment simulator. | `payment_test_key_required` |
 | Keep demonstration sessions across a restart | Sessions live in the current process, have a bounded lifetime and disappear on restart. Issuance stops when the session store is full. | `starter_session_capacity_exceeded` at capacity |
 | Call an unbound operation | A missing host binding refuses. Customer and operator admission may refuse first. | `host_binding_required`; `customer_session_required` or `operator_required` before admission |
 

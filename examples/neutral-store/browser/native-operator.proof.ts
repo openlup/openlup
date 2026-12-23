@@ -16,6 +16,7 @@ import { createPostgresPlatformJobRunLedger } from '@openlup/platform/job-ledger
 import { createPostgresOperatorIdentityStore } from '@openlup/platform/identity';
 import { catalogueWatchdogPrincipalId, startCatalogueReadinessJobs } from '../host/catalogue-readiness-jobs.ts';
 import { starterCatalogue } from '../host/editor-catalogue.ts';
+import { demonstrationMarker } from '../host/demonstration-marker.ts';
 import { createPrivateCapture } from '../host/private-capture.ts';
 import { prepareRuntimeHandoff } from '../host/runtime-database.ts';
 import { runScheduledCare } from '../host/scheduled-renewal.ts';
@@ -339,6 +340,7 @@ async function isolatePublicationFixture(selected: PublicationFixture) {
     // Earlier browser journeys create settled orders, and this proof changes demo prices and job controls.
     await admin.query(`CREATE DATABASE ${database} TEMPLATE catalogue_browser_template`);
     created = true;
+    await admin.query(`COMMENT ON DATABASE ${database} IS '${demonstrationMarker}'`);
     const probe = createServer().listen(0, '127.0.0.1');
     await once(probe, 'listening');
     const { port } = probe.address() as { port: number };

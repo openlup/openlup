@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { agentsFileCap, assertCatalogueRecipeReachability, catalogueRecipeLinks, assertCompiledFences, assertDocumentationContract, assertGuideContract, assertPackageDocumentation, assertPublishableReadmeContent, assertRefusalCodeReachability, declaredSymbolMaturities, listOpenRefusalTypes, planPackageDocumentationUpdates, providerSpecificKeys, README_MAX_BYTES, refusalTypeSuffixes, renderGeneratedRegion, syncGeneratedRegions } from "../scripts/documentation-contract.ts";
 import { assertRequiredStarter, requiredStarterReleaseViolations } from "../scripts/documentation-guide-content.ts";
+import { readManagedSqlRefusals, renderManagedSqlRefusals } from "../scripts/documentation-managed-sql-refusals.ts";
 
 const roots: string[] = [];
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -1317,7 +1318,7 @@ describe("generated reference regions", () => {
   const repositoryRoot = resolve(packageRoot, "../..");
   // These parse every published API report; coverage instrumentation makes that slow on hosted runners.
   const realRepositoryTimeout = 120_000;
-  it.each(referenceRegions)("renders %s against the real repository without throwing", (name) => {
+  it.each([...referenceRegions, "refusal-codes-managed-sql"])("renders %s against the real repository without throwing", (name) => {
     const body = renderGeneratedRegion(name, repositoryRoot)!;
     expect(body).toBeTypeOf("string");
     expect(body.endsWith("\n")).toBe(true);
@@ -1346,6 +1347,30 @@ describe("generated reference regions", () => {
       if (pkg === "platform") expect(body).toMatch(/[1-9]\d* subpaths omitted because their names are provider-specific/);
     }
   }, realRepositoryTimeout);
+
+  it("lists every managed SQL code and refuses a code without a text or a text without a code", () => {
+    const codes = readManagedSqlRefusals(repositoryRoot);
+    expect(codes).toContain("invalid_pause_request_clock");
+    expect(codes).toContain("invalid_pause_resume_window");
+    const rows = renderGeneratedRegion("refusal-codes-managed-sql", repositoryRoot)!.trimEnd().split("\n").slice(2);
+    expect(rows.map((row) => /^\| `customer_self_service_([a-z0-9_]+)` \| [^|]+ \| [^|]+ \|$/.exec(row)?.[1])).toEqual(codes);
+    expect(() => renderManagedSqlRefusals([...codes, "new_code"])).toThrow("missing [new_code]");
+    expect(() => renderManagedSqlRefusals(codes.slice(1))).toThrow(`unused [${codes[0]}]`);
+  });
+
+  it("reads a managed SQL code from the message, an argument or USING MESSAGE", () => {
+    const root = mkdtempSync(join(tmpdir(), "core-managed-refusals-"));
+    roots.push(root);
+    mkdirSync(join(root, "supabase/migrations"), { recursive: true });
+    writeFileSync(join(root, "supabase/migrations/1.sql"), [
+      "RAISE EXCEPTION 'customer_self_service_plain';",
+      "RAISE EXCEPTION 'customer_self_service_with_text: %', v_value;",
+      "RAISE EXCEPTION USING ERRCODE = '22023',\n  MESSAGE = 'customer_self_service_message';",
+      "RAISE EXCEPTION '%', 'customer_self_service_argument';",
+      "PERFORM public.log('customer_self_service_delegate');",
+    ].join("\n"));
+    expect(readManagedSqlRefusals(root)).toEqual(["argument", "message", "plain", "with_text"]);
+  });
 
   it("shows exactly the real open inventory and every reachable closed code", () => {
     const open = listOpenRefusalTypes(repositoryRoot);

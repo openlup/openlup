@@ -118,7 +118,7 @@ The [reference host](../../server/runtime/public-reference/serve.ts) serves thes
 
 ## Starter actions
 
-The registry declares **126** managed actions.
+The registry declares **128** managed actions.
 
 Use POST for the starter paths below. The general admission class comes from the [action registry](../../examples/neutral-store/shared/operation-types.ts). The named handler can impose narrower conditions. With configured data, the starter's [PostgreSQL composition](../../examples/neutral-store/host/native-composition.ts) and [binding witness](../../examples/neutral-store/browser/native-intake-contract.ts) expose the runtime bindings. The [action contract tests](../../examples/neutral-store/test/bindings.test.ts) cover request and response behavior. The [fixture host tests](../../examples/neutral-store/test/fixture-host.test.ts) exercise local scenarios.
 
@@ -149,6 +149,8 @@ Use POST for the starter paths below. The general admission class comes from the
 | `/api/actions/operator.paymentLink` | Copy or queue a checkout payment link | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
 | `/api/actions/operator.replacement` | Request a replacement shipment | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
 | `/api/actions/operator.cancelFulfillment` | Cancel a fulfillment order | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/operator.prepareShipment` | Prepare the first parcel of a paid order | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/operator.releaseRenewalHold` | Release a renewal held by an order that will never be sent | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
 | `/api/actions/account.read` | Read account, subscription and renewal views | customer | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/native-composition.ts) |
 | `/api/actions/account.orders` | List customer orders or read an owned order | customer | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/native-composition.ts) |
 | `/api/actions/account.orderDetail` | Read detail for a customer order | customer | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/native-composition.ts) |
