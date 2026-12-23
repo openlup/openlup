@@ -20,6 +20,7 @@ import {
   storeScenario, type CheckoutCreate, type StorefrontProof,
 } from './storefront-proof-kit.ts';
 import { sellsMode } from '../shared/subscription-offer.ts';
+import { buildRoscaDisclosure, type RoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { matchesClientPrefix, ownedAssetPrefix } from '../client-unit.mjs';
 import { fixtureScenarioAddress, fixtureStateList } from '../host/fixture-states.ts';
 import { clientBuildHeader } from '../host/client-builds.ts';
@@ -243,7 +244,7 @@ if (!fixtureProject && !externalTarget) test('storefront proof replays a histori
   const selection = (await import('../shared/selection-entry.ts'))
     .parseSelectionEntry(config, new URL(entry!, baseURL).searchParams);
   if (selection.kind !== 'read' || selection.candidate.mode !== mode) throw new Error(`invalid ${mode} proof selection`);
-  const region = proof.proofFile.buyer?.address_region;
+  const region = proofFileWithState(proof.proofFile, config).buyer?.address_region;
   const input = {
     cart: selection.candidate, locale: config.market.defaultLocale, configuration: config.id,
     firstName: 'Example', lastName: 'Buyer', email: `legacy-${randomUUID()}@example.test`,
@@ -262,8 +263,12 @@ if (!fixtureProject && !externalTarget) test('storefront proof replays a histori
   expect(quote.status).toBe(200);
   const expectedTotal = quote.answer.value.expectedTotal as { amountMinor: number; currency: string };
   // A subscription always carried its disclosure and its signed offer. Only the reviewed total came later.
-  const { renewalNotice, quoteAcceptance } = quote.answer.value;
-  const historical = { ...input, termsAccepted: true, ...(mode === 'subscription' ? { ...renewalNotice } : {}) };
+  const { quoteAcceptance } = quote.answer.value;
+  const { disclosureVersion, renderedDisclosure } = mode === 'one_time' ? {} as Partial<RoscaDisclosure>
+    : quote.answer.value.renewalNotice as RoscaDisclosure | undefined ?? buildRoscaDisclosure({ quote: quote.answer.value,
+      locale: config.market.defaultLocale, legalRevision: config.legal.revision, money: String,
+      cancelPath: `${routes.account[config.market.defaultLocale]}#subscriptions` });
+  const historical = { ...input, termsAccepted: true, ...(mode === 'subscription' ? { disclosureVersion, renderedDisclosure } : {}) };
   const accepted = mode === 'subscription' && quoteAcceptance ? { quoteAcceptance } : {};
   for (const [body, code] of [[historical, 'starter_expected_total_required'],
     [{ ...historical, expectedTotal: null }, 'starter_expected_total_required'],

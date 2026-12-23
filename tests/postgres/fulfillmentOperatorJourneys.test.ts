@@ -526,7 +526,7 @@ for (const generation of lifecycleProfiles) describe(`operator parcel journeys o
     await h.owner.query(`UPDATE public.commerce_orders SET metadata=$2,subscription_cycle_id=(SELECT subscription_cycle_id FROM public.commerce_orders WHERE id=$4),renewal_operation_id=$3,renewal_operation_fingerprint=${fingerprint} WHERE id=$1`,
       [f.order, { deliveryContactOverride: contact() }, operation(proof !== 'unlinked'), renewal.order]);
     // The charge of a renewal consumes its stock before any parcel exists.
-    await h.owner.query("INSERT INTO public.fulfillment_inventory_reservations(id,renewal_operation_id,operation_fingerprint,source_key,status,terminal_reason) VALUES($1,$2,repeat('a',64),$3,$4::text,CASE WHEN $4::text='released' THEN 'refused' END)",
+    await h.owner.query("INSERT INTO public.fulfillment_inventory_reservations(id,renewal_operation_id,operation_fingerprint,source_key,status,terminal_reason,expires_at) VALUES($1,$2,repeat('a',64),$3,$4::text,CASE WHEN $4::text='released' THEN 'refused' END,CASE WHEN $4::text='held' THEN now()+interval '1 day' END)",
       [reservation, renewal.operation, f.source, proof === 'stock_released' ? 'released' : proof === 'stock_held' ? 'held' : 'consumed']);
     await h.owner.query("INSERT INTO public.fulfillment_inventory_reservation_lines(reservation_id,operation_fingerprint,sku,quantity) VALUES($1,repeat('a',64),$2,$3)", [reservation, f.sku, proof === 'stock_short' ? 1 : 2]);
     const refusal = { proven: undefined, unlinked: 'order_mode_unproven', other_cycle: 'order_mode_unproven', unpaid: 'subscription_cycle_not_paid',
