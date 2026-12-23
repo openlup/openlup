@@ -18721,7 +18721,7 @@
     },
     {
       "path": "db/platform/migrations/20261219231824_alignment_missing_parcel_exit.sql",
-      "sha256": "63f8e33a48bf183c8e7a60ec4583c810cb0042e95eaa0e2face8b4a952820ce5",
+      "sha256": "6572f69dace294654af38d07c3435b53b6a8b62875a2476e6e15afbeb0085b69",
       "functions": [
         {
           "signature": "public.subscription_delivery_alignment_admit_renewal(uuid,timestamptz,timestamptz)",
@@ -18731,7 +18731,7 @@
         {
           "signature": "public.subscription_delivery_alignment_on_delivery()",
           "beforeSha256": "ad606d43739f3caeaaf366fb861d84880cc7d38b5f6d9379e7c9f0fd60b82e1c",
-          "afterSha256": "e4835fde4fd6e66bfda99b6b5dfd9af3c7ae7f426fe4f7035a71501cf0a511dd"
+          "afterSha256": "f72b9b72dcca4edda05e30118009373de26e3b9d427cab2838331e727ef23322"
         }
       ]
     }

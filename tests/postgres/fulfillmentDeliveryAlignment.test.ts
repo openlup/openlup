@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterAll,beforeAll,expect,it } from 'vitest';
 import { createPostgresDeliveryAlignmentPort,createPostgresFulfillmentDispatchStore,createPostgresFulfillmentShipmentSpinePort } from '@openlup/platform/fulfillment';
 import { createPostgresRenewalSettlementPort } from '../../server/adapters/postgres/commerce/renewalSettlement.js';
-import { executor,fixture,nativeHarness,openCase,replacement,schedule } from '../helpers/fulfillmentNative.js';
+import { executor,fixture,nativeHarness,openCase,paidOrder,replacement,schedule } from '../helpers/fulfillmentNative.js';
 const h=nativeHarness('alignment');
 beforeAll(()=>h.start(),postgresSetupTimeoutMs);afterAll(()=>h.stop(), postgresTeardownTimeoutMs);
 const arrival=(shipment:string,at='2026-09-04T12:00:00.000Z',key=`arrival-${shipment}`) => createPostgresDeliveryAlignmentPort(executor(h.pool)).recordArrival({requestKey:key,parcelRef:shipment,deliveredAt:at,evidenceRef:`evidence:${shipment}`});
@@ -154,6 +154,16 @@ it('an exception on the parcel of a held order settles together with the earlier
  await arrival(parcel);expect((await cases(f.order)).map(row=>row.state)).toEqual(['aligned','aligned']);
  expect((await schedule(h.pool,f.subscription)).next_cycle_at.toISOString()).toBe('2026-10-02T12:00:00.000Z');
 });
+it('an arrival settles the earlier hold after an operator released only the case of the parcel',async()=>{
+ const f=await unsent();const parcel=await open(f.order);
+ await h.pool.query("INSERT INTO public.commerce_order_holds(order_id,reason,status,idempotency_key) VALUES($1,'fulfillment_exception','active',$2)",[f.order,`exception-${f.order}`]);
+ await h.pool.query("UPDATE public.subscriptions SET status='paused' WHERE id=$1",[f.subscription]);
+ await release((await cases(f.order)).find(row=>row.shipment_id===parcel)!.id);
+ await h.pool.query("UPDATE public.subscriptions SET status='active' WHERE id=$1",[f.subscription]);
+ await arrival(parcel);
+ expect((await cases(f.order)).map(row=>row.state).sort()).toEqual(['aligned','released']);
+ expect(await admit(f.subscription,'2026-10-02T12:00:00.000Z')).toMatchObject({allowed:true});
+});
 it('protect releases a held order on arrival without a date change, and open dunning keeps its review',async()=>{
  const f=await unsent('protect');await arrival(await open(f.order));
  expect(await cases(f.order)).toMatchObject([{state:'released'}]);
@@ -171,6 +181,14 @@ it('an operator release admits one renewal for an order that was never sent, and
  expect(await release(held.id)).toMatchObject({state:'released',resolved:true});
  expect(await admit(f.subscription)).toMatchObject({allowed:true,state:'released'});await insertCycle(f.subscription,at);
  await expect(insertCycle(f.subscription,at)).rejects.toThrow('admission_required');
+ // The released renewal is paid and its order is never sent either. The old release must not admit the one after it.
+ const operation=randomUUID();const order=randomUUID();const next='2026-09-26T12:00:00.000Z';
+ await h.pool.query(`INSERT INTO public.subscription_renewal_operations(id,subscription_id,scheduled_at,cycle_number,identity_key,operation_fingerprint,cycle_snapshot,state,claim_token,claimed_by,claimed_at,lease_expires_at,terminal_outcome,terminal_at)
+  VALUES($1,$2,$3,2,$4,$5,'{}','succeeded',$6,'fixture',now(),now()+interval '1 hour','succeeded',now())`,[operation,f.subscription,at,`subscription:${f.subscription}:cycle:${at}`,'a'.repeat(64),randomUUID()]);
+ const paid=(await h.pool.query("UPDATE public.subscription_cycles SET status='paid',renewal_operation_id=$3,renewal_operation_fingerprint=$4 WHERE subscription_id=$1 AND scheduled_at=$2 RETURNING id",[f.subscription,at,operation,'a'.repeat(64)])).rows[0].id;
+ await paidOrder(h.pool,order,f.client,paid);await h.pool.query('UPDATE public.subscriptions SET next_cycle_at=$2 WHERE id=$1',[f.subscription,next]);
+ expect(await admit(f.subscription,next)).toMatchObject({allowed:false,state:'manual_review'});
+ expect(await cases(f.order)).toMatchObject([{state:'released'}]);expect(await cases(order)).toMatchObject([{state:'manual_review',shipment_id:null}]);
  const sent=await unsent();const [waiting]=await cases(sent.order);await release(waiting.id);const parcel=await open(sent.order);
  expect(await admit(sent.subscription)).toMatchObject({allowed:false,state:'protected'});
  await expect(release((await cases(sent.order)).find(row=>row.shipment_id===parcel)!.id)).rejects.toThrow('release_would_strand');

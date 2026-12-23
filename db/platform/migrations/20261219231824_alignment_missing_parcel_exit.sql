@@ -365,8 +365,8 @@ BEGIN
     -- waiting for, so it settles the case its predecessor opened on the same
     -- order. An open case is preferred because that is the one holding the
     -- renewal. An ordinary parcel replaces nothing: it settles only the case
-    -- that was opened while its order had no parcel.
-    IF v_missing_case_id IS NOT NULL AND (v_case.id IS NULL OR v_case.state = 'shadow') THEN
+    -- that was opened while its order had no parcel, unless its own case is open.
+    IF v_missing_case_id IS NOT NULL AND (v_case.id IS NULL OR v_case.state NOT IN ('protected', 'manual_review')) THEN
       SELECT * INTO v_case
         FROM public.subscription_delivery_alignment_cases
        WHERE id = v_missing_case_id;
