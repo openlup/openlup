@@ -373,41 +373,27 @@ export const scaffoldBrowserTitles = [
 
 const livePreviewSpec = 'browser/dev-loop.proof.ts';
 const livePreviewTitle = 'scaffold preview serves live owned checkout with the fixture label';
-// These messages are fixed by the spec and carry no assertion values or locations.
-const livePreviewMessages = new Set([
-  'The checkout source edit must change the heading',
-  'Timed out: printed owned development origin',
-  'Timed out: proxied host',
-  'Fixture state opens the managed cart',
-  'Managed cart stays on the preview origin',
-  'Managed cart selection is visible',
-  'Managed cart selection has the fixture quantity',
-  'Managed fixture preview banner count',
-  'Managed fixture preview banner is visible',
-  'Owned checkout stays on the preview origin',
-  'Owned fixture checkout is visible',
-  'Owned checkout shows the live source edit',
-  'Owned fixture preview banner count',
-  'Owned fixture preview banner is visible',
-  'Owned fixture preview banner has the simulation label',
-  'Owned normal checkout is visible',
-  'Normal preview banner count',
-  'Timed out: npm and preview pipes close',
-  'Owned preview listener stops',
-  'Managed host listener stops',
-]);
+/**
+ * The message of a failed preview test without its values. The text of the spec is public, so a message that the spec
+ * itself holds is printed. Of a browser error only the known call and the fixed reason are printed.
+ */
+function livePreviewMessage(firstLine, spec) {
+  if (spec.includes(firstLine.replace(/^Timed out: /u, '')) && firstLine) return firstLine;
+  const [, receiver, action, reason = 'failed'] = /^([a-z][A-Za-z]*)\.([a-z][A-Za-z]*): (net::ERR_[A-Z_]+|Timeout \d+ms exceeded|Protocol error \(Page\.[a-zA-Z]+\): Not attached to an active page|Target page, context or browser has been closed)?/u.exec(firstLine) ?? [];
+  if (knownReceivers.has(receiver) && knownActions.has(action)) return `${receiver}.${action}: ${reason}`;
+  const classification = classifyTestFailure({ error: { message: firstLine } });
+  return classification === 'unclassified' ? 'The message is withheld because it can hold private values' : `${classification} failed`;
+}
 
-function livePreviewDiagnostic(status, output) {
+function livePreviewDiagnostic(status, output, spec) {
   const failures = stripVTControlCharacters(output).matchAll(/^not ok \d+ - ([^\r\n]+)\r?\n  ---\r?\n([\s\S]*?)^  \.\.\.\r?$/gmu);
   const checks = Array.from(failures, ([, name, details]) => {
     // TAP quotes single-line errors and uses a block for multiline assertions.
     const error = /^  error: (?:(['"`])([^\r\n]*)\1\r?$|\|-\r?\n    ([^\r\n]*))/mu.exec(details);
     const firstLine = (error?.[2] ?? error?.[3] ?? '').trim();
-    const classification = classifyTestFailure({ error: { message: firstLine } });
-    const message = livePreviewMessages.has(firstLine) ? firstLine
-      : classification.startsWith('expect.') ? `${classification} failed` : 'See the selected preview spec for details';
+    const lines = [...new Set(Array.from(details.matchAll(/dev-loop\.proof\.ts:(\d+):\d+\)?$/gmu), ([, line]) => line))];
     const title = name === livePreviewTitle ? livePreviewTitle : livePreviewSpec;
-    return `\nFailed test: ${title}\nFailure: ${message}`;
+    return `\nFailed test: ${title}\nFailure: ${livePreviewMessage(firstLine, spec)}${lines.length ? `\nAt: ${livePreviewSpec}, line ${lines.join(', called from line ')}` : ''}`;
   });
   return new FixtureDiagnostic('starter_scaffold_live_preview', `Node test exited with ${status}.${checks.join('')}`,
     'The live preview did not satisfy its browser checks.', `Run ${livePreviewSpec} with OPENLUP_TEST_SCAFFOLD_BROWSER=1 in the scaffolded store.`);
@@ -502,7 +488,7 @@ export async function proveScaffoldFixture(app, run) {
   const scaffoldEnvironment = { OPENLUP_TEST_SCAFFOLD_BROWSER: '1' };
   const preview = await run(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=scaffold preview', livePreviewSpec],
     scaffoldEnvironment);
-  if (preview.status !== 0) throw livePreviewDiagnostic(preview.status, preview.output);
+  if (preview.status !== 0) throw livePreviewDiagnostic(preview.status, preview.output, await readFile(join(app, livePreviewSpec), 'utf8'));
   await rm(verdictDir, { recursive: true, force: true });
   const verdicts = async () => Promise.all((await readdir(verdictDir))
     .filter(name => name.endsWith('.json') && !name.startsWith('run-'))

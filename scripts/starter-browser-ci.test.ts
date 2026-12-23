@@ -206,8 +206,16 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
   it('reports failed preview tests and safe assertion messages from piped CI output', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'scaffold-diagnostic-'));
     const title = 'scaffold preview serves live owned checkout with the fixture label';
-    const messages = ['Timed out: printed owned development origin', 'Owned fixture preview banner count'];
     const privateDetail = 'token=' + 'fixture-only'.repeat(3);
+    const messages = ['Timed out: printed owned development origin', 'Owned cart fixture preview banner count'];
+    // A browser error has no text in the spec. Its call and fixed reason are printed, and its address is not.
+    const browserErrors = [
+      ['page.reload: net::ERR_ABORTED; maybe frame was detached?', 'page.reload: net::ERR_ABORTED'],
+      ['page.reload: Protocol error (Page.reload): Not attached to an active page', 'page.reload: Protocol error (Page.reload): Not attached to an active page'],
+      ['locator.click: Timeout 30000ms exceeded.', 'locator.click: Timeout 30000ms exceeded'],
+      ['page.goto: ' + privateDetail, 'page.goto: failed'],
+      [privateDetail, 'The message is withheld because it can hold private values'],
+    ] as const;
     try {
       await mkdir(join(directory, 'owned'));
       await mkdir(join(directory, 'browser'));
@@ -217,13 +225,12 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
       await writeFile(join(directory, 'browser/dev-loop.proof.ts'), `
         import assert from 'node:assert/strict';
         import test from 'node:test';
+        const { privateDetail, browserErrors } = JSON.parse(process.env.PREVIEW_FAILURES);
         assert(!process.stdout.isTTY && !process.stderr.isTTY);
         console.error(${JSON.stringify(directory)});
         test(${JSON.stringify(title)}, () => assert.fail(${JSON.stringify(messages[0])}));
-        test(${JSON.stringify(title)}, () => assert.fail(${JSON.stringify(
-          messages[1] + '\nExpected: 1\nReceived: ' + privateDetail + '\n' + directory,
-        )}));
-        test('scaffold preview ' + ${JSON.stringify(directory)}, () => assert.fail(${JSON.stringify(privateDetail)}));
+        test(${JSON.stringify(title)}, () => assert.fail(${JSON.stringify(messages[1])} + '\\nExpected: 1\\nReceived: ' + privateDetail + '\\n' + process.cwd()));
+        for (const [message] of browserErrors) test('scaffold preview ' + process.cwd(), () => assert.fail(message));
       `);
       const run = vi.fn(async (file: string, args: string[], additions?: NodeJS.ProcessEnv) => {
         if (args[0] === 'lifecycle.mjs') {
@@ -231,7 +238,7 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
           return { status: 0, output: '' };
         }
         const result = spawnSync(file, args, {
-          cwd: directory, env: { ...env, ...additions, CI: 'true' },
+          cwd: directory, env: { ...env, ...additions, CI: 'true', PREVIEW_FAILURES: JSON.stringify({ privateDetail, browserErrors }) },
           stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8',
         });
         expect(result.status).toBe(1);
@@ -243,9 +250,10 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
         const failure = starterBrowserFailure(error, 'scaffold_fixture_proof', [privateDetail]);
         expect(failure.message).not.toContain(privateDetail);
         expect(failure.message).not.toContain(directory);
-        for (const message of messages)
-          expect(failure.message).toContain(`Failed test: ${title}\nFailure: ${message}`);
-        expect(failure.message).toContain('Failed test: browser/dev-loop.proof.ts\nFailure: See the selected preview spec for details');
+        for (const [index, message] of messages.entries())
+          expect(failure.message).toContain(`Failed test: ${title}\nFailure: ${message}\nAt: browser/dev-loop.proof.ts, line ${index + 7}\n`);
+        for (const [, message] of browserErrors)
+          expect(failure.message).toContain(`Failed test: browser/dev-loop.proof.ts\nFailure: ${message}\nAt: browser/dev-loop.proof.ts, line 9\n`);
         throw failure;
       })).rejects.toThrow(/^starter_scaffold_live_preview\nObserved: Node test exited with 1\./u);
       expect(run).toHaveBeenCalledTimes(2);
