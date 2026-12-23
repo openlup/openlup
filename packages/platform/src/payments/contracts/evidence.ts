@@ -54,6 +54,8 @@ export type VerifiedPaymentEvidence = VerifiedIdentity & {
   reusableMethod?: VerifiedReusableMethod;
   providerPaymentRef: string;
   intentRef: string | null;
+  /** Null unless the provider authenticated an attempt row's uuid; the exact payment id finds
+   * the attempt. Another text is stored with the evidence and does not select an attempt. */
   attemptRef: string | null;
   outcome: "succeeded" | "failed" | "pending" | "refunded" | "disputed";
   money: PaymentMoney | null;
