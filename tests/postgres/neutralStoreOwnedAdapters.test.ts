@@ -2672,7 +2672,6 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
   const tax = (fault: '' | 'refuse' | 'unsent' | 'slow' | 'lost') => writeFileSync(adapterLogPath + '.tax-fault', fault);
   const paidReadback = (on: boolean) => writeFileSync(adapterLogPath + '.paid-readback', on ? 'on' : 'off');
   const config = buildUsConfiguration();
-  const day = 86_400_000;
   const buy = async () => {
     // Each purchase has its own buyer, so the attempt limit per email never applies.
     const request = { locale: 'en', email: `tax-${randomUUID()}@example.test`, configuration: config.id, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY,
