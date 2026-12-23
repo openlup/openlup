@@ -899,6 +899,9 @@ for (const locale of store.market.locales) {
       assert.deepEqual(rows({ ...known, role: base.role, providerDocumentNumber: null, issuedAt, totalGrossMinor: 0 })
         .map(text => text.replace(/\s/gu, ' ')), [issued, issuedAt, total, pl ? '0 JPY' : '¥0']);
     assert.deepEqual(rows({ ...known, role: base.role, providerDocumentNumber: null, issuedAt: '2030-01-03T12:00:00+20:00', totalGrossMinor: null }), [issued, day('2030-01-02T16:00:00Z')]);
+    // PostgreSQL also writes the offset of a fixed zone, which can be longer than a day.
+    for (const [issuedAt, instant] of [['2030-02-04 12:00:00+25', '2030-02-03T11:00:00Z'], ['2030-02-04 12:00:00-100:30', '2030-02-08T16:30:00Z']] as const)
+      assert.deepEqual(rows({ ...known, role: base.role, providerDocumentNumber: null, issuedAt, totalGrossMinor: null }), [issued, day(instant)]);
     // The diagnostics of a developer keep the received text.
     const diagnostics = pageContext({ config: { ...store, demoDiagnostics: true } as typeof store, locale, key: 'invoices' });
     assert.ok((invoiceView(diagnostics, { ...base, ...known }) as unknown as FakeNode).all().some(node => node.tagName === 'DD' && node.textContent === known.issuedAt));
@@ -935,7 +938,7 @@ for (const locale of store.market.locales) {
   });
 
   test(`${locale}: an invoice keeps an ambiguous database date, and a correction shows its reference at once`, async t => {
-    for (const issuedAt of ['03/04/2030 12:00:00 UTC', '01/02/2030 12:00:00 UTC', '03.04.2030 12:00:00 UTC']) {
+    for (const issuedAt of ['03/04/2030 12:00:00 UTC', '01/02/2030 12:00:00 UTC', '03.04.2030 12:00:00 UTC', 'Thu Jan 03 12:00:00 2030 UTC', 'Mon Feb 04 12:00:00 2030 UTC']) {
       await t.test(issuedAt, async t => {
         install(t, { 'account.read': accountWith([]), 'account.invoice': { ...invoiceHistory, documents: [{ ...invoiceHistory.documents[0], issuedAt, isCurrent: true }] } });
         const { invoicesPage } = await import('../client/pages/account.ts');
