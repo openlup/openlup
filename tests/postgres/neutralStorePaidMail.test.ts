@@ -370,6 +370,8 @@ it('the scheduled pass sends one message through the sender that the owned file 
       const delivery = await composeStoreEmail(runtimeUrl, runtime, { env: { ...testProfile, OPENLUP_EMAIL_API_KEY: '' } });
       expect(await runCheckoutRecovery({ executor: runtime, config: config(), publicOrigin: 'http://127.0.0.1:4319',
         capture: createPrivateCapture(directory), delivery })).toMatchObject({ emailMode: 'unavailable', emailIssue: { code: 'missing_credential' } });
+      expect(await runCheckoutRecovery({ executor: runtime, config: config(), publicOrigin: 'http://127.0.0.1:4319', enabled: false,
+        capture: createPrivateCapture(directory), delivery })).toMatchObject({ enqueued: { skipped: true }, emailIssue: { code: 'missing_credential' } });
       expect(await run()).toMatchObject({ emailMode: 'test', claimed: 1, processed: 1 });
       expect(await run()).toMatchObject({ claimed: 0 });
       expect(inbox.sent).toMatchObject([{ to: email, text: expect.stringContaining('Frozen item') }]);

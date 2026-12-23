@@ -1,8 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { existsSync } from 'node:fs';
 import { env as processEnvironment } from 'node:process';
 import { chromium } from '@playwright/test';
 import { Pool } from 'pg';
@@ -15,7 +14,7 @@ import { pathToFileURL } from 'node:url';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createInMemoryEmailTransport, createPostgresTransactionalDeliveryStore } from '@openlup/platform/communications';
-import { createStoreEmailDelivery, type OwnedTestEmail } from '../../examples/neutral-store/host/email-delivery.ts';
+import { createStoreEmailDelivery } from '../../examples/neutral-store/host/email-delivery.ts';
 import { createOwnedTestEmailTransport } from '../../examples/neutral-store/owned/email-transport.ts';
 import { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
 import { createCareCapture, createLifecycleNoticeHost } from '../../examples/neutral-store/host/lifecycle-notices.ts';
@@ -28,11 +27,6 @@ import { createRenewalJob, renewalLedgerReady, summarizeRenewalRun } from '../..
 import { readAccountRenewal } from '../../examples/neutral-store/host/account-renewal.ts';
 import { binding, parcel, resizeForRenewal } from './subscriptionPublicRenewalCases.js';
 import { api, active, admin, deps, destinations, later, payments, executor, facts, inventory, now, purchase as capturedPurchase, purchaseForClient, retire, runtime, runtimeUrl, stock, transaction } from './subscriptionPublicRenewalFixture.js';
-
-// Only the owned value changes. The scheduled commands still load the owned file themselves.
-const ownedEmail = vi.hoisted(() => ({ testEmailProvider: null as unknown }));
-vi.mock('../../examples/neutral-store/owned/email-transport.ts', async original => ({ ...await original<object>(),
-  get testEmailProvider() { return ownedEmail.testEmailProvider; } }));
 
 // Native installation/pack takes its fixture's setup allowance. Case bounds are
 // measured independently below before the checkpoint; no hosted timing claim.
@@ -389,91 +383,6 @@ it.each(Object.values(configurations).flatMap(config => [false, true].map(editNa
     expect(JSON.stringify(await createPrivateCapture(directory).read(key)) === JSON.stringify(artifact)).toBe(true);
     expect((await runtime.query('SELECT status FROM public.subscriptions WHERE id=$1', [purchase.subscriptionId])).rows[0].status).toBe('active');
   } finally { await receipts.close(); await rm(directory, { recursive: true, force: true }); }
-}, 30000);
-
-/** Every published provider entry with a ready test sender, found by its export and not by a provider's name. */
-async function readyTestEmailProviders() {
-  const entries = Object.keys(JSON.parse(readFileSync('packages/platform/package.json', 'utf8')).exports as object);
-  const loaded = await Promise.all(entries.filter(entry => entry.startsWith('./communications/')).map(async entry =>
-    ({ entry, module: await import(pathToFileURL(resolve('packages/platform/src', entry, 'index.ts')).href) as {
-      createTestEmailSender?: (input: { settings: Readonly<Record<string, string | undefined>>; fetch: typeof fetch }) =>
-      ReturnType<Awaited<ReturnType<NonNullable<OwnedTestEmail['testEmailProvider']>>>['createTestEmailSender']>;
-    } })));
-  return loaded.flatMap(({ entry, module }) => module.createTestEmailSender ? [{ entry, create: module.createTestEmailSender }] : []);
-}
-
-it('a ready sender chosen by the owned setting sends one message each for a paid order, a renewal and a failed payment', async () => {
-  const providers = await readyTestEmailProviders();
-  expect(providers).toHaveLength(1);
-  // The stand-in is a real local HTTP server. Nothing leaves this machine.
-  const requests: { authorization?: string; key?: string; body: { from: string; to: string | string[]; subject: string; text: string } }[] = [];
-  const server = createServer((request, response) => {
-    let body = '';
-    request.setEncoding('utf8').on('data', chunk => { body += chunk; }).on('end', () => {
-      requests.push({ authorization: request.headers.authorization, key: request.headers['idempotency-key']?.toString(), body: JSON.parse(body) });
-      response.setHeader('content-type', 'application/json').end(JSON.stringify({ id: 'stand-in-' + requests.length }));
-    });
-  }).listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const standIn = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-  await mkdir('.context/scratch', { recursive: true });
-  const directory = await mkdtemp(resolve('.context/scratch/ready-mail-')), capture = createPrivateCapture(directory);
-  const owned = structuredClone(configurations.supplements!);
-  owned.renewal.notices.locale = 'en';
-  owned.renewal.recovery.activeGraceSeconds = 20000000;
-  const emailOf = async (clientId: string) => String((await admin.query('SELECT email FROM public.clients WHERE id=$1', [clientId])).rows[0].email);
-  const profile = (recipient: string) => ({ env: { OPENLUP_EMAIL_MODE: 'test', OPENLUP_EMAIL_FROM: 'store@example.test',
-    OPENLUP_EMAIL_TEST_RECIPIENT: recipient, OPENLUP_EMAIL_API_KEY: 're_synthetic' } });
-  const chosen: OwnedTestEmail['testEmailProvider'] = async () => ({
-    createTestEmailSender: input => providers[0]!.create({ ...input, fetch: (_url, init) => fetch(standIn, init) }),
-  });
-  ownedEmail.testEmailProvider = chosen;
-  // The scheduled commands accept only the store's own runtime login.
-  const password = randomBytes(24).toString('hex'), login = new URL(runtimeUrl);
-  await admin.query(`CREATE ROLE starter_runtime LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${password}' IN ROLE service_role`);
-  login.username = 'starter_runtime'; login.password = password; login.search = '';
-  const storeUrl = login.toString();
-  const { runScheduledCare, runScheduledRenewal } = await import('../../examples/neutral-store/host/scheduled-renewal.ts');
-  try {
-    await retire(); await stock(1000);
-    await admin.query('DELETE FROM public.outbox_events');
-    const paying = await active(), recipient = await emailOf(paying.clientId);
-    const paidMail = async () => (await runScheduledRenewal(storeUrl, { ...owned, renewal: { ...owned.renewal, enabled: false } },
-      { diagnostics: true, capture, email: profile(recipient) }))!.paidMail;
-    expect(await paidMail()).toMatchObject({ claimed: 1, processed: 1 });
-    expect(await paidMail()).toMatchObject({ claimed: 0 });
-    expect(requests).toHaveLength(1);
-
-    const renewing = await deps(paying.subscriptionId, 'succeeded');
-    expect((await api.runOneAutomaticSubscriptionRenewal(renewing.input, renewing.due, now)).status).toBe('succeeded');
-    expect(await paidMail()).toMatchObject({ claimed: 1, processed: 1 });
-    expect(await paidMail()).toMatchObject({ claimed: 0 });
-    expect(requests).toHaveLength(2);
-    expect(requests[1]!.body.text).toContain(paying.subscriptionId);
-
-    const failing = await active(), failed = await emailOf(failing.clientId);
-    const care = () => runScheduledCare(storeUrl, owned, { publicOrigin: 'http://localhost:4319', capture, email: profile(failed) });
-    // A new subscription has its own confirmation. Send it first, so that only the failed payment is left.
-    await care();
-    expect(requests).toHaveLength(3);
-    const declining = await deps(failing.subscriptionId, 'declined');
-    expect((await api.runOneAutomaticSubscriptionRenewal(declining.input, declining.due, now)).status).toBe('refused');
-    await care(); await care();
-    expect(requests).toHaveLength(4);
-
-    expect(requests.map(request => [request.body.to].flat())).toEqual([[recipient], [recipient], [failed], [failed]]);
-    expect(requests.map(request => request.body.subject)).toEqual([owned.renewal.notices.copy.en.paid.subject,
-      'Subscription renewal receipt', 'Subscription enrollment confirmation', 'Payment needs attention']);
-    expect(new Set(requests.map(request => request.key)).size).toBe(4);
-    for (const request of requests) {
-      expect(request).toMatchObject({ authorization: 'Bearer re_synthetic', key: expect.stringMatching(/^store-email:[a-f0-9]{64}$/),
-        body: { from: 'store@example.test' } });
-    }
-  } finally {
-    ownedEmail.testEmailProvider = null;
-    await admin.query('DROP ROLE starter_runtime');
-    server.close(); await rm(directory, { recursive: true, force: true });
-  }
 }, 30000);
 
 async function restartedRetry(at: string, configuration: string) {

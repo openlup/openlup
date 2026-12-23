@@ -353,8 +353,9 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
       releaseCorrelation: () => ({ artifact: 'local-candidate' }), defaultFailureReason: 'checkout_recovery_failed' }),
       enqueue: mode === 'disabled' || mode === 'unavailable'
         ? async () => ({ enqueued_1h: 0, enqueued_20h: 0 }) : waves.enqueue }; } });
+  const emailState = { ...(mode ? { emailMode: mode } : {}), ...(input.delivery?.issue ? { emailIssue: input.delivery.issue } : {}) };
   const enqueued = await job({ triggerKind: 'scheduler', invocationSource: 'local-demonstration' }, at);
-  if ('skipped' in enqueued && enqueued.skipped || !enqueued.ok) return { enqueued };
+  if ('skipped' in enqueued && enqueued.skipped || !enqueued.ok) return { enqueued, ...emailState };
   const expired = await waves.expire(schedule.batchSize, at);
   const initial = await waves.sweepInitial(schedule.batchSize, new Date(Date.parse(at) - schedule.initialTimeoutSeconds * 1000).toISOString(), at);
   const reconciled = await waves.reconcile(schedule.batchSize, at);
@@ -516,6 +517,5 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
       ? { allowed: false, reason: 'starter_checkout_mail_' + mode } : { allowed: true },
     knownEventTypes,
     config: { ...readOutboxDispatchConfig({}), batchSize: schedule.batchSize, softBudgetMs: schedule.softBudgetMs }, logger: { warn: () => {}, error: () => {} } });
-  return { enqueued, expired, initial, reconciled, delivered, reminders, ...(mode ? { emailMode: mode } : {}),
-    ...(input.delivery?.issue ? { emailIssue: input.delivery.issue } : {}) };
+  return { enqueued, expired, initial, reconciled, delivered, reminders, ...emailState };
 }

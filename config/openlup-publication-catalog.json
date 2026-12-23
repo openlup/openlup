@@ -33534,6 +33534,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/neutralStoreReadyMail.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/neutralStoreRecovery.test.ts",
       "class": "public-output"
     },
