@@ -88,12 +88,8 @@ describe("commerce checkout payer address", () => {
       await createCommerceCheckoutHandler(ports)(
         Object.assign(request(
           "POST",
-          {
-            intent: { ...intent(), paymentMethodIntent: { method: "blik", saveForSubscription: false } },
-            paymentProvider: "tpay",
-            paymentExecution: { provider: "tpay", flow: "blik_one_time", blikToken: "123456" },
-          },
-          { "x-forwarded-for": "203.0.113.7, 10.0.0.1" },
+          { intent: intent() },
+          { "x-forwarded-for": "198.51.100.9, 203.0.113.7, 10.0.0.1" },
         ), { socket: { remoteAddress: peer } }),
         createResponse(),
       );
