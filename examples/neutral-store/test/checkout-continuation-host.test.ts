@@ -470,6 +470,8 @@ test('checkout.create honors fulfillment_pending and fulfilled on exact replay, 
     const makeCreateHost = (row: Stored & { snapshot: unknown; created_at?: string }) => {
       const query = async (sql: string) => {
         if (sql.includes('pg_advisory_lock') || sql.includes('pg_advisory_unlock')) return { rows: [] };
+        // A replay reads the time only to judge a review's expiry. It is never priced again.
+        if (sql.includes('AS as_of')) return { rows: [{ as_of: new Date().toISOString() }] };
         if (sql.includes('commerce_order_draft_receipts')) return { rows: [row] };
         if (sql.includes('FROM public.subscription_activations')) return { rows: [] };
         if (sql.includes('catalog_admission_replay_order_draft')) return { rows: [] };

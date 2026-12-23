@@ -75,7 +75,11 @@ For each request, pass the executor to the PostgreSQL factory, then pass the
 returned `CommercePriceAuthorityReadPort` to the concurrent authority factory.
 Call the resulting port's `resolvePrice` with the variant, region, currency,
 channel, purchase mode and optional `atTime`. Without `atTime`, resolution uses
-the current time.
+the application clock. PostgreSQL judges the purchase by its own clock. For a
+quote that a buyer can accept, read `clock_timestamp()` once and pass that value
+as `atTime`, as an ISO 8601 text in UTC with microseconds. A JavaScript `Date`
+keeps only milliseconds. The `now` option of `createDbBackedCommerceQuotePort` is
+a function, for example `now: () => value`.
 
 The read scope shares raw histories and batches entry reads. Allocate it once
 per request and discard it afterwards: it retains successful and failed reads,
