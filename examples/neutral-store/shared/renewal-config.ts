@@ -102,7 +102,7 @@ export interface PortalSubscription {
   nextCharge?: NonNullable<OperationValue<'account.read'>['renewal']>['subscriptions'][number]['nextCharge'];
   saveOfferGeneration?: string | null;
   blocker: string | null; action: { blockedReason?: string; nextRetryAt?: string | null } | null;
-  payment: { healthState?: string } | null;
+  payment: { healthState?: string; unattendedChargeAuthorizedAt?: string | null } | null;
   pause: { pausePreset?: string; pauseEndsAt?: string | null } | null;
   winback: { status?: string; refusal?: string | null; delivery_reference?: string | null } | null;
 }

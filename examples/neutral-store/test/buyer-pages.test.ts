@@ -87,7 +87,7 @@ const clientId = '00000000-0000-4000-8000-0000000000a8', caseRef = 'acquisition-
 const review = { contractVersion: 'commerce.order-review.v1', reviewRef: 'order-review:00000000-0000-4000-8000-0000000000aa', rating: 4, comment: 'Good', moderation: 'pending', createdAt: '2030-01-06T12:00:00Z' };
 /** A subscription as the account read sends it, before a test changes some of its fields. */
 const plainRow = { subscriptionId, nextCycleAt: null, editCutoffAt: null, shippingSavedAddressId: null, blocker: null, pause: null, winback: null, chargeAt: null, nextCharge: null,
-  promisedArrival: { available: false }, action: null, payment: { healthState: 'healthy', unattendedChargeAuthorizedAt: null, stockWaitState: null }, deliveryAlignment: null, effectiveAddress: null, saveOfferGeneration: null };
+  promisedArrival: { available: false }, action: null, payment: { healthState: 'healthy', unattendedChargeAuthorizedAt: '2030-01-01T12:00:00Z', stockWaitState: null }, deliveryAlignment: null, effectiveAddress: null, saveOfferGeneration: null };
 const blockedAction = { subscriptionId, orderId: null, blockedReason: 'payment_blocked', failureCause: 'method_dead', recoveryEligible: false, dueAt: null, nextRetryAt: null };
 const invoiceHistory = { kind: 'found', accountRef: 'account-1', orderId: orderRef,
   documents: [{ documentRef, invoiceRef: 'INV-1', parentDocumentRef: null, role: 'original', status: 'issued', issuedAt: '2030-01-03 12:00:00+00', clearance: null,
@@ -624,6 +624,9 @@ for (const locale of store.market.locales) {
     };
     const link = `sub=${subscriptionId}&sekcja=payments`, title = copy[locale].carePayment;
     assert.deepEqual(await payment({ payment: { ...plainRow.payment, healthState: 'method_missing' } }, link),
+      [title, pl ? 'Sprawdź metodę płatności przed kontynuowaniem.' : 'Check your payment method before continuing.']);
+    // Without the consent to charge it, the next renewal does not charge a working method.
+    assert.deepEqual(await payment({ payment: { ...plainRow.payment, unattendedChargeAuthorizedAt: null } }, link),
       [title, pl ? 'Sprawdź metodę płatności przed kontynuowaniem.' : 'Check your payment method before continuing.']);
     assert.deepEqual(await payment({}, link), [title, pl ? 'Metoda płatności jest gotowa do następnego odnowienia.' : 'Your payment method is ready for the next renewal.']);
     assert.deepEqual(await payment({ action: { ...blockedAction, blockedReason: 'payment_failed' } }, ''),

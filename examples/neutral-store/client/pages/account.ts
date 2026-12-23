@@ -161,7 +161,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     // A renewal under way counts whatever the status is now. A claim fixes the amount before any order or payment exists.
     const { source } = nextCharge ?? {}, pending = source === 'frozen_obligation' || source === 'frozen_claim' ? buyerCopy[source][context.locale] : '';
     if (status !== 'active' || !nextCycleAt) return pending || buyerCopy.noRenewal[context.locale];
-    return `${pending} ${payment?.healthState === 'healthy' ? buyerCopy.paymentReady[context.locale] : friendlyAccountError('missing_payment_method', context.locale)}`.trim();
+    return `${pending} ${payment?.healthState === 'healthy' && payment.unattendedChargeAuthorizedAt ? buyerCopy.paymentReady[context.locale] : friendlyAccountError('missing_payment_method', context.locale)}`.trim();
   }
   /** The card keeps a confirmation when a refresh redraws its forms. An edit in one of them removes it, unlike a refusal. */
   function confirm(card: ReturnType<typeof makeCard>, key?: CopyKey, value?: unknown) {
