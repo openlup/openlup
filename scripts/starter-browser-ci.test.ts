@@ -223,6 +223,8 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
       ['Error', 'starter_example_value', withheld],
       ['Error', 'node:assert/strict', withheld],
       ['Error', 'import assert from', withheld],
+      ['TypeError', 'Timed out: Owned cart fixture preview banner count', `TypeError. ${withheld}`],
+      ['Error', 'printed owned development origin', withheld],
       ['Error', 'SIGTERM', withheld],
       ['Error', 'expect(locator).toBeVisible() failed\nReceived: example', 'expect.toBeVisible failed'],
       ['TypeError', privateDetail, `TypeError. ${withheld}`],
@@ -230,6 +232,9 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
       ['Error', 'example\nReceived: browser/dev-loop.proof.ts:4815:2\n    at browser/dev-loop.proof.ts:4815:2', withheld],
       ['TypeError', 'example\nReceived: SPEC_URL:4815:2\n    at SPEC_URL:4815:2', `TypeError. ${withheld}`],
       ['TypeError', 'example\n    at SPEC_URL:3:2\n    at check (SPEC_URL:4:2)', `TypeError. ${withheld}`],
+      ['TypeError', 'example\rexample\n    at SPEC_URL:3:2', `TypeError. ${withheld}`],
+      ['TypeError', 'example\r  stack: |-\n    at SPEC_URL:3:2', `TypeError. ${withheld}`],
+      ['TypeError', 'example\u2028  name: \'RangeError\'\n    at SPEC_PATH:3:2', `TypeError. ${withheld}`],
     ] as const;
     try {
       await mkdir(join(directory, 'owned'));
@@ -244,9 +249,10 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
         const { privateDetail, others } = JSON.parse(env.PREVIEW_FAILURES);
         assert(!process.stdout.isTTY && !process.stderr.isTTY);
         console.error(${JSON.stringify(directory)}, 'SIGTERM');
-        test(${JSON.stringify(title)}, () => ((detail, label) => assert.fail('Timed out: ' + label + detail))('', '${messages[0]!.slice('Timed out: '.length)}', 30_000));
+        test(${JSON.stringify(title)}, () => (function until(detail, label) { assert.fail('Timed out: ' + label + detail); })('', '${messages[0]!.slice('Timed out: '.length)}', 30_000));
         test(${JSON.stringify(title)}, () => ((detail, label) => assert.fail(label + detail))('\\nExpected: 1\\nReceived: ' + privateDetail + '\\n' + process.cwd(), '${messages[1]}'));
-        for (const [name, message] of others) test('scaffold preview ' + process.cwd(), () => { throw Object.assign(new Error(message.replaceAll('SPEC_URL', import.meta.url)), { name }); });
+        for (const [name, message] of others) test('scaffold preview ' + process.cwd(), () => { throw Object.assign(new Error(message.replaceAll('SPEC_URL', import.meta.url).replaceAll('SPEC_PATH', import.meta.filename)), { name }); });
+        test('scaffold preview path', () => { const error = new Error('SIGTERM'); error.stack = error.stack.replaceAll(import.meta.url, import.meta.filename); throw error; });
         test('scaffold preview deadline', { timeout: 50 }, () => new Promise(done => setTimeout(done, 200)));
       `);
       const run = vi.fn(async (file: string, args: string[], additions?: NodeJS.ProcessEnv) => {
@@ -271,7 +277,8 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
         expect(failure.message.split('\nFailed test: ').slice(1).map(report => report.split('\n').slice(0, 3))).toEqual([
           ...messages.map((message, index) => [title, `Failure: ${message}`, `${at} line ${index + 8}`]),
           ...others.map(([, , message]) => ['browser/dev-loop.proof.ts', `Failure: ${message}`, `${at} line 10`]),
-          ['browser/dev-loop.proof.ts', 'Failure: The test reached its time limit', `${at} the test at line 11`],
+          ['browser/dev-loop.proof.ts', `Failure: ${withheld}`, `${at} line 11`],
+          ['browser/dev-loop.proof.ts', 'Failure: The test reached its time limit', `${at} the test at line 12`],
         ]);
         throw failure;
       })).rejects.toThrow(/^starter_scaffold_live_preview\nObserved: Node test exited with 1\./u);

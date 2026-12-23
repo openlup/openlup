@@ -280,7 +280,7 @@ const knownMatchers = new Set(['toBe', 'toEqual', 'toStrictEqual', 'toMatch', 't
   'toBeChecked', 'toBeTruthy', 'toBeFalsy', 'toBeNull', 'toBeDefined', 'toBeUndefined', 'toBeGreaterThan', 'toBeLessThan', 'toThrow']);
 const knownReceivers = new Set(['locator', 'page', 'frame', 'request', 'apiRequestContext']);
 const knownActions = new Set(['click', 'dblclick', 'fill', 'press', 'type', 'check', 'uncheck', 'selectOption', 'hover', 'focus',
-  'setInputFiles', 'goto', 'reload', 'waitFor', 'waitForURL', 'waitForResponse', 'waitForRequest', 'waitForEvent', 'waitForSelector', 'textContent',
+  'setInputFiles', 'goto', 'reload', 'waitFor', 'waitForURL', 'waitForResponse', 'waitForRequest', 'waitForSelector', 'textContent',
   'innerText', 'inputValue', 'evaluate', 'get', 'post', 'fetch']);
 const knownErrors = new Set(['Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'AssertionError', 'TimeoutError']);
 
@@ -384,12 +384,13 @@ const knownBrowserReasons = new Set(['net::ERR_ABORTED', 'net::ERR_CONNECTION_RE
  */
 function livePreviewReason(firstLine, field, spec) {
   const label = firstLine.replace(/^Timed out: /u, '');
-  if (label.includes(' ') && [')', ', 30_000)'].some(end => spec.includes(`, '${label}'${end}`))) return firstLine;
+  if (label.includes(' ') && spec.split('\n').some(line => line.includes('until(') === (label !== firstLine)
+    && [')', ', 30_000)'].some(end => line.includes(`, '${label}'${end}`)))) return firstLine;
   if (field('failureType') === 'testTimeoutFailure') return 'The test reached its time limit';
   const classification = classifyTestFailure({ error: { message: firstLine } });
   if (classification.startsWith('expect.')) return `${classification} failed`;
   const [, receiver, action, rest = ''] = /^([a-z][A-Za-z]*)\.([a-z][A-Za-z]*): (.*)$/u.exec(firstLine) ?? [];
-  const call = knownReceivers.has(receiver) && knownActions.has(action) ? `${receiver}.${action}` : undefined;
+  const call = knownReceivers.has(receiver) && (knownActions.has(action) || action === 'waitForEvent') ? `${receiver}.${action}` : undefined;
   const reason = /^Timeout \d+ms exceeded(?:\.| while waiting |$)/u.test(rest) ? 'Timeout exceeded'
     : [...knownBrowserReasons].find(known => rest === known || [' at ', '; maybe frame was detached?'].some(next => rest.startsWith(known + next)));
   if (call && reason) return `${call}: ${reason}`;
@@ -398,18 +399,21 @@ function livePreviewReason(firstLine, field, spec) {
 }
 
 function livePreviewDiagnostic(status, output, spec) {
-  const failures = stripVTControlCharacters(output).matchAll(/^not ok \d+ - ([^\r\n]+)\r?\n  ---\r?\n([\s\S]*?)^  \.\.\.\r?$/gmu);
+  // A message can hold a lone carriage return or a Unicode line separator, which a multiline pattern takes for a new line.
+  const text = stripVTControlCharacters(output).replace(/\r\n/gu, '\n').replace(/[\r\u2028\u2029]/gu, ' ');
+  const failures = text.matchAll(/^not ok \d+ - (.+)\n  ---\n([\s\S]*?)^  \.\.\.$/gmu);
   const checks = Array.from(failures, ([, name, details]) => {
-    // TAP quotes single-line errors and uses a block for multiline assertions.
-    const error = /^  error: (?:(['"`])([^\r\n]*)\1\r?$|\|-\r?\n    ([^\r\n]*))/mu.exec(details);
-    const firstLine = (error?.[2] ?? error?.[3] ?? '').trim();
-    const field = key => new RegExp(`^  ${key}: '([^\\r\\n]*)'\\r?$`, 'mu').exec(details)?.[1];
+    const field = key => new RegExp(`^  ${key}: (['"\`])(.*)\\1$`, 'mu').exec(details)?.[2];
+    const block = key => new RegExp(`^  ${key}: \\|-\\n((?:    .*\\n|\\n)*)`, 'mu').exec(details)?.[1] ?? '';
+    // TAP quotes a message of one line and uses a block for a longer one.
+    const message = block('error');
+    const firstLine = (field('error') ?? message.split('\n', 1)[0]).trim();
+    // Node copies a message line that looks like a stack frame into the stack, so a line that the message holds is not a
+    // frame. Playwright names the file by its path and Node by its URL,
+    // which holds the path.
     const [, file, start] = /^(.*browser\/dev-loop\.proof\.ts):(\d+):\d+$/u.exec(field('location') ?? '') ?? [];
-    // Node copies a message line that looks like a stack frame into the stack, so a line that the message holds is not a frame.
-    const message = /^  error: \|-\r?\n((?:    [^\r\n]*\r?\n|\r?\n)*)/mu.exec(details)?.[1] ?? '';
-    const stack = /^  stack: \|-\r?\n((?:    [^\r\n]*\r?\n)*)/mu.exec(details)?.[1] ?? '';
-    const frames = file ? [...new Set(stack.split(/\r?\n/u).filter(line => line.trim() && !message.includes(line.trim()))
-      .map(line => /^:(\d+):\d+\)?$/u.exec(line.split(pathToFileURL(file).href)[1] ?? '')?.[1]).filter(Boolean))] : [];
+    const frames = file ? [...new Set(block('stack').split('\n').filter(line => line.trim() && !message.includes(line.trim()))
+      .map(line => /^:(\d+):\d+\)?$/u.exec(line.split(file)[1] ?? '')?.[1]).filter(Boolean))] : [];
     const at = frames.length ? `line ${frames.join(', called from line ')}` : start ? `the test at line ${start}` : 'an unknown line';
     const title = name === livePreviewTitle ? livePreviewTitle : livePreviewSpec;
     return `\nFailed test: ${title}\nFailure: ${livePreviewReason(firstLine, field, spec)}\nAt: ${livePreviewSpec}, ${at}`;
