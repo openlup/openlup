@@ -464,6 +464,7 @@ test('external proof postgres creates .context when absent and ships full routes
   const runnerApp = join(temp, 'clean-runner');
   const stubBin = join(temp, 'bin');
   let mode: 'ok' | 'http500' | 'badpayload' | 'redirect' | 'hang' | 'oversized' = 'ok';
+  let targetConfig: unknown = selectConfiguration('supplements');
   let status: unknown;
   let probes = 0;
   const server = createServer((req, res) => {
@@ -483,7 +484,7 @@ test('external proof postgres creates .context when absent and ships full routes
         return;
       }
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
-        config: selectConfiguration('supplements'),
+        config: targetConfig,
       }));
       return;
     }
@@ -550,6 +551,19 @@ test('external proof postgres creates .context when absent and ships full routes
     assert.equal(absentProof.configuration, 'supplements');
     assert.equal(absentProof.proofFile.routes?.surfaces?.checkout, '/checkout');
     assert.match(absentProof.proofFile.routes?.selectionEntry?.one_time ?? '', /^\/cart\?mode=one_time&line=ASTER-DAWN-60%3A1$/u);
+
+    const shipped = selectConfiguration('supplements'), { classic } = shipped.subscriptionOffers;
+    const subscriptionLink = async (subscriptionOffers: unknown) => {
+      targetConfig = { ...shipped, subscriptionOffers };
+      return (await readStorefrontProof(runnerApp, 'postgres_sandbox', undefined, origin)).proofFile.routes?.selectionEntry?.subscription;
+    };
+    const evenOnly = Object.fromEntries(Object.keys(classic.bySku).map(sku => [sku, [{ days: classic.days, quantities: { kind: 'range', min: 2, max: 98, step: 2 } }]]));
+    assert.equal(await subscriptionLink({ ...shipped.subscriptionOffers, classic: { ...classic, bySku: evenOnly } }),
+      '/cart?mode=subscription&line=ASTER-DAWN-60%3A2');
+    for (const unreadable of [undefined, {}, { classic: {} }]) {
+      assert.equal(await subscriptionLink(unreadable), '/cart?mode=subscription&line=ASTER-DAWN-60%3A1');
+    }
+    targetConfig = shipped;
 
     // Ensure .context does not exist prior to `proof postgres --target-url`, verify owner-url handoff,
     // and prove runPublishGate fails closed with `starter_publish_gate_refused` when build.source is `'claimed'`.

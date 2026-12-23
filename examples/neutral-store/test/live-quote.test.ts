@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createQuoteSession, formatAmount, toDisplayAmount, toReportingNumber } from '@openlup/platform/storefront';
 import { fixtureQuote } from '../host/fixture-quote.ts';
-import { selectConfiguration } from '../owned/store.config.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { requestLiveQuote } from '../shared/transport.ts';
 import { projectStarterQuoteView } from '../host/quote-view.ts';
 import { createNativeQuoteService } from '../host/quote-composition.ts';
@@ -247,7 +247,7 @@ test('projectStarterQuoteView derives recurringTotal, termsRevision and localize
 });
 
 test('the quote session and live preview request renewal disclosures in the storefront locale', async t => {
-  const config = selectConfiguration();
+  const config = selectDemoConfiguration();
   const cadenceDays = config.offer.cadenceDays.find(days => days !== config.quote.acquisition.graduationCadenceDays)
     ?? config.offer.defaultCadenceDays;
   const cart: Cart = { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays,

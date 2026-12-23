@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { timingSafeEqualString } from "../../_internal/timingSafeEqual.js";
+import { readProviderSettings } from "../../_internal/providerSettings.js";
 import { createGuardedEmailTransport, type EmailEgressPolicy, type EmailEgressContext } from "../emailEgress.js";
 import type { EmailMessage, EmailSendResult, EmailTransport } from "../emailTransport.js";
 import { processEmailObservation, type EmailObservationPort } from "../emailObservation.js";
@@ -18,6 +19,68 @@ export function createResendTransport(input: {
   });
 }
 
+/** One plain ASCII address. Encoded and other reserved domain labels are refused, because a wrong one cannot be told apart safely. */
+const mailbox = (value: string) => value.length <= 254
+  && /^(?=[^@]{1,64}@)[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:(?!..--)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{1,63}$/u.test(value);
+const mailboxCause = "Test mode sends real email, so it needs one plain ASCII address here, with at most 254 characters. The name before the @ has 1 to 64 letters, digits or marks such as + and -, with single dots only between them. The domain has two or more labels of 1 to 63 letters, digits or inner hyphens. Its last label has letters only, and no label has hyphens in positions 3 and 4, as encoded international names do.";
+
+/**
+ * Ready sender for a store's test mode. It reaches one approved mailbox and nobody else.
+ * Construction sends nothing. In test mode it throws `provider_settings_invalid` with every wrong setting.
+ */
+export function createTestEmailSender(input: { settings: Readonly<Record<string, string | undefined>>; fetch?: typeof fetch }): {
+  readonly providerKind: string;
+  sendTest(message: EmailMessage, decision: Readonly<EmailEgressContext>): Promise<EmailSendResult>;
+} {
+  const { OPENLUP_EMAIL_MODE: mode } = readProviderSettings(input.settings, {
+    OPENLUP_EMAIL_MODE: { optional: true, valid: value => ["capture", "disabled", "test"].includes(value),
+      cause: "The sender does not know this delivery mode.", fix: "Use capture, disabled or test, or remove the setting to capture mail." },
+  });
+  const approved = mode !== "test" ? null : readProviderSettings(input.settings, {
+    OPENLUP_EMAIL_FROM: { valid: mailbox, cause: mailboxCause, fix: "Set the sender address that your provider account has verified." },
+    OPENLUP_EMAIL_TEST_RECIPIENT: { valid: mailbox, cause: mailboxCause, fix: "Set the one mailbox that may receive test mail." },
+    OPENLUP_EMAIL_API_KEY: { valid: value => /^re_[A-Za-z0-9_]+$/u.test(value.trim()),
+      cause: "Test mode needs an API key of this email provider.", fix: "Set the key from your provider account through your secret store." },
+  }).OPENLUP_EMAIL_TEST_RECIPIENT;
+  // Keep the approved address and the request function only, never the settings with their key.
+  const { fetch: request } = input;
+  return testSender(approved, request);
+}
+
+/** The caller still owns both objects. Check and send one copy, so that no later change can reach the request.
+ * Named fields only: any other property could still act when the policy result is awaited. An unreadable input is refused. */
+function ownCopy(callerMessage: EmailMessage, callerDecision: EmailEgressContext): { message: EmailMessage; decision: Partial<EmailEgressContext> } {
+  try {
+    const { from, to, subject, html, text, replyTo, idempotencyKey, attachments, signal } = callerMessage;
+    const { mode, reason, intendedRecipient, recipient, credential, environmentTag } = callerDecision;
+    return {
+      message: { from, to, subject, html,
+        ...(text === undefined ? {} : { text }), ...(replyTo === undefined ? {} : { replyTo }),
+        ...(idempotencyKey === undefined ? {} : { idempotencyKey }), ...(signal === undefined ? {} : { signal }),
+        ...(attachments ? { attachments: attachments.map(({ filename, content }) => ({ filename, content })) } : {}) },
+      decision: { mode, reason, intendedRecipient, recipient, credential, environmentTag },
+    };
+  } catch { return { message: { from: "", to: "", subject: "", html: "" }, decision: {} }; }
+}
+
+function testSender(approved: string | null, request: typeof fetch | undefined): ReturnType<typeof createTestEmailSender> {
+  return {
+    providerKind: "resend",
+    async sendTest(callerMessage, callerDecision) {
+      const { message, decision } = ownCopy(callerMessage, callerDecision);
+      const { reason, credential } = decision;
+      const permitted = approved !== null && typeof reason === "string" && typeof credential === "string"
+        && !withoutKey(reason, credential).includes(REDACTED) && decision.mode === "sandbox_direct" && decision.environmentTag === "non_production"
+        && [message.to, decision.recipient, decision.intendedRecipient].every(recipient => recipient === approved);
+      return createGuardedEmailTransport({
+        providerKind: "resend",
+        policy: () => permitted ? decision as EmailEgressContext : { mode: "blocked", reason: "test_recipient_refused" },
+        send: (checked, context) => postResendEmail(checked, context, "openlup_environment", request ?? fetch, context.credential),
+      }).send(message);
+    },
+  };
+}
+
 const RESEND_ENDPOINT = "https://api.resend.com/emails";
 const DEFAULT_RESEND_TIMEOUT_MS = 15_000;
 const MAX_RESEND_RESPONSE_BYTES = 256 * 1024;
@@ -32,20 +95,27 @@ function truncate(value: string, max: number): string {
   return value.length > max ? `${value.slice(0, max - 1)}...` : value;
 }
 
-function redactSensitiveText(value: string): string {
-  return value
+const REDACTED = "[redacted]";
+/** The provider can repeat the key of the request in any text it returns. */
+function withoutKey(value: string, credential = ""): string {
+  const key = credential.trim();
+  return key ? value.replaceAll(key, REDACTED) : value;
+}
+
+function redactSensitiveText(value: string, credential?: string): string {
+  return withoutKey(value, credential)
     .replace(BEARER_TOKEN_PATTERN, "Bearer [redacted]")
     .replace(RESEND_KEY_PATTERN, "[redacted]")
     .replace(WEBHOOK_SECRET_PATTERN, "[redacted]")
     .replace(EMAIL_ADDRESS_PATTERN, "[email]");
 }
 
-function sanitizeProviderText(value: string): string {
-  return truncate(redactSensitiveText(value).replace(/\s+/g, " ").trim(), PROVIDER_ERROR_MAX);
+function sanitizeProviderText(value: string, credential?: string): string {
+  return truncate(redactSensitiveText(value, credential).replace(/\s+/g, " ").trim(), PROVIDER_ERROR_MAX);
 }
 
-function sanitizeProviderCode(value: string): string {
-  return truncate(value.replace(/[^A-Za-z0-9._:-]/g, "_"), PROVIDER_ERROR_CODE_MAX);
+function sanitizeProviderCode(value: string, credential?: string): string {
+  return truncate(withoutKey(value, credential).replace(/[^A-Za-z0-9._:-]/g, "_"), PROVIDER_ERROR_CODE_MAX);
 }
 
 interface RequestAbortScope {
@@ -156,18 +226,18 @@ async function readBoundedJsonBody(
   return parseJsonRecord(text);
 }
 
-function providerErrorFromBody(body: Record<string, unknown>, httpStatus: number): string {
+function providerErrorFromBody(body: Record<string, unknown>, httpStatus: number, credential?: string): string {
   const errField = body.error;
-  if (typeof errField === "string") return sanitizeProviderText(errField);
+  if (typeof errField === "string") return sanitizeProviderText(errField, credential);
   if (errField && typeof errField === "object") {
     const message = (errField as Record<string, unknown>).message;
-    if (typeof message === "string") return sanitizeProviderText(message);
+    if (typeof message === "string") return sanitizeProviderText(message, credential);
   }
-  if (typeof body.message === "string") return sanitizeProviderText(body.message);
+  if (typeof body.message === "string") return sanitizeProviderText(body.message, credential);
   return `Resend HTTP ${httpStatus}`;
 }
 
-function providerErrorCodeFromBody(body: Record<string, unknown>): string | null {
+function providerErrorCodeFromBody(body: Record<string, unknown>, credential?: string): string | null {
   const errField = body.error;
   const errorRecord = errField && typeof errField === "object"
     ? (errField as Record<string, unknown>)
@@ -181,12 +251,12 @@ function providerErrorCodeFromBody(body: Record<string, unknown>): string | null
     body.type,
   ];
   const value = candidates.find((candidate) => typeof candidate === "string" && candidate.trim() !== "");
-  return typeof value === "string" ? sanitizeProviderCode(value) : null;
+  return typeof value === "string" ? sanitizeProviderCode(value, credential) : null;
 }
 
-function providerErrorResponse(body: Record<string, unknown>, httpStatus: number): Record<string, unknown> {
-  const providerErrorMessage = providerErrorFromBody(body, httpStatus);
-  const providerErrorCode = providerErrorCodeFromBody(body);
+function providerErrorResponse(body: Record<string, unknown>, httpStatus: number, credential?: string): Record<string, unknown> {
+  const providerErrorMessage = providerErrorFromBody(body, httpStatus, credential);
+  const providerErrorCode = providerErrorCodeFromBody(body, credential);
   return {
     http_status: httpStatus,
     provider_error_message: providerErrorMessage,
@@ -195,7 +265,7 @@ function providerErrorResponse(body: Record<string, unknown>, httpStatus: number
 }
 
 async function postResendEmail(
-  input: EmailMessage, context: Readonly<EmailEgressContext>, environmentTagName: string, fetcher: typeof fetch,
+  input: EmailMessage, context: Readonly<EmailEgressContext>, environmentTagName: string, fetcher: typeof fetch, secret?: string,
 ): Promise<EmailSendResult> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${context.credential}`,
@@ -240,13 +310,13 @@ async function postResendEmail(
           egressMode: context.mode,
           egressReason: context.reason,
         },
-        providerResponse: providerErrorResponse({}, res.status),
+        providerResponse: providerErrorResponse({}, res.status, secret),
       };
     }
     const body = await readBoundedJsonBody(res, MAX_RESEND_RESPONSE_BYTES, scope.abortPromise);
     if (!res.ok) {
-      const providerErrorMessage = providerErrorFromBody(body, res.status);
-      const providerErrorCode = providerErrorCodeFromBody(body);
+      const providerErrorMessage = providerErrorFromBody(body, res.status, secret);
+      const providerErrorCode = providerErrorCodeFromBody(body, secret);
       return {
         outcome: {
           ok: false,
@@ -258,10 +328,10 @@ async function postResendEmail(
           egressMode: context.mode,
           egressReason: context.reason,
         },
-        providerResponse: providerErrorResponse(body, res.status),
+        providerResponse: providerErrorResponse(body, res.status, secret),
       };
     }
-    const id = typeof body.id === "string" ? body.id : null;
+    const id = typeof body.id === "string" ? withoutKey(body.id, secret) : null;
     return {
       outcome: {
         ok: true,
@@ -285,7 +355,7 @@ async function postResendEmail(
         ok: false,
         resendId: null,
         httpStatus: 0,
-        providerError: sanitizeProviderText(msg),
+        providerError: sanitizeProviderText(msg, secret),
         aborted,
         egressMode: context.mode,
         egressReason: context.reason,

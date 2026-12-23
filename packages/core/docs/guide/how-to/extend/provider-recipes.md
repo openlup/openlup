@@ -8,7 +8,7 @@ Install a code-owned, zero-SDK provider adapter into `owned/adapters/<domain>/<p
 2. **Tier 2 (Built-in platform adapters):** Opt-in reference adapters shipped inside `@openlup/platform`. Include them in discovery and planning with `--include-platform`.
 3. **Tier 3 (Public zero-SDK catalog):** Code-owned recipes in `openlup/recipes` on GitHub (see [recipes/README.md](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/recipes/README.md)). The catalog's `index.json` lists every recipe with its domain, status and supported platform range; `openlup recipe list --registry official` reads the same index. Every recipe is verified offline only, and no provider is qualified live by a recipe.
 
-Recipes copy plain TypeScript into `owned/adapters/<domain>/<provider>`, import only declared `@openlup/*` exports, Node built-ins (server only), and relative files, inject credentials and `fetchImpl` explicitly, and verify Stages 1–3 offline.
+Recipes copy plain TypeScript into `owned/adapters/<domain>/<provider>`, import only declared `@openlup/*` exports, Node built-ins (server only), and relative files, inject credentials and `fetchImpl` explicitly, and verify Stages 1–3 offline. Relative imports name the file on disk, including its `.ts` extension, so the starter host can load a recipe without a build. If your own TypeScript configuration includes recipes, set `allowImportingTsExtensions` when it only checks types (`noEmit`), or `rewriteRelativeImportExtensions` when it writes JavaScript. The starter already does, and it leaves recipe suites to `openlup recipe verify`.
 
 ## Discover, inspect, and plan
 
@@ -23,6 +23,12 @@ Remote `--registry` access is explicit opt-in over HTTPS with redirect refusal (
 
 ## Install, verify, and scaffold
 
+Verification runs each recipe's Vitest suites. If your application does not have Vitest, install it first:
+
+```bash
+npm install --save-dev vitest
+```
+
 ```bash
 npx --no -- openlup recipe add payments/<provider> --registry official --ref <sha|tag> --verify
 npx --no -- openlup recipe verify owned/adapters/payments/<provider> --json
@@ -31,7 +37,7 @@ npx --no -- openlup recipe scaffold --domain payments --provider acme-pay --veri
 
 Before writing to disk, remote `add` checks `compatibility-matrix.json` against your installed `@openlup/platform` version (refusing unverified entries unless `--allow-unverified` is set) and verifies SHA-256 `fileDigests` for `recipe.json` and every declared file. It refuses non-empty targets without `--force`, refuses symlinks, and records provenance in `owned/adapters/.openlup-provenance.json` (use `<container>/<domain>/<provider>` with `--dest`).
 
-`openlup recipe verify` checks five offline stages:
+`openlup recipe verify` checks five offline stages. It also loads the server entry in plain Node and warns when Node cannot load it. The warning shows what Node printed and does not fail verification:
 1. **Manifest & disk parity:** `recipe.json` matches `RECIPE_SCHEMA_V1` and `files.allFiles`.
 2. **Static isolation:** No ambient env reads, global `fetch()`, disallowed SDKs, or browser-to-server imports.
 3. **Isolated typecheck:** Isolated `tsc --noEmit` on recipe files (`--skip-typecheck` escape hatch only).

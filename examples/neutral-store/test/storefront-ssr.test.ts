@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { copyFileSync, existsSync, readdirSync, statSync } from 'node:fs';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { env } from 'node:process';
@@ -10,6 +10,7 @@ import { pendingBindings } from '../host/bindings.ts';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { build as viteBuild, createServer as createViteServer } from 'vite';
 import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
@@ -21,6 +22,7 @@ import { configurations, defaultConfigurationId } from '../owned/store.config.ts
 import { isConfiguredLocale } from '../shared/locales.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import { market } from '../owned/market.config.ts';
+import { demoConfigurations, selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { evaluateOffer } from '../shared/offer.ts';
 import { buildSsrOffersBySku } from '../host/server.ts';
 import { productPath, routes } from '../shared/routes.ts';
@@ -63,22 +65,53 @@ test('inspectClientBuild permits application/json and application/ld+json inline
   }
 });
 
+type Ownership = { owned: string[]; managed: string[]; sourceMappings?: Record<string, string> };
+
+/** The listed files, and everything in `owned/`: an owned file can import files that the store added, such as an installed
+ * recipe. The scaffold needs a store without a client. Only files and directories are copied from `owned/`, also through a
+ * link. A dangling link, a pipe or a socket stays out. */
+async function copyStore(store: string, target: string, { owned, managed, sourceMappings }: Ownership) {
+  const outside = new Set(owned.filter(file => !file.startsWith('owned/')));
+  for (const file of [...outside, ...managed]) {
+    const mapped = sourceMappings?.[file];
+    const src = mapped && !existsSync(join(store, file)) ? mapped : file;
+    if (outside.has(file) && !existsSync(join(store, src))) continue;
+    await mkdir(dirname(join(target, file)), { recursive: true });
+    copyFileSync(join(store, src), join(target, file));
+  }
+  await cp(join(store, 'owned'), join(target, 'owned'), { recursive: true, dereference: true, filter: path => path !== join(store, 'owned/client')
+    && existsSync(path) && (statSync(path).isFile() || statSync(path).isDirectory()) });
+}
+
+test('the rendering copy keeps files that the store added, follows links and leaves its own client out', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'starter-ssr-copy-'));
+  try {
+    for (const file of ['owned/adapters/shipping/added/index.ts', 'owned/client/index.html']) {
+      await mkdir(dirname(join(dir, 'store', file)), { recursive: true });
+      await writeFile(join(dir, 'store', file), '');
+    }
+    // The inventory can list an owned entry of any kind.
+    await symlink('adapters/shipping/added/index.ts', join(dir, 'store/owned/linked.ts'));
+    await symlink('absent.txt', join(dir, 'store/owned/dangling.txt'));
+    assert.equal(spawnSync('mkfifo', [join(dir, 'store/owned/pipe')]).status, 0);
+    await symlink('adapters', join(dir, 'store/owned/directory'));
+    await writeFile(join(dir, 'store/README.template.md'), 'template');
+    await copyStore(join(dir, 'store'), join(dir, 'copy'), { managed: ['README.md'], sourceMappings: { 'README.md': 'README.template.md' },
+      owned: ['AGENTS.md', 'owned/client/index.html', 'owned/dangling.txt', 'owned/directory', 'owned/linked.ts', 'owned/pipe'] });
+    assert.deepEqual(readdirSync(join(dir, 'copy')).sort(), ['README.md', 'owned']);
+    assert.equal(await readFile(join(dir, 'copy/owned/linked.ts'), 'utf8'), '');
+    assert.ok(existsSync(join(dir, 'copy/owned/adapters/shipping/added/index.ts')));
+    assert.deepEqual(readdirSync(join(dir, 'copy/owned')).sort(), ['adapters', 'directory', 'linked.ts']);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test('scaffolded owned client builds dist + dist-server, registers ownedServer digest, and serves SSR / /products and 404 without JS', { timeout: 120_000 }, async () => {
-  const ownership = JSON.parse(await readFile(join(root, 'ownership.json'), 'utf8')) as {
-    owned: string[]; managed: string[]; sourceMappings?: Record<string, string>;
-  };
+  const ownership = JSON.parse(await readFile(join(root, 'ownership.json'), 'utf8')) as Ownership;
   await mkdir(join(root, '.context'), { recursive: true });
   const target = await realpath(await mkdtemp(join(root, '.context/starter-ssr-host-')));
   let child: ReturnType<typeof spawn> | undefined;
   try {
-    const ownedSet = new Set(ownership.owned);
-    for (const file of [...ownership.owned, ...ownership.managed]) {
-      const mapped = ownership.sourceMappings?.[file];
-      const src = mapped && !existsSync(join(root, file)) ? mapped : file;
-      if (ownedSet.has(file) && !existsSync(join(root, src))) continue;
-      await mkdir(dirname(join(target, file)), { recursive: true });
-      copyFileSync(join(root, src), join(target, file));
-    }
+    await copyStore(root, target, ownership);
     await rm(join(target, 'owned/storefront-proof.json'), { force: true });
     const scaffold = spawnSync(process.execPath, ['lifecycle.mjs', 'scaffold', 'client'], { cwd: target, encoding: 'utf8' });
     assert.equal(scaffold.status, 0, scaffold.stderr);
@@ -165,6 +198,7 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
       config.offer.minUnits,
       config.subscriptionOffers.classic.checkoutMinimumBaseUnits ?? config.subscriptionOffers.classic.minimumBaseUnits,
     );
+    let quotedModes = 0;
     const expectedOffers = product.permittedPurchaseModes.map(mode => {
       const minQty = 'minQuantity' in product && typeof product.minQuantity === 'number' ? product.minQuantity : 1;
       const qty = Math.max(minQty, mode === 'subscription' ? subMin : config.offer.minUnits);
@@ -173,6 +207,7 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
         cadenceDays: mode === 'subscription' ? config.offer.defaultCadenceDays : null,
         lines: [{ sku: product.sku, quantity: qty }],
       }, config.offer.products);
+      if (evaluated.ok) quotedModes++;
       const unitMinor = evaluated.ok ? evaluated.quote.lines[0]!.unitMinor : product.unitPrice.amountMinor;
       const price = formatDecimalAmount(toDisplayAmount(unitMinor, config.market.currency));
       return {
@@ -188,7 +223,9 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
         ...(mode === 'subscription' ? { recurringPrice: price, billingDurationDays: config.offer.defaultCadenceDays } : {}),
       };
     });
-    if (product.permittedPurchaseModes.includes('subscription') && config.offer.subscriptionDiscountBps > 0) {
+    // An owner's product rules can refuse one mode at its minimum; the shipped demo must quote both.
+    if (isDeepStrictEqual(config, demoConfigurations[config.id])) assert.equal(quotedModes, 2);
+    if (quotedModes === 2 && config.offer.subscriptionDiscountBps > 0) {
       const oneTime = expectedOffers.find(o => o.mode === 'one_time');
       const subscription = expectedOffers.find(o => o.mode === 'subscription');
       assert.ok(oneTime && subscription && oneTime.price !== subscription.price, 'subscription offer reflects discount');
@@ -358,7 +395,7 @@ test('React CheckoutView SSR respects catalogueUnavailable, refusal rendering, a
     const { CheckoutView } = await vite.ssrLoadModule('/src/checkout.tsx') as {
       CheckoutView: (props: Record<string, unknown>) => React.ReactElement;
     };
-    const cfg = configurations[defaultConfigurationId] ?? Object.values(configurations)[0]!;
+    const cfg = selectDemoConfiguration();
     const locale = cfg.market.defaultLocale;
     const store = structuredClone(cfg);
     store.purchase.deliveryAlignment = 'auto_align';

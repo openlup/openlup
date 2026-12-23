@@ -1,3 +1,8 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   CSP_SCHEMA_V1,
@@ -8,6 +13,8 @@ import {
   validateRecipeCspManifest,
   validateRecipeManifest,
 } from "@openlup/platform/recipe-guardrails";
+
+const REPO_ROOT = resolve(fileURLToPath(new URL(".", import.meta.url)), "../../../..");
 
 function validManifest(overrides: Record<string, unknown> = {}) {
   return {
@@ -268,5 +275,27 @@ describe("@openlup/platform/recipe-guardrails", () => {
 
     expect(RECIPE_AST_GREP_RULES["recipes-no-environment-reads.yml"]).toContain("createRequire");
     expect(RECIPE_AST_GREP_RULES["recipes-no-ambient-fetch.yml"]).toContain("static-fetch-index");
+  });
+
+  it("publishes ast-grep rules that parse and report ambient fetch and environment reads", () => {
+    const dir = mkdtempSync(join(tmpdir(), "openlup-recipe-rules-"));
+    try {
+      mkdirSync(join(dir, "rules"));
+      mkdirSync(join(dir, "acme/server"), { recursive: true });
+      for (const [name, rule] of Object.entries(RECIPE_AST_GREP_RULES)) writeFileSync(join(dir, "rules", name), rule);
+      writeFileSync(join(dir, "sgconfig.yml"), "ruleDirs: [rules]\n");
+      const scan = (source: string) => {
+        writeFileSync(join(dir, "acme/server/index.ts"), source);
+        const run = spawnSync(join(REPO_ROOT, "node_modules/.bin/ast-grep"), ["scan", "--json=compact"], { cwd: dir, encoding: "utf8" });
+        expect(run.stderr).not.toContain("Cannot parse rule");
+        return (JSON.parse(run.stdout) as { ruleId: string }[]).map((finding) => finding.ruleId);
+      };
+      expect(scan('export const load = () => fetch("https://api.acme.example");\n')).toContain("recipes-no-ambient-fetch");
+      expect(scan("export const { fetch: ambient } = globalThis;\n")).toContain("recipes-no-ambient-fetch");
+      expect(scan(`export const key = ${["proc", "ess"].join("")}.env.KEY;\n`)).toContain("recipes-no-environment-reads");
+      expect(scan('export const load = (fetchImpl: typeof globalThis.fetch) => fetchImpl("https://api.acme.example");\n')).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -303,6 +303,7 @@ A provider recipe is a self-contained, source-owned provider integration. Adopte
 ### Recipe placement
 
 - All new provider integrations are authored as provider recipes in the dedicated public catalog repository [`openlup/recipes`](https://github.com/openlup/recipes) (`<domain>/<provider>/`, or `multi/<provider>/` for multi-domain providers). No new vendor-specific subpath is added to `@openlup/platform` or `@openlup/core` without a topology trigger under the [package placement decision](#package-placement-decision-canonical); the existing opt-in reference adapters remain contract witnesses.
+- The existing opt-in email subpath may also ship a ready test-mode sender, so that a store owns its settings and not a copy of the sending code. It adds no package, public subpath or vendor SDK. Every other provider stays a recipe.
 - The former monorepo incubator under `recipes/` is retired in favor of `openlup/recipes`; `recipes/README.md` redirects contributors and agents to `https://github.com/openlup/recipes` and `openlup recipe list --registry official`.
 
 ### Recipe dependency and isolation rules
@@ -344,6 +345,7 @@ No recipe is listed as `verified` in `recipes/index.json` unless its test suite 
 - **Schema validation:** `@openlup/platform/recipe-guardrails` (`RECIPE_SCHEMA_V1` and `CSP_SCHEMA_V1`, mirrored in `openlup/recipes` `schema/`) validates manifests in recipe verification tests and `openlup recipe verify`.
 - **Strict TypeScript:** `openlup recipe verify` runs isolated `tsc --noEmit` on each installed recipe, and `openlup/recipes` CI runs strict TypeScript across the catalog; Vitest strips types and cannot substitute for it.
 - **Import boundaries & static guardrails:** `openlup/recipes` CI enforces import boundaries and static guardrails (`@openlup/*` public exports only, zero ambient env reads or ambient global `fetch`, and Node-free `browser/` surfaces), and `openlup recipe verify` re-checks static isolation in adopter applications.
+- **Native loading:** relative imports in a recipe use the `.ts` extension of the file on disk. The starter host runs TypeScript without a bundler, so Node must resolve every import. Vitest rewrites `.js` imports and cannot substitute for this check.
 - **Installed-version verification:** `openlup recipe verify` checks manifest parity, static isolation, isolated TypeScript typecheck, the installed platform range and Stages 1–3.
 
 ## Run an adapter conformance check

@@ -280,19 +280,46 @@ test('owned client tooling can load Node and proof utilities outside the browser
   }
 });
 
-test('starter test discovery leaves the owned client suite to its own runner', async () => {
+test('starter test discovery leaves the owned client and recipe suites to their own runners', async () => {
   const target = await mkdtemp(resolve(tmpdir(), 'openlup-client-discovery-'));
   try {
     await copyFile(resolve(root, 'client-unit.mjs'), resolve(target, 'client-unit.mjs'));
     await mkdir(resolve(target, 'owned/client/test'), { recursive: true });
     await writeFile(resolve(target, 'owned/client/test/client.test.mjs'), 'throw new Error("Owned client test ran");');
+    // Recipe suites use Vitest and run through `openlup recipe verify`.
+    await mkdir(resolve(target, 'owned/adapters/shipping/acme/tests'), { recursive: true });
+    await writeFile(resolve(target, 'owned/adapters/shipping/acme/tests/conformance.test.mjs'), 'throw new Error("Recipe test ran");');
     await mkdir(resolve(target, 'test'));
     await writeFile(resolve(target, 'test/managed.test.mjs'), "import { test } from 'node:test'; test('managed witness', () => {});");
     const env = { ...processEnv };
     delete env.NODE_TEST_CONTEXT;
-    const run = spawnSync(process.execPath, ['client-unit.mjs', 'test'], { cwd: target, encoding: 'utf8', env });
-    assert.equal(run.status, 0, run.stderr + run.stdout);
-    assert.match(run.stdout, /managed witness/u);
+    const discover = (...args: string[]) => spawnSync(process.execPath, ['client-unit.mjs', 'test', ...args], { cwd: target, encoding: 'utf8', env });
+    for (const options of [[], ['--test-name-pattern=witness']]) {
+      const run = discover(...options);
+      assert.equal(run.status, 0, run.stderr + run.stdout);
+      assert.match(run.stdout, /managed witness/u);
+    }
+    await rm(resolve(target, 'test'), { recursive: true });
+    // An option that Node would refuse shows that Node does not start.
+    for (const options of [[], ['--test-name-pattern=witness'], ['--no-such-option']]) {
+      const empty = discover(...options);
+      assert.equal(empty.status, 0, empty.stderr + empty.stdout);
+      assert.match(empty.stdout, /No application tests found/u);
+    }
+  } finally { await rm(target, { recursive: true, force: true }); }
+});
+
+test('the starter type-check covers recipe source but not recipe suites', async () => {
+  const target = await mkdtemp(resolve(tmpdir(), 'openlup-recipe-typecheck-'));
+  try {
+    const recipe = resolve(target, 'owned/adapters/shipping/acme');
+    for (const file of ['server/index.ts', 'tests/conformance.test.ts']) {
+      await mkdir(dirname(resolve(recipe, file)), { recursive: true });
+      await writeFile(resolve(recipe, file), 'export {};\n');
+    }
+    const { config } = ts.readConfigFile(resolve(root, 'tsconfig.json'), ts.sys.readFile);
+    const files = ts.parseJsonConfigFileContent(config, ts.sys, target).fileNames.map(file => relative(recipe, file));
+    assert.deepEqual(files, ['server/index.ts']);
   } finally { await rm(target, { recursive: true, force: true }); }
 });
 

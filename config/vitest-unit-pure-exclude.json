@@ -47,6 +47,7 @@
     "packages/platform/test/optionalPeers.test.ts",
     "packages/platform/test/pricing/quoteContracts.test.ts",
     "packages/platform/test/promotions/quoteAutomaticPromotions.test.ts",
+    "packages/platform/test/recipe-guardrails/recipeGuardrails.test.ts",
     "packages/platform/test/scheduler/cronSecret.test.ts",
     "packages/platform/test/scheduler/pollingWorker.test.ts",
     "packages/platform/test/storefront/testing/runner.test.ts",

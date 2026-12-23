@@ -653,6 +653,21 @@ despite historical account payment messages. The starter's saved-address
 selector is a separate port, outside this action vocabulary. No skip-count
 limit is introduced.
 
+## Sell only subscriptions or only one-time purchases
+
+Set `permittedPurchaseModes` on every product in `owned/store.config.ts` to the
+one mode you sell. The cart then starts in that mode, and the storefront offers
+no other for these products. A product published from the database catalogue also
+permits one-time purchases. A saved cart in the other mode stays until the buyer
+changes or removes it.
+
+A store that sells both modes starts the cart with one-time purchases. An empty
+cart takes the mode of the first product when that product permits no one-time
+purchase.
+
+No other setting is needed. In particular, a store that sells only subscriptions
+does not need `purchase.deliveryAlignment`.
+
 ## Require automatic delivery alignment for new purchases
 
 In the source starter, add `deliveryAlignment: 'auto_align'` to `purchase` in
@@ -1001,6 +1016,8 @@ Changing displayed amounts cannot change the authoritative package quote or
 settle a payment. A valid selection below the minimum stays in the browser cart
 across reloads and storage updates. It remains ineligible for checkout until
 the minimum is met; saved selection state is not an order quote.
+If your store has a storefront proof file, also raise the quantities in its
+selection links when you raise a minimum; the starter's tests open those links.
 
 Add product images below `public/media/`, update the product's `media` and
 localized `mediaAlt`, and add the file to the owned inventory. Product media
@@ -1679,6 +1696,11 @@ details out of the report. Ask them to compare the original records privately.
   Leave it intact and recheck after the order is more than 24 hours old.
   If a new purchase still blocks pricing, escalate with the check time and
   reason code. Keep tokens and internal digests private.
+- For `native_order_claim_guard_unverified`, also compare the discount and its
+  redeemed promotion record. For a one-time purchase with a discount code and
+  no purchase selection, check that the quote and draft carry the same
+  `promotionAcceptanceDigest`. An order from before the host upgrade lacks it.
+  Recheck after that order is more than 24 hours old.
 - For `native_order_admission_unverified`, verify the original checkout
   submission and its matching receipt. Missing history and unsupported
   purchase paths can both prevent verification.

@@ -649,7 +649,9 @@ const assignment = z.discriminatedUnion('status', [
     })).max(10),
   }),
 ]);
-const exceptionCursor = z.strictObject({ dueAt: date, reference: bounded(70) });
+const exceptionPosition = z.strictObject({ dueAt: date, reference: bounded(70) });
+// Without readable ownership the queue sorts by the source target. Such a cursor says so.
+const exceptionCursor = exceptionPosition.extend({ order: z.literal('source').optional() });
 export const exceptionsInput = z.strictObject({
   scope: z.strictObject({ kind: z.enum(['order', 'customer', 'subscription']), id: guid }).optional(),
   reference: z.templateLiteral(['refund:', guid]).optional(),
@@ -662,7 +664,7 @@ export const exceptionsResult = z.strictObject({
     actorId: guid, leadId: guid, supervisorId: guid,
     members: z.array(z.strictObject({ principalId: guid, email: text })).max(200),
   }).optional(),
-  items: z.array(exceptionCursor.extend({
+  items: z.array(exceptionPosition.extend({
     evidenceAt: date,
     kind: z.enum(['payment', 'net_review', 'activation', 'delivery', 'stock', 'hold', 'refund', 'document']),
     orderId: guid.nullable(), customerId: guid.nullable(), subscriptionId: guid.nullable(),

@@ -1,9 +1,9 @@
 export {
   FIXTURE_SHIP_PROVIDER_KIND,
   createFixtureShipAdapter,
-} from "./adapter.js";
+} from "./adapter.ts";
 export type {
   FixtureShipAdapterConfig,
   FixtureShipClient,
   FixtureShipRate,
-} from "./client-contract.js";
+} from "./client-contract.ts";

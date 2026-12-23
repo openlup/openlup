@@ -672,6 +672,7 @@ describe("complete public CI", () => {
       'echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin',
       'node --experimental-strip-types scripts/packages/required-package-gates.ts --packages "$RUNNER_TEMP/package-gates" --expected-commit "$(git rev-parse HEAD)"',
       'node --experimental-strip-types scripts/packages/guide-tutorial.ts --page packages/core/docs/guide/start/tutorial.md --packages "$RUNNER_TEMP/package-gates" --database-url "postgresql://postgres@127.0.0.1:$OPENLUP_PROOF_SERVICE_PORT/postgres"',
+      'node --experimental-strip-types scripts/packages/fresh-store-proof.ts --packages "$RUNNER_TEMP/package-gates" --expected-commit "$(git rev-parse HEAD)"',
       "docker rm --force install-proof-postgres",
     ]);
     expect(workflowJob("install-packages")).toContain("          fetch-depth: 0\n");
@@ -917,16 +918,27 @@ describe("complete public CI", () => {
       expect(job).toContain(`    runs-on: ubuntu-24.04-arm\n    timeout-minutes: ${timeoutMinutes}\n`);
       expect(job).toContain("      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false\n");
       expect(job).toContain("      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: 24.21.0\n          cache: npm\n");
-      const unconditionalPrGroup = job
+      // Only the public recipe catalogue is checked out at another ref: one exact commit in its own path, without credentials.
+      const recipes = [...job.matchAll(/^ {6}- name: Check out recipes with \.(ts|js) imports\n {8}if: needs\.install-pack\.outputs\.run_package_gates != 'false'\n {8}uses: actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n {8}with:\n {10}repository: openlup\/recipes\n {10}ref: [a-f0-9]{40}\n {10}path: \.context\/recipes-\1\n {10}persist-credentials: false\n/gmu)];
+      expect(recipes.map(([, imports]) => imports)).toEqual(name === "install-packages" ? ["ts", "js"] : []);
+      const withoutRecipes = recipes.reduce((text, [step]) => text.replace(step, ""), job);
+      // Quotes, flow maps and letter case must not hide a second checkout or another ref.
+      expect(withoutRecipes.match(/actions\/checkout/giu)).toHaveLength(1);
+      expect(withoutRecipes).not.toMatch(/(?:^|[\s{,"'])ref["']?\s*:/imu);
+      const unconditionalPrGroup = withoutRecipes
         .replace(/^ {8}if: (?:needs\.scope-gate\.outputs\.run_install_pack != 'false'|needs\.install-pack\.outputs\.run_reference_build != 'false' \|\| needs\.install-pack\.outputs\.run_package_gates != 'false'|needs\.install-pack\.outputs\.run_(?:reference_build|package_gates) != 'false'|always\(\) && steps\.postgres\.outcome != 'skipped')\n/gmu, "")
         .replace(/( {6}- name: Upload shard Vitest duration telemetry\n) {8}if: always\(\)\n( {8}uses: actions\/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7\.0\.2\n {8}with:\n {10}name: vitest-durations-\$\{\{ matrix\.shard \}\}\n)/u, "$1$2");
-      expect(unconditionalPrGroup).not.toMatch(/^ {6}(?:- | {2})if:|^ {10}ref:|continue-on-error/mu);
+      expect(unconditionalPrGroup).not.toMatch(/^ {6}(?:- | {2})if:|continue-on-error/mu);
       expect(job.indexOf("      - name: Assert Node and npm contract\n")).toBeGreaterThan(0);
       expect(job.indexOf("      - run: npm ci")).toBeGreaterThan(job.indexOf("      - name: Assert Node and npm contract\n"));
     }
     expect(workflowJob("test-full-shard")).toContain("          fetch-depth: 0\n");
     const packages = workflowJob("install-packages");
     expect(packages).not.toMatch(/services:|job\.services/u);
+    // The scope selector turns package gates on for every starter change, and the reference build only for some.
+    expect(packages).toContain("      - name: A fresh store survives a real change\n        if: needs.install-pack.outputs.run_package_gates != 'false'\n        timeout-minutes: 8\n        env:\n"
+      + "          OPENLUP_RECIPES_TS: ${{ github.workspace }}/.context/recipes-ts\n          OPENLUP_RECIPES_JS: ${{ github.workspace }}/.context/recipes-js\n"
+      + "        run: node --experimental-strip-types scripts/packages/fresh-store-proof.ts ");
     expect(packages).toContain('image.sources = image.sources.slice(0, 1); console.log(await pullWithRetry(image))');
     expect(packages).toContain('docker run --pull=never --detach --name install-proof-postgres');
     expect(packages).toContain("OPENLUP_PROOF_SERVICE_CONTAINER: ${{ steps.postgres.outputs.container }}");
