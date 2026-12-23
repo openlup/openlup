@@ -41,20 +41,16 @@ export type BuyerText = keyof typeof buyerCopy;
 
 /** The fields of a saved record. A field that a form asks for has the form's label. */
 const labels = {
-  returnRequestId: 'returnRef', caseRef: 'caseRef',
-  fullName: { en: 'Name', pl: 'Imię i nazwisko' }, recipientName: { en: 'Recipient', pl: 'Odbiorca' },
-  name: { en: 'Name', pl: 'Nazwa' }, companyName: { en: 'Company', pl: 'Firma' },
-  taxId: { en: 'Tax ID', pl: 'Numer podatkowy' }, email: 'email', phone: 'phone', contactPhone: 'phone', kind: 'addressKind',
+  returnRequestId: 'returnRef', caseRef: 'caseRef', fullName: { en: 'Name', pl: 'Imię i nazwisko' }, recipientName: { en: 'Recipient', pl: 'Odbiorca' },
+  name: { en: 'Name', pl: 'Nazwa' }, companyName: { en: 'Company', pl: 'Firma' }, taxId: { en: 'Tax ID', pl: 'Numer podatkowy' }, email: 'email', phone: 'phone', contactPhone: 'phone', kind: 'addressKind',
   address: { en: 'Address', pl: 'Adres' }, line1: 'address', line2: 'address2', postalCode: 'postalCode', city: 'city', country: 'country',
   deliveryNotes: 'deliveryNotes', courierInstructions: 'courierInstructions',
-  isDefault: { en: 'Default', pl: 'Domyślny' }, scope: 'preferenceScope',
-  methodKind: { en: 'Payment method', pl: 'Metoda płatności' }, deliveryKind: { en: 'Delivery', pl: 'Dostawa' },
+  isDefault: { en: 'Default', pl: 'Domyślny' }, scope: 'preferenceScope', methodKind: { en: 'Payment method', pl: 'Metoda płatności' }, deliveryKind: { en: 'Delivery', pl: 'Dostawa' },
   providerKind: { en: 'Provider', pl: 'Dostawca' }, carrierKind: 'preferenceCarrierKind', carrierCode: 'preferenceCarrierCode', serviceCode: 'preferenceService',
   pickupPoint: { en: 'Pickup point', pl: 'Punkt odbioru' }, rating: { en: 'Rating', pl: 'Ocena' }, comment: 'comment', moderation: 'status',
   hasDefaultShippingAddress: { en: 'Default delivery address', pl: 'Domyślny adres dostawy' }, hasDefaultBillingAddress: { en: 'Default billing address', pl: 'Domyślny adres rozliczeniowy' },
   hasDefaultOrdererProfile: { en: 'Default billing profile', pl: 'Domyślny profil rozliczeniowy' }, hasDeliveryNotes: 'deliveryNotes', hasCourierInstructions: 'courierInstructions',
-  createdAt: { en: 'Added', pl: 'Dodano' }, updatedAt: { en: 'Last changed', pl: 'Ostatnia zmiana' },
-  lastUsedAt: { en: 'Last used', pl: 'Ostatnie użycie' }, lastSelectedAt: { en: 'Last chosen', pl: 'Ostatni wybór' },
+  createdAt: { en: 'Added', pl: 'Dodano' }, updatedAt: { en: 'Last changed', pl: 'Ostatnia zmiana' }, lastUsedAt: { en: 'Last used', pl: 'Ostatnie użycie' }, lastSelectedAt: { en: 'Last chosen', pl: 'Ostatni wybór' },
 } satisfies Record<string, Localized | CopyKey>;
 
 /** The statuses the platform contracts allow, by what they describe. The types refuse a missing one. */
@@ -155,7 +151,7 @@ export function recordView(context: PageContext, value: Record<string, unknown>)
 }
 
 // The checkout pages import this module, so it formats here and reaches no page or helper that sends actions.
-const price = (context: PageContext, value: OrderAmount) =>
+export const price = (context: Pick<PageContext, 'locale'>, value: OrderAmount) =>
   formatAmount(toDisplayAmount(value.amountMinor, value.currency), { locale: context.locale });
 
 /** An order answer: its reference, statuses, terms, amounts and date. The payment attempt reference stays out of the text. */

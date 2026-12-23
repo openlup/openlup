@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { configurations } from '../owned/store.config.ts';
 import { copy } from '../owned/copy.ts';
 import { fragments } from '../owned/fragments.ts';
-import { assertConfig } from '../shared/config.ts';
+import { assertConfig, type StoreConfig } from '../shared/config.ts';
 import { localTime, type Locale } from '../shared/locales.ts';
 import { purchaseLabel } from '../shared/offer.ts';
 import { managedOperations } from '../shared/operation-types.ts';
@@ -81,9 +81,10 @@ const orderRef = '00000000-0000-4000-8000-0000000000a1', documentRef = '00000000
 const addressId = '00000000-0000-4000-8000-0000000000a3', profileId = '00000000-0000-4000-8000-0000000000a4';
 const subscriptionId = '00000000-0000-4000-8000-0000000000a5', attemptRef = '00000000-0000-4000-8000-0000000000a6';
 const correctionRef = '00000000-0000-4000-8000-0000000000a7';
-// A store may opt in to the diagnostics. Each test sets them itself.
-const store = structuredClone(Object.values(configurations)[0]!);
-delete store.demoDiagnostics;
+// A store has its own currency and time zone and may opt in to the diagnostics. These tests set all three themselves.
+const inCurrency = (code: string): StoreConfig => JSON.parse(JSON.stringify(Object.values(configurations)[0]!, (key, value: unknown) =>
+  key === 'currency' ? code : key === 'timezone' ? 'Europe/Berlin' : key === 'demoDiagnostics' ? undefined : value)) as StoreConfig;
+const store = inCurrency('EUR');
 /** A store in the US offers no saved address for a subscription. A generated store changes `store`, so each case sets its own country. */
 const choosing = { ...store, market: { ...store.market, country: 'DE' }, purchase: { ...store.purchase, taxBasis: 'tax_inclusive' } } as typeof store;
 const salesTax = { ...store, market: { ...store.market, country: 'US' } } as typeof store;
@@ -340,6 +341,15 @@ test('demo diagnostics are off unless the store configuration says true, and acc
   for (const demoDiagnostics of [true, false]) assert.doesNotThrow(() => assertConfig({ ...structuredClone(store), demoDiagnostics }));
   for (const demoDiagnostics of ['true', 1, null])
     assert.throws(() => assertConfig({ ...structuredClone(store), demoDiagnostics } as never), /starter_configuration_invalid/u);
+});
+
+test('an amount follows the decimals of its currency on every checkout page', async () => {
+  const { price } = await import('../client/buyer-view.ts'), { formatCardAmount } = await import('../client/pages/checkout-continuation-view.ts');
+  const context = { locale: 'en' } as never;
+  for (const [code, digits] of [['JPY', '12,345'], ['EUR', '123.45'], ['KWD', '12.345']] as const) for (const format of [price, formatCardAmount])
+    assert.equal(format(context, { amountMinor: 12345, currency: code }).replace(/[^\d.,]/gu, ''), digits, code);
+  // The page context of the store formats with the same function.
+  assert.match(readFileSync(new URL('../client/main.ts', import.meta.url), 'utf8'), /money: amountMinor => price\(/u);
 });
 
 test('an order answer shows each of its details under its own label', async t => {
@@ -1190,7 +1200,7 @@ for (const locale of store.market.locales) {
       assert.ok(page.textContent.includes(copied), `${name}: ${page.textContent}`);
       assert.ok(values(page).includes(shown), `${name}: ${page.textContent}`);
       assert.ok(!page.textContent.includes('amountMinor'), `${name}: ${page.textContent}`);
-      if (name === 'paid') assert.match(page.textContent, /123[.,]45/u);
+      if (name === 'paid') assert.match(page.textContent.replace(/\s/gu, ' '), pl ? /Razem\D*123,45/u : /Total\D*123\.45/u);
     }
     // The answer of a payment action stays under its form until the next status read.
     const page = await open({ orderRef }, { 'checkout.payment': idle, 'payment.simulate': { orderRef, status: 'paid', total } });
