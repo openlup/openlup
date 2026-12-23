@@ -41,6 +41,7 @@ interface AdapterLogEntry {
   key?: string;
   amount?: number;
   currency?: string;
+  intent?: string;
 }
 
 const providerKind = 'card_gateway';
@@ -357,8 +358,10 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
         const customerRef = input.customerRef ?? 'cus_owned';
         appendFileSync(
           paymentLogFile,
-          JSON.stringify({ seam: 'payment', op: 'execute', flow, mode: input.mode, id: providerPaymentRef, amount: input.money.amountMinor, currency: input.money.currency }) + '\\n',
+          JSON.stringify({ seam: 'payment', op: 'execute', flow, mode: input.mode, id: providerPaymentRef, amount: input.money.amountMinor, currency: input.money.currency, intent: input.intentRef }) + '\\n',
         );
+        // The provider has the money now. This ends the run before the store can save the reference.
+        if (flow === 'off_session' && existsSync(${JSON.stringify(adapterLogPath + '.die-after-charge')})) process.kill(process.pid, 'SIGKILL');
         return {
           outcome: { kind: 'attempt', status: 'sent_to_provider' },
           dispatch: { kind: 'dispatched', providerPaymentRef },
@@ -409,6 +412,7 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
           intentRef: string;
           amountMinor: number;
           currency: string;
+          attemptRef?: string;
           customerRef?: string;
           paymentMethodRef?: string;
           setupFutureUsage?: 'off_session';
@@ -435,8 +439,8 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
           kind: 'money' as const,
           providerPaymentRef: parsed.providerPaymentRef,
           intentRef: parsed.intentRef,
-          attemptRef: null,
-          outcome: parsed.type === 'payment.refunded' ? 'refunded' as const : 'succeeded' as const,
+          attemptRef: parsed.attemptRef ?? null,
+          outcome: parsed.type === 'payment.refunded' ? 'refunded' as const : parsed.type === 'payment.failed' ? 'failed' as const : 'succeeded' as const,
           money,
           ...(parsed.type === 'payment.refunded' ? { refund: { kind: 'full-reversal' as const, reason: 'refund' as const,
             operationId: 're_' + parsed.providerPaymentRef, originalPaymentMoney: money } } : {}),
@@ -461,6 +465,7 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
     },
     readbackPort: {
       async readPayment(input) {
+        if (input.purpose === 'recovery') appendFileSync(${JSON.stringify(adapterLogPath + '.readbacks')}, input.identity.intentRef + '\\n');
         if (input.purpose === 'recovery' && existsSync(${JSON.stringify(adapterLogPath + '.paid-readback')})
           && readFileSync(${JSON.stringify(adapterLogPath + '.paid-readback')}, 'utf8') !== 'off') {
           return { identity: input.identity, expectedMoney: input.expectedMoney, purpose: input.purpose, kind: 'succeeded' as const,
@@ -2967,5 +2972,181 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
         expect(plain.stdout.trim(), plain.stderr).toBe('disabled');
       }
     } finally { writeFileSync(mount, mountSource); }
+  }, 240_000);
+
+  // The provider has the money and the run died before the store saved the payment's reference. The provider's signed
+  // event names the store's payment intent and the payment, but payment_provider_event_ingest finds the attempt
+  // only by a saved reference. So today such an event does not close the case. The store answers 200 and the provider
+  // does not send it again. These tests state the present behaviour. After a repair, expect `closed` instead of `lost`.
+  const dieFile = () => adapterLogPath + '.die-after-charge';
+  const readbacks = (intent: string) => (existsSync(adapterLogPath + '.readbacks') ? readFileSync(adapterLogPath + '.readbacks', 'utf8') : '')
+    .split('\n').filter(line => line === intent).length;
+  const lostRenewal = async () => {
+    const { orderId, charge: initial } = await start();
+    expect(await deliver(initial, 'evt_first_' + orderId)).toBe(200);
+    const subscription = (await installer!.query('SELECT subscription_id AS id FROM public.subscription_activations WHERE order_id=$1', [orderId])).rows[0].id as string;
+    const due = new Date(Date.now() - 120_000).toISOString();
+    await installer!.query("UPDATE public.subscription_cycles SET scheduled_at=$2::timestamptz-interval '28 days' WHERE subscription_id=$1", [subscription, due]);
+    await installer!.query('UPDATE public.subscriptions SET next_cycle_at=$2::timestamptz WHERE id=$1', [subscription, due]);
+    writeFileSync(dieFile(), '');
+    try {
+      const died = spawnSync(process.execPath, ['lifecycle.mjs', 'renewal', '--configuration', 'us-owned', '--database-url', runtimeUrl],
+        { cwd: app, encoding: 'utf8', env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' } });
+      expect(died.signal, died.stderr).toBe('SIGKILL');
+    } finally { rmSync(dieFile()); }
+    // The dead run also holds the lease of its job. The test ends that wait early.
+    await installer!.query("UPDATE public.platform_job_controls SET lease_until=now()-interval '1 second' WHERE lease_until>now()");
+    const saved = (await installer!.query(`SELECT op.id AS operation, op.operation_fingerprint AS fingerprint, i.id AS intent, i.order_id AS "order",
+        i.amount_minor::int AS amount, a.id AS attempt, a.request_payload AS request
+      FROM public.subscription_renewal_operations op JOIN public.commerce_settlement_intents i ON i.renewal_operation_id=op.id
+      JOIN public.payment_provider_attempts a ON a.settlement_intent_id=i.id WHERE op.subscription_id=$1`, [subscription])).rows;
+    expect(saved).toHaveLength(1);
+    const row = saved[0] as { operation: string; fingerprint: string; intent: string; order: string; amount: number; attempt: string; request: Record<string, string> };
+    const charges = () => readAdapterLog().filter(entry => entry.op === 'execute' && entry.intent === row.intent);
+    expect(charges()).toHaveLength(1);
+    const { readExceptions } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/support-exceptions.ts')).href);
+    return {
+      ...row, charges, charge: { intent: row.intent, amount: row.amount, remote: charges()[0]!.id! } satisfies Charge,
+      /** The lease of the last run ended, as after five minutes. */
+      leaseEnds: () => installer!.query(`UPDATE public.subscription_renewal_operations SET claimed_at=now()-interval '10 minutes',
+        attempt_prepared_at=least(attempt_prepared_at,now()-interval '10 minutes'), lease_expires_at=now()-interval '5 minutes' WHERE id=$1`, [row.operation]),
+      event: async (id: string) => (await installer!.query(`SELECT payment_attempt_id AS attempt, processing_status AS status, provider_payment_id AS remote
+        FROM public.payment_provider_attempt_evidence WHERE provider_event_id=$1`, [id])).rows,
+      read: async () => {
+        const { rows: [now] } = await installer!.query(`SELECT o.status AS "order", i.status AS intent, op.state AS renewal, op.external_attempt_ref AS reference,
+            op.claim_generation::int AS runs, a.status AS attempt, a.provider_attempt_id AS remote, s.next_cycle_at>now() AS moved,
+            (SELECT count(*)::int FROM public.commerce_orders r JOIN public.subscription_renewal_operations q ON q.id=r.renewal_operation_id WHERE q.subscription_id=s.id) AS orders
+          FROM public.subscription_renewal_operations op JOIN public.commerce_settlement_intents i ON i.renewal_operation_id=op.id
+          JOIN public.commerce_orders o ON o.id=i.order_id JOIN public.payment_provider_attempts a ON a.settlement_intent_id=i.id
+          JOIN public.subscriptions s ON s.id=op.subscription_id WHERE op.id=$1`, [row.operation]);
+        const items = (await readExceptions(runtime!, { scope: { kind: 'subscription', id: subscription } }, config.id, randomUUID()))!.items as Array<{ kind: string }>;
+        return { ...now, cases: items.map(item => item.kind).sort(), charges: charges().length };
+      },
+    };
+  };
+  const lost = { order: 'pending_payment', intent: 'created', renewal: 'attempt_prepared', reference: null, attempt: 'created', remote: null,
+    moved: false, orders: 1, cases: ['net_review', 'renewal_unconfirmed'], charges: 1 };
+  // The review of a renewal with tax on top is open for every prepared payment. It says nothing about a lost reference.
+  const review = ['net_review'];
+  const closed = (remote: string) => ({ order: 'paid', intent: 'settled', renewal: 'succeeded', reference: remote, attempt: 'succeeded', remote,
+    moved: true, orders: 1, cases: [], charges: 1 });
+  const unlinked = (remote: string) => [{ attempt: null, status: 'received', remote }];
+
+  it.each([false, true])('charges once when a run dies after the charge, and the late event does not close the renewal (status check finds payments: %s)', async found => {
+    tax('');
+    paidReadback(found);
+    try {
+      // a. The event arrives while the lease of the dead run is live.
+      const live = await lostRenewal(), suffix = found ? '_found' : '';
+      expect(await live.read()).toEqual({ ...lost, runs: 1, cases: review });
+      expect(await deliver(live.charge, 'evt_live' + suffix, undefined, undefined, false)).toBe(200);
+      expect(await live.read()).toEqual({ ...lost, runs: 1, cases: review });
+      await live.leaseEnds();
+      expect(await live.read()).toEqual({ ...lost, runs: 1 });
+      worker();
+      expect(await live.read()).toEqual({ ...lost, runs: 2 });
+      expect(await live.event('evt_live' + suffix)).toEqual(unlinked(live.charge.remote));
+
+      // b. The event arrives after the lease ended and before the next run.
+      const ended = await lostRenewal();
+      await ended.leaseEnds();
+      expect(await deliver(ended.charge, 'evt_ended' + suffix, undefined, undefined, false)).toBe(200);
+      expect(await ended.read()).toEqual({ ...lost, runs: 1 });
+      worker();
+      expect(await ended.read()).toEqual({ ...lost, runs: 2 });
+
+      // c. Another run took a new lease and could not confirm the payment. Then the event arrives.
+      const retaken = await lostRenewal();
+      await retaken.leaseEnds();
+      worker();
+      expect(await retaken.read()).toEqual({ ...lost, runs: 2 });
+      expect(await deliver(retaken.charge, 'evt_retaken' + suffix, undefined, undefined, false)).toBe(200);
+      expect(await retaken.read()).toEqual({ ...lost, runs: 2 });
+      await retaken.leaseEnds();
+      worker();
+      expect(await retaken.read()).toEqual({ ...lost, runs: 3 });
+
+      // d. The same event twice, then a second event for the same payment.
+      const at = new Date().toISOString();
+      for (let repeat = 0; repeat < 2; repeat += 1) expect(await deliver(retaken.charge, 'evt_twice' + suffix, at, undefined, false)).toBe(200);
+      expect(await retaken.event('evt_twice' + suffix)).toEqual(unlinked(retaken.charge.remote));
+      expect(await retaken.read()).toEqual({ ...lost, runs: 3 });
+      // The provider refused the payment. That event is lost in the same way and no retry of the payment starts.
+      const refused = await lostRenewal();
+      await refused.leaseEnds();
+      expect(await deliver(refused.charge, 'evt_refused' + suffix, undefined, 'payment.failed', false)).toBe(200);
+      expect(await refused.event('evt_refused' + suffix)).toEqual(unlinked(refused.charge.remote));
+      worker();
+      expect(await refused.read()).toEqual({ ...lost, runs: 2 });
+
+      // The store never asks the adapter: without a saved reference the renewal binding ends before the status check.
+      for (const renewal of [live, ended, retaken, refused]) expect(readbacks(renewal.intent)).toBe(0);
+    } finally { paidReadback(false); }
+  }, 240_000);
+
+  it('does not close the renewal by an event that names the attempt, or by a search, until the reference is on the attempt', async () => {
+    tax('');
+    // An event that names the store's attempt is linked, but the attempt has no reference to compare. The provider sends it again without end.
+    const named = await lostRenewal();
+    await named.leaseEnds();
+    const at = new Date().toISOString(), payload = { id: 'evt_named', type: 'payment.succeeded', createdAt: at, providerPaymentRef: named.charge.remote,
+      intentRef: named.intent, attemptRef: named.attempt, amountMinor: named.amount, currency: 'USD' };
+    for (let repeat = 0; repeat < 2; repeat += 1) {
+      const webhook = signGatewayWebhook(payload);
+      expect((await fetch(`${baseURL}/api/webhooks/${providerKind}`, { method: 'POST', headers: { Host: new URL(baseURL).host,
+        'Content-Type': 'application/json', 'x-card-gateway-signature': webhook.signature }, body: webhook.rawBody })).status).toBe(503);
+    }
+    expect(await named.event('evt_named')).toEqual([{ attempt: named.attempt, status: 'received', remote: named.charge.remote }]);
+    expect(await named.read()).toEqual({ ...lost, runs: 1 });
+
+    // A search at the provider saves the reference on the operation only. The case leaves the list although nothing is settled.
+    const { runScheduledRenewal } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/scheduled-renewal.ts')).href);
+    const url = new URL(runtimeUrl); url.password = 'synthetic-conformance';
+    const searched = await lostRenewal();
+    await searched.leaseEnds();
+    paidReadback(true);
+    try {
+      await runScheduledRenewal(url.toString(), config, { searchPaymentIntentsByMetadata: async ({ value }: { value: string }) =>
+        ({ ids: value === searched.intent ? [searched.charge.remote] : [] }) });
+      const hidden = { ...lost, runs: 2, reference: searched.charge.remote, cases: review };
+      expect(await searched.read()).toEqual(hidden);
+      expect(await deliver(searched.charge, 'evt_searched', at, undefined, false)).toBe(200);
+      expect(await searched.read()).toEqual(hidden);
+      expect(readbacks(searched.intent)).toBe(0);
+    } finally { paidReadback(false); }
+
+    // With the reference on the attempt, everything that exists today works: the status check closes one renewal ...
+    const save = (renewal: typeof named) => runtime!.query('SELECT public.payment_provider_attempt_finalize($1,$2,$3,$4,$5,$6,$6,$7,NULL,$8,$8)',
+      [`operator:${renewal.attempt}:finalize`, renewal.intent, renewal.attempt, renewal.request.providerIdempotencyKey,
+        renewal.request.providerRequestFingerprint, renewal.charge.remote, 'processing', '{}']);
+    await save(searched);
+    await searched.leaseEnds();
+    paidReadback(true);
+    try { worker(); } finally { paidReadback(false); }
+    expect(await searched.read()).toEqual({ ...closed(searched.charge.remote), runs: 3 });
+
+    // ... and a new event closes another one. The event that was accepted before stays lost.
+    const saved = await lostRenewal();
+    await saved.leaseEnds();
+    expect(await deliver(saved.charge, 'evt_before', at, undefined, false)).toBe(200);
+    await save(saved);
+    expect(await deliver(saved.charge, 'evt_before', at, undefined, false)).toBe(200);
+    expect(await saved.read()).toEqual({ ...lost, runs: 1, attempt: 'processing', remote: saved.charge.remote });
+    const after = new Date().toISOString();
+    // The operation must have the reference too. Until then the provider keeps sending the new event.
+    expect(await deliver(saved.charge, 'evt_after', after, undefined, false)).toBe(503);
+    const acknowledge = (renewal: typeof named) => runtime!.query('SELECT public.commerce_acknowledge_subscription_renewal_attempt($1,$2,$3,now())',
+      [renewal.operation, renewal.fingerprint, renewal.charge.remote]);
+    await acknowledge(saved);
+    expect(await deliver(saved.charge, 'evt_after', after, undefined, false)).toBe(200);
+    expect(await saved.read()).toEqual({ ...closed(saved.charge.remote), runs: 1 });
+
+    // The event of a refused payment also has its effect then. The renewal waits for a person because its price has tax on top.
+    const refused = await lostRenewal();
+    await save(refused);
+    await acknowledge(refused);
+    expect(await deliver(refused.charge, 'evt_refused_after', undefined, 'payment.failed', false)).toBe(200);
+    expect(await refused.read()).toEqual({ ...lost, runs: 1, intent: 'failed', renewal: 'refused', attempt: 'failed',
+      reference: refused.charge.remote, remote: refused.charge.remote, cases: review });
   }, 240_000);
 });
