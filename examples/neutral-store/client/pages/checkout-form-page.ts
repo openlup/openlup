@@ -244,6 +244,8 @@ export function checkoutPage(context: PageContext): HTMLElement {
       case 'none': links.replaceChildren(); break;
       case 'link': links.replaceChildren(paymentLink()); break;
       case 'answer': links.replaceChildren(lines(content.lines, false)); break;
+      case 'redirect': links.replaceChildren(lines({ order: content.order }, false),
+        el('a', { href: content.destination }, context.t('recoveryPay'))); break;
       case 'card': card = mountCardView(context, links, content.card); break;
     }
   }
@@ -258,7 +260,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
     }
     layout.hidden = view.resumedPayment;
     drawReview(snapshot.review);
-    review.setCardConfirmation(view.links.content.kind === 'card');
+    review.setCardConfirmation(view.links.content.kind === 'card' || view.links.content.kind === 'redirect');
     submit.disabled = view.submitDisabled;
     if (view.formBusy) form.setAttribute('aria-busy', 'true'); else form.removeAttribute('aria-busy');
     if (view.output !== drawn.output) { drawn.output = view.output; output.replaceChildren(...outputNodes(view.output)); }

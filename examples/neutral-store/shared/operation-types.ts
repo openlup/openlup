@@ -5,6 +5,7 @@ import { statusWire } from './application-status.ts';
 import type { StoreOperationName } from './api.ts';
 import { isPurchaseSelection, isRecord, matchesExpectedTotal, unsupportedCartField, type PurchaseSelection } from './offer.ts';
 import { configuredLocales } from './locales.ts';
+import { buyerPaymentAddress } from './payment-element.ts';
 import { customerSupportInput, operatorSupportInput, supportResult } from './support.ts';
 import * as accountSchemas from './account-operation-schemas.ts';
 import * as intakeSchemas from './intake-operation-schemas.ts';
@@ -129,14 +130,19 @@ const offerQuote = z.union([checkoutReadyQuote, quoteEstimate.strict()]);
 const order = z.looseObject({ orderRef: id, status: id, purchaseLines: accountSchemas.purchaseLines.optional(), tax: money.optional() });
 const timedOrder = order.extend({ createdAt: date, updatedAt: date, activationPending: z.boolean().optional(),
   attemptState: text.optional() });
-const handoff = z.object({ kind: z.literal('client-confirmed'), clientSecret: id, attemptRef: id });
+const handoff = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('client-confirmed'), clientSecret: id, attemptRef: id }),
+  z.object({ kind: z.literal('redirect'), url: z.string().refine(value => buyerPaymentAddress(value) !== null), attemptRef: id }),
+]);
+/** An open payment whose provider names no step now: the buyer waits for its result. */
+const paymentPending = z.object({ attemptRef: id });
 const checkoutCreate = z.union([
   order.extend({ total: money, token: id.optional(), paymentHandoff: handoff.optional() }),
   timedOrder.extend({ token: id, paymentHandoff: handoff.optional() }),
 ]);
 const checkoutRead = z.union([
   order.extend({ total: money, mode: z.enum(['one_time_order', 'subscription_cycle']).nullish(),
-    cadenceDays: cadence.optional(), recoveryGuidance: record.optional() }),
+    cadenceDays: cadence.optional(), recoveryGuidance: record.optional(), paymentHandoff: handoff.optional(), paymentPending: paymentPending.optional() }),
   timedOrder.extend({ paymentHandoff: handoff.optional() }),
   z.strictObject({ orderRef: id, status: z.literal('paid'), activationPending: z.literal(true).optional(), purchaseLines: accountSchemas.purchaseLines.optional() }),
   z.strictObject({ orderRef: id, status: z.enum(['cancelled', 'expired']) }),
@@ -302,7 +308,8 @@ const terminalOrder = z.object({ orderRef: uuid, status: z.enum(['paid', 'cancel
   total: z.never().optional(), tax: z.never().optional(), createdAt: z.never().optional(), updatedAt: z.never().optional(),
   mode: z.never().optional(), cadenceDays: z.never().optional(), recoveryGuidance: z.never().optional() });
 const readWire = z.union([nativeOrder.extend({ mode: z.enum(['one_time_order', 'subscription_cycle']).nullish(),
-  cadenceDays: cadence.optional(), recoveryGuidance: guidance.optional() }).refine(retainedAmounts, taxCurrencyIssue), fixtureRead, terminalOrder]);
+  cadenceDays: cadence.optional(), recoveryGuidance: guidance.optional(), paymentHandoff: handoff.optional(),
+  paymentPending: paymentPending.optional() }).refine(retainedAmounts, taxCurrencyIssue), fixtureRead, terminalOrder]);
 const continuation = z.discriminatedUnion('action', [
   z.object({ action: z.literal('resume'), checkoutScope: checkoutScope.optional(), locale: text.optional() }),
   z.object({ action: z.literal('abandon'), checkoutScope: checkoutScope.optional(), locale: text.optional() }),

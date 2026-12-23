@@ -1,0 +1,205 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Pool } from 'pg';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
+import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
+import { applyDemoSeed, demonstrationMarker, provisionDemonstrationPublicationPassword } from '../../examples/neutral-store/installation/install.ts';
+import { readStarterCatalogueRules } from '../../examples/neutral-store/host/editor-catalogue.ts';
+import { composeNativeBindings } from '../../examples/neutral-store/host/native-composition.ts';
+import { createOriginPolicy } from '../../examples/neutral-store/host/origin-policy.ts';
+import { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
+import { readQuoteAcceptanceKeyring } from '../../examples/neutral-store/host/quote-secret.ts';
+import { runScheduledRenewal } from '../../examples/neutral-store/host/scheduled-renewal.ts';
+import { createApplication } from '../../examples/neutral-store/host/server.ts';
+import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
+import type { StoreConfig } from '../../examples/neutral-store/shared/config.ts';
+import { createHostedPageAdapter, createHostedPageProvider } from '../helpers/recipeShapedPaymentAdapter.js';
+import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer, waitForPostgresTcpReady,
+  type PostgresContainer } from '../helpers/postgresContainer.js';
+
+let container: PostgresContainer | undefined;
+let owner: Pool, migration: Pool;
+let runtimeUrl = '', directory = '', publicationPassword = '', keyring: Awaited<ReturnType<typeof readQuoteAcceptanceKeyring>>;
+const config: StoreConfig = structuredClone(Object.values(configurations)[0]!);
+config.renewal.enabled = true;
+
+beforeAll(async () => {
+  if (!await dockerAvailable()) throw new Error('Payment recipe proof requires Docker PostgreSQL');
+  container = await runPostgresContainer({ name: `starter-payment-recipes-${process.pid}`, database: 'neutral_store', password: 'synthetic-conformance' });
+  if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error('Payment recipe PostgreSQL unavailable');
+  owner = new Pool({ connectionString: container.connectionString });
+  for (const role of ['starter_runtime', 'starter_restore']) await owner.query(`CREATE ROLE ${role} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance'`);
+  const installation = { generation: 'qualified-v2', roleMode: 'installer-managed', bootstrapLogin: 'postgres',
+    migrationLogin: 'postgres', runtimeLogin: 'starter_runtime', restoreLogin: 'starter_restore' } as const;
+  migration = new Pool({ connectionString: container.connectionString, options: qualifiedPostgresStartupOptions(installation) });
+  await createPlatformPostgresMigrationRunner({ connectionString: container.connectionString }, { installation, poolFactory: () => migration }).apply();
+  await owner.query(`COMMENT ON DATABASE neutral_store IS '${demonstrationMarker}'`);
+  await applyDemoSeed(config, { connection: owner, installRole: 'postgres', runtimeRole: 'starter_runtime',
+    catalogueRules: readStarterCatalogueRules(), close: async () => {} });
+  directory = await mkdtemp(join(tmpdir(), 'starter-payment-recipes-'));
+  const password = join(directory, 'publication');
+  await provisionDemonstrationPublicationPassword(owner, password);
+  publicationPassword = (await readFile(password, 'utf8')).trim();
+  const key = join(directory, 'key.json');
+  await writeFile(key, JSON.stringify({ current: randomBytes(32).toString('base64url') }), { mode: 0o600 });
+  keyring = await readQuoteAcceptanceKeyring(key);
+  const url = new URL(container.connectionString);
+  url.username = 'starter_runtime';
+  runtimeUrl = url.toString();
+}, postgresSetupTimeoutMs);
+afterAll(async () => {
+  if (directory) await rm(directory, { recursive: true, force: true });
+  await closePostgres(container, [owner, migration].filter(Boolean));
+}, postgresTeardownTimeoutMs);
+
+type Value = Record<string, any>;
+type Answer = { ok: boolean; code?: string; value: Value };
+
+/** The real starter host over HTTP with one mounted adapter. */
+async function host(paymentAdapter: PaymentAdapter) {
+  const server: Server = createServer().listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address() as { port: number };
+  const bindings = await composeNativeBindings(runtimeUrl, createOriginPolicy(config, port), config, keyring, publicationPassword,
+    { captureDirectory: join(directory, `mail-${port}`), paymentAdapter, paymentRailMode: 'test' });
+  server.on('request', createApplication(bindings, config, port).listeners('request')[0] as Parameters<Server['on']>[1]);
+  const base = `http://127.0.0.1:${port}`;
+  const act = async (operation: string, data: unknown, key: string = randomUUID()): Promise<Answer> => (await fetch(`${base}/api/actions/${operation}`, {
+    method: 'POST', body: JSON.stringify(data),
+    headers: { Origin: base, 'content-type': 'application/json', 'X-Starter-Request': '1', 'Idempotency-Key': key } })).json() as Promise<Answer>;
+  return {
+    act,
+    webhook: async (event: { body: string; headers: Record<string, string> }) =>
+      (await fetch(`${base}/api/webhooks/${paymentAdapter.capabilities.providerKind}`, { method: 'POST', ...event })).status,
+    async close() { server.closeAllConnections(); await new Promise(done => server.close(done)); await bindings.close(); },
+  };
+}
+
+function purchase(mode: 'one_time' | 'subscription', email = `buyer-${randomUUID()}@example.test`) {
+  return { email, locale: config.market.defaultLocale, configuration: config.id, acquisitionCapability: 'subscription-acquisition.v1',
+    country: config.market.country, termsAccepted: true, termsRevision: config.legal.revision, firstName: 'Example', lastName: 'Buyer',
+    phone: '000000000', line1: '1 Example Lane', city: 'Example City', postalCode: '00-001',
+    cart: { schemaVersion: 1, configuration: config.id, mode, ...(mode === 'subscription' ? { cadenceDays: config.offer.defaultCadenceDays } : {}),
+      lines: [{ sku: config.offer.products[0]!.sku, quantity: Math.max(1, config.offer.minUnits) }] } };
+}
+async function buy(store: Awaited<ReturnType<typeof host>>, mode: 'one_time' | 'subscription', email?: string) {
+  const details = purchase(mode, email);
+  const quote = await store.act('offer.validate', details);
+  expect(quote, JSON.stringify(quote)).toMatchObject({ ok: true });
+  return store.act('checkout.create', { ...details, ...quote.value.renewalNotice, quoteAcceptance: quote.value.quoteAcceptance, expectedTotal: quote.value.expectedTotal });
+}
+const facts = async (orderRef: string) => (await owner.query(`SELECT o.status,
+    (SELECT json_agg(a.status) FROM public.payment_provider_attempts a JOIN public.commerce_settlement_intents i ON i.id=a.settlement_intent_id WHERE i.order_id=o.id) AS attempts,
+    (SELECT json_agg(DISTINCT r.status) FROM public.fulfillment_inventory_reservations r WHERE r.purchase_order_id=o.id) AS holds,
+    (SELECT json_agg(s.status) FROM public.subscription_activations v JOIN public.subscriptions s ON s.id=v.subscription_id WHERE v.order_id=o.id) AS subscriptions
+  FROM public.commerce_orders o WHERE o.id=$1`, [orderRef])).rows[0];
+const paymentOf = (address: string) => new URL(address).pathname.slice(1);
+
+describe('a provider with its own payment page', () => {
+  it('sells a first subscription to a guest and renews it once', async () => {
+    const provider = createHostedPageProvider(), seen: Record<string, unknown>[] = [];
+    const adapter = createHostedPageAdapter(provider, { currency: config.market.currency, seen });
+    const store = await host(adapter);
+    try {
+      const created = await buy(store, 'subscription');
+      expect(created, JSON.stringify(created)).toMatchObject({ ok: true, value: { status: 'pending_payment', paymentHandoff: { kind: 'redirect' } } });
+      const { orderRef, token, paymentHandoff } = created.value, id = paymentOf(paymentHandoff.url);
+      expect(seen).toEqual([{ purpose: 'initial', family: 'card', attemptId: paymentHandoff.attemptRef }]);
+      const stored = await owner.query(`SELECT a.request_payload::text||a.response_payload::text AS text FROM public.payment_provider_attempts a WHERE a.id=$1`, [paymentHandoff.attemptRef]);
+      expect(stored.rows[0].text).not.toContain('pay.example.test');
+
+      // The address again after a reload, and nothing is paid because the buyer came back.
+      expect((await store.act('checkout.read', { orderRef, token })).value).toMatchObject({ status: 'pending_payment', paymentHandoff });
+      const paid = provider.settle(id);
+      const waiting = (await store.act('checkout.read', { orderRef, token })).value;
+      expect(waiting).toMatchObject({ status: 'pending_payment', paymentPending: { attemptRef: paymentHandoff.attemptRef } });
+      expect(waiting).not.toHaveProperty('paymentHandoff');
+
+      expect([await store.webhook(paid), await store.webhook(paid)]).toEqual([200, 200]);
+      expect(await facts(orderRef)).toMatchObject({ status: 'paid', attempts: ['succeeded'], subscriptions: ['active'] });
+      expect((await store.act('checkout.read', { orderRef, token })).value).toMatchObject({ status: 'paid' });
+
+      const { rows: [subscription] } = await owner.query(`SELECT s.id, s.next_cycle_at FROM public.subscriptions s
+        JOIN public.subscription_activations v ON v.subscription_id=s.id WHERE v.order_id=$1`, [orderRef]);
+      const run = () => runScheduledRenewal(runtimeUrl, config, { paymentAdapter: adapter, paymentRailMode: 'test', diagnostics: true,
+        now: () => new Date(subscription.next_cycle_at.getTime() + 1000).toISOString(), capture: createPrivateCapture(join(directory, 'renewal')) });
+      await run();
+      const charge = [...provider.payments.values()].filter(payment => payment.id !== id);
+      expect(charge).toHaveLength(1);
+      expect(charge[0]!.customer).toBe(provider.payments.get(id)!.customer);
+      expect(await store.webhook(provider.settle(charge[0]!.id))).toBe(200);
+      await run();
+      expect(provider.payments.size).toBe(2);
+      const { rows: [after] } = await owner.query('SELECT status, next_cycle_at FROM public.subscriptions WHERE id=$1', [subscription.id]);
+      expect(after.status).toBe('active');
+      expect(after.next_cycle_at.getTime() - subscription.next_cycle_at.getTime()).toBe(config.offer.defaultCadenceDays! * 86_400_000);
+    } finally { await store.close(); }
+  }, 120_000);
+
+  it('sells once, without a subscription', async () => {
+    const provider = createHostedPageProvider(), store = await host(createHostedPageAdapter(provider, { currency: config.market.currency }));
+    try {
+      const { value } = await buy(store, 'one_time');
+      expect(await store.webhook(provider.settle(paymentOf(value.paymentHandoff.url)))).toBe(200);
+      expect(await facts(value.orderRef)).toMatchObject({ status: 'paid', attempts: ['succeeded'], subscriptions: null });
+      expect(provider.calls.filter(call => call.op === 'customer')).toEqual([]);
+    } finally { await store.close(); }
+  }, 60_000);
+
+  it('closes an order whose payment could not start, and the same buyer orders again', async () => {
+    const provider = createHostedPageProvider(), store = await host(createHostedPageAdapter(provider, { currency: config.market.currency }));
+    const line = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const email = `buyer-${randomUUID()}@example.test`;
+      provider.state.customerCallFails = true;
+      expect(await buy(store, 'subscription', email)).toMatchObject({ ok: false, code: 'starter_purchase_unavailable' });
+      const { rows: [order] } = await owner.query('SELECT o.id FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id WHERE c.email=$1', [email]);
+      expect(await facts(order.id)).toMatchObject({ status: 'cancelled', attempts: ['failed'], holds: ['released'], subscriptions: null });
+      expect(line.mock.calls.map(call => call.join(' ')).filter(text => text.includes('provider_payment_start_failed'))).toEqual([expect.stringContaining('HOSTED_CUSTOMER_FAILED')]);
+      provider.state.customerCallFails = false;
+      expect(await buy(store, 'subscription', email)).toMatchObject({ ok: true, value: { paymentHandoff: { kind: 'redirect' } } });
+    } finally { line.mockRestore(); await store.close(); }
+  }, 60_000);
+
+  it('passes on no address that is not https or that carries user info', async () => {
+    const provider = createHostedPageProvider(), store = await host(createHostedPageAdapter(provider, { currency: config.market.currency }));
+    const line = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (const address of ['http://pay.example.test/one', 'javascript:alert(1)', 'https://name:secret@pay.example.test/one']) {
+        line.mockClear();
+        provider.state.address = () => address;
+        const answer = await buy(store, 'one_time');
+        expect(answer).toMatchObject({ ok: true, value: { status: 'pending_payment' } });
+        expect(answer.value).not.toHaveProperty('paymentHandoff');
+        expect(line.mock.calls).toContainEqual(['checkout.handoff_refused']);
+      }
+    } finally { line.mockRestore(); await store.close(); }
+  }, 60_000);
+
+  it('asks for a method the page can show, and refuses before an order when there is none', async () => {
+    const count = async () => Number((await owner.query('SELECT count(*) FROM public.commerce_orders')).rows[0].count);
+    for (const [families, mode, expected] of [
+      [['wallet'], 'one_time', 'wallet'], [['bank-redirect'], 'one_time', 'bank-redirect'],
+      [['bank-redirect'], 'subscription', null], [['ach'], 'one_time', null],
+    ] as const) {
+      const provider = createHostedPageProvider(), seen: Record<string, unknown>[] = [];
+      const store = await host(createHostedPageAdapter(provider, { currency: config.market.currency, seen,
+        captureFlows: [{ kind: 'hosted_checkout', handoff: 'redirect', methodFamilies: families }] }));
+      try {
+        const before = await count();
+        if (expected) {
+          expect(await buy(store, mode)).toMatchObject({ ok: true });
+          expect(seen.map(input => input.family)).toEqual([expected]);
+        } else {
+          expect(await store.act('offer.validate', purchase(mode))).toMatchObject({ ok: false, code: 'purchase_mode_unavailable' });
+          expect(await count()).toBe(before);
+        }
+      } finally { await store.close(); }
+    }
+  }, 60_000);
+});

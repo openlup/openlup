@@ -143,7 +143,7 @@ export async function readPaymentStatus(configuration: string, token: string, or
   if (typeof observedRef !== 'string') return { ok: false, code: 'starter_response_invalid' };
   const saved = { orderRef: observedRef, token };
   rememberPurchase(configuration, saved);
-  if ('paymentHandoff' in value) return { ok: true, value: { ...value, ...saved } };
+  if ('paymentHandoff' in value || 'paymentPending' in value) return { ok: true, value: { ...value, ...saved } };
   const attempt = await actWithNewKey('checkout.payment', { action: 'inspect', ...saved });
   if (!attempt.ok) return attempt;
   return { ok: true, value: { ...value, ...saved, ...checkoutPaymentFacts(checkoutAnswerValue(attempt) ?? {}) } };

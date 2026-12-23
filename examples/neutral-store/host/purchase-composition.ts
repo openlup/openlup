@@ -27,7 +27,10 @@ import {
 } from '@openlup/platform/subscriptions';
 import { createPostgresPurchaseReservationPort, createPostgresAbandonedCheckoutCompensationPort } from '@openlup/platform/inventory';
 import { createPostgresFulfillmentStockSyncPort, FulfillmentStockReplayConflictError } from '@openlup/platform/fulfillment';
-import { createPostgresSandboxPaymentSimulator, type PostgresProviderPaymentRail } from '@openlup/platform/payments';
+import { createPostgresSandboxPaymentSimulator, selectCheckoutMethodFamily, type PostgresProviderPaymentRail } from '@openlup/platform/payments';
+import type { PaymentMethodHandoff } from '@openlup/platform/payments/contracts';
+import type { PaymentFailureClass } from '@openlup/core/payment';
+import { buyerPaymentAddress } from '../shared/payment-element.ts';
 import { recordPendingTaxTransaction } from './tax-transactions.ts';
 import { ACQUISITION_TERMS_CAPABILITY, type CreateQuoteResponse } from '@openlup/platform/pricing';
 import { unsupportedSelection, type ApplicationBindings, type ActionContext } from './bindings.ts';
@@ -117,19 +120,41 @@ function legacyReviewEvidence(snapshot: QuoteSnapshot) {
     policyEvidenceRef: `policy.v1:${checkoutDigest(['policy.v1', context?.pricingPolicy ?? { applicability: 'not_applicable' }])}` };
 }
 
-type CardHandoff = { kind: 'client-confirmed'; clientSecret: string; attemptRef: string };
+type BuyerHandoff = { kind: 'client-confirmed'; clientSecret: string; attemptRef: string } | { kind: 'redirect'; url: string; attemptRef: string };
+/** `live`: the attempt can still take the buyer's payment, or its result has not arrived yet. */
+interface OpenPayment { attemptRef: string; live: boolean; handoff?: BuyerHandoff }
+
+/** The provider's next payment step as the buyer's page may receive it. A provider address passes only over `https:` and
+ * without user info. It is never stored, and a refused one is never logged. */
+function buyerHandoff(handoff: PaymentMethodHandoff | undefined, attemptRef: string): BuyerHandoff | undefined {
+  if (handoff?.kind === 'client-confirmed') {
+    return typeof handoff.payload === 'string' && handoff.payload.length > 0
+      ? { kind: 'client-confirmed', clientSecret: handoff.payload, attemptRef } : undefined;
+  }
+  if (handoff?.kind !== 'redirect') return undefined;
+  const url = buyerPaymentAddress(handoff.url);
+  if (url) return { kind: 'redirect', url, attemptRef };
+  console.warn('checkout.handoff_refused');
+  return undefined;
+}
+
 const liveIntentStatuses = ['created', 'requires_action', 'processing'];
 const liveAttemptStatuses = ['sent_to_provider', 'requires_action', 'processing'];
 
 /**
- * The card handoff for the caller's unpaid order: the client secret of the order's one provider
+ * The payment step of the caller's unpaid order: the client secret or the address of the order's one provider
  * attempt, read back from the provider and never stored. A live attempt is handed back as it is.
  * After a recorded decline the provider still takes another card on that same attempt, as the
  * checkout page already allows in place, so a reload or resume gets the same attempt back. No
  * second provider attempt is opened, so a buyer can never pay twice. Nothing is offered once a
  * capture on the intent would not pay the order: a closed or expired order, or a cancelled intent.
  */
-export async function readActiveCardHandoff(
+export async function readActiveCardHandoff(...input: Parameters<typeof readOpenPayment>): Promise<BuyerHandoff | undefined> {
+  return (await readOpenPayment(...input))?.handoff;
+}
+
+/** The same attempt also when the provider names no step, so a page can wait for its result. */
+async function readOpenPayment(
   db: Pick<PoolClient, 'query'>,
   paymentRail: PostgresProviderPaymentRail | undefined,
   orderId: string,
@@ -138,10 +163,11 @@ export async function readActiveCardHandoff(
   currency: string,
   existingIntentId?: string,
   intentChannelKey?: string,
-): Promise<CardHandoff | undefined> {
+): Promise<OpenPayment | undefined> {
   if (!paymentRail || paymentRail.adapter.capabilities.readback !== 'supported' || !paymentRail.adapter.readbackPort) {
     return undefined;
   }
+  let open: OpenPayment | undefined;
   try {
     let intentId = existingIntentId;
     if (!intentId) {
@@ -170,6 +196,7 @@ export async function readActiveCardHandoff(
     const { rows: [state] } = await db.query<{ review: boolean }>(
       'SELECT public.payment_provider_capture_requires_review($1::uuid) AS review', [intentId]);
     if (state?.review !== false) return undefined;
+    open = { attemptRef: priorAttempt.paymentAttempt.id, live: !declined };
     const observed = await paymentRail.adapter.readbackPort.readPayment({
       identity: {
         provider: paymentRail.provider,
@@ -182,22 +209,16 @@ export async function readActiveCardHandoff(
     });
     // A declined intent that takes another card reads back as failed with its handoff; nothing else does.
     if (
-      (observed.kind === 'pending' || (declined && observed.kind === 'failed'))
-      && observed.handoff?.kind === 'client-confirmed'
+      (observed.kind === 'pending' || (declined && observed.kind === 'failed' && observed.handoff?.kind === 'client-confirmed'))
       && observed.observedMoney.amountMinor === amountMinor
       && observed.observedMoney.currency === currency
-      && typeof observed.handoff.payload === 'string'
-      && observed.handoff.payload.length > 0
     ) {
-      return {
-        kind: 'client-confirmed' as const,
-        clientSecret: observed.handoff.payload as string,
-        attemptRef: priorAttempt.paymentAttempt.id,
-      };
+      const handoff = buyerHandoff(observed.handoff, open.attemptRef);
+      if (handoff) open.handoff = handoff;
     }
-    return undefined;
+    return open;
   } catch {
-    return undefined;
+    return open;
   }
 }
 
@@ -219,6 +240,9 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     if (channel === referenceCardProvider) return stripeReady(config, { ...order.snapshot.quote.context });
     return channel === offlineCardProvider ? offlineCard : !channel || quoteOptions.sandboxWrites;
   };
+  /** The method family the checkout page can show for the mounted rail; null when it has none for this purchase. */
+  const methodFamily = (mode: 'one_time' | 'subscription') => paymentRail
+    && selectCheckoutMethodFamily(paymentRail.adapter.capabilities, mode === 'subscription' ? 'subscription_cycle' : 'one_time');
   const receiptRail = (order: Receipt, config: ActionContext['config']) =>
     order.selection_channel === 'sandbox' || !matchesReceipt(order, config) ? undefined : paymentRail;
   const stripeInstalled = async (session: Pick<PoolClient, 'query'>) =>
@@ -315,6 +339,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     if (!admitOfferValidate(context)) return refused('starter_attempt_limited');
     try {
       const parsed = parseCheckoutCart(context.config.id, payload.cart);
+      if (parsed.ok && methodFamily(parsed.cart.mode) === null) return refused('purchase_mode_unavailable');
       if (parsed.ok && parsed.cart.mode === 'subscription' && context.config.purchase.deliveryAlignment === 'auto_align'
         && !await automaticAlignmentEnabled(db)) return refused('purchase_mode_unavailable');
       if (parsed.ok && parsed.selection && context.config.purchase.taxExclusive?.channelKey === referenceCardProvider
@@ -437,6 +462,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           && (paymentRail.adapter.capabilities.unattended !== 'supported' || paymentRail.provider !== channelKey)) {
           return refused('purchase_mode_unavailable');
         }
+        if (methodFamily(offer.cart.mode) === null) return refused('purchase_mode_unavailable');
         if (payload.termsAccepted !== true) return refused('starter_terms_required');
         if (offer.cart.mode === 'subscription') {
           if (context.config.purchase.taxBasis === 'tax_exclusive') {
@@ -705,11 +731,13 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         || held.reservations.some(item => item.status !== 'reserved')) return refused('starter_checkout_not_payable');
       if (quote.mode === 'subscription') await createPostgresNativeCheckoutSubscriptionPort(session).declareProvisionalActivation({
         idempotencyKey: `${key}:declare`, orderId, cadenceDays: quote.cadenceDays!, now: new Date().toISOString() });
-      let paymentHandoff: { kind: 'client-confirmed'; clientSecret: string; attemptRef: string } | undefined;
+      let paymentHandoff: BuyerHandoff | undefined;
       if (paymentRail && current.status === 'pending_payment') {
         const scoped = quoteContext?.paymentChannel === referenceCardProvider && quoteContext.purchaseSelection;
         if (scoped && !stripeReady(context.config, quoteContext)) return refused('purchase_mode_unavailable');
         const paymentScope = scoped ? mixedPaymentScope(context.config) : undefined;
+        const family = paymentScope ? 'card' : methodFamily(quote.mode);
+        if (!family) return refused('purchase_mode_unavailable');
         const openedIntent = await paymentRail.controlFor(session).createIntent({
           idempotencyKey: `${key}:intent`,
           targetKind: 'one_time_order',
@@ -736,15 +764,13 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
             orderRef: orderId,
             clientId: contact.clientId,
             ...(quote.mode === 'subscription' ? { saveForFutureUse: true } : {}),
-            methodSelection: { family: 'card' },
+            methodSelection: { family },
           });
-          if (execution.handoff?.kind === 'client-confirmed') {
-            paymentHandoff = {
-              kind: 'client-confirmed',
-              clientSecret: execution.handoff.payload as string,
-              attemptRef: attempt.paymentAttemptId,
-            };
+          if (execution.outcome.kind === 'decline' && execution.dispatch.kind === 'notDispatched') {
+            await closeUnstartedPayment(paymentRail, key, orderId, openedIntent.id, execution.outcome.refusal.code);
+            return refused('starter_purchase_unavailable');
           }
+          paymentHandoff = buyerHandoff(execution.handoff, attempt.paymentAttemptId);
         } else {
           paymentHandoff = await readActiveCardHandoff(
             db,
@@ -803,6 +829,21 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     }
   };
   actions['checkout.create'].readsCheckoutReceipt = true;
+  /** The provider certainly received nothing. The attempt fails and its order closes together, so the stock is free and the
+   * buyer can order again. */
+  async function closeUnstartedPayment(rail: PostgresProviderPaymentRail, key: string, orderId: string, intentId: string, failureClass: PaymentFailureClass) {
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      await rail.controlFor(client).applyPaymentResult({ idempotencyKey: `${key}:attempt:result`, paymentIntentId: intentId, paymentEventId: null,
+        resultStatus: 'failed', occurredAt: new Date().toISOString(), failureReason: 'payment_not_started', failureClass, failureClassDecidedBy: 'execution' });
+      const { cancelled } = await createPostgresAbandonedCheckoutCompensationPort(client).cancelAbandonedOrder({
+        idempotencyKey: `${key}:compensate`, orderId, reason: 'checkout_failed_before_dispatch' });
+      if (!cancelled) throw new Error('checkout_compensation_refused');
+      await client.query('COMMIT');
+    } catch (error) { await client.query('ROLLBACK').catch(() => undefined); throw error; }
+    finally { client.release(); }
+  }
   /** Continue or abandon the order under a checkout key without re-sending its details.
    * A guest is authorised by the key value alone; a signed-in key is derived from the principal. */
   actions['checkout.continuation'] = async (payload, context) => {
@@ -908,11 +949,20 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     if (!paidStatuses.includes(order.status)) return success(order);
     return success({ ...order, ...await paidOrderState(executor, order.orderRef) });
   }
+  /** Only a provider that sends the buyer away is asked on a read: the buyer comes back to a page that holds nothing else.
+   * A card form stays with the checkout page, which reads its step under the purchase's key. */
+  async function redirectStep(order: { id: string; client_id: string; status: string; total_amount_minor: string | number; currency_code: string }) {
+    if (!paymentRail?.adapter.capabilities.captureFlows.some(flow => flow.handoff === 'redirect') || order.status !== 'pending_payment') return {};
+    const open = await readOpenPayment(db, paymentRail, order.id, order.client_id, Number(order.total_amount_minor),
+      order.currency_code, undefined, channelKey);
+    if (open?.handoff?.kind === 'redirect') return { paymentHandoff: open.handoff };
+    return open?.live ? { paymentPending: { attemptRef: open.attemptRef } } : {};
+  }
   actions['checkout.read'] = async (payload, context) => {
     if (!only(payload, ['orderRef', 'token'])) return refused('starter_input_invalid');
     if (context.actor.customerRef && payload.token === undefined) {
       const order = await authorizedOrder(payload, context);
-      return order ? checkoutStatus(present(order)) : refused('starter_order_not_found');
+      return order ? checkoutStatus({ ...present(order), ...await redirectStep(order) }) : refused('starter_order_not_found');
     }
     if (!token(payload.token)) return refused('starter_recovery_unavailable');
     const inspected = await recovery.tokens.inspect(payload.token);
@@ -943,7 +993,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     }
     const recoveryGuidance = await readCheckoutGuidance(db, recovery.tokens, payload.token, order, channelKey);
     return success({ ...present(order), mode: inspected.mode, cadenceDays: inspected.cadenceDays,
-      ...(recoveryGuidance ? { recoveryGuidance } : {}) });
+      ...(recoveryGuidance ? { recoveryGuidance } : {}), ...await redirectStep(order) });
   };
   actions['payment.simulate'] = async (payload, context) => {
     if (quoteOptions.sandboxWrites === false) return sandboxDisabledRefusal;

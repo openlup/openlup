@@ -12,6 +12,7 @@ import type { Locale, StoreConfig } from './config.ts';
 import { checkoutContinuationCopy, operationLimits } from './limits.ts';
 import { isRecord, type Cart, type CheckoutSelection, type OfferQuote } from './offer.ts';
 import { selectionMode } from './cart-draft.ts';
+import { buyerPaymentAddress } from './payment-element.ts';
 import { createCheckoutReview } from './checkout-review.ts';
 import { MAX_DISCLOSURE_BYTES, type RoscaDisclosure } from './rosca-disclosure.ts';
 import {
@@ -301,6 +302,14 @@ export function extractCardHandoff(value: Record<string, unknown> | undefined): 
   };
 }
 
+/** The provider's page that takes the payment, from an answer to create, read or resume. */
+export function extractRedirectHandoff(value: Record<string, unknown> | undefined): { url: string; attemptRef: string } | null {
+  const handoff = value?.paymentHandoff;
+  if (!isRecord(handoff) || handoff.kind !== 'redirect' || typeof handoff.attemptRef !== 'string') return null;
+  const url = buyerPaymentAddress(handoff.url);
+  return url ? { url, attemptRef: handoff.attemptRef } : null;
+}
+
 export interface OrderAmount { readonly amountMinor: number; readonly currency: string }
 
 /** A safe nonnegative minor-unit integer in a three-letter uppercase currency, or `null`. */
@@ -469,6 +478,8 @@ export interface CardView {
 export type LinksContent =
   | { readonly kind: 'none' | 'link' }
   | { readonly kind: 'card'; readonly card: CardView }
+  /** The provider's page takes the payment. The page links it and never opens it by itself. */
+  | { readonly kind: 'redirect'; readonly destination: string; readonly order: SafeOrder }
   | { readonly kind: 'answer'; readonly lines: AnswerLines };
 
 export interface PaymentActionOutput { readonly busy: boolean; readonly output: FormOutput }
@@ -958,7 +969,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
   onReviewState = () => {
     if (!checkoutEntry || checkoutEntry.mode !== 'subscription' || !instance) return;
     if (!consentReady() && !resumedPayment) {
-      if (activeCard) openPanel({ choices: 'both', different: false }, false);
+      if (activeCard || links.content.kind === 'redirect') openPanel({ choices: 'both', different: false }, false);
       replacePaymentLinks();
       links = { ...links, hidden: true };
     }
@@ -999,6 +1010,15 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     publish();
   }
 
+  function showProviderLink(order: Record<string, unknown>, destination: string, originalReviewAccepted = false): void {
+    if (!originalReviewAccepted && !consentReady()) return;
+    hidePanel();
+    links = { ...links, hidden: false };
+    replacePaymentLinks({ kind: 'redirect', destination, order: safeOrder(order) });
+    resumedPayment = originalReviewAccepted;
+    publish();
+  }
+
   /** A payable order: remembered, and its payment link shown where this answer belongs. */
   function payable(value: Record<string, unknown>, inPanel: boolean, focus: boolean): void {
     options.credentials.remember(configuration, value);
@@ -1007,6 +1027,11 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     const handoff = extractCardHandoff(value);
     if (handoff) {
       mountCardPaymentElement(value, handoff);
+      return;
+    }
+    const redirect = extractRedirectHandoff(value);
+    if (redirect) {
+      showProviderLink(value, redirect.url);
       return;
     }
     if (!inPanel) {
@@ -1271,12 +1296,18 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     if (view.link === 'remove') replacePaymentLinks();
     // Only the controller's applied read includes the inspection. The raw continuation can precede a refusal.
     const order = view.value;
-    const handoff = applied && order?.status === 'pending_payment' && typeof order.orderRef === 'string' && typeof order.token === 'string'
-      && !order.paymentBlocked && ['awaiting_payment', 'awaiting_authority', 'declined'].includes(after.status)
-      ? extractCardHandoff(order) : null;
-    const originalReviewAccepted = !!handoff?.attemptRef && order?.originalReviewAccepted === true;
+    const payableOrder = applied && order?.status === 'pending_payment' && typeof order.orderRef === 'string' && typeof order.token === 'string'
+      && !order.paymentBlocked && ['awaiting_payment', 'awaiting_authority', 'declined'].includes(after.status) ? order : undefined;
+    const handoff = extractCardHandoff(payableOrder);
+    const redirect = extractRedirectHandoff(payableOrder);
+    const originalReviewAccepted = !!(handoff ?? redirect)?.attemptRef && order?.originalReviewAccepted === true;
     if (handoff && order && (originalReviewAccepted || consentReady())) {
       mountCardPaymentElement(order, handoff, originalReviewAccepted);
+      reflect();
+      return;
+    }
+    if (redirect && order && (originalReviewAccepted || consentReady())) {
+      showProviderLink(order, redirect.url, originalReviewAccepted);
       reflect();
       return;
     }
@@ -1688,6 +1719,21 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       card.start();
       return finalAnswer;
     }
+    // Coming back from the provider proves nothing. The page keeps the provider's link, or waits when the provider names no
+    // step, and reads the order again until its result arrives.
+    const redirect = extractRedirectHandoff(result.value);
+    const waiting = isRecord(result.value.paymentPending) ? result.value.paymentPending.attemptRef : undefined;
+    const openAttempt = redirect?.attemptRef ?? waiting;
+    if (typeof openAttempt === 'string') {
+      const answer: RereadAnswer = { kind: 'pending', attempt: JSON.stringify([inspected.orderRef, openAttempt]) };
+      const key = JSON.stringify(['provider', inspected.orderRef, openAttempt, redirect !== null]);
+      if (keep && shownAttempt?.key === key && shownAttempt.epoch === viewEpoch) return answer;
+      const state = redirect ? storefrontAnchor.state.awaiting_payment : storefrontAnchor.state.awaiting_authority;
+      showState({ kind: 'awaiting_payment', anchor: state, view: 'redirect', guidance: false, order: safeOrder(result.value),
+        ...(redirect ? { destination: redirect.url } : {}), actions: [] });
+      shownAttempt = { key, epoch: viewEpoch };
+      return answer;
+    }
     const execution = await ask({ operation: 'checkout.payment', input: { action: 'inspect', ...inspected } });
     if (execution === null) return noAnswer;
     if (!paymentReplyMatches(execution, inspected.orderRef)) return unauthorized();
@@ -1847,6 +1893,8 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
         ? { kind: 'awaiting_authority', anchor: storefrontAnchor.state.awaiting_authority, view: 'card', card: content.card }
         : { kind: 'card', anchor: stateAnchor, view: 'card', card: content.card };
     }
+    if (content.kind === 'redirect') return { kind: 'awaiting_payment', anchor: stateAnchor, view: 'redirect', order: content.order,
+      destination: content.destination, guidance: false, actions: [] };
     if (content.kind === 'link') return { kind: 'awaiting_payment', anchor: stateAnchor, view: 'link', guidance: false, actions: [] };
     if (content.kind === 'answer') {
       return content.lines.copy === 'recoveryPaid'

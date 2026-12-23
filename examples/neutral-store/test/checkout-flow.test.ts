@@ -950,6 +950,59 @@ test('a card return after the page is gone records nothing and reads nothing', a
   assert.equal(tab.has(`neutral-store:card-return:v1:${config.id}:${latest}`), false);
 });
 
+const providerPage = 'https://pay.example.test/payment-1';
+const providerHandoff = { kind: 'redirect', url: providerPage, attemptRef: attempt };
+
+test('a payment on the provider\'s page is linked after the order, and the order is not created again', async t => {
+  const { flow, ops } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' }, replies: {
+    'offer.validate': [{ ok: true, value: quote }],
+    'checkout.create': [{ ok: true, value: { ...pending(latest), total: quote.expectedTotal, paymentHandoff: providerHandoff } }],
+  } });
+  flow.begin();
+  await reviewed(flow);
+  await flow.placeOrder();
+  await settle();
+  const { content } = flow.getSnapshot().checkout!.links;
+  assert.deepEqual(content.kind === 'redirect' && [content.destination, content.order.orderRef], [providerPage, latest]);
+  const { payment } = flow.getSnapshot();
+  assert.deepEqual(payment.kind === 'awaiting_payment' && [payment.view, payment.destination, payment.actions], ['redirect', providerPage, []]);
+  assert.deepEqual(ops(), ['offer.validate', 'checkout.create']);
+});
+
+test('coming back from the provider\'s page proves nothing: the buyer waits until the store reads a paid order', async t => {
+  const order = { ...pending(latest), total: quote.expectedTotal };
+  const { flow, ops, tick } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, replies: {
+    'checkout.recovery': [{ ok: true, value: { originalOrderRef: latest, latestOrderRef: latest, recoverable: true, recoveryKind: 'retry_existing' } }],
+    'checkout.payment': [{ ok: true, value: { orderRef: latest, attemptRef: null, state: null, paymentBlocked: false, canTokenPay: true, methodKey: null } }],
+    'checkout.read': [{ ok: true, value: { ...order, paymentHandoff: providerHandoff } },
+      { ok: true, value: { ...order, paymentPending: { attemptRef: attempt } } }, { ok: true, value: { orderRef: latest, status: 'paid' } }],
+  } });
+  flow.begin();
+  await settle();
+  const linked = flow.getSnapshot().payment;
+  assert.deepEqual(linked.kind === 'awaiting_payment' && [linked.view, linked.destination], ['redirect', providerPage]);
+  await tick();
+  const waiting = flow.getSnapshot().payment;
+  assert.deepEqual(waiting.kind === 'awaiting_payment' && [waiting.view, waiting.destination, waiting.anchor], ['redirect', undefined, 'awaiting_authority']);
+  await tick();
+  assert.equal(flow.getSnapshot().payment.kind, 'paid');
+  assert.deepEqual([...new Set(ops())], ['checkout.recovery', 'checkout.payment', 'checkout.read'], 'no second attempt is opened');
+});
+
+test('a provider address that is not https, or that carries user info, never reaches the buyer', async t => {
+  for (const url of ['http://pay.example.test/1', 'javascript:alert(1)', 'https://name:secret@pay.example.test/1']) await t.test(url, async t => {
+    const { flow } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' }, replies: {
+      'offer.validate': [{ ok: true, value: quote }],
+      'checkout.create': [{ ok: true, value: { ...pending(latest), total: quote.expectedTotal, paymentHandoff: { ...providerHandoff, url } } }],
+    } });
+    flow.begin();
+    await reviewed(flow);
+    await flow.placeOrder();
+    await settle();
+    assert.equal(JSON.stringify(flow.getSnapshot()).includes(url), false);
+  });
+});
+
 test('a card without a verified total is unavailable and mounts nothing', async t => {
   const order = { ...pending(latest), total: { amountMinor: 1.5, currency: 'USD' },
     paymentHandoff: { kind: 'client-confirmed', clientSecret: 'secret' } };

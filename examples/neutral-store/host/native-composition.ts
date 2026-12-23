@@ -600,19 +600,9 @@ export async function composeNativeBindings(connectionString: string, origin: Or
               );
               if (rows[0]?.client_id) return { clientId: String(rows[0].client_id), subscriptionId: null };
             }
-            const providerPaymentRef = evidence.providerPaymentRef;
-            if (typeof providerPaymentRef === 'string' && providerPaymentRef.length > 0) {
-              const { rows } = await pool.query<{ client_id: string }>(
-                `SELECT o.client_id
-                 FROM public.payment_attempts a
-                 JOIN public.commerce_settlement_intents i ON i.id = a.payment_intent_id
-                 JOIN public.commerce_orders o ON o.id = i.order_id
-                 WHERE a.provider_attempt_id = $1 LIMIT 1`,
-                [providerPaymentRef],
-              );
-              if (rows[0]?.client_id) return { clientId: String(rows[0].client_id), subscriptionId: null };
-            }
-            return null;
+            // Without the store's intent the saved method has no owner, and a paid subscription would not start. The provider
+            // repeats the event.
+            throw new Error('starter_payment_intent_missing');
           },
           composeWebhook: composeRenewalThenTax,
           afterProcessed: async ({ event, paymentIntentId, resultStatus }) => {
