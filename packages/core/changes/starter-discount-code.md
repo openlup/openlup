@@ -5,6 +5,18 @@ audience: npm
 Buyers can enter one discount code at the starter checkout. The field appears
 for one-time carts without boxes in stores with tax-inclusive prices. A code
 that does not apply is refused with `starter_promotion_codes_unsupported`.
+
+A code works here if it was created under **Promotions**, or if it already
+exists in the database in exactly this form: uppercase text used by one active
+promotion, a whole percentage from 1 to 99 off the whole one-time order, no
+combination with other promotions, no eligibility rules, a total use limit, no
+limit per customer and `promotion-engine.v1`. Other existing codes are refused.
+
+A paid order with a discount code blocks price changes for 24 hours, unless it
+uses purchase selection version 2 and was paid through the sandbox. Even in a
+store with version 2, an order that goes from the box builder straight to
+checkout does not use it. Plan price changes around such orders.
+
 The checkout can also show what the same items cost as a one-time purchase.
 
 Migration: The managed upgrade preserves `owned/client/src/checkout.tsx`. Your
