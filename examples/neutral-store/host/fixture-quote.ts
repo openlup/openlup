@@ -171,7 +171,7 @@ export async function fixtureQuote(config: StoreConfig, cart: unknown, clock: nu
   }]);
   const acquisitionAdjustment = acquisitionEnabled && promoEligibilityFailure(initialOffer, promotionCart, taxDate) === null
     ? benefit(acquisition.initialDiscountBps, config.offer.shippingMinor).adjustments[0] : undefined;
-  const bundleAdjustment = mode === 'one_time' ? evaluatePromos({
+  const bundleAdjustment = mode === 'one_time' && !config.soleStore ? evaluatePromos({
     now: taxDate, candidates: [demoBundlePromotion(config.id, jurisdictionRef)], cart: promotionCart,
   })[0] : undefined;
   const discountMinor = acquisitionAdjustment?.amountOffMinor ?? bundleAdjustment?.amount_off_minor ?? 0;

@@ -1898,6 +1898,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/admin/RefundForm.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/admin/SecondaryOperationsViews.ts",
       "class": "public-output"
     },
@@ -2314,6 +2318,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/order-refund.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/origin-policy.ts",
       "class": "public-output"
     },
@@ -2466,6 +2474,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/installation/brief.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/installation/install.ts",
       "class": "public-output"
     },
@@ -2503,6 +2515,14 @@
     },
     {
       "path": "examples/neutral-store/owned/acquisition-policy.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/owned/brief-store.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/owned/brief.ts",
       "class": "public-output"
     },
     {
@@ -2683,6 +2703,10 @@
     },
     {
       "path": "examples/neutral-store/public/media/noon.svg",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/public/media/product.svg",
       "class": "public-output"
     },
     {
@@ -3030,6 +3054,14 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/store-mode.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/shared/store-sign.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/storefront-bindings.ts",
       "class": "public-output"
     },
@@ -3362,6 +3394,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/fixtures/demo-mode.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/fixtures/demo-store.ts",
       "class": "public-output"
     },
@@ -3507,6 +3543,18 @@
     },
     {
       "path": "examples/neutral-store/test/status-reread.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/store-brief.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/store-mode-payment.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/store-mode.test.ts",
       "class": "public-output"
     },
     {
@@ -19198,6 +19246,14 @@
       "class": "public-output"
     },
     {
+      "path": "server/adapters/supabase/postgrestFilter.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "server/adapters/supabase/postgrestFilter.ts",
+      "class": "public-output"
+    },
+    {
       "path": "server/adapters/supabase/pricingResolver.test.ts",
       "class": "public-output"
     },
@@ -31226,6 +31282,10 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/migrations/20261219231825_require_captured_amount.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/abandoned_cart_tier_bounds_test.sql",
       "class": "public-output"
     },
@@ -33626,6 +33686,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/neutralStoreRestart.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/neutralStoreSavedCart.ts",
       "class": "public-output"
     },
@@ -33975,6 +34039,10 @@
     },
     {
       "path": "tests/postgres/starterGraduationCadence.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/starterStoreMode.test.ts",
       "class": "public-output"
     },
     {

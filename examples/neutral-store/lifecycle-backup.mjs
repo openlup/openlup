@@ -5,7 +5,7 @@ import { chmod, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename
 import { basename, resolve, sep } from 'node:path';
 import process, { env, umask } from 'node:process';
 import { pipeline } from 'node:stream/promises';
-import { demonstrationMarker } from './host/demonstration-marker.ts';
+import { storeMarkerRefusal } from './host/demonstration-marker.ts';
 import { prepareRuntimeHandoff } from './host/runtime-database.ts';
 import { refusal } from './installation/refusals.ts';
 import { starterDiagnostic } from './shared/refusals.ts';
@@ -108,7 +108,15 @@ function composeStep({ root, composeOutput }, store, argv, failed, input) {
   composeOutput((result.stdout ?? '') + (result.stderr ?? ''), 8192);
   throw failed;
 }
+const markerQuery = "SELECT coalesce(shobj_description(oid, 'pg_database'), '-') FROM pg_database WHERE datname = 'neutral_store'";
 const administer = ['exec', '-T', 'database', 'psql', '-XAtqw', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'postgres'];
+
+/** An interrupted stop can still take effect later. Finish it before the shop starts. */
+function startAgain({ root }, store) {
+  const results = ['stop', 'start'].map(action => spawnSync('docker', [...store.compose.args, action, 'application'],
+    { cwd: root, env: store.compose.env, stdio: 'ignore' }).status);
+  say(results.every(status => status === 0) ? 'The shop is started again.' : `The shop may be stopped. Start it with \`${upCommand(store, store.configuration)}\`.`);
+}
 
 /** Run one process with its data on files or pipes, so that a large store never passes through memory. */
 function finished(child, name) {
@@ -149,7 +157,7 @@ function readManifest(file) {
   const file_ = name => /^[a-f0-9]{64}$/u.test(manifest.files?.[name]?.sha256) && Number.isSafeInteger(manifest.files[name].bytes);
   if (read.status === 0 && manifest?.kind === kind && manifest.formatVersion === 1 && projectName.test(manifest.store)
     && configurationName.test(manifest.configuration) && versionName.test(manifest.openlupVersion)
-    && Number.isSafeInteger(manifest.databaseBytes)
+    && Number.isSafeInteger(manifest.databaseBytes) && typeof manifest.databaseMarker === 'string'
     && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u.test(manifest.createdAt) && members.every(file_)) return manifest;
 }
 async function verifyMembers(file, manifest) {
@@ -215,6 +223,7 @@ async function writeBackup(argv, tools) {
     const manifest = { kind, formatVersion: 1, store: store.project, configuration: store.configuration, openlupVersion,
       postgresVersion: composeStep(tools, store, [...administer, '-c', 'SHOW server_version'], failed('The database did not answer.')),
       databaseBytes: Number(composeStep(tools, store, [...administer, '-c', "SELECT pg_database_size('neutral_store')"], failed('The database did not answer.'))),
+      databaseMarker: composeStep(tools, store, [...administer, '-c', markerQuery], failed('The database did not answer.')),
       createdAt: at.toISOString(), files: {} };
     for (const name of members) {
       const hash = createHash('sha256'), path = resolve(work, name), file = await open(path);
@@ -242,10 +251,7 @@ async function writeBackup(argv, tools) {
     process.stdout.write(target + '\n');
     stopped = undefined;
   } finally {
-    if (stopped) {
-      spawnSync('docker', [...stopped.compose.args, 'start', 'application'], { cwd: tools.root, env: stopped.compose.env, stdio: 'ignore' });
-      say('The shop is started again.');
-    }
+    if (stopped) startAgain(tools, stopped);
     if (work) await rm(work, { recursive: true, force: true });
     await unlock();
   }
@@ -283,13 +289,17 @@ async function loadBackup(argv, tools) {
       : store.configuration && store.configuration !== manifest.configuration ? `it holds configuration ${manifest.configuration}, and this store runs ${store.configuration}` : undefined;
     // The volume survives `down`, which also clears the record of the project name.
     const nearby = manifest.store !== store.project && spawnSync('docker', ['volume', 'inspect', `${manifest.store}_database`], { stdio: 'ignore' }).status === 0
-      ? ` The data of store ${manifest.store} is on this computer. To restore that store, work in its directory. After \`./lifecycle down\`, start it first: \`${
-        upCommand({ project: manifest.store, port: '<port>' }, manifest.configuration)}\`.` : '';
+      ? ` The data of store ${manifest.store} is on this computer. To restore that store, work in its directory. After \`./lifecycle down\`, start it first, with its own port for PORT: \`${
+        upCommand({ project: manifest.store, port: 'PORT' }, manifest.configuration)}\`.` : '';
     if (from ? from !== manifest.store : differs) throw refusal('starter_restore_other_store', '/file',
       `The backup does not belong to store ${store.project}: ${differs ?? `it holds store ${manifest.store}, not ${from}`}.`,
       'A restore replaces the orders and products of this store. Nothing was changed.',
       `Choose a backup of this store.${nearby} To move the other store here, repeat with \`--from ${manifest.store}\`.`, again);
-    await tools.assertConfiguration(manifest.configuration);
+    // The database comment names the store and its mode. A demo never replaces a real store, and the reverse.
+    const configuration = await tools.selectConfiguration(manifest.configuration);
+    const other = storeMarkerRefusal(manifest.databaseMarker, configuration);
+    if (other) throw refusal('starter_restore_other_store', '/file', `The backup does not fit the configuration here. ${other.observed}`,
+      'A demo and each test store use separate databases. Nothing was changed.', 'Restore in the directory of the store that made the backup, or in a copy of it.', again);
     const lock = JSON.parse(await readFile(resolve(tools.root, 'package-lock.json'), 'utf8'));
     const version = lock.packages?.['node_modules/@openlup/platform']?.version;
     if (!versionName.test(version ?? '') || newer(manifest.openlupVersion, version)) throw refusal('starter_restore_version_newer', '/file',
@@ -320,8 +330,9 @@ async function loadBackup(argv, tools) {
       'The running database does not know the restore login rule yet.', 'The database was started by an earlier starter version. Nothing was changed.',
       `Run \`${upCommand(store, store.configuration ?? manifest.configuration)}\` once, then repeat the restore.`, again);
     const container = (...argv) => ['run', '--rm', '--no-deps', '-T', 'installation', ...argv];
-    const existing = sql("SELECT coalesce(shobj_description(oid, 'pg_database'), '-') FROM pg_database WHERE datname = 'neutral_store'");
-    if (existing && existing !== demonstrationMarker) throw starterDiagnostic('starter_seed_demonstration_database_required');
+    const existing = sql(markerQuery);
+    const occupied = existing && storeMarkerRefusal(existing, configuration);
+    if (occupied) throw occupied;
     // A new server has no logins yet. The installer creates them with an empty store, which is removed below.
     if (!existing) run(container('node', 'lifecycle.mjs', 'restore-prepare', '--configuration', manifest.configuration), 'The new database server could not be prepared.');
 
@@ -332,7 +343,7 @@ async function loadBackup(argv, tools) {
       `The restore needs ${Math.ceil(2 * manifest.databaseBytes / 1024 ** 2) + 256} MB of free space for Docker volumes, and ${Math.floor(free / 1024 ** 2)} MB is free.`);
     say('Loading the backup beside the current database.');
     // Only an interrupted restore leaves a database with this name. It was never in use.
-    sql(`DROP DATABASE IF EXISTS ${incoming};\nCREATE DATABASE ${incoming} OWNER starter_install;\nCOMMENT ON DATABASE ${incoming} IS ${sqlText(demonstrationMarker)};\n`);
+    sql(`DROP DATABASE IF EXISTS ${incoming};\nCREATE DATABASE ${incoming} OWNER starter_install;\nCOMMENT ON DATABASE ${incoming} IS ${sqlText(manifest.databaseMarker)};\n`);
     let swapped = false;
     try {
       await load('database.dump', ['exec', '-T', 'database', 'pg_restore', '-U', 'starter_install', '--exit-on-error', '-d', incoming], 'PostgreSQL could not load the backup.');
@@ -345,13 +356,7 @@ async function loadBackup(argv, tools) {
       const at = stamp(new Date()).replace('T', '_').replace('Z', '');
       const kept = `neutral_store_before_${at}`;
       const running = store.application?.State.Running;
-      // An interrupted stop can still take effect later. Finish it before the shop starts.
-      const startAgain = () => {
-        const results = ['stop', 'start'].map(action => spawnSync('docker', [...store.compose.args, action, 'application'],
-          { cwd: tools.root, env: store.compose.env, stdio: 'ignore' }).status);
-        say(results.every(status => status === 0) ? 'The shop is started again.' : `The shop may be stopped. Start it with \`${upCommand(store, store.configuration)}\`.`);
-      };
-      if (running) try { run(['stop', 'application'], 'The shop could not be stopped.'); } catch (error) { startAgain(); throw error; }
+      if (running) try { run(['stop', 'application'], 'The shop could not be stopped.'); } catch (error) { startAgain(tools, store); throw error; }
       try {
         sql(`BEGIN;\nALTER DATABASE neutral_store RENAME TO ${kept};\nALTER DATABASE ${incoming} RENAME TO neutral_store;\nCOMMIT;\n`,
           'The databases could not be exchanged. Another program may still use the store database.');
@@ -362,7 +367,7 @@ async function loadBackup(argv, tools) {
         if (answer.status !== 0) throw refusal('starter_restore_incomplete', '/restore', 'The database stopped answering during the exchange.',
           `The shop is stopped. If a database named ${kept} exists, the restored one is in use, and that is the previous one.`, 'Check Docker and the database, then repeat the restore with the same file.', again);
         if (answer.stdout.trim() === '0') {
-          if (running) startAgain();
+          if (running) startAgain(tools, store);
           throw error;
         }
       }

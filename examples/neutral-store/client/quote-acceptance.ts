@@ -1,4 +1,4 @@
-import { isOfferQuoteView } from './live-quote.ts';
+import { firstOrderNote, isOfferQuoteView } from './live-quote.ts';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/contracts';
 import { createCheckoutReview, taxPendingAddress, type CheckoutReviewState } from '../shared/checkout-review.ts';
 import type { LocaleCopy } from '../shared/locales.ts';
@@ -115,6 +115,8 @@ export function createReviewRenderer(context: PageContext, summary: HTMLElement,
           pricing = context.fragments.checkoutSummary(context, quote);
           productWarnings = decorateCheckoutSummary(context, pricing, quote);
           summary.replaceChildren(pricing);
+          const note = firstOrderNote(context, quote);
+          if (note) summary.append(note);
           const schedule = quote.renewalSchedule;
           const next = schedule?.nextTotalMinor ?? quote.secondTotalMinor;
           const pl = isPolish(context.locale);

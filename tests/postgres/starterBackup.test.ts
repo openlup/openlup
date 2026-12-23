@@ -14,9 +14,9 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 const starter = resolve("examples/neutral-store");
 const compose = readFileSync(join(starter, "compose.yaml"), "utf8");
 const databaseImage = /image: (postgres:\S+)/u.exec(compose)![1]!;
-const marker = "openlup-neutral-store-demo-v1";
+const marker = "openlup-neutral-store-demo-v1", realMarker = "openlup-store-v1:test_store:northleaf";
 const managed = ["compose.yaml", "lifecycle.mjs", "lifecycle-backup.mjs", "lifecycle-refusals.mjs", "browser-groups.mjs", "host/healthcheck.ts",
-  "host/runtime-database.ts", "host/demonstration-marker.ts", "installation/refusals.ts", "shared/refusals.ts", "shared/seed-physical.ts", "shared/action-path.ts"];
+  "host/runtime-database.ts", "host/demonstration-marker.ts", "installation/refusals.ts", "shared/refusals.ts", "shared/route-table.ts", "shared/store-mode.ts", "shared/seed-physical.ts", "shared/action-path.ts"];
 
 let scratch: string, home: string, projects: string[];
 interface Store { directory: string; project: string; port: string }
@@ -53,7 +53,7 @@ function createStore(name: string): Store {
     ...Object.fromEntries(managed.map(path => [path, readFileSync(join(starter, path), "utf8")])),
     "package.json": '{"type":"module"}',
     "package-lock.json": '{"packages":{"node_modules/@openlup/platform":{"version":"1.2.3"}}}',
-    "owned/store.config.ts": 'export const configurations = { supplements: 1, coffee: 1 };\nexport const selectConfiguration = (id = "supplements") => ({ id });',
+    "owned/store.config.ts": 'export const configurations = { supplements: 1, coffee: 1, northleaf: 1 };\nexport const selectConfiguration = (id = "supplements") => ({ id, mode: id === "northleaf" ? "test_store" : "demo", legal: {} });',
     "shared/config.ts": `import { env } from "node:process";
 export const assertConfig = () => {}, assertConfigurationId = () => {}, isConfigurationId = () => true, parseStarterPort = () => Number(env.OPENLUP_STARTER_PORT || 4319);`,
     "Dockerfile": `FROM ${databaseImage} AS source\nCOPY node /usr/local/bin/node\nRUN mkdir -p /application/.context/catalogue-builds /application/node_modules/@openlup/platform && echo '{"version":"1.2.3"}' > /application/node_modules/@openlup/platform/package.json\n# The real image declares no volume of its own.\nFROM scratch\nCOPY --from=source / /\n`,
@@ -66,16 +66,17 @@ install_store() {
     sql 'CREATE ROLE starter_install LOGIN SUPERUSER'
     sql 'CREATE ROLE starter_runtime LOGIN'
     sql 'CREATE DATABASE neutral_store OWNER starter_install'
-    sql "COMMENT ON DATABASE neutral_store IS '${marker}'"
+    case "$1" in *northleaf*) marker='${realMarker}' ;; *) marker='${marker}' ;; esac
+    sql "COMMENT ON DATABASE neutral_store IS '$marker'"
   fi
 }
 case "$*" in
   *'lifecycle.mjs install'*)
-    install_store
+    install_store "$*"
     builds=/application/.context/catalogue-builds
     [ -e $builds/.publication-password ] || echo secret > $builds/.publication-password
-    case "$*" in *coffee*) printf '%s%s\\n' openlup-install-report: '${report("coffee")}' ;; *) printf '%s%s\\n' openlup-install-report: '${report("supplements")}' ;; esac ;;
-  *'lifecycle.mjs restore-prepare'*) install_store ;;
+    case "$*" in *coffee*) printf '%s%s\\n' openlup-install-report: '${report("coffee")}' ;; *northleaf*) printf '%s%s\\n' openlup-install-report: '${report("northleaf")}' ;; *) printf '%s%s\\n' openlup-install-report: '${report("supplements")}' ;; esac ;;
+  *'lifecycle.mjs restore-prepare'*) install_store "$*" ;;
   *'lifecycle.mjs restore-check'*)
     [ "$(psql -XAtqw -h /var/run/postgresql -U starter_install -d neutral_store_incoming -c "SELECT count(*) FROM pg_class WHERE relname = 'broken'")" = 0 ] ;;
   *'lifecycle.mjs serve-demo'*) exec sleep 600 ;;
@@ -124,7 +125,7 @@ function start(name: string, configuration: string) {
 }
 
 it("backs up and restores the store of the directory, and leaves the other store alone", () => {
-  const coffee = start("coffee", "coffee"), other = start("other", "supplements");
+  const coffee = start("coffee", "coffee"), other = start("other", "northleaf");
   // No project name, port or configuration in the shell: the directory decides.
   const run = succeed(coffee, ["backup"]), first = run.stdout.trim();
   expect(run.stderr.split("\n")[0]).toBe(`Store: ${coffee.project} (${coffee.directory}), configuration coffee`);
@@ -158,9 +159,14 @@ it("backs up and restores the store of the directory, and leaves the other store
   expect(databases(coffee)).toHaveLength(3);
 
   expect(refuse(other, ["restore", second], "starter_restore_other_store").stderr).toContain(coffee.project);
+  // The other store is not a demo. Its database keeps its own mark, and no demo replaces it.
+  expect(refuse(other, ["restore", second, "--from", coffee.project], "store_mode_mismatch").stderr).toContain("The database belongs to `test_store` store `northleaf`");
   expect(orders(other)).toBe("other-1");
   expect(databases(other)).toEqual(["neutral_store"]);
-}, 400_000);
+  succeed(other, ["restore", backup(other)]);
+  expect(orders(other)).toBe("other-1");
+  expect(psql(other, "postgres", "postgres", "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = 'neutral_store'")).toBe(realMarker);
+}, 500_000);
 
 it("keeps the running database and the last good file when a step fails", () => {
   const store = start("fails", "coffee"), good = backup(store), files = () => readdirSync(dirname(good));

@@ -1,3 +1,4 @@
+import { hasBrief } from './brief.ts';
 import type { LocaleCopy } from '../shared/locales.ts';
 import type { CopyKey } from '../shared/copy-keys.ts';
 export type { CopyKey } from '../shared/copy-keys.ts';
@@ -244,7 +245,7 @@ const en = {
     editSavedAddress: "Edit saved address",
     addSavedAddress: "Add saved address",
     deleteSavedAddress: "Delete saved address",
-    savedAddressCommitNote: "A failed save may already have changed an address or default: reload the list before retrying. An address selected by an active or paused subscription cannot be deleted.",
+    savedAddressCommitNote: "A failed save may already have changed an address or default: reload the list before retrying. An address selected by an active or paused subscription cannot be deleted. Use a ZIP code such as 10001 or 10001-1234 and a 10-digit phone such as (202) 555-0143.",
     preferenceOneTime: "One-time purchases",
     preferenceAny: "Any purchase",
     preferenceScope: "Applies to",
@@ -312,7 +313,7 @@ const en = {
     cancelOrderConfirm: "I confirm cancellation of this unpaid order for the stated reason.",
     cancelOrderEffect: "Cancellation releases this order's held purchase stock. Payment evidence can refuse it. It does not cancel a subscription or a dispatched parcel.",
     manualRefundConfirm: "I confirm the refund was completed externally and want to mark this order refunded.",
-    manualRefundEffect: "This records the whole paid order as refunded. It moves no money, sends no refund email, makes no fiscal reversal and changes no subscription.",
+    manualRefundEffect: "This records the whole paid order as refunded. It moves no money, sends no refund email, makes no fiscal reversal and changes no subscription. It is no proof of a refund, so price changes in the store stay blocked until the order is 24 hours old. To send the money from here, use “Refund” below.",
     externalRefund: "Record completed external refund",
     externalRefundRef: "External refund reference",
     addNote: "Add order note",
@@ -457,8 +458,21 @@ const en = {
     amount_overflow: "The amount cannot be represented safely.",
 } satisfies Record<CopyKey, string>;
 
+/** A store from a brief sells its own products, so these texts do not call them fictional. Replace the terms before you use the store with customers. */
+const briefCopy: Partial<Record<CopyKey, string>> = {
+  demo: 'Demo store · no real money', preview: 'Test payments only', sandboxOnly: 'This store takes test payments only. No real payment is taken.',
+  shipping: 'Delivery', freeShipping: 'Free delivery from', placeOrder: 'Place test order',
+  demoContact: 'This is a test order. Use a test address, not the details of a customer.',
+  termsAccept: 'I have read the terms and understand that this is a test order.',
+  termsBody: 'This store takes test orders only. No payment is collected and no parcel is sent. Sales tax is not calculated.',
+  privacyBody: 'Enter test data only. The store keeps the data that you submit in its own database. It sends no real email.',
+  returnsBody: 'You can test a return request here. This is not yet the return policy of the store.', returnDays: 'Return request period in days',
+  sandboxChoice: 'Test payment method', sandboxPrimary: 'Test method A', sandboxSecondary: 'Test method B',
+  demoFirstName: 'Test',
+};
+
 export const copy = {
-  en,
+  en: hasBrief ? { ...en, ...briefCopy } : en,
   pl: {
     sandboxChoice: 'Wybór płatności testowej', sandboxPrimary: 'Wariant testowy A', sandboxSecondary: 'Wariant testowy B', inlineRetry: 'Ponów tę płatność',
     buyerLinkPrompt: 'Dokończ w przeglądarce: wyślij link płatności na zapisany adres e-mail zakupu.', buyerLinkSend: 'Wyślij link płatności', buyerLinkResend: 'Wyślij link ponownie',
@@ -700,7 +714,7 @@ export const copy = {
     editSavedAddress: "Edytuj zapisany adres",
     addSavedAddress: "Dodaj zapisany adres",
     deleteSavedAddress: "Usuń zapisany adres",
-    savedAddressCommitNote: "Nieudany zapis mógł już zmienić adres lub ustawienie domyślne: wczytaj listę przed ponowieniem. Nie można usunąć adresu wybranego w aktywnej lub wstrzymanej subskrypcji.",
+    savedAddressCommitNote: "Nieudany zapis mógł już zmienić adres lub ustawienie domyślne: wczytaj listę przed ponowieniem. Nie można usunąć adresu wybranego w aktywnej lub wstrzymanej subskrypcji. Podaj kod ZIP, np. 10001 lub 10001-1234, i 10-cyfrowy telefon, np. (202) 555-0143.",
     preferenceOneTime: "Zakupy jednorazowe",
     preferenceAny: "Dowolny zakup",
     preferenceScope: "Dotyczy",
@@ -768,7 +782,7 @@ export const copy = {
     cancelOrderConfirm: "Potwierdzam anulowanie tego nieopłaconego zamówienia z podanego powodu.",
     cancelOrderEffect: "Anulowanie zwalnia zapas zarezerwowany dla tego zamówienia. Dowody płatności mogą je zablokować. Nie anuluje subskrypcji ani wysłanej przesyłki.",
     manualRefundConfirm: "Potwierdzam wykonanie zwrotu poza sklepem i oznaczenie tego zamówienia jako zwrócone.",
-    manualRefundEffect: "Całe opłacone zamówienie zostanie oznaczone jako zwrócone. Ta czynność nie przesyła pieniędzy, nie wysyła e-maila o zwrocie, nie tworzy korekty fiskalnej i nie zmienia subskrypcji.",
+    manualRefundEffect: "Całe opłacone zamówienie zostanie oznaczone jako zwrócone. Ta czynność nie przesyła pieniędzy, nie wysyła e-maila o zwrocie, nie tworzy korekty fiskalnej i nie zmienia subskrypcji. Nie dowodzi zwrotu, więc zmiany cen w sklepie są wstrzymane, dopóki zamówienie nie będzie miało 24 godzin. Aby odesłać pieniądze stąd, użyj sekcji „Zwrot pieniędzy” poniżej.",
     externalRefund: "Zapisz wykonany zwrot zewnętrzny",
     externalRefundRef: "Identyfikator zwrotu zewnętrznego",
     addNote: "Dodaj notatkę do zamówienia",

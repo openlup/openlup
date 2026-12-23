@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { savedAddressValidation } from '../owned/acquisition-policy.ts';
 import assert from 'node:assert/strict';
 import pg from 'pg';
 import type { ZodType } from 'zod';
@@ -341,6 +342,8 @@ test('mapped action inputs pass the database composition’s request checks', as
       const reviewGrant = `review-grant:${reference}`;
       const partner = { company: 'Example', country: 'ZZ', firstName: 'Alex', lastName: 'Example', email: contact };
       const transition = { id: 'case', expectedVersion: 1, status: 'contacted' };
+      // The postal code follows the store's own address policy, which an upgrade does not replace.
+      const savedPostalCode = savedAddressValidation(config.market.country).local.isValidPostalCode('10001') ? '10001' : 'AB1234';
       const rows = {
         'account.read': withExtra(accountSchemas.nativeAccountReadInput, {}),
         'account.orders': { gate: accountSchemas.accountOrdersInput, admitted: {}, body: { orderRef: false }, lane: 'FROM owned_orders' },
@@ -351,7 +354,7 @@ test('mapped action inputs pass the database composition’s request checks', as
         'account.consent': { gate: accountSchemas.consentInput, admitted: {}, body: { purpose: false }, lane: 'connect', refusal: 'host_binding_required' },
         'account.billing': withExtra(accountSchemas.billingInput, { action: 'delete', profileId: reference }, 'customer_billing_profile_delete'),
         'account.addresses': withExtra(accountSchemas.addressesInput, { action: 'upsert', kind: 'shipping',
-          line1: 'Example', city: 'Example', postalCode: 'AB1234' }, 'customer_saved_address_upsert_atomic'),
+          line1: 'Example', city: 'Example', postalCode: savedPostalCode }, 'customer_saved_address_upsert_atomic'),
         'account.defaults': withExtra(accountSchemas.defaultsInput, { checkoutKind: 'one_time' }, 'customer_default_address_hints'),
         'account.paymentPreference': withExtra(accountSchemas.paymentPreferenceInput, { action: 'read' }, 'customer_preferences_read'),
         'account.deliveryPreference': withExtra(accountSchemas.deliveryPreferenceInput, { action: 'read' }, 'customer_preferences_read'),
@@ -724,7 +727,8 @@ test('managed dispatch retains the original ordered names and admission', async 
   'operator.subscriptionPause', 'operator.subscriptionResume', 'operator.subscriptionCancel', 'operator.subscriptionNextDate',
   'operator.dunningList', 'operator.dunningRetry',
   'operator.support', 'operator.adminList', 'operator.adminInvite', 'operator.adminRemove', 'operator.workspaceMetadata',
-  'operator.returnsList', 'operator.returnInspect', 'operator.returnRecordReceipt', 'operator.returnDecideStock', 'operator.returnIssueRefund',
+  'operator.returnsList', 'operator.returnInspect', 'operator.returnRecordReceipt', 'operator.returnDecideStock',
+  'operator.refundPreview', 'operator.refundOrder', 'operator.refundCheck', 'operator.returnIssueRefund',
   'operator.commsHistory', 'operator.commsCopy', 'operator.commsPreview', 'operator.commsOutboxList', 'operator.commsOutboxReplay',
   'operator.privacyListRequests', 'operator.privacyApproveExport', 'operator.privacyExecuteErasure',
   'operator.settingsRead', 'operator.catalogStockList', 'operator.stockCount', 'operator.systemDiagnostics',
@@ -1162,6 +1166,9 @@ test('all declared managed wire contracts are enforced', async t => {
     'operator.returnRecordReceipt': { returnRef: reference, receivedCondition: 'opened', lines: [{ orderItemId: reference, quantity: 1 }] },
     'operator.returnDecideStock': { returnRef: reference, orderItemId: reference, disposition: 'quarantine' },
     'operator.returnIssueRefund': { returnRef: reference, reason: 'refund' },
+    'operator.refundPreview': { orderRef: reference },
+    'operator.refundOrder': { orderRef: reference, target: { kind: 'remaining' }, amountMinor: 100, refundedMinor: 0, reason: 'refund', confirmed: true },
+    'operator.refundCheck': { orderRef: reference },
     'operator.commsHistory': { scope: 'order', reference },
     'operator.commsCopy': { messageId: reference, reason: 'customer_request', confirmed: true },
     'operator.commsPreview': { templateKey: 'order.paid' },
@@ -1177,7 +1184,7 @@ test('all declared managed wire contracts are enforced', async t => {
   };
   const atBinding = operations.filter(name => managedOperations[name].request === null);
   const limits = Object.keys(operationLimits);
-  assert.equal(operations.length, 123);
+  assert.equal(operations.length, 126);
   assert.deepEqual([...Object.keys(samples), ...limits, ...atBinding].sort(), [...operations].sort());
   t.mock.method(console, 'error', () => {});
   for (const operation of operations) {
@@ -1622,6 +1629,8 @@ test('admin commands refuse missing integrations before any lookup, mutation or 
   for (const [name, input, code] of [
     ['operator.dunningRetry', { operationId: reference }, 'dunning_retry_rail_required'],
     ['operator.returnIssueRefund', { returnRef: reference, reason: 'Damaged' }, 'return_refund_settlement_rail_required'],
+    ['operator.refundPreview', { orderRef: reference }, 'return_refund_settlement_rail_required'],
+    ['operator.refundCheck', { orderRef: reference }, 'return_refund_settlement_rail_required'],
     ['operator.privacyApproveExport', { requestId: reference }, 'privacy_dsar_export_approval_unavailable'],
     ['operator.privacyExecuteErasure', { requestId: reference }, 'privacy_dsar_erasure_execution_unavailable'],
     ['operator.adminInvite', { email: contact }, 'operator_invite_unavailable'],

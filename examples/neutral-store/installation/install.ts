@@ -2,7 +2,7 @@ import { readStarterDiagnostic, starterDiagnostic } from '../shared/refusals.ts'
 import { CheckoutRecoveryScheduleChangeBlockedError, installCheckoutRecoveryReminderSchedule, readCheckoutRecoveryReminderObservation } from '@openlup/platform/commerce/server';
 import { FulfillmentStockReplayConflictError } from '@openlup/platform/fulfillment';
 import { installRenewalStockProtectionPolicy, readRenewalStockProtectionOverride } from '@openlup/platform/inventory';
-import { assertConfig, type StoreConfig } from '../shared/config.ts';
+import { assertConfig, storeMode, type StoreConfig } from '../shared/config.ts';
 import { acquisitionAddresses } from '../owned/acquisition-addresses.ts';
 import type { FulfillmentStockSyncPort } from '@openlup/platform/fulfillment/contracts';
 import * as ownedCatalogue from '../owned/catalogue.ts';
@@ -15,7 +15,7 @@ import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readQuoteAcceptanceKeyring } from '../host/quote-secret.ts';
 import { mountedRuntimeLine, runtimeMounted } from '../host/runtime-database.ts';
-import { demonstrationMarker, demonstrationMarkerQuery, isDemonstrationMarker } from '../host/demonstration-marker.ts';
+import { demonstrationMarker, demonstrationMarkerQuery, isDemonstrationMarker, storeMarker, storeMarkerRefusal } from '../host/demonstration-marker.ts';
 import type { buildDemoSeed } from '../owned/demo-seed.ts';
 import { buildRefusal, installationFailure, isInstallationRefusal, packBuildFilename, refusal, rulesRecheck, up } from './refusals.ts';
 
@@ -26,10 +26,12 @@ export interface InstallConnection {
   query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>;
 }
 
-/** Container-local demo material; never provision a customer installation. */
-export async function prepareDemonstrationQuoteKey(connection: InstallConnection, directory: string): Promise<string> {
-  const { rows } = await connection.query(demonstrationMarkerQuery);
-  if (!isDemonstrationMarker(rows[0]?.marker)) throw new Error('starter_seed_demonstration_database_required');
+/** Container-local material; never provision a customer installation. Without a configuration, only a demo database passes. */
+export async function prepareDemonstrationQuoteKey(connection: InstallConnection, directory: string, config?: StoreConfig): Promise<string> {
+  const marker = (await connection.query(demonstrationMarkerQuery)).rows[0]?.marker;
+  const refused = config && storeMarkerRefusal(marker, config);
+  if (refused && (refused.code === 'store_mode_mismatch' || !storeMode(config).legacy)) throw refused;
+  if (refused || (!config && !isDemonstrationMarker(marker))) throw new Error('starter_seed_demonstration_database_required');
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const parent = await lstat(directory);
   if (!parent.isDirectory() || (parent.mode & 0o777) !== 0o700
@@ -126,6 +128,13 @@ function demonstrationDatabaseRequired() {
     'The demo seed is allowed only on a database created and marked for this Compose project.',
     'Use the intended marked demo database. For an abandoned, disposable local demo only, follow “Reset an interrupted first install” in the installed starter guide.',
     'Run `./lifecycle up` in that demo project.');
+}
+
+/** The installer never warns: a legacy store needs its marker here too. */
+function assertInstallTarget(marker: unknown, config: StoreConfig) {
+  const refused = storeMarkerRefusal(marker, config);
+  if (!refused) return;
+  throw refused.code === 'store_marker_missing' && storeMode(config).mode === 'demo' ? demonstrationDatabaseRequired() : refused;
 }
 
 function packInvalid(path: string, finding: string) {
@@ -265,6 +274,35 @@ async function installExplicitPriceList(connection: InstallConnection, list: Ret
   return created.rows.length === 1;
 }
 
+/**
+ * An operator's price change closes the seeded row and leaves a receipt that names both rows. Follow the receipts to the
+ * price in effect. Every fact that a receipt records about the two rows (ID, amount and start) must still hold. A row that was closed or changed in another way has no matching receipt and is refused, and so is a
+ * replaced row that somebody opened again.
+ */
+async function requireCurrentPrice(connection: InstallConnection, seeded: string) {
+  for (let id = seeded; ;) {
+    const row = (await connection.query(`SELECT active, valid_to IS NULL AS open, EXISTS (SELECT 1
+      FROM public.catalog_price_setup_receipts r WHERE r.scope='catalog.price_setup.base' AND r.status='completed'
+        AND r.response_payload #>> '{receipt,previous,entryId}' = $1::uuid::text) AS replaced
+      FROM public.price_entries WHERE id=$1::uuid`, [id])).rows[0];
+    if (row?.active === true && row.open === true && row.replaced === false) return;
+    // Each replacement starts when its predecessor ends, so this walk cannot return to an earlier row.
+    const next = row?.active === false ? (await connection.query(`SELECT n.id FROM public.price_entries p
+      JOIN public.catalog_price_setup_receipts r ON r.scope='catalog.price_setup.base' AND r.status='completed'
+        AND r.response_payload #>> '{receipt,previous,entryId}' = p.id::text
+      JOIN public.price_entries n ON n.id::text = r.response_payload #>> '{receipt,current,entryId}'
+      WHERE p.id=$1 AND p.valid_to=p.updated_at AND p.valid_to>p.valid_from AND n.valid_from=p.valid_to
+        AND (n.price_list_id,n.variant_id,n.mode,n.min_qty,n.amount_kind)=(p.price_list_id,p.variant_id,p.mode,p.min_qty,p.amount_kind)
+        AND (r.response_payload #>> '{receipt,previous,unitPriceMinor}')::bigint=p.unit_price_minor
+        AND (r.response_payload #>> '{receipt,previous,validFrom}')::timestamptz=p.valid_from
+        AND (r.response_payload #>> '{receipt,current,unitPriceMinor}')::bigint=n.unit_price_minor
+        AND (r.response_payload #>> '{receipt,current,validFrom}')::timestamptz=n.valid_from
+      FOR SHARE OF p,n`, [id])).rows : [];
+    if (next.length !== 1) throw starterDiagnostic('starter_price_seed_conflict');
+    id = String(next[0]!.id);
+  }
+}
+
 async function obsoleteDemoPrices(connection: InstallConnection, seed: ReturnType<typeof buildDemoSeed>, explicit: boolean) {
   const list = seed.priceLists[0]!;
   for (const id of seed.skus.map(sku => sku.id).sort()) {
@@ -367,7 +405,7 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
     if (target?.login !== installRole || target?.role !== installRole) {
       throw installerRoleRequired();
     }
-    if (!isDemonstrationMarker(target.marker)) throw demonstrationDatabaseRequired();
+    assertInstallTarget(target.marker, config);
     const legacyDefinition = createCatalogProductTypeRegistry(fixtures.flatMap(({ pack }) =>
       (pack as CatalogPackInput).types)).resolve(starterCatalogueType);
     let legacyPack;
@@ -485,7 +523,8 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
         unit_price_minor, amount_kind, active, valid_from FROM public.price_entries WHERE id=$1 FOR SHARE`, [row.id])).rows[0];
       if (!existing || Object.entries(row).some(([key, value]) => key === 'valid_from'
         ? new Date(String(existing[key])).getTime() !== Date.parse(value as string)
-        : existing[key] !== value)) throw starterDiagnostic('starter_price_seed_conflict');
+        : key !== 'active' && existing[key] !== value)) throw starterDiagnostic('starter_price_seed_conflict');
+      await requireCurrentPrice(connection, row.id);
     }
     await seedQuoteAuthority(config, seed, connection);
     if (config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive) {
@@ -559,7 +598,8 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
       WHERE EXISTS (SELECT 1 FROM public.commerce_offer_policy_cohort_marking WHERE marked_count=0)
         AND NOT EXISTS (SELECT 1 FROM public.subscriptions
           WHERE offer_policy_assignment_state='legacy_frozen' AND NOT is_test_fixture)`);
-    for (const { addressReference: row } of acquisitionAddresses) {
+    // The address list is fictional, so only a demo receives it.
+    for (const { addressReference: row } of storeMode(config).mode === 'demo' ? acquisitionAddresses : []) {
       await connection.query(`INSERT INTO acquisition_private.address_references
         (source, reference, revision, provenance, active) VALUES ($1,$2,$3,$4,true)
         ON CONFLICT (source, reference, revision) DO NOTHING`,
@@ -610,7 +650,7 @@ export async function installDemonstrationAlignment(config: StoreConfig, created
   await withInstallationCleanup(async () => {
     await client.connect();
     const marker = await client.query(demonstrationMarkerQuery);
-    if (!isDemonstrationMarker(marker.rows[0]?.marker)) throw demonstrationDatabaseRequired();
+    assertInstallTarget(marker.rows[0]?.marker, config);
     if (created) {
       await client.query('BEGIN');
       try {
@@ -672,9 +712,7 @@ export async function bootstrapDemonstration(config: StoreConfig, progress: Node
     await bootstrap.query("SELECT pg_advisory_lock(hashtext('neutral-store-bootstrap'))");
     const existing = await bootstrap.query(`SELECT pg_catalog.shobj_description(oid, 'pg_database') AS marker
       FROM pg_catalog.pg_database WHERE datname = $1`, [database]);
-    if (existing.rows.length && !isDemonstrationMarker(existing.rows[0]?.marker)) {
-      throw demonstrationDatabaseRequired();
-    }
+    if (existing.rows.length) assertInstallTarget(existing.rows[0]?.marker, config);
     if (!existing.rows.length) {
       await bootstrap.query(`CREATE ROLE starter_install LOGIN INHERIT SUPERUSER NOCREATEROLE
         NOCREATEDB NOREPLICATION NOBYPASSRLS`);
@@ -684,7 +722,7 @@ export async function bootstrapDemonstration(config: StoreConfig, progress: Node
         NOCREATEDB NOREPLICATION NOBYPASSRLS`);
       await bootstrap.query('CREATE DATABASE neutral_store OWNER starter_install');
       // This branch is reachable only after THIS invocation successfully created the database.
-      await bootstrap.query("COMMENT ON DATABASE neutral_store IS 'openlup-neutral-store-demo-v1'");
+      await bootstrap.query(`COMMENT ON DATABASE neutral_store IS ${pg.escapeLiteral(storeMarker(config))}`);
     }
     const runner = demonstrationRunner(createRunner, database);
     const applied = await runner.apply();

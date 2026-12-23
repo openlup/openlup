@@ -13,8 +13,7 @@ import { market } from '../owned/market.config.ts';
 import { configurations } from '../owned/store.config.ts';
 import type { AppConfigurationResponse } from '../shared/api.ts';
 import { routes } from '../shared/routes.ts';
-import { checkoutContinuationCopy } from '../shared/limits.ts';
-import { stubFirst } from './route-stub.ts';
+import { checkoutContinuationCopy, paymentConfirmingCopy } from '../shared/limits.ts';
 import { fillBuyer } from './buyer.ts';
 
 interface Material { id: string; baseURL: string; ownerUrl: string }
@@ -203,22 +202,19 @@ test('storefront anchors: the payment-status page names its state and offers ret
   await expect(anyAction(page)).toHaveCount(0);
 
   // A capture ends the payment. The page's next inspection shows the paid view, or, when it reads the attempt
-  // before the host has marked the order paid (seen under load), the attempt as no longer payable. Each view
-  // names its own state: `paid`, or none on the blocked view.
+  // before the host has marked the order paid (seen under load), waits and reads on until it does.
   await advance(page.getByRole('button', { name: t.simulatePaid, exact: true }));
-  const paidView = page.locator('main p', { hasText: t.recoveryPaid });
-  const blockedView = page.locator('main p', { hasText: t.recoveryUnavailable });
-  await expect(paidView.or(blockedView)).toHaveCount(1);
-  await oneStateLine(page, await paidView.count() ? storefrontAnchor.state.paid : null);
+  await expect(page.locator('main p', { hasText: t.recoveryPaid })).toHaveCount(1, { timeout: 15_000 });
+  await oneStateLine(page, storefrontAnchor.state.paid);
   await expect(anyAction(page)).toHaveCount(0);
   await page.reload();
   await expect(page.locator('main')).toContainText(t.recoveryPaid);
   await oneStateLine(page, storefrontAnchor.state.paid);
 });
 
-test('storefront anchors: the blocked view after a capture names no state and offers no action', async ({ page }) => {
-  // The blocked view appears when the page reads the order and its captured attempt before the host has marked the
-  // order paid, which happens only under load. This case makes it certain: after the capture, the order read answers
+test('storefront anchors: a capture whose order does not read paid yet waits with no action, then shows the paid order', async ({ page }) => {
+  // The page can read the order and its captured attempt before the host has marked the order paid, which happens only
+  // under load. This case makes it certain: after the capture, the order read answers
   // with the host's own last answer from before it, and the attempt read with the host's own last answer for this
   // attempt, changed only to the captured, blocked state the host reports during that window.
   await openCheckout(page);
@@ -241,15 +237,25 @@ test('storefront anchors: the blocked view after a capture names no state and of
   await expect.poll(() => live?.state, { message: 'the host answered the dispatched attempt' }).toBe('dispatched');
   const dispatched = live, earlier = order;
   if (dispatched === undefined || earlier === undefined) throw new Error('storefront anchors: no order or attempt answer was recorded');
-  const recovery = await stubFirst(page, '**/api/actions/checkout.recovery', route => route.fulfill({ json: earlier }));
+  let earlierReads = 0;
+  await page.route('**/api/actions/checkout.recovery', async route => {
+    if (route.request().postDataJSON().action !== 'inspect') return route.fallback();
+    earlierReads += 1;
+    await route.fulfill({ json: earlier });
+  });
   await page.route('**/api/actions/checkout.payment', async route => {
     if (route.request().postDataJSON().action !== 'inspect') return route.fallback();
     await route.fulfill({ json: { ok: true, value: { ...dispatched, state: 'captured', paymentBlocked: true,
       canTokenPay: false, continuationAvailable: false } } });
   });
   await advance(page.getByRole('button', { name: t.simulatePaid, exact: true }));
-  await expect(page.locator('main p', { hasText: t.recoveryUnavailable })).toHaveCount(1);
-  await expect.poll(() => recovery.hits, { message: 'the page read the earlier order answer' }).toBeGreaterThanOrEqual(1);
-  await oneStateLine(page, null);
+  await expect.poll(() => earlierReads, { message: 'the page read the earlier order answer twice' }).toBeGreaterThanOrEqual(2);
+  await oneStateLine(page, storefrontAnchor.state.awaiting_authority);
+  await expect(page.locator('main p', { hasText: paymentConfirmingCopy[locale] })).toHaveCount(1);
   await expect(anyAction(page)).toHaveCount(0);
+  await expect(page.locator('main p', { hasText: t.recoveryUnavailable })).toHaveCount(0);
+  // The host's own answers again: the page finds the paid order by itself.
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+  await expect(page.locator('main p', { hasText: t.recoveryPaid })).toHaveCount(1, { timeout: 15_000 });
+  await oneStateLine(page, storefrontAnchor.state.paid);
 });

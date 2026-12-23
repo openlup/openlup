@@ -784,7 +784,9 @@ To move a store to another server:
    `COMPOSE_PROJECT_NAME`, set it and add `--from <store>` with the old name.
    Set `OPENLUP_STARTER_PORT` for a port other than 4319.
 
-The restore refuses a backup of another store unless `--from` names it. It also
+The restore refuses a backup of another store unless `--from` names it. Even then,
+a demo cannot replace a [store from a brief](../start/store-from-a-brief.md), or the
+other way round. It also
 refuses a backup from a newer OpenLup version. The commands do not support your
 own external database. Follow the general steps above for that.
 

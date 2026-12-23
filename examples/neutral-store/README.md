@@ -567,6 +567,7 @@ comment `openlup-neutral-store-demo-v1`. The applier reads that marker from
 PostgreSQL, checks both login and current role against the dedicated install
 identity, refuses either runtime identity and closes the connection after its
 transaction. It never marks an arbitrary existing database as a demo.
+A `test_store` configuration has its own comment, `openlup-store-v1:test_store:<id>`.
 `starter_installation_binding_required`, `starter_seed_runtime_role_forbidden`,
 `starter_seed_install_role_required` and
 `starter_seed_demonstration_database_required` name the refusal boundaries.
@@ -886,11 +887,13 @@ store; database transfer alone does not preserve them.
 
 For a US market, [the owned account policy](owned/acquisition-policy.ts)
 accepts ten local digits or the same number prefixed with +1. The account
-editor saves the normalized international number. Other demo markets keep
-the nine-digit profile. Upgrades preserve the store's fixed `customerAccountPolicy`.
+editor saves the normalized international number. The other demo markets use
+the same United States format. Upgrades preserve the store's fixed `customerAccountPolicy`.
 To opt into market selection, export `accountPolicyForMarket(country)` from
 `owned/acquisition-policy.ts` and return a complete policy for each country.
 Shipping destinations have separate validation.
+Saved addresses in the shipped policy take a ZIP code (10001 or 10001-1234) and
+a ten-digit phone, and the account page says so.
 
 ### Finish a paid sandbox subscription
 
@@ -1202,7 +1205,7 @@ fixtures and scope. The candidate changes below retain the local-preview release
 The account now edits first name, last name and phone through the installed
 account mutation port. Email remains read-only. Failed saves keep the draft;
 profile replay returns current state. The demonstration phone policy accepts
-nine local digits under fictional calling code 999. These values in `owned/acquisition-policy.ts` make no
+ten local digits, or the number with +1. These values in `owned/acquisition-policy.ts` make no
 real-market claim. Current invoice entries offer a correction request with
 reason, requested fields and optional note. The response acknowledges a stored
 account event visible to staff for review. The invoice and payment stay unchanged.

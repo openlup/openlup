@@ -1,6 +1,7 @@
 import { benefits } from './benefit.ts';
 import { boxEditor } from './box-editor.ts';
 import { productDraft } from './product-draft.ts';
+import { productPrices } from './product-price.ts';
 import { actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, isOperationValue } from '../api.ts';
 import type { OperatorAccess } from '../admin/AdminShell.ts';
 import type { PageContext } from '../context.ts';
@@ -58,12 +59,13 @@ export function operatorPage(context: PageContext): HTMLElement {
   const operatorTools = () => [
     el('nav', { 'aria-label': context.t('admin'), class: 'section-nav' },
       offers && link(isPolish(context.locale) ? 'Promocje' : 'Promotions', routes.admin[context.locale] + '#benefits'),
+      link(isPolish(context.locale) ? 'Ceny' : 'Prices', routes.admin[context.locale] + '#prices'),
       ...navItems.map(([anchor, label]) => link(context.t(label), `${routes.admin[context.locale]}#${anchor}`))),
     // The account page of an operator has no sign-out, because it asks a visitor without a customer session to sign in.
     actionForm(context, { operation: 'auth.signOut', submit: 'signOut', onSuccess: () => mount() }),
     readPanel(context, 'bindingStatus', 'application.status'),
     orderActions(context), customerActions(context), shipmentActions(context), returnActions(context),
-    productDraft(context), offers, bundleActions(context), reviewActions(context), partnerActions(context),
+    productDraft(context), productPrices(context), offers, bundleActions(context), reviewActions(context), partnerActions(context),
     el('section', { id: 'risk', class: 'panel' }, el('h2', {}, context.t('risk')),
       el('p', {}, context.t('riskBody')), refusedAction(context, 'riskAction', 'starter_risk_disabled')),
     marketInputs(context), ingestActions(context),

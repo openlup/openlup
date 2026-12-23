@@ -512,8 +512,8 @@ export { DEFAULT_PAYMENT_METHOD_EXPIRY_WARNING_DAYS, validatePaymentMethodExpiry
 export type { PaymentMethodExpiryWarningDaysPolicy } from "./methodExpiryWarningPolicy.js";
 export { DEFAULT_PAYMENT_DECLINE_NOTICE_DELAY_MINUTES, DEFAULT_PAYMENT_DECLINE_LINK_LIFETIME_HOURS, validatePaymentDeclineNoticeTiming, installPaymentDeclineNoticeTimingPolicy, readPaymentDeclineNoticeTimingOverride, readPaymentDeclineNoticeTimingPolicy, } from "./declineNoticeTimingPolicy.js";
 export type { PaymentDeclineNoticeTimingPolicy } from "./declineNoticeTimingPolicy.js";
-export { createPostgresOrderRefunds } from "./postgresOrderRefunds.js";
-export type { OrderRefundCommand, OrderRefundTarget, OrderRefundPosition, OrderRefundSummary, OrderRefundReceipt, PostgresOrderRefunds } from "./postgresOrderRefunds.js";
+export { createPostgresOrderRefunds, previewOrderRefund, refundSimulatedOrder } from "./postgresOrderRefunds.js";
+export type { OrderRefundCommand, OrderRefundTarget, OrderRefundPosition, OrderRefundSummary, OrderRefundReceipt, OrderRefundPreview, OrderRefundConfirmation, PostgresOrderRefunds } from "./postgresOrderRefunds.js";
 ```
 ## dist/payments/methodExpiryWarningPolicy.d.ts
 
@@ -906,15 +906,39 @@ export interface OrderRefundReceipt extends Omit<OrderRefundSummary, "status"> {
         }[];
     } | null;
 }
+/**
+ * What a target would return, before anything is reserved.
+ * @experimental
+ */
+export interface OrderRefundPreview {
+    /** Settled refunds before this one. */
+    refundedMinor: number;
+    amountMinor: number;
+    currency: string;
+    positions: OrderRefundPosition[];
+}
+/** @experimental */
+export type OrderRefundConfirmation = Pick<OrderRefundPreview, "refundedMinor" | "amountMinor">;
 type Key = Pick<OrderRefundCommand, "orderId" | "idempotencyKey">;
-type RefundAdapter = Pick<PaymentAdapter, "createRefund"> & {
+type RefundAdapter = Pick<PaymentAdapter, "createRefund" | "findRefund"> & {
     capabilities: Pick<PaymentAdapter["capabilities"], "providerKind" | "supportedCurrencies" | "refundCreate" | "refundObservation">;
 };
 /** @experimental */
 export interface PostgresOrderRefunds {
-    request(input: OrderRefundCommand): Promise<OrderRefundReceipt | {
+    /** With `confirmed`, a different amount or earlier total refuses before the provider is called. */
+    request(input: OrderRefundCommand & {
+        confirmed?: OrderRefundConfirmation;
+    }): Promise<OrderRefundReceipt | {
         status: "unsupported";
     }>;
+    /** Match the open request with an applied signed event. Returns null without an open request. */
+    settle(input: {
+        orderId: string;
+    }): Promise<OrderRefundReceipt | null>;
+    /** Resolve a lost reply by lookup, then settle. Never sends a refund. */
+    recheck(input: {
+        orderId: string;
+    }): Promise<OrderRefundReceipt | null>;
     /** Unknown dispatches require the provider-confirmed key as verified providerAuditPayload.refundIdempotencyKey. */
     reconcile(input: Key & {
         providerEventId: string;
@@ -933,6 +957,25 @@ export interface PostgresOrderRefunds {
         orderId: string;
     }): Promise<OrderRefundSummary[] | null>;
 }
+/**
+ * @experimental
+ * Read the exact amount for the operator's confirmation. Authorize in the host.
+ */
+export declare function previewOrderRefund(db: PaymentProviderExecutor, input: {
+    orderId: string;
+    target: OrderRefundTarget;
+}): Promise<OrderRefundPreview>;
+/**
+ * @experimental
+ * Refund a purchase that the built-in simulator captured. No money moves, so
+ * the receipt is settled at once in one transaction. A repeated key returns it.
+ */
+export declare function refundSimulatedOrder(db: PaymentProviderExecutor, input: OrderRefundCommand & {
+    confirmed: OrderRefundConfirmation;
+}): Promise<OrderRefundSummary & {
+    id: string;
+    replayed: boolean;
+}>;
 /**
  * @experimental
  * Bind an auto-committing executor. Never wrap dispatch in a caller transaction.

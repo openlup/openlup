@@ -76,7 +76,7 @@
     "goal": "Request a refund through the payment rail.",
     "schemaVersion": 1,
     "kind": "cap",
-    "runtime": {"level": "read-only", "reason": "The current payment adapter contract has no funds-refund operation."},
+    "runtime": {"level": "read-only", "reason": "An operator refunds one order through its payment adapter. No setting turns refunds on or off."},
     "change": {"reference": "docs/guide/concepts/payments.md#canonical-status"}
   },
   {

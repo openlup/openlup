@@ -498,7 +498,7 @@ export type PaymentSnapshot =
     readonly order?: SafeOrder; readonly details?: unknown; readonly guidance: boolean; readonly actions: readonly PaymentAction[];
     /** For a `redirect` view: the provider address the host named for this order, which the view links with `continue_payment`. */
     readonly destination?: string }
-  | { readonly kind: 'attempt'; readonly anchor: StateAnchor | null; readonly view: 'customer' | 'attempt' | 'recreated';
+  | { readonly kind: 'attempt'; readonly anchor: StateAnchor | null; readonly view: 'customer' | 'attempt' | 'recreated' | 'confirming';
     readonly attempt: SafeAttempt; readonly order?: SafeOrder; readonly details: unknown; readonly actions: readonly PaymentAction[] }
   | { readonly kind: 'paid' | 'paid_pending_activation'; readonly anchor: StateAnchor; readonly copy: boolean; readonly details: unknown; readonly order?: SafeOrder }
   | { readonly kind: 'closed'; readonly anchor: null; readonly copy: 'recoveryCancelled' | 'recoveryChanged' | 'recoveryExpired' | 'recoveryUnavailable';
@@ -1394,6 +1394,9 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
   let actionIds = 0;
   /** The attempt view on screen, so a re-read naming the same attempt and state keeps it. */
   let shownAttempt: { key: string; epoch: number } | null = null;
+  /** A refusing payment answer. The payment may just have settled, so an order read made after it decides whether it is shown. */
+  let doubt: { readonly orderRef: unknown; readonly read: ActionResult; readonly loop?: boolean } | null = null;
+  const doubts = (orderRef: unknown) => doubt !== null && sameOrderRef(orderRef, doubt.orderRef);
   let completionCard: CardMount | null = null;
   // Per action form: its key, the input it was sent with, its busy state and output.
   interface ActionSlot {
@@ -1468,6 +1471,9 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     return { id, kind, methods: paymentMethodKeys, ...(anchor ? { anchor } : {}), state: actionState(id) };
   };
 
+  /** An action of the shown view waits for its answer, which applies to that view alone. */
+  const actionInFlight = () => [...slots.values()].some(slot => slot.busy && slot.epoch === viewEpoch);
+  const raiseDoubt = (orderRef: unknown, read: ActionResult, loop = false): RereadAnswer => { doubt = { orderRef, read, loop }; return noAnswer; };
   const pendingAttempt = (orderRef: unknown, attemptRef: string, state: unknown): RereadAnswer | null =>
     state === 'dispatched' || state === 'indeterminate' ? { kind: 'pending', attempt: JSON.stringify([orderRef, attemptRef]) } : null;
 
@@ -1502,8 +1508,10 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
   const renderExecution = (inspected: { orderRef?: unknown; token?: string | undefined }, value: Record<string, unknown> | null,
     eligibility: { answer: unknown; replacement: boolean }, keep: boolean): RereadAnswer | null => {
     // The signed-in client's own read, first: a pending attempt is shown waiting with no control, because settling it needs
-    // the token or the continuation; any other such answer is read as no payment answer, so the page keeps its form.
+    // the token or the continuation; a captured one is being confirmed, as for any buyer; any other such answer is read as
+    // no payment answer, so the page keeps its form.
     if (value?.readerAuthority === 'customer') {
+      if (value.paymentBlocked === true && value.state === 'captured') return renderExecution(inspected, { ...value, readerAuthority: undefined }, eligibility, keep);
       const attemptRef = value.attemptRef;
       const answer = value.paymentBlocked === false && typeof attemptRef === 'string' ? pendingAttempt(inspected.orderRef, attemptRef, value.state) : null;
       if (!answer) return null;
@@ -1518,8 +1526,23 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       return answer;
     }
     if (value?.paymentBlocked === true) {
-      showState({ kind: 'refused', anchor: null, copy: 'recoveryUnavailable', details: { orderRef: inspected.orderRef }, next: null });
-      return finalAnswer;
+      const { attemptRef, state } = value, captured = state === 'captured';
+      if (typeof attemptRef !== 'string' || !captured && !pendingAttempt(inspected.orderRef, attemptRef, state)) {
+        if (!doubts(inspected.orderRef)) return raiseDoubt(inspected.orderRef, { ok: true, value });
+        showState({ kind: 'refused', anchor: null, copy: 'recoveryUnavailable', details: { orderRef: inspected.orderRef }, next: null });
+        return finalAnswer;
+      }
+      // The payment is on its way to the order, so the page waits. A shown attempt view stays; for a captured payment, only
+      // while an action of that view is in flight, whose answer applies to that view alone.
+      const key = JSON.stringify(['blocked', inspected.orderRef, attemptRef, captured]);
+      if (!keep || shownAttempt?.epoch !== viewEpoch
+        || captured && shownAttempt.key !== key && !actionInFlight()) {
+        showState({ kind: 'attempt', anchor: storefrontAnchor.state.awaiting_authority, view: captured ? 'confirming' : 'customer',
+          attempt: { orderRef: inspected.orderRef, attemptRef, state, guidance: false },
+          details: { orderRef: inspected.orderRef, attemptRef, state }, actions: [] });
+        shownAttempt = { key, epoch: viewEpoch };
+      }
+      return { kind: 'pending', attempt: JSON.stringify([inspected.orderRef, attemptRef]) };
     }
     // A provider action continues the payment. The host's answer decides the rail, in managed and owned pages alike; the
     // sandbox display setting never does. Where the answer admits the sandbox rail the address is ignored and the sandbox
@@ -1593,14 +1616,28 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
    * One status read. Only the machine below calls it, once at a time. A loop reading ends at any definite refusal; the
    * first load, an action's answer and a return fall back from the recovery read to the order read. A loop reading or a
    * return keeps a view whose attempt and state are unchanged. A read with no host answer never re-renders.
+   * A doubt raised here reads the order anew within the same budget; cut short, the next reading does it. While an action
+   * of the shown view is in flight, a refused payment read raises one on every kind of reading, and only the order can
+   * replace the view.
    */
   const inspect = async (kind: StatusReadKind, reading: StatusRereadBudget): Promise<RereadAnswer> => {
+    if (kind === 'action') doubt = null;
+    const earlier = doubt;
+    let answer = await readStatus(kind, reading);
+    if (doubt && doubt !== earlier) answer = await readStatus(kind, reading);
+    if (answer.kind !== 'no_answer') doubt = null;
+    return answer;
+  };
+  /** The order, then its payment. A doubt about that order answers for its payment, with no second request. */
+  const readStatus = async (kind: StatusReadKind, reading: StatusRereadBudget): Promise<RereadAnswer> => {
     if (!reading.current() || disposed) return noAnswer;
     if (completionCard) return noAnswer;
-    const loop = kind === 'loop';
+    // Settling a loop reading's refusal is still a loop reading.
+    const loop = kind === 'loop' || doubt?.loop === true;
     const keep = kind === 'loop' || kind === 'return';
     // Every request takes what remains of the read's budget once, as its explicit timeout; null: spent or no longer current.
     const ask = async ({ operation, input }: { operation: Operation; input: ActionInput }): Promise<ActionResult | null> => {
+      if (operation === 'checkout.payment' && doubt && doubts(input.orderRef)) return actionInFlight() ? null : doubt.read;
       const timeoutMs = reading.remaining();
       if (timeoutMs === null) return null;
       const result = await actWithNewKey(operation, input, timeoutMs);
@@ -1626,10 +1663,17 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       }
       let execution: Record<string, unknown> | null = null;
       if (!value.terminalStatus && typeof value.latestOrderRef === 'string') {
-        const read = await ask({ operation: 'checkout.payment', input: { action: 'inspect', orderRef: value.latestOrderRef, token: credential.token } });
+        const open = value.recoverable === true || isRecord(value.recreatedExecution);
+        // A refusal in doubt of an order not named open leaves the answer to the order read below, also during an action.
+        const read = !open && doubt?.read.ok === false && doubts(value.latestOrderRef) ? doubt.read
+          : await ask({ operation: 'checkout.payment', input: { action: 'inspect', orderRef: value.latestOrderRef, token: credential.token } });
         if (read === null) return noAnswer;
         if (!paymentReplyMatches(read, value.latestOrderRef)) return unauthorized();
-        if (!read.ok && loop) return refuseRead(read.code);
+        // An expired order that can be recreated is offered below at once. An order not named open is left to the read below.
+        if (!read.ok && (loop && !canRecreateCheckout(value) || actionInFlight())) {
+          if (!doubts(value.latestOrderRef)) return raiseDoubt(value.latestOrderRef, read, loop);
+          if (open) return refuseRead(read.code);
+        }
         execution = read.ok && isRecord(read.value) ? read.value : null;
         const admittedExecution = value.recoverable === true && value.recoveryKind !== 'recreate_expired'
           || isRecord(value.recreatedExecution) || execution?.continuationAvailable === true;
@@ -1680,7 +1724,8 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       }
     }
     const result = await ask({ operation: 'checkout.read', input: credential as ActionInput });
-    if (result === null) return noAnswer;
+    // Behind a payment read in doubt, a refused order read keeps the view of an action in flight as well.
+    if (result === null || !result.ok && doubt && actionInFlight()) return noAnswer;
     if (!result.ok || !isRecord(result.value)) return refuseRead(result.ok ? 'starter_recovery_unavailable' : result.code);
     // An order-bearing read must name the requested order; a token-only read names the order its token established.
     if (typeof result.value.orderRef !== 'string' || (origin !== undefined ? !sameOrderRef(result.value.orderRef, origin) : !credential.token)) {
@@ -1731,6 +1776,8 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     const execution = await ask({ operation: 'checkout.payment', input: { action: 'inspect', ...inspected } });
     if (execution === null) return noAnswer;
     if (!paymentReplyMatches(execution, inspected.orderRef)) return unauthorized();
+    // Without a token the reader is the signed-in customer, whose read is refused once the order is paid.
+    if (!execution.ok && (loop || !inspected.token || actionInFlight()) && !doubts(inspected.orderRef)) return raiseDoubt(inspected.orderRef, execution, loop);
     // A loop reading of a pending attempt already shown ends at a definite refusal of the payment read, and never shows
     // the form below. Elsewhere the refusal keeps the form, and the host refuses a second attempt while one is pending.
     if (!execution.ok && loop && shownAttempt !== null) return refuseRead(execution.code);
@@ -1816,6 +1863,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     } catch {
       if (isCurrent()) update({ output: { kind: 'refusal', code: 'starter_transport_unavailable' } });
     } finally {
+      doubt = null; // The action may have started a new payment, also when its answer was lost.
       slot.busy = false;
       if (viewEpoch === shownView) { payment = refreshActions(payment); publish(); }
     }

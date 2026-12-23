@@ -27,7 +27,7 @@
 -- Run via: supabase test db
 
 BEGIN;
-SELECT plan(44);
+SELECT plan(52);
 
 -- ---- Fixture --------------------------------------------------------------
 INSERT INTO public.clients (id, email)
@@ -277,6 +277,36 @@ SELECT is((SELECT active_attempt_id FROM public.commerce_payment_intents WHERE i
   (SELECT attempt_id FROM _dz_attempt_c),
   'the final retry is the active attempt for the correlated success');
 
+-- A success event marks the order paid only with the exact captured amount.
+CREATE TEMP TABLE _dz_unproven AS
+SELECT label, amount, reason,
+  (public.commerce_payment_control_ingest_event(
+    (SELECT provider FROM public.commerce_payment_attempts WHERE id=(SELECT attempt_id FROM _dz_attempt_c)),
+    'evt_dz_amount_' || label, 'payment.succeeded', 'pi_attempt_c', NULL, NULL, amount,
+    (SELECT currency FROM public.commerce_payment_intents WHERE id=(SELECT intent_id FROM _dz)),
+    true, '{}'::jsonb
+  ) -> 'paymentEvent' ->> 'id')::uuid AS event_id
+FROM (VALUES
+  ('missing', NULL::integer, 'payment_control_result_success_evidence_required'),
+  ('zero', 0, 'payment_control_result_success_evidence_required'),
+  ('wrong', 33971, 'payment_control_result_amount_mismatch')
+) AS cases(label, amount, reason);
+SELECT throws_ok(
+  format($$ SELECT public.commerce_payment_control_apply_result(
+    'dz-amount-key-%s', %L, %L, 'succeeded', '2026-06-20T09:54:00Z'::timestamptz, NULL) $$,
+    label, (SELECT intent_id FROM _dz), event_id),
+  '22023', reason, 'a success with a ' || label || ' amount is refused')
+FROM _dz_unproven ORDER BY label;
+SELECT is((SELECT status FROM public.commerce_orders WHERE id='d0000000-0000-0000-0000-000000000d01'),
+  'pending_payment', 'the refused successes leave the order unpaid');
+SELECT isnt((SELECT status FROM public.commerce_payment_intents WHERE id=(SELECT intent_id FROM _dz)),
+  'succeeded', 'the refused successes leave the intent unsettled');
+SELECT is((SELECT count(*)::int FROM public.inbound_provider_events
+            WHERE id IN (SELECT event_id FROM _dz_unproven) AND processing_status='received'),
+  3, 'the refused events stay received for review');
+SELECT is((SELECT count(*)::int FROM public.commerce_idempotency_keys WHERE idempotency_key LIKE 'dz-amount-key-%'),
+  0, 'a refusal stores no decision');
+
 CREATE TEMP TABLE _dz_success AS
 SELECT
   (e -> 'paymentEvent' ->> 'id')::uuid AS event_id,
@@ -319,6 +349,13 @@ SELECT is((SELECT count(*)::int FROM public.commerce_payment_state_transitions
             WHERE provider_event_id=(SELECT event_id FROM _dz_success)
               AND transition_kind='business_result'),
   1, 'the successful replay does not duplicate its business transition');
+
+-- A result completed before this rule keeps replaying after an upgrade.
+UPDATE public.inbound_provider_events SET amount_cents=NULL WHERE id=(SELECT event_id FROM _dz_success);
+SELECT is(public.commerce_payment_control_apply_result(
+    'dz-success-key-0001', (SELECT intent_id FROM _dz), (SELECT event_id FROM _dz_success),
+    'succeeded', '2026-06-20T09:55:00Z'::timestamptz, NULL) #>> '{paymentResult,replayed}',
+  'true', 'a completed success without a recorded amount still replays');
 
 SELECT * FROM finish();
 ROLLBACK;
