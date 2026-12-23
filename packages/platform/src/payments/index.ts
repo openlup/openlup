@@ -129,6 +129,6 @@ export {
 export type { PaymentDeclineNoticeTimingPolicy } from "./declineNoticeTimingPolicy.js";
 
 
-export { createPostgresOrderRefunds } from "./postgresOrderRefunds.js";
+export { createPostgresOrderRefunds, previewOrderRefund, refundSimulatedOrder } from "./postgresOrderRefunds.js";
 export type { OrderRefundCommand, OrderRefundTarget, OrderRefundPosition, OrderRefundSummary,
-  OrderRefundReceipt, PostgresOrderRefunds } from "./postgresOrderRefunds.js";
+  OrderRefundReceipt, OrderRefundPreview, OrderRefundConfirmation, PostgresOrderRefunds } from "./postgresOrderRefunds.js";

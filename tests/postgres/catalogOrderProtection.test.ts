@@ -1,9 +1,13 @@
 import { readAccountRenewal } from "../../examples/neutral-store/host/account-renewal.ts";
 import { execFileSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { createPostgresProviderPaymentControlPort, createPostgresPaymentWebhookControlPort, createPostgresSandboxPaymentSimulator, createVerifiedPaymentIngress } from "@openlup/platform/payments";
+import type { PaymentAdapter, PaymentRefundLookupResult } from "@openlup/platform/payments/contracts";
+import { createStripeWebhookVerifyPort, referenceSignatureHeader, stripePaymentCapabilities } from "./checkoutUsMixedFixture.js";
+import { composeOrderRefunds, settleRefundWebhook } from "../../examples/neutral-store/host/order-refund.ts";
+import * as operatorSchemas from "../../examples/neutral-store/shared/operator-operation-schemas.ts";
+import { createPostgresOrderRefunds, createPostgresProviderPaymentControlPort, createPostgresProviderPaymentRail, createPostgresPaymentWebhookControlPort, createPostgresSandboxPaymentSimulator, createVerifiedPaymentIngress } from "@openlup/platform/payments";
 import { createPostgresDestinationPort } from "@openlup/platform/commerce/server/destinations";
 import { createPostgresFulfillmentStockSyncPort } from "@openlup/platform/fulfillment";
 import { createPostgresPromotionSchedule } from "@openlup/platform/promotions";
@@ -411,11 +415,9 @@ async function withRefundPurchase(selection: boolean, work: (fixture: {
   finally { await f.owner.query("DELETE FROM public.payment_capture_time_test_qualification WHERE singleton"); }
 }
 
-it("keeps a legacy refund under review without captured position keys", async () => {
-  await withRefundPurchase(false, async ({ orderId, refund }) => {
+it("keeps a refund that the store did not request under review", async () => {
+  await withRefundPurchase(false, async ({ refund }) => {
     await assertReadyOrder();
-    const { port, command } = harness(f, orderId);
-    await expect(port.request(command())).rejects.toThrow("payment_refund_unsupported_order");
     await refund(1,1050);
     await refuses(readiness(read), guardRefusal);
     await probePriceWrites(true);
@@ -508,6 +510,238 @@ it("blocks a dispute even after a reconciled partial refund", async () => {
     await refund(2,1050,"chargeback");
     await refuses(readiness(read), guardRefusal);
     await probePriceWrites(true);
+  });
+});
+
+const refundLine = { kind: "lines", lines: [{ sourceOrdinal: 1, quantity: 1 }] } as const;
+const refundRest = { kind: "remaining" } as const;
+
+it("refunds a test purchase in parts once per confirmation and keeps prices open", async () => {
+  const { id: orderId, clientId } = await startPurchase(f, { threshold: 1001, shipping: 50 });
+  const refunds = composeOrderRefunds(f.runtime);
+  const preview = async (target?: typeof refundLine | typeof refundRest) => {
+    const result = await refunds.preview({ orderId, ...(target ? { target } : {}) });
+    if (!result.ok) throw new Error(result.code);
+    return operatorSchemas.refundPreviewResult.parse(result.value);
+  };
+  expect(await preview()).toMatchObject({ blocked: null, simulated: true, paidMinor: 1050, refundedMinor: 0,
+    lines: [{ sourceOrdinal: 1, paidQuantity: 1, refundableQuantity: 1 }], offer: { target: refundRest, amountMinor: 1050 } });
+  expect(await preview(refundLine)).toMatchObject({ offer: { target: refundLine, amountMinor: 1000, refundedMinor: 0 } });
+  const part = { orderId, target: refundLine, confirmed: { amountMinor: 1000, refundedMinor: 0 }, commandKey: randomUUID() };
+  expect(await refunds.refund({ ...part, confirmed: { amountMinor: 999, refundedMinor: 0 } }))
+    .toEqual({ ok: false, code: "order_refund_amount_changed" });
+  // Two clicks in one tab share the key. Another tab has its own key and the same confirmation.
+  const clicks = await Promise.all([refunds.refund(part), refunds.refund(part)]);
+  expect(clicks.map(click => click.ok && click.replayed).sort()).toEqual([false, true]);
+  expect(await refunds.refund({ ...part, target: refundRest, commandKey: randomUUID() })).toMatchObject({ ok: false });
+  expect(await refunds.refund({ ...part, target: refundRest })).toEqual({ ok: false, code: "order_refund_review_required" });
+  expect(await val(f.owner, "SELECT count(*)::int AS value FROM public.payment_simulator_refunds")).toBe(1);
+  await assertReadyOrder();
+  await probePriceWrites(false);
+  expect(await preview()).toMatchObject({ refundedMinor: 1000, lines: [{ refundableQuantity: 0 }], offer: { amountMinor: 50, refundedMinor: 1000 } });
+  const rest = { orderId, target: refundRest, confirmed: { amountMinor: 50, refundedMinor: 1000 } };
+  const tabs = await Promise.all([1, 2].map(() => refunds.refund({ ...rest, commandKey: randomUUID() })));
+  expect(tabs.map(tab => tab.ok).sort()).toEqual([false, true]);
+  expect(await val(f.owner, "SELECT status AS value FROM public.commerce_orders WHERE id=$1", [orderId])).toBe("refunded");
+  expect(await preview()).toMatchObject({ blocked: "refunded", offer: null, refundedMinor: 1050 });
+  const principalId = await val(f.owner, "SELECT principal_id AS value FROM public.clients WHERE id=$1", [clientId]);
+  if (principalId) expect(await createPostgresOrderRefunds({ db: f.runtime, adapter: harness(f, orderId).adapter })
+    .forAccount({ orderId, clientId, principalId: String(principalId) })).toHaveLength(2);
+  await assertReadyOrder();
+  await probePriceWrites(false);
+  for (const sql of ["UPDATE public.payment_simulator_refunds SET amount_minor=amount_minor-1 WHERE amount_minor=50",
+    "DELETE FROM public.payment_simulator_refunds WHERE amount_minor=1000",
+    "UPDATE public.payment_simulator_refunds SET positions=positions||positions WHERE amount_minor=50"]) await edit(async db => {
+    expect((await db.query(sql)).rowCount).toBe(1);
+    await refuses(readiness(db), guardRefusal);
+  });
+});
+
+it("still refuses prices after a test purchase was only marked as refunded by hand", async () => {
+  const { id: orderId } = await startPurchase(f);
+  await f.owner.query("UPDATE public.commerce_orders SET status='refunded' WHERE id=$1", [orderId]);
+  await refuses(readiness(read), guardRefusal);
+  await probePriceWrites(true);
+  expect(await composeOrderRefunds(f.runtime).preview({ orderId })).toMatchObject({ ok: true, value: { blocked: "recorded", offer: null } });
+});
+
+it("refunds the received items of a return once and shows the return as settled", async () => {
+  const { id: orderId, clientId } = await startPurchase(f, { threshold: 1001, shipping: 50 });
+  const refunds = composeOrderRefunds(f.runtime), returnRef = randomUUID(), actor = randomUUID();
+  const preview = () => refunds.preview({ orderId, returnRef });
+  await f.owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'Operator')", [actor]);
+  await f.owner.query(`INSERT INTO public.commerce_return_requests(id,order_id,requested_by,reason_code,status,refund_mode)
+    VALUES ($1,$2,$3,'other','requested','full')`, [returnRef,orderId,clientId]);
+  await f.owner.query(`INSERT INTO public.commerce_return_lines(return_request_id,order_item_id,quantity,restock_disposition,sku)
+    SELECT $1,id,quantity,'quarantine','ignored' FROM public.commerce_order_items WHERE order_id=$2`, [returnRef,orderId]);
+  expect(await preview()).toMatchObject({ value: { blocked: "return_open", offer: null } });
+  await f.runtime.query("SELECT public.commerce_return_approve($1,$2,$3,'partial',1000,NULL)", [randomUUID(),returnRef,actor]);
+  expect(await preview()).toMatchObject({ value: { blocked: "return_waiting", offer: null } });
+  await f.runtime.query(`SELECT public.commerce_return_receive($1,$2,'intact',
+    (SELECT jsonb_object_agg(line->>'orderItemId',line->'quantity')
+     FROM jsonb_array_elements(public.commerce_return_contents($1)->'lines') line),$3)`, [returnRef,actor,randomUUID()]);
+  expect(await preview()).toMatchObject({ value: { blocked: null, offer: { target: refundLine, amountMinor: 1000 } } });
+  const input = { orderId, returnRef, confirmed: { amountMinor: 1000, refundedMinor: 0 } };
+  expect(await refunds.refund({ ...input, target: refundRest, commandKey: randomUUID() })).toMatchObject({ ok: false });
+  // Every tab uses the key of the return.
+  const tabs = await Promise.all([1, 2].map(() => refunds.refund({ ...input, target: refundLine, commandKey: randomUUID() })));
+  expect(tabs.map(tab => tab.ok && tab.replayed).sort()).toEqual([false, true]);
+  expect(await preview()).toMatchObject({ value: { blocked: "refunded", refundedMinor: 1000 } });
+  await assertReadyOrder();
+});
+
+// The reference card's signed running totals over an in-memory provider. Its transport test proves the adapter's own refund calls.
+type HeldRefund = Extract<PaymentRefundLookupResult, { kind: "found" }> & { key?: string };
+async function cardPurchase(work: (shop: {
+  orderId: string;
+  held: HeldRefund[];
+  sends: string[];
+  provider: { reply: "ok" | "lost" | "never" | "refused"; complete: boolean; early: boolean };
+  refunds: ReturnType<typeof composeOrderRefunds>;
+  deliver: () => Promise<{ status: number }>;
+}) => Promise<void>) {
+  const order = await purchaseDraft(f, { threshold: 1001, shipping: 50 });
+  const { id: orderId, clientId, at } = order;
+  const account = "acct_fixture", amountMinor = order.quote.totalGross.amountMinor, provider = stripePaymentCapabilities.providerKind;
+  const control = createPostgresProviderPaymentControlPort(f.runtime, settings);
+  const { id: intent } = await control.createIntent({ idempotencyKey: "intent:" + orderId, targetKind: "one_time_order",
+    orderId, amountMinor, currency: "XXX", metadata: {}, channelKey: provider, at });
+  const request = { idempotencyKey: "prepare:" + orderId, paymentIntentId: intent, provider,
+    providerIdempotencyKey: "provider:" + orderId, providerRequestFingerprint: digest(orderId), providerFlow: "one_time_payment" as const,
+    requestPayload: { clientId, orderRef: orderId, purpose: "initial", orderMode: "one_time", mode: "test", amountMinor, currency: "XXX" } };
+  const { paymentAttemptId } = await control.prepareProviderAttempt(request);
+  const payment = "pi_" + digest(orderId).slice(0, 20), charge = "ch_" + digest(orderId).slice(0, 20);
+  await control.finalizeProviderAttempt({ ...request, idempotencyKey: "finalize:" + orderId, paymentAttemptId,
+    providerAttemptId: payment, providerSessionId: null, attemptStatus: "processing", nextActionKind: null, responsePayload: {} });
+  const state: Parameters<typeof work>[0]["provider"] = { reply: "ok", complete: true, early: false };
+  const held: HeldRefund[] = [], sends: string[] = [];
+  const secret = "fixture", created = Math.ceil(Date.parse(at) / 1000);
+  const unused = async () => { throw new Error("unused"); };
+  const adapter: PaymentAdapter = {
+    capabilities: { ...stripePaymentCapabilities, supportedCurrencies: ["XXX"], refundCreate: "supported" },
+    accountScope: { mode: "test", accountRef: account },
+    attemptPort: { validateInput: unused, execute: unused }, readbackPort: { readPayment: unused },
+    verifyPort: createStripeWebhookVerifyPort({ webhookSigningSecrets: [secret], mode: "test", clock: () => created, ownAccountRef: account }),
+    async createRefund({ providerPaymentRef, providerIdempotencyKey, money: refunded }) {
+      sends.push(providerIdempotencyKey);
+      expect(providerPaymentRef).toBe(payment);
+      if (state.reply === "refused") return { kind: "refused", refusal: { code: "hard_do_not_retry", hints: [] } };
+      if (state.reply === "never") throw new Error("timeout");
+      const refund = { status: "succeeded", providerRefundRef: "re_" + sends.length, money: refunded } as const;
+      held.push({ kind: "found", ...refund, key: providerIdempotencyKey });
+      if (state.early) expect(await deliver()).toMatchObject({ status: 200 });
+      if (state.reply === "lost") throw new Error("timeout");
+      return { kind: "accepted", ...refund };
+    },
+    async findRefund({ providerIdempotencyKey }) {
+      return held.find(item => item.key === providerIdempotencyKey) ?? { kind: state.complete ? "absent" : "unknown" };
+    },
+  };
+  const { ingress } = createPostgresProviderPaymentRail({ executor: f.runtime, adapter, mode: "test", truth: settings,
+    resolveMethodOwner: async () => null, resolveSavedMethodOwner: async () => null,
+    composeWebhook: (event, port) => settleRefundWebhook(f.runtime, adapter, event, port) });
+  const receive = (type: string, object: Record<string, unknown>) => {
+    const rawBody = Buffer.from(JSON.stringify({ id: "evt_" + digest(JSON.stringify([type, object])).slice(0, 20), type, created, livemode: false, account,
+      data: { object: { currency: "xxx", amount: amountMinor, ...object } } }));
+    const signature = createHmac("sha256", secret).update(`${created}.`).update(rawBody).digest("hex");
+    return ingress.receive({ rawBody, headers: { [referenceSignatureHeader]: `t=${created},v1=${signature}` }, receivedAt: new Date(created * 1000).toISOString() });
+  };
+  const deliver = () => receive("charge.refunded", { id: charge, payment_intent: payment, amount_refunded: held.reduce((sum, item) => sum + item.money.amountMinor, 0) });
+  expect(await receive("payment_intent.succeeded", { id: payment, amount_received: amountMinor, latest_charge: charge, payment_method_types: ["card"] }))
+    .toMatchObject({ status: 200 });
+  await f.owner.query("INSERT INTO public.payment_capture_time_test_qualification VALUES(true,now(),$1,'signed_webhook',$2)", [provider,account]);
+  try {
+    await work({ orderId, held, sends, provider: state, deliver, refunds: composeOrderRefunds(f.runtime, { provider, mode: "test", adapter }) });
+  } finally { await f.owner.query("DELETE FROM public.payment_capture_time_test_qualification WHERE singleton"); }
+}
+
+it("sends one card refund for two clicks and opens prices after its signed event", async () => {
+  await cardPurchase(async ({ orderId, sends, refunds, deliver }) => {
+    await assertReadyOrder();
+    const part = { orderId, target: refundLine, confirmed: { amountMinor: 1000, refundedMinor: 0 }, commandKey: randomUUID() };
+    const clicks = await Promise.all([refunds.refund(part), refunds.refund(part), refunds.refund({ ...part, commandKey: randomUUID() })]);
+    expect(clicks.filter(click => click.ok).length).toBeGreaterThan(0);
+    expect(sends).toHaveLength(1);
+    await refuses(readiness(read), guardRefusal);
+    expect(await refunds.preview({ orderId })).toMatchObject({ value: { blocked: "pending", offer: null } });
+    expect(await deliver()).toMatchObject({ status: 200 });
+    expect(await deliver()).toMatchObject({ status: 200 });
+    await assertReadyOrder();
+    await probePriceWrites(false);
+    const rest = { orderId, target: refundRest, confirmed: { amountMinor: 50, refundedMinor: 1000 }, commandKey: randomUUID() };
+    expect(await refunds.refund({ ...rest, confirmed: { amountMinor: 1050, refundedMinor: 0 }, commandKey: randomUUID() }))
+      .toEqual({ ok: false, code: "order_refund_amount_changed" });
+    expect(sends).toHaveLength(1);
+    expect(await refunds.refund(rest)).toMatchObject({ ok: true, value: { status: "pending", amountMinor: 50 } });
+    expect(await deliver()).toMatchObject({ status: 200 });
+    expect(await refunds.refund(rest)).toMatchObject({ ok: true, replayed: true, value: { status: "settled" } });
+    expect(sends).toHaveLength(2);
+    expect(await refunds.preview({ orderId })).toMatchObject({ value: { blocked: "refunded", refundedMinor: 1050 } });
+    await assertReadyOrder();
+    await probePriceWrites(false);
+    await edit(async db => {
+      expect((await db.query("UPDATE public.payment_order_refund_requests SET provider_ref=NULL WHERE provider_ref='re_2'")).rowCount).toBe(1);
+      await refuses(readiness(db), guardRefusal);
+    });
+  });
+});
+
+it("keeps prices closed after a card refund made outside the store", async () => {
+  await cardPurchase(async ({ orderId, held, refunds, deliver }) => {
+    held.push({ kind: "found", status: "succeeded", providerRefundRef: "re_outside", money: money(300) });
+    expect(await deliver()).toMatchObject({ status: 200 });
+    await refuses(readiness(read), guardRefusal);
+    await probePriceWrites(true);
+    expect(await refunds.preview({ orderId })).toMatchObject({ value: { blocked: "review", offer: null } });
+    expect(await refunds.refund({ orderId, target: refundRest, confirmed: { amountMinor: 1050, refundedMinor: 0 }, commandKey: randomUUID() }))
+      .toEqual({ ok: false, code: "order_refund_review_required" });
+  });
+});
+
+it("accepts the signed refund event before the provider's reply", async () => {
+  await cardPurchase(async ({ orderId, refunds, provider, sends }) => {
+    provider.early = true;
+    expect(await refunds.refund({ orderId, target: refundRest, confirmed: { amountMinor: 1050, refundedMinor: 0 }, commandKey: randomUUID() }))
+      .toMatchObject({ ok: true, replayed: false, value: { status: "settled", amountMinor: 1050 } });
+    expect(sends).toHaveLength(1);
+    await assertReadyOrder();
+  });
+});
+
+it("looks up a refund after a lost reply and never sends it again", async () => {
+  await cardPurchase(async ({ orderId, refunds, provider, sends, deliver }) => {
+    provider.reply = "lost";
+    const input = { orderId, target: refundRest, confirmed: { amountMinor: 1050, refundedMinor: 0 }, commandKey: randomUUID() };
+    expect(await refunds.refund(input)).toMatchObject({ ok: true, value: { status: "unknown" } });
+    expect(await refunds.refund(input)).toMatchObject({ ok: true, replayed: true, value: { status: "unknown" } });
+    expect(await refunds.refund({ ...input, commandKey: randomUUID() })).toMatchObject({ ok: false });
+    expect(await deliver()).toMatchObject({ status: 200 });
+    expect(await refunds.check(orderId)).toEqual({ ok: true, value: { orderId, status: "settled" } });
+    expect(await refunds.check(orderId)).toEqual({ ok: true, value: { orderId, status: null } });
+    expect(sends).toHaveLength(1);
+    await assertReadyOrder();
+    await probePriceWrites(false);
+  });
+});
+
+it("releases a refund that the provider never received only after an hour", async () => {
+  await cardPurchase(async ({ orderId, refunds, provider, sends }) => {
+    provider.reply = "never";
+    const input = { orderId, target: refundRest, confirmed: { amountMinor: 1050, refundedMinor: 0 }, commandKey: randomUUID() };
+    expect(await refunds.refund(input)).toMatchObject({ ok: true, value: { status: "unknown" } });
+    const unknown = { ok: true, value: { orderId, status: "unknown" } };
+    expect(await refunds.check(orderId)).toEqual(unknown);
+    await f.owner.query(`UPDATE public.payment_order_refund_requests SET created_at=created_at-interval '61 minutes'
+      WHERE intent_id=(SELECT id FROM public.commerce_settlement_intents WHERE order_id=$1)`, [orderId]);
+    provider.complete = false;
+    expect(await refunds.check(orderId)).toEqual(unknown);
+    provider.complete = true;
+    expect(await refunds.check(orderId)).toEqual({ ok: true, value: { orderId, status: "refused" } });
+    expect(sends).toHaveLength(1);
+    provider.reply = "refused";
+    expect(await refunds.refund({ ...input, commandKey: randomUUID() })).toMatchObject({ ok: true, value: { status: "refused" } });
+    expect(await refunds.preview({ orderId })).toMatchObject({ value: { blocked: null, offer: { amountMinor: 1050 } } });
+    await assertReadyOrder();
   });
 });
 

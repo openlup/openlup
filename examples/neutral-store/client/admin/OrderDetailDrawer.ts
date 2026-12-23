@@ -7,6 +7,7 @@ import { act, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAc
 import type { StoreConfig } from '../../shared/config.ts';
 import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions } from './admin-extensions.ts';
+import { RefundForm } from './RefundForm.ts';
 import { OrderDeliveryCase } from './OrderDeliveryCase.ts';
 import { attachDialogFocusTrap, callAdminOp, formatMinorMoney } from './api.ts';
 
@@ -344,6 +345,9 @@ export function OrderDetailDrawer({
         onClick: () => review(action),
       }, actions[action][0])),
     ),
+    // The key repeats the read after every accepted order change.
+    h(RefundForm, { key: detail.orderId + detail.status, orderId: detail.orderId, locale,
+      disabled: busy || stale || Boolean(decision) || !detail.actionEligibility.addNote.allowed, onDone: onMutated }),
     h('h4', null, pl ? 'Notatki i oś czasu' : 'Notes & timeline'),
     h('form', { onSubmit: submitNote, 'data-testid': 'oms-note-form' },
       h('select', {

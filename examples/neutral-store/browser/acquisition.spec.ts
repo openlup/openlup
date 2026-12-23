@@ -2531,7 +2531,7 @@ for (const locale of market.locales) {
         await writer.getByTestId('admin-tab-diagnostics').click();
         await expect(access).toContainText(first);
         await expect(access).toContainText(pl ? 'Zaproszenia · nie' : 'Invitations · no');
-        await expect(access).toContainText(pl ? 'Rozliczanie zwrotów · nie' : 'Refund settlement · no');
+        await expect(access).toContainText(pl ? 'Zwroty w trybie live · nie' : 'Live return refunds · no');
         await expect(access).toContainText(pl ? 'Operator powiadomień: nie' : 'Notification operator: no');
       }
       await checkAccess();

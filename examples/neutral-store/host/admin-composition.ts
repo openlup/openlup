@@ -5,6 +5,7 @@ import { decideStock, type ReturnStockBinding } from './return-stock.ts';
 import { mailHistory, sendCopy, type MailTools } from './mail-history.ts';
 import { assignException } from './support-assignments.ts';
 import { readExceptions } from './support-exceptions.ts';
+import type { OrderRefunds } from './order-refund.ts';
 import { readRecoveryCase, readRecoveryPage, renewalReview, reviewFor, retryHours, type RecoveryReporting } from './renewal-review.ts';
 import { operatorSupport } from './support.ts';
 import type { OperatorInvitationStore } from '@openlup/platform/identity';
@@ -70,6 +71,7 @@ export function composeAdminPortalActions(input: {
   // Only a binding that verifies the canonical return key may recover a lost reply.
   supportsReturnRefundReplay?: true;
   issueReturnRefund?: (input: { returnRef: string; reason: string; amountMinor?: number }) => Promise<{ ok: true; status: string; replayed?: boolean; refundedAmountMinor: number | null } | { ok: false; code: string }>;
+  orderRefunds?: OrderRefunds;
   approvePrivacyExport?: (input: { requestId: string; reason?: string; operatorPrincipalId: string }) => Promise<{ ok: true; status: string; completedAt: string } | { ok: false; code: string }>;
   executePrivacyErasure?: (input: { requestId: string; reason?: string; operatorPrincipalId: string }) => Promise<{ ok: true; status: string; completedAt: string } | { ok: false; code: string }>;
   capabilities?: {
@@ -749,6 +751,43 @@ export function composeAdminPortalActions(input: {
       if (!parsed.success) return refused('starter_input_invalid');
       if (!input.decideReturnStock) return refused('return_stock_owner_required');
       return decideStock(pool, input.decideReturnStock, actor, parsed.data);
+    },
+
+    'operator.refundPreview': async (payload, context) => {
+      if (!(await requireOp(context))) return refused('operator_required');
+      const parsed = operatorSchemas.refundPreviewInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      if (!input.orderRefunds) return refused('return_refund_settlement_rail_required');
+      const { orderRef, returnRef, target } = parsed.data;
+      return input.orderRefunds.preview({ orderId: orderRef.toLowerCase(), ...(returnRef ? { returnRef: returnRef.toLowerCase() } : {}),
+        ...(target ? { target } : {}) });
+    },
+
+    'operator.refundOrder': async (payload, context) => {
+      const actor = await resolveActor(context);
+      if (!actor?.commerceOperatorId) return refused('operator_required');
+      const parsed = operatorSchemas.refundOrderInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      if (!input.orderRefunds) return refused('return_refund_settlement_rail_required');
+      const { orderRef, returnRef, target, amountMinor, refundedMinor, reason } = parsed.data;
+      const result = await input.orderRefunds.refund({ orderId: orderRef.toLowerCase(), target,
+        ...(returnRef ? { returnRef: returnRef.toLowerCase() } : {}),
+        confirmed: { amountMinor, refundedMinor }, commandKey: context.commandKey });
+      if (!result.ok) return refused(result.code);
+      const { value, replayed, receiptId } = result;
+      // The refund stands without its note. A repeat writes a missing note once.
+      await oms.addNote({ orderId: value.orderId, actorUserId: actor.commerceOperatorId, idempotencyKey: 'refund-note:' + receiptId,
+        note: `Refund ${value.amountMinor} ${value.currency} minor units · ${reason}`,
+        metadata: { visibility: 'internal', source: 'order_refund' } }).catch(() => undefined);
+      return success(value, replayed);
+    },
+
+    'operator.refundCheck': async (payload, context) => {
+      if (!(await requireOp(context))) return refused('operator_required');
+      const parsed = operatorSchemas.refundCheckInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      if (!input.orderRefunds) return refused('return_refund_settlement_rail_required');
+      return input.orderRefunds.check(parsed.data.orderRef.toLowerCase());
     },
 
     'operator.returnIssueRefund': async (payload, context) => {
