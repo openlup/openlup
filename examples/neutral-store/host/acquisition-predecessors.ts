@@ -326,9 +326,10 @@ export async function groupPaymentReconciled(db: SubscriptionQueryExecutor, orde
 
 // The first renewal date counts from the payment. A subscription that starts after that date would be charged again at
 // once, so it counts from the start instead. It starts when it gets its renewal terms, which make it chargeable, and this
-// runs in the transaction that writes them. A date less than an hour ahead moves too: it could pass before the commit, and
-// a renewal would then see the terms with a date that has passed. A running subscription has older terms: a repeated
-// payment event must not skip its due renewal. A paused one counts too, because resuming it keeps a date that is ahead.
+// runs in the transaction that writes them. A date less than an hour ahead at this moment moves too: it could pass before
+// the commit, and a renewal would then see the terms with a date that has passed. A running subscription has older terms:
+// a repeated payment event must not skip its due renewal. A paused one counts too, because resuming it keeps a date that
+// is ahead.
 const firstRenewalFromStart = `UPDATE public.subscriptions s
   SET next_cycle_at = clock_timestamp() + s.cadence_days * interval '1 day', updated_at = now()
   WHERE s.status IN ('active','paused') AND s.next_cycle_at <= clock_timestamp() + interval '1 hour'
@@ -336,14 +337,22 @@ const firstRenewalFromStart = `UPDATE public.subscriptions s
     AND s.id IN (SELECT subscription_id FROM public.subscription_activations WHERE order_id = $1
       UNION SELECT subscription_id FROM public.subscription_purchase_group_links($1,NULL))`;
 
-// A process can stop between the statement above and its commit. The database then ends the transaction after a minute, or
-// sooner if the installation says so, and the start is tried again.
+// A process can stop between the statement above and its commit. The database then closes the connection after a minute, or
+// sooner if the installation says so. Nothing is saved, and the start can be tried again.
 const endStalledStart = `SELECT set_config(name, least(nullif(setting::bigint,0),60000)::text, true)
   FROM pg_settings WHERE name = 'idle_in_transaction_session_timeout'`;
 
+// pg reports a connection that closes between two statements as an event, which ends the process when nothing listens.
+// The next statement fails anyway, so the event itself needs no answer.
+const connectionClosed = () => {};
+
 /** Each activation step commits alone, together with the renewal date that a start in it needs. */
 function activationExecutor(pool: Pool, orderId: string, before?: (db: SubscriptionQueryExecutor) => Promise<void>): SubscriptionQueryExecutor {
-  const runner = createPostgresTransactionRunner(pool);
+  const runner = createPostgresTransactionRunner({ connect: async () => {
+    const client = await pool.connect();
+    if (!client.listeners('error').includes(connectionClosed)) client.on('error', connectionClosed);
+    return client;
+  } } as Pool);
   return {
     query: (sql, values) => {
       // The native template writer probes for an enclosing transaction. This

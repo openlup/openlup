@@ -11,7 +11,7 @@ import type { CreateQuoteResponse } from '@openlup/platform/pricing';
 
 /** A stand-in database: a connection for a transaction answers like the pool. */
 const poolOf = (stub: { query: (sql: string, values?: unknown[]) => Promise<unknown> }) =>
-  ({ ...stub, async connect() { return { ...stub, release() {} }; } }) as unknown as Pool;
+  ({ ...stub, async connect() { return { ...stub, release() {}, on() {}, listeners: () => [] }; } }) as unknown as Pool;
 
 for (const original of Object.values(configurations)) {
   test(`${original.id}: validates owned creation inputs independently of identity`, () => {

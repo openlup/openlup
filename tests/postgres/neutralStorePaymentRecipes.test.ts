@@ -103,7 +103,6 @@ const facts = async (orderRef: string) => (await owner.query(`SELECT o.status,
     (SELECT json_agg(DISTINCT r.status) FROM public.fulfillment_inventory_reservations r WHERE r.purchase_order_id=o.id) AS holds,
     (SELECT json_agg(s.status) FROM public.subscription_activations v JOIN public.subscriptions s ON s.id=v.subscription_id WHERE v.order_id=o.id) AS subscriptions
   FROM public.commerce_orders o WHERE o.id=$1`, [orderRef])).rows[0];
-const orderOf = async (email: string): Promise<string> => (await owner.query('SELECT o.id FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id WHERE c.email=$1', [email])).rows[0].id;
 const paymentOf = (handoff: Handoff) => handoff.clientSecret.slice('secret_'.length);
 
 describe('a payment recipe with a card form', () => {
@@ -322,22 +321,61 @@ describe('a paid subscription that starts late', () => {
     } finally { await store.close(); }
   }, 60_000);
 
-  it('lets the database end a start that stops before its commit, long before the hour is over', async () => {
-    const store = await host(), limits: string[] = [], pool = new Pool({ connectionString: runtimeUrl, max: 2 });
+  /** A pool whose start can be held just before the commit that saves its renewal terms. */
+  function startPool(beforeCommit: (limit: string) => Promise<void>) {
+    const pool = new Pool({ connectionString: runtimeUrl, max: 2 });
     pool.on('connect', client => {
-      const query = client.query.bind(client) as (...args: unknown[]) => unknown;
+      const query = client.query.bind(client) as (...args: unknown[]) => Promise<{ rows: { value: string }[] }>;
+      let terms = false;
       Object.assign(client, { query: async (...args: unknown[]) => {
-        if (args[0] === 'COMMIT') limits.push(((await query("SELECT current_setting('idle_in_transaction_session_timeout') AS value")) as { rows: { value: string }[] }).rows[0]!.value);
+        if (args[0] === 'BEGIN') terms = false;
+        if (String(args[0]).includes('subscription_complete_renewal_attachment')) terms = true;
+        if (args[0] === 'COMMIT' && terms) {
+          await beforeCommit((await query("SELECT current_setting('idle_in_transaction_session_timeout') AS value")).rows[0]!.value);
+        }
         return query(...args);
       } });
     });
+    return pool;
+  }
+
+  it('gives a start a minute to commit after its date was checked', async () => {
+    const store = await host(), limits = new Set<string>(), pool = startPool(async limit => { limits.add(limit); });
     try {
       const { value } = await buy(store, 'subscription');
       await interrupted(() => store.act('payment.simulate', { orderRef: value.orderRef, token: value.token, outcome: 'captured' }));
       expect(await repairPaidActivation(pool, config, value.orderRef)).toMatchObject({ renewalAttachment: 'complete' });
-      expect(limits).toContain('1min');
+      expect([...limits]).toEqual(['1min']);
       expect((await pool.query("SELECT current_setting('idle_in_transaction_session_timeout') AS value")).rows).toEqual([{ value: '0' }]);
     } finally { await pool.end(); await store.close(); }
+  }, 60_000);
+
+  it('keeps the process running when the database ends a stalled start, and the next try completes it', async () => {
+    const store = await host(), limits: string[] = [];
+    let pool: Pool | undefined;
+    try {
+      const { value } = await buy(store, 'subscription');
+      await interrupted(() => store.act('payment.simulate', { orderRef: value.orderRef, token: value.token, outcome: 'captured' }), 'subscription_renewal_terms');
+      const [created] = await dates(value.orderRef);
+      await owner.query("UPDATE public.subscriptions SET next_cycle_at=now()-interval '2 days' WHERE id=$1", [created!.id]);
+      const [old] = await dates(value.orderRef);
+      // The installation's own, shorter limit applies. The process stays idle past it, so the database closes the connection.
+      await owner.query("ALTER ROLE starter_runtime SET idle_in_transaction_session_timeout = '1s'");
+      pool = startPool(async limit => {
+        limits.push(limit);
+        if (limits.length === 1) await new Promise(done => setTimeout(done, 2500));
+      });
+      expect(await repairPaidActivation(pool, config, value.orderRef)).toMatchObject({ renewalAttachment: 'pending' });
+      expect(limits).toEqual(['1s']);
+      expect(await dates(value.orderRef)).toEqual([old]);
+      const before = Date.now();
+      expect(await repairPaidActivation(pool, config, value.orderRef)).toMatchObject({ renewalAttachment: 'complete' });
+      const [started] = await dates(value.orderRef);
+      expect(started!.next_cycle_at.getTime()).toBeGreaterThanOrEqual(before + cadence * day);
+    } finally {
+      await owner.query('ALTER ROLE starter_runtime RESET idle_in_transaction_session_timeout');
+      await pool?.end(); await store.close();
+    }
   }, 60_000);
 
   it('moves only the groups whose own date has passed, and never one that runs already', async () => {
