@@ -8,25 +8,8 @@ reaches a page's structure or workflow.
 
 ## Prepare the application
 
-For the version you chose, use its release source archive together with the
-original `manifest.json` and `package-lock.json`. Find the pair on the
-default branch under `examples/neutral-store/release-inputs/openlup-core-v<version>/`
-or in the retained `starter-carrier` artifact from the successful registry
-qualification run. See [adopting from npm](../../start/adopt-from-npm.md#select-the-packages)
-for the checks that extraction and `npm ci` run. If you start from the demo
-store, follow its README and check the package versions in its lockfile.
-
-The database-login, project-record, and lifecycle settings steps in this
-guide apply to starters extracted from this release or later. For the 1.1.0
-demo store, follow its README.
-
-In a starter extracted from a release after 1.4.0, `./lifecycle origin` prints
-the starter version the store was extracted from, read from
-`.starter-origin.json`. An upgraded store still reports its extraction version.
-
-### Create an independent store from a current release
-
-From the folder that will hold the store, run:
+Do not assemble the store from the packages. From the folder that will hold
+the store, run:
 
 ```sh
 npx @openlup/platform create my-store
@@ -45,19 +28,38 @@ and `docker version` from the same shell. Check free disk space for the
 images and a writable npm cache. If the default cache is unavailable, choose
 a private writable directory with `npm_config_cache`.
 
-To do the same steps by hand, follow the [released starter instructions](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/examples/neutral-store/README.md#start-from-an-exact-source-archive)
-for the source archive, manifest and lock. Choose one supported version for
-all three inputs. If an input is missing, choose a complete release or wait
-for its qualification inputs. Review the [adoption identity checks](../../start/adopt-from-npm.md#compare-at-first-adoption-and-upgrade)
-before running downloaded code. Configure your Git author before your first
-personal commit.
-
 Open the new application directory. Follow its `AGENTS.md`. Change the
 example products and brand in `owned/`. Check the selected profile before
 the first local purchase. Run `./lifecycle up --configuration supplements`
 for a database-backed store. Use `npm run dev` for layout preview only.
 For structural UI changes, start with [your own client](own-the-client.md).
 You do not need to extract another store to change an existing one.
+
+The database-login, project-record, and lifecycle settings steps in this
+guide apply to starters extracted from this release or later. For the 1.1.0
+demo store, follow its README.
+
+In a starter extracted from a release after 1.4.0, `./lifecycle origin` prints
+the starter version the store was extracted from, read from
+`.starter-origin.json`. An upgraded store still reports its extraction version.
+
+### Create the store by hand
+
+Use this alternative when you cannot run the command. For the version you
+chose, use its release source archive together with the
+original `manifest.json` and `package-lock.json`. Find the pair on the
+default branch under `examples/neutral-store/release-inputs/openlup-core-v<version>/`
+or in the retained `starter-carrier` artifact from the successful registry
+qualification run. See [adopting from npm](../../start/adopt-from-npm.md#select-the-packages)
+for the checks that extraction and `npm ci` run. If you start from the demo
+store, follow its README and check the package versions in its lockfile.
+
+Follow the [released starter instructions](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/examples/neutral-store/README.md#start-from-an-exact-source-archive)
+for the source archive, manifest and lock. Choose one supported version for
+all three inputs. If an input is missing, choose a complete release or wait
+for its qualification inputs. Review the [adoption identity checks](../../start/adopt-from-npm.md#compare-at-first-adoption-and-upgrade)
+before running downloaded code. Configure your Git author before your first
+personal commit.
 
 ### Historical extraction example
 

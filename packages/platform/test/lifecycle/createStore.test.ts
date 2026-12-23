@@ -29,7 +29,7 @@ function sourceArchive(): Buffer {
   return readFileSync(join(root, "source.tar.gz"));
 }
 
-interface Result { state: string; exitCode: number; start?: string; addresses?: Record<string, string>; findings?: { fix: string; observed: string }[] }
+interface Result { state: string; exitCode: number; code?: string; release?: string; start?: string; addresses?: Record<string, string>; findings?: { fix: string; observed: string }[] }
 
 /** `available` releases have both inputs; every other release answers 404 as before qualification. */
 async function create(args: string[], available: string[], published = available) {
@@ -38,7 +38,7 @@ async function create(args: string[], available: string[], published = available
   const results: Result[] = [];
   await runCreate(args, {
     emit: (value: Result) => { results.push(value); },
-    refuse: (exitCode: number, _code: string, observed: string, fix: string) => { results.push({ state: "refused", exitCode, findings: [{ observed, fix }] }); },
+    refuse: (exitCode: number, code: string, observed: string, fix: string) => { results.push({ state: "refused", exitCode, code, findings: [{ observed, fix }] }); },
     renderFinding: () => "",
     cliFinding: (_code: string, observed: string, _cause: string, fix: string) => ({ observed, fix }),
     setJson: () => undefined,
@@ -57,9 +57,9 @@ async function create(args: string[], available: string[], published = available
 
 describe("openlup create", () => {
   it("hands the release to its own extractor, installs, and says what runs next", async () => {
-    const target = join(root, "my store");
+    const target = join(root, "my $HOME's store");
     const { result } = await create([target, "--release", "1.16.0"], ["1.16.0"]);
-    expect(result).toMatchObject({ state: "complete", exitCode: 0, start: `cd ${JSON.stringify(target)} && ./lifecycle up` });
+    expect(result).toMatchObject({ state: "complete", exitCode: 0, start: `cd '${root}/my $HOME'\\''s store' && ./lifecycle up` });
     expect(new URL(result.addresses!.operator).pathname).toBe("/admin");
     expect(new URL(result.addresses!.customer).pathname).toBe("/account");
     const options = JSON.parse(readFileSync(join(target, "options.json"), "utf8")) as string[];
@@ -67,11 +67,20 @@ describe("openlup create", () => {
     expect(existsSync(join(target, "installed"))).toBe(true);
   });
 
+  it("creates the release of the installed package when none is named", async () => {
+    const { version } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
+    const target = join(root, "store");
+    const { result } = await create([target], [version, "1.0.0"]);
+    expect(result).toMatchObject({ state: "complete", exitCode: 0, release: version, start: `cd ${target} && ./lifecycle up` });
+    const options = JSON.parse(readFileSync(join(target, "options.json"), "utf8")) as string[];
+    expect(options[options.indexOf("--set-version") + 1]).toBe(version);
+  });
+
   it("offers the newest older release that has its inputs, and leaves no directory", async () => {
     const target = join(root, "store");
     const { result } = await create([target, "--release", "1.18.0"], ["1.9.0", "1.16.0"], ["1.9.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.18.0-rc.1"]);
     expect(result).toMatchObject({ state: "failed", exitCode: 74 });
-    expect(result.findings![0].fix).toContain(`create ${JSON.stringify(target)} --release 1.16.0`);
+    expect(result.findings![0].fix).toContain(`create ${target} --release 1.16.0`);
     expect(existsSync(target)).toBe(false);
   });
 
@@ -83,9 +92,10 @@ describe("openlup create", () => {
     expect(readdirSync(root)).toContain("mine.txt");
   });
 
-  it.each([[[]], [["a", "b"]], [["a", "--release", "latest"]], [["a", "--release", "../1.0.0"]]])("refuses arguments %j before any download", async args => {
+  it.each([[[]], [["a", "b"]], [["a", "--release", "latest"]], [["a", "--release", "../1.0.0"]], [["a", "--relase", "1.0.0"]], [["a", "--release"]]])("refuses arguments %j before any download", async args => {
     const { result, urls } = await create(args, []);
-    expect(result).toMatchObject({ state: "refused", exitCode: 64 });
+    expect(result).toMatchObject({ state: "refused", exitCode: 64, code: "OPENLUP_E_CLI_INPUT" });
+    expect(result.findings![0].fix).toContain("openlup create <directory> [--release X.Y.Z] [--json]");
     expect(urls).toEqual([]);
   });
 });

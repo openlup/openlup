@@ -2,15 +2,7 @@
 
 ## Build a new store
 
-Do not assemble the store from the packages. Create the ready-made one and
-change its brand, products and prices:
-
-```sh
-npx @openlup/platform create my-store
-```
-
-Then follow the `AGENTS.md` inside the new store. The rest of this page is for
-an application that already exists.
+Do not assemble the store from the packages. Run `npx @openlup/platform create my-store`, then follow the `AGENTS.md` inside the new store. The rest of this page is for an existing application.
 
 ## Purpose and kind
 

@@ -54,13 +54,24 @@ async function isFree(target) {
   catch (error) { return error.code === "ENOENT"; }
 }
 
+/** Quotes one POSIX shell word, only when it holds a character the shell could interpret. */
+function shellWord(value) {
+  return /^[\w./@%+,:-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+}
+
 /** Downloads one release of the starter store and hands it to that release's own extractor. */
 export async function runCreate(args, { emit, refuse, renderFinding, cliFinding, setJson, fetchImpl = fetch }) {
-  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
-    release: { type: "string" }, json: { type: "boolean" }, help: { type: "boolean" },
-  } });
-  setJson(values.json === true);
   const usage = "openlup create <directory> [--release X.Y.Z] [--json]";
+  let parsed;
+  try {
+    parsed = parseArgs({ args, allowPositionals: true, options: {
+      release: { type: "string" }, json: { type: "boolean" }, help: { type: "boolean" },
+    } });
+  } catch {
+    return refuse(64, "OPENLUP_E_CLI_INPUT", "create received an unknown option or an option with a wrong value.", `Run ${usage}`);
+  }
+  const { values, positionals } = parsed;
+  setJson(values.json === true);
   if (values.help) return emit({ command: "create", state: "complete", exitCode: 0, help: usage }, usage);
   const installed = JSON.parse(await fs.readFile(new URL("../../../package.json", import.meta.url), "utf8")).version;
   const release = values.release ?? installed;
@@ -69,7 +80,7 @@ export async function runCreate(args, { emit, refuse, renderFinding, cliFinding,
   }
   const directory = positionals[0];
   const target = resolve(directory);
-  const command = version => `npx @openlup/platform create ${JSON.stringify(directory)}${version ? ` --release ${version}` : ""}`;
+  const command = version => `npx @openlup/platform create ${shellWord(directory)}${version ? ` --release ${version}` : ""}`;
   const fail = (observed, cause, fix, recheck = command(values.release)) => {
     const finding = cliFinding("OPENLUP_E_CLI_FAILURE", observed, cause, fix, recheck);
     emit({ command: "create", state: "failed", exitCode: 74, findings: [finding] }, renderFinding(finding));
@@ -110,7 +121,7 @@ export async function runCreate(args, { emit, refuse, renderFinding, cliFinding,
     await fs.rm(work, { recursive: true, force: true });
   }
 
-  const start = `cd ${JSON.stringify(directory)} && ./lifecycle up`;
+  const start = `cd ${shellWord(directory)} && ./lifecycle up`;
   const origin = "http://127.0.0.1:4319";
   const addresses = { shop: `${origin}/`, customer: `${origin}/account`, operator: `${origin}/admin` };
   emit({ command: "create", state: "complete", exitCode: 0, release, directory: target, start, addresses }, [
