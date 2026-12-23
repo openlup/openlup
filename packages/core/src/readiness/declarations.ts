@@ -29,14 +29,19 @@ const packageFacts = z.object({
 function observePackage(value: unknown) {
   const fields = packageFacts.safeParse(value).data ?? {};
   const { name, version, kind, modules } = fields;
-  const keys = Object.keys(value ?? {});
-  const known = keys.filter(key => Object.hasOwn(fields, key));
-  // Preserve the loader's key order, including an explicit undefined modules.
-  const projected: LoadedPackage | undefined = name && version && kind && modules !== null && known.length === Object.keys(fields).length
-    ? Object.assign(Object.fromEntries(known.map(key => [key, undefined])), { name, version, kind },
-        modules === undefined ? {} : { modules })
+  // Use the loader only for key order. All values, including an explicitly
+  // unset selection, come from the parse so getters are never copied or reread.
+  const keys = Object.keys(value ?? {}).filter(key => Object.hasOwn(fields, key));
+  const projected: LoadedPackage | undefined = name && version && kind && modules !== null
+    ? Object.assign(Object.fromEntries(keys.map(key => [key, undefined])), { name, version, kind },
+        Object.hasOwn(fields, "modules") ? { modules } : {})
     : undefined;
-  const strict = !!projected && known.length === keys.length;
+  if (projected) for (const key of Object.keys(fields)) {
+    if (!keys.includes(key)) Object.defineProperty(projected, key, { enumerable: false });
+  }
+  // Strict declarations also reject inherited enumerable extras.
+  let strict = !!projected;
+  for (const key in value ?? {}) if (!Object.hasOwn(fields, key)) strict = false;
   return { name, version, kind, modules, projected, strict } as const;
 }
 
@@ -62,7 +67,7 @@ export function validateDeclarations(input: ReadinessInput) {
   const rejected = new Set<string>();
   const issues: ReadinessIssue[] = [];
   const issue = (subject: string, fix: string, code: ReadinessIssue["code"] = "OPENLUP_E_SET_MISMATCH") => issues.push({ code, package: "@openlup/core", subject, fix });
-  const result = { issues, loaded, observed, contributions, rejected };
+  const result = { issues, loaded, observed, contributions, rejected, canProbe: false };
   if (!input || typeof input !== "object") { issue("input", "Supply complete candidate observations."); return result; }
   if (!input.candidate || ![input.candidate.artifact, input.candidate.configuration, input.candidate.environment, input.candidate.database, input.candidate.schema].every((v) => typeof v === "string" && /^[a-zA-Z0-9_.:/-]{1,240}$/.test(v))) issue("candidate", "Supply sanitized immutable artifact, configuration, environment and database identities.");
   if (input.inventoryComplete !== true) issue("inventory", "Observe the complete installed package inventory, including core.");
@@ -105,7 +110,11 @@ export function validateDeclarations(input: ReadinessInput) {
   if (!Array.isArray(input.vocabulary) || input.vocabulary.some((v) => !name.safeParse(v?.eventType).success || !name.safeParse(v?.owner).success)) issue("vocabulary", "Supply explicit vocabulary entries with owners.", "OPENLUP_E_EVENT_UNHANDLED");
   if (!Array.isArray(input.exemptions) || input.exemptions.some((e) => !name.safeParse(e?.pattern).success || typeof e?.prefix !== "boolean" || !name.safeParse(e?.owner).success || typeof e?.reason !== "string" || !e?.reason.trim() || !["ignored", "dormant"].includes(e?.state))) issue("exemptions", "Supply explicit owned exemptions with reasons.", "OPENLUP_E_EVENT_UNHANDLED");
   if (!input.bindings || [input.bindings.ports, input.bindings.routes, input.bindings.triggers, input.bindings.env].some((v) => !v || typeof v !== "object" || Array.isArray(v))) issue("bindings", "Supply actual host bindings.", "OPENLUP_E_PORT_MISSING");
-  if (!input.schemaProbe || typeof input.schemaProbe.observe !== "function") issue("schemaProbe", "Bind a schema observation port.", "OPENLUP_E_SCHEMA_BEHIND");
-  if (input.probeTimeoutMs !== undefined && (!Number.isFinite(input.probeTimeoutMs) || input.probeTimeoutMs < 1 || input.probeTimeoutMs > 30000)) issue("probeTimeoutMs", "Use a bounded probe timeout from 1 to 30000 ms.", "OPENLUP_E_SCHEMA_BEHIND");
+  const validProbe = typeof input.schemaProbe?.observe === "function";
+  const timeout = input.probeTimeoutMs;
+  const validTimeout = timeout === undefined || (Number.isFinite(timeout) && timeout >= 1 && timeout <= 30000);
+  if (!validProbe) issue("schemaProbe", "Bind a schema observation port.", "OPENLUP_E_SCHEMA_BEHIND");
+  if (!validTimeout) issue("probeTimeoutMs", "Use a bounded probe timeout from 1 to 30000 ms.", "OPENLUP_E_SCHEMA_BEHIND");
+  result.canProbe = validProbe && validTimeout;
   return result;
 }

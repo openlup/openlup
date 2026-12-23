@@ -483,9 +483,49 @@ describe("inventory evidence and probe eligibility", () => {
     }
   });
 
-  it.each(["absent", "duplicate", "extra-field", "wrong-version", "wrong-kind"])("skips only the %s legacy package's probe", async mode => {
+  it.each(["schemaProbe", "probeTimeoutMs"])("keeps an unrelated stale schema visible with an unbound %s port", async port => {
+    const facts = input(), platform = moduleInput().loadedPackages[1];
+    const empty = { ...platform, modules: [] }, selected = { ...platform, modules: ["identity"] };
+    facts.contributions = [...facts.contributions, { handlers: [], schedules: [], routes: [], manifest: {
+      name: platform.name, version: platform.version, kind: platform.kind,
+      module: { id: "identity", kind: "capability", provides: [], dependsOn: [] },
+      emits: [], handles: [], schedules: [], routes: [], requiredPorts: [port], env: [],
+    } }];
+    const { observe } = facts.schemaProbe;
+    facts.schemaProbe.observe = async req => ({ ...await observe(req), version: "stale" });
+    for (const inventoryComplete of [true, false]) for (const pair of [[empty, selected], [selected, empty]]) {
+      const report = await checkProbes({ ...facts, inventoryComplete, loadedPackages: [...facts.loadedPackages, ...pair] }, ["migration-1"]);
+      expect(report.state).toBe(inventoryComplete ? "unsatisfied" : "unknown");
+      expect(report.issues).toContainEqual(expect.objectContaining({ code: "OPENLUP_E_PORT_MISSING", subject: port, module: "identity" }));
+      expect(report.issues).toContainEqual(expect.objectContaining({ package: "@openlup/example", observation: "version_mismatch" }));
+    }
+  });
+
+  it("continues probing after a schema version named schemaProbe mismatches", async () => {
+    const facts = moduleInput(), { observe } = facts.schemaProbe;
+    facts.contributions[0].manifest.requiredSchema!.version = "schemaProbe";
+    facts.schemaProbe.observe = async req => ({ ...await observe(req), version: "stale" });
+    const report = await checkProbes(facts, ["schemaProbe", "identity-1"]);
+    expect(report.state).toBe("unsatisfied");
+    expect(report.issues.filter(i => i.observation === "version_mismatch").map(i => i.subject)).toEqual(["identity-1", "schemaProbe"]);
+  });
+
+  it("refuses an invalid observer or timeout before any schema call", async () => {
+    const facts = moduleInput();
+    const invalid = await evaluateReadiness({ ...facts, schemaProbe: { observe: null as never } });
+    expect(invalid.state).toBe("unknown");
+    expect(invalid.issues.map(i => i.subject)).toEqual(["schemaProbe"]);
+    for (const probeTimeoutMs of [0, 30001, NaN]) {
+      const report = await checkProbes({ ...facts, probeTimeoutMs }, []);
+      expect(report.state).toBe("unknown");
+      expect(report.issues.map(i => i.subject)).toEqual(["probeTimeoutMs"]);
+    }
+  });
+
+  it.each(["absent", "duplicate", "extra-field", "inherited-extra", "wrong-version", "wrong-kind"])("skips only the %s legacy package's probe", async mode => {
     const facts = moduleInput(), legacy = input(), pkg = legacy.loadedPackages[1];
     if (mode === "extra-field") Object.assign(pkg, { extra: "private fixture value" });
+    if (mode === "inherited-extra") Object.setPrototypeOf(pkg, { extra: "private fixture value" });
     if (mode === "wrong-version") pkg.version = "0.11.0";
     if (mode === "wrong-kind") pkg.kind = "implementation";
     const packages = mode === "absent" ? [] : mode === "duplicate" ? [pkg, pkg] : [pkg];
@@ -497,7 +537,7 @@ describe("inventory evidence and probe eligibility", () => {
     facts.bindings.env = { ...facts.bindings.env, ...legacy.bindings.env };
     for (const inventoryComplete of [true, false]) {
       const report = await checkProbes({ ...facts, inventoryComplete }, ["identity-1", "foundation-1"]);
-      expect(report.state).toBe(inventoryComplete && mode !== "extra-field" ? "unsatisfied" : "unknown");
+      expect(report.state).toBe(inventoryComplete && mode !== "extra-field" && mode !== "inherited-extra" ? "unsatisfied" : "unknown");
       expect(report.issues.every(issue => issue.code === "OPENLUP_E_SET_MISMATCH")).toBe(true);
       expect(JSON.stringify(report)).not.toContain("private fixture value");
     }
@@ -514,6 +554,25 @@ describe("inventory evidence and probe eligibility", () => {
     const report = await checkProbes(facts, mode === "empty" ? [] : mode === "selected" ? ["identity-1", "foundation-1"] : ["migration-1"]);
     expect(JSON.stringify(report)).toBe(bytes);
     expect(Object.keys(report.loadedPackages[0])).toEqual(keys);
+    expect("modules" in report.loadedPackages[0]).toBe(mode !== "missing");
+  });
+
+  it.each(["hidden", "inherited"])("preserves %s modules as validated data without changing enumerable keys", async mode => {
+    for (const modules of [undefined, ["identity", "foundation"]]) {
+      const facts = modules ? moduleInput() : input();
+      const [core, { name, version, kind }] = facts.loadedPackages;
+      let reads = 0;
+      const row = mode === "hidden" ? Object.defineProperty({ kind, version, name }, "modules", { value: modules })
+        : Object.assign(new class { get modules() { reads++; return modules; } }(), { kind, version, name });
+      const report = await checkProbes({ ...facts, loadedPackages: [core, row] }, modules ? ["foundation-1", "identity-1"] : ["migration-1"]);
+      const projected = report.loadedPackages[1];
+      expect(report.state).toBe("ready");
+      expect(JSON.stringify(projected)).toBe(JSON.stringify({ kind, version, name }));
+      expect(Object.getPrototypeOf(projected)).toBe(Object.prototype);
+      expect(Object.getOwnPropertyDescriptor(projected, "modules")).toMatchObject({ enumerable: false, value: modules });
+      if (modules) expect(projected.modules).not.toBe(modules);
+      expect(reads).toBe(mode === "hidden" ? 0 : 1);
+    }
   });
 
   it("preserves issue sort and contribution order for ties", async () => {

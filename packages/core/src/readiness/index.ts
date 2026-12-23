@@ -7,7 +7,7 @@ export { schemaObjectKey, buildSchemaObjectProbe, createSchemaProbe, buildGroupe
 export async function checkReadiness(input: ReadinessInput): Promise<ReadinessReport> {
   const declarations = validateDeclarations(input);
   const { issues, loaded } = declarations;
-  let unknown = issues.some((i) => ["input", "candidate", "inventory", "loaded-package", "schemaProbe", "probeTimeoutMs"].includes(i.subject));
+  let unknown = !declarations.canProbe || issues.some((i) => ["input", "candidate", "inventory", "loaded-package"].includes(i.subject));
   const add = (code: ReadinessIssue["code"], pkg: string, subject: string, fix: string, observation?: string, module?: string) => {
     issues.push({ code, package: pkg, subject, fix, ...(observation ? { observation } : {}), ...(module ? { module } : {}) });
   };
@@ -65,8 +65,7 @@ export async function checkReadiness(input: ReadinessInput): Promise<ReadinessRe
   for (const c of selected) {
     const add: typeof addIssue = (code, pkg, subject, fix, observation) => addIssue(code, pkg, subject, fix, observation, c.manifest.module?.id);
     const req = c.manifest.requiredSchema;
-    if (!req || !probeable.has(c.manifest.name)) continue;
-    if (issues.some((i) => ["schemaProbe", "probeTimeoutMs"].includes(i.subject))) { unknown = true; continue; }
+    if (!declarations.canProbe || !req || !probeable.has(c.manifest.name)) continue;
     let observation: unknown;
     try { observation = await boundedObservation(input, req); }
     catch { unknown = true; add("OPENLUP_E_SCHEMA_BEHIND", c.manifest.name, req.version, `Observe the selected adapter and apply ${req.migration} through your migration chain.`, "probe_unavailable"); continue; }
