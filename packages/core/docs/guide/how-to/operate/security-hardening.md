@@ -85,6 +85,14 @@ non-local `http` origin or a path that fails the return-path rules. Behind a
 proxy, pass `extractClientIp` to `createCustomerVerifyOtpHandler` so its
 attempt budget counts the client address rather than the proxy.
 
+In the reference application, set `UNSUBSCRIBE_GET_MODE=confirm_post` to make an
+unsubscribe link open a confirmation page instead of unsubscribing at once;
+links already sent keep working. Set `COMMERCE_ORDER_RECAP_REQUIRE_TOKEN=true`
+to answer an order recap only for a signed `recapToken`, and only after your
+application adds one, made with `createOrderRecapToken` and
+`COMMERCE_ORDER_RECAP_TOKEN_SECRET`, to its thank-you links: the reference
+checkout does not add it.
+
 ## Preserve audit and retention
 
 Keep diagnostic reads behind the [authorized, atomic access-audit boundary](diagnostics-and-retention.md#authorize-reads);
