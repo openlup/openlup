@@ -64,6 +64,23 @@ test('inspectClientBuild permits application/json and application/ld+json inline
   }
 });
 
+/** An owned file can import files that the store added, such as an installed recipe. The scaffold needs a store without a client. */
+const copyOwned = (store: string, target: string) => cp(join(store, 'owned'), join(target, 'owned'),
+  { recursive: true, filter: path => path !== join(store, 'owned/client') });
+
+test('the rendering copy keeps files that the store added and leaves its own client out', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'starter-ssr-copy-'));
+  try {
+    for (const file of ['owned/adapters/shipping/added/index.ts', 'owned/client/index.html']) {
+      await mkdir(dirname(join(dir, 'store', file)), { recursive: true });
+      await writeFile(join(dir, 'store', file), '');
+    }
+    await copyOwned(join(dir, 'store'), join(dir, 'copy'));
+    assert.ok(existsSync(join(dir, 'copy/owned/adapters/shipping/added/index.ts')));
+    assert.ok(!existsSync(join(dir, 'copy/owned/client')));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test('scaffolded owned client builds dist + dist-server, registers ownedServer digest, and serves SSR / /products and 404 without JS', { timeout: 120_000 }, async () => {
   const ownership = JSON.parse(await readFile(join(root, 'ownership.json'), 'utf8')) as {
     owned: string[]; managed: string[]; sourceMappings?: Record<string, string>;
@@ -80,8 +97,7 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
       await mkdir(dirname(join(target, file)), { recursive: true });
       copyFileSync(join(root, src), join(target, file));
     }
-    // An owned file can import files that the store added, such as an installed recipe.
-    await cp(join(root, 'owned'), join(target, 'owned'), { recursive: true, filter: path => path !== join(root, 'owned/client') });
+    await copyOwned(root, target);
     await rm(join(target, 'owned/storefront-proof.json'), { force: true });
     const scaffold = spawnSync(process.execPath, ['lifecycle.mjs', 'scaffold', 'client'], { cwd: target, encoding: 'utf8' });
     assert.equal(scaffold.status, 0, scaffold.stderr);
