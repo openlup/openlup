@@ -16,5 +16,7 @@ that already has the 1.16.0 or 1.17.0 schema can move to 16.16 now.
 The migration files, their checksums and the final schema are unchanged.
 
 A new installation on another major version, such as PostgreSQL 17, is now
-refused before the first migration. Before, it was refused only after all of
-them had run. An existing database keeps its behaviour.
+refused before the first migration. Before, PostgreSQL 17.11 and earlier 17
+releases were refused only after all of them had run, and 17.12 stopped at the
+step above. `status()` and a dry run on an empty database now refuse as well. An
+existing database keeps its behaviour.
