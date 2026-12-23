@@ -4054,8 +4054,8 @@ for (const locale of market.locales) {
       await clock.idle();
       const loop = reads.slice(from);
       expect(loop.map(read => read.path), refusing).toEqual(refusing === 'recovery' ? ['recovery']
-        // A refused payment read is confirmed once against a fresh order read, because the payment may just have settled.
-        : ['recovery', 'payment', 'recovery', 'payment']);
+        // The payment may just have settled, so the order is read once more: it is still open, and the refusal stands.
+        : ['recovery', 'payment', 'recovery']);
       await expect(page.locator('main p', { hasText: copy[locale].recoveryUnavailable })).toHaveCount(1);
       await page.unrouteAll();
     }

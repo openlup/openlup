@@ -13,7 +13,7 @@ import { market } from '../owned/market.config.ts';
 import { configurations } from '../owned/store.config.ts';
 import type { AppConfigurationResponse } from '../shared/api.ts';
 import { routes } from '../shared/routes.ts';
-import { checkoutContinuationCopy } from '../shared/limits.ts';
+import { checkoutContinuationCopy, paymentConfirmingCopy } from '../shared/limits.ts';
 
 interface Material { id: string; baseURL: string; ownerUrl: string }
 let material: Material, owner: pg.Pool;
@@ -249,6 +249,7 @@ test('storefront anchors: a capture whose order does not read paid yet waits wit
   await advance(page.getByRole('button', { name: t.simulatePaid, exact: true }));
   await expect.poll(() => earlierReads, { message: 'the page read the earlier order answer twice' }).toBeGreaterThanOrEqual(2);
   await oneStateLine(page, storefrontAnchor.state.awaiting_authority);
+  await expect(page.locator('main p', { hasText: paymentConfirmingCopy[locale] })).toHaveCount(1);
   await expect(anyAction(page)).toHaveCount(0);
   await expect(page.locator('main p', { hasText: t.recoveryUnavailable })).toHaveCount(0);
   // The host's own answers again: the page finds the paid order by itself.
