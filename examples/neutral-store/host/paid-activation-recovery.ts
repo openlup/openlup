@@ -11,7 +11,7 @@ type LoadAdapter = () => Promise<PaymentAdapter | undefined>;
 type Pending = 'payment_evidence_missing' | 'provider_readback_unavailable' | 'provider_method_missing'
   | 'activation_refused' | 'renewal_attachment_pending' | 'activation_failed' | 'operator_review_required';
 
-/** The first signed success of the settled attempt that carries a provider time. One without it never settles. Its event key is the one that a redelivery uses. */
+/** The settled attempt with its signed successes, oldest first. One without a provider time never settles. A redelivery uses the same event keys. */
 async function signedCapture(db: Pool, config: StoreConfig, orderRef: string) {
   const { rows } = await db.query<{ id: string; client_id: string; channel_key: string; amount: number; currency: string; history: unknown }>(
     `SELECT i.id, o.client_id, i.channel_key, i.amount_minor::float8 AS amount, i.currency_code AS currency,
@@ -24,17 +24,15 @@ async function signedCapture(db: Pool, config: StoreConfig, orderRef: string) {
   for (const attempt of intent.history.attempts.filter(isRecord)) {
     if (typeof attempt.providerPaymentId !== 'string' || !Array.isArray(attempt.evidence)) continue;
     const signed = attempt.evidence.flatMap(item => isRecord(item) && isRecord(item.openlupEvidence)
-      && item.openlupEvidence.outcome === 'succeeded' && typeof item.openlupEvidence.providerOccurredAt === 'string' ? [item] : []).at(-1);
-    const facts = signed?.openlupEvidence;
-    if (signed && isRecord(facts) && typeof facts.providerEventId === 'string' && typeof facts.providerOccurredAt === 'string') {
-      return { intent, attemptRef: String(attempt.id), paymentRef: attempt.providerPaymentId, payload: signed,
-        eventId: facts.providerEventId, occurredAt: facts.providerOccurredAt };
-    }
+      && item.openlupEvidence.outcome === 'succeeded' && typeof item.openlupEvidence.providerOccurredAt === 'string' ? [{ payload: item, eventId: String(item.openlupEvidence.providerEventId), occurredAt: item.openlupEvidence.providerOccurredAt }] : []).reverse();
+    const [first] = signed;
+    if (first) return { intent, attemptRef: String(attempt.id), paymentRef: attempt.providerPaymentId, first, signed };
   }
   return null;
 }
 
-async function startedPurchase(db: Pool, config: StoreConfig, orderRef: string) {
+/** A purchase whose every subscription has started. Nothing may replace or detach its card any more. */
+export async function startedPurchase(db: Pool, config: StoreConfig, orderRef: string) {
   const { rows: [started] } = await db.query<{ id: string }>(`SELECT a.subscription_id AS id FROM public.subscription_activations a
     JOIN public.subscription_renewal_terms t ON t.subscription_id=a.subscription_id JOIN public.commerce_orders o ON o.id=a.order_id
     WHERE a.order_id=$1::uuid AND ${starterOrder('$2')} AND a.state='active' AND NOT EXISTS (
@@ -55,7 +53,7 @@ export async function recoverPaidActivation(db: Pool, config: StoreConfig, order
   if (before) return { result: before };
   const capture = await signedCapture(db, config, orderRef);
   if (!capture) return { reason: 'payment_evidence_missing' as Pending };
-  const { intent, eventId, occurredAt } = capture;
+  const { intent, first: { eventId, occurredAt, payload } } = capture;
   const adapter = await loadAdapter().catch(() => undefined);
   if (!adapter || adapter.capabilities.providerKind !== intent.channel_key || adapter.capabilities.readback !== 'supported') {
     return { reason: 'provider_readback_unavailable' as Pending };
@@ -66,7 +64,7 @@ export async function recoverPaidActivation(db: Pool, config: StoreConfig, order
     identity, expectedMoney, purpose: 'recovery', includeReusableMethod: true,
   }).catch(() => undefined);
   // A remounted adapter can belong to another account. It must report this exact attempt, and the account of the signed payment.
-  const account = capture.payload.providerAccountRef;
+  const account = payload.providerAccountRef;
   if (observed?.kind !== 'succeeded'
     || (Object.keys(identity) as (keyof typeof identity)[]).some(key => observed.identity[key] !== identity[key])
     || (typeof account === 'string' && observed.providerAccountRef !== account)
@@ -86,7 +84,7 @@ export async function recoverPaidActivation(db: Pool, config: StoreConfig, order
       JOIN public.subscription_renewal_terms t ON t.subscription_id=a.subscription_id WHERE a.order_id=$1::uuid`, [orderRef])).rows.length) return false;
     await createPostgresPaymentWebhookMethodRefPort(locked).upsertFromWebhook({
       provider: intent.channel_key, providerEventId: eventId, eventType: 'payment.succeeded', providerPaymentId: capture.paymentRef,
-      paymentIntentId: intent.id, paymentAttemptId: capture.attemptRef, ...expectedMoney, occurredAt, rawPayload: capture.payload,
+      paymentIntentId: intent.id, paymentAttemptId: capture.attemptRef, ...expectedMoney, occurredAt, rawPayload: payload,
       reusableMethod: { ...reusableMethod, clientId: intent.client_id, subscriptionId: null },
     });
     return true;
@@ -95,9 +93,17 @@ export async function recoverPaidActivation(db: Pool, config: StoreConfig, order
     const meanwhile = await startedPurchase(db, config, orderRef);
     return meanwhile ? { result: meanwhile } : { reason: 'activation_refused' as Pending };
   }
-  const result = await repairPaidActivation(db, config, orderRef,
-    { eventId, occurredAt, methodRef: reusableMethod.providerMethodRef });
-  return result ? { result } : { reason: 'activation_refused' as Pending };
+  // An older purchase registered the consent of one signed event. Only that event can continue it.
+  for (const [index, event] of capture.signed.entries()) {
+    try {
+      const result = await repairPaidActivation(db, config, orderRef,
+        { eventId: event.eventId, occurredAt: event.occurredAt, methodRef: reusableMethod.providerMethodRef });
+      return result ? { result } : { reason: 'activation_refused' as Pending };
+    } catch (error) {
+      if (!isRecord(error) || error.code !== '23505' || index === capture.signed.length - 1) throw error;
+    }
+  }
+  return { reason: 'activation_refused' as Pending };
 }
 
 /** One worker pass over every paid provider purchase that never started. A failure on one order stops no other. */

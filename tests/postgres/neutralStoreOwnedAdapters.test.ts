@@ -2758,9 +2758,9 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
   const capture = async (order: string) => (await installer!.query(`SELECT i.id AS intent, i.amount_minor::int AS amount, p.provider_attempt_id AS remote
     FROM public.commerce_settlement_intents i JOIN public.payment_provider_attempts p ON p.settlement_intent_id=i.id WHERE i.order_id=$1`, [order])).rows[0];
   type Charge = { intent: string; amount: number; remote: string };
-  const deliver = async (charge: Charge, id: string, createdAt = new Date().toISOString(), type = 'payment.succeeded') => {
-    const webhook = signGatewayWebhook({ id, type, createdAt, providerPaymentRef: charge.remote,
-      intentRef: charge.intent, amountMinor: charge.amount, currency: 'USD', customerRef: 'cus_owned', paymentMethodRef: 'pm_owned_saved', setupFutureUsage: 'off_session' });
+  const deliver = async (charge: Charge, id: string, createdAt = new Date().toISOString(), type = 'payment.succeeded', card = true) => {
+    const webhook = signGatewayWebhook({ id, type, createdAt, providerPaymentRef: charge.remote, intentRef: charge.intent, amountMinor: charge.amount, currency: 'USD',
+      ...(card ? { customerRef: 'cus_owned', paymentMethodRef: 'pm_owned_saved', setupFutureUsage: 'off_session' } : {}) });
     return (await fetch(`${baseURL}/api/webhooks/${providerKind}`, { method: 'POST', headers: { Host: new URL(baseURL).host,
       'Content-Type': 'application/json', 'x-card-gateway-signature': webhook.signature }, body: webhook.rawBody })).status;
   };
@@ -2882,8 +2882,12 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
         return observed;
       } } };
     })).toMatchObject({ result: { renewalAttachment: 'complete' } });
-    expect((await installer!.query(`SELECT count(*)::int AS n FROM public.payment_method_refs m JOIN public.subscription_activations a
-      ON a.subscription_id=m.subscription_id WHERE a.order_id=$1 AND m.active`, [crossed.orderId])).rows[0].n).toBe(1);
+    const attached = async (orderId: string) => (await installer!.query(`SELECT count(*)::int AS n FROM public.payment_method_refs m
+      JOIN public.subscription_activations a ON a.subscription_id=m.subscription_id WHERE a.order_id=$1 AND m.active`, [orderId])).rows[0].n;
+    expect(await attached(crossed.orderId)).toBe(1);
+    // One more success event of a started purchase leaves its card attached too.
+    expect(await deliver(crossed.charge, 'evt_harmed_crossed_third')).toBe(200);
+    expect(await attached(crossed.orderId)).toBe(1);
     const repaired = repair();
     expect(JSON.parse(repaired.stdout), repaired.stderr).toMatchObject({ renewalAttachment: 'complete' });
     paidReadback(false);
@@ -2941,6 +2945,31 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     expect(await nextCycle()).toBe(due);
     expect(commits()).toBe(before + 1);
   }, 180_000);
+
+  it('continues an older purchase from the signed event that registered it', async () => {
+    tax('');
+    const { orderId, charge } = await start();
+    expect(await deliver(charge, 'evt_older_cardless', undefined, undefined, false)).toBe(200);
+    // An older draft has no revisions, so its consent is bound to one event.
+    const older = await installer!.connect();
+    try {
+      await older.query("BEGIN; SET LOCAL session_replication_role=replica");
+      await older.query(`UPDATE public.commerce_orders SET metadata=metadata #- '{quoteSnapshot,quote,context,renewalScheduleRevision}'
+        #- '{quoteSnapshot,quote,context,renewalLegalRevision}' WHERE id=$1`, [orderId]);
+      await older.query(`UPDATE public.commerce_order_draft_receipts r SET response_payload=jsonb_set(r.response_payload,'{orderDraft,quoteSnapshot}',o.metadata->'quoteSnapshot'),
+        request_fingerprint=md5((o.metadata->'quoteSnapshot')::text||'|'||(o.metadata->'orderDraftSnapshot')::text||'|'||coalesce(o.client_id::text,''))
+        FROM public.commerce_orders o WHERE o.id=$1 AND r.order_id=o.id`, [orderId]);
+      await older.query('COMMIT');
+    } finally { older.release(); }
+    await installer!.query('ALTER TABLE public.subscription_terms_acceptances ADD CONSTRAINT fixture_consent_fault CHECK (false) NOT VALID');
+    try { expect(await deliver(charge, 'evt_older_card')).toBe(503); }
+    finally { await installer!.query('ALTER TABLE public.subscription_terms_acceptances DROP CONSTRAINT fixture_consent_fault'); }
+    expect(await state(orderId)).toMatchObject({ order: 'paid', terms: false });
+    paidReadback(true);
+    try { expect((await direct({ renewal: false })).activationRecovery).toEqual({ activated: 1, pending: [] }); }
+    finally { paidReadback(false); }
+    expect(await state(orderId)).toMatchObject(started);
+  }, 120_000);
 
   it.each([true, false])('dates the first renewal once, when the start is published (by an overlapping repair: %s)', async byOther => {
     tax('');

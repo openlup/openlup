@@ -336,14 +336,15 @@ export async function groupPaymentReconciled(db: SubscriptionQueryExecutor, orde
 
 /** The first renewal is due one cadence after payment. An activation can finish days later. Keep the paid date
  * while the buyer still has the whole change window before it. Otherwise give one full cadence from now, so the
- * buyer is never charged early or without that window. Half a cadence bounds the window for short cadences.
+ * buyer is never charged early or without that window. A window as long as the cadence can never fit, so there a
+ * start within an hour of the payment keeps the paid date.
  * Run it in the transaction that publishes the renewal terms, so no charge can see the old date and a
  * finished start never moves again.
  * A date that an interrupted repair or the buyer already moved can only move later. */
 async function deferLateFirstRenewal(db: SubscriptionQueryExecutor, scope: string, ref: string) {
   await db.query(`UPDATE public.subscriptions s SET next_cycle_at=greatest(s.next_cycle_at,clock_timestamp()+make_interval(days=>s.cadence_days)), updated_at=now()
     WHERE ${scope} AND s.status='active' AND (s.next_cycle_at NOT IN (s.started_at+make_interval(days=>s.cadence_days),s.started_at+make_interval(hours=>s.cadence_days*24))
-      OR s.next_cycle_at<clock_timestamp()+least(make_interval(hours=>s.edit_window_hours),make_interval(hours=>s.cadence_days*12)))`, [ref]);
+      OR s.next_cycle_at<clock_timestamp()+least(make_interval(hours=>s.edit_window_hours),make_interval(hours=>s.cadence_days*24-1)))`, [ref]);
 }
 
 // Keep the native registration and resume commits independent. Serialize each

@@ -63,6 +63,7 @@ import type { InvoiceProviderPort } from '@openlup/platform/invoicing/contracts'
 import type { CreateExclusiveQuoteResponse } from '@openlup/platform/commerce/server/native-checkout';
 import type { CreateQuoteResponse } from '@openlup/platform/pricing';
 import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, operatorPurchaseFacts, repairPaidActivation, singleActivationPending, singlePurchaseMethodFacts } from './acquisition-predecessors.ts';
+import { startedPurchase } from './paid-activation-recovery.ts';
 import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type VerifiedActor } from './bindings.ts';
 import { referenceCardProvider, createUsTaxLifecycleBridge, matchesMixedPaymentScope, type UsTaxLifecycleBridge, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { composeReturnRefunds } from './return-refund.ts';
@@ -589,28 +590,31 @@ export async function composeNativeBindings(connectionString: string, origin: Or
             return stored ? { clientId: stored.client_id, subscriptionId: stored.subscription_id } : null;
           },
           resolveSavedMethodOwner: async (evidence) => {
+            // Another success event of a started purchase saves nothing: a new write would detach the card from its subscription.
+            const owner = async (order: { id: string; client_id: string }) => await startedPurchase(pool, config, order.id)
+              ? null : { clientId: String(order.client_id), subscriptionId: null };
             const intentRef = evidence.intentRef;
             if (typeof intentRef === 'string' && uuid(intentRef)) {
-              const { rows } = await pool.query<{ client_id: string }>(
-                `SELECT o.client_id
+              const { rows } = await pool.query<{ id: string; client_id: string }>(
+                `SELECT o.id, o.client_id
                  FROM public.commerce_settlement_intents i
                  JOIN public.commerce_orders o ON o.id = i.order_id
                  WHERE i.id = $1::uuid LIMIT 1`,
                 [intentRef],
               );
-              if (rows[0]?.client_id) return { clientId: String(rows[0].client_id), subscriptionId: null };
+              if (rows[0]?.client_id) return owner(rows[0]);
             }
             const providerPaymentRef = evidence.providerPaymentRef;
             if (typeof providerPaymentRef === 'string' && providerPaymentRef.length > 0) {
-              const { rows } = await pool.query<{ client_id: string }>(
-                `SELECT o.client_id
+              const { rows } = await pool.query<{ id: string; client_id: string }>(
+                `SELECT o.id, o.client_id
                  FROM public.payment_attempts a
                  JOIN public.commerce_settlement_intents i ON i.id = a.payment_intent_id
                  JOIN public.commerce_orders o ON o.id = i.order_id
                  WHERE a.provider_attempt_id = $1 LIMIT 1`,
                 [providerPaymentRef],
               );
-              if (rows[0]?.client_id) return { clientId: String(rows[0].client_id), subscriptionId: null };
+              if (rows[0]?.client_id) return owner(rows[0]);
             }
             return null;
           },

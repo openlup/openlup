@@ -440,8 +440,9 @@ the purchase, for example after a change of provider account.
 The first renewal stays one cadence after the payment while the full change
 window still remains before it. After a later repair, the first renewal is one
 full cadence after the repair, so the buyer is never charged early. If a repair
-is interrupted, the run that completes it sets the date. For a short cadence,
-half of the cadence is enough notice.
+is interrupted, the run that completes it sets the date. If the change window is
+as long as the cadence, only a start within an hour of the payment keeps the
+paid date.
 
 The US mixed checkout also supports repair for offline and provider test cards.
 Repair requires the active card saved by a verified capture on the original

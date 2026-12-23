@@ -623,7 +623,8 @@ type RefundInput = Parameters<TaxTransactionWebhookProcessor['onPaymentRefunded'
 /** Paid orders whose sale is not posted yet: one order, or all of them. A refunded order needs no posting, with
  * two exceptions. An earlier send can have reached the tax provider, and then its reversal is due too. A mixed or
  * grouped order needs its posted sale, because the operator refund procedure corrects it position by position.
- * `starting` marks a first purchase with a subscription or renewal group that has not started yet. */
+ * `starting` marks a first purchase with a subscription or renewal group that has not started yet. A group that an
+ * operator handed to refund no longer counts: its refund corrects a posted sale, so waiting for it would block both. */
 async function unpostedSales(db: PgQueryExecutor, orderId: string | null) {
   const { rows } = await db.query(
     `SELECT o.id, o.status, o.metadata, o.metadata ? 'taxSaleSentAt' AS sent, tax.status='committed' AS posted,
