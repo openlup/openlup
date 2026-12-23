@@ -420,6 +420,11 @@ if (command === 'refusals') {
         ({ stdout }) => [runtimeReadFailed, runtimeAuthFailed].includes(stdout?.trim()) ? stdout.trim() : undefined);
       progress('ready');
       final = installReport(configuration, packs);
+      if (!json && !config.renewal.enabled) {
+        const { sellsSubscriptions } = await import('./host/background-work.ts');
+        if (sellsSubscriptions(config)) process.stdout.write('Renewals are off, so no subscription is charged again. '
+          + "To renew subscriptions, set 'enabled: true' in owned/renewal.config.ts and run ./lifecycle up again.\n");
+      }
     }
   } catch (error) {
     const finding = commandRefusal(error, stage, stage !== '/installation');
@@ -454,7 +459,7 @@ if (command === 'refusals') {
     const keyFile = await freshRuntimeRead(runtimeConnectionString(options.databaseUrl),
       connection => prepareDemonstrationQuoteKey(connection, resolve(root, '.context')));
     process.argv = [process.execPath, resolve(moduleDir, 'host/server.ts'), ...args,
-      '--quote-acceptance-key-file', keyFile];
+      '--quote-acceptance-key-file', keyFile, '--worker'];
     await import('./host/server.ts');
   } catch (error) {
     const diagnostic = readStarterDiagnostic(error);

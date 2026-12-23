@@ -510,6 +510,39 @@ stock, fingerprint and replay fences. No arrival attestation caller exists.
 Fresh sandbox attempt dispatch can issue continuation; the embedded-browser
 buyer control uses that exact cookie. Checkout creation never issues it.
 
+## Background worker
+
+The host starts one background worker when it has a database connection and the
+`--worker` option. `./lifecycle up`, `npm start` and the production image pass
+that option. The worker needs no other command or scheduler.
+
+| Job | When it runs | What it does |
+| --- | --- | --- |
+| `renewal` | Every `renewal.cadenceSeconds`, 90 seconds by default | Writes order mail, posts pending tax sales and renews due subscriptions. |
+| `care` | Every five minutes | Resumes paused subscriptions, sends subscription notices and checks staffed exceptions. |
+| `checkout-recovery` | Every five minutes | Sends checkout reminders and closes expired checkouts. |
+
+A renewal charges a customer who is not present, so renewals are off until you
+set `enabled: true` in `owned/renewal.config.ts`. Until then the operator panel
+of a store that sells subscriptions says that no subscription is charged again.
+Order mail and tax posting do not wait for this setting.
+
+You can start more than one host for the same store. One worker holds a lock in
+the database and works. The others stand by and take over when it stops. If the
+worker crashes, the host starts it again, after one second at first and at most
+one minute later. A renewal that the crash interrupted continues after its
+five-minute lease ends. It reads the first charge and makes no second one.
+
+The operator panel shows the worker and the last result of each job under
+**Diagnostics**. If the worker does not run, the panel says so on every page. With
+`OPENLUP_EMAIL_MODE=test`, the worker sends mail to the approved test address
+without a further command.
+
+To use your own scheduler, start the host without `--worker` and run
+`./lifecycle renewal`, `./lifecycle care` and `./lifecycle checkout-recovery`.
+The panel then reports that background work is not running. The worker
+does not run `mail-reconcile`.
+
 ## Email delivery and preview
 
 Run `node --test owned/email-transport.test.ts` from the application directory
@@ -696,7 +729,7 @@ Map status to `sent`, `delayed`, `delivered`, `bounced`, `complained`,
 HTTP status on a failed lookup, for example `{ ok: false, httpStatus: 404 }`.
 
 Schedule `./lifecycle mail-reconcile` in test mode with the same runtime
-arguments. No scheduler starts by itself. A pass claims one lease,
+arguments. The [background worker](#background-worker) does not run it. A pass claims one lease,
 registers up to 20 accepted receipts and polls up to 20 pending IDs.
 Each read has 1.5 seconds within the 30-second read budget. A missing
 reader refuses with `email_observation_binding_required`.

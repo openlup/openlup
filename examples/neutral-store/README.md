@@ -1127,8 +1127,9 @@ read. Omit `includeRecovery` to keep the ordinary work list.
 
 ### Private paid-order receipts
 
-The Compose renewal invocation mounts the package’s paid-order email
-handler through [the paid-mail host](host/paid-mail.ts). With the recorded project and selected configuration, run
+The [background worker](docs/ownership.md#background-worker) writes these receipts while the store runs.
+Its renewal job mounts the package’s paid-order email
+handler through [the paid-mail host](host/paid-mail.ts). For one pass by hand, with the recorded project and selected configuration, run
 `docker compose --project-name "$PROJECT" exec -T application ./lifecycle renewal --configuration "$CONFIGURATION"`.
 The pass handles `commerce.order.paid.email` and selected
 [post-purchase notices](host/post-purchase-mail.ts).
@@ -1153,7 +1154,7 @@ port refuses unrelated methods with `starter_paid_mail_method_not_selected`.
 ## Subscription care candidate
 
 The command invokes finite auto-resume, drains the native notice dispatcher and
-runs winback only. It creates no timer or HTTP endpoint. A session lock and the
+runs winback only. The [background worker](docs/ownership.md#background-worker) repeats it. It creates no HTTP endpoint. A session lock and the
 native job ledger exclude another care invocation. Message bodies and bounded
 run outcomes are private files in `.context/captured-messages`; native delivery
 receipts retain idempotency. The default uses private capture. See

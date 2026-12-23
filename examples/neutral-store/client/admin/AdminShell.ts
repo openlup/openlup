@@ -35,6 +35,17 @@ type AdminTabId =
 
 type WorkspaceMeta = OperationValue<'operator.workspaceMetadata'>;
 
+const backgroundWorkCopy = {
+  renewals_off: {
+    en: 'Subscription renewals are off. Subscriptions are sold, but no renewal is charged or shipped. Order mail still goes out. To start renewals, set enabled to true in owned/renewal.config.ts and start the store again.',
+    pl: 'Odnowienia subskrypcji są wyłączone. Subskrypcje są sprzedawane, ale żadne odnowienie nie jest pobierane ani wysyłane. Maile o zamówieniach wychodzą normalnie. Aby włączyć odnowienia, ustaw enabled na true w owned/renewal.config.ts i uruchom sklep ponownie.',
+  },
+  stopped: {
+    en: 'The background worker of this store is not running. Order mail, reminders and renewals wait. Start the host with --worker, or read its output if it already has that option.',
+    pl: 'Proces działający w tle nie pracuje. Maile o zamówieniach, przypomnienia i odnowienia czekają. Uruchom sklep z opcją --worker, a jeśli już ją ma, sprawdź jego komunikaty.',
+  },
+} as const;
+
 function initialTab(): AdminTabId {
   const query = new URLSearchParams(location.search);
   if (query.has('renewal') || query.has('dunning')) return 'dunning';
@@ -106,6 +117,8 @@ export function AdminShell({
       h('strong', null, (locale as string) === 'pl' ? 'Panel Operacyjny OMS' : 'Admin OMS & Operations Portal'),
       h('span', null, ` · ${meta.operator.email ?? meta.operator.principalId} (${meta.operator.role})`),
     ),
+    meta.backgroundWork === 'renewals_off' || meta.backgroundWork === 'stopped'
+      ? h('p', { className: 'notice', role: 'note', 'data-testid': 'background-work-notice' }, backgroundWorkCopy[meta.backgroundWork][(locale as string) === 'pl' ? 'pl' : 'en']) : null,
     h('nav', { className: 'section-nav', role: 'tablist', 'aria-label': 'Admin Workspace' },
       tabs.filter(t => t.visible).map(item => h('button', {
         key: item.id,

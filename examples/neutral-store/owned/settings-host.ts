@@ -196,10 +196,10 @@ export function createSettingsBindings({ db, configuration }: {
       location: { file: 'owned/renewal.config.ts', symbol: 'enabled' },
       descriptor: {
         domain: 'subscriptions',
-        goal: 'Enable scheduled sandbox subscription renewal to run the first renewal after a subscription purchase.',
+        goal: 'Enable automatic subscription renewal. Until then the store charges no subscription again.',
         schema: z.boolean(),
         effect: {
-          appliesTo: 'An explicit renewal invocation may process due sandbox renewals in this configuration. Paid-order mail runs whether renewal is enabled or disabled.',
+          appliesTo: 'The background worker and an explicit renewal invocation may process due renewals in this configuration. Paid-order mail runs whether renewal is enabled or disabled.',
           frozenOn: [],
           impact: 'operations',
         },

@@ -487,7 +487,8 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
           const messages = deferred ? { sent: 0, failed: 0, deferred: true } : await notices.run(config.renewal.subscriptionCare.batchLimit);
           const retention = await winback.run(config.renewal.subscriptionCare.batchLimit);
           const result = { autoResume, messages, retention, emailMode: email.mode, ...(email.issue ? { emailIssue: email.issue } : {}) };
-          await capture.writeOnce(`subscription-care-run:${claim.runId}`, JSON.parse(JSON.stringify(result)));
+          // The worker runs this often. A run without any work leaves no file.
+          if (email.issue || autoResume.scanned || messages.sent || messages.failed || retention.scanned) await capture.writeOnce(`subscription-care-run:${claim.runId}`, JSON.parse(JSON.stringify(result)));
           if (!await ledger.finishJobRun(name, claim.runId, invocation, email.issue || autoResume.failed || messages.failed || retention.failed ? 'failed' : 'success', {
             checked: autoResume.scanned + retention.scanned, updated: autoResume.resumed + messages.sent + retention.sent,
             failures: autoResume.failed + messages.failed + retention.failed, skipped: false,

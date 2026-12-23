@@ -2022,12 +2022,18 @@ VALUES ('<configuration-id>', '<duty-lead-id>'::uuid, '<escalation-admin-id>'::u
 The native roster supports up to 200 active administrators. To change
 shifts, update the existing row's lead and escalation administrator IDs. Deleting and
 reinserting the row starts a new enrollment with separate assignment history.
-Schedule the **care** pass below. Verify the lead and UTC deadline before
+The background worker runs the **care** pass below. Verify the lead and UTC deadline before
 the first claim. For a lost reply, reopen the case and check the owner and
 history before acting again. See the support exceptions guide in the
 extracted application for transfer, acceptance and recovery steps.
 
 ## Run a bounded background pass
+
+While the store runs, its background worker repeats these passes for the served
+configuration. It stands by when another worker holds the lock, and it restarts
+after a crash. Its state is in the operator panel under **Diagnostics**. Use a
+command below for one pass at once, for another configuration, or when the host
+runs without `--worker`.
 
 From the application directory, load the recorded project name and set
 `CONFIGURATION` to the selected owned configuration ID. Choose the pass you need.
@@ -2043,7 +2049,7 @@ and `checkout-recovery` so locally generated links use that port. A configured
 `publicOrigin` takes precedence.
 
 These commands change the demonstration database and private message captures.
-A standalone scheduler can invoke `./lifecycle renewal|care|checkout-recovery`
+If the host runs without `--worker`, a standalone scheduler can invoke `./lifecycle renewal|care|checkout-recovery`
 with the same `--configuration "$CONFIGURATION"` and its existing restricted
 `--database-url "$RUNTIME_URL"` binding. Select one command per invocation.
 By default, messages are captured locally. This does not establish delivery.

@@ -30,6 +30,7 @@ import { actionAdmissionDocs, createOriginPolicy, admitHost, admitRequest, previ
 import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
 import { handleAuthHttpRequest } from './auth-routes.ts';
 import type { createFixtureHost } from './fixture-mode.ts';
+import { noBackgroundWork, superviseWorker } from './background-work.ts';
 
 const paymentElementPath = '/api/payment-element.js';
 const fixturePaymentElement = '/assets/fixture-payment-element.js';
@@ -835,6 +836,8 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
   const started = performance.now();
   let bindings = pendingBindings();
   let mode: ApplicationMode;
+  let startWorker: (() => ReturnType<typeof superviseWorker>) | undefined;
+  let worker: ReturnType<typeof superviseWorker> | undefined;
   if (options.dataMode === 'fixture') {
     const { createFixtureHost } = await import('./fixture-mode.ts');
     mode = { dataMode: 'fixture', fixture: await createFixtureHost(config, options.fixtureDefaultState, undefined,
@@ -870,7 +873,11 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       if (slot?.invoiceProvider !== undefined) slotOptions.invoiceProvider = slot.invoiceProvider;
       bindings = await composeNativeBindings(connectionString, originPolicy, config,
         options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined,
-        publicationPassword, { readinessJobs: true, ...slotOptions, ...taxBindingOption });
+        publicationPassword, { readinessJobs: true, backgroundWork: () => worker?.read() ?? noBackgroundWork(), ...slotOptions, ...taxBindingOption });
+    }
+    if (connectionString && options.worker) {
+      startWorker = () => superviseWorker({ connectionString, configuration: config.id,
+        publicOrigin: config.publicOrigin ?? `http://127.0.0.1:${configuredPort}` });
     }
     mode = { dataMode: connectionString ? 'database' : 'preview', ...(cutover ? { cutover } : {}) };
   }
@@ -888,6 +895,7 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
     process.exit(1);
   });
   server.listen(configuredPort, host, () => {
+    worker = startWorker?.();
     const address = server.address();
     const port = address && typeof address !== 'string' ? address.port : configuredPort;
     const addresses = options.publicOrigins ? origins.map(origin => origin.origin).join(', ') : `http://127.0.0.1:${port}`;
@@ -903,7 +911,8 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
     closing = true;
     const hasViteDev = Boolean(viteDevSlot?.current);
     const finishClose = () => {
-      server.close(() => { void bindings.close().finally(() => { process.exitCode = 0; }); });
+      const workerStopped = worker?.stop();
+      server.close(() => { void Promise.allSettled([workerStopped, bindings.close()]).then(() => { process.exitCode = 0; }); });
       server.closeIdleConnections();
       if (hasViteDev) server.closeAllConnections();
     };

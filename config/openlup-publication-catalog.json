@@ -2146,6 +2146,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/background-work.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/benefit.ts",
       "class": "public-output"
     },
@@ -2447,6 +2451,10 @@
     },
     {
       "path": "examples/neutral-store/host/us-exclusive-tax.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/worker.ts",
       "class": "public-output"
     },
     {
@@ -3511,6 +3519,10 @@
     },
     {
       "path": "examples/neutral-store/test/us-renewal-net-fixed.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/worker.test.ts",
       "class": "public-output"
     },
     {
@@ -33575,6 +33587,10 @@
     },
     {
       "path": "tests/postgres/neutralStoreUuid.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreWorker.test.ts",
       "class": "public-output"
     },
     {

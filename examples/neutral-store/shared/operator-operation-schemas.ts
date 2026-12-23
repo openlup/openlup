@@ -441,6 +441,7 @@ export const workspaceMetadataResult = z.strictObject({
     settings: z.boolean(),
     diagnostics: z.boolean(),
   }),
+  backgroundWork: z.enum(['running', 'renewals_off', 'stopped']).optional(),
   storeAdminActions: z.array(storeAdminActionSchema),
 });
 
@@ -620,6 +621,15 @@ export const systemDiagnosticsResult = z.strictObject({
   failedRenewalCount: minor,
   activeHoldsCount: minor,
   activeOperatorsCount: minor,
+  backgroundWork: z.strictObject({
+    state: z.enum(['off', 'starting', 'working', 'standby', 'restarting']),
+    jobs: z.array(z.strictObject({
+      job: z.enum(['renewal', 'care', 'checkout-recovery']),
+      state: z.enum(['done', 'partial', 'busy', 'disabled', 'failed']),
+      code: text.optional(),
+      finishedAt: date,
+    })),
+  }).optional(),
   access: z.strictObject({
     mode: z.enum(['fixture', 'postgres']),
     omsAddNote: z.boolean(),
