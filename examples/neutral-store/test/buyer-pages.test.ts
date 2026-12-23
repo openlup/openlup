@@ -1803,3 +1803,26 @@ for (const preview of [false, true]) test(`contact fields ${preview ? 'hold fict
     auth: ['email'], acquisition: ['email'], partners: ['company', 'firstName', 'lastName', 'email'],
   } : { checkout: [], auth: [], acquisition: [], partners: [] });
 });
+
+for (const locale of ['en', 'pl'] as const) test(`${locale}: a review without the buyer's address says that tax is not known yet`, async t => {
+  install(t);
+  const { createReviewRenderer } = await import('../client/quote-acceptance.ts');
+  const { el } = await import('../client/dom.ts');
+  const summary = el('div', {});
+  const context = pageContext({ config: salesTax, locale, key: 'checkout' });
+  const review = createReviewRenderer(context, summary);
+  const quote = { mode: 'one_time', cadenceDays: null, currency: 'USD', lines: [], subtotalMinor: 1000, discountMinor: 0, shippingMinor: 0, totalMinor: 1000, taxIncluded: false };
+  const shown = (more: object) => {
+    review.show({ kind: 'ready', revision: 1, quote: { ...quote, ...more } as never, disclosure: null });
+    return (summary as unknown as FakeNode).all();
+  };
+  const row = (nodes: FakeNode[], name: string) => nodes.filter(node => node.getAttribute(name) !== null);
+  const pending = shown({});
+  assert.equal(row(pending, 'data-quote-tax').length, 0, 'no tax amount is invented');
+  assert.match(row(pending, 'data-tax-pending-address')[0]?.textContent ?? '', locale === 'pl' ? /Podatek obliczymy/u : /Tax is calculated after/u);
+  for (const taxMinor of [0, 80]) {
+    const known = shown({ taxMinor });
+    assert.equal(row(known, 'data-quote-tax').length, 1, String(taxMinor));
+    assert.equal(row(known, 'data-tax-pending-address').length, 0, String(taxMinor));
+  }
+});

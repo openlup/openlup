@@ -225,6 +225,14 @@ export function createQuoteAcceptance(
   };
 }
 
+/** A quote with separate tax and no tax amount waits for the buyer's address. */
+export function taxPendingNote(context: Pick<PageContext, 'locale'>, quote: OfferQuote): HTMLElement | null {
+  if (quote.taxIncluded !== false || quote.taxMinor !== undefined) return null;
+  return el('p', { 'data-tax-pending-address': '' }, isPolish(context.locale)
+    ? 'Szacowana suma bez podatku. Podatek obliczymy po podaniu adresu.'
+    : 'Estimated total before tax. Tax is calculated after you enter your address.');
+}
+
 export function appendQuoteTax(context: PageContext, summaryNode: HTMLElement, quote: OfferQuote) {
   const taxLabel = isPolish(context.locale) ? 'Podatek' : 'Sales tax';
   const taxRow = el('div', { 'data-quote-tax': '' }, el('dt', {}, taxLabel), el('dd', {}, context.money(quote.taxMinor ?? 0)));
@@ -244,7 +252,9 @@ export function appendQuoteTax(context: PageContext, summaryNode: HTMLElement, q
 
 function decorateCheckoutSummary(context: PageContext, summaryNode: HTMLElement, quote: OfferQuote): HTMLElement[] {
   if (!summaryNode || typeof summaryNode.querySelector !== 'function') return [];
-  if (quote.taxIncluded === false || (quote.taxMinor ?? 0) > 0) appendQuoteTax(context, summaryNode, quote);
+  const pending = taxPendingNote(context, quote);
+  if (pending) summaryNode.append(pending);
+  else if (quote.taxIncluded === false || (quote.taxMinor ?? 0) > 0) appendQuoteTax(context, summaryNode, quote);
   const products = [...(context.catalogueProducts ?? []), ...(context.config?.offer?.products ?? [])];
   if (quote.purchaseSelection) {
     const plan = quote.purchaseSelection.subscription;

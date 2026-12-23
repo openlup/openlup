@@ -4964,17 +4964,17 @@ async function buyReleasedSku(operator: Page, buyer: Page, slug: string, sku: st
     await buyer.locator('.product-detail button').click();
     await buyer.goto(routes.cart[locale]);
     await expect(buyer.locator('main')).toContainText(sku);
-    const review = (email?: string) => buyer.waitForResponse(response => {
+    const review = (email: string) => buyer.waitForResponse(response => {
       if (!response.url().endsWith('/api/actions/offer.validate')) return false;
       const input = response.request().postDataJSON();
-      return input.firstName && input.postalCode && (!email || input.email === email);
+      return input.firstName && input.postalCode && input.email === email;
     });
-    const initial = owned ? null : review();
+    const initial = owned ? null : buyer.waitForResponse(response => response.url().endsWith('/api/actions/offer.validate'));
     await buyer.locator('[data-openlup-action="proceed_to_checkout"]').click();
     if (initial) expect((await (await initial).json()).ok).toBe(true);
     const reviewed = review(email);
-    await buyer.locator('input[name="email"]').fill(email);
-    if (owned) for (const [name, value] of Object.entries({ firstName: 'Example', lastName: 'Buyer',
+    if (!owned) await fillBuyer(buyer, email);
+    else for (const [name, value] of Object.entries({ email, firstName: 'Example', lastName: 'Buyer',
       phone: '+48500100200', line1: '12 Main Street', city: 'Example City', postalCode: '00-001' }))
       await buyer.locator(`input[name="${name}"]`).fill(value);
     await buyer.keyboard.press('Tab');
