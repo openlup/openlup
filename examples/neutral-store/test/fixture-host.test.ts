@@ -617,8 +617,6 @@ test('supplied static roots require a client entry and keep credential files pri
   const invalidUrl = join(directory, 'invalid-url');
   await writeFile(invalidUrl, 'invalid database URL');
   await startRefused(['--static-root', build, '--database-url-file', invalidUrl], 'starter_runtime_connection_required');
-  await writeFile(invalidUrl, 'postgresql://db.example.test');
-  await startRefused(['--static-root', build, '--database-url-file', invalidUrl], 'starter_runtime_connection_required');
   assert.throws(() => parseHostArguments(['--database-url', 'postgresql://starter_runtime@database/neutral_store',
     '--database-url-file', linkedUrl]), /starter_database_url_options_conflict/u);
 });

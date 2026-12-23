@@ -114,6 +114,10 @@
       "class": "public-output"
     },
     {
+      "path": ".github/workflows/postgres-newest-minor-weekly.yml",
+      "class": "public-output"
+    },
+    {
       "path": ".github/workflows/publish-package.yml",
       "class": "public-output"
     },
@@ -2214,10 +2218,6 @@
       "class": "public-output"
     },
     {
-      "path": "examples/neutral-store/host/database-url.ts",
-      "class": "public-output"
-    },
-    {
       "path": "examples/neutral-store/host/demonstration-marker.ts",
       "class": "public-output"
     },
@@ -2275,10 +2275,6 @@
     },
     {
       "path": "examples/neutral-store/host/group-activation.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "examples/neutral-store/host/health.ts",
       "class": "public-output"
     },
     {
@@ -2391,10 +2387,6 @@
     },
     {
       "path": "examples/neutral-store/host/renewal-sandbox.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "examples/neutral-store/host/requester.ts",
       "class": "public-output"
     },
     {
@@ -3242,10 +3234,6 @@
       "class": "public-output"
     },
     {
-      "path": "examples/neutral-store/test/database-url.test.ts",
-      "class": "public-output"
-    },
-    {
       "path": "examples/neutral-store/test/e4-invoice.test.ts",
       "class": "public-output"
     },
@@ -3366,10 +3354,6 @@
       "class": "public-output"
     },
     {
-      "path": "examples/neutral-store/test/health.test.ts",
-      "class": "public-output"
-    },
-    {
       "path": "examples/neutral-store/test/healthcheck.test.ts",
       "class": "public-output"
     },
@@ -3467,10 +3451,6 @@
     },
     {
       "path": "examples/neutral-store/test/renewal.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "examples/neutral-store/test/requester.test.ts",
       "class": "public-output"
     },
     {
@@ -33623,6 +33603,10 @@
     },
     {
       "path": "tests/postgres/newPurchaseStockNative.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/newestPostgresMinor.test.ts",
       "class": "public-output"
     },
     {

@@ -150,13 +150,7 @@ key, never against the buyer's email. Changing the identity under a retained
 binding refuses even with a replacement quota callback. Denied quota attempts
 add no quota count. Your host owns retention of unpurchased contacts.
 
-Behind one reverse proxy, start the host with `--trusted-proxy <address>`: the
-IP address from which that proxy connects. The proxy must replace
-`X-Forwarded-For` with the one address of its client. Checkout, intake and
-sign-in limits then count each client apart. The header of any other peer has
-no effect.
-
-A host with another rule can pass `requesterKey` to
+A host behind a trusted proxy can pass `requesterKey` to
 `composeNativeBindings`: a function that returns a lowercase 64-hex SHA-256
 digest of the verified client, or `undefined`. A value that is not a function is
 refused at composition; a returned value that is not such a digest makes every

@@ -16,8 +16,6 @@ import { applicationRoot, clientRefusal, isWithin, matchesClientPrefix, readClie
 import { fixtureBuildInputDigest, clientAssetCandidate, clientBuildHeader, clientForPath, inspectClientBuilds } from './client-builds.ts';
 import { addHostPolicy, readHostPolicy } from './content-policy.ts';
 import { readQuoteAcceptanceKeyring } from './quote-secret.ts';
-import { readDatabaseUrl } from './database-url.ts';
-import { trustedProxyRequester } from './requester.ts';
 import { runtimeConnectionString, runtimeMounted, runtimeTarget } from './runtime-database.ts';
 import { checkoutScopeHeader, isOperation, isStoreOperation, operations } from '../shared/api.ts';
 import type { ActionResult } from '../shared/api.ts';
@@ -103,6 +101,29 @@ function hostOptionRefusal(code: string, observed: string, cause: string, fix: s
 
 function inServedRoot(path: string): boolean {
   return isWithin(managedRoot, path) || clientBuilds.some(build => isWithin(build.root, path));
+}
+
+async function readDatabaseUrl(file: string): Promise<string> {
+  const path = await realpath(file).catch(() => undefined);
+  if (inServedRoot(resolve(file)) || (path && inServedRoot(path))) {
+    throw fixtureStartupError(fixtureRefusal('starter_database_url_file_exposed',
+      'The database URL file is inside the static root.', 'Files in the static root can be served over HTTP.',
+      'Pass a private file outside the static root to --database-url-file.'));
+  }
+  const info = path && await stat(path).catch(() => undefined);
+  const url = path && info && info.isFile() && (await readFile(path, 'utf8').catch(() => '')).trim();
+  if (!url) {
+    throw fixtureStartupError(fixtureRefusal('starter_database_url_file_unreadable',
+      'The database URL file is missing, unreadable or empty.', 'The host needs a connection string from the supplied file.',
+      'Pass a readable private file containing the runtime connection string to --database-url-file.'));
+  }
+  const parsed = URL.parse(url);
+  if (parsed?.protocol !== 'postgresql:' && parsed?.protocol !== 'postgres:') {
+    throw fixtureStartupError(fixtureRefusal('starter_runtime_connection_required',
+      'The database URL file does not contain a PostgreSQL URL.', 'The host needs a PostgreSQL runtime connection.',
+      'Correct the runtime connection string in the private file.'));
+  }
+  return url;
 }
 
 async function assertPrivateHostFiles(files: readonly (string | undefined)[]): Promise<void> {
@@ -444,12 +465,6 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   const hostOrigin = hostAdmission.origin;
   const parsedUrl = new URL(request.url ?? '/', hostOrigin);
   if (parsedUrl.origin !== hostOrigin) { sendJson(response, 400, { ok: false, code: 'starter_request_invalid' }); return; }
-  if (parsedUrl.pathname === '/api/health') {
-    if (request.method !== 'GET' && request.method !== 'HEAD') { sendJson(response, 405, { ok: false, code: 'method_not_allowed' }); return; }
-    const ok = await bindings.health?.() ?? false;
-    sendJson(response, ok ? 200 : 503, { ok });
-    return;
-  }
   const customWebhook = providerWebhookRoutes.find(route => route.path === parsedUrl.pathname);
   if (customWebhook) {
     const rawBody = await readWebhookBuffer(request, response);
@@ -507,7 +522,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       ? mode.fixture.selection(request, origin).bindings.authHandlers
       : bindings.authHandlers;
     if (await handleAuthHttpRequest(request, response, url, activeAuthHandlers,
-      { padMs: mode.dataMode === 'fixture' ? 0 : activeConfig.purchase.responseFloorMs, requesterKey: bindings.requesterKey })) return;
+      { padMs: mode.dataMode === 'fixture' ? 0 : activeConfig.purchase.responseFloorMs })) return;
   }
   if (url.pathname.startsWith('/api/actions/')) {
     if (request.method !== 'POST') { sendJson(response, 405, { ok: false, code: 'method_not_allowed' }); return; }
@@ -833,7 +848,7 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       ? (await readFile(publicationPasswordFile, 'utf8').catch(() => { throw new Error('starter_catalogue_publication_password_missing'); })).trim()
       : undefined;
     const connectionString = options.databaseUrlFile === undefined
-      ? runtimeConnectionString(options.databaseUrl) : await readDatabaseUrl(options.databaseUrlFile, inServedRoot);
+      ? runtimeConnectionString(options.databaseUrl) : await readDatabaseUrl(options.databaseUrlFile);
     if (cutover && !connectionString) throw new Error('starter_cutover_database_required');
     if (connectionString) {
       const { composeNativeBindings, loadOwnedTaxQuoteAdapter } = await import('./native-composition.ts');
@@ -855,7 +870,7 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       if (slot?.invoiceProvider !== undefined) slotOptions.invoiceProvider = slot.invoiceProvider;
       bindings = await composeNativeBindings(connectionString, originPolicy, config,
         options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined,
-        publicationPassword, { readinessJobs: true, ...(options.trustedProxy ? { requesterKey: trustedProxyRequester(options.trustedProxy) } : {}), ...slotOptions, ...taxBindingOption });
+        publicationPassword, { readinessJobs: true, ...slotOptions, ...taxBindingOption });
     }
     mode = { dataMode: connectionString ? 'database' : 'preview', ...(cutover ? { cutover } : {}) };
   }
