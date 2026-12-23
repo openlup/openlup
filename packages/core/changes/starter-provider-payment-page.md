@@ -11,7 +11,8 @@ information are linked.
 
 The checkout asks the adapter for a payment method it declares: `card`, then
 `wallet`, then `bank-redirect` for one-time orders. An adapter without one of
-these is refused with `purchase_mode_unavailable` before an order exists.
+these, or with a redirect but no readback, is refused with
+`purchase_mode_unavailable` before an order exists.
 
 If a payment certainly did not start, the order is now cancelled and its stock is
 free, so the same buyer can order again at once.
