@@ -1330,7 +1330,7 @@ for (const locale of store.market.locales) {
       await settle();
       // A refresh that the buyer starts takes over from the automatic one, before or after its answer.
       const press = async () => { section.all().find(node => node.tagName === 'BUTTON' && node.textContent === copy[locale].careRead)!.fire('click'); await settle(); };
-      if (next === 'unread') await press();
+      if (next === 'unread') { await press(); assert.equal(read.calls.length, 2, 'both reads wait'); }
       for (const call of next === 'unread' ? read.calls : []) call.refuse('customer_session_required');
       await settle();
       assert.ok(announced(section).includes(copy[locale].addressNextParcel), next);
@@ -1354,7 +1354,7 @@ for (const locale of store.market.locales) {
     }
   });
 
-  test(`${locale}: a card replacement answers after its subscription leaves the account`, async t => {
+  for (const order of ['before', 'after'] as const) test(`${locale}: a card replacement keeps its answer when its subscription leaves the account ${order} it`, async t => {
     const setup = held(), changed: Record<string, unknown> = {
       'account.read': accountWith([{ ...liveRow, cardBinding: { kind: 'individual', methodId: addressId } }]), 'account.paymentMethodSetup': setup.send };
     install(t, changed);
@@ -1367,11 +1367,33 @@ for (const locale of store.market.locales) {
     await settle();
     assert.ok(formOf(section, copy[locale].save).all().find(node => node.getAttribute('type') === 'submit')!.off, 'the other changes of the card wait');
     changed['account.read'] = accountWith([]);
-    press(copy[locale].careRead);
+    if (order === 'before') press(copy[locale].careRead);
     await settle();
     setup.calls[0]!.answer({ status: 'replaced' });
     await settle();
+    assert.equal(section.all().filter(node => node.tagName === 'P' && node.textContent === (pl ? 'Karta została wymieniona.' : 'Card replaced.')).length, 1);
     assert.ok(announced(section).includes(pl ? 'Karta została wymieniona.' : 'Card replaced.'), section.textContent);
+  });
+
+  test(`${locale}: a change without an effect does not count as a recorded change`, async t => {
+    const { subscriptionPortal } = await import('../client/pages/account.ts');
+    const { readAccountData } = await import('../shared/account-client.ts');
+    for (const outcome of ['noop', 'applied'] as const) {
+      const read = held(), command = held(), changed: Record<string, unknown> = { 'account.read': accountWith([liveRow]), 'subscription.command': command.send };
+      install(t, changed);
+      const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account' }), readAccountData()));
+      await settle();
+      const press = async (label: string) => { section.all().find(node => node.tagName === 'BUTTON' && node.textContent === label)!.fire('click'); await settle(); };
+      await press(copy[locale].carePause);
+      formOf(section, copy[locale].carePause).fire('submit');
+      await settle();
+      changed['account.read'] = read.send;
+      command.calls[0]!.answer({ ...changedCycle, outcome, eventId: outcome === 'noop' ? null : changedCycle.eventId });
+      await settle();
+      read.calls[0]!.refuse('customer_session_required');
+      await settle();
+      assert.equal(section.textContent.includes(copy[locale].notSubmitted), outcome === 'noop', outcome);
+    }
   });
 
   test(`${locale}: an unavailable card replacement does not count as a recorded change`, async t => {

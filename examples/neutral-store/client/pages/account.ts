@@ -188,13 +188,12 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     for (const text of renewalFacts(row, context.locale)) append(evidence, el('p', {}, text));
     const change = cardReplacement(row, context.locale, card.change, next => {
       card.change = next;
-      // A card that no longer offers the replacement still shows its answer.
-      if (next?.message && !(card.present && card.row.cardBinding)) card.message = el('p', { role: 'status' }, next.message);
+      // The answer stays when the subscription leaves the account or no longer offers the replacement.
+      card.message = next?.message ? el('p', { role: 'status' }, next.message) : undefined;
       patchCard(card);
     }, saved => void refresh(undefined, saved));
     if (change) {
       append(evidence, el('p', {}, change.hint));
-      if (change.message) append(evidence, el('p', { role: 'status' }, change.message));
       if (change.link) append(evidence, el('a', { href: change.link.url, target: '_blank', rel: 'noopener noreferrer' }, change.link.text));
       if (change.run) {
         const { run } = change, submit = button(change.label, () => oneAtATime(submit, run));
@@ -287,7 +286,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
         || result.ok && pending.operation === 'subscription.cancelDirect') card.interaction = undefined;
     }
     renderCare(card);
-    if (result.ok || uncertain || result.code === 'starter_subscription_stale') void refresh(undefined, result.ok);
+    if (result.ok || uncertain || result.code === 'starter_subscription_stale') void refresh(undefined, result.ok && !(isRecord(result.value) && result.value.outcome === 'noop'));
     return result;
   }
 
