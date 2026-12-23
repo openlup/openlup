@@ -627,6 +627,40 @@ test('a requester key replacement that is not a function refuses at composition 
     { requesterKey: 'peer' as never }), /OPENLUP_E_STARTER_REQUESTER_KEY_INVALID[\s\S]*Fix: /);
 });
 
+test('an unexpected failure names its operation and code in the log, without the text that can quote a buyer', async t => {
+  const written: string[] = [];
+  t.mock.method(process.stderr, 'write', (chunk: unknown) => { written.push(String(chunk)); return true; });
+  const bindings = pendingBindings();
+  const failures = [Object.assign(new Error('duplicate key: (email)=(buyer@example.test)\n    at buyer@example.test (x.ts:1:1)'), { code: '23505' }),
+    new Error('native_fulfillment_state_invalid'),
+    Object.assign(new Error('changed'), { name: 'X\nforged line buyer@example.test', message: 'private\n    at buyer.ts:1:1' }),
+    new Error('stock_backend_down')];
+  bindings.authenticate = () => Promise.reject(failures.shift()!);
+  const added = 'store.back_in-stock2.join';
+  const server = createApplication(bindings, config, undefined, { dataMode: 'preview' }, [{ name: added, admission: 'public',
+    parseInput: (value: unknown) => value, handler: () => ({ ok: true, value: null }) }]).listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    for (const operation of ['checkout.read', 'checkout.read', 'checkout.read', added]) await new Promise<void>((resolve, reject) => {
+      const outgoing = httpRequest({ host: '127.0.0.1', port: address.port, path: `/api/actions/${operation}?token=private`, method: 'POST',
+        headers: { Host: '127.0.0.1:4319', Origin: 'http://127.0.0.1:4319', 'X-Starter-Request': '1', 'Content-Type': 'application/json',
+          'Idempotency-Key': 'x'.repeat(24) } }, incoming => { incoming.resume(); incoming.on('end', () => {
+          try { assert.equal(incoming.statusCode, 503); resolve(); } catch (error) { reject(error as Error); } }); });
+      outgoing.on('error', reject);
+      outgoing.end('{}');
+    });
+  } finally { server.close(); }
+  const log = written.filter(line => line.startsWith('starter_dependency_unavailable'));
+  assert.equal(log.length, 4);
+  assert.match(log[3]!, /^starter_dependency_unavailable: store\.back_in-stock2\.join, Error, stock_backend_down, at bindings\.test\.ts:\d+\n$/u);
+  assert.match(log[0]!, /^starter_dependency_unavailable: checkout\.read, Error, code 23505, at bindings\.test\.ts:\d+\n$/u);
+  assert.match(log[2]!, /^starter_dependency_unavailable: checkout\.read, Error, at bindings\.test\.ts:\d+\n$/u);
+  assert.match(log[1]!, /^starter_dependency_unavailable: checkout\.read, Error, native_fulfillment_state_invalid, at bindings\.test\.ts:\d+\n$/u);
+  assert.doesNotMatch(written.join(''), /buyer|private/u);
+});
+
 test('a requester key replacement that returns a non-digest answers 503 and logs its code', async t => {
   const written: string[] = [];
   const write = process.stderr.write.bind(process.stderr);
@@ -693,7 +727,7 @@ test('managed dispatch retains the original ordered names and admission', async 
   'operator.returnsList', 'operator.returnInspect', 'operator.returnRecordReceipt', 'operator.returnDecideStock', 'operator.returnIssueRefund',
   'operator.commsHistory', 'operator.commsCopy', 'operator.commsPreview', 'operator.commsOutboxList', 'operator.commsOutboxReplay',
   'operator.privacyListRequests', 'operator.privacyApproveExport', 'operator.privacyExecuteErasure',
-  'operator.settingsRead', 'operator.catalogStockList', 'operator.systemDiagnostics',
+  'operator.settingsRead', 'operator.catalogStockList', 'operator.stockCount', 'operator.systemDiagnostics',
   'review.read', 'review.submit', 'unsubscribe.apply',
   'tracking.read', 'acquisition.submit', 'research.submit', 'partners.submit',
   'ingest.submit', 'application.status', 'offer.validate', 'storefront.catalogue', 'catalogue.demoTarget', 'account.cart',
@@ -1138,11 +1172,12 @@ test('all declared managed wire contracts are enforced', async t => {
     'operator.privacyExecuteErasure': { requestId: reference },
     'operator.settingsRead': {},
     'operator.catalogStockList': {},
+    'operator.stockCount': { sku: 'ONE', quantity: 0 },
     'operator.systemDiagnostics': {},
   };
   const atBinding = operations.filter(name => managedOperations[name].request === null);
   const limits = Object.keys(operationLimits);
-  assert.equal(operations.length, 122);
+  assert.equal(operations.length, 123);
   assert.deepEqual([...Object.keys(samples), ...limits, ...atBinding].sort(), [...operations].sort());
   t.mock.method(console, 'error', () => {});
   for (const operation of operations) {
@@ -1962,7 +1997,7 @@ test('account and catalogue HTTP contracts preserve response bytes and reject ma
   const databaseStamps = ['1997-12-07 13:07:16.5+05:30', '0044-03-15 04:07:02-07:52:58 BC', '12/06/1997 23:37:16.5 PST',
     '07/12/1997 11:37:16.5 +04', 'Sat Dec 06 23:37:16.5 1997 PST', 'Sun 07 Dec 13:07:16.5 1997 IST',
     'Fri 15 Mar 04:07:02 0044 LMT BC', '17.12.2035 00:00:00 UTC', '01/02/2035 05:00:00 +5', '29.02.2024 23:59:59.999999 UTC',
-    '12345-06-01 00:00:00+00', '280000-01-01 00:00:00+00', '294277-01-02 00:59:59+25', '4713-11-24 00:00:00+00 BC', '0001-02-29 12:00:00+00 BC', '0005-02-29 12:00:00+00 BC',
+    '12345-06-01 00:00:00+00', '280000-01-01 00:00:00+00', '294277-01-02 00:59:59+25', '2030-02-04 12:00:00-100:30', '12/06/1997 23:37:16.5 +100:30', '4713-11-24 00:00:00+00 BC', '0001-02-29 12:00:00+00 BC', '0005-02-29 12:00:00+00 BC',
     'infinity', '-infinity'];
   // Shapes PostgreSQL can never emit as timestamptz text: impossible calendar dates and clock values.
   const impossibleStamps = ['2035-13-01 00:00:00+00', '2035-00-00 99:99:99+00', '2035-02-29 00:00:00+00',

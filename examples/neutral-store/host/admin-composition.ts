@@ -9,6 +9,7 @@ import { readRecoveryCase, readRecoveryPage, renewalReview, reviewFor, retryHour
 import { operatorSupport } from './support.ts';
 import type { OperatorInvitationStore } from '@openlup/platform/identity';
 import type { Pool } from 'pg';
+import { createPostgresFulfillmentStockSyncPort, FulfillmentStockReplayConflictError } from '@openlup/platform/fulfillment';
 import { createPostgresStockAvailability, readRenewalStockProtectionPolicy } from '@openlup/platform/inventory';
 import { createPostgresSubscriptionCommandStore, createPostgresStockWaitReads, stockWaitTimeline } from '@openlup/platform/subscriptions';
 import { CommerceOmsConflictError } from '@openlup/platform/commerce';
@@ -935,6 +936,33 @@ export function composeAdminPortalActions(input: {
             ageSeconds: synced ? Math.max(0, Math.floor((now.getTime() - synced.getTime()) / 1000)) : null };
         }) });
       }).catch(() => refused('operator_stock_unavailable'));
+    },
+
+    'operator.stockCount': async (payload, context) => {
+      const actorId = await requireOp(context);
+      if (!actorId) return refused('operator_required');
+      const parsed = operatorSchemas.stockCountInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      const { sku, quantity } = parsed.data, value = { sku, quantity };
+      const requestKey = `operator-stock:${actorId}:${context.commandKey}`, sourceKey = `starter-demo:${context.config.id}`;
+      const { providerRef, staleAfter } = context.config.purchase.stock, countedAt = new Date().toISOString();
+      if (Date.parse(staleAfter) <= Date.parse(countedAt)) return refused('operator_stock_policy_expired');
+      try {
+        const port = createPostgresFulfillmentStockSyncPort(pool, { sourceKey, readLocalInventoryStock: async () => [] });
+        const inventoryClass = (await port.readSkuInventoryClasses([sku])).get(sku) ?? null;
+        if (!inventoryClass) return refused('operator_stock_sku_unknown');
+        // This records an observation. It moves no goods and changes no reservation.
+        await port.recordProviderStockCurrent({ requestKey, snapshot: { providerRef, collectedAt: countedAt, sourceRevision: null,
+          revisionSource: 'collection', quantityKind: 'snapshot', skuRef: sku, totalQuantity: quantity, forSaleQuantity: quantity,
+          reservedOrUnavailableQuantity: 0, syncRunId: `operator:${actorId}` }, inventoryClass, lastSyncedAt: countedAt, staleAfter });
+        return success(value);
+      } catch (error) {
+        if (!(error instanceof FulfillmentStockReplayConflictError)) throw error;
+        // A repeat has a later time, so the database sees another request. It is the same count while that count still stands.
+        const { rows } = await pool.query(`SELECT 1 FROM public.fulfillment_stock_current
+          WHERE source_key=$1 AND sku=$2 AND idempotency_key=$3 AND for_sale_quantity=$4`, [sourceKey, sku, requestKey, quantity]);
+        return rows.length ? success(value, true) : refused('operator_stock_count_superseded');
+      }
     },
 
     'operator.systemDiagnostics': async (payload, context) => {

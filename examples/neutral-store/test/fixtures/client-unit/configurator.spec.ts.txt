@@ -6,6 +6,7 @@ import { createServer, type AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
 import pg from 'pg';
 import { expect, test } from '@playwright/test';
+import { fillBuyer } from '../../browser/buyer.ts';
 import { copy } from '../copy.ts';
 import { configurations } from '../store.config.ts';
 import { routes } from '../../shared/routes.ts';
@@ -85,10 +86,13 @@ for (const differentStorage of [false, true]) {
       await page.getByRole('spinbutton').first().fill(String(config.offer.minUnits));
       await page.getByRole('button', { name: words.addBox, exact: true }).click();
       await page.getByRole('button', { name: words.checkout, exact: true }).click();
-      const quote = page.waitForResponse(response => response.url().endsWith('/api/actions/offer.validate')
-        && response.request().postDataJSON().email === email);
-      await page.getByLabel(words.email, { exact: true }).fill(email);
-      await page.getByLabel(words.email, { exact: true }).blur();
+      // The buyer types the postal code last, so the review that names it holds the complete address.
+      const quote = page.waitForResponse(response => {
+        if (!response.url().endsWith('/api/actions/offer.validate')) return false;
+        const reviewed = response.request().postDataJSON();
+        return reviewed.email === email && Boolean(reviewed.postalCode);
+      });
+      await fillBuyer(page, email);
       await (await quote).finished();
       // The buyer reviews the rendered quote before consenting. The HTTP response can finish first.
       await expect(page.getByRole('complementary', { name: words.boxSummary })).toBeVisible();

@@ -79,10 +79,10 @@ test('native support roster, catalogue administration, replay and operator admis
   const signIn = async (kind: 'operator' | 'customer', email: string) => {
     if (kind === 'operator') {
       await page.goto(routes.admin[operatorLocale]);
-      const request = page.locator('#operator-sign-in form').first();
-      await request.getByLabel(copy[operatorLocale].email, { exact: true }).fill(email);
-      const response = page.waitForResponse(item => item.url().endsWith('/api/actions/auth.operator'));
-      await request.getByRole('button', { name: copy[operatorLocale].operatorRequestSignIn, exact: true }).click();
+      const request = page.getByTestId('operator-otp-auth').locator('form').first();
+      await request.locator('[type=email]').fill(email);
+      const response = page.waitForResponse(item => item.url().endsWith('/api/auth/operator/otp/request'));
+      await request.locator('[type=submit]').click();
       expect((await (await response).json()).ok).toBe(true);
     } else expect((await action('auth.request', { email })).ok).toBe(true);
     let token = '';
@@ -90,46 +90,28 @@ test('native support roster, catalogue administration, replay and operator admis
       try {
         const messages = compose('exec', '-T', '--user', 'node', 'application', 'cat',
           '/application/.context/captured-messages/identity.jsonl').trim().split('\n').map(line => JSON.parse(line));
-        token = messages.filter(message => message.email === email).at(-1)?.token ?? '';
-        return /^[A-Za-z0-9_-]{43}$/.test(token);
+        token = messages.filter(message => message.email === email).at(-1)?.[kind === 'operator' ? 'code' : 'token'] ?? '';
+        return /^(?:\d{6}|[A-Za-z0-9_-]{43})$/.test(token);
       } catch { return false; }
     }).toBe(true);
     if (kind === 'operator') {
-      const redemption = page.locator('#operator-sign-in form').nth(1);
-      await redemption.getByLabel(copy[operatorLocale].operatorToken, { exact: true }).fill(token);
-      const response = page.waitForResponse(item => item.url().endsWith('/api/actions/auth.operator'));
-      await redemption.getByRole('button', { name: copy[operatorLocale].operatorRedeemToken, exact: true }).click();
+      const redemption = page.getByTestId('operator-otp-auth').locator('form').nth(1);
+      await redemption.locator('[inputmode=numeric]').fill(token);
+      const response = page.waitForResponse(item => item.url().endsWith('/api/auth/operator/otp/verify'));
+      await redemption.locator('[type=submit]').click();
       expect((await (await response).json()).ok).toBe(true);
-      expect(await redemption.locator('[name=token]').evaluate(input => (input as HTMLInputElement).value.length === 0)).toBe(true);
+      await expect(page.getByTestId('operator-otp-auth')).toHaveCount(0);
     } else expect((await action('auth.verify', { token })).ok).toBe(true);
   };
   for (const locale of market.locales) {
     await page.goto(routes.admin[locale]);
-    const forms = page.locator('#operator-sign-in form');
-    await expect(forms.first().getByLabel(copy[locale].email, { exact: true })).toBeVisible();
-    const token = forms.nth(1).getByLabel(copy[locale].operatorToken, { exact: true });
-    await expect(token).toHaveAttribute('type', 'password');
-    await expect(token).toHaveAttribute('pattern', '(?:[A-Za-z0-9_]|-){43}');
-    await expect(token).toHaveAttribute('maxlength', '43');
-    for (const [index, name, submit] of [[0, 'email', copy[locale].operatorRequestSignIn],
-      [1, 'token', copy[locale].operatorRedeemToken]] as const) {
-      const form = forms.nth(index);
-      const control = form.locator(`[name=${name}]`);
-      await expect(control).toHaveAttribute('required', '');
-      // Keep production validation. Bypass HTML required only to prove the host refusal.
-      await control.evaluate(input => input.removeAttribute('required'));
-      const response = page.waitForResponse(item => item.url().endsWith('/api/actions/auth.operator'));
-      await form.getByRole('button', { name: submit, exact: true }).click();
-      expect((await (await response).json()).code).toBe('starter_input_invalid');
-      await expect(form.locator('.action-result')).toContainText('starter_input_invalid');
-      await control.evaluate(input => input.setAttribute('required', ''));
-    }
-    await token.fill('x'.repeat(43));
-    const wrong = page.waitForResponse(item => item.url().endsWith('/api/actions/auth.operator'));
-    await forms.nth(1).getByRole('button', { name: copy[locale].operatorRedeemToken, exact: true }).click();
-    expect((await (await wrong).json()).code).toBe('starter_auth_invalid');
-    await expect(forms.nth(1).locator('.action-result')).toContainText('starter_auth_invalid');
+    // One sign-in form is visible; the token form serves only a host without codes, and the tools wait for the session.
+    await expect(page.getByTestId('operator-otp-auth').locator('form')).toHaveCount(1);
+    await expect(page.locator('#operator-sign-in')).toBeHidden();
+    await expect(page.locator('#orders, #product-draft')).toHaveCount(0);
   }
+  for (const [body, code] of [[{ email: '' }, 'starter_input_invalid'], [{ token: '' }, 'starter_input_invalid'],
+    [{ token: 'x'.repeat(43) }, 'starter_auth_invalid']] as const) expect((await action('auth.operator', body)).code).toBe(code);
   const operations = ['operator.customerSearch', 'operator.customer', 'operator.bundles', 'operator.bundle',
     'operator.bundleCommand', 'operator.catalogDrafts'];
   const status = (await action('application.status')).value.bindings;
@@ -325,7 +307,10 @@ test('native support roster, catalogue administration, replay and operator admis
   } });
   expect((await action('operator.catalogDrafts', { action: 'create', draftId: randomUUID(), expectedRevision: 0, payload: {} })).code).toBe('catalog_draft_input_invalid');
   expect((await action('operator.catalogDrafts', { actorRef: principal })).code).toBe('starter_input_invalid');
-  await action('auth.signOut');
+  // The operator page is the only page that offers sign-out to an operator, and the server must end the session.
+  await page.getByRole('button', { name: /^(?:Sign out|Wyloguj się)$/u }).click();
+  await expect(page.getByTestId('operator-otp-auth')).toBeVisible();
+  await expect(page.locator('#orders, #product-draft')).toHaveCount(0);
   for (const operation of operations) expect((await action(operation)).code).toBe('operator_required');
   console.log('operation tally', JSON.stringify({ declared: status.length, bound: status.filter((row: { bound: boolean }) => row.bound).length }));
 });

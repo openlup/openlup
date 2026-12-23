@@ -107,7 +107,7 @@ const amount = (value: unknown): number => {
   return result;
 };
 const refuse = async (): Promise<never> => { throw new Error('starter_paid_mail_method_not_selected'); };
-// A renewal receipt carries the account management link; a one-time receipt carries none.
+// A renewal receipt carries the account management link; a first receipt names only the account page.
 const isRenewalOrder = (metadata: Record<string, unknown>) =>
   metadata.source === 'subscription.renewal' || metadata.cycleSnapshot != null;
 const receiptKind = (metadata: Record<string, unknown>) => isRenewalOrder(metadata) ? 'renewal_receipt' : 'order_paid';
@@ -260,6 +260,8 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
           if (send.totals?.taxLabel != null) body.push(`${taxCopy}: ${send.totals.taxLabel}`);
           if (send.totals) body.push(`${copy.total}: ${send.totals.totalLabel}`);
           if (send.parcelNote) body.push(send.parcelNote);
+          // A plain address without a token or an order number, so a corrected address may still receive this notice.
+          body.push(`${isPolish(locale) ? 'Twoje konto: zaloguj się tym adresem e-mail' : 'Your account: sign in with this e-mail address'}: ${new URL(routes.account[locale], publicOrigin).href}`);
           for (const warning of warnings) body.push(warning);
           bodyText = body.join('\n');
         }

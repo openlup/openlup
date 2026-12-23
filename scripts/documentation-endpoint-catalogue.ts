@@ -138,6 +138,7 @@ operator.subscriptionCancel | Cancel a customer subscription with reason
 operator.subscriptionNextDate | Update a subscription's next billing date
 operator.subscriptionPause | Pause a customer subscription with reason
 operator.subscriptionResume | Resume a paused customer subscription
+operator.stockCount | Record the stock that an operator counted for one SKU
 operator.systemDiagnostics | Read platform health and diagnostic status
 operator.workspaceMetadata | Read workspace capabilities and custom admin actions
 partners.submit | Submit a partner inquiry
