@@ -177,7 +177,7 @@ export const PLATFORM_MODULE_GRAPH = {
   "company-identity/server": { values: ["company-identity"], types: ["company-identity/contracts", "http", "bff"] },
   tax: { contracts: true, values: ["catalog/contracts"], types: [] },
   "market-packs": { values: [], types: [] },
-  lifecycle: { values: ["storefront/registry"], types: [] },
+  lifecycle: { values: ["storefront/registry", "catalog/contracts"], types: [] },
   portability: { values: [], types: [] },
   operations: { contracts: true, values: [], types: [] },
   "operations/server": { values: ["operations", "bff", "tax/contracts"], types: ["http", "data", "operations/contracts"] },
