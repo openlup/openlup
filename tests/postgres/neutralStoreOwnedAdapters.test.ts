@@ -1222,22 +1222,18 @@ it('reviews mixed US lines with separate CA tax, net renewals and no order or pa
   expect(preview).toMatchObject({ quoteAcceptance: null, subtotalMinor: 10264, renewalSchedule: { nextTotalMinor: 5500 } });
   expect(preview).not.toHaveProperty('taxMinor');
   // Tax is asked only for the whole address of the buyer. Any missing part gives the answer without a state.
-  const { taxAdapter } = bindings;
-  const taxed: unknown[] = [];
-  bindings.taxAdapter = { ...taxAdapter, quote: async (request: Parameters<typeof taxAdapter.quote>[0]) => {
-    taxed.push(request.input.destination.address);
-    return taxAdapter.quote(request);
-  } };
+  const taxQuote = vi.spyOn(bindings.taxAdapter, 'quote');
   const { line1: _street, city: _city, postalCode: _postalCode, ...stateOnly } = both;
   for (const partial of [stateOnly, { ...both, line1: undefined }, { ...both, city: ' ' }, { ...both, postalCode: '' }]) {
     const estimate = quotes.public(await quotes.quote(partial, context));
     expect(Object.keys(estimate).sort()).toEqual(Object.keys(preview).sort());
     expect(estimate).toMatchObject({ quoteAcceptance: null, totalMinor: preview.totalMinor, quoteView: preview.quoteView });
   }
-  expect(taxed).toEqual([]);
+  expect(taxQuote).not.toHaveBeenCalled();
   const whole = quotes.public(await quotes.quote({ ...both, line1: '203 Market St' }, context));
   expect(whole).toMatchObject({ totalMinor: original.projection.totalMinor, quoteAcceptance: expect.any(String) });
-  expect(taxed).toEqual([{ line1: '203 Market St', city: 'San Francisco', subdivisionCode: 'CA', postalCode: '94105', countryCode: 'US' }]);
+  expect(taxQuote.mock.calls).toMatchObject([[{ input: { destination: { address: {
+    line1: '203 Market St', city: 'San Francisco', subdivisionCode: 'CA', postalCode: '94105', countryCode: 'US' } } } }]]);
   await expect(quotes.quote({ ...payload, cart: { ...payload.cart, lines: [renew, { ...once, lineKey: 'renew' }] } }, context))
     .rejects.toThrow('cart_invalid');
   bindings.taxAdapter = { ...bindings.taxAdapter, quote: async () => ({ kind: 'unavailable', code: 'tax_adapter_unavailable', effect: 'none' }) };
