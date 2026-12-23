@@ -356,8 +356,6 @@ it("requires a qualified one-time provider payment and a consistent result befor
   } finally { await f.owner.query("DELETE FROM public.payment_capture_time_test_qualification WHERE singleton"); }
 });
 
-// Persist a reviewed gross selection through the native draft and provider ports.
-// This does not enable provider checkout for selections in the starter.
 it("admits a qualified provider test payment for a reviewed discount code, never an unqualified or refunded one", async () => {
   const row = await promotion(f.owner, v2("example:code", await fromYesterday(f.owner)));
   const { id, ...order } = await purchaseDraft(f, { discount: row.id, reviewedCode: "SAVE24" });
@@ -377,6 +375,8 @@ it("admits a qualified provider test payment for a reviewed discount code, never
   } finally { await f.owner.query("DELETE FROM public.payment_capture_time_test_qualification"); }
 });
 
+// Persist a reviewed gross selection through the native draft and provider ports.
+// This does not enable provider checkout for selections in the starter.
 async function withRefundPurchase(selection: boolean, work: (fixture: {
   orderId: string;
   intent: string;
@@ -1439,11 +1439,11 @@ it.each([
     expect((await assertReadyOrder(reader,orders)).evidence.priceMismatchCount).toBe(0);
     await verifyDraftCompaction(id,orders,claimRefusal);
     // Rebuild every record that hashes the frozen draft, so that only the named fact is wrong.
-    const rebuild = async (db: PoolClient, contextPatch: Record<string,unknown>, code = "SAVE10", signed = true) => {
+    const rebuild = async (db: PoolClient, contextPatch: Record<string,unknown>, discountPatch: Record<string,unknown> = {}, reviewed?: string | null) => {
       const context = { ...quote.context,...contextPatch };
       delete context.promotionAcceptanceDigest;
-      if (signed) context.promotionAcceptanceDigest = digest(canonicalCatalogDraftJson(["promotion-acceptance.v1",submit,context]));
-      await replaceSnapshot(db,id,["discounts"],[{ ...draft.discounts[0],code }]);
+      if (reviewed !== null) context.promotionAcceptanceDigest = reviewed ?? digest(canonicalCatalogDraftJson(["promotion-acceptance.v1",submit,context]));
+      await replaceSnapshot(db,id,["discounts"],[{ ...draft.discounts[0],...discountPatch }]);
       await replaceSnapshot(db,id,["context"],context);
       await db.query(`UPDATE public.commerce_order_items SET promotion_allocation_fingerprint=encode(sha256(convert_to(
         (SELECT (metadata->'orderDraftSnapshot')::text FROM public.commerce_orders WHERE id=$1)||'|effective-line-allocation.v1','UTF8')),'hex')
@@ -1454,21 +1454,18 @@ it.each([
       await db.query("SET LOCAL ROLE openlup_catalog_publication");
       await assertReadyOrder(db,orders);
     },starter.owner);
-    for (const [label,patch,code] of [
+    for (const [label,patch,discount] of [
       ["another code",{ promoCodes:["OTHER"] }], ["a second code",{ promoCodes:["SAVE10","OTHER"] }], ["no code",{ promoCodes:[] }],
-      ["another discount",{},"OTHER"], ["no reviewed definition",{ promotionDigest:"unknown" }],
+      ["another discount",{},{ code:"OTHER" }], ["a shipping discount",{},{ appliesTo:"shipping" }], ["no reviewed definition",{ promotionDigest:"unknown" }],
       ["the first policy pair",{ pricingPolicy:{ offerPolicyVersion:"commerce.offer-policy.v1",promotionEngineVersion:"promotion-engine.v1" } }],
-    ] as [string,Record<string,unknown>,string?][]) await edit(async db => {
-      await rebuild(db,patch,code);
+    ] as [string,Record<string,unknown>,Record<string,unknown>?][]) await edit(async db => {
+      await rebuild(db,patch,discount);
       await db.query("SET LOCAL ROLE openlup_catalog_publication");
       await expect(readiness(db),label).rejects.toMatchObject({ code:"55000",message:claimRefusal });
     },starter.owner);
     // An order frozen before the host recorded its review, and a review of other facts.
-    await edit(async db => { await rebuild(db,{},"SAVE10",false); await evaluateEdited(db,claimRefusal); },starter.owner);
-    await edit(async db => {
-      await replaceSnapshot(db,id,["context","promotionAcceptanceDigest"],"0".repeat(64));
-      await evaluateEdited(db,claimRefusal);
-    },starter.owner);
+    await edit(async db => { await rebuild(db,{},{},null); await evaluateEdited(db,claimRefusal); },starter.owner);
+    await edit(async db => { await rebuild(db,{},{},"0".repeat(64)); await evaluateEdited(db,claimRefusal); },starter.owner);
     for (const field of ["submitDigest","acceptanceTokenDigest"]) await edit(async db => {
       await db.query("SET LOCAL session_replication_role='replica'");
       await db.query(`UPDATE public.commerce_orders SET metadata=jsonb_set(metadata,ARRAY['catalogAdmissionSubmit',$2],to_jsonb(repeat('a',64)))
