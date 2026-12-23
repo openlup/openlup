@@ -8,7 +8,7 @@ const REPOSITORY = "openlup/openlup";
 const INPUTS = `https://raw.githubusercontent.com/${REPOSITORY}/main/examples/neutral-store/release-inputs`;
 const REGISTRY = "https://registry.npmjs.org/@openlup/core";
 const RELEASE = /^(\d+)\.(\d+)\.(\d+)$/;
-// `create` first shipped after 1.17.0, so an older release is created by a newer command through --release.
+// `create` first shipped after 1.17.1, so an older release is created by a newer command through --release.
 const OLDER_RELEASES_TO_TRY = 5;
 
 async function download(url, fetchImpl) {

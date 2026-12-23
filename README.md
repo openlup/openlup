@@ -94,7 +94,7 @@ payments and captured email. It is not ready to sell. A live store needs your ow
 hosting, database, payment, email and legal setup. Read the
 [current limits](packages/core/docs/guide/reference/limits.md) and the
 [production checklist](packages/core/docs/guide/how-to/operate/production-checklist.md) first.
-Do not assemble the store from the packages. In a release after 1.17.0, one
+Do not assemble the store from the packages. In a release after 1.17.1, one
 command creates it:
 
 ```sh
@@ -104,7 +104,7 @@ npx @openlup/platform create my-store
 It prints how to start the store and the addresses of the shop, the customer
 panel and the operator panel. Then
 [make it yours](packages/core/docs/guide/how-to/build/customize-the-starter.md).
-Up to 1.17.0, use the script below. The demo store has its own lock and release
+Up to 1.17.1, use the script below. The demo store has its own lock and release
 schedule.
 
 <details>
