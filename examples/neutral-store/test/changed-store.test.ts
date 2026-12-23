@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { configurations } from '../owned/store.config.ts';
+import { taxQuoteAdapter } from '../owned/tax-adapter.ts';
 import { demoConfigurations, demoStorefrontProof } from './fixtures/demo-store.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -18,6 +19,11 @@ test('the demo store fixture matches the shipped configuration and proof file', 
   assert.deepEqual(demoStorefrontProof, JSON.parse(await readFile(resolve(root, 'owned/storefront-proof.json'), 'utf8')));
 });
 
+test('the shipped store mounts no tax adapter', () => {
+  assert.equal(taxQuoteAdapter, undefined);
+});
+
+// This store has no installed packages, so tests that need them skip here; they run in the packed store.
 test('a store with its own brand, US prices and products passes its suite without a managed edit', { timeout: 600_000 }, async t => {
   const scratch = resolve(root, '.context/changed-store-');
   await mkdir(dirname(scratch), { recursive: true });
