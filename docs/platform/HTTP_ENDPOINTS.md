@@ -246,7 +246,7 @@ Use POST for the starter paths below. The general admission class comes from the
 | `/api/actions/ingest.submit` | Order import placeholder | operator | Declared refusal | [source](../../examples/neutral-store/host/bindings.ts) |
 | `/api/actions/application.status` | Report selected host mode and action bindings | public | Host built-in · Fixture | [source](../../examples/neutral-store/host/server.ts) |
 | `/api/actions/offer.validate` | Validate a cart and quote an offer | public | Preview estimate or composed quote handler · Fixture | [source](../../examples/neutral-store/host/purchase-composition.ts) |
-| `/api/actions/storefront.catalogue` | Read the starter storefront catalogue | public | PostgreSQL binding | [source](../../examples/neutral-store/host/native-composition.ts) |
+| `/api/actions/storefront.catalogue` | Read the starter storefront catalogue | public | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/native-composition.ts) |
 | `/api/actions/catalogue.demoTarget` | Check the database's demonstration marker | public | Catalogue publication connection | [source](../../examples/neutral-store/host/operator-composition.ts) |
 | `/api/actions/account.cart` | Read or replace the signed-in customer’s saved selection | customer | Native host with a cart pool and savedCartDays enabled | [source](../../examples/neutral-store/host/native-composition.ts) |
 
