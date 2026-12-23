@@ -22,7 +22,7 @@ function webpSize(bytes: Buffer): [number, number] | undefined {
   return kind === "VP8 " ? [bytes.readUInt16LE(26) & 0x3fff, bytes.readUInt16LE(28) & 0x3fff] : undefined;
 }
 
-/** The largest declared picture: a file may also hold tiles, an alpha plane or a thumbnail. */
+/** The declared picture with the longest side: a file may also hold tiles, an alpha plane or a thumbnail. */
 function avifSize(bytes: Buffer): [number, number] | undefined {
   let at = 0;
   while (at + 8 <= bytes.length) {
@@ -30,12 +30,12 @@ function avifSize(bytes: Buffer): [number, number] | undefined {
     if (size < 8) return undefined;
     if (bytes.toString("latin1", at + 4, at + 8) === "meta") {
       const meta = bytes.subarray(at, at + size);
-      let largest: [number, number] | undefined;
+      let longest: [number, number] | undefined;
       for (let box = meta.indexOf("ispe"); box !== -1 && box + 16 <= meta.length; box = meta.indexOf("ispe", box + 4)) {
         const found: [number, number] = [meta.readUInt32BE(box + 8), meta.readUInt32BE(box + 12)];
-        if (!largest || found[0] * found[1] > largest[0] * largest[1]) largest = found;
+        if (!longest || Math.max(...found) > Math.max(...longest)) longest = found;
       }
-      return largest;
+      return longest;
     }
     at += size;
   }

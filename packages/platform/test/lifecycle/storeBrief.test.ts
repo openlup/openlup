@@ -336,6 +336,9 @@ describe("checkStoreBrief refuses", () => {
     expect(await image(png(6001, 10))).toEqual(["brief_image_invalid"]);
     expect(await image(Buffer.concat([png(1200, 600), Buffer.alloc(5_000_000 - 40)]))).toEqual([]);
     expect(await image(avif([160, 90], [7000, 900]))).toEqual(["brief_image_invalid"]);
+    // The long side counts, also next to a declared size with a larger area.
+    for (const long of [[7000, 100], [100, 7000]] as [number, number][])
+      for (const sizes of [[long, [1000, 1000]], [[1000, 1000], long]] as [number, number][][]) expect(await image(avif(...sizes))).toEqual(["brief_image_invalid"]);
     expect(await image(Buffer.alloc(5_000_001))).toEqual(["brief_file_refused"]);
     const linked = await check({ ...brief(), brand: { ...brief().brand, hero: { ...brief().brand.hero, image: "linked/hero.png" } } }, {}, folder => symlink(join(folder, "images"), join(folder, "linked")));
     expect(spots(linked)).toEqual([["brief_file_refused", "brief.json", null, null, "/brand/hero/image"]]);
