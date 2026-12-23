@@ -216,6 +216,8 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
       ['Error', 'page.reload: Protocol error (Page.reload): Not attached to an active page', 'page.reload: Protocol error (Page.reload): Not attached to an active page'],
       ['TimeoutError', 'locator.click: Timeout 30000ms exceeded.', 'locator.click: Timeout exceeded'],
       ['TimeoutError', 'page.waitForEvent: Timeout 10000ms exceeded while waiting for event "console"', 'page.waitForEvent: Timeout exceeded'],
+      ...['browser.newPage', 'browser.close', 'page.close', 'locator.click'].map(call =>
+        ['Error', `${call}: Target page, context or browser has been closed`, `${call}: Target page, context or browser has been closed`] as const),
       ['Error', 'page.goto: net::ERR_EXAMPLE_VALUE', `page.goto. ${withheld}`],
       ['Error', 'page.goto: net::ERR_ABORTED_EXAMPLE', `page.goto. ${withheld}`],
       ['Error', 'page.goto: Timeout 4815ms exceeded_example', `page.goto. ${withheld}`],

@@ -373,6 +373,8 @@ export const scaffoldBrowserTitles = [
 
 const livePreviewSpec = 'browser/dev-loop.proof.ts';
 const livePreviewTitle = 'scaffold preview serves live owned checkout with the fixture label';
+// The preview check makes these calls too. The lists above belong to the reports of the other browser checks.
+const previewCalls = new Set(['browserType.launch', 'browser.newPage', 'browser.close', 'page.close', 'page.waitForEvent']);
 const knownBrowserReasons = new Set(['net::ERR_ABORTED', 'net::ERR_CONNECTION_REFUSED', 'net::ERR_CONNECTION_RESET', 'net::ERR_EMPTY_RESPONSE',
   'net::ERR_FAILED', 'net::ERR_INSUFFICIENT_RESOURCES', 'net::ERR_NETWORK_CHANGED', 'net::ERR_TIMED_OUT',
   'Protocol error (Page.navigate): Not attached to an active page', 'Protocol error (Page.reload): Not attached to an active page',
@@ -389,7 +391,7 @@ function livePreviewReason(firstLine, field, spec) {
   const classification = classifyTestFailure({ error: { message: firstLine } });
   if (classification.startsWith('expect.') && classification !== 'expect.other') return `${classification} failed`;
   const [, receiver, action, rest = ''] = /^([a-z][A-Za-z]*)\.([a-z][A-Za-z]*): (.*)$/u.exec(firstLine) ?? [];
-  const call = (knownReceivers.has(receiver) && knownActions.has(action)) || ['page.waitForEvent', 'browserType.launch'].includes(`${receiver}.${action}`)
+  const call = (knownReceivers.has(receiver) && knownActions.has(action)) || previewCalls.has(`${receiver}.${action}`)
     ? `${receiver}.${action}` : undefined;
   const reason = /^Timeout \d+ms exceeded(?:\.| while waiting |$)/u.test(rest) ? 'Timeout exceeded'
     : [...knownBrowserReasons].find(known => rest === known || [' at ', '; maybe frame was detached?'].some(next => rest.startsWith(known + next)));
