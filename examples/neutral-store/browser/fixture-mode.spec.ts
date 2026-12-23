@@ -1732,7 +1732,7 @@ test.describe(() => {
           await form.getByLabel(managed ? 'Street and building' : 'Street address').fill('Main Street 2');
           await form.getByLabel('Postal code').fill('00-001');
           await form.getByLabel('City').fill('Example City');
-          await form.getByLabel('Phone').fill('+999123456789');
+          await form.getByLabel('Phone').fill('+12025550143');
           const save = form.getByRole('button', { name: managed ? 'Save' : 'Save address', exact: true });
           await save.click();
           const retryAddress = card.getByRole('button', { name: managed ? /Try again — Change subscription destination/ : 'Retry pending action — Update delivery address' });
@@ -2592,6 +2592,37 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await drawer.getByTestId('oms-note-form').locator('input[type="text"]').fill('Confirmed courier pickup');
   await drawer.getByTestId('oms-note-form').getByRole('button', { name: 'Save note' }).click();
   await expect(drawer.getByTestId('oms-timeline')).toContainText('Internal: Confirmed courier pickup');
+  const refundForm = drawer.getByTestId('refund-form');
+  await expect(refundForm.getByTestId('refund-amount')).toBeVisible();
+  const refundAmount = (await refundForm.getByTestId('refund-amount').locator('strong').innerText()).trim();
+  const sendRefund = refundForm.getByRole('button', { name: 'Refund', exact: true });
+  await expect(sendRefund).toBeDisabled();
+  await refundForm.getByRole('textbox', { name: 'Reason' }).fill('Damaged in transit');
+  await refundForm.getByRole('checkbox', { name: 'I confirm the refund of ' + refundAmount }).check();
+  const refundKeys: (string | undefined)[] = [];
+  await page.route('**/api/actions/operator.refundOrder', async route => {
+    refundKeys.push(route.request().headers()['idempotency-key']);
+    if (refundKeys.length === 1) return route.abort();
+    const { orderRef, amountMinor } = route.request().postDataJSON() as { orderRef: string; amountMinor: number };
+    await route.fulfill({ json: { ok: true, value: { orderId: orderRef, status: 'settled', amountMinor, currency: 'EUR' } } });
+  });
+  // After the refund the store reports an order whose tax needs the reviewed procedure.
+  await sendRefund.click();
+  await expect(refundForm.getByTestId('refund-status')).toContainText('will not be sent twice');
+  await stubFirst(page, '**/api/actions/operator.refundPreview', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    Object.assign(json.value, { blocked: 'tax_items', offer: null });
+    await route.fulfill({ response, json });
+  });
+  await refundForm.getByRole('button', { name: 'Repeat the same request' }).click();
+  await expect(refundForm).toHaveAttribute('data-refund-blocked', 'tax_items');
+  await expect(refundForm.getByTestId('refund-status')).toContainText('Refund completed');
+  await expect(refundForm).toContainText('reconcileStripeOrderRefund');
+  await expect(refundForm.getByRole('button')).toHaveCount(0);
+  expect(refundKeys).toHaveLength(2);
+  expect(refundKeys[0]).toBeTruthy();
+  expect(refundKeys[1]).toBe(refundKeys[0]);
   const evidence = drawer.getByTestId('oms-evidence');
   await expect(evidence).toContainText('PAIR · set #1 — 1 × A — Every 28 days');
   await expect(evidence).toContainText('PAIR · set #1 — 1 × B — Every 28 days');
@@ -2905,7 +2936,7 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await page.getByTestId('admin-tab-diagnostics').click();
   const access = page.getByTestId('admin-diagnostics-view');
   await expect(access).toContainText('Invitations · yes / Access removal · yes');
-  await expect(access).toContainText('Renewal retry · yes / Refund settlement · yes');
+  await expect(access).toContainText('Renewal retry · yes / Live return refunds · yes');
   await expect(access).toContainText('Verify access in the PostgreSQL store.');
   const principal = checkedPrincipals[0]!;
   await expect(access).toContainText(principal);
@@ -3005,7 +3036,7 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
     const view = page.getByTestId(viewId);
     await expect(view).toBeVisible();
     if (tab === 'returns') {
-      await expect(view).toContainText('Refund settlement is not connected');
+      await expect(view).not.toContainText('Refund settlement is not connected');
       await expect(view.getByRole('button', { name: /Issue refund|Request remaining order refund/ })).toHaveCount(0);
     }
     if (tab === 'settings') {
@@ -3026,7 +3057,7 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
       await expect(view).toContainText('Failed renewals');
       await expect(view).toContainText('Scripted fixture · Order notes: yes · Email correction: yes');
       await expect(view).toContainText('Invitations · no / Access removal · no');
-      await expect(view).toContainText('Renewal retry · no / Refund settlement · no');
+      await expect(view).toContainText('Renewal retry · no / Live return refunds · no');
       // Workspace metadata came from a different administrator than the current session.
       await stubFirst(page, '**/api/actions/operator.workspaceMetadata', async route => {
         const response = await route.fetch();

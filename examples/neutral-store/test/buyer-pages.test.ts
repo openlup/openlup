@@ -4,6 +4,7 @@ import { configurations } from '../owned/store.config.ts';
 import { copy } from '../owned/copy.ts';
 import { fragments } from '../owned/fragments.ts';
 import { assertConfig, type StoreConfig } from '../shared/config.ts';
+import { paymentConfirmingCopy } from '../shared/limits.ts';
 import { localTime, type Locale } from '../shared/locales.ts';
 import { purchaseLabel } from '../shared/offer.ts';
 import { minimumCart } from '../shared/subscription-offer.ts';
@@ -476,6 +477,23 @@ test('a refusal keeps its codes on buyer pages without diagnostics', async t => 
   const issues = issuesView(context, [{ path: 'lines.0', code: 'cart_duplicate_sku', message: 'Combine the lines.' }]) as unknown as FakeNode;
   assert.match(issues.textContent, /cart_duplicate_sku\s+Combine the lines\./u);
   assert.doesNotMatch(issues.textContent, /path|lines\.0/u);
+});
+
+for (const locale of store.market.locales) test(`${locale}: a captured payment whose order does not read paid yet says that it is being confirmed, also after the last reading`, async t => {
+  install(t, { 'checkout.payment': { orderRef, attemptRef, state: 'captured', methodKey: 'primary', paymentBlocked: true, canTokenPay: false, continuationAvailable: false, canInlineRetry: false } });
+  const loop: Array<() => void> = [], disposers: Array<() => void> = [];
+  (window as unknown as { setTimeout: unknown }).setTimeout = (run: () => void) => loop.push(run);
+  const { completionPage } = await import('../client/pages/checkout.ts');
+  const page = show(completionPage(pageContext({ config: store, locale, key: 'completion', onDispose: run => { disposers.push(run); } })));
+  await settle();
+  let readings = 0;
+  for (; loop.length > 0; readings++) { loop.shift()!(); await settle(); }
+  assert.equal(readings, 60);
+  assert.ok(page.textContent.includes(paymentConfirmingCopy[locale]));
+  assert.match(page.textContent, (locale as string) === 'pl' ? /Potwierdzamy.*e-mailem/u : /being confirmed.*by e-mail/u);
+  assert.ok(!page.textContent.includes(copy[locale].recoveryUnavailable));
+  assert.equal(page.all().filter(node => node.tagName === 'FORM').length, 0);
+  for (const dispose of disposers) dispose();
 });
 
 /** Every read stays unanswered from here; a payment is still answered. */

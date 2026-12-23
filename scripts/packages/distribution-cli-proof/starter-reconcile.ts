@@ -56,6 +56,9 @@ export const starterOptionalOwnedFiles: ReadonlySet<string> = new Set([
   "owned/operation-types.ts",
 ]);
 
+/** The new `owned/store.config.ts`, `owned/market.config.ts` and `owned/copy.ts` import these files, so they move with them. */
+export const starterBriefFiles = ["owned/brief.ts", "owned/brief-store.ts", "public/media/product.svg"];
+
 export const starterSettingsHost = "owned/settings-host.ts";
 export const starterStoreConfig = "owned/store.config.ts";
 
@@ -245,6 +248,12 @@ const legacyStarterPhysical = /\{ netWeightG: (\d+), unitGtin: '([0-9]+)', issue
 const settingsHeading = "\n## Change a business setting\n";
 export const starterAgentGuide = "AGENTS.md";
 
+/** Adds the brief files that a store does not have yet. */
+export function addStarterBriefFiles(app: string, target: string): void {
+  for (const file of starterBriefFiles)
+    if (existsSync(join(target, file)) && !existsSync(join(app, file))) writeFileSync(join(app, file), readFileSync(join(target, file)));
+}
+
 export function migrateStarterPhysical(app: string, target: string, pristine: boolean): Buffer {
   const path = join(app, starterStoreConfig);
   const previous = readFileSync(path, "utf8");
@@ -252,6 +261,7 @@ export function migrateStarterPhysical(app: string, target: string, pristine: bo
     (_, grams, gtin, issuer) => `{ netContent: { dimension: 'mass', unit: 'openlup:g', unscaled: '${grams}', scale: 0 }, primaryUnitIdentifier: { scheme: 'gs1:gtin', issuer: '${issuer}', value: '${gtin}' } }`);
   assert(next !== previous && !/\bnetWeightG:/u.test(next), "starter_physical_upgrade_manual_reconciliation_required");
   const bytes = Buffer.from(next);
+  if (pristine) addStarterBriefFiles(app, target);
   writeFileSync(path, bytes);
   return bytes;
 }
@@ -260,6 +270,12 @@ export function includeSettingsHost(app: string, target: string, to: ReturnType<
   if (!existsSync(join(target, starterSettingsHost))) return;
   if (existsSync(join(app, starterSettingsHost))) delete to.files[starterSettingsHost];
   else to.files[starterSettingsHost] = readFileSync(join(target, starterSettingsHost), "utf8");
+}
+
+/** The documented move of a store that the local installer created. */
+export function nameStarterMode(config: string): string {
+  return config.includes(", demoOnly: true }")
+    ? config.replaceAll(", demoOnly: true }", " }").replaceAll(/^( *)(id: '[a-z0-9-]+',)$/gmu, "$1$2\n$1mode: 'demo',") : config;
 }
 
 /** Packaged pristine-file migrations, before the proof adds its owned customizations. */
@@ -303,7 +319,7 @@ export function migrateStarterOwned(app: string, target: string, from: ReturnTyp
     stage(created, readFileSync(join(target, created), "utf8"));
     // The exact store.config.ts replacement includes the checkout recovery reminder schedule.
     for (const path of ["AGENTS.md", "owned/renewal.config.ts", "owned/store.config.ts", "owned/acquisition-policy.ts",
-      "owned/copy.ts", "owned/editor-copy.ts", "owned/quote-copy.ts", "owned/quote-shipping.ts", "owned/renewal-copy.ts", "owned/demo-seed.ts"]) {
+      "owned/copy.ts", "owned/editor-copy.ts", "owned/quote-copy.ts", "owned/quote-shipping.ts", "owned/renewal-copy.ts", "owned/demo-seed.ts", ...starterBriefFiles]) {
       writeFileSync(join(app, path), readFileSync(join(target, path)));
     }
     // Check the extraction inventory independently of the replacement list.
@@ -327,6 +343,13 @@ export function migrateStarterOwned(app: string, target: string, from: ReturnTyp
     if (!stageOwned) includeSettingsHost(app, target, to);
     else if (!existsSync(join(app, starterSettingsHost)))
       stageOwned(starterSettingsHost, readFileSync(join(target, starterSettingsHost), "utf8"));
+  }
+  // The mode is optional for an earlier store. Only the pristine proof, whose database comes from the installer, opts in.
+  const config = join(app, starterStoreConfig);
+  if (pristine && to.version !== from.version && existsSync(config) && existsSync(join(target, starterStoreConfig))
+    && /^\s*mode: 'demo',$/mu.test(readFileSync(join(target, starterStoreConfig), "utf8"))) {
+    const previous = readFileSync(config, "utf8"), next = nameStarterMode(previous);
+    if (previous !== next) stage(starterStoreConfig, next, previous);
   }
   if (to.version === "1.1.0" && ["0.43.0", "1.0.0"].includes(from.version))
     writeFileSync(join(app, "owned/renewal.config.ts"), readFileSync(join(target, "owned/renewal.config.ts")));

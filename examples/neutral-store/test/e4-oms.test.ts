@@ -36,17 +36,17 @@ async function savedAddress(config: ActionContext['config'], input: object) {
 
 test('the demo address format normalizes a saved address and refuses other formats', () => {
   const schema = createCustomerSavedAddressRequestSchemas(demoSavedAddressValidation('ZZ')).customerAddressUpsertRequestSchema;
-  const input = { ...address, idempotencyKey: context.commandKey, postalCode: ' ab 1234 ', contactPhone: '1234 5678' };
-  assert.deepEqual(schema.safeParse(input), { success: true, data: { ...input, country: 'ZZ', postalCode: 'AB1234',
-    contactPhone: '+99912345678', recipientName: null, companyName: null, taxId: null } });
-  assert.equal(schema.safeParse({ ...input, contactPhone: '+99912345678' }).success, true);
-  for (const invalid of [{ postalCode: '12345' }, { contactPhone: '500100100' }]) assert.equal(schema.safeParse({ ...input, ...invalid }).success, false);
+  const input = { ...address, idempotencyKey: context.commandKey, postalCode: ' 10001 1234 ', contactPhone: '(202) 555-0143' };
+  assert.deepEqual(schema.safeParse(input), { success: true, data: { ...input, country: 'ZZ', postalCode: '10001-1234',
+    contactPhone: '+12025550143', recipientName: null, companyName: null, taxId: null } });
+  assert.equal(schema.safeParse({ ...input, contactPhone: '+12025550143' }).success, true);
+  for (const invalid of [{ postalCode: 'AB1234' }, { postalCode: '1234' }, { contactPhone: '555000111' }]) assert.equal(schema.safeParse({ ...input, ...invalid }).success, false);
 });
 
 for (const config of Object.values(configurations)) {
   test(`${config.id}: a saved address reaches storage only in the format of the owned policy`, async () => {
     const schema = createCustomerSavedAddressRequestSchemas(savedAddressValidation(config.market.country)).customerAddressUpsertRequestSchema;
-    const postalCodes = [' ab 1234 ', '12345', '00-950', 'SW1A 1AA', '1234 AB'], phones = ['1234 5678', '500100100', '2025550143', '+12025550143'];
+    const postalCodes = [' ab 1234 ', ' 10001 1234 ', '12345', '00-950', 'SW1A 1AA', '1234 AB'], phones = ['1234 5678', '500100100', '(202) 555-0143', '+12025550143'];
     for (const postalCode of [...postalCodes, '', ' ', '\u2603']) for (const contactPhone of [...phones, '\u2603']) {
       const input = { ...address, postalCode, contactPhone };
       const accepted = schema.safeParse({ ...input, idempotencyKey: context.commandKey }).success;

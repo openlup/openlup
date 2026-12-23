@@ -36,6 +36,7 @@ import {
   renderMaturityTable,
   renderSymbolMaturity,
 } from "./documentation-maturity.ts";
+import { readManagedSqlRefusals, renderManagedSqlRefusals } from "./documentation-managed-sql-refusals.ts";
 import {
   markdownTable,
   publishedPackages,
@@ -110,6 +111,7 @@ export function renderGeneratedRegion(name: string, repositoryRoot: string, core
     const rows = readCompatibilityPolicies(repositoryRoot, path);
     return `${markdownTable(["Maturity", "Compatibility policy"], rows)}\n${link(path, "Compatibility policy mapping")}\n`;
   }
+  if (name === "refusal-codes-managed-sql") return renderManagedSqlRefusals(readManagedSqlRefusals(repositoryRoot));
   if (name === "refusal-codes" || name === "refusal-codes-open") {
     const types = collectRefusalTypes(repositoryRoot);
     if (name === "refusal-codes-open") {

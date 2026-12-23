@@ -38,7 +38,7 @@ import { clientBuildHeader } from '../host/client-builds.ts';
 import { checkoutScopeHeader } from '../shared/api.ts';
 import { purchaseRecordKey } from '../client/purchase.ts';
 import { sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
-import { checkoutStateCopy } from '../shared/limits.ts';
+import { checkoutStateCopy, paymentConfirmingCopy } from '../shared/limits.ts';
 import { publicationWire } from '../shared/operator-catalogue-operation-schemas.ts';
 import { isOperationValue, type TypedOperation } from '../shared/operation-types.ts';
 import { fillBuyer } from './buyer.ts';
@@ -48,12 +48,14 @@ test('a discounted first-subscription purchase settled through the sandbox', asy
   await page.getByRole('spinbutton').first().fill('1');
   await page.getByLabel(copy[market.defaultLocale].purchaseMode, { exact: true }).selectOption('subscription');
   await page.getByRole('button', { name: copy[market.defaultLocale].addBox, exact: true }).click();
+  await expect(page.locator('[data-first-order-discount]')).toHaveText(/first subscription only|pierwszej subskrypcji/);
   await page.getByRole('button', { name: copy[market.defaultLocale].checkout, exact: true }).click();
   await fillBuyer(page);
   await page.getByLabel(copy[market.defaultLocale].email, { exact: true }).fill(`acquisition-${crypto.randomUUID()}@example.test`);
   await page.getByLabel(copy[market.defaultLocale].email, { exact: true }).blur();
   await expect(page.locator('main')).toContainText(`${quoteCopy[market.defaultLocale].second}:`);
   await expect(page.locator('.summary')).toBeVisible();
+  await expect(page.locator('[data-first-order-discount]')).toHaveText(/first subscription only|pierwszej subskrypcji/);
   const consent = page.locator('input[name="termsAccepted"]');
   await expect(consent).not.toBeChecked();
   await consent.check();
@@ -724,6 +726,18 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     const owned = Boolean(readClientUnit());
     await expect(detail).toContainText(large);
     if (owned) await expect(recurringPrice).toHaveText(money.format(6170 / 100));
+    // An installed product has no draft, so only the price list reaches its price.
+    const listed = second.locator('#prices'), installed = config.offer.products[0]!;
+    await button(listed, /Show products|Pokaż produkty/u).click();
+    await button(listed, /Change price|Zmień cenę/u).filter({ hasText: installed.sku }).click();
+    const installedPrice = listed.locator(`[data-price-review="${installed.sku}"]`);
+    await expect(installedPrice).toContainText(new RegExp(`(Current price|Obecna cena) ${installed.unitPrice.amountMinor}\\b`, 'u'));
+    await installedPrice.locator('[name=unitPriceMinor]').fill(String(installed.unitPrice.amountMinor + 100));
+    await button(installedPrice, /Preview price change|Sprawdź zmianę ceny/u).click();
+    await expect(button(installedPrice, /Confirm price change|Zatwierdź zmianę ceny/u)).toBeVisible();
+    await expect(installedPrice).toContainText(/New one-time purchases and new subscriptions|Nowe zakupy jednorazowe i nowe subskrypcje/u);
+    await button(installedPrice, /Back to products|Wróć do produktów/u).click();
+    await expect(button(listed, /Change price|Zmień cenę/u).filter({ hasText: installed.sku })).toBeVisible();
     await button(panel, /Change price|Zmień cenę/u).filter({ hasText: large }).click();
     const card = panel.locator('[data-price-review]');
     await expect(card).toContainText(buildDemoSeed(config).priceLists[0]!.name);
@@ -2229,7 +2243,7 @@ async function parcel(orderRef: string) {
   // The external dispatch fixture freezes carrier contact before operator evidence.
   await runtime.query('SELECT public.fulfillment_capture_parcel_contact($1,$2)', [result.shipmentId,
     { schemaVersion: 1, source: 'contact', revision: 1, recipientName: 'Example Buyer', contactEmail: 'parcel@example.test',
-      contactPhone: '+999123456789', line1: '1 Example Lane', line2: null, city: 'Example City', postalCode: '00000', country: 'ZZ',
+      contactPhone: '+12025550143', line1: '1 Example Lane', line2: null, city: 'Example City', postalCode: '00000', country: 'ZZ',
       deliveryInstructions: null, courierInstructions: null, selectedDelivery: { providerKind: configurations[material.id]!.purchase.stock.providerRef,
         carrierKind: 'synthetic-carrier', service: 'synthetic-service', deliveryKind: 'courier' } }]);
   return result;
@@ -2369,10 +2383,10 @@ for (const locale of market.locales) {
     const section = page.locator('[data-profile-editor]'); await expect(section.locator('form')).toBeVisible(); await accessible(section);
     await expect(section).toContainText(f.email); await expect(section.locator('[name=email]')).toHaveCount(0);
     await section.locator('[name=firstName]').fill('  Example   Name '); await section.locator('[name=lastName]').fill('');
-    await section.locator('[name=phone]').fill('123 456 789');
+    await section.locator('[name=phone]').fill('(202) 555-0143');
     await section.getByRole('button', { name: copy[locale].save, exact: true }).click();
     await expect(section.locator('[name=firstName]')).toHaveValue('Example Name');
-    await expect(section.locator('[name=phone]')).toHaveValue('+999123456789');
+    await expect(section.locator('[name=phone]')).toHaveValue('+12025550143');
     const save = section.getByRole('button', { name: copy[locale].save, exact: true });
     await section.locator('[name=firstName]').fill('x');
     await page.evaluate(() => {
@@ -2540,7 +2554,7 @@ for (const locale of market.locales) {
         await writer.getByTestId('admin-tab-diagnostics').click();
         await expect(access).toContainText(first);
         await expect(access).toContainText(pl ? 'Zaproszenia · nie' : 'Invitations · no');
-        await expect(access).toContainText(pl ? 'Rozliczanie zwrotów · nie' : 'Refund settlement · no');
+        await expect(access).toContainText(pl ? 'Zwroty w trybie live · nie' : 'Live return refunds · no');
         await expect(access).toContainText(pl ? 'Operator powiadomień: nie' : 'Notification operator: no');
       }
       await checkAccess();
@@ -3151,7 +3165,7 @@ for (const locale of market.locales) {
     await expect(form.locator('[name=subscriptionRef]')).toHaveCount(0);
     await expect(form).toBeVisible();
     await owner.query('UPDATE public.subscription_cycles SET scheduled_at=$2 WHERE subscription_id=$1 AND status=\'paid\'', [f.subscriptionId,f.nextCycleAt]);
-    for (const [name,value] of Object.entries({ recipientName: 'Example Customer',line1: 'Example Street 2',postalCode: '00-001',city: 'Example City',phone: '+999123456789' })) await form.locator(`[name=${name}]`).fill(value);
+    for (const [name,value] of Object.entries({ recipientName: 'Example Customer',line1: 'Example Street 2',postalCode: '00-001',city: 'Example City',phone: '+12025550143' })) await form.locator(`[name=${name}]`).fill(value);
     await form.getByRole('button', { name: copy[locale].save, exact: true }).click();
     await expect(form).toContainText('payment_blocked');
     await expect(cardFor(page, f)).toContainText(isPolish(locale) ? 'Sprawdź ponownie po zakończeniu przetwarzania.' : 'Check again after processing.');
@@ -4095,7 +4109,9 @@ for (const locale of market.locales) {
       await clock.advance(2 * 4_000 + 1_000);
       await clock.idle();
       const loop = reads.slice(from);
-      expect(loop.map(read => read.path), refusing).toEqual(refusing === 'recovery' ? ['recovery'] : ['recovery', 'payment']);
+      expect(loop.map(read => read.path), refusing).toEqual(refusing === 'recovery' ? ['recovery']
+        // The payment may just have settled, so the order is read once more: it is still open, and the refusal stands.
+        : ['recovery', 'payment', 'recovery']);
       await expect(page.locator('main p', { hasText: copy[locale].recoveryUnavailable })).toHaveCount(1);
       await page.unrouteAll();
     }
@@ -4192,6 +4208,13 @@ for (const locale of market.locales) {
       await expect(page.getByRole('button', { name: copy[locale].simulatePaid, exact: true })).toBeVisible();
       await expect(page.locator('main code', { hasText: 'starter_continuation_required' })).toHaveCount(0);
     }
+    await page.unrouteAll();
+    // A captured payment whose order does not read paid yet is being confirmed, with no form that could start another one.
+    const captured = { ...owned.value, attemptRef: randomUUID(), state: 'captured', paymentBlocked: true };
+    await page.route('**/api/actions/checkout.payment', route => route.fulfill({ json: { ok: true, value: captured } }));
+    await page.goto(routes.completion[locale]);
+    await expect(page.locator('main p', { hasText: paymentConfirmingCopy[locale] })).toHaveCount(1);
+    await expect(page.locator('main form')).toHaveCount(0);
     await page.unrouteAll();
     expect(await attemptRows(f.orderRef)).toBe(0);
     // An attempt started elsewhere while the form shows: a new payment from the form is refused while its outcome is unknown.
@@ -4431,7 +4454,7 @@ async function preferencesCustomer(page: Page, locale: Locale) {
   return { principal, email, clientId: (await owner.query('SELECT id FROM public.clients WHERE principal_id=$1', [principal])).rows[0].id as string };
 }
 const savedAddressInput = (line1 = 'Saved Street 1') => ({ action: 'upsert', kind: 'shipping', label: 'Home', recipientName: null,
-  contactPhone: '12345678', line1, city: 'Example City', postalCode: 'AB1234', country: 'ZZ', isDefault: false });
+  contactPhone: '2025550143', line1, city: 'Example City', postalCode: '10001', country: 'ZZ', isDefault: false });
 async function saveAddress(page: Page, input: Record<string, unknown> = savedAddressInput()) {
   const result = await call(page, 'account.addresses', input); expect(result.ok).toBe(true);
   const address = result.value.addresses.find((row: { line1: string }) => row.line1 === input.line1);
@@ -4441,9 +4464,10 @@ for (const locale of market.locales) {
   test(`${locale}: account preferences address forms normalize, default, delete and roll back atomically on event failure`, async ({ page }) => {
     const f = await preferencesCustomer(page, locale); await page.goto(routes.account[locale]);
     const section = page.locator('#account-preferences'); await accessible(section);
+    await expect(section).toContainText('10001-1234');
     const form = section.locator('form').filter({ has: page.getByRole('heading', { name: copy[locale].addSavedAddress, exact: true }) });
-    await form.locator('[name=label]').fill('Home'); await form.locator('[name=contactPhone]').fill('1234 5678');
-    await form.locator('[name=line1]').fill('Saved Street 1'); await form.locator('[name=city]').fill('Example City'); await form.locator('[name=postalCode]').fill('ab 1234');
+    await form.locator('[name=label]').fill('Home'); await form.locator('[name=contactPhone]').fill('(202) 555-0143');
+    await form.locator('[name=line1]').fill('Saved Street 1'); await form.locator('[name=city]').fill('Example City'); await form.locator('[name=postalCode]').fill('10001 1234');
     await form.locator('[name=isDefault]').check();
     const request = page.waitForRequest(r => r.url().endsWith('/api/actions/account.addresses'));
     await form.getByRole('button', { name: copy[locale].save, exact: true }).click();
@@ -4451,7 +4475,7 @@ for (const locale of market.locales) {
     await expect(section.locator('[data-saved-address]')).toHaveCount(1);
     const book = await call(page, 'account.addresses', { action: 'read' }); expect(book.ok).toBe(true); expect(book.value.billingProfilesAvailable).toBe(true);
     expect(book.value.ordererProfiles).toEqual([]);
-    const first = book.value.addresses[0]; expect(first).toMatchObject({ recipientName: null, postalCode: 'AB1234', contactPhone: '+99912345678', isDefault: true });
+    const first = book.value.addresses[0]; expect(first).toMatchObject({ recipientName: null, postalCode: '10001-1234', contactPhone: '+12025550143', isDefault: true });
     expect((await call(page, 'account.addresses', { ...sent.postDataJSON(), line1: 'Changed replay input' }, key)).value.addresses[0].line1).toBe('Saved Street 1');
     const second = await saveAddress(page, { ...savedAddressInput('Other Street 2'), isDefault: true });
     const changed = await call(page, 'account.addresses', { action: 'read' });
@@ -4598,7 +4622,7 @@ for (const locale of market.locales) {
     const profile={fullName:'Example Billing Buyer',email:f.email,isDefault:true};
     const saved=await call(page,'account.billing',{action:'upsert',...profile});expect(saved.ok).toBe(true);
     const profileId=saved.value.ordererProfiles[0].profileId;
-    expect((await call(page,'account.addresses',{action:'upsert',kind:'billing',recipientName:'Example Billing Buyer',line1:'Billing Lane 1',line2:'Billing Unit 2',city:'Example',postalCode:'AB1234',country:configurations[material.id]!.market.country,isDefault:true})).ok).toBe(true);
+    expect((await call(page,'account.addresses',{action:'upsert',kind:'billing',recipientName:'Example Billing Buyer',line1:'Billing Lane 1',line2:'Billing Unit 2',city:'Example',postalCode:'10001',country:configurations[material.id]!.market.country,isDefault:true})).ok).toBe(true);
     const ordinary=await pendingCheckout(page,locale,'one_time',f.email);
     expect((await call(page,'payment.simulate',{orderRef:ordinary.orderRef,token:ordinary.token,outcome:'captured'})).ok).toBe(true);
     const ordinaryBuyer=(await runtime.query('SELECT public.customer_billing_buyer_read($1) AS buyer',[ordinary.orderRef])).rows[0].buyer;

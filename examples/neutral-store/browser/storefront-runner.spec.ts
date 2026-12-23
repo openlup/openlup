@@ -101,6 +101,7 @@ const fixtureProject = env.OPENLUP_STOREFRONT_FIXTURE_PROJECT === '1';
 if (!fixtureProject && !externalTarget) test('storefront proof preserves native intake and operator authority', async ({ request }, info) => {
   const { expectNativeBindings } = await import('./native-intake-contract.ts');
   const { acquisitionAddresses } = await import('../owned/acquisition-addresses.ts');
+  const { storeMode } = await import('../shared/config.ts');
   test.skip(info.project.name !== proof.configuration, `the storefront proof runs only in ${proof.configuration}`);
   const post = async (operation: ManagedOperation, data: Record<string, unknown> = {}, key = randomUUID()) => {
     const response = await request.post(new URL(actionPath(operation), material.baseURL).href, { data,
@@ -117,7 +118,9 @@ if (!fixtureProject && !externalTarget) test('storefront proof preserves native 
     ['partners.submit', { ...partner, phone: false }]] as const) {
     expect((await post(operation, input)).body).toMatchObject({ ok: false, code: 'starter_input_invalid' });
   }
-  expect((await post('acquisition.submit', intake)).body).toMatchObject({ ok: true, value: { caseRef: expect.any(String) } });
+  // A test store has no address list, so its acquisition form is closed.
+  expect((await post('acquisition.submit', intake)).body).toMatchObject(storeMode(config).mode === 'test_store'
+    ? { ok: false } : { ok: true, value: { caseRef: expect.any(String) } });
   expect((await post('operator.partners', { operatorRef: randomUUID() })).body).toEqual({ ok: false, code: 'operator_required' });
   expect((await post('review.read', { grant: '' })).body).toEqual({ ok: false, code: 'access_grant_unavailable' });
   expect((await post('review.submit', { grant: 'invalid', rating: 5 })).body).toEqual({ ok: false, code: 'order_review_invalid' });
@@ -427,11 +430,12 @@ function purchaseProbe(page: Page, scenario: string, runId: string) {
   }
   async function changePrice(before: PurchaseEvidence) {
     const { demoIdentifier } = await import('../host/editor-catalogue.ts');
+    const { storeMarker } = await import('../host/demonstration-marker.ts');
     const entry = demoIdentifier(config, 'price', `${before.lines[0]!.sku}:one_time`);
     const changed = await pool.query(`UPDATE public.price_entries SET unit_price_minor=unit_price_minor+137
       WHERE id=$1 AND active AND mode='one_time' AND min_qty=1
-      AND shobj_description((SELECT oid FROM pg_database WHERE datname=current_database()),'pg_database')='openlup-neutral-store-demo-v1'
-      RETURNING unit_price_minor`, [entry]);
+      AND shobj_description((SELECT oid FROM pg_database WHERE datname=current_database()),'pg_database')=$2
+      RETURNING unit_price_minor`, [entry, storeMarker(config)]);
     if (changed.rowCount !== 1) throw new Error('proof_demo_price_required');
     restore.push(async () => {
       const result = await pool.query('UPDATE public.price_entries SET unit_price_minor=unit_price_minor-137 WHERE id=$1 AND unit_price_minor=$2',

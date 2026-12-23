@@ -123,16 +123,26 @@ export async function runCreate(args, { emit, refuse, renderFinding, cliFinding,
 
   const start = `cd ${shellWord(directory)} && ./lifecycle up`;
   const origin = "http://127.0.0.1:4319";
+  // An older release creates its administrator through the guide, not through a lifecycle command.
+  const operatorCommands = await fs.access(join(target, "installation/operator-roster.ts")).then(() => true, () => false);
+  const operator = operatorCommands
+    ? { create: "./lifecycle operator <e-mail>", signInCode: "./lifecycle sign-in-code <e-mail>" } : undefined;
   const addresses = { shop: `${origin}/`, customer: `${origin}/account`, operator: `${origin}/admin` };
-  emit({ command: "create", state: "complete", exitCode: 0, release, directory: target, start, addresses }, [
+  emit({ command: "create", state: "complete", exitCode: 0, release, directory: target, start, addresses, ...(operator && { operator }) }, [
     `Created an OpenLup ${release} store in ${target}.`,
     `Start it (needs Docker): ${start}`,
     `Shop: ${addresses.shop}`,
     `Customer panel: ${addresses.customer}`,
     `Operator panel: ${addresses.operator}`,
     "If port 4319 is taken, set OPENLUP_STARTER_PORT to a free port before you start.",
-    "Sign-in email is captured locally. The operator panel first needs an administrator:",
-    "  see bootstrapFirstAdministrator in node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md.",
+    ...operator ? [
+      "While the store runs, in its directory:",
+      `  ${operator.create} creates the first operator.`,
+      `  ${operator.signInCode} shows the sign-in code that the operator or a customer requested.`,
+    ] : [
+      "Sign-in email is captured locally. The operator panel first needs an administrator:",
+      "  see bootstrapFirstAdministrator in node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md.",
+    ],
     "Then read AGENTS.md in the store. Your brand, products and prices go in owned/.",
   ].join("\n"));
 }

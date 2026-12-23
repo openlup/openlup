@@ -25,11 +25,11 @@ export function receivedReturns(forOrder = false) {
   return `
   SELECT a.*, coalesce(a.balance->>'status'='confirmed' AND a.balance->>'currency'=a.currency_code AND
     CASE WHEN a.refund_mode='full' AND a.whole_order THEN a.balance->>'remainingMinor'='0'
-    WHEN a.refund_mode='partial' AND count(*) OVER (
+    WHEN count(*) OVER (
       PARTITION BY a.order_id,a.refund_mode,a.refund_amount_minor,a.quantities)=1 THEN
       (SELECT count(*)=1 FROM jsonb_array_elements(a.refunds) f
         WHERE f->>'status'='settled' AND f->>'currency'=a.currency_code
-          AND (f->>'amountMinor')::bigint=a.refund_amount_minor AND a.quantities=(
+          AND (a.refund_mode='full' OR (f->>'amountMinor')::bigint=a.refund_amount_minor) AND a.quantities=(
             SELECT jsonb_object_agg(p->>'sourceOrdinal',p->'quantity')
             FROM jsonb_array_elements(f->'positions') p))
     ELSE false END, false) AS settled
@@ -52,7 +52,7 @@ const inspectReturnSql = `
     target.refund_mode,target.decided_by,o.currency_code,o.status AS order_status,o.renewal_operation_id IS NOT NULL AS renewal,
     CASE WHEN target.status='approved' AND target.refund_mode='partial' THEN target.refund_amount_minor
          WHEN target.refund_mode='full' AND a.whole_order THEN o.total_amount_minor END AS refund_amount_minor,
-    contents,a.settled,a.whole_order,
+    contents,a.settled,a.whole_order,a.quantities,
     a.quantities=(SELECT jsonb_object_agg(p->>'sourceOrdinal',p->'quantity')
       FROM jsonb_array_elements(a.refunds->0->'positions') p WHERE p->>'sourceOrdinal'<>'0') AS matches_receipt,
     public.payment_order_refunds(o.id) AS refunds, public.payment_order_refund_balance(o.id) AS balance,

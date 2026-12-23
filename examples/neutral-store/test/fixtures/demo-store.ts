@@ -85,6 +85,7 @@ function offers(days: Numbers, defaultDays: number, skus: readonly string[]): Su
 const inputs = {
   supplements: {
     id: 'supplements',
+    mode: 'demo',
     inventory: { renewalProtection: { revision: 'starter-1', renewalProtectionDays: 14 } },
     checkoutRecoveryReminders: { revision: 'starter-1',
       abandonedCart: [{ stage: 'first', afterHours: 1 }, { stage: 'gentle', afterHours: 24 }, { stage: 'last', afterHours: 72 }],
@@ -187,11 +188,12 @@ const inputs = {
       { code: 'fulfillment_exception', label: { en: 'Fulfillment exception', pl: 'Wyjątek realizacji' } },
       { code: 'manual_support', label: { en: 'Manual support', pl: 'Obsługa ręczna' } },
     ] },
-    legal: { revision: 'demo-1', returnsDays: 14, demoOnly: true },
+    legal: { revision: 'demo-1', returnsDays: 14 },
     features: { reviews: true, acquisition: true, research: true, partners: true, risk: false, normalizedIngest: true },
   },
   coffee: {
     id: 'coffee',
+    mode: 'demo',
     inventory: { renewalProtection: { revision: 'starter-1', renewalProtectionDays: 14 } },
     checkoutRecoveryReminders: { revision: 'starter-1',
       abandonedCart: [{ stage: 'first', afterHours: 1 }, { stage: 'gentle', afterHours: 24 }, { stage: 'last', afterHours: 72 }],
@@ -287,7 +289,7 @@ const inputs = {
       { code: 'fulfillment_exception', label: { en: 'Fulfillment exception', pl: 'Wyjątek realizacji' } },
       { code: 'manual_support', label: { en: 'Manual support', pl: 'Obsługa ręczna' } },
     ] },
-    legal: { revision: 'demo-1', returnsDays: 14, demoOnly: true },
+    legal: { revision: 'demo-1', returnsDays: 14 },
     features: { reviews: true, acquisition: true, research: true, partners: true, risk: false, normalizedIngest: true },
   },
 };
@@ -353,13 +355,14 @@ export const demoStorefrontProof: StorefrontProofFile = {
 
 /** The shipped `savedAddressValidation` of owned/acquisition-policy.ts. */
 export function demoSavedAddressValidation(country: string) {
-  return { country, countryAliases: ['example'], phonePrefix: '999',
+  return { country, countryAliases: ['example'], phonePrefix: '1',
     local: {
-      normalizePostalCode: (value: string) => value.replace(/\s/g, ''),
-      isValidPostalCode: (value: string) => /^[A-Z]{2}\d{4}$/.test(value),
+      // Five digits, or ZIP+4; nine digits typed without the hyphen get one.
+      normalizePostalCode: (value: string) => value.replace(/\s/g, '').replace(/^(\d{5})(\d{4})$/, '$1-$2'),
+      isValidPostalCode: (value: string) => /^\d{5}(-\d{4})?$/.test(value),
       normalizePhone: (value: string) => {
-        const digits = value.replace(/[\s()+-]/g, '');
-        return /^\d{8}$/.test(digits) ? `+999${digits}` : /^999\d{8}$/.test(digits) ? `+${digits}` : null;
+        const digits = value.replace(/[\s().+-]/g, '');
+        return /^\d{10}$/.test(digits) ? `+1${digits}` : /^1\d{10}$/.test(digits) ? `+${digits}` : null;
       },
     },
     normalizeTaxId: (value: string | null) => (value ?? '').replace(/\D/g, '') || null,

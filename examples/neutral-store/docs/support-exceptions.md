@@ -229,8 +229,10 @@ quantities and amount with payment evidence. Keep an unmatched or uncertain
 transfer open. When a discount splits one source line
 across paid items, a refund for part of that line cannot identify which
 item was returned. Finance keeps the case open and the store withholds the
-return-specific refund notice. The built-in payment action is limited
-to an eligible whole-order return on a supported rail outside renewal.
+return-specific refund notice. **Refund** on a received return covers its
+items or the whole order through the simulator or an adapter in test mode.
+**Request remaining order refund** is limited to an eligible whole-order
+return on a supported rail outside renewal.
 A manual order status is never a payment receipt.
 
 Check tax reversal, correction document and delivery separately in the

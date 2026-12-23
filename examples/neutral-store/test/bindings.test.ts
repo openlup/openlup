@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { savedAddressValidation } from '../owned/acquisition-policy.ts';
 import assert from 'node:assert/strict';
 import pg from 'pg';
 import type { ZodType } from 'zod';
@@ -34,7 +35,7 @@ import { isRecord } from '../shared/offer.ts';
 import { uncertainAction } from '../shared/transport.ts';
 import { operationLimits } from '../shared/limits.ts';
 import { acquisitionAddresses } from '../owned/acquisition-addresses.ts';
-import { sandboxRecoveryPolicy, savedAddressValidation } from '../owned/acquisition-policy.ts';
+import { sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
 import { managedOperations, operationTypes, purchaseSelectionInputs, type OperationInput, type TypedOperation } from '../shared/operation-types.ts';
 
 const context: ActionContext = {
@@ -731,7 +732,8 @@ test('managed dispatch retains the original ordered names and admission', async 
   'operator.subscriptionPause', 'operator.subscriptionResume', 'operator.subscriptionCancel', 'operator.subscriptionNextDate',
   'operator.dunningList', 'operator.dunningRetry',
   'operator.support', 'operator.adminList', 'operator.adminInvite', 'operator.adminRemove', 'operator.workspaceMetadata',
-  'operator.returnsList', 'operator.returnInspect', 'operator.returnRecordReceipt', 'operator.returnDecideStock', 'operator.returnIssueRefund',
+  'operator.returnsList', 'operator.returnInspect', 'operator.returnRecordReceipt', 'operator.returnDecideStock',
+  'operator.refundPreview', 'operator.refundOrder', 'operator.refundCheck', 'operator.returnIssueRefund',
   'operator.commsHistory', 'operator.commsCopy', 'operator.commsPreview', 'operator.commsOutboxList', 'operator.commsOutboxReplay',
   'operator.privacyListRequests', 'operator.privacyApproveExport', 'operator.privacyExecuteErasure',
   'operator.settingsRead', 'operator.catalogStockList', 'operator.stockCount', 'operator.systemDiagnostics',
@@ -1169,6 +1171,9 @@ test('all declared managed wire contracts are enforced', async t => {
     'operator.returnRecordReceipt': { returnRef: reference, receivedCondition: 'opened', lines: [{ orderItemId: reference, quantity: 1 }] },
     'operator.returnDecideStock': { returnRef: reference, orderItemId: reference, disposition: 'quarantine' },
     'operator.returnIssueRefund': { returnRef: reference, reason: 'refund' },
+    'operator.refundPreview': { orderRef: reference },
+    'operator.refundOrder': { orderRef: reference, target: { kind: 'remaining' }, amountMinor: 100, refundedMinor: 0, reason: 'refund', confirmed: true },
+    'operator.refundCheck': { orderRef: reference },
     'operator.commsHistory': { scope: 'order', reference },
     'operator.commsCopy': { messageId: reference, reason: 'customer_request', confirmed: true },
     'operator.commsPreview': { templateKey: 'order.paid' },
@@ -1184,7 +1189,7 @@ test('all declared managed wire contracts are enforced', async t => {
   };
   const atBinding = operations.filter(name => managedOperations[name].request === null);
   const limits = Object.keys(operationLimits);
-  assert.equal(operations.length, 125);
+  assert.equal(operations.length, 128);
   assert.deepEqual([...Object.keys(samples), ...limits, ...atBinding].sort(), [...operations].sort());
   t.mock.method(console, 'error', () => {});
   for (const operation of operations) {
@@ -1629,6 +1634,8 @@ test('admin commands refuse missing integrations before any lookup, mutation or 
   for (const [name, input, code] of [
     ['operator.dunningRetry', { operationId: reference }, 'dunning_retry_rail_required'],
     ['operator.returnIssueRefund', { returnRef: reference, reason: 'Damaged' }, 'return_refund_settlement_rail_required'],
+    ['operator.refundPreview', { orderRef: reference }, 'return_refund_settlement_rail_required'],
+    ['operator.refundCheck', { orderRef: reference }, 'return_refund_settlement_rail_required'],
     ['operator.privacyApproveExport', { requestId: reference }, 'privacy_dsar_export_approval_unavailable'],
     ['operator.privacyExecuteErasure', { requestId: reference }, 'privacy_dsar_erasure_execution_unavailable'],
     ['operator.adminInvite', { email: contact }, 'operator_invite_unavailable'],

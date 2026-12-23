@@ -5,6 +5,7 @@ import { decideStock, type ReturnStockBinding } from './return-stock.ts';
 import { mailHistory, sendCopy, type MailTools } from './mail-history.ts';
 import { assignException } from './support-assignments.ts';
 import { readExceptions } from './support-exceptions.ts';
+import type { OrderRefunds } from './order-refund.ts';
 import { readRecoveryCase, readRecoveryPage, renewalReview, reviewFor, retryHours, type RecoveryReporting } from './renewal-review.ts';
 import { operatorSupport } from './support.ts';
 import type { OperatorInvitationStore } from '@openlup/platform/identity';
@@ -71,6 +72,7 @@ export function composeAdminPortalActions(input: {
   // Only a binding that verifies the canonical return key may recover a lost reply.
   supportsReturnRefundReplay?: true;
   issueReturnRefund?: (input: { returnRef: string; reason: string; amountMinor?: number }) => Promise<{ ok: true; status: string; replayed?: boolean; refundedAmountMinor: number | null } | { ok: false; code: string }>;
+  orderRefunds?: OrderRefunds;
   approvePrivacyExport?: (input: { requestId: string; reason?: string; operatorPrincipalId: string }) => Promise<{ ok: true; status: string; completedAt: string } | { ok: false; code: string }>;
   executePrivacyErasure?: (input: { requestId: string; reason?: string; operatorPrincipalId: string }) => Promise<{ ok: true; status: string; completedAt: string } | { ok: false; code: string }>;
   capabilities?: {
@@ -752,6 +754,43 @@ export function composeAdminPortalActions(input: {
       return decideStock(pool, input.decideReturnStock, actor, parsed.data);
     },
 
+    'operator.refundPreview': async (payload, context) => {
+      if (!(await requireOp(context))) return refused('operator_required');
+      const parsed = operatorSchemas.refundPreviewInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      if (!input.orderRefunds) return refused('return_refund_settlement_rail_required');
+      const { orderRef, returnRef, target } = parsed.data;
+      return input.orderRefunds.preview({ orderId: orderRef.toLowerCase(), ...(returnRef ? { returnRef: returnRef.toLowerCase() } : {}),
+        ...(target ? { target } : {}) });
+    },
+
+    'operator.refundOrder': async (payload, context) => {
+      const actor = await resolveActor(context);
+      if (!actor?.commerceOperatorId) return refused('operator_required');
+      const parsed = operatorSchemas.refundOrderInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      if (!input.orderRefunds) return refused('return_refund_settlement_rail_required');
+      const { orderRef, returnRef, target, amountMinor, refundedMinor, reason } = parsed.data;
+      const result = await input.orderRefunds.refund({ orderId: orderRef.toLowerCase(), target,
+        ...(returnRef ? { returnRef: returnRef.toLowerCase() } : {}),
+        confirmed: { amountMinor, refundedMinor }, commandKey: context.commandKey });
+      if (!result.ok) return refused(result.code);
+      const { value, replayed, receiptId } = result;
+      // The refund stands without its note. A repeat writes a missing note once.
+      if (value.status !== 'refused') await oms.addNote({ orderId: value.orderId, actorUserId: actor.commerceOperatorId, idempotencyKey: 'refund-note:' + receiptId,
+        note: `Refund requested ${value.amountMinor} ${value.currency} minor units · ${reason}`,
+        metadata: { visibility: 'internal', source: 'order_refund' } }).catch(() => undefined);
+      return success(value, replayed);
+    },
+
+    'operator.refundCheck': async (payload, context) => {
+      if (!(await requireOp(context))) return refused('operator_required');
+      const parsed = operatorSchemas.refundCheckInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      if (!input.orderRefunds) return refused('return_refund_settlement_rail_required');
+      return input.orderRefunds.check(parsed.data.orderRef.toLowerCase());
+    },
+
     'operator.returnIssueRefund': async (payload, context) => {
       if (!(await requireOp(context))) return refused('operator_required');
       const parsed = operatorSchemas.returnIssueRefundInput.safeParse(payload);
@@ -916,6 +955,9 @@ export function composeAdminPortalActions(input: {
         const sync = await db.query<{ sku: string; last_synced_at: Date }>(
           'SELECT sku, last_synced_at FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=ANY($2::text[])',
           [sourceKey, skus]);
+        const active = await db.query<{ sku: string; id: string }>(
+          "SELECT sku, id FROM public.catalog_skus WHERE status='active' AND sku=ANY($1::text[])", [skus]);
+        const variants = new Map(active.rows.map(row => [row.sku, row.id]));
         const times = new Map(sync.rows.map(row => [row.sku, row.last_synced_at]));
         return success({ waiting: {
           protectionDays: policy.renewalProtectionDays, page: waiting.page, pageSize: waiting.pageSize, totalCount: waiting.totalCount,
@@ -928,10 +970,11 @@ export function composeAdminPortalActions(input: {
           const row = stock.get(sku);
           if (!row) throw new Error('operator_stock_unavailable');
           const allocation = { observed: row.providerForSale, held: row.activeHolds, renewalDemand: row.renewalDemand };
-          if (row.source === 'missing') return { sku, allocation, source: null, availableQuantity: null,
+          const variantId = variants.get(sku), known = { sku, ...(variantId && { variantId }), allocation };
+          if (row.source === 'missing') return { ...known, source: null, availableQuantity: null,
             updatedAt: null, ageSeconds: null, stale: false };
           const synced = times.get(sku);
-          return { sku, allocation, source: sourceKey, availableQuantity: row.availableForNewPurchases, stale: row.stale,
+          return { ...known, source: sourceKey, availableQuantity: row.availableForNewPurchases, stale: row.stale,
             updatedAt: synced?.toISOString() ?? null,
             ageSeconds: synced ? Math.max(0, Math.floor((now.getTime() - synced.getTime()) / 1000)) : null };
         }) });

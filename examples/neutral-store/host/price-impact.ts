@@ -67,7 +67,8 @@ export async function readPriceImpact(db: PgQueryExecutor, variantId: string, cu
     WHERE s.status<>'cancelled' AND NOT s.is_test_fixture
   ), audience AS (
     SELECT min_order_qty FROM public.catalog_skus WHERE id=$1 AND sellable_in_subscription
-      AND publication_facts->'memberships' @> jsonb_build_array(jsonb_build_object('offerVersion',$3::text,'admitted',true))
+      -- A SKU from the installation has no publication record. Its flag alone admits it, as in the editor.
+      AND (publication_facts IS NULL OR publication_facts->'memberships' @> jsonb_build_array(jsonb_build_object('offerVersion',$3::text,'admitted',true)))
   )
   SELECT (SELECT min_order_qty FROM audience) AS "recurringMinimum",
     encode(sha256(convert_to(jsonb_build_array($1::uuid,$2::text,(SELECT min_order_qty FROM audience),

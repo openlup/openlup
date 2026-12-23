@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { env } from 'node:process';
 import { stripVTControlCharacters } from 'node:util';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { parseTargetOriginUrl, readStarterDiagnostic, starterDiagnostic, unusedSeamCodes } from './shared/refusals.ts';
+import { parseTargetOriginUrl, readStarterDiagnostic, starterDiagnostic, storeGuidance, unusedSeamCodes } from './shared/refusals.ts';
 import { seedPhysicalGuidance } from './shared/seed-physical.ts';
 import { actionPath } from './shared/action-path.ts';
 import { assertRuntimeIdentity, connectRuntime, mountedRuntimeLine, prepareRuntimeHandoff,
@@ -57,6 +57,16 @@ function lifecycleOptions(argv, allowConfiguration = true) {
   return configuration;
 }
 
+/** Take `--brief <file>` out of the arguments of `up`. */
+function briefOption(argv) {
+  const index = argv.indexOf('--brief');
+  if (index < 0) return { rest: argv };
+  if (argv.indexOf('--brief', index + 1) >= 0) throw starterDiagnostic('starter_argument_duplicate');
+  const path = argv[index + 1];
+  if (!path || path.startsWith('--')) throw starterDiagnostic('starter_argument_value_required');
+  return { path, rest: argv.toSpliced(index, 2) };
+}
+
 function ownedConfiguration(owner, selected) {
   const key = selected ?? owner.defaultConfigurationId;
   if (json && owner.configurations && !Object.hasOwn(owner.configurations, key))
@@ -67,7 +77,7 @@ function ownedConfiguration(owner, selected) {
 const argumentObserved = {
   starter_argument_unknown: 'The lifecycle command received an unsupported option.',
   starter_argument_duplicate: 'The lifecycle command received the same option more than once.',
-  starter_argument_value_required: 'The configuration option has no value.',
+  starter_argument_value_required: 'An option has no value.',
   starter_port_invalid: 'The lifecycle command received an invalid OPENLUP_STARTER_PORT.',
 };
 function physicalFinding(error) {
@@ -274,6 +284,13 @@ function composeRun(compose, argv, input, finding) {
 }
 
 const databaseLockHeld = 'starter_runtime_database_lock_held';
+function volumeExists(name) {
+  const { status, stderr, error } = spawnSync('docker', ['volume', 'inspect', name], { encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] });
+  if (status === 0) return true;
+  if (!error && /no such volume/iu.test(stderr)) return false;
+  throw error ?? new Error('starter_installation_failed');
+}
+
 function serviceFinding(compose, service, since, codes) {
   const { stdout } = spawnSync('docker', [...compose.args, 'logs', '--no-color', '--since', since, '--tail', '25', service],
     { cwd: root, env: compose.env, maxBuffer: 32_768, encoding: 'utf8' });
@@ -346,13 +363,20 @@ if (command === 'refusals') {
   }
 } else if (command === 'up') {
   let configuration = '', packs = [], stage = '/arguments';
-  let final, handoff, unlock, dataVolume;
+  let final, handoff, unlock, dataVolume, briefStep;
   try {
-    const selected = lifecycleOptions(args);
+    const { path: briefPath, rest } = briefOption(args);
+    const selected = lifecycleOptions(rest);
+    let prepared;
+    if (briefPath) {
+      stage = '/brief';
+      briefStep = await import('./installation/brief.ts');
+      if (selected !== undefined) throw briefStep.briefRefusal('starter_brief_configuration_conflict', '--configuration', 'The command received both `--brief` and `--configuration`.');
+      prepared = await briefStep.prepareBrief(root, briefPath);
+    }
     const { assertConfig, assertConfigurationId, parseStarterPort } = await import('./shared/config.ts');
     stage = '/configuration';
-    const owner = await import('./owned/store.config.ts');
-    const config = ownedConfiguration(owner, selected);
+    const config = prepared?.config ?? ownedConfiguration(await import('./owned/store.config.ts'), selected);
     if (json) assertConfigurationId(config.id);
     configuration = config.id;
     assertConfig(config);
@@ -378,8 +402,10 @@ if (command === 'refusals') {
     const recorded = await recordedProject();
     if (recorded && recorded !== project) throw starterDiagnostic('starter_runtime_project_mismatch');
     compose.args.push('--project-name', project);
-    await recordProject(project);
     dataVolume = volumes?.database?.name ?? project + '_database';
+    if (prepared) progress(await prepared.apply(volumeExists(dataVolume) ? dataVolume : undefined) ? 'wrote the store from the brief' : 'the brief is unchanged');
+    if (prepared?.unconnected) progress(`not connected by this command: ${prepared.unconnected}`);
+    await recordProject(project);
     handoff = prepareRuntimeHandoff(project, [root]);
     Object.assign(compose.env, handoff.environment);
     progress('build images');
@@ -414,25 +440,35 @@ if (command === 'refusals') {
       if (healthcheck) override.services.application.healthcheck = healthcheck;
       const appSince = new Date().toISOString();
       composeRun(compose, ['-f', 'compose.yaml', '-f', '-', 'up', '--wait', 'application'], JSON.stringify(override),
-        () => serviceFinding(compose, 'application', appSince, [runtimeReadFailed, runtimeAuthFailed, ...Object.values(unusedSeamCodes)]));
+        () => serviceFinding(compose, 'application', appSince,
+          [runtimeReadFailed, runtimeAuthFailed, ...Object.keys(storeGuidance), ...Object.values(unusedSeamCodes)]));
       progress('runtime probe');
       composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs', 'runtime-probe'], undefined,
         ({ stdout }) => [runtimeReadFailed, runtimeAuthFailed].includes(stdout?.trim()) ? stdout.trim() : undefined);
-      progress('ready');
+      progress(`ready: ${config.publicOrigin ?? `http://127.0.0.1:${port}`}`);
       if (!json) process.stderr.write('Operator panel: run `./lifecycle operator <your e-mail>` once to create the operator.\n');
       final = installReport(configuration, packs);
     }
   } catch (error) {
-    const finding = commandRefusal(error, stage, stage !== '/installation');
-    if (finding.code === databaseLockHeld && typeof dataVolume === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/u.test(dataVolume))
-      finding.fix = finding.fix.replace('<volume>', dataVolume);
-    if (json) final = installReport(configuration, packs, finding);
-    else {
-      if (Object.hasOwn(finding, 'subject')) process.stderr.write(physicalReport(finding));
-      else if (stage === '/installation' && finding.code.startsWith('starter_runtime_'))
-        process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
-      else process.stderr.write(`${finding.code}\nFix: ${finding.fix}\n`);
-      process.exitCode = 2;
+    if (briefStep && error instanceof briefStep.StoreBriefRefusedError) {
+      const { findings, omittedFindings } = briefStep.briefReport(error);
+      if (json) final = { ...installReport('', []), state: 'violated', exitCode: 2, findings, omittedFindings };
+      else {
+        process.stderr.write(briefStep.briefText(findings, omittedFindings));
+        process.exitCode = 2;
+      }
+    } else {
+      const finding = commandRefusal(error, stage, stage !== '/installation');
+      if (finding.code === databaseLockHeld && typeof dataVolume === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/u.test(dataVolume))
+        finding.fix = finding.fix.replace('<volume>', dataVolume);
+      if (json) final = installReport(configuration, packs, finding);
+      else {
+        if (Object.hasOwn(finding, 'subject')) process.stderr.write(physicalReport(finding));
+        else if (finding.code.startsWith('starter_brief_') || stage === '/installation' && finding.code.startsWith('starter_runtime_'))
+          process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
+        else process.stderr.write(`${finding.code}\nFix: ${finding.fix}\n`);
+        process.exitCode = 2;
+      }
     }
   } finally { try { handoff?.cleanup(); } finally { await unlock?.(); } }
   if (json) await emit({ command: 'up', ...final });
@@ -450,10 +486,11 @@ if (command === 'refusals') {
     const { assertConfig, parseHostArguments } = await import('./shared/config.ts');
     const { selectConfiguration } = await import('./owned/store.config.ts');
     const options = parseHostArguments(args, false);
-    assertConfig(selectConfiguration(options.configuration));
+    const config = selectConfiguration(options.configuration);
+    assertConfig(config);
     const { prepareDemonstrationQuoteKey } = await import('./installation/install.ts');
     const keyFile = await freshRuntimeRead(runtimeConnectionString(options.databaseUrl),
-      connection => prepareDemonstrationQuoteKey(connection, resolve(root, '.context')));
+      connection => prepareDemonstrationQuoteKey(connection, resolve(root, '.context'), config));
     process.argv = [process.execPath, resolve(moduleDir, 'host/server.ts'), ...args,
       '--quote-acceptance-key-file', keyFile];
     await import('./host/server.ts');
@@ -606,8 +643,9 @@ if (command === 'refusals') {
       const line = mountedRuntimeLine();
       if (args.slice(1).some(arg => /^--(?:app|database-url|database-password-fd)(?:=|$)/u.test(arg)))
         throw starterDiagnostic('starter_argument_unknown');
+      const target = await settingsDatabaseUrl(args);
       const child = spawn(resolve(root, 'node_modules/.bin/openlup'),
-        ['settings', ...args, '--app', `./${managedPrefix}owned/settings-host.ts`, '--database-url', runtimeUrl, '--database-password-fd', '3'],
+        ['settings', ...args, '--app', `./${managedPrefix}owned/settings-host.ts`, '--database-url', target, '--database-password-fd', '3'],
         { cwd: root, stdio: ['inherit', 'inherit', 'inherit', 'pipe'] });
       child.stdio[3].on('error', () => {});
       child.stdio[3].end(line);
@@ -640,6 +678,7 @@ if (command === 'refusals') {
       const connectionString = runtimeConnectionString(options.databaseUrl);
       if (!connectionString) throw new Error('starter_runtime_connection_required');
       const publicOrigin = config.publicOrigin ?? `http://127.0.0.1:${options.port}`;
+      const { assertStoreDatabase, assertStoreDatabaseUrl } = await import('./host/demonstration-marker.ts');
       if (command === 'mail-status' || command === 'mail-reconcile') {
         const { reconcileStoreEmail } = await import('./host/email-status.ts');
         const inspect = command === 'mail-status';
@@ -648,14 +687,19 @@ if (command === 'refusals') {
           const { loadOwnedEmailModule } = await import('./host/native-composition.ts');
           read = (await loadOwnedEmailModule().catch(() => undefined))?.readOwnedTestEmailStatus;
         }
-        const result = await reconcileStoreEmail(connectionString, env, { inspect, read })
-          .catch(() => ({ kind: 'refused', code: 'email_status_unavailable' }));
+        const result = await assertStoreDatabaseUrl(connectionString, config)
+          .then(() => reconcileStoreEmail(connectionString, env, { inspect, read }))
+          .catch(error => {
+            if (installationFinding(error)) throw error;
+            return { kind: 'refused', code: 'email_status_unavailable' };
+          });
         process.stdout.write(JSON.stringify(result) + '\n');
         if (result.kind === 'refused' || result.result?.failures) process.exitCode = 1;
       } else if (command === 'checkout-recovery' || repair || gaps || evidence) {
         const { default: pg } = await import('pg');
         const pool = new pg.Pool({ connectionString });
         try {
+          await assertStoreDatabase(pool, config);
           if (evidence) {
             const { orderEvidence } = await import('./host/acquisition-predecessors.ts');
             const result = await orderEvidence(pool, config, orderRef);
@@ -673,7 +717,7 @@ if (command === 'refusals') {
           } else {
             const { runCheckoutRecovery } = await import('./host/paid-mail.ts');
             const { composeStoreEmail } = await import('./host/native-composition.ts');
-            const delivery = await composeStoreEmail(connectionString, pool, { env });
+            const delivery = await composeStoreEmail(connectionString, pool, config, { env });
             process.stdout.write(JSON.stringify(await runCheckoutRecovery({ executor: pool, config, publicOrigin, delivery })) + '\n');
           }
         } finally { await pool.end(); }
@@ -689,11 +733,12 @@ if (command === 'refusals') {
       }
     }
   } catch (error) {
-    if (!runtimeMounted() && !repair && !gaps && !evidence) throw error;
+    const refused = installationFinding(error);
+    if (!refused && !runtimeMounted() && !repair && !gaps && !evidence) throw error;
     const fallback = evidence ? 'starter_order_evidence_unavailable' : repair || gaps ? 'starter_activation_repair_failed' : 'starter_installation_failed';
     const code = runtimeFinding(error) ?? readStarterDiagnostic(error)?.code
       ?? (repair && starterGuidance(error?.message) ? error.message : fallback);
-    const finding = commandRefusal(starterDiagnostic(code), evidence ? '/order' : repair || gaps ? '/activation' : '/installation');
+    const finding = refused ?? commandRefusal(starterDiagnostic(code), evidence ? '/order' : repair || gaps ? '/activation' : '/installation');
     if (json) await emit({ command, ...installReport('', [], finding) });
     else {
       process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
@@ -807,8 +852,26 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else {
-  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | operator <e-mail> | sign-in-code <e-mail> | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
+  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--brief <file> | --configuration <id>] [--json] | operator <e-mail> | sign-in-code <e-mail> | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
   process.exitCode = 2;
+}
+
+/** Check the configuration that the settings command itself selects. */
+async function settingsDatabaseUrl(argv) {
+  const { parseArgs } = await import('node:util');
+  const { selectConfiguration } = await import('./owned/store.config.ts');
+  const { assertStoreDatabaseUrl } = await import('./host/demonstration-marker.ts');
+  const { values } = parseArgs({ args: argv, strict: false, allowPositionals: true, options: { configuration: { type: 'string' } } });
+  let config;
+  try { config = selectConfiguration(values.configuration); }
+  catch { return runtimeUrl; } // The settings command refuses an unknown configuration before it reads the database.
+  try { await assertStoreDatabaseUrl(runtimeConnectionString(), config); }
+  catch (error) {
+    if (installationFinding(error)) throw error;
+    // Without a marker answer, give the settings command an address that never answers, so that it reports its usual failure.
+    return 'postgresql://starter_runtime@127.0.0.1:1/neutral_store';
+  }
+  return runtimeUrl;
 }
 
 function safePrompt(value) {
@@ -1555,11 +1618,14 @@ async function markDisposable(argv) {
     const options = proofOptions(argv, markDisposableUsage, ['--database-url']);
     const url = proofDatabaseUrl(options['--database-url']);
     const { default: pg } = await import('pg');
-    const { demonstrationMarker } = await import('./host/demonstration-marker.ts');
+    const { demonstrationMarker, storeMarker } = await import('./host/demonstration-marker.ts');
+    const { storeMode } = await import('./shared/config.ts');
+    const { selectConfiguration } = await import('./owned/store.config.ts');
+    const config = selectConfiguration();
     connection = new pg.Client({ connectionString: url.href, connectionTimeoutMillis: 5000 });
     await connection.connect();
     const database = await emptyProofDatabase(connection);
-    await connection.query(`COMMENT ON DATABASE ${pg.escapeIdentifier(database)} IS ${pg.escapeLiteral(demonstrationMarker)}`);
+    await connection.query(`COMMENT ON DATABASE ${pg.escapeIdentifier(database)} IS ${pg.escapeLiteral(storeMode(config).mode === 'demo' ? storeMarker(config) : demonstrationMarker)}`);
     process.stdout.write('Disposable database marked.\n');
   } catch (error) {
     writeProofRefusal(error.observed ? error : proofDatabaseRefusal('starter_proof_database_mark_failed',
@@ -1621,7 +1687,15 @@ async function storefrontProofPostgres(argv) {
     proof = await kit.readStorefrontProof(root, 'postgres_sandbox', undefined, targetUrl);
     if (options['--database-url'] && proof.proofFile.configurations.length > 1)
       throw proofDatabaseRefusal('starter_proof_database_configuration_count', 'A supplied disposable database can prove one configuration per run.');
-    if (options['--database-url']) databaseUrl = proofDatabaseUrl(options['--database-url']);
+    if (options['--database-url']) {
+      // An external proof reads the target's configuration and never imports the owned files.
+      const configurations = await kit.loadProofConfigurations(root, targetUrl);
+      const { assertDemoConfiguration } = await import('./host/demonstration-marker.ts');
+      for (const id of proof.proofFile.configurations) assertDemoConfiguration(configurations[id], ...(targetUrl
+        ? [`The configuration \`${id}\` is a \`test_store\`, and --target-url names an external store.`, 'Proof of an external test store is not available in this version. Run `./lifecycle proof postgres` without --target-url and --database-url.']
+        : [`The configuration \`${id}\` is a \`test_store\`, and --database-url accepts a \`demo\` only.`, 'Run `./lifecycle proof postgres` without --database-url.']));
+      databaseUrl = proofDatabaseUrl(options['--database-url']);
+    }
     if (options['--static-root']) {
       staticRoot = resolve(root, options['--static-root']);
       await kit.storefrontBuildIdentity(root, proof, staticRoot);
@@ -1723,6 +1797,16 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
       prepareCatalogueTemplate = false;
     }
   }
+  if (!options.returnTestExit) {
+    const { configurations } = await import('./owned/store.config.ts');
+    const { assertDemoConfiguration } = await import('./host/demonstration-marker.ts');
+    try {
+      for (const config of Object.values(configurations)) {
+        if (!options.configurations || options.configurations.includes(config.id)) assertDemoConfiguration(config,
+          `The browser journeys would install \`${config.id}\`, which is a \`test_store\`.`, 'The browser journeys use demo data. Run `./lifecycle proof postgres` for a test store.');
+      }
+    } catch (error) { writeProofRefusal(error); process.exitCode = 2; return; }
+  }
   if (argv.length === 0) {
     let refused = false;
     for (const [index, selection] of browserJourneyGroups.entries()) {
@@ -1752,7 +1836,7 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
   const { configurations } = await import('./owned/store.config.ts');
   const { market } = await import('./owned/market.config.ts');
   const { applyDemoSeed, installDemonstrationAlignment, installManualFulfillmentPort, provisionDemonstrationPublicationPassword, scramVerifier } = await import('./installation/install.ts');
-  const { demonstrationMarker, demonstrationMarkerQuery, isDemonstrationMarker } = await import('./host/demonstration-marker.ts');
+  const { demonstrationMarkerQuery, storeMarker } = await import('./host/demonstration-marker.ts');
   const { readStarterCatalogueRules } = await import('./host/editor-catalogue.ts');
   const application = root;
   const directory = resolve(application, '.context/care-browser');
@@ -1798,6 +1882,7 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
     return { email, subscriptionRef, input, key, receipt, snapshot };
   }
   try {
+    const installed = Object.values(configurations).filter(config => !options.configurations || options.configurations.includes(config.id));
     let externalOwner;
     if (options.databaseUrl) {
       enter('install');
@@ -1806,7 +1891,7 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
       const { rows } = await externalOwner.query(demonstrationMarkerQuery).catch(() => {
         throw proofDatabaseRefusal('starter_proof_database_marker_unreadable', 'The database marker could not be read.');
       });
-      if (!isDemonstrationMarker(rows[0]?.marker))
+      if (!installed.some(config => storeMarker(config) === rows[0]?.marker))
         throw proofDatabaseRefusal('starter_proof_database_marker_required', 'The database lacks the starter demonstration marker.');
       await emptyProofDatabase(externalOwner);
     }
@@ -1821,7 +1906,6 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
       await child('npx', ['--no', '--', 'vite', 'build', '--config', resolve(moduleDir, 'vite.config.ts')]);
     }
     const entries = [];
-    const installed = Object.values(configurations).filter(config => !options.configurations || options.configurations.includes(config.id));
     if (options.configurations && installed.length !== options.configurations.length) throw new Error('starter_database_browser_configuration_unknown');
     for (const config of installed) {
       enter('install');
@@ -1878,13 +1962,13 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
       if ((await runner.status()).pending.length)
         throw new Error('starter_database_browser_installation_incomplete');
       enter('seed');
-      if (!externalOwner) await owner.query(`COMMENT ON DATABASE neutral_store IS '${demonstrationMarker}'`);
+      if (!externalOwner) await owner.query(`COMMENT ON DATABASE neutral_store IS ${pg.escapeLiteral(storeMarker(config))}`);
       await applyDemoSeed(config, { connection: owner, installRole, runtimeRole: 'starter_runtime',
         catalogueRules: readStarterCatalogueRules(), close: async () => { } });
       // The installer turns on the alignment a store declares; without it the host offers no subscription.
       await installDemonstrationAlignment(config, true, () => new pg.Client({ connectionString: ownerUrl }), process.stderr);
       // An aligned store also needs a way to send a parcel before it sells a subscription.
-      await installManualFulfillmentPort(() => new pg.Client({ connectionString: ownerUrl }), process.stderr);
+      await installManualFulfillmentPort(config, () => new pg.Client({ connectionString: ownerUrl }), process.stderr);
       if (externalOwner) externalState = await mkdtemp(resolve(directory, 'proof-'));
       const state = externalState ?? resolve(directory, config.id);
       await mkdir(state, { recursive: true, mode: 0o700 });
