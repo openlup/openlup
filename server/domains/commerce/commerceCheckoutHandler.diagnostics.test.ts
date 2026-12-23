@@ -74,3 +74,35 @@ describe("commerce checkout diagnostics", () => {
     }
   });
 });
+
+describe("commerce checkout payer address", () => {
+  it.each([
+    ["the declared trusted hop", "2", undefined, "203.0.113.7"],
+    ["the connection address when no hop is declared", "", "192.0.2.4", "192.0.2.4"],
+    ["no address when no source is known", "", undefined, null],
+  ])("sends the provider %s", async (_label, hops, peer, payerIp) => {
+    vi.stubEnv("CUSTOMER_DIAGNOSTIC_TRUSTED_PROXY_HOPS", hops);
+    const ports = createPorts();
+
+    try {
+      await createCommerceCheckoutHandler(ports)(
+        Object.assign(request(
+          "POST",
+          {
+            intent: { ...intent(), paymentMethodIntent: { method: "blik", saveForSubscription: false } },
+            paymentProvider: "tpay",
+            paymentExecution: { provider: "tpay", flow: "blik_one_time", blikToken: "123456" },
+          },
+          { "x-forwarded-for": "203.0.113.7, 10.0.0.1" },
+        ), { socket: { remoteAddress: peer } }),
+        createResponse(),
+      );
+
+      expect(vi.mocked(ports.runtimePort.startRuntime)).toHaveBeenCalledWith(
+        expect.objectContaining({ providerPayer: expect.objectContaining({ ip: payerIp }) }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { VercelRequest, VercelResponse } from "../../_lib/types/vercel.js";
 import { CONFIGURATOR_INTENT_VERSION } from "../../../src/domains/commerce/configuratorIntentContracts.js";
 import {
@@ -14,14 +14,7 @@ const ORDER_ID = "44444444-4444-4444-8444-444444444444";
 const PAYMENT_INTENT_ID = "55555555-5555-4555-8555-555555555555";
 
 describe("commerce checkout Tpay execution", () => {
-  afterEach(() => vi.unstubAllEnvs());
-
-  it.each([
-    ["the declared trusted hop", "2", undefined, "203.0.113.7"],
-    ["the connection address when no hop is declared", "", "192.0.2.4", "192.0.2.4"],
-    ["no address when no source is known", "", undefined, null],
-  ])("passes Tpay execution with %s through runtime and returns a processing payment-control envelope", async (_label, hops, peer, payerIp) => {
-    vi.stubEnv("CUSTOMER_DIAGNOSTIC_TRUSTED_PROXY_HOPS", hops);
+  it("passes Tpay execution through runtime and returns a processing payment-control envelope", async () => {
     const res = createResponse();
     const linkCustomerAccount = vi.fn().mockResolvedValue(undefined);
     const ports = { ...createPorts(), linkCustomerAccount };
@@ -58,7 +51,7 @@ describe("commerce checkout Tpay execution", () => {
     });
 
     await createCommerceCheckoutHandler(ports)(
-      Object.assign(request(
+      request(
         "POST",
         {
           intent: { ...intent(), paymentMethodIntent: { method: "blik", saveForSubscription: false } },
@@ -66,7 +59,7 @@ describe("commerce checkout Tpay execution", () => {
           paymentExecution: { provider: "tpay", flow: "blik_one_time", blikToken: "123456" },
         },
         { "x-forwarded-for": "203.0.113.7, 10.0.0.1", "user-agent": "Vitest" },
-      ), { socket: { remoteAddress: peer } }),
+      ),
       res,
     );
 
@@ -78,7 +71,7 @@ describe("commerce checkout Tpay execution", () => {
         providerPayer: {
           email: "anna@example.com",
           name: "Anna Kowalska",
-          ip: payerIp,
+          ip: null,
           userAgent: "Vitest",
         },
       }),
