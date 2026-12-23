@@ -12,7 +12,9 @@ sale without writing JSON:
 - allow or stop new subscriptions for a size
 - preview and confirm a price change for new sales
 
-When recent orders block a price, the panel explains what to check. Existing
+When recent orders block a price, the panel explains what to check. A new
+subscription to a size that you allowed here can block price changes for up to
+24 hours. Existing
 orders and subscriptions keep their terms. The storefront reads current prices
 again when a buyer returns to the product list.
 
