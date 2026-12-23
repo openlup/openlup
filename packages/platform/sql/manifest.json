@@ -1236,7 +1236,7 @@
         "sha256": "6572f69dace294654af38d07c3435b53b6a8b62875a2476e6e15afbeb0085b69"
       },
       {
-        "file": "db/platform/migrations/20261219231825_renewal_order_first_parcel.sql",
+        "file": "db/platform/migrations/20261219231827_renewal_order_first_parcel.sql",
         "sha256": "a8559f5032d1a2d9bf885adbd45cc94a89e2ce54d1b09844614d9cd396b6bb12"
       }
     ],
@@ -2500,7 +2500,7 @@
           "sha256": "6572f69dace294654af38d07c3435b53b6a8b62875a2476e6e15afbeb0085b69"
         },
         {
-          "file": "db/platform/migrations/20261219231825_renewal_order_first_parcel.sql",
+          "file": "db/platform/migrations/20261219231827_renewal_order_first_parcel.sql",
           "sha256": "a8559f5032d1a2d9bf885adbd45cc94a89e2ce54d1b09844614d9cd396b6bb12"
         }
       ],
@@ -3764,7 +3764,7 @@
           "sha256": "6572f69dace294654af38d07c3435b53b6a8b62875a2476e6e15afbeb0085b69"
         },
         {
-          "file": "db/platform/migrations/20261219231825_renewal_order_first_parcel.sql",
+          "file": "db/platform/migrations/20261219231827_renewal_order_first_parcel.sql",
           "sha256": "a8559f5032d1a2d9bf885adbd45cc94a89e2ce54d1b09844614d9cd396b6bb12"
         }
       ],
@@ -5316,8 +5316,8 @@
       "sha256": "6572f69dace294654af38d07c3435b53b6a8b62875a2476e6e15afbeb0085b69"
     },
     {
-      "file": "20261219231825_renewal_order_first_parcel.sql",
-      "source": "db/platform/migrations/20261219231825_renewal_order_first_parcel.sql",
+      "file": "20261219231827_renewal_order_first_parcel.sql",
+      "source": "db/platform/migrations/20261219231827_renewal_order_first_parcel.sql",
       "sha256": "a8559f5032d1a2d9bf885adbd45cc94a89e2ce54d1b09844614d9cd396b6bb12"
     },
     {

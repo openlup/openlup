@@ -13,5 +13,5 @@ from the catalogue, as the parcel itself does. Before, one parcel of a renewal
 order made the whole parcel list fail with
 `native_fulfillment_line_snapshot_unavailable`.
 
-Migration: Apply `20261219231825_renewal_order_first_parcel.sql`. It replaces one
+Migration: Apply `20261219231827_renewal_order_first_parcel.sql`. It replaces one
 function and changes no stored row.

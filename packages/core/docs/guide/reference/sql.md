@@ -334,7 +334,7 @@ in [Upgrade the database](../upgrade/database-migrations.md).
 | [`20261219231822_refund_price_guard.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/platform/sql/20261219231822_refund_price_guard.sql) |
 | [`20261219231823_promotion_review_guard.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/platform/sql/20261219231823_promotion_review_guard.sql) |
 | [`20261219231824_alignment_missing_parcel_exit.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/platform/sql/20261219231824_alignment_missing_parcel_exit.sql) |
-| [`20261219231825_renewal_order_first_parcel.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/platform/sql/20261219231825_renewal_order_first_parcel.sql) |
+| [`20261219231827_renewal_order_first_parcel.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/platform/sql/20261219231827_renewal_order_first_parcel.sql) |
 | [`q2_00000000000000_platform_baseline.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/platform/sql/q2_00000000000000_platform_baseline.sql) |
 | [`q2_20260810180001_self_host_actor_auth.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/platform/sql/q2_20260810180001_self_host_actor_auth.sql) |
 | [`q2_20260816140000_acquisition_case_foundation.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/platform/sql/q2_20260816140000_acquisition_case_foundation.sql) |

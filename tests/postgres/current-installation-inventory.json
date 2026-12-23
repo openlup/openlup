@@ -7,7 +7,7 @@
         "objectInventorySha256": "4b5a06eb7b5f22ce7bd2a34050eae64fc86f7b79781d96e5bab51a1763f83f03",
         "tail": [
           {
-            "file": "db/platform/migrations/20261219231825_renewal_order_first_parcel.sql",
+            "file": "db/platform/migrations/20261219231827_renewal_order_first_parcel.sql",
             "sha256": "a8559f5032d1a2d9bf885adbd45cc94a89e2ce54d1b09844614d9cd396b6bb12"
           },
           {
@@ -1250,7 +1250,7 @@
         "objectInventorySha256": "cc1d0d7a32af3255ce463c923c81f6b68fa83c195045e7e06aeff4071be82636",
         "tail": [
           {
-            "file": "db/platform/migrations/20261219231825_renewal_order_first_parcel.sql",
+            "file": "db/platform/migrations/20261219231827_renewal_order_first_parcel.sql",
             "sha256": "a8559f5032d1a2d9bf885adbd45cc94a89e2ce54d1b09844614d9cd396b6bb12"
           },
           {
@@ -2517,7 +2517,7 @@
         "objectInventorySha256": "1e03023e77b86e1a2e0474b6b83e5211ceebfc2114e4053d510af532aedcda1a",
         "tail": [
           {
-            "file": "db/platform/migrations/20261219231825_renewal_order_first_parcel.sql",
+            "file": "db/platform/migrations/20261219231827_renewal_order_first_parcel.sql",
             "sha256": "a8559f5032d1a2d9bf885adbd45cc94a89e2ce54d1b09844614d9cd396b6bb12"
           },
           {
@@ -3784,7 +3784,7 @@
         "objectInventorySha256": "29947ac6ed9a96ee182d6a10b74a9e3689d4bb25e159d6b8fb163d5c5e80ae57",
         "tail": [
           {
-            "file": "db/platform/migrations/20261219231825_renewal_order_first_parcel.sql",
+            "file": "db/platform/migrations/20261219231827_renewal_order_first_parcel.sql",
             "sha256": "a8559f5032d1a2d9bf885adbd45cc94a89e2ce54d1b09844614d9cd396b6bb12"
           },
           {
@@ -5043,7 +5043,7 @@
         "objectInventorySha256": "90dbd95434f5e72dbbd5ced4499e784e96f522a3baacf8b9ec824e18249c3e7e",
         "tail": [
           {
-            "file": "db/platform/migrations/20261219231825_renewal_order_first_parcel.sql",
+            "file": "db/platform/migrations/20261219231827_renewal_order_first_parcel.sql",
             "sha256": "a8559f5032d1a2d9bf885adbd45cc94a89e2ce54d1b09844614d9cd396b6bb12"
           },
           {
