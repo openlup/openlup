@@ -3234,10 +3234,6 @@
       "class": "public-output"
     },
     {
-      "path": "examples/neutral-store/test/compose-fixture.ts",
-      "class": "public-output"
-    },
-    {
       "path": "examples/neutral-store/test/database-url.test.ts",
       "class": "public-output"
     },
@@ -33939,6 +33935,10 @@
     },
     {
       "path": "tests/postgres/starterGraduationCadence.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/starterUpgradeVolumes.test.ts",
       "class": "public-output"
     },
     {
