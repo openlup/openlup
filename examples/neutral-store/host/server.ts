@@ -357,11 +357,15 @@ const matchesSubtreePrefix = (path: string, prefix: string) => {
 type SsrRenderFn = (input: { url: string; origin: string; config: StoreConfig; catalogueProducts: readonly StarterCatalogueItem[]; catalogueError: string | null; offersBySku: Readonly<Record<string, readonly ProductOfferFacts[]>> }) =>
   { status: 200 | 404; lang: string; title: string; canonicalUrl: string | null; appHtml: string; jsonLd: string | null; stateJson: string };
 
+/** A product page publishes its own offers and a list the offers of its products. Other pages publish none. */
+const publishesOffer = ({ key, slug }: ReturnType<typeof resolveRoute>, product: StarterCatalogueItem) =>
+  key === 'product' ? product.slug === slug : key === 'home' || key === 'catalog';
+
 /** Leaves out an offer that checkout would refuse, and one whose current price or stock is unknown. Without `current` the
  * configured prices and quantities stand, as in a preview without a database. */
 export function buildSsrOffersBySku(activeConfig: StoreConfig, origin: string, path: string, products: readonly StarterCatalogueItem[],
   current?: CurrentOffers) {
-  const locale = resolveRoute(path, activeConfig.market).locale;
+  const route = resolveRoute(path, activeConfig.market), { locale } = route;
   const offersBySku: Record<string, readonly ProductOfferFacts[]> = {};
   const firstProductBySku = new Map<string, StarterCatalogueItem>();
   for (const product of products) {
@@ -375,14 +379,16 @@ export function buildSsrOffersBySku(activeConfig: StoreConfig, origin: string, p
       const { cart, quote } = evaluated, facts = current?.get(product.sku);
       const unitMinor = facts?.unitMinor ? facts.unitMinor[mode] : quote.lines[0]!.unitMinor;
       const sellable = current ? facts?.sellable : activeConfig.purchase.stock.quantities[product.sku] ?? Infinity;
-      if (unitMinor === undefined || sellable === undefined) return [];
+      if (unitMinor === undefined || current && !facts || sellable === undefined && publishesOffer(route, product)) return [];
       const price = formatDecimalAmount(toDisplayAmount(unitMinor, product.unitPrice.currency));
-      return [{
+      const offer: Omit<ProductOfferFacts, 'availability'> = {
         mode, price, priceCurrency: product.unitPrice.currency,
-        availability: sellable >= cart.lines[0]!.quantity ? 'InStock' : 'OutOfStock',
         url: new URL(selectionEntryPath(locale, cart), origin).href,
         ...(cart.cadenceDays !== null ? { recurringPrice: price, billingDurationDays: cart.cadenceDays } : {}),
-      }];
+      };
+      // The page does not publish this offer. Its state only carries the price for the client's own navigation.
+      if (sellable === undefined) return [offer as ProductOfferFacts];
+      return [{ ...offer, availability: sellable >= cart.lines[0]!.quantity ? 'InStock' : 'OutOfStock' }];
     });
   }
   return offersBySku;
@@ -410,7 +416,8 @@ async function renderOwnedSsrDocument(url: URL, path: string, html: string, orig
   if (!required && bindings.resolveBundleCards) activeConfig = await bindings.resolveBundleCards(activeConfig);
   let catalogueProducts: readonly StarterCatalogueItem[] = activeConfig.offer.products, catalogueError: string | null = null;
   let current: CurrentOffers | undefined;
-  const read = bindings.resolvePublishedOffers ?? (required ? bindings.resolveSaleCatalogue : bindings.resolveCatalogue);
+  const publish = bindings.resolvePublishedOffers;
+  const read = publish ? (config: StoreConfig) => publish(config, product => publishesOffer(route, product)) : (required ? bindings.resolveSaleCatalogue : bindings.resolveCatalogue);
   if (read || required) {
     const resolved = await read?.(activeConfig);
     if (resolved?.ok) {

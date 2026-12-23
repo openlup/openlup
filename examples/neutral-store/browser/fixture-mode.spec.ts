@@ -1271,6 +1271,33 @@ test.describe(() => {
     });
   });
 
+  test('a product link shows the stock at the click, not when the list was opened', async ({ page }) => {
+    await withOwnedPreview(async base => {
+      const store = structuredClone(config), product = store.offer.products[0]!;
+      delete store.purchase.deliveryAlignment;
+      let sellable = 1_000;
+      await page.route('**/api/config', route => route.fulfill({ json: { config: store } }));
+      await page.route('**/api/actions/storefront.catalogue', route => route.fulfill({ json: { ok: true, value: { products: [product] } } }));
+      // Supply the same per-document state as the owned SSR host on this static preview.
+      await page.route('**/products**', async route => {
+        const response = await route.fetch();
+        const state = JSON.stringify({ catalogueProducts: [product], catalogueError: null, offersBySku: buildSsrOffersBySku(store, base,
+          new URL(route.request().url()).pathname, [product], new Map([[product.sku, { sellable }]])) }).replaceAll('<', '\\u003c');
+        await route.fulfill({ response, body: (await response.text()).replace('</head>',
+          `<script type="application/json" data-openlup-ssr>${state}</script></head>`) });
+      });
+      const detail = page.locator('.product-detail'), soldOut = detail.getByRole('button', { name: 'Out of stock' });
+      await page.goto(base + routes.catalog.en);
+      await page.getByRole('link', { name: 'View product' }).click();
+      await expect(detail).toBeVisible();
+      await expect(soldOut).toHaveCount(0);
+      await detail.getByRole('link', { name: 'Catalog' }).click();
+      sellable = 0;
+      await page.getByRole('link', { name: 'View product' }).click();
+      await expect(soldOut).toBeDisabled();
+    });
+  });
+
   test('a store that sells only subscriptions shows prices and fills the cart from a product page in both clients', async ({ browser }) => {
     const store = structuredClone(config);
     for (const product of store.offer.products) product.permittedPurchaseModes = ['subscription'];

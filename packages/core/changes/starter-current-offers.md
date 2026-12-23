@@ -16,9 +16,17 @@ current price.
 - An offer is left out of the structured data when checkout would refuse it, or
   when its current price or stock is unknown.
 
-Migration: run `./lifecycle upgrade`. No data changes. Two lines are in the
-store's own `owned/client/src/storefront-views.tsx`, so an existing store adds them
-itself; `templates/owned-client/unit/src/storefront-views.tsx` shows both. The
-main button on the home and catalogue pages takes its link from `purchaseHref` in
-`@starter/shared/cart-draft`, and the product page disables its button when every
-offer is `OutOfStock`.
+Migration: run `./lifecycle upgrade`. No data changes. Three changes are in the
+store's own `owned/client/src`, so an existing store adds them itself;
+`templates/owned-client/unit/src` shows them:
+
+- In `storefront-views.tsx`, the main button on the home and catalogue pages takes
+  its link from `purchaseHref` in `@starter/shared/cart-draft`.
+- In `storefront-views.tsx`, the product page disables its button when every offer
+  is `OutOfStock`.
+- In `main.tsx`, a product link loads the page from the host, which reads the
+  stock at that moment.
+
+A page has the `availability` of the offers that it publishes: its own on a product
+page, and those of the listed products on the home and catalogue pages. The other
+offers in the page state keep only their price and link.

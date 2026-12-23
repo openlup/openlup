@@ -47,12 +47,12 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
   let catalogue = initialSsr;
   let navigation = 0;
   const required = config.purchase.deliveryAlignment;
-  // The catalogue action omits offer prices and intervals. Use a fresh SSR
-  // document for product links and history traversal when alignment is required.
+  // The catalogue action omits offer prices, intervals and stock. Product links use a fresh SSR
+  // document, and so does history traversal when alignment is required.
   const productDocument = required && resolveRoute(cleanPath(), config.market).key === 'product';
   const knownOwned = (path: string) => {
     const route = resolveRoute(path, config.market);
-    if (productDocument || (required && route.key === 'product')) return false;
+    if (productDocument || route.key === 'product') return false;
     if (['home', 'catalog', 'product', 'account', 'auth', 'callback', 'repair', 'returns', 'terms'].includes(route.key)) return true;
     return config.market.locales.some(item =>
       path === routes.cart[item] || path === routes.builder[item] || path === routes.completion[item]

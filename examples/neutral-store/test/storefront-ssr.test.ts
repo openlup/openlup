@@ -219,7 +219,7 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
         url: new URL(selectionEntryPath(locale, {
           mode,
           ...(mode === 'subscription' ? { cadenceDays: config.offer.defaultCadenceDays } : {}),
-          lines: [{ sku: product.sku, quantity: 1 }],
+          lines: [{ sku: product.sku, quantity: qty }],
         }), origin).href,
         ...(mode === 'subscription' ? { recurringPrice: price, billingDurationDays: config.offer.defaultCadenceDays } : {}),
       };

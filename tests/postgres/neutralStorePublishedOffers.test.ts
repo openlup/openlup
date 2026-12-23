@@ -15,7 +15,8 @@ import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardow
 const starter = resolve('examples/neutral-store'), password = 'synthetic-conformance';
 const operator = 'aaaaaaaa-0000-4000-8000-000000000001';
 interface Offer { mode: 'one_time' | 'subscription'; price: string; availability: string; path: string }
-interface Page { status: number; state: number; offers: Offer[]; visible: string; soldOut: boolean; products: { sku: string; unitPrice: { amountMinor: number } }[] }
+type State = Record<string, { mode: string; price: string; availability?: string }[]>;
+interface Page { status: number; state: State; offers: Offer[]; visible: string; soldOut: boolean; products: { sku: string; unitPrice: { amountMinor: number } }[] }
 type Quote = { ok: true; unitMinor: number; line?: string } | { ok: false; code: string };
 interface Purchase { ok: boolean; code: string | null; orders: { status: string; total: number }[] }
 interface Link { path: string; decision: string; quote: Quote }
@@ -90,6 +91,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import pg from 'pg';
+import { catalogInternalGtin } from '@openlup/platform/catalog';
 import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
 import { createPostgresPurchaseReservationPort } from '@openlup/platform/inventory';
 import { createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore } from '@openlup/platform/pricing';
@@ -101,6 +103,14 @@ import { createPostgresSessionStore } from './host/sessions.ts';
 import { decideSelectionEntry, parseSelectionEntry } from './shared/selection-entry.ts';
 import { emptyCart } from './shared/offer.ts';
 import { range, set } from './shared/policy.ts';
+/** Every statement of this process, and the SKUs of each stock read. */
+let statements = 0;
+const stockReads = [], send = pg.Client.prototype.query;
+pg.Client.prototype.query = function (statement, values, ...rest) {
+  statements++;
+  if (String(statement?.text ?? statement).includes('SELECT public.inventory_new_purchase_stock_read(')) stockReads.push((statement?.values ?? values)[1]);
+  return send.call(this, statement, values, ...rest);
+};
 const owner = new pg.Pool({ connectionString: fixture.ownerUrl }), runtime = new pg.Pool({ connectionString: fixture.runtimeUrl });
 const server = createServer().listen(0, '127.0.0.1');
 await once(server, 'listening');
@@ -134,14 +144,15 @@ async function act(operation, payload) {
   return (await fetch(base + '/api/actions/' + operation, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json',
     'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() }, body: JSON.stringify(payload) })).json();
 }
+const stateOf = html => JSON.parse(/<script type="application\/json" data-openlup-ssr>([\s\S]*?)<\/script>/u.exec(html)[1]);
 const linksOf = html => [...new Set([...html.matchAll(/href="(\/cart\?[^"]+)"/gu)].map(match => match[1].replaceAll('&amp;', '&')))];
 /** The page as a search engine or an agent without scripts reads it. */
 async function page(slug) {
   const response = await fetch(base + '/products/' + slug), html = await response.text(), offers = [];
   const structured = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/u.exec(html)?.[1];
   if (structured) JSON.parse(structured, (key, value) => { if (key === 'offers') offers.push(...[value].flat()); return value; });
-  const state = JSON.parse(/<script type="application\/json" data-openlup-ssr>([\s\S]*?)<\/script>/u.exec(html)[1]);
-  return { status: response.status, products: state.catalogueProducts, state: Object.values(state.offersBySku).flat().length, soldOut: /<button type="button" disabled="">Out of stock<\/button>/u.test(html),
+  const state = stateOf(html);
+  return { status: response.status, products: state.catalogueProducts, state: state.offersBySku, soldOut: /<button type="button" disabled="">Out of stock<\/button>/u.test(html),
     offers: offers.map(offer => { const to = new URL(offer.url); return { mode: to.searchParams.get('mode'), price: offer.price,
       availability: offer.availability.split('/').at(-1), path: to.pathname + to.search }; }),
     visible: html.replace(/<script[\s\S]*?<\/script>/gu, ' ').replace(/<[^>]+>/gu, ' ').replace(/(?:&nbsp;|\s)+/gu, ' ') };
@@ -222,7 +233,7 @@ describe('a created store', () => {
   let seen: { price: Record<'before' | 'raised' | 'restarted' | 'lowered', Price>; purchase: Purchase; aheadClock: Price;
     boundary: { from: number; to: number; price: string }[]; start: number;
     stock: Record<'none' | 'last' | 'taken' | 'released' | 'stale' | 'unrecorded' | 'counted' | 'unread', { page: Page; purchase?: Purchase }>;
-    unpriced: { page: Page; catalogue: unknown }; busy: { quote: Quote; pages: Page[] };
+    reads: Record<string, { skus: string[][]; state: State }>; unpriced: { page: Page; catalogue: unknown }; busy: { quote: Quote; pages: Page[] };
     links: Record<string, { offers: Offer[]; links: (Link & { besideOtherCart: string })[]; button: Link[] }> };
   beforeAll(async () => {
     seen = await observe(await createStore('demo'), 'offers_demo', String.raw`
@@ -239,6 +250,13 @@ describe('a created store', () => {
   seen.price.restarted = await now();
   await changePrice(dawn.sku, 3500);
   seen.price.lowered = await now();
+
+  seen.reads = {};
+  for (const path of ['/products/' + dawn.slug, '/', '/products', '/terms', '/returns']) {
+    stockReads.length = 0;
+    const html = await (await fetch(base + path)).text();
+    seen.reads[path] = { skus: stockReads.map(value => (typeof value === 'string' ? JSON.parse(value) : value).sort()), state: stateOf(html).offersBySku };
+  }
 
   // A price that starts at one exact database instant.
   const clock = async () => Number((await owner.query('SELECT (extract(epoch FROM clock_timestamp())*1000)::float8 AS ms')).rows[0].ms);
@@ -274,7 +292,7 @@ describe('a created store', () => {
   seen.stock.stale = { page: await page(dusk.slug), purchase: await buy(dusk.sku) };
   await owner.query('DELETE FROM public.fulfillment_stock_current WHERE sku=$1', [dusk.sku]);
   seen.stock.unrecorded = { page: await page(dusk.slug), purchase: await buy(dusk.sku) };
-  // Many pages wait for a slow stock read while one buyer asks for a quote.
+  // Many visitors of one page wait for a slow stock read while one buyer asks for a quote.
   const slow = await owner.connect();
   await slow.query('BEGIN; LOCK TABLE public.fulfillment_stock_current');
   const waiting = Array.from({ length: 20 }, () => page(dawn.slug));
@@ -340,19 +358,29 @@ describe('a created store', () => {
       expect(page.offers.map(offer => offer.availability)).toEqual(Array(2).fill(sells ? 'InStock' : 'OutOfStock'));
       expect(page.soldOut, 'visible button').toBe(!sells);
     });
+  it('reads the stock of the offers that a page publishes, and keeps the other prices for the next page', () => {
+    const [dawn, ...others] = ['ASTER-DAWN-60', 'ASTER-NOON-60', 'ASTER-DUSK-30'], all = [dawn!, ...others].sort();
+    expect(Object.fromEntries(Object.entries(seen.reads).map(([path, { skus }]) => [path, skus])))
+      .toEqual({ '/products/dawn': [[dawn]], '/': [all], '/products': [all], '/terms': [], '/returns': [] });
+    for (const [path, { skus, state }] of Object.entries(seen.reads)) for (const sku of all) {
+      expect(state[sku]?.map(offer => offer.mode), `${path} ${sku}`).toEqual(['one_time', 'subscription']);
+      expect(state[sku]!.map(offer => offer.price), `${path} ${sku}`).toEqual(seen.reads['/']!.state[sku]!.map(offer => offer.price));
+      expect(state[sku]!.every(offer => ('availability' in offer) === skus.flat().includes(sku)), `${path} ${sku}`).toBe(true);
+    }
+  });
   it('keeps the page and its price, and makes no offer, when the stock cannot be read', () => {
     const { page } = seen.stock.unread;
     expect(page).toMatchObject({ status: 200, offers: [], soldOut: false });
     expect(page.visible).toContain('XTS 35.00');
   });
 
-  it('leaves a connection for a buyer while many pages wait for the stock', () => {
+  it('leaves a connection for a buyer while many visitors of one page wait for the stock', () => {
     expect(seen.busy.quote).toMatchObject({ ok: true });
     expect(seen.busy.pages.map(page => page.offers.map(offer => offer.availability))).toEqual(Array(20).fill(['InStock', 'InStock']));
   });
   it('makes no offer when the prices cannot be read', () => {
     const { page, catalogue } = seen.unpriced;
-    expect([page.offers, page.state, page.products, catalogue]).toMatchObject([[], 0, [], { ok: false, code: 'starter_catalogue_read_unavailable' }]);
+    expect([page.offers, Object.values(page.state).flat(), page.products, catalogue]).toMatchObject([[], [], [], { ok: false, code: 'starter_catalogue_read_unavailable' }]);
   });
 
   it.each([['defaults', 2], ['order_minimum_2', 2], ['subscription_minimum_6', 2], ['other_plan_after_an_intro', 1], ['packs_of_3_or_6', 2], ['plan_without_a_quantity', 1]] as const)(
@@ -440,6 +468,37 @@ describe('every offer that the quote accepts stays published, at its price', () 
     agree(seen.rows, 6);
     expect(seen.rows.find(row => row.mode === 'subscription')?.offer?.price).toBe('35.67');
     agree(seen.missing, 3);
+  }, 95_000);
+  it('a store with many products, without more database statements for each page', async () => {
+    const seen = await observe<Record<string, Record<string, number>>>(join(work, 'demo'), 'offers_many', String.raw`
+  const { offer: { products: [first] } } = selectConfiguration();
+  /** The demonstration store with this number of products. */
+  function storeWith(products) {
+    const store = structuredClone(selectConfiguration());
+    for (let n = store.offer.products.length + 1; n <= products; n++) {
+      const sku = 'ITEM-' + n, item = structuredClone(first);
+      item.physical.primaryUnitIdentifier.value = catalogInternalGtin(n);
+      store.offer.products.push({ ...item, sku, slug: 'item-' + n });
+      store.subscriptionEditing.catalogue.push({ ...structuredClone(store.subscriptionEditing.catalogue.find(entry => entry.sku === first.sku)), sku });
+      store.purchase.stock.quantities[sku] = 1000;
+    }
+    return store;
+  }
+  await install(storeWith(50));
+  for (const products of [3, 50]) {
+    await mount(storeWith(products));
+    seen[products] = {};
+    for (const path of ['/products/' + first.slug, '/', '/products', '/terms']) {
+      await (await fetch(base + path)).text(); // The first request also prepares the host.
+      statements = 0;
+      const html = await (await fetch(base + path)).text();
+      if (Object.values(stateOf(html).offersBySku).filter(offers => offers.length).length !== products) throw new Error(path);
+      seen[products][path] = statements;
+    }
+  }
+`);
+    expect(seen[3]!['/terms']).toBeGreaterThan(0);
+    expect(seen[50]).toEqual(seen[3]);
   }, 95_000);
   it('a tax-exclusive store', async () => {
     const store = await createStore('harbor', target => { applyChangedStore(target); });
