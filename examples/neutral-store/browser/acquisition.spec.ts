@@ -31,6 +31,7 @@ import { test, expect, type BrowserContext, type Page, type Locator } from '@pla
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { createPageHandle } from '@openlup/platform/storefront/testing';
 import { copy } from '../owned/copy.ts';
+import { buyerCopy } from '../client/buyer-view.ts';
 import { isPolish, productPath, routes } from '../shared/routes.ts';
 import { readClientUnit } from '../client-unit.mjs';
 import { clientBuildHeader } from '../host/client-builds.ts';
@@ -40,6 +41,7 @@ import { sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
 import { checkoutStateCopy } from '../shared/limits.ts';
 import { publicationWire } from '../shared/operator-catalogue-operation-schemas.ts';
 import { isOperationValue, type TypedOperation } from '../shared/operation-types.ts';
+import { fillBuyer } from './buyer.ts';
 
 test('a discounted first-subscription purchase settled through the sandbox', async ({ page }) => {
   await page.goto(routes.builder[market.defaultLocale]);
@@ -47,6 +49,7 @@ test('a discounted first-subscription purchase settled through the sandbox', asy
   await page.getByLabel(copy[market.defaultLocale].purchaseMode, { exact: true }).selectOption('subscription');
   await page.getByRole('button', { name: copy[market.defaultLocale].addBox, exact: true }).click();
   await page.getByRole('button', { name: copy[market.defaultLocale].checkout, exact: true }).click();
+  await fillBuyer(page);
   await page.getByLabel(copy[market.defaultLocale].email, { exact: true }).fill(`acquisition-${crypto.randomUUID()}@example.test`);
   await page.getByLabel(copy[market.defaultLocale].email, { exact: true }).blur();
   await expect(page.locator('main')).toContainText(`${quoteCopy[market.defaultLocale].second}:`);
@@ -60,7 +63,7 @@ test('a discounted first-subscription purchase settled through the sandbox', asy
   expect(result.ok).toBe(true);
   await page.locator('main').getByRole('link', { name: copy[market.defaultLocale].completion, exact: true }).click();
   await page.getByRole('button', { name: copy[market.defaultLocale].simulatePaid, exact: true }).click();
-  await expect(page.locator('main')).toContainText('paid');
+  await expect(page.locator('main')).toContainText(checkoutStateCopy.paid[market.defaultLocale]);
 });
 
 test('quote and checkout refuse callers without acquisition capability by name', async ({ page }) => {
@@ -212,7 +215,7 @@ test('edits a first product draft without exposing it for sale', async ({ page, 
   await panel.locator('[name=sku]').fill('SKU 1');
   await save(panel);
   await expect(panel).toContainText(/SKU.*without spaces|SKU.*bez spacji/u);
-  await expect(panel).not.toContainText(/Open the draft by ID|Przed ponowną próbą otwórz szkic/u);
+  await expect(panel).not.toContainText(/Find the product|Przed ponowną próbą znajdź produkt/u);
   expect(await read()).toMatchObject({ ok: true, value: { record: null } });
   await panel.locator('[name=sku]').fill(sku);
   await panel.locator('[name=mediaRef]').fill('/media/missing-file.svg');
@@ -240,12 +243,15 @@ test('edits a first product draft without exposing it for sale', async ({ page, 
       expectedTotal: { amountMinor: 3900, currency: config.market.currency } })).toMatchObject({ ok: false, code: 'unknown_sku' });
     await portalOperator(other, alternate);
     const reopened = other.locator('#product-draft');
-    await reopened.locator('[name=openDraft]').fill(draftId);
-    await reopened.getByRole('button', { name: /Open product draft|Otwórz szkic produktu/u }).click();
+    await reopened.locator('[name=productSearch]').fill('Product ' + alternate);
+    await reopened.getByRole('button', { name: /Find drafts|Znajdź szkice/u }).click();
+    await reopened.getByRole('button').filter({ hasText: slug }).click();
     for (const language of market.locales) {
       await expect(reopened.locator('[name=name-' + language + ']')).toHaveValue('Product ' + language);
       await expect(reopened.locator('[name=variant-' + language + ']')).toHaveValue('Variant ' + language);
     }
+    await other.reload();
+    await reopened.getByRole('button', { name: /Reopen last draft|Otwórz ostatni szkic/u }).click();
     await reopened.locator('[name=grams]').fill('150');
     await save(reopened);
     await expect(reopened).toContainText(/Revision 2|Wersja 2/u);
@@ -267,6 +273,9 @@ test('edits a first product draft without exposing it for sale', async ({ page, 
     await portalOperator(page, locale, 'distributor');
     expect(await call(page, operation, prepare)).toMatchObject({ ok: false, code: 'operator_required' });
     expect(await call(page, 'operator.catalogPublication', publish)).toMatchObject({ ok: false, code: 'operator_required' });
+    await panel.getByRole('button', { name: /Reopen last draft|Otwórz ostatni szkic/u }).click();
+    await expect(panel).toContainText('operator_required');
+    await expect(panel.locator('[name=grams]')).toHaveCount(0);
     await reopened.getByRole('button', { name: copy[alternate].catalogDraftAbandon, exact: true }).click();
     await expect(reopened).toContainText(/Draft abandoned|Szkic porzucony/u);
     expect((await call(other, operation, { action: 'get', draftId })).value.record)
@@ -290,7 +299,7 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     return collectedAt;
   };
   const button = (panel: Locator, name: RegExp) => panel.getByRole('button', { name });
-  const save = /Save product draft|Zapisz szkic produktu/u, open = /Open product draft|Otwórz szkic produktu/u;
+  const save = /Save product draft|Zapisz szkic produktu/u, open = /Reopen last draft|Otwórz ostatni szkic/u;
   const inspect = /Check publication|Sprawdź publikację/u, approve = /Approve saved revision|Zatwierdź zapisaną wersję/u;
   const release = /Release without sale|Opublikuj bez sprzedaży/u, activate = /Save activation draft|Zapisz szkic aktywacji/u;
   const activateSale = /Activate sale|Włącz sprzedaż/u, path = '**/api/actions/' + operation;
@@ -310,8 +319,9 @@ test('releases, prices and activates a saved SKU from the operator panel', async
   try {
     const second = await fresh.newPage(), panel = second.locator('#product-draft');
     const actorId = await portalOperator(second, market.locales.at(-1)!);
-    await panel.locator('[name=openDraft]').fill(draftId);
-    await button(panel, open).click();
+    await panel.locator('[name=productSearch]').fill(sku);
+    await button(panel, /Find drafts|Znajdź szkice/u).click();
+    await panel.getByRole('button').filter({ hasText: sku }).click();
     await panel.locator('[name=grams]').fill('140');
     await button(panel, save).click();
     await expect(panel).toContainText(/Revision 2|Wersja 2/u);
@@ -359,9 +369,9 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     await expect(button(first, activate)).toHaveCount(0);
     expect(await quote()).toMatchObject({ ok: false, code: 'unknown_sku' });
 
-    await syncStock(7);
-    await button(panel, open).click();
-    await button(panel, inspect).click();
+    const refreshed = await syncStock(7);
+    await button(panel, /Refresh stock|Odśwież stan SKU/u).click();
+    await expect(panel).toContainText(refreshed);
     await button(panel, activate).click();
     await expect(panel).toContainText(/Revision 3|Wersja 3/u);
     await button(panel, inspect).click();
@@ -545,6 +555,14 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     await button(panel, /Review activation|Sprawdź aktywację/u).click();
     await issue(activateSale);
     await expect(panel).toContainText(available);
+    await button(panel, /Change price|Zmień cenę/u).filter({ hasText: large }).click();
+    const single = panel.locator('[data-price-review]');
+    await single.locator('[name=unitPriceMinor]').fill('6900');
+    await button(single, /Preview price change|Sprawdź zmianę ceny/u).click();
+    await expect(button(single, /Confirm price change|Zatwierdź zmianę ceny/u)).toBeVisible();
+    await expect(single).toContainText(/New one-time purchases only|Tylko nowe zakupy jednorazowe/u);
+    await expect(single).not.toContainText(/56 (days|dni)/u);
+    await button(single, /Back to sizes|Wróć do rozmiarów/u).click();
     const largePaid = await buyReleasedSku(page, await buyer(), slug, large, amount, recordPurchase);
     const select = (name: RegExp) => button(panel, name).filter({ hasText: large });
     const mapping = panel.locator('label').filter({ hasText: large }).locator('[name=mapping]');
@@ -615,7 +633,21 @@ test('releases, prices and activates a saved SKU from the operator panel', async
         await issue(/Allow new subscriptions|Włącz nowe subskrypcje/u);
         await expect(panel).toContainText(available);
       };
+      // The first operator inspected a one-time size before the second enabled subscriptions.
+      await button(first, open).click();
+      await expect(first).toContainText(/Revision 11|Wersja 11/u);
+      await button(first, inspect).click();
+      const changePrice = button(first, /Change price|Zmień cenę/u).filter({ hasText: large });
+      await expect(changePrice).toBeVisible();
       await enable(12);
+      await changePrice.click();
+      const earlier = first.locator('[data-price-review]');
+      const previewEarlier = async () => {
+        await earlier.locator('[name=unitPriceMinor]').fill('6900');
+        await button(earlier, /Preview price change|Sprawdź zmianę ceny/u).click();
+      };
+      await previewEarlier();
+      await expect(earlier).toContainText(/Derived recurring price|Wyliczona cena subskrypcyjna/u);
       expect((await call(stale, 'offer.validate', { ...data, cart: { ...data.cart, cadenceDays: 33 } })).ok).toBe(false);
       const initial = await recurringQuote();
       expect(initial.ok, initial.code).toBe(true);
@@ -626,9 +658,15 @@ test('releases, prices and activates a saved SKU from the operator panel', async
       await select(/Review removal|Sprawdź wyłączenie/u).click();
       await saved(13);
       await issue(/Stop new subscriptions|Wyłącz nowe subskrypcje/u);
+      // Wait for the second tab's publication and verify removal before trying the stale price.
       await expect(panel).toContainText(available);
       expect((await recurringQuote()).ok).toBe(false);
-      expect((await quote(large)).ok).toBe(true);
+      await button(earlier, /Confirm price change|Zatwierdź zmianę ceny/u).click();
+      await expect(earlier).toContainText('expected_state_mismatch');
+      await button(earlier, /Review again|Sprawdź ponownie/u).click();
+      await previewEarlier();
+      await expect(earlier).toContainText(/New one-time purchases only|Tylko nowe zakupy jednorazowe/u);
+      expect(await quote(large)).toMatchObject({ ok: true, value: { subtotalMinor: amount } });
       await enable(14);
       expect(await checkout(initial)).toMatchObject({ ok: false, code: 'starter_quote_refresh_required' });
       const freshQuote = await recurringQuote();
@@ -670,8 +708,22 @@ test('releases, prices and activates a saved SKU from the operator panel', async
       cart: { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null, lines: [{ sku: large, quantity: 1 }] } };
     const review = await call(page, 'offer.validate', pending);
     expect(review).toMatchObject({ ok: true, value: { subtotalMinor: amount } });
+    // Keep this storefront document open while the other operator changes the price.
+    await page.goto(routes.catalog[locale]);
+    const listing = page.locator(`a[href="${productPath(slug, locale)}?sku=${encodeURIComponent(large)}"]`);
+    const listedPrice = listing.locator('xpath=ancestor::article').locator('.price');
+    const money = new Intl.NumberFormat(locale, { style: 'currency', currency: config.market.currency });
+    await expect(listedPrice).toHaveText(money.format(amount / 100));
+    const documentStart = await page.evaluate(() => performance.timeOrigin);
+    await listing.click();
+    const detail = page.locator('.product-detail');
+    const recurringPrice = detail.locator('[data-openlup-value="recurring_total"]');
+    const owned = Boolean(readClientUnit());
+    await expect(detail).toContainText(large);
+    if (owned) await expect(recurringPrice).toHaveText(money.format(6170 / 100));
     await button(panel, /Change price|Zmień cenę/u).filter({ hasText: large }).click();
     const card = panel.locator('[data-price-review]');
+    await expect(card).toContainText(buildDemoSeed(config).priceLists[0]!.name);
     await card.locator('[name=unitPriceMinor]').fill(String(changed));
     const proposal = second.waitForResponse(response => response.url().endsWith('/api/actions/' + operation)
       && response.request().postDataJSON().unitPriceMinor === changed);
@@ -681,6 +733,7 @@ test('releases, prices and activates a saved SKU from the operator panel', async
       before: { base: amount, recurring: 6170 }, after: { base: changed, recurring: 6550 } } } });
     const confirm = button(card, /Confirm price change|Zatwierdź zmianę ceny/u);
     await expect(confirm).toBeVisible();
+    await expect(card).toContainText(/New one-time purchases and new subscriptions|Nowe zakupy jednorazowe i nowe subskrypcje/u);
     const setup = proposed.value.priceSetup, original = setup.current;
     const reviewed = { action: 'price-apply', reviewed: true, priceListId: setup.priceListId, variantId: setup.variantId,
       policyRevisionId: setup.subscription.revisionId, unitPriceMinor: changed,
@@ -722,6 +775,13 @@ test('releases, prices and activates a saved SKU from the operator panel', async
       await retry.click();
       await expect(card).toContainText(/Price updated|Cena zmieniona/u);
     } finally { await shiftAgreement(-1); }
+    await page.locator(`header a[href="${routes.catalog[locale]}"]`).click();
+    await expect(listedPrice).toHaveText(money.format(changed / 100));
+    await listing.click();
+    await expect(detail).toContainText(large);
+    await expect(detail.locator('.price')).toHaveText(money.format(changed / 100));
+    if (owned) await expect(recurringPrice).toHaveText(money.format(6550 / 100));
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
     expect(await call(page, 'checkout.create', { ...pending, quoteAcceptance: review.value.quoteAcceptance,
       expectedTotal: review.value.expectedTotal })).toMatchObject({ ok: false, code: 'starter_quote_price_changed' });
     expect(await quote(large)).toMatchObject({ ok: true, value: { subtotalMinor: changed } });
@@ -1064,7 +1124,7 @@ async function signIn(page: Page, email: string, locale: Locale, landing?: strin
   } else {
     await page.getByLabel(copy[locale].email, { exact: true }).fill(email);
     await page.getByRole('button', { name: copy[locale].sendSignIn, exact: true }).click();
-    await expect(page.locator('.action-result').first()).toContainText('accepted');
+    await expect(page.locator('.action-result').first()).toContainText(scaffoldUnderTest() ? 'accepted' : buyerCopy.codeRequested[locale]);
   }
   const token = await waitForIdentityToken(email, previous);
   if (operator) { expect((await call(page, 'auth.operator', { token })).ok).toBe(true); return; }
@@ -1473,11 +1533,20 @@ for (const locale of market.locales) {
     const status = isPolish(locale) ? 'Obsługa przekazała' : 'Staff forwarded';
     try {
       await portalOperator(staff, locale);
-      await staff.getByTestId('admin-tab-privacy').click();
-      const queue = staff.locator('[data-support-queue]');
-      await queue.getByRole('textbox', { name: isPolish(locale) ? 'Numer zgłoszenia' : 'Request reference', exact: true }).fill(reference);
-      await queue.getByRole('button', { name: isPolish(locale) ? 'Szukaj lub odśwież' : 'Find or refresh' }).click();
-      const request = queue.locator('li').filter({ hasText: reference });
+      await staff.getByTestId('admin-tab-customers').click();
+      const search = staff.getByTestId('admin-customers-view').getByRole('searchbox');
+      await search.fill(f.email);
+      await search.press('Enter');
+      await staff.getByTestId('inspect-customer-' + f.clientId).click();
+      const drawer = staff.getByTestId('admin-customer-drawer');
+      const dateRequests = (id: string) => drawer.locator('[data-agreement="' + id + '"]').getByRole('button', {
+        name: isPolish(locale) ? 'Prośby o zmianę terminu' : 'Shipment date requests',
+      });
+      await dateRequests(sibling.subscriptionId).click();
+      await expect(drawer.locator('[data-support-queue]')).toContainText(isPolish(locale) ? 'Brak próśb' : 'No date requests');
+      expect((await call(staff, 'operator.support', { action: 'declined', requestId: reference, dateFor: sibling.subscriptionId })).ok).toBe(false);
+      await dateRequests(f.subscriptionId).click();
+      const request = drawer.locator('[data-support-queue] li').filter({ hasText: reference });
       await expect(request).toContainText(f.subscriptionId);
       const target = new Date(Date.now() + 40 * 86400000).toISOString().slice(0, 10);
       await request.locator('input[type=date]').fill(target);
@@ -1975,13 +2044,16 @@ for (const locale of market.locales) for (const kind of ['subscription.renewal_u
     }
   });
 }
+const winbackOf = async (page: Page, f: { subscriptionId: string }) => (await call(page, 'account.read', {})).value.renewal.subscriptions
+  .find((row: { subscriptionId: string }) => row.subscriptionId === f.subscriptionId)?.winback;
 for (const locale of market.locales) test(`${locale}: default-ON winback records refusal and a host-authorized outcome, with confirmed reactivation`, async ({ page, context }) => {
   // The owner enables the existing delivery control in this disposable fixture; the host never seeds controls.
   await owner.query("INSERT INTO public.communication_delivery_controls(control_key,enabled) VALUES('subscriber-retention',true) ON CONFLICT(control_key) DO UPDATE SET enabled=true");
   const denied = await purchase(page); await signIn(page, denied.email, locale); await cancel(page, denied, locale); await ageCancellation(denied);
   await runCare(locale); await page.getByRole('button', { name: copy[locale].careRead, exact: true }).click();
-  await expect(cardFor(page, denied).locator('[data-winback=refused]')).toContainText('consent_missing');
-  await expect(cardFor(page, denied)).toContainText(copy[locale].careConsent);
+  // The outcome is for the store. The account read proves it, and the buyer's card shows none of it.
+  expect(await winbackOf(page, denied)).toMatchObject({ status: 'refused', refusal: 'consent_missing' });
+  await expect(cardFor(page, denied).locator('[data-winback]')).toHaveCount(0);
   await expect(cardFor(page, denied).locator('[name=retention_marketing]')).toHaveCount(0);
   await context.clearCookies();
   const admitted = await purchase(page); await signIn(page, admitted.email, locale); await cancel(page, admitted, locale); await ageCancellation(admitted);
@@ -1993,7 +2065,7 @@ for (const locale of market.locales) test(`${locale}: default-ON winback records
   await page.goto(String(captured.accountUrl));
   await expect(cardFor(page, admitted)).toBeFocused();
   await expect(cardFor(page, admitted).locator('[data-care-state]')).toHaveAttribute('data-care-state', 'cancelled');
-  await expect(cardFor(page, admitted).locator('[data-winback=accepted]')).toBeVisible();
+  expect(await winbackOf(page, admitted)).toMatchObject({ status: 'accepted', refusal: null });
   const dialog = await open(page, admitted, locale, copy[locale].careReactivate);
   await dialog.getByRole('button', { name: copy[locale].careReactivate, exact: true }).click();
   await expect(dialog).toBeVisible(); expect((await state(admitted)).status).toBe('cancelled');
@@ -2015,6 +2087,24 @@ test('operator escalation uses configured recipients and narrow captured fields'
     const customer = page.locator('form').filter({ has: page.locator('[name=customerRef]') }).filter({ hasNot: page.locator('[name=caseRef]') }).last();
     await customer.locator('[name=customerRef]').fill(f.clientId); await customer.getByRole('button', { name: copy[market.defaultLocale].read, exact: true }).click();
     await expect(customer.locator('.action-result')).toContainText(String(obligation.caseId));
+    const pl = isPolish(market.defaultLocale), dunning = page.getByTestId('admin-dunning-view');
+    await page.getByTestId('admin-tab-dunning').click();
+    const link = dunning.locator('li').filter({ hasText: obligation.operationId })
+      .getByRole('link', { name: pl ? 'Otwórz sprawę płatności' : 'Open payment case' });
+    await owner.query('UPDATE public.platform_communication_operators SET active=false WHERE principal_id=$1', [operator]);
+    await link.click();
+    await expect(dunning.getByRole('alert')).toContainText(pl ? 'uprawnienia' : 'access');
+    await owner.query('UPDATE public.platform_communication_operators SET active=true WHERE principal_id=$1', [operator]);
+    await page.reload();
+    await expect(dunning).toContainText(String(obligation.caseId));
+    const issue = dunning.getByRole('button', { name: pl ? 'Zleć wysłanie linku' : 'Queue recovery link' });
+    await issue.click();
+    await expect(dunning).toContainText(pl ? 'Link już istnieje' : 'A link already exists');
+    await page.reload();
+    await expect(dunning).toContainText(pl ? 'Link już istnieje' : 'A link already exists');
+    await expect(issue).toHaveCount(0);
+    expect((await owner.query("SELECT id FROM public.subscription_dunning_notifications WHERE case_id=$1 AND notification_kind='payment_recovery'",
+      [obligation.caseId])).rows).toHaveLength(1);
     const list = await recipients.listNotificationRecipients({ notification_type: 'commerce_payment_critical' });
     await recipients.updateNotificationRecipient({ recipientId: list.recipients[0]!.id, active: false });
     const second = await purchase(page), next = await failedRenewal(second); await runCare(market.defaultLocale);
@@ -2290,14 +2380,15 @@ for (const locale of market.locales) {
     await expect(section.locator('.action-result')).toContainText('starter_input_invalid');
     await expect(section.locator('[name=firstName]')).toHaveValue('x');
     await expect(section.locator('.action-result')).toBeFocused();
-    const phone = section.locator('[name=phone]');
+    const outside = page.getByRole('link', { name: copy[locale].account, exact: true }).first();
     await stubFirst(page, '**/api/actions/account.profile', async route => {
-      await phone.focus();
+      await expect(section.locator('[name=phone]')).toBeDisabled();
+      await outside.focus();
       await route.continue();
     });
     await save.press('Enter');
     await expect(section.locator('.action-result')).toContainText('starter_input_invalid');
-    await expect(phone).toBeFocused();
+    await expect(outside).toBeFocused();
     expect((await call(page, 'account.profile', { email: 'different@example.test' })).code).toBe('starter_input_invalid');
     const key = randomUUID(); expect((await call(page, 'account.profile', { firstName: 'Recorded' }, key)).ok).toBe(true);
     expect((await call(page, 'account.profile', { firstName: 'Current', phone: null })).ok).toBe(true);
@@ -2381,7 +2472,7 @@ for (const locale of market.locales) {
           await expect(card(session).locator('time').first()).toHaveAttribute('datetime', due);
           await card(session).locator('summary').click();
           await expect(card(session).locator('details time')).toHaveAttribute('datetime', due);
-          await expect(card(session).getByRole('listitem').filter({ hasText: pl ? 'Przyjmij' : 'Accept' })).toHaveCount(1);
+          await expect(card(session).getByRole('listitem').filter({ hasText: pl ? 'Przyjęcie przez' : 'Accepted by' })).toHaveCount(1);
         }
         const later = new Date(Date.parse(due) + 3_600_000).toISOString().slice(0, 16);
         await card(second).locator('[name=dueAt]').fill(later);
@@ -2595,7 +2686,7 @@ for (const locale of market.locales) {
     const before = (await runtime.query('SELECT to_jsonb(d) AS value FROM public.accounting_documents d WHERE id=$1', [invoiceId])).rows[0].value;
     const reader = page.locator('form').filter({ has: page.locator('[name=orderRef]') }).filter({ hasNot: page.locator('[name=documentRef]') }).first();
     await reader.locator('[name=orderRef]').fill(f.orderRef); await reader.getByRole('button', { name: copy[locale].read, exact: true }).click();
-    const form = page.locator('[data-invoice-corrections] form'); await expect(form).toBeVisible(); await accessible(form);
+    const form = page.locator('[data-invoice-corrections] form').filter({ has: page.locator('[name=reason]') }); await expect(form).toBeVisible(); await accessible(form);
     await form.locator('[name=reason]').fill('x'); await form.getByRole('button', { name: copy[locale].save, exact: true }).click();
     await expect(form.locator('.action-result')).toContainText('starter_input_invalid'); await expect(form.locator('[name=reason]')).toHaveValue('x');
     await form.locator('[name=reason]').fill('Correct the fictional recipient'); await form.locator('[name=requestedFields]').fill('name, address');
@@ -2632,7 +2723,7 @@ for (const locale of market.locales) {
     expect((await runtime.query('SELECT to_jsonb(d) AS value FROM public.accounting_documents d WHERE id=$1', [invoiceId])).rows[0].value).toEqual(before);
     await owner.query("UPDATE public.accounting_documents SET status='corrected', corrected_at=now() WHERE id=$1", [invoiceId]);
     await page.reload();
-    await expect(documents).toContainText('· corrected');
+    await expect(documents).toContainText(`· ${isPolish(locale) ? 'Skorygowana' : 'Corrected'}`);
     const receipt = copy[locale].correctionRecorded + ' ' + second.value.eventId;
     await expect(documents).toContainText(receipt);
     await expect(documents.locator('[name=reason]')).toHaveCount(0);
@@ -2697,6 +2788,7 @@ for (const locale of market.locales) {
     await page.getByRole('button', { name: copy[locale].addBox, exact: true }).click();
     await page.getByRole('button', { name: copy[locale].checkout, exact: true }).click();
     const buyerEmail = `delayed-${randomUUID()}@example.test`;
+    await fillBuyer(page);
     await page.getByLabel(copy[locale].email, { exact: true }).fill(buyerEmail);
     const quoted = page.waitForResponse(row => row.url().endsWith('/api/actions/offer.validate')
       && row.request().postDataJSON().email === buyerEmail);
@@ -3328,7 +3420,19 @@ for (const locale of market.locales) {
       await expect(queue.getByRole('status')).toHaveText('return_stock_owner_required');
       await row.getByRole('link', { name: returnRef, exact: true }).click();
       await expect(row.locator('[data-refund-decision]')).toHaveAttribute('data-refund-decision', 'review');
+      await expect(row).toContainText(isPolish(locale) ? 'Stan przy odbiorze · brak potwierdzenia' : 'Condition at receipt · unknown');
+      // The unbound sandbox cannot read the condition. Exercise a connected reader's wire result on reload.
+      await stubFirst(operator, '**/api/actions/operator.returnInspect', async route => {
+        const response = await route.fetch();
+        const json = await response.json();
+        json.value.review.receivedCondition = receipt.receivedCondition;
+        await route.fulfill({ response, json });
+      });
+      await operator.reload();
+      await expect(row).toContainText(isPolish(locale) ? 'Stan przy odbiorze · Otwarty' : 'Condition at receipt · Opened');
       await expect(row.locator('[data-paid-position]')).toHaveCount(1);
+      await expect(row.locator('[data-paid-position]')).toContainText('boxed · PAIR #1');
+      await expect(row).toContainText(sku + ' × 1 · ' + boxed);
       await expect(row).toContainText('refund:' + returnRef);
       await expect(row).not.toContainText(loose);
     } finally { await operator.close(); }
@@ -3483,6 +3587,120 @@ for (const locale of market.locales) {
     expect((await call(page, 'return.request', input)).code).toBe('starter_return_refused'); expect(await count()).toBe(before);
   });
 
+  test(`${locale}: returns portal hands off a received refund without moving money`, async ({ page, browser }) => {
+    const buyer = await preferencesCustomer(page, locale);
+    const config = structuredClone(configurations[material.id]!);
+    const pl = isPolish(locale);
+    const orderRef = randomUUID(), orderItemId = randomUUID();
+    // Start from a paid sale. The buyer, receipt and handoff use the installed host.
+    await owner.query(`WITH sale AS (INSERT INTO public.commerce_orders(id,client_id,status,currency_code,total_amount_minor,metadata)
+      VALUES($1,$2,'paid',$3,200,$4) RETURNING id)
+      INSERT INTO public.commerce_order_items(id,order_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor)
+      SELECT $5,id,1,2,100,200 FROM sale`,
+    [orderRef, buyer.clientId, config.market.currency, { orderDraftSnapshot: { lines: [{ sku: config.offer.products[0]!.sku }] } }, orderItemId]);
+    const created = await call(page, 'return.request', { orderRef, reasonCode: config.returns.reasons[0]!.code, lines: [{ orderItemId, quantity: 1 }] });
+    expect(created.ok).toBe(true);
+    const returnRef = created.value.returnRequestId;
+    const target = routes.admin[locale] + '?return=' + returnRef + '#returns';
+    const reference = 'refund:' + returnRef;
+    const scope = { kind: 'order', id: orderRef };
+    expect((await call(page, 'operator.exceptionsList', { scope, reference })).code).toBe('operator_required');
+    const lead = await browser.newPage({ baseURL: material.baseURL });
+    const colleague = await browser.newPage({ baseURL: material.baseURL });
+    const leadId = await portalOperator(lead, locale);
+    const colleagueId = await portalOperator(colleague, locale);
+    const detail = lead.locator(`[data-return-id="${returnRef}"]`);
+    const card = (session: Page) => session.getByRole('article').filter({ hasText: reference });
+    try {
+      expect((await call(lead, 'operator.hold', { orderRef, reason: 'manual_support' })).ok).toBe(true);
+      expect((await call(lead, 'operator.returnApprove', { returnRef, refundMode: 'partial', refundAmountCents: 50 })).ok).toBe(true);
+      expect((await call(lead, 'operator.returnRecordReceipt', {
+        returnRef, receivedCondition: 'opened', lines: [{ orderItemId, quantity: 1 }],
+      })).ok).toBe(true);
+      await lead.goto(target);
+      await expect(detail).toContainText(reference);
+      await expect(detail).toContainText('50 ' + config.market.currency);
+      const received = await detail.locator('[data-received-at]').getAttribute('data-received-at');
+      const due = new Date(Date.parse(received!) + 3_600_000).toISOString();
+      await detail.getByRole('link', { name: pl ? 'Otwórz sprawę refundacji' : 'Open refund case' }).click();
+      await expect(card(lead)).toContainText(pl ? 'zewnętrznym zgłoszeniu' : 'external ticket');
+      await expect(card(lead)).toContainText(pl ? 'dyżurnego' : 'duty lead');
+      await expect(lead.getByTestId('admin-workspace-shell').getByRole('article')).toHaveCount(1);
+      await expect(card(lead)).toContainText(pl ? 'nie zleca ani nie potwierdza' : 'does not initiate or confirm');
+      await expect(card(lead).getByRole('button')).toHaveCount(0);
+      expect((await call(lead, 'operator.exceptionsList', { scope })).value.items).toHaveLength(2);
+      expect((await call(lead, 'operator.exceptionsList', { reference })).code).toBe('starter_input_invalid');
+      expect((await call(lead, 'operator.exceptionsList', { scope, reference: 'refund:' })).code).toBe('starter_input_invalid');
+      const mismatched = new URL(lead.url());
+      mismatched.searchParams.set('caseId', randomUUID());
+      await colleague.goto(mismatched.href);
+      await expect(colleague.getByText(pl ? 'Brak otwartej sprawy dla tego zwrotu i zamówienia.' : 'No open case matches this refund and order.')).toBeVisible();
+      await expect(card(colleague)).toHaveCount(0);
+      // A broken roster must never look like external ticket ownership.
+      await owner.query('INSERT INTO public.support_assignment_roster(store_id,lead_id,supervisor_id) VALUES($1,$2,$3)',
+        [material.id, leadId, randomUUID()]);
+      await lead.reload();
+      await expect(card(lead).getByRole('alert')).toContainText(pl ? 'dyżuru i dostępu do danych' : 'roster and storage');
+      await expect(card(lead)).not.toContainText(pl ? 'zewnętrznym zgłoszeniu' : 'external ticket');
+      await owner.query('UPDATE public.support_assignment_roster SET supervisor_id=$2 WHERE store_id=$1', [material.id, colleagueId]);
+      await lead.reload();
+      await expect(card(lead).getByRole('alert')).toContainText('./lifecycle care');
+      await expect(card(lead).getByRole('button')).toHaveCount(0);
+      config.renewal.subscriptionCare.enabled = false;
+      expect(await runScheduledCare(material.runtimeUrl, config)).toEqual({ kind: 'refused', code: 'disabled' });
+      await lead.reload();
+      const current = (await call(lead, 'operator.exceptionsList', { scope, reference, limit: 1 })).value;
+      expect(current.items).toMatchObject([{ reference, assignment: { ownerId: leadId, claimed: false, originalDueAt: due } }]);
+      const email = (id: string) => current.staff.members.find((member: { principalId: string }) => member.principalId === id).email;
+      const responsible = (id: string) => (pl ? 'Odpowiada ' : 'Responsible operator ') + email(id);
+      await expect(card(lead)).toContainText(responsible(leadId));
+      await card(lead).getByRole('button', { name: pl ? 'Przejmij' : 'Claim', exact: true }).click();
+      await card(lead).getByRole('combobox').selectOption({ label: email(colleagueId) });
+      await card(lead).getByRole('button', { name: pl ? 'Przekaż' : 'Transfer' }).click();
+      await expect(card(lead)).toContainText((pl ? 'przyjęcia przez ' : 'accepted by ') + email(colleagueId));
+      await colleague.goto(lead.url());
+      await lead.goto(target);
+      await expect(detail).toContainText((pl ? 'Opiekun ' : 'Owner ') + leadId);
+      await expect(detail).toContainText((pl ? 'Proponowany odbiorca ' : 'Proposed recipient ') + colleagueId);
+      await detail.getByRole('link', { name: pl ? 'Otwórz sprawę refundacji' : 'Open refund case' }).click();
+      await expect(card(colleague)).toContainText(responsible(leadId));
+      await card(colleague).getByRole('button', { name: pl ? 'Przyjmij' : 'Accept', exact: true }).click();
+      await expect(card(colleague)).toContainText(responsible(colleagueId));
+      await lead.reload();
+      await expect(card(lead)).toContainText(responsible(colleagueId));
+      await expect(card(lead).locator('time').first()).toHaveAttribute('datetime', due);
+      await card(lead).locator('summary').click();
+      await expect(card(lead).locator('details time')).toHaveAttribute('datetime', due);
+      const history = card(lead).getByRole('listitem');
+      await expect(history.filter({ hasText: pl ? 'Proponowany odbiorca' : 'Proposed recipient' })).toContainText(
+        (pl ? 'Opiekun ' : 'Owner ') + email(leadId) + (pl ? ' · Proponowany odbiorca ' : ' · Proposed recipient ') + email(colleagueId));
+      const accepted = history.filter({ hasText: pl ? 'Przyjęcie przez' : 'Accepted by' });
+      await expect(accepted).toContainText((pl ? 'Poprzedni opiekun ' : 'Previous owner ') + email(leadId)
+        + (pl ? ' · Przyjęcie przez ' : ' · Accepted by ') + email(colleagueId));
+      await stubFirst(lead, '**/api/actions/operator.exceptionsList', async route => {
+        const response = await route.fetch();
+        const json = await response.json();
+        json.value.items[0].assignment.history.splice(1);
+        await route.fulfill({ response, json });
+      });
+      await lead.reload();
+      await card(lead).locator('summary').click();
+      await expect(accepted).toContainText(pl ? 'Poprzedni opiekun nieznany' : 'Previous owner unknown');
+      await expect(accepted).not.toContainText(email(leadId));
+      await card(lead).getByRole('link', { name: pl ? 'Sprawdź zatwierdzoną kwotę' : 'Check approved amount' }).click();
+      await expect(detail).toContainText((pl ? 'Opiekun ' : 'Owner ') + colleagueId);
+      await expect(detail).not.toContainText(pl ? 'Proponowany odbiorca' : 'Proposed recipient');
+      await expect(detail).toContainText(due);
+      await expect(detail).toContainText('50 ' + config.market.currency);
+      await expect(detail.locator('[data-refund-decision]')).toHaveAttribute('data-refund-decision', 'review');
+      expect((await runtime.query('SELECT public.payment_order_refunds(id) AS refunds,status FROM public.commerce_orders WHERE id=$1', [orderRef])).rows)
+        .toEqual([{ refunds: null, status: 'paid' }]);
+    } finally {
+      await owner.query('DELETE FROM public.support_assignment_roster WHERE store_id=$1 AND lead_id=$2', [material.id, leadId]);
+      await Promise.all([lead.close(), colleague.close()]);
+    }
+  });
+
   test(`${locale}: returns portal admin decisions use exact reference and record intent without execution`, async ({ page, context }) => {
     const f = await pendingCheckout(page, locale);
     expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'captured' })).ok).toBe(true);
@@ -3548,7 +3766,7 @@ for (const locale of market.locales) {
     const root = (await owner.query("SELECT principal_id FROM public.platform_human_memberships WHERE membership_state='active' AND role='admin' AND principal_id<>$1 LIMIT 1", [principal])).rows[0].principal_id;
     const invitations = createDirectOperatorInvitationStore({ connectionString: material.ownerUrl });
     try { await invitations.remove({ actorPrincipalId: root, targetPrincipalId: principal }); } finally { await invitations.close(); }
-    for (const operation of decisions) expect((await call(page, operation, { returnRef: randomUUID() })).code).toBe('operator_required');
+    for (const operation of [...decisions, 'operator.returnInspect']) expect((await call(page, operation, { returnRef: randomUUID() })).code).toBe('operator_required');
     expect((await runtime.query('SELECT count(*)::int AS n FROM public.commerce_return_requests WHERE order_id=$1', [f.orderRef])).rows[0].n).toBe(0);
   });
 
@@ -4227,7 +4445,8 @@ for (const locale of market.locales) {
     await selection.locator('[name=savedAddressId]').selectOption(address.addressId); await accessible(selection);
     const request = page.waitForRequest(r => r.url().endsWith('/api/actions/subscription.savedAddress'));
     await selection.getByRole('button', { name: copy[locale].savedAddressSelect, exact: true }).click(); const key = (await request).headers()['idempotency-key']!;
-    await expect(selection.locator('[data-saved-address-pointer]')).toHaveText(address.addressId);
+    await expect(selection.locator('[data-saved-address-pointer]')).toHaveAttribute('data-saved-address-pointer', address.addressId);
+    await expect(selection.locator('[data-saved-address-pointer]')).toHaveText(buyerCopy.savedAddress[locale]);
     const events = async () => (await runtime.query("SELECT count(*)::int AS n FROM public.subscription_events WHERE subscription_id=$1 AND event_type='subscription.customer_self_service.change_shipping_address'", [f.subscriptionId])).rows[0].n;
     const count = await events(); expect(count).toBe(1);
     expect((await call(page, 'subscription.savedAddress', { subscriptionRef: f.subscriptionId, savedAddressId: 'malformed-replay-input' }, key)).replayed).toBe(true);
@@ -4289,11 +4508,11 @@ for (const locale of market.locales) {
     const before = await effectSnapshot(); const section = page.locator('#account-preferences'); await accessible(section);
     const payment = section.locator('[data-payment-preferences] form');
     await payment.locator('[name=scope]').selectOption('subscription'); await payment.locator('[name=methodKind]').selectOption('demo-card');
-    await payment.getByRole('button', { name: copy[locale].save, exact: true }).click(); await expect(payment.locator('.action-result')).toContainText('demo-card');
+    await payment.getByRole('button', { name: copy[locale].save, exact: true }).click(); await expect(payment.locator('.action-result')).toContainText(copy[locale].preferenceCard);
     for (const scope of ['one_time','any']) expect((await call(page, 'account.paymentPreference', { action: 'save', scope, methodKind: 'demo-transfer' })).ok).toBe(true);
     expect((await call(page, 'account.paymentPreference', { action: 'read' })).value.preferences).toHaveLength(3);
     const delivery = section.locator('[data-delivery-preferences] form'); await delivery.locator('[name=scope]').selectOption('any');
-    await delivery.getByRole('button', { name: copy[locale].save, exact: true }).click(); await expect(delivery.locator('.action-result')).toContainText('demo-warehouse');
+    await delivery.getByRole('button', { name: copy[locale].save, exact: true }).click(); await expect(delivery.locator('.action-result')).toContainText(copy[locale].preferenceWarehouse);
     for (const invalid of [{ scope: 'foreign', methodKind: 'demo-card' }, { scope: 'any', methodKind: 'credential' }, { scope: 'any', methodKind: 'demo-card', token: 'forged' }])
       expect((await call(page, 'account.paymentPreference', { action: 'save', ...invalid })).code).toBe('starter_input_invalid');
     expect((await call(page, 'account.deliveryPreference', { action: 'save', scope: 'any', deliveryKind: 'parcel-locker', providerKind: 'demo-simulator', carrierKind: 'carrier', carrierCode: 'courier', serviceCode: 'standard', pickupPoint: null })).code).toBe('starter_input_invalid');
@@ -4305,8 +4524,8 @@ for (const locale of market.locales) {
     await newCustomerSession(page, f.email, locale);
     await page.goto(routes.invoices[locale] + '?preferences');
     const saved = page.locator('[data-payment-preferences]');
-    await saved.getByRole('button', { name: copy[locale].readStatus, exact: true }).click();
-    await expect(saved.locator('[role=status]').first()).toContainText('demo-card');
+    await saved.getByRole('button', { name: buyerCopy.show[locale], exact: true }).click();
+    await expect(saved.locator('[role=status]').first()).toContainText(copy[locale].preferenceCard);
     await expect(page.locator('[data-profile-editor]')).toContainText(f.email);
     await expect(page.locator('[data-billing-profiles]')).toBeVisible();
     const newsletter = page.locator('[data-newsletter]');
@@ -4447,7 +4666,7 @@ for (const locale of market.locales) {
     const paidStart=page.waitForResponse(r=>r.url().endsWith('/api/actions/checkout.tokenPay'));
     await page.getByRole('button', { name: copy[locale].recoveryPay, exact: true }).click();
     const started=(await (await paidStart).json()); expect(started.ok).toBe(true);
-    await expect(page.locator('main')).toContainText(started.value.attemptRef);
+    await expect(page.locator(`[data-payment-attempt="${started.value.attemptRef}"]`)).toBeVisible();
     await expect(page.getByRole('button', { name: copy[locale].simulateDeclined, exact: true })).toBeVisible();
     const issued = (await context.cookies()).find(c => c.name === '__Host-openlup_checkout_continuation');
     expect(issued).toMatchObject({ secure: true, httpOnly: true, sameSite: 'Strict', path: '/' });
@@ -4476,7 +4695,7 @@ for (const locale of market.locales) {
     const startResponse=page.waitForResponse(response=>response.url().endsWith('/api/actions/checkout.tokenPay'));
     await page.getByRole('button',{name:copy[locale].recoveryPay,exact:true}).click();
     const started=await (await startResponse).json();expect(started.ok).toBe(true);
-    await expect(page.locator('main')).toContainText(started.value.attemptRef);
+    await expect(page.locator(`[data-payment-attempt="${started.value.attemptRef}"]`)).toBeVisible();
     await expect(page.getByRole('button',{name:copy[locale].simulatePaid,exact:true})).toBeVisible();
     if (path==='inline retry') {
       await page.getByRole('button',{name:copy[locale].simulateDeclined,exact:true}).click();
@@ -4486,7 +4705,7 @@ for (const locale of market.locales) {
       const retryResponse=page.waitForResponse(response=>response.url().endsWith('/api/actions/checkout.inlineRetry'));
       await retry.getByRole('button',{name:copy[locale].inlineRetry,exact:true}).click();
       const retried=await (await retryResponse).json();expect(retried.ok).toBe(true);
-      await expect(page.locator('main')).toContainText(retried.value.attemptRef);
+      await expect(page.locator(`[data-payment-attempt="${retried.value.attemptRef}"]`)).toBeVisible();
     }
     await accessible(page.locator('main'));
     await page.getByRole('button',{name:copy[locale].simulatePaid,exact:true}).click();
@@ -4530,7 +4749,7 @@ for (const locale of market.locales) {
     const payment=page.waitForResponse(r=>r.url().endsWith('/api/actions/checkout.recovery')&&r.request().postDataJSON()?.action==='pay');
     await page.getByRole('button',{name:copy[locale].recoveryPay,exact:true}).click();
     const started=await(await payment).json();expect(started.ok).toBe(true);
-    await expect(page.locator('main')).toContainText(started.value.attemptRef);
+    await expect(page.locator(`[data-payment-attempt="${started.value.attemptRef}"]`)).toBeVisible();
     await accessible(page.locator('main'));
     const captured=page.waitForResponse(r=>r.url().endsWith('/api/actions/checkout.recoverySimulate'));
     await page.getByRole('button',{name:copy[locale].simulatePaid,exact:true}).click();
@@ -4553,7 +4772,7 @@ for (const locale of market.locales) {
     const replacement=started.value.latestOrderRef;
     await owner.query("UPDATE public.commerce_orders SET metadata=metadata #- '{quoteSnapshot,quote,context,starterRenewalTerms}' WHERE id=$1",[replacement]);
     await page.goto(routes.completion[locale]+'?token='+f.token);
-    await expect(page.locator('main')).toContainText(started.value.attemptRef);
+    await expect(page.locator(`[data-payment-attempt="${started.value.attemptRef}"]`)).toBeVisible();
     const capture=page.waitForResponse(r=>r.url().endsWith('/api/actions/checkout.recoverySimulate'));
     await page.getByRole('button',{name:copy[locale].simulatePaid,exact:true}).click();
     expect((await(await capture).json()).code).toBe('starter_recovery_unavailable');
@@ -4663,8 +4882,8 @@ for (const locale of market.locales) {
     const started=page.waitForResponse(r=>r.url().endsWith('/api/actions/checkout.tokenPay'));
     await page.getByRole('button',{name:copy[locale].recoveryPay,exact:true}).click();
     const result=await (await started).json();expect(result.ok).toBe(true);expect(result.value.orderRef).toBe(target.orderRef);
-    await expect(page.locator('main')).toContainText(result.value.attemptRef);
-    await page.reload();await expect(page.locator('main')).toContainText(result.value.attemptRef);
+    await expect(page.locator(`[data-payment-attempt="${result.value.attemptRef}"]`)).toBeVisible();
+    await page.reload();await expect(page.locator(`[data-payment-attempt="${result.value.attemptRef}"]`)).toBeVisible();
     await page.getByRole('button',{name:copy[locale].simulatePaid,exact:true}).click();
     await expect(page.locator('main')).toContainText(copy[locale].recoveryPaid);await page.reload();await expect(page.locator('main')).toContainText(copy[locale].recoveryPaid);
     // Once the source link expires, the paid replacement is answered like any other expired link, with sign-in.
@@ -4711,7 +4930,7 @@ for (const locale of market.locales) {
     // A fresh browser has bearer authority but no continuation cookie from the embedded tab.
     const start=outside.waitForResponse(r=>r.url().endsWith('/api/actions/checkout.tokenPay'));
     await outside.getByRole('button',{name:copy[locale].recoveryPay,exact:true}).click();
-    const issued=await (await start).json();expect(issued.ok).toBe(true);await expect(outside.locator('main')).toContainText(issued.value.attemptRef);
+    const issued=await (await start).json();expect(issued.ok).toBe(true);await expect(outside.locator(`[data-payment-attempt="${issued.value.attemptRef}"]`)).toBeVisible();
     await outside.getByRole('button',{ name:copy[locale].simulatePaid,exact:true }).click();await expect(outside.locator('main')).toContainText(copy[locale].recoveryPaid);
     expect((await owner.query('SELECT id FROM public.payment_simulator_attempts WHERE settlement_intent_id IN (SELECT id FROM public.commerce_settlement_intents WHERE order_id=$1)',[f.orderRef])).rows).toHaveLength(2);
     await outsideContext.close();
@@ -4745,17 +4964,17 @@ async function buyReleasedSku(operator: Page, buyer: Page, slug: string, sku: st
     await buyer.locator('.product-detail button').click();
     await buyer.goto(routes.cart[locale]);
     await expect(buyer.locator('main')).toContainText(sku);
-    const review = (email?: string) => buyer.waitForResponse(response => {
+    const review = (email: string) => buyer.waitForResponse(response => {
       if (!response.url().endsWith('/api/actions/offer.validate')) return false;
       const input = response.request().postDataJSON();
-      return input.firstName && input.postalCode && (!email || input.email === email);
+      return input.firstName && input.postalCode && input.email === email;
     });
-    const initial = owned ? null : review();
+    const initial = owned ? null : buyer.waitForResponse(response => response.url().endsWith('/api/actions/offer.validate'));
     await buyer.locator('[data-openlup-action="proceed_to_checkout"]').click();
     if (initial) expect((await (await initial).json()).ok).toBe(true);
     const reviewed = review(email);
-    await buyer.locator('input[name="email"]').fill(email);
-    if (owned) for (const [name, value] of Object.entries({ firstName: 'Example', lastName: 'Buyer',
+    if (!owned) await fillBuyer(buyer, email);
+    else for (const [name, value] of Object.entries({ email, firstName: 'Example', lastName: 'Buyer',
       phone: '+48500100200', line1: '12 Main Street', city: 'Example City', postalCode: '00-001' }))
       await buyer.locator(`input[name="${name}"]`).fill(value);
     await buyer.keyboard.press('Tab');

@@ -99,6 +99,7 @@ services:
       interval: 1s
       timeout: 3s
       retries: 30
+# Keep these entries unchanged. Compose offers to delete and recreate a volume whose settings differ.
 volumes:
   database:
   installation-socket:

@@ -16,7 +16,7 @@ import { parsePackagesConfig } from './package-manifest-policy.ts';
 import { generateExactSetReleaseBom } from './generate-release-bom.ts';
 import { snapshotBytesDifference, STARTER_CARRIER_ROOT } from './starter-carrier.ts';
 import { encodeStarterSnapshot, readStarterCarrierSnapshot } from './starter-snapshot.ts';
-import { runStarterSourceTests } from './starter-source-tests.mjs';
+import { runStarterSourceTests, starterPartSourceTests } from './starter-source-tests.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
@@ -118,12 +118,23 @@ export function starterDependencyMatchesPlatform(manifest, optional, target) {
   });
 }
 
+/** The application's own test, type-check and build then run with recipes installed, as an adopter's do. */
+function installFixtureRecipes(checkout, extracted, run) {
+  const catalog = join(checkout, "packages/platform/test/lifecycle/fixtures/recipe-catalog");
+  const recipes = ["payments/fixture-pay", "shipping/fixture-ship"];
+  for (const id of recipes) run("npx", ["--no", "--", "openlup", "recipe", "add", id, "--catalog", catalog]);
+  const barrel = recipes.map((id, index) => `export * as recipe${index} from './adapters/${id}/server/index.ts';\n`).join("");
+  writeFileSync(join(extracted, "owned/installed-recipes.ts"), barrel);
+  run(process.execPath, ["--experimental-strip-types", "owned/installed-recipes.ts"]);
+}
+
 /**
  * One starter proof for locally packed candidates and verified, committed released locks.
  * @overload
  * @param {string} checkout
  * @param {ReadonlyMap<string, import('./pack-manifest-input.ts').VerifiedPack>} input
- * @param {(name: string) => string} packInstalled
+ * @param {(name: string) => string} [packInstalled]
+ * @param {string} [part]
  * @returns {void}
  */
 /**
@@ -134,7 +145,7 @@ export function starterDependencyMatchesPlatform(manifest, optional, target) {
  *   packages: string[], verifyInstalled: () => void, settingsDiscovery?: boolean}} input
  * @returns {void}
  */
-export function proveNeutralStarterConsumer(checkout, input, packInstalled = undefined) {
+export function proveNeutralStarterConsumer(checkout, input, packInstalled = undefined, part = undefined) {
   const started = performance.now();
   const released = "mode" in input ? input : undefined, starter = join(checkout, "examples/neutral-store");
   const temporary = mkdtempSync(join(tmpdir(), "openlup-neutral-starter-"));
@@ -157,7 +168,11 @@ export function proveNeutralStarterConsumer(checkout, input, packInstalled = und
         .map(entry => "test/" + entry.name).filter(path => !copied.has(path)).sort();
       assert(sourceTests.length > 0, "Starter source-only tests are missing");
       // Source fixtures can install offline from the cache populated by the checkout's npm ci.
-      runStarterSourceTests(starter, sourceTests, inheritedEnvironment);
+      runStarterSourceTests(starter, starterPartSourceTests(sourceTests, part), inheritedEnvironment);
+      if (part !== undefined && part !== "application") {
+        console.log("Neutral starter " + part + " proof PASS: " + ((performance.now() - started) / 1000).toFixed(3) + " seconds");
+        return;
+      }
       run(process.execPath, [join(starter, "extract.mjs"), extracted], temporary);
     }
     assert.equal(execute("git", ["rev-parse", "--show-toplevel"], extracted).trim(), realpathSync(extracted));
@@ -207,7 +222,10 @@ export function proveNeutralStarterConsumer(checkout, input, packInstalled = und
     released?.verifyInstalled();
     // Only a historical release without the settings files can skip the check.
     if (released?.mode !== "released" || released.settingsDiscovery) proveSettingsDiscovery(extracted, execute);
-    if (!released) proveSettingsMcp(extracted, environment);
+    if (!released) {
+      proveSettingsMcp(extracted, environment);
+      installFixtureRecipes(checkout, extracted, run);
+    }
     for (const args of [["test"], ["run", "typecheck"], ["run", "build"]]) run("npm", args);
     run(process.execPath, ["--experimental-strip-types", "--test", "browser/dev-loop.proof.ts"]);
     if (released) assert.equal(lockHash(), released.lockfileSha256, "starter proof changed committed lock");

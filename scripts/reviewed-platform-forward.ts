@@ -88,7 +88,7 @@ export const NATIVE_CATALOG_CONTROLS = [
   "tests/postgres/subscriptionExactInstallation.test.ts",
   "tests/helpers/postgresContainer.ts", "vitest.config.ts", "scripts/run-vitest.mjs", "scripts/ci-test-scope.mjs",
   "scripts/ci-image-pull.mjs", "scripts/ci-image-mirror.mjs", "scripts/disposable-docker.mjs", "scripts/ci-vitest-duration-keys.ts", "scripts/coverage-summary-protocol.ts",
-  "src/test/setup.ts", "src/checkout/machine/commerceRequestCache.ts", "config/ci-images.json", ".npmrc",
+  "src/test/setup.ts", "src/checkout/machine/commerceRequestCache.ts", "config/ci-images.json", "config/vitest-unit-pure-exclude.json", ".npmrc",
 ];
 export function assertAppendOnlyPostgresSuiteClosures(root: string, base: string, head: string, addedSql?: readonly string[]): void {
   const added = addedSql ?? git(root, ["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", base, head, "--", "db/platform/migrations/", "supabase/migrations/"])

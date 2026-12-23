@@ -1,10 +1,11 @@
+import { enqueueReturnReceipt } from './post-purchase-mail.ts';
 import { inspectDispatch } from './dispatch-review.ts';
-import { inspectPositions, inspectReturn } from './return-inspection.ts';
+import { inspectReceipt, inspectReturn } from './return-inspection.ts';
 import { decideStock, type ReturnStockBinding } from './return-stock.ts';
 import { mailHistory, sendCopy, type MailTools } from './mail-history.ts';
 import { assignException } from './support-assignments.ts';
 import { readExceptions } from './support-exceptions.ts';
-import { readRecoveryPage, renewalReview, reviewFor, retryHours, type RecoveryReporting } from './renewal-review.ts';
+import { readRecoveryCase, readRecoveryPage, renewalReview, reviewFor, retryHours, type RecoveryReporting } from './renewal-review.ts';
 import { operatorSupport } from './support.ts';
 import type { OperatorInvitationStore } from '@openlup/platform/identity';
 import type { Pool } from 'pg';
@@ -489,15 +490,20 @@ export function composeAdminPortalActions(input: {
     'operator.subscriptionNextDate': subscriptionCommand('slide_next_cycle'),
 
     'operator.dunningList': async (payload, context) => {
-      if (!(await requireOp(context))) return refused('operator_required');
+      const actor = await requireOp(context);
+      if (!actor) return refused('operator_required');
       const parsed = operatorSchemas.dunningListInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      const { page, pageSize, includeRecovery, includePayment } = parsed.data;
+      const { page, pageSize, includeRecovery, includePayment, supportFor } = parsed.data;
+      if (supportFor && (page !== 1 || includeRecovery)) return refused('starter_input_invalid');
       if (includeRecovery && !input.recoveryReporting) return refused('starter_recovery_reporting_required');
       const recovery = includeRecovery && input.recoveryReporting
         ? await readRecoveryPage(input.recoveryReporting, page, pageSize).catch(() => null) : undefined;
       if (recovery === null) return refused('starter_recovery_report_unavailable');
-      const result = await pool.query(
+      const result = supportFor
+        ? await readRecoveryCase(pool, actor, supportFor, input.sandboxRetriesOnly)
+          .then(row => ({ rows: row ? [row] : [] })).catch(() => null)
+        : await pool.query(
         `${renewalReview(input.sandboxRetriesOnly)}
          SELECT page.*, page.state = 'retry_scheduled' AND page.eligible_at <= now() AS retry_eligible, totals.total_count FROM (SELECT count(*)::int AS total_count FROM cases) totals
          LEFT JOIN (SELECT * FROM cases ORDER BY updated_at DESC, id LIMIT $1 OFFSET $2) page ON true
@@ -511,13 +517,14 @@ export function composeAdminPortalActions(input: {
         items: result.rows.filter(r => r.id).map(r => ({
           ...reviewFor(r), subscriptionId: r.subscription_id, cycleId: r.cycle_id,
           customerEmail: r.email, state: r.state, failureCode: r.failure_code,
-          ...(includePayment && r.order_id && { originalPayment: {
+          ...(supportFor && { support: { customerRef: r.client_id, caseRef: r.case_id, link: r.link } }),
+          ...((includePayment || supportFor) && r.order_id && { originalPayment: {
             orderId: r.order_id, amountMinor: Number(r.amount_minor), currency: r.currency_code,
           } }),
           attemptCount: r.retry_attempt, automaticRetryLimit: hours.length, retryEligible: r.retry_eligible,
           updatedAt: toIso(r.updated_at),
         })),
-        totalCount: result.rows[0].total_count,
+        totalCount: result.rows[0]?.total_count ?? 0,
         page,
         pageSize,
       });
@@ -678,19 +685,22 @@ export function composeAdminPortalActions(input: {
       const inspection = await inspectReturn(pool, parsed.data.returnRef, Boolean(input.issueReturnRefund));
       if (!inspection) return refused('starter_return_not_found');
       const { row, approved, decision } = inspection;
+      const { includeReceiptAndHandoff = false } = parsed.data;
       let finance: NonNullable<OperationValue<'operator.returnInspect'>['review']>['finance'] = null;
       if (decision === 'review' || decision === 'request_remaining') {
-        const reference = 'refund:' + row.id;
-        const page = await readExceptions(pool, { scope: { kind: 'order', id: row.order_id }, limit: 1 },
-          context.config.id, actorId, reference).catch(() => null);
+        const reference = `refund:${row.id}` as const;
+        const page = await readExceptions(pool, { scope: { kind: 'order', id: row.order_id }, reference, limit: 1 },
+          context.config.id, actorId).catch(() => null);
         const item = page?.items.find(i => i.reference === reference);
+        const assignment = item?.assignment?.status === 'assigned' ? item.assignment : null;
         finance = { reference, dueAt: item?.dueAt ?? null,
-          ownerId: item?.assignment?.status === 'assigned' ? item.assignment.ownerId : null };
+          ownerId: assignment?.ownerId ?? null,
+          ...(includeReceiptAndHandoff && { proposedId: assignment?.proposedId ?? null }) };
       }
       return success({
         review: {
           mode: approved ? row.refund_mode : null, approvedBy: approved ? row.decided_by : null,
-          positions: await inspectPositions(input.decideReturnStock, row.id, row.contents, row.positions),
+          ...await inspectReceipt(input.decideReturnStock, row.id, row.contents, row.positions, includeReceiptAndHandoff),
           decision, finance, refunds: row.refunds ?? [], balance: row.balance ?? null,
         },
         ...row.contents,
@@ -717,11 +727,14 @@ export function composeAdminPortalActions(input: {
       const { returnRef, receivedCondition, lines } = parsed.data;
       const quantities = Object.fromEntries(lines.map(line => [line.orderItemId.toLowerCase(), line.quantity]));
       try {
-        const { rows: [{ receipt }] } = await pool.query(
-          'SELECT public.commerce_return_receive($1,$2,$3,$4,$5) AS receipt',
-          [returnRef, actor.commerceOperatorId, receivedCondition, quantities, context.commandKey]);
-        const { replayed, ...result } = receipt;
-        return success(result, replayed);
+        return await withTx(async db => {
+          const { rows: [{ receipt }] } = await db.query(
+            'SELECT public.commerce_return_receive($1,$2,$3,$4,$5) AS receipt',
+            [returnRef, actor.commerceOperatorId, receivedCondition, quantities, context.commandKey]);
+          const { replayed, ...result } = receipt;
+          if (!replayed) await enqueueReturnReceipt(db, returnRef);
+          return success(result, replayed);
+        });
       } catch (error) {
         if (error instanceof Error && (error.message.startsWith('commerce_return_receive_')
           || ('code' in error && error.code === '23505'))) return refused('starter_return_refused');

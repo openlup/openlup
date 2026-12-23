@@ -761,7 +761,7 @@ function SubscriptionCard({
         {change.cancel && <button type="button" onClick={change.cancel.run}>{change.cancel.label}</button>}
       </div>}
       {pendingCharge && <p><strong>{tr(locale, 'pendingCharge')}:</strong> {fmtDate(pendingCharge.chargeAt, locale)}</p>}
-      {scheduled && !pendingCharge && sub.chargeAt && <p><strong>{tr(locale, 'nextCharge')}:</strong> {fmtDate(sub.chargeAt, locale)}</p>}
+      {scheduled && !pendingCharge && sub.nextCharge?.source !== 'frozen_claim' && sub.chargeAt && <p><strong>{tr(locale, 'nextCharge')}:</strong> {fmtDate(sub.chargeAt, locale)}</p>}
       {scheduled && !sub.promisedArrival.available && <p>{tr(locale, 'arrivalUnknown')}</p>}
       {scheduled && alignmentProtected && (
         <p className="notice" {...{ [attribute.state]: accountStateAnchors.delivery_protected }}>

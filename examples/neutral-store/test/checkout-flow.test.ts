@@ -6,12 +6,13 @@ import type { ActionInput, ActionResult, ManagedOperation, Operation } from '../
 import { createCheckoutFlow, recoveryLineage, type CheckoutFlow, type CheckoutFlowOptions, type PaymentAction, type ReviewInput } from '../shared/checkout-flow.ts';
 import { completionHandoffPath, createCredentialStore, handoffToCompletion, purchaseRecordKey } from '../shared/checkout-credentials.ts';
 import { receiptAccountPath } from '../shared/checkout-browser.ts';
-import { supportsDiscountCode } from '../shared/cart-draft.ts';
+import { sameCart, supportsDiscountCode } from '../shared/cart-draft.ts';
 import { routes } from '../shared/routes.ts';
 import { checkoutRecordKey } from '../shared/storefront-bindings.ts';
 import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { isOfferQuoteView } from '../client/live-quote.ts';
-import { configurations, selectConfiguration } from '../owned/store.config.ts';
+import { selectConfiguration } from '../owned/store.config.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { createFixtureBindings } from '@openlup/platform/storefront/testing';
 import { dispatchAction } from '../host/bindings.ts';
 import { fixtureActions } from '../host/fixture-actions.ts';
@@ -20,7 +21,7 @@ import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { isRecord } from '../shared/offer.ts';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 
-const config = Object.values(configurations)[0]!;
+const config = selectDemoConfiguration();
 const locale = config.market.defaultLocale;
 const now = Date.parse('2026-01-01T10:00:00Z');
 const cart = { schemaVersion: 1 as const, configuration: config.id, mode: 'one_time' as const, cadenceDays: null,
@@ -56,6 +57,7 @@ function harness(t: TestContext, options: {
   embeddedBrowser?: boolean;
   config?: typeof config;
   sandbox?: Pick<CheckoutFlowOptions, 'sandboxPayments' | 'sandboxEligibility'>;
+  onPaid?: CheckoutFlowOptions['onPaid'];
 }) {
   const store = options.config ?? config;
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
@@ -96,6 +98,7 @@ function harness(t: TestContext, options: {
     embeddedBrowser: options.embeddedBrowser ?? false,
     ...options.sandbox ?? { sandboxPayments: true },
     isQuote: isOfferQuoteView,
+    ...(options.onPaid ? { onPaid: options.onPaid } : {}),
   });
   t.after(() => flow.dispose());
   return { flow, calls, tab, credentialData, credentials, timers,
@@ -141,6 +144,105 @@ test('a one-time create sends the reviewed body under the stored key, written be
   assert.deepEqual(record, { v: 1, id: record.id, fingerprint: JSON.stringify(reviewedBody), sentAt: now, checkoutScope: 'scope-1' });
   assert.deepEqual(JSON.parse(tab.get(checkoutRecordKey(config.id))!), { ...record, ordered: true, orderRef: 'order-1' });
   assert.equal(flow.getSnapshot().checkout!.links.content.kind, 'link');
+});
+
+test('the paid order hands back the cart it was placed from, once, and no other order does', async t => {
+  const tab = new Map<string, string>(), paid: unknown[] = [];
+  const order = native(1);
+  const checkout = harness(t, { entry: { kind: 'checkout', mode: 'one_time' }, tab, onPaid: value => paid.push(value), replies: {
+    'offer.validate': [{ ok: true, value: quote }], 'checkout.create': [{ ok: true, value: pending(order) }],
+  } });
+  checkout.flow.begin();
+  await reviewed(checkout.flow);
+  await checkout.flow.placeOrder();
+  await settle();
+  assert.equal(paid.length, 0);
+  t.mock.timers.reset();
+  const completion = async (orderRef: string) => {
+    const next = harness(t, { entry: { kind: 'completion' }, tab, onPaid: value => paid.push(value),
+      credential: { orderRef, token: 'token-1' }, replies: {
+        'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
+        'checkout.read': [{ ok: true, value: { orderRef, status: 'paid' } }] } });
+    next.flow.begin();
+    await settle();
+    assert.equal(next.flow.getSnapshot().payment.kind, 'paid');
+    t.mock.timers.reset();
+  };
+  await completion(native(2));
+  assert.equal(paid.length, 0);
+  await completion(order);
+  await completion(order);
+  assert.deepEqual(paid, [cart]);
+});
+
+test('a create answered paid releases the cart it sent', async t => {
+  const paid: unknown[] = [];
+  const { flow } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' }, onPaid: value => paid.push(value), replies: {
+    'offer.validate': [{ ok: true, value: quote }], 'checkout.create': [{ ok: true, value: { ...pending(native(1)), status: 'paid' } }],
+  } });
+  flow.begin();
+  await reviewed(flow);
+  await flow.placeOrder();
+  await settle();
+  assert.deepEqual(paid, [cart]);
+});
+
+test('an order first learned by resuming an unanswered create never takes a cart', async t => {
+  const paid: unknown[] = [];
+  const { flow, tab } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' }, onPaid: value => paid.push(value), replies: {
+    'offer.validate': [{ ok: true, value: quote }], 'checkout.create': [{ ok: false, code: 'starter_transport_unavailable' }],
+    'checkout.continuation': [{ ok: true, value: { ...pending(native(1)), status: 'paid' } }],
+    'checkout.read': [{ ok: true, value: { orderRef: native(1), status: 'paid' } }],
+  } });
+  flow.begin();
+  await reviewed(flow);
+  await flow.placeOrder();
+  await flow.resume();
+  await settle();
+  assert.equal(paid.length, 0);
+  assert.equal(tab.has(`neutral-store:ordered-cart:v1:${config.id}`), false);
+});
+
+for (const choice of ['resume', 'startOver'] as const) {
+  test(`${choice} reading the order paid keeps the cart for the next purchase`, async t => {
+    const paid: unknown[] = [];
+    const order = native(1);
+    const { flow } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' }, onPaid: value => paid.push(value), replies: {
+      'offer.validate': [{ ok: true, value: quote }], 'checkout.create': [{ ok: true, value: pending(order) }],
+      'checkout.continuation': [{ ok: true, value: { orderRef: order, status: 'paid', abandoned: false } }],
+      'checkout.read': [{ ok: true, value: { orderRef: order, status: 'paid' } }],
+    } });
+    flow.begin();
+    await reviewed(flow);
+    await flow.placeOrder();
+    await flow[choice]();
+    await settle();
+    assert.equal(paid.length, 0);
+  });
+}
+
+test('a resume that falls back to reading the paid order keeps the cart too', async t => {
+  const paid: unknown[] = [];
+  const order = native(1);
+  const { flow, ops } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' }, onPaid: value => paid.push(value), replies: {
+    'offer.validate': [{ ok: true, value: quote }], 'checkout.create': [{ ok: true, value: pending(order) }],
+    'checkout.continuation': [{ ok: false, code: 'starter_checkout_not_payable' }],
+    'checkout.read': [{ ok: true, value: { orderRef: order, status: 'paid' } }],
+  } });
+  flow.begin();
+  await reviewed(flow);
+  await flow.placeOrder();
+  await flow.resume();
+  await settle();
+  assert.equal(ops().includes('checkout.read'), true);
+  assert.equal(paid.length, 0);
+});
+
+test('a reloaded cart is still the ordered cart', () => {
+  const ordered = { schemaVersion: 2, configuration: config.id, lines: [{ sku: 'A', quantity: 1, mode: 'one_time', lineKey: 'a' }] };
+  const reloaded = { configuration: config.id, schemaVersion: 2, lines: [{ lineKey: 'a', sku: 'A', quantity: 1, mode: 'one_time' }] };
+  assert.equal(sameCart(ordered as never, reloaded as never), true);
+  assert.equal(sameCart(ordered as never, { ...reloaded, lines: [{ ...reloaded.lines[0]!, quantity: 2 }] } as never), false);
 });
 
 test('a checkout cannot place an undiscounted order when the host ignores its code', async t => {

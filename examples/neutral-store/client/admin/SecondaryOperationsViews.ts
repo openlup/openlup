@@ -3,7 +3,6 @@ import { isOperationValue, type OperationValue } from '../api.ts';
 import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions, StoreAdminActionDescriptor } from './admin-extensions.ts';
 import { refundFacts } from '../../shared/account-client.ts';
-import { exceptionLink } from './ExceptionsView.ts';
 import { SupportRequests } from './SupportRequests.ts';
 import { adminTarget, callAdminOp, isAbortedResult } from './api.ts';
 
@@ -17,6 +16,11 @@ export function ReturnsView({ locale, onUnauthorized, canDecideStock, canRefund 
   const [failure, setFailure] = useState<string | null>(null);
   const [queue, setQueue] = useState<Queue>({ returns: [], page: 1, pageSize: 25, totalCount: 0 });
   const pl = (locale as string) === 'pl';
+  const conditionLabels = {
+    intact: pl ? 'Nienaruszony' : 'Intact',
+    opened: pl ? 'Otwarty' : 'Opened',
+    damaged: pl ? 'Uszkodzony' : 'Damaged',
+  };
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const mountedRef = useRef(true);
@@ -40,7 +44,7 @@ export function ReturnsView({ locale, onUnauthorized, canDecideStock, canRefund 
     setBusy(true);
     const options = { signal: controller.signal };
     const res = target
-      ? await callAdminOp('operator.returnInspect', { returnRef: target, locale }, options)
+      ? await callAdminOp('operator.returnInspect', { returnRef: target, includeReceiptAndHandoff: true, locale }, options)
       : await callAdminOp('operator.returnsList', { page, pageSize: 25, locale }, options);
     if (!mountedRef.current || controller.signal.aborted) return;
     setBusy(false);
@@ -123,8 +127,11 @@ export function ReturnsView({ locale, onUnauthorized, canDecideStock, canRefund 
         row.refundAmountMinor == null ? unknown : row.refundAmountMinor + ' ' + row.currency + (pl ? ' w jednostkach mniejszych' : ' minor units')),
       h('p', null, decisions[decision]),
       finance && h('p', null, pl ? 'Finanse' : 'Finance', ' · ', finance.reference, ' · ',
-        pl ? 'Opiekun ' : 'Owner ', finance.ownerId ?? unknown, ' · ', pl ? 'Termin ' : 'Due ', finance.dueAt ?? unknown,
-        ' · ', exceptionLink('order', row.orderId, pl)),
+        pl ? 'Opiekun ' : 'Owner ', finance.ownerId ?? unknown,
+        finance.proposedId && (pl ? ' · Proponowany odbiorca ' : ' · Proposed recipient ') + finance.proposedId,
+        ' · ', pl ? 'Termin ' : 'Due ', finance.dueAt ?? unknown,
+        ' · ', h('a', { href: '?' + new URLSearchParams({ exceptions: 'order', caseId: row.orderId, reference: finance.reference }) },
+          pl ? 'Otwórz sprawę refundacji' : 'Open refund case')),
       h('strong', null, pl ? 'Rozliczenie zamówienia' : 'Order settlement'),
       refundFacts({ refunds: review.refunds, ...(balance && { refundBalance: balance }) }, locale)
         .map((text, index) => h('p', { key: index }, text)),
@@ -186,7 +193,9 @@ export function ReturnsView({ locale, onUnauthorized, canDecideStock, canRefund 
           h('button', { type: 'submit', disabled: busy }, pl ? 'Zatwierdź częściowy zwrot' : 'Approve partial refund')),
           h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnReject', r) },
             pl ? 'Odrzuć' : 'Reject')) : null,
-        r.receivedAt ? h('p', { 'data-received-at': r.receivedAt }, pl ? 'Przyjęto ' : 'Received ', r.receivedAt)
+        r.receivedAt ? h('p', { 'data-received-at': r.receivedAt }, pl ? 'Przyjęto ' : 'Received ', r.receivedAt,
+          exact && (pl ? ' · Stan przy odbiorze · ' : ' · Condition at receipt · '),
+          exact && (r.review?.receivedCondition ? conditionLabels[r.review.receivedCondition] : pl ? 'brak potwierdzenia' : 'unknown'))
           : r.status === 'approved' && r.lines.length ? h('form', {
             onSubmit(event: FormEvent<HTMLFormElement>) {
               event.preventDefault();
@@ -195,9 +204,9 @@ export function ReturnsView({ locale, onUnauthorized, canDecideStock, canRefund 
           }, h('label', null, pl ? 'Stan towaru' : 'Condition',
             h('select', { name: 'condition', required: true, defaultValue: '' },
               h('option', { value: '' }, pl ? 'Wybierz' : 'Select'),
-              h('option', { value: 'intact' }, pl ? 'Nienaruszony' : 'Intact'),
-              h('option', { value: 'opened' }, pl ? 'Otwarty' : 'Opened'),
-              h('option', { value: 'damaged' }, pl ? 'Uszkodzony' : 'Damaged'))),
+              h('option', { value: 'intact' }, conditionLabels.intact),
+              h('option', { value: 'opened' }, conditionLabels.opened),
+              h('option', { value: 'damaged' }, conditionLabels.damaged))),
           h('button', { type: 'submit', disabled: busy }, pl ? 'Potwierdź odbiór wszystkich pozycji' : 'Confirm receipt of all listed items')) : null,
         canRefund && r.status === 'approved' && r.receivedAt && r.review?.decision === 'request_remaining'
           ? h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnIssueRefund', r) }, pl ? 'Zleć zwrot salda zamówienia' : 'Request remaining order refund') : null,

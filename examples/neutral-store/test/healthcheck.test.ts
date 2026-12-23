@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -87,10 +87,12 @@ test('lifecycle passes the resolved port to Compose and configures the probe aut
     const bin = resolve(directory, 'bin');
     await mkdir(bin);
     await writeFile(resolve(bin, 'docker'), `#!/bin/sh
+if [ "$1" = version ] || [ "$2" = version ]; then exit 0; fi
 printf '%s\\n' "$OPENLUP_STARTER_PORT" >> calls
 if [ "$2" = config ]; then printf '{"name":"healthcheck"}'; exit 0; fi
-if [ "$4" = "-f" ]; then /bin/cat > override.json; fi
-if [ "$4" = run ]; then printf '{"formatVersion":1,"state":"satisfied","exitCode":0,"configuration":"%s","packs":[],"findings":[]}\\n' "${config.id}"; fi
+if [ "$4" = "-f" ]; then /bin/cat > override.json; if [ "$FAIL_APP" = 1 ]; then exit 1; fi; fi
+if [ "$4" = logs ]; then echo "application | $APP_CODE"; fi
+if [ "$4" = run ]; then printf 'openlup-install-report:{"formatVersion":1,"state":"satisfied","exitCode":0,"configuration":"%s","packs":[],"findings":[]}\\n' "${config.id}"; fi
 if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_runtime_database_auth_failed\\n'; exit 2; fi
 `, { mode: 0o755 });
     const up = (value?: string, ...args: string[]) => spawnSync(process.execPath, ['lifecycle.mjs', 'up', ...args],
@@ -130,5 +132,52 @@ if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_ru
       assert.deepEqual(application.healthcheck, applicationHealthcheck(publicOrigin, port));
       if (publicOrigin) assert.match(application.healthcheck.test[3], /port:6000,.*Host:"store\.example\.test:4443"/u);
     }
+    await assert.rejects(readdir(resolve(directory, '.context/.compose-operation')), { code: 'ENOENT' });
+    const failed = spawnSync(process.execPath, ['lifecycle.mjs', 'up', '--json'],
+      { cwd: directory, env: { PATH: bin, HOME: home, FAIL_APP: '1', APP_CODE: 'starter_email_provider_unused' }, encoding: 'utf8' });
+    const unusedSeam = JSON.parse(failed.stdout).findings[0];
+    assert.equal(unusedSeam.code, 'starter_email_provider_unused');
+    assert.match(unusedSeam.fix, /providerBindings\.emailTransport.*owned\/email-transport\.ts.*no order or account email would reach the provider/u);
   } finally { await Promise.all([directory, home].map(path => rm(path, { recursive: true, force: true }))); }
+});
+
+test('lifecycle holds one lock per directory and recovers it after an interruption', async () => {
+  await mkdir(resolve(root, '.context'), { recursive: true });
+  const directory = await mkdtemp(resolve(root, '.context/directory-lock-'));
+  try {
+    for (const path of ['host', 'shared', 'owned', 'installation', 'lifecycle.mjs', 'lifecycle-refusals.mjs', 'browser-groups.mjs', 'client-unit.mjs'])
+      await cp(resolve(root, path), resolve(directory, path), { recursive: true });
+    await writeFile(resolve(directory, 'package.json'), '{"type":"module"}');
+    // The first command holds the lock while Docker starts a contender.
+    await writeFile(resolve(directory, 'docker'), `#!/bin/sh
+if [ -n "$CONTEND" ]; then
+  for command in down up; do CONTEND="" "$NODE" lifecycle.mjs $command > /dev/null 2> contender-$command; echo "$?" >> contender-$command; done
+fi
+if [ "$2" = config ]; then echo '{"name":"lock"}'; exit 0; fi
+case " $* " in *" version "*) ;; *" down "*) echo down >> mutations;; *) echo "$*" >> mutations;; esac
+`, { mode: 0o755 });
+    const down = (contend = '') => spawnSync(process.execPath, ['lifecycle.mjs', 'down'],
+      { cwd: directory, env: { PATH: directory, HOME: directory, NODE: process.execPath, CONTEND: contend }, encoding: 'utf8' });
+    const mutations = () => readFile(resolve(directory, 'mutations'), 'utf8');
+    const project = resolve(directory, '.context/compose-project');
+    const lock = resolve(directory, '.context/.compose-operation');
+    await mkdir(dirname(project));
+    await writeFile(project, 'lock\n', { mode: 0o600 });
+    const holder = down('1');
+    assert.equal(holder.status, 0, holder.stderr);
+    for (const command of ['down', 'up'])
+      assert.match(await readFile(resolve(directory, 'contender-' + command), 'utf8'), /starter_runtime_project_busy[\s\S]*\n2\n$/u);
+    assert.equal(await mutations(), 'down\n');
+    // `down` frees the directory for another project, and no command leaves its lock.
+    await assert.rejects(readFile(project), { code: 'ENOENT' });
+    await assert.rejects(readdir(lock), { code: 'ENOENT' });
+    // An interrupted command leaves its marker, or only the directory. Both are recovered.
+    await mkdir(lock);
+    await writeFile(resolve(lock, '2147483647-abcdef'), '');
+    assert.equal(down().status, 0);
+    await mkdir(lock);
+    const retry = down();
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.equal(await mutations(), 'down\ndown\ndown\n');
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });

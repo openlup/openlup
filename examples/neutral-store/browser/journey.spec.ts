@@ -7,8 +7,10 @@ import { quoteCopy, quoteRefusalCopy } from '../owned/quote-copy.ts';
 import { configurations } from '../owned/store.config.ts';
 import { deriveSubscriptionUnitPrice } from '@openlup/platform/pricing';
 import type { Page } from '@playwright/test';
+import { checkoutStateCopy } from '../shared/limits.ts';
 import { validateCart, type Cart } from '../shared/offer.ts';
 import { selectionEntryCopy, selectionEntryPath } from '../shared/selection-entry.ts';
+import { fillBuyer } from './buyer.ts';
 
 test('mixed-store installed quotes retain both purchase modes', async ({ request, baseURL }) => {
   const { config } = await (await request.get('/api/config')).json();
@@ -156,7 +158,7 @@ for (const locale of market.locales) {
     }
   });
 
-  test(`${locale}: auxiliary copy, demo fields and product contents follow the active language`, async ({ page }) => {
+  test(`${locale}: auxiliary copy and product contents follow the active language, and a buyer starts with empty fields`, async ({ page }) => {
     const text = copy[locale];
     await page.goto(routes.destinations[locale]);
     await expect(page.getByRole('columnheader').nth(1)).toHaveText(text.languageEnglish);
@@ -166,8 +168,8 @@ for (const locale of market.locales) {
     await expect(page.locator('main')).toContainText(acquisitionAddresses[0]!.label[locale]);
     await expect(page.locator('main [name=firstName], main [name=lastName]')).toHaveCount(0);
     await page.goto(routes.partners[locale]);
-    await expect(page.getByLabel(text.company, { exact: true })).toHaveValue(text.demoCompany);
-    await expect(page.getByLabel(text.lastName, { exact: true })).toHaveValue(text.demoPartner);
+    await expect(page.getByLabel(text.company, { exact: true })).toHaveValue('');
+    await expect(page.getByLabel(text.lastName, { exact: true })).toHaveValue('');
     await page.goto(routes.catalog[locale]);
     await page.getByRole('link', { name: text.details, exact: true }).first().click();
     await expect(page.locator('main')).toContainText(text.packContents);
@@ -176,9 +178,9 @@ for (const locale of market.locales) {
     await page.getByRole('spinbutton').first().fill('2');
     await page.getByRole('button', { name: text.addBox, exact: true }).click();
     await page.getByRole('button', { name: text.checkout, exact: true }).click();
-    await expect(page.getByLabel(text.lastName, { exact: true })).toHaveValue(text.demoCustomer);
-    await expect(page.getByLabel(text.address, { exact: true })).toHaveValue(text.demoStreet);
-    await expect(page.getByLabel(text.city, { exact: true })).toHaveValue(text.demoCity);
+    await expect(page.getByLabel(text.lastName, { exact: true })).toHaveValue('');
+    await expect(page.getByLabel(text.address, { exact: true })).toHaveValue('');
+    await expect(page.getByLabel(text.city, { exact: true })).toHaveValue('');
   });
 
   test(`${locale}: static support shows only text contact and the account link`, async ({ page }) => {
@@ -226,6 +228,9 @@ for (const locale of market.locales) {
 
   test(`${locale}: limit action gives its named refusal without hiding the action`, async ({ page }) => {
     await page.goto(routes.auth[locale]);
+    await expect(page.locator('main form').first()).toBeVisible();
+    await expect(page.getByRole('button', { name: copy[locale].google, exact: true })).toHaveCount(0);
+    await page.goto(routes.limits[locale]);
     await page.getByRole('button', { name: copy[locale].google, exact: true }).click();
     await expect(page.locator('main')).toContainText('oauth_not_supported');
     await expect(page.getByRole('button', { name: copy[locale].google, exact: true })).toBeVisible();
@@ -241,30 +246,29 @@ for (const locale of market.locales) {
   });
 
   test(`${locale}: method setup and saved account draft actions show their named refusals`, async ({ page }) => {
-    for (const path of [routes.account[locale], routes.limits[locale]]) {
-      await page.goto(path);
-      for (const [name, code] of [
-        [copy[locale].setupPaymentMethod, 'native_prepared_attempt_store_unsupported'],
-        [copy[locale].resumeAccountDraft, 'starter_rich_oms_unavailable'],
-      ] as const) {
-        const action = page.locator('.refused-action').filter({ has: page.getByRole('button', { name, exact: true }) });
-        await action.getByRole('button', { name, exact: true }).click();
-        await expect(action).toContainText(code);
-        await expect(action.getByRole('button', { name, exact: true })).toBeVisible();
-      }
+    await page.goto(routes.account[locale]);
+    await expect(page.locator('main h1')).toHaveText(copy[locale].account);
+    await expect(page.locator('.refused-action')).toHaveCount(0);
+    await page.goto(routes.limits[locale]);
+    for (const [name, code] of [
+      [copy[locale].setupPaymentMethod, 'native_prepared_attempt_store_unsupported'],
+      [copy[locale].resumeAccountDraft, 'starter_rich_oms_unavailable'],
+    ] as const) {
+      const action = page.locator('.refused-action').filter({ has: page.getByRole('button', { name, exact: true }) });
+      await action.getByRole('button', { name, exact: true }).click();
+      await expect(action).toContainText(code);
+      await expect(action.getByRole('button', { name, exact: true })).toBeVisible();
     }
   });
 
   test(`${locale}: remaining private and combined profile views refuse visibly`, async ({ page }) => {
-    for (const path of [routes.account[locale], routes.limits[locale]]) {
-      await page.goto(path);
-      for (const key of ['privateProfile', 'profileViews'] as const) {
-        const name = copy[locale][key];
-        const action = page.locator('.refused-action').filter({ has: page.getByRole('button', { name, exact: true }) });
-        await action.getByRole('button', { name, exact: true }).click();
-        await expect(action).toContainText('starter_account_preferences_unavailable');
-        await expect(action.getByRole('button', { name, exact: true })).toBeVisible();
-      }
+    await page.goto(routes.limits[locale]);
+    for (const key of ['privateProfile', 'profileViews'] as const) {
+      const name = copy[locale][key];
+      const action = page.locator('.refused-action').filter({ has: page.getByRole('button', { name, exact: true }) });
+      await action.getByRole('button', { name, exact: true }).click();
+      await expect(action).toContainText('starter_account_preferences_unavailable');
+      await expect(action.getByRole('button', { name, exact: true })).toBeVisible();
     }
     await expect(page.locator('main')).toContainText(copy[locale].lotTraceability);
   });
@@ -278,12 +282,13 @@ test('completes sandbox purchase through the installed engine', async ({ page })
   await page.getByRole('spinbutton').first().fill('1');
   await page.getByRole('button', { name: copy[market.defaultLocale].addBox, exact: true }).click();
   await page.getByRole('button', { name: copy[market.defaultLocale].checkout, exact: true }).click();
+  await fillBuyer(page, 'customer@example.test');
   await expect(page.locator('.summary')).toBeVisible();
   await page.getByLabel(copy[market.defaultLocale].termsAccept).check();
   await page.getByRole('button', { name: copy[market.defaultLocale].placeOrder, exact: true }).click();
   await page.locator('main').getByRole('link', { name: copy[market.defaultLocale].completion, exact: true }).click();
   await page.getByRole('button', { name: copy[market.defaultLocale].simulatePaid, exact: true }).click();
-  await expect(page.locator('main')).toContainText('paid');
+  await expect(page.locator('main')).toContainText(checkoutStateCopy.paid[market.defaultLocale]);
 });
 
 // Selection entry: the cart route opens with a selection from its query string.
@@ -489,6 +494,7 @@ test('selection entry over a placed order cannot create a second order', async (
     const estimateOnly = page.locator('main form button[type="submit"][aria-disabled="true"]');
     await expect.poll(async () => await terms.isVisible() || await estimateOnly.isVisible()).toBe(true);
     test.skip(await terms.isHidden(), 'The database-less preview has no reviewed quote or checkout binding; the installed configuration runs this.');
+    await fillBuyer(page, 'customer@example.test');
     await terms.check();
     const response = page.waitForResponse(response => response.url().endsWith('/api/actions/checkout.create'));
     await page.getByRole('button', { name: text.placeOrder, exact: true }).click();
@@ -507,6 +513,7 @@ test('selection entry over a placed order cannot create a second order', async (
   const sent: string[] = [];
   page.on('request', request => { if (request.url().endsWith('/api/actions/checkout.create')) sent.push(request.url()); });
   await page.locator(anchorSelector).click();
+  await fillBuyer(page, 'customer@example.test');
   await expect(page.locator('.summary')).toBeVisible();
   await terms.check();
   await page.getByRole('button', { name: text.placeOrder, exact: true }).click();

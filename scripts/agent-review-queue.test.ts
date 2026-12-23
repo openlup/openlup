@@ -93,7 +93,12 @@ function handoffFixture(candidate = receipt) {
     permission: 'write', clock: time, getHook: (_path: string) => {} };
   const api = { get: vi.fn(async (path: string) => {
     f.getHook(path);
-    if (path.startsWith('/graphql?')) return { data: { repository: { pullRequest: structuredClone(f.queuePr) } } };
+    if (path.startsWith('/graphql?')) {
+      if (decodeURIComponent(path).includes('mergeQueue(')) {
+        return { data: { repository: { mergeQueue: { entries: { pageInfo: { hasNextPage: false }, nodes: [] } } } } };
+      }
+      return { data: { repository: { pullRequest: structuredClone(f.queuePr) } } };
+    }
     if (path.includes('/collaborators/')) return { permission: f.permission };
     if (path.includes('/jobs?')) {
       const params = new URL(path, 'https://example.invalid').searchParams;
@@ -117,7 +122,7 @@ function handoffFixture(candidate = receipt) {
   });
   const enqueue = vi.fn(async () => { f.queuePr.mergeQueueEntry = { id: 'QUEUE_1' }; return { id: 'QUEUE_1' }; });
   const pauseMergeability = vi.fn(async (_ms: number) => {});
-  const liveReads = () => api.get.mock.calls.filter(([path]) => path.startsWith('/graphql?')).length;
+  const liveReads = () => api.get.mock.calls.filter(([path]) => path.startsWith('/graphql?') && !decodeURIComponent(path).includes('mergeQueue(')).length;
   return { ...f, api, runGit, enqueue, pauseMergeability, liveReads, state: f,
     execute: () => enqueueAfterChecks({ event: f.event, env: f.env, api, runGit, enqueue, pauseMergeability, now: () => f.clock }) };
 }
@@ -677,11 +682,12 @@ describe('CI completion queue handoff', () => {
     expect(f.api.get.mock.calls.filter(([path]) => path === runPath)).toHaveLength(pause ? 3 : 2);
     expect(f.api.get.mock.calls.filter(([path]) => path === listingPath)).toHaveLength(pause ? 3 : 2);
     const graphQL = expect.stringContaining('/graphql?');
-    expect(f.api.get.mock.calls.slice(-5)).toEqual([
+    expect(f.api.get.mock.calls.slice(-6)).toEqual([
       [runPath],
       [listingPath],
       [graphQL],
       ['/repos/openlup/openlup/collaborators/merge-owner/permission'],
+      [expect.stringContaining('mergeQueue')],
       [graphQL],
     ]);
     const reads = f.api.get.mock.invocationCallOrder;
@@ -1078,8 +1084,12 @@ describe('migration merge-queue serialization', () => {
     const peerFiles = { 12: [{ filename: firstPaths }], 13: [{ filename: secondPaths }] };
     const first = migrationHandoffFixture({ queueNodes, peerFiles, changedPath: firstPaths });
     const second = disjoint
-      ? handoffFixture(secondReceipt)
+      ? migrationHandoffFixture({ queueNodes, peerFiles, changedPath: 'source.txt', candidate: secondReceipt })
       : migrationHandoffFixture({ queueNodes, peerFiles, changedPath: secondPaths, candidate: secondReceipt });
+    if (disjoint) {
+      second.comments.splice(0, second.comments.length, comment({ body: body(secondReceipt) }));
+      peerFiles[13] = [{ filename: 'source.txt' }];
+    }
     let releaseBoth!: () => void;
     const bothReady = new Promise<void>(resolve => { releaseBoth = resolve; });
     let ready = 0;
@@ -1191,10 +1201,74 @@ describe('migration merge-queue serialization', () => {
     expect(f.enqueue).not.toHaveBeenCalled();
   });
 
-  it('never inspects the merge queue for non-migration PRs', async () => {
+  it('takes the empty-queue fast path with 1 GraphQL call and 0 peer file fetches for non-migration PRs', async () => {
     const f = handoffFixture();
     await expect(f.execute()).resolves.toMatchObject({ status: 'enqueued', pr: 12 });
-    expect(f.api.get.mock.calls.some(([path]) => path.startsWith('/graphql?') && decodeURIComponent(path).includes('mergeQueue('))).toBe(false);
+    expect(f.api.get.mock.calls.filter(([path]) => path.startsWith('/graphql?') && decodeURIComponent(path).includes('mergeQueue('))).toHaveLength(1);
+    expect(f.api.get.mock.calls.filter(([path]) => path.includes('/files?'))).toHaveLength(0);
+  });
+
+  it('defers an overlapping non-migration PR without burning its merge intent and admits it once cleared', async () => {
+    const queueNodes = [{ state: 'AWAITING_CHECKS', pullRequest: { number: 77 } }];
+    const f = migrationHandoffFixture({
+      changedPath: 'src/shared.ts',
+      queueNodes,
+      peerFiles: { 77: [{ filename: 'src/shared.ts' }, { filename: 'src/other.ts' }] },
+    });
+    const deferred = await f.execute();
+    expect(deferred).toMatchObject({
+      status: 'deferred',
+      pr: 12,
+      head: receipt.head,
+      blockingPrs: [77],
+      overlappingPaths: ['src/shared.ts'],
+      reason: 'overlapping_paths',
+    });
+    expect(f.enqueue).not.toHaveBeenCalled();
+    queueNodes.length = 0;
+    await expect(f.execute()).resolves.toMatchObject({ status: 'enqueued', pr: 12, head: receipt.head });
+    expect(f.enqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('admits a disjoint non-migration PR while another non-migration PR is active in the queue', async () => {
+    const f = migrationHandoffFixture({
+      changedPath: 'src/alpha.ts',
+      queueNodes: [{ state: 'QUEUED', pullRequest: { number: 77 } }],
+      peerFiles: { 77: [{ filename: 'src/beta.ts' }] },
+    });
+    await expect(f.execute()).resolves.toMatchObject({ status: 'enqueued', pr: 12 });
+    expect(f.enqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('defers a migration PR with overlapping_paths when a non-migration peer touches the same non-migration file', async () => {
+    const f = migrationHandoffFixture({
+      changedPath: 'src/shared.ts',
+      queueNodes: [{ state: 'QUEUED', pullRequest: { number: 77 } }],
+      peerFiles: { 77: [{ filename: 'src/shared.ts' }] },
+    });
+    await expect(f.execute()).resolves.toMatchObject({
+      status: 'deferred',
+      pr: 12,
+      blockingPrs: [77],
+      overlappingPaths: ['src/shared.ts'],
+      reason: 'overlapping_paths',
+    });
+    expect(f.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('defers when a queued non-migration peer renames a candidate path away', async () => {
+    const f = migrationHandoffFixture({
+      changedPath: 'src/old-name.ts',
+      queueNodes: [{ state: 'QUEUED', pullRequest: { number: 77 } }],
+      peerFiles: { 77: [{ status: 'renamed', filename: 'src/new-name.ts', previous_filename: 'src/old-name.ts' }] },
+    });
+    await expect(f.execute()).resolves.toMatchObject({
+      status: 'deferred',
+      blockingPrs: [77],
+      overlappingPaths: ['src/old-name.ts'],
+      reason: 'overlapping_paths',
+    });
+    expect(f.enqueue).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -1579,6 +1653,9 @@ function armFixture() {
     jobs: [...REQUIRED_CONTEXTS, 'native-review'].map((name, index) => ({ name, id: index + 1, run_id: 1001,
       run_attempt: 2, head_sha: group, status: 'completed', conclusion: 'success' })),
     main: base, migration: false, peer: false, onLive: (_readCount: number) => {},
+    added: [] as { __typename: string; id: string; createdAt: string }[], now: Date.parse('2099-11-21T10:00:00Z'),
+    sourceRuns: [] as Record<string, unknown>[], groupRuns: [] as Record<string, unknown>[], missingRuns: 0,
+    sourcePages: null as unknown[] | null, groupPages: null as unknown[] | null,
   };
   let liveReads = 0;
   const read = vi.fn(async (args: string[]) => {
@@ -1587,7 +1664,7 @@ function armFixture() {
       let evidence;
       if (path.includes('timelineItems')) {
         evidence = { pullRequest: { number, baseRefName: 'main', timelineItems: {
-          totalCount: f.removals.length, nodes: f.removals, pageInfo: { hasPreviousPage: !f.historyComplete },
+          totalCount: f.removals.length + f.added.length, nodes: [...f.added, ...f.removals], pageInfo: { hasPreviousPage: !f.historyComplete },
         } } };
       } else if (path.includes('entries(first:')) {
         evidence = { mergeQueue: { entries: { pageInfo: { hasNextPage: false },
@@ -1604,11 +1681,18 @@ function armFixture() {
     if (path.includes('/commits/')) return { sha: path.split('/').at(-1), parents: [{ sha: base }, { sha: f.groupParent }],
       commit: { message: `${f.pr.title} (#${number})\n\n${f.pr.body}`, verification: { verified: f.groupVerified } } };
     if (path.includes('/jobs?')) return structuredClone([{ total_count: f.jobs.length, jobs: f.jobs }]);
+    if (args.includes('--slurp') && path.includes('/runs?')) {
+      const window = /event=merge_group&created=([^.&]+Z)\.\.([^.&]+Z)&/u.exec(path);
+      const runs = path.includes(`event=pull_request&head_sha=${f.pr.headRefOid}&`) ? f.sourceRuns
+        : window ? f.groupRuns.filter(run => String(run.created_at) >= window[1] && String(run.created_at) <= window[2]) : null;
+      if (runs) return structuredClone((window ? f.groupPages : f.sourcePages) ??
+        [{ total_count: runs.length + f.missingRuns, workflow_runs: runs }]);
+    }
     if (path.includes('/runs?')) return structuredClone({ total_count: 1, workflow_runs: [f.run] });
     if (path.includes('/attempts/')) return structuredClone(f.run);
     throw new Error('unexpected read');
   });
-  return { f, head, removal, olderHead, read, check: (expected = head) => checkQueueArm({ number, head: expected, read }) };
+  return { f, head, removal, olderHead, read, check: (expected = head) => checkQueueArm({ number, head: expected, read, now: () => f.now }) };
 }
 
 describe('manual queue arm preflight', () => {
@@ -1663,6 +1747,108 @@ describe('manual queue arm preflight', () => {
     f.groupVerified = false;
     await expect(check()).resolves.toMatchObject({ status: 'held', reason: 'evidence_unknown',
       detail: expect.stringContaining('queue removal cannot be linked to an exact source head') });
+  });
+
+  describe('manual removal without a group commit', () => {
+    const manualFixture = () => {
+      const fixture = armFixture();
+      const { f, head, removal } = fixture;
+      const run = { ...f.run, id: 2001, event: 'pull_request', head_sha: head, head_branch: 'fix/example',
+        created_at: '2099-11-20T10:00:01Z' };
+      const manual = { ...removal, id: 'R_M', reason: 'manual', beforeCommit: null as unknown as typeof removal.beforeCommit };
+      f.added = [{ __typename: 'AddedToMergeQueueEvent', id: 'A_0', createdAt: '2099-11-20T08:00:00Z' },
+        { __typename: 'AddedToMergeQueueEvent', id: 'A_1', createdAt: '2099-11-20T09:30:00Z' }];
+      f.removals = [manual];
+      f.sourceRuns = [run];
+      f.groupRuns = [{ ...f.run, id: 3001, created_at: '2099-11-20T09:40:00Z', head_branch: `gh-readonly-queue/main/pr-381-${f.main}` }];
+      const ownGroup = { ...f.groupRuns[0], id: 3002, head_branch: `gh-readonly-queue/main/pr-38-${f.main}` };
+      return { ...fixture, manual, run, ownGroup };
+    };
+    const pagesOf = (run: Record<string, unknown>, count: number) => Array.from({ length: count },
+      (_page, index) => ({ total_count: count, workflow_runs: [{ ...run, id: 2001 + index }] }));
+    type Manual = ReturnType<typeof manualFixture>;
+
+    it('is explained when the armed head came later and the entry had no group', async () => {
+      const { check, f, read } = manualFixture();
+      await expect(check()).resolves.toMatchObject({ status: 'ready', reason: 'preflight_passed' });
+      const windows = read.mock.calls.map(([args]) => args.at(-1) ?? '').filter(path => path.includes('event=merge_group&created='));
+      expect(windows.length).toBeGreaterThan(0);
+      for (const path of windows) expect(path).toContain('&created=2099-11-20T08:00:00Z..2099-11-20T10:00:00Z&');
+      f.now = Date.parse('2099-12-20T10:00:00Z');
+      await expect(check()).resolves.toMatchObject({ status: 'ready' });
+    });
+
+    it.each<[string, string, (fixture: Manual) => void]>([
+      ['the armed head already had a run', 'may concern the head', ({ f, run }) => {
+        f.sourceRuns = [run, { ...run, id: 2000, run_attempt: 3, created_at: '2099-11-20T09:00:00Z', run_started_at: '2099-11-20T11:00:00Z' }]; }],
+      ['a run of the armed head has the same second', 'may concern the head', ({ f, run }) => {
+        f.sourceRuns = [{ ...run, created_at: '2099-11-20T10:00:00Z' }]; }],
+      ['the armed head has no run', 'may concern the head', ({ f }) => { f.sourceRuns = []; }],
+      ['a listed run belongs to another head', 'may concern the head', ({ f, run }) => {
+        f.sourceRuns = [{ ...run, head_sha: 'd'.repeat(40) }]; }],
+      ['a second manual removal came after the run', 'may concern the head', ({ f, manual }) => {
+        f.removals = [manual, { ...manual, id: 'R_M2', createdAt: '2099-11-20T11:00:00Z' }]; }],
+      ['the run list is incomplete', 'run history', ({ f }) => { f.missingRuns = 1; }],
+      ['the run list repeats a run', 'run history', ({ f, run }) => { f.sourceRuns = [run, run]; }],
+      ['a run has another event', 'run history', ({ f, run }) => { f.sourceRuns = [{ ...run, event: 'push' }]; }],
+      ['a run has another workflow file', 'run history', ({ f, run }) => { f.sourceRuns = [{ ...run, path: '.github/workflows/other.yml' }]; }],
+      ['a run has another workflow', 'run history', ({ f, run }) => { f.sourceRuns = [{ ...run, workflow_id: 1 }]; }],
+      ['a run has another repository', 'run history', ({ f, run }) => { f.sourceRuns = [{ ...run, repository: { id: 1, private: false } }]; }],
+      ['a run has no creation time', 'run history', ({ f, run }) => { f.sourceRuns = [{ ...run, created_at: 'unavailable' }]; }],
+      ['the entry had a merge group', 'had a merge-group run', ({ f }) => {
+        f.groupRuns.push({ ...f.groupRuns[0], id: 3002, head_branch: `gh-readonly-queue/main/pr-38-${f.main}` }); }],
+      ...['2099-11-20T08:00:00Z', '2099-11-20T10:00:00Z'].map((createdAt): [string, string, (fixture: Manual) => void] => [
+        `the group run was created at the window edge ${createdAt}`, 'had a merge-group run', ({ f }) => {
+          f.groupRuns = [{ ...f.groupRuns[0], created_at: createdAt, head_branch: `gh-readonly-queue/main/pr-38-${f.main}` }]; }]),
+      ['a group run has no branch', 'had a merge-group run', ({ f }) => { f.groupRuns[0].head_branch = null; }],
+      ['no queue entry is recorded', 'no recorded queue entry', ({ f }) => { f.added = []; }],
+      ['the entry started after the removal', 'no recorded queue entry', ({ f }) => { f.added = [{ ...f.added[1], createdAt: '2099-11-20T10:30:00Z' }]; }],
+      ['the entry was added again in the second of the removal', 'had a merge-group run', ({ f, ownGroup }) => {
+        f.added = [f.added[1], { ...f.added[1], id: 'A_2', createdAt: '2099-11-20T10:00:00Z' }]; f.groupRuns = [ownGroup]; }],
+      ['two additions have no removal between them', 'had a merge-group run', ({ f, ownGroup }) => {
+        f.groupRuns = [{ ...ownGroup, created_at: '2099-11-20T08:30:00Z' }]; }],
+      ['another removal has the same second', 'had a merge-group run', ({ f, manual, ownGroup }) => {
+        f.removals = [{ ...manual, id: 'R_C', reason: 'merge_conflict' }, manual]; f.groupRuns = [ownGroup]; }],
+      ['the only addition has the second of the removal', 'no recorded queue entry', ({ f }) => {
+        f.added = [{ ...f.added[1], createdAt: '2099-11-20T10:00:00Z' }]; }],
+      ['the only addition came before the preceding removal', 'no recorded queue entry', ({ f, manual }) => {
+        f.added = [f.added[0]]; f.removals = [{ ...manual, id: 'R_C', reason: 'merge_conflict', createdAt: '2099-11-20T09:00:00Z' }, manual]; }],
+      ['an addition has no readable time', 'missing timestamp', ({ f }) => { f.added[0].createdAt = 'unavailable'; }],
+      ['the commit field is missing', 'lacks a synthetic commit or reason', ({ manual }) => {
+        manual.beforeCommit = undefined as unknown as typeof manual.beforeCommit; }],
+      ['the commit is malformed', 'lacks a synthetic commit or reason', ({ manual, removal }) => {
+        manual.beforeCommit = { ...removal.beforeCommit, oid: 'unavailable' }; }],
+      ['the removal is dated in the future', 'dated in the future', ({ f }) => { f.now = Date.parse('2099-11-20T09:59:59Z'); }],
+      ['the run list has no page', 'run history', ({ f }) => { f.groupPages = []; }],
+      ['the run list has more than 10 pages', 'run history', ({ f, run }) => { f.sourcePages = pagesOf(run, 11); }],
+      ['the removal is older than 30 days', 'too old to explain', ({ f }) => { f.now = Date.parse('2099-12-20T10:00:01Z'); }],
+      ['the reason is a failed check', 'lacks a synthetic commit or reason', ({ manual }) => { manual.reason = 'failed_checks'; }],
+      ['the reason is another word', 'lacks a synthetic commit or reason', ({ manual }) => { manual.reason = 'dequeued'; }],
+      ['the reason is missing', 'lacks a synthetic commit or reason', ({ manual }) => { manual.reason = null as unknown as string; }],
+    ])('holds when %s', async (_name, detail, change) => {
+      const fixture = manualFixture();
+      change(fixture);
+      await expect(fixture.check()).resolves.toMatchObject({ status: 'held', reason: 'evidence_unknown', detail: expect.stringContaining(detail) });
+    });
+
+    it.each(['2099-11-20T09:00:00Z', '2099-11-20T09:30:00Z'])('does not count a group of an entry that ended at %s', async createdAt => {
+      const { check, f, manual, ownGroup } = manualFixture();
+      f.removals = [{ ...manual, id: 'R_C', reason: 'merge_conflict', createdAt }, manual];
+      f.groupRuns = [{ ...ownGroup, created_at: '2099-11-20T08:30:00Z' }];
+      await expect(check()).resolves.toMatchObject({ status: 'ready' });
+    });
+
+    it('reads a run list of 10 pages', async () => {
+      const { check, f, run } = manualFixture();
+      f.sourcePages = pagesOf(run, 10);
+      await expect(check()).resolves.toMatchObject({ status: 'ready' });
+    });
+
+    it('does not excuse a removal of the armed head that carries a group commit', async () => {
+      const { check, f, manual, removal } = manualFixture();
+      f.removals = [manual, { ...removal, reason: 'manual' }];
+      await expect(check()).resolves.toMatchObject({ status: 'held', reason: 'operator_diagnosis', removal: 'manual' });
+    });
   });
 
   it('distinguishes a prior exact source head from the current head', async () => {

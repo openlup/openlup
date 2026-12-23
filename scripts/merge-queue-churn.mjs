@@ -14,7 +14,7 @@ const execute = promisify(execFile);
 const observedGaps = new WeakMap();
 const queueStates = new Set(['QUEUED', 'AWAITING_CHECKS', 'MERGEABLE', 'LOCKED', 'UNMERGEABLE']);
 const workflowJobs = new Set(['dco', 'reuse-gate', 'scope-gate', 'typecheck', 'install-pack', 'install-packages', 'install-starter', 'install-fixture', 'install-proof', 'test-prep',
-  'test', 'self-check', 'gitleaks', 'pgtap', 'native-review']);
+  'test', 'self-check', 'gitleaks', 'pgtap', 'managed-services', 'blob-s3', 'native-review']);
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/u.test(value) ? value : null;
 const outcomeByReason = new Map([
   ['merged', 'merged'], ['merge_conflict', 'conflict'], ['failed_checks', 'checks'],
@@ -25,8 +25,10 @@ const outcomeByReason = new Map([
 const aggregateGuards = new Map([
   ['test', ['Require all full-root shards and pgTAP to succeed', 'Require all eight full-root shards and pgTAP to succeed']],
   ['install-proof', ['Require package proof, fixture proof and every browser shard to succeed', 'Require package proof and every browser shard to succeed']],
+  ['managed-services', ['Require all managed-services legs to succeed']],
   ['native-review', ['Require six actual mechanical successes']],
 ]);
+const preSplitManagedServicesStep = 'Managed SQL replay without superuser on stock PostgreSQL with Auth and PostgREST';
 const numericId = value => Number.isSafeInteger(value) && value > 0;
 const numericIdText = value => typeof value === 'string' && /^[1-9][0-9]{0,15}$/u.test(value) && numericId(Number(value));
 // A browser shard name means the groups of its commit: `install-browser (6)` was the remainder before the storefront
@@ -35,7 +37,10 @@ const numericIdText = value => typeof value === 'string' && /^[1-9][0-9]{0,15}$/
 // products and (10) is the remainder. Read shard records with their group commit.
 const jobLabel = value => typeof value === 'string' && (workflowJobs.has(value) ||
   /^test-full-shard \((?:[1-8]\/8|(?:[1-9]|10)\/10)\)$/u.test(value) ||
-  /^install-browser \((?:0|6|7|8|9|10|11|1|2|1,2|3,5|4|1,6|2,4|7,8)\)$/u.test(value)) ? value : 'unknown';
+  /^install-browser \((?:0|6|7|8|9|10|11|1|2|1,2|3,5|4|1,6|2,4|7,8)\)$/u.test(value) ||
+  /^install-fixture \((?:managed|owned)\)$/u.test(value) ||
+  /^install-starter \((?:extract|stores|application)\)$/u.test(value) ||
+  /^managed-services-leg \((?:fenced-stock|restore,fenced-cloudsql|replay,fenced-provided)\)$/u.test(value)) ? value : 'unknown';
 
 export function timestamp(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/u.test(value)) return null;
@@ -56,7 +61,7 @@ function uniqueRows(rows, field) {
 }
 
 function firstFailedJob(jobs) {
-  const failures = jobs.filter(job => ['failure', 'timed_out'].includes(job.conclusion));
+  const failures = jobs.filter(job => !job.reused && ['failure', 'timed_out'].includes(job.conclusion));
   const roots = failures.filter(job => job.dependencyGuardFailed !== true);
   if (roots.some(job => timestamp(job.completedAt) === null ||
       (aggregateGuards.has(job.name) && job.dependencyGuardFailed !== false))) return null;
@@ -74,7 +79,7 @@ function latencySummary(samples) {
   const times = samples.filter(value => value !== null).sort((a, b) => a - b);
   const percentile = fraction => times[Math.ceil(times.length * fraction) - 1] ?? null;
   return { samples: times.length, missing: samples.length - times.length,
-    medianSeconds: percentile(0.5), p95Seconds: percentile(0.95) };
+    medianSeconds: percentile(0.5), p90Seconds: percentile(0.9), p95Seconds: percentile(0.95) };
 }
 
 function secondsBetween(start, end) {
@@ -454,7 +459,7 @@ export function buildQueueChurnReport(input, now = Date.now(), cwd = process.cwd
     if (!linked && inWindow(removal.createdAt)) unlinkedCollateralRemovals++;
   }
   const groups = { unlinkedCollateralRemovals, failedAttemptsWithoutProducer: 0, attempts: {}, runs: 0, syntheticHeads: 0, unknownSourceHeads: 0, latestReadiness: [], failures: [], missingTimestamps: 0, jobsWithoutTimings: 0, unfinishedAttempts: 0,
-    jobSeconds: { failed: 0, cancelled: 0, superseded: 0, other: 0, unknown: 0 } };
+    retryJobSeconds: 0, jobSeconds: { failed: 0, cancelled: 0, superseded: 0, other: 0, unknown: 0 } };
   const jobIds = new Set();
   const readiness = new Map();
   const windowRunIds = new Set();
@@ -502,7 +507,9 @@ export function buildQueueChurnReport(input, now = Date.now(), cwd = process.cwd
       if (start === null || finish === null || finish < start) {
         groups.jobsWithoutTimings++;
       } else {
-        groups.jobSeconds[bucket] += Math.max(0, Math.min(to, finish) - Math.max(from, start)) / 1000;
+        const seconds = Math.max(0, Math.min(to, finish) - Math.max(from, start)) / 1000;
+        groups.jobSeconds[bucket] += seconds;
+        if (run && Number(run[2]) > 1) groups.retryJobSeconds += seconds;
       }
     }
   }
@@ -567,18 +574,19 @@ export function renderQueueChurnSummary(report) {
     `- Conflict removals ${report.timeline.removals.conflict ?? 0}`,
     `- Check or timeout removals ${report.timeline.removals.checks ?? 0}`,
     `- Observed wasted job seconds ${report.groups.wastedJobSeconds} of ${report.groups.observedJobSeconds}`,
+    `- Observed retry job seconds (included above, all outcomes) ${report.groups.retryJobSeconds}`,
     `- Completed attempts with unknown source head ${report.groups.unknownSourceHeads}`,
     `- Current queue entries ${report.currentQueue?.length ?? 'unobserved'}`,
     ...Object.entries(report.latency).flatMap(([kind, sample]) => [
       ['intent to entry', sample.intentToEntry], ['entry to merge', sample.entryToMerge],
-    ].map(([label, values]) => `- ${kind} ${label} seconds, median ${values.medianSeconds ?? 'unknown'}, p95 ${values.p95Seconds ?? 'unknown'} (n=${values.samples}, missing=${values.missing})`)),
+    ].map(([label, values]) => `- ${kind} ${label} seconds, median ${values.medianSeconds ?? 'unknown'}, p90 ${values.p90Seconds ?? 'unknown'}, p95 ${values.p95Seconds ?? 'unknown'} (n=${values.samples}, missing=${values.missing})`)),
     `- Missing attempt timestamps ${report.groups.missingTimestamps}, unfinished attempts ${report.groups.unfinishedAttempts}, jobs with missing or censored timing ${report.groups.jobsWithoutTimings}`,
     `- Invalid proposed migration versions ${report.migrations.invalidProposed}, invalid landed versions ${report.migrations.invalidLanded}, unknown migration observations ${report.migrations.unknown}`,
     `- Verified migration renames before review ${report.migrations.beforeReview} and after review ${report.migrations.afterReview}`,
     '',
     ...report.groups.failures.slice(0, 20).map(({ attemptId, groupSha, jobName, url }) => {
       const label = attemptId.replace(/[^\w:-]/gu, '?');
-      const name = (jobName ?? 'unidentified job').replace(/[^\w ()/.-]/gu, '?');
+      const name = (jobName ?? 'unidentified job').replace(/[^\w ()/,.-]/gu, '?');
       return `- Failed attempt ${url ? `[${label}](${url})` : label}, ${name}${groupSha ? ` (${groupSha})` : ''}`;
     }),
     '',
@@ -732,6 +740,7 @@ export async function observeTimeline(read, pr, report, { includeSignature = fal
       if (includeSignature) {
         const signature = row.beforeCommit?.signature;
         removal.githubSigned = signature?.isValid === true && signature.wasSignedByGitHub === true;
+        removal.noCommit = row.beforeCommit === null;
       }
       results.push(removal);
     } else if (row.__typename === 'MergedEvent') {
@@ -753,6 +762,13 @@ function guardFailureEvidence(job) {
   const names = aggregateGuards.get(job.name);
   if (!names || !Array.isArray(job.steps)) return undefined;
   const guards = job.steps.filter(step => names.includes(step?.name));
+  if (guards.length === 0) {
+    // Pre-split monolithic managed-services runs execute directly without the aggregator guard step.
+    if (job.name === 'managed-services' && job.steps.some(step => step?.name === preSplitManagedServicesStep)) {
+      return false;
+    }
+    return undefined;
+  }
   if (guards.length !== 1) return undefined;
   if (guards[0].conclusion === 'failure') return true;
   if (guards[0].conclusion === 'success' && job.steps.every(step => step?.status === 'completed' && typeof step.conclusion === 'string') &&
@@ -771,13 +787,27 @@ async function collectAttempt(read, run, ordinal, report) {
   const exactJobs = jobs.filter(job => job.run_id === run.id && job.run_attempt === ordinal && job.head_sha === run.head_sha);
   if (pages.status !== 'fulfilled') report(`run ${run.id} attempt ${ordinal} jobs unavailable`);
   else if (exactJobs.length !== jobs.length) report(`run ${run.id} attempt ${ordinal} job identity mismatch`);
+  const retryStart = timestamp(meta?.run_started_at);
+  if (ordinal > 1 && retryStart === null) report(`run ${run.id} attempt ${ordinal} start unavailable`);
   return { id: `${run.id}:${ordinal}`, groupSha: run.head_sha, conclusion: meta?.conclusion ?? null,
     sourceHead: null, complete: meta ? meta.status === 'completed' : null,
     completedAt: meta?.status === 'completed' ? meta.updated_at : null,
-    jobs: exactJobs.map(job => ({
-      id: String(job.id), name: typeof job.name === 'string' ? job.name.slice(0, 96).replace(/[^\w ()/.-]/gu, '?') : 'unknown', conclusion: job.conclusion, startedAt: job.started_at, completedAt: job.completed_at,
-      dependencyGuardFailed: guardFailureEvidence(job),
-    })) };
+    jobs: exactJobs.flatMap(job => {
+      let reused = false;
+      if (ordinal > 1 && job.conclusion !== 'skipped') {
+        if (retryStart === null) return [];
+        // GitHub can assign a fresh job ID to an earlier execution on a partial rerun.
+        const start = timestamp(job.started_at), finish = timestamp(job.completed_at);
+        if (start === null || finish === null || finish < start || (start < retryStart && finish >= retryStart)) {
+          report(`run ${run.id} attempt ${ordinal} job timing ambiguous`);
+          return [];
+        }
+        reused = finish < retryStart;
+      }
+      return [{ id: String(job.id), name: typeof job.name === 'string' ? job.name.slice(0, 96).replace(/[^\w ()/,.-]/gu, '?') : 'unknown',
+        conclusion: job.conclusion, startedAt: job.started_at, completedAt: job.completed_at,
+        ...(reused ? { reused: true } : {}), dependencyGuardFailed: guardFailureEvidence(job) }];
+    }) };
 }
 
 async function observeInBatches(inputs, size, observe) {

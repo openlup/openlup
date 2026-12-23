@@ -417,14 +417,42 @@ jobs:
         env:
           OPENLUP_PROOF_SERVICE_PORT: ${{ steps.postgres.outputs.port }}
         run: node --experimental-strip-types scripts/packages/guide-tutorial.ts --page packages/core/docs/guide/start/tutorial.md --packages "$RUNNER_TEMP/package-gates" --database-url "postgresql://postgres@127.0.0.1:$OPENLUP_PROOF_SERVICE_PORT/postgres"
+      # These are the only pins of the public recipe catalogue. The .ts pin is a commit of its main branch.
+      - name: Check out recipes with .ts imports
+        if: needs.install-pack.outputs.run_package_gates != 'false'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: openlup/recipes
+          ref: f96b9d1a878de52837de2ed9fc2c3d8dc9d52e29
+          path: .context/recipes-ts
+          persist-credentials: false
+      - name: Check out recipes with .js imports
+        if: needs.install-pack.outputs.run_package_gates != 'false'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: openlup/recipes
+          ref: e036fea9d90238c56f8bcc13bde880159e38603c
+          path: .context/recipes-js
+          persist-credentials: false
+      - name: A fresh store survives a real change
+        if: needs.install-pack.outputs.run_package_gates != 'false'
+        timeout-minutes: 8
+        env:
+          OPENLUP_RECIPES_TS: ${{ github.workspace }}/.context/recipes-ts
+          OPENLUP_RECIPES_JS: ${{ github.workspace }}/.context/recipes-js
+        run: node --experimental-strip-types scripts/packages/fresh-store-proof.ts --packages "$RUNNER_TEMP/package-gates" --expected-commit "$(git rev-parse HEAD)"
       - name: Remove the package-proof PostgreSQL service
         if: always() && steps.postgres.outcome != 'skipped'
         run: docker rm --force install-proof-postgres
 
   install-starter:
-    name: install-starter
+    name: install-starter (${{ matrix.part }})
     needs: [install-pack]
     if: ${{ !cancelled() && needs.install-pack.result == 'success' && needs.install-pack.outputs.run_package_gates != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [extract, stores, application]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     permissions:
@@ -453,7 +481,9 @@ jobs:
       - name: Build workspace package declarations for starter source tests
         run: node scripts/build-packages-incremental.mjs
       - name: Neutral starter cold-consumer and source-release proof
-        run: OPENLUP_PACK_MANIFEST="$RUNNER_TEMP/package-gates/packages-manifest.json" OPENLUP_PACK_COMMIT="$(git rev-parse HEAD)" node --experimental-strip-types scripts/packages/cold-consumer/harness.ts --starter-only
+        env:
+          STARTER_PART: ${{ matrix.part }}
+        run: OPENLUP_PACK_MANIFEST="$RUNNER_TEMP/package-gates/packages-manifest.json" OPENLUP_PACK_COMMIT="$(git rev-parse HEAD)" node --experimental-strip-types scripts/packages/cold-consumer/harness.ts --starter-only --part "$STARTER_PART"
 
   install-browser:
     name: install-browser (${{ matrix.groups }})
@@ -506,9 +536,13 @@ jobs:
         run: node --experimental-strip-types scripts/starter-browser-ci.mjs --manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --groups "$BROWSER_GROUPS"
 
   install-fixture:
-    name: install-fixture
+    name: install-fixture (${{ matrix.part }})
     if: ${{ !cancelled() && needs.install-pack.result == 'success' && needs.install-pack.outputs.run_browser != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
     needs: [install-pack]
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [managed, owned]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     permissions:
@@ -537,7 +571,9 @@ jobs:
           name: install-packages
           path: ${{ runner.temp }}/package-gates
       - name: Starter fixture storefront proof
-        run: node --experimental-strip-types scripts/starter-browser-ci.mjs --manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --tier fixture
+        env:
+          FIXTURE_PART: ${{ matrix.part }}
+        run: node --experimental-strip-types scripts/starter-browser-ci.mjs --manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --tier fixture --fixture-part "$FIXTURE_PART"
 
   # Advisory: the lookup smoke matrix against an empty consumer of the shared cold pack. It is not a required context.
   # Hermetic: no secrets, read-only permissions, and no network after npm ci from the lockfile except one
@@ -738,7 +774,16 @@ jobs:
           OPENLUP_VITEST_EXCLUDE_FILE: ${{ github.workspace }}/.context/scratch/ci-test-exclude.txt
           OPENLUP_PGTAP_DEB_CACHE: ${{ github.workspace }}/.context/scratch/cache/pgtap-debs
           OPENLUP_NEUTRALITY_SEED_DIR: ${{ runner.temp }}/openlup-cache/neutrality-v1
+          OPENLUP_VITEST_DURATION_REPORT: ${{ github.workspace }}/.context/scratch/vitest-durations-${{ matrix.shard }}.json
         run: node scripts/ci-vitest-shard.mjs --shard ${{ matrix.shard }} --total 10 --plan .context/scratch/ci-vitest-shard-plan.json --skip-pretest
+      - name: Upload shard Vitest duration telemetry
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vitest-durations-${{ matrix.shard }}
+          path: .context/scratch/vitest-durations-${{ matrix.shard }}.json
+          if-no-files-found: ignore
+          retention-days: 14
 
   test:
     name: test
@@ -944,16 +989,21 @@ jobs:
           OPENLUP_PGTAP_DEB_CACHE: ${{ github.workspace }}/.context/scratch/cache/pgtap-debs
         run: node scripts/public-ci-pgtap.mjs
 
-  managed-services:
-    name: managed-services
+  managed-services-leg:
+    name: managed-services-leg (${{ matrix.legs }})
     needs: [reuse-gate, scope-gate]
     if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.reuse-gate.outputs.reuse_managed_services != 'true' && needs.scope-gate.outputs.run_managed_services != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
+    timeout-minutes: 15
     permissions:
       contents: read
       actions: read
       packages: read
+    # Balanced 3-shard split from ARM64 timings (fenced-stock 325s; restore 164s + fenced-cloudsql 77s; replay 17s + fenced-provided 205s).
+    strategy:
+      fail-fast: false
+      matrix:
+        legs: ['fenced-stock', 'restore,fenced-cloudsql', 'replay,fenced-provided']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -973,10 +1023,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_ACTOR: ${{ github.actor }}
         run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin
-      - name: Managed SQL replay without superuser on stock PostgreSQL with Auth and PostgREST
+      - name: Managed SQL replay without superuser on stock PostgreSQL with Auth and PostgREST (${{ matrix.legs }})
         env:
           OPENLUP_TEST_FENCED_RESTORE: '1'
-        run: node scripts/public-ci-managed-services.mjs
+          MANAGED_SERVICES_LEGS: ${{ matrix.legs }}
+        run: node scripts/public-ci-managed-services.mjs --legs "$MANAGED_SERVICES_LEGS"
+
+  managed-services:
+    name: managed-services
+    needs: [reuse-gate, scope-gate, managed-services-leg]
+    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.reuse-gate.outputs.reuse_managed_services != 'true' && needs.scope-gate.outputs.run_managed_services != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require all managed-services legs to succeed
+        env:
+          LEGS_RESULT: ${{ needs.managed-services-leg.result }}
+        run: test "$LEGS_RESULT" = "success"
 
   blob-s3:
     name: blob-s3

@@ -334,6 +334,13 @@ hosted admission from local results. The supervisor follows the sequence below.
 Follow this sequence within the accountable human's actual submission and merge
 authority. Review evidence grants no merge, release, settings or credential rights.
 
+Use the latest instructions and still-valid grants for this task. Carry out
+required steps through the agreed endpoint without asking again. Stop at a
+draft for a draft request. For an authorized merge, proceed through Ready,
+review publication and queue entry within those grants after the applicable
+checks. Respect narrower limits and separate approvals. If a necessary step
+is outside those grants, continue independent checks and raise only the gap.
+
 1. **Branch and worktree.** Start from fresh `main` in a dedicated task worktree;
    use the configured repository helper, or ordinary `git worktree`. Continue in
    an already assigned task worktree and leave other tasks' worktrees alone.

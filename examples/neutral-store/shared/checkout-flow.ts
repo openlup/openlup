@@ -609,6 +609,11 @@ export interface CheckoutFlowOptions {
   revalidateOneTime?: boolean;
   /** The view's live consent control; without it the flow keeps the assent `setConsent` recorded. */
   readConsent?(): boolean;
+  /**
+   * The order placed from this tab reads as paid: `cart` is the one it was placed from. A view that keeps a cart
+   * empties it here only if it still holds that selection.
+   */
+  onPaid?(cart: CheckoutSelection): void;
 }
 
 export interface CheckoutFlow {
@@ -651,11 +656,43 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
   const actWithNewKey = async (operation: Operation, input: ActionInput, timeoutMs?: number): Promise<ActionResult> => {
     const key = options.nextId();
     return key === undefined ? { ok: false, code: browserIdentifierUnavailable }
-      : timeoutMs === undefined ? options.transport(operation, input, key) : options.transport(operation, input, key, timeoutMs);
+      : timeoutMs === undefined ? observed(operation, input, key) : observed(operation, input, key, timeoutMs);
+  };
+  // The cart an order was placed from, kept in the tab. It is recorded only from the answer to the request that carried
+  // it, so no order can ever be tied to a cart it was not placed from. Without that answer the cart simply stays.
+  const orderedCartName = `neutral-store:ordered-cart:v1:${configuration}`;
+  function rememberOrderedCart(body: ActionInput, answer: ActionResult) {
+    const { cart } = body as { cart?: CheckoutSelection };
+    const value = answer.ok && isRecord(answer.value) ? answer.value : null;
+    if (!cart || typeof value?.orderRef !== 'string') return;
+    try { options.tabStorage().setItem(orderedCartName, JSON.stringify({ orderRef: value.orderRef, cart })); }
+    catch { /* The cart stays. */ }
+    releaseOrderedCart(answer);
+  }
+  /** Releases the recorded cart when an answer reads its order as paid. */
+  function releaseOrderedCart(answer: ActionResult) {
+    const value = answer.ok && isRecord(answer.value) ? answer.value : null;
+    if (!value || ![value.status, value.terminalStatus].some(status => paidStatuses.includes(status))) return;
+    try {
+      const storage = options.tabStorage();
+      const stored: unknown = JSON.parse(storage.getItem(orderedCartName) ?? 'null');
+      if (!isRecord(stored) || !isRecord(stored.cart)
+        || !(sameOrderRef(stored.orderRef, value.orderRef) || sameOrderRef(stored.orderRef, value.originalOrderRef))) return;
+      storage.removeItem(orderedCartName);
+      options.onPaid?.(stored.cart as unknown as CheckoutSelection);
+    } catch { /* Damaged or unavailable tab storage never empties a cart. */ }
+  }
+  // Set while a resume choice runs: it can read the order through `checkout.read` too.
+  let choosing = false;
+  const observed: CheckoutAct = async (...args) => {
+    const answer = await options.transport(...args);
+    // A resume or start-over choice that reads the order paid offers another purchase on the same page: keep its cart.
+    if (!disposed && !choosing && args[0] !== 'checkout.continuation') releaseOrderedCart(answer);
+    return answer;
   };
   const bindingsOver = (storage: CheckoutStorage, onContinuationAnswer?: (answer: ActionResult, reading: StatusReading | null) => void) =>
     createCheckoutBindings({
-      configuration, storage, act: options.transport, now: () => options.timers.now(), nextId: () => options.nextId(),
+      configuration, storage, act: observed, onCreated: rememberOrderedCart, now: () => options.timers.now(), nextId: () => options.nextId(),
       token: () => options.credentials.current(configuration)?.token ?? null, locale: () => options.locale,
       ...(onContinuationAnswer ? { onContinuationAnswer } : {}),
     });
@@ -796,6 +833,11 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       recordedConsent = false;
       clears += 1;
       reviewDisclosure = null;
+      publish();
+    },
+    onWithdraw() {
+      recordedConsent = false;
+      clears += 1;
       publish();
     },
     onStateChange(state) {
@@ -1213,6 +1255,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     let after: PurchaseContinuationSnapshot<ActionResult>;
     let moved = false;
     try {
+      choosing = true;
       after = (action === 'resume' ? await own.controller.resume() : await own.controller.startOver()).snapshot;
     } catch {
       if (!live(own)) return;
@@ -1227,6 +1270,8 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       if (terminal && continuationKey() === keyBefore) { current().checkout.clearLocally(); mount(current().storage); }
       if (action === 'resume' && read !== null) own.answer = { answer: read, reading: null };
       after = before;
+    } finally {
+      choosing = false;
     }
     if (disposed || (!moved && own !== instance)) return;
     const received = own.answer as Instance['answer'];

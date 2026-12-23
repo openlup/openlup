@@ -178,6 +178,7 @@ const starterSettingLocations = [
   ['purchase.tax.vatRateBps', 'owned/store.config.ts', 'purchase.tax.vatRateBps'],
   ['offer.minUnits', 'owned/store.config.ts', 'offer.minUnits'],
   ['offer.maxUnits', 'owned/store.config.ts', 'offer.maxUnits'],
+  ['purchase.deliveryAlignment', 'owned/store.config.ts', 'purchase.deliveryAlignment'],
   ['purchase.attemptLimits', 'owned/store.config.ts', 'purchase.attemptLimits'],
   ['renewal.subscriptionCare.terms', 'owned/renewal.config.ts', 'subscriptionCare.terms'],
   ['renewal.subscriptionCare.pausePresets', 'owned/renewal.config.ts', 'subscriptionCare.pausePresets'],
@@ -235,6 +236,7 @@ test('settings check identifies invalid object and array members in scratch conf
     ['subscriptionOffers.deliveryCycles', ['classic', 'minimumBaseUnits'], 'failed', config => {
       config.subscriptionOffers.classic.minimumBaseUnits = 0;
     }],
+    ['purchase.deliveryAlignment', [], 'failed', config => { Object.assign(config.purchase, { deliveryAlignment: 'protect' }); }],
     ['purchase.attemptLimits', ['maxPerEmail'], 'failed', config => { config.purchase.attemptLimits.maxPerEmail = 0; }],
     ['purchase.attemptLimits', ['maxEntries'], 'passed', config => {
       delete (config.purchase.attemptLimits as Partial<typeof config.purchase.attemptLimits>).maxEntries;
@@ -309,6 +311,7 @@ test('settings check names the offer member when zero cadence prevents configura
 test('settings list finds starter declarations by customer and operator goals', async () => {
   const goals = [
     ['virtual bundles', 'offer.bundleSales'],
+    ['delivery alignment', 'purchase.deliveryAlignment'],
     ['per-SKU quantity rules', 'subscriptionOffers.deliveryCycles'],
     ['delivery interval', 'subscriptionOffers.deliveryCycles'],
     ['payment retry', 'renewal.retryBackoffHours'],
@@ -334,6 +337,21 @@ test('settings list finds starter declarations by customer and operator goals', 
       for (const key of keys) assert.ok(matches.includes(key), `${configuration}: ${goal} must find ${key}`);
     }
   }
+});
+
+test('settings report the delivery alignment requirement independently from database mode', async () => {
+  const configuration = 'settings-alignment';
+  const config = { ...structuredClone(configurations.supplements!), id: configuration };
+  configurations[configuration] = config;
+  try {
+    const read = async () => (await starterSettings(configuration, ['show', 'purchase.deliveryAlignment'])).observation;
+    assert.deepEqual(await read(), { state: 'file', configuration, value: null });
+    config.purchase.deliveryAlignment = 'auto_align';
+    assertConfig(config);
+    assert.deepEqual(await read(), { state: 'file', configuration, value: 'auto_align' });
+    Object.assign(config.purchase, { deliveryAlignment: null });
+    assert.throws(() => assertConfig(config), /starter_purchase_configuration_invalid/);
+  } finally { delete configurations[configuration]; }
 });
 
 test('settings show reports the selected declarations from the selected file', async () => {
@@ -373,6 +391,12 @@ for (const layout of ['full', 'skeleton']) test(`capabilities identify account o
   execFileSync(process.execPath, ['extract.mjs', dir, ...(thin ? ['--skeleton'] : [])], { cwd: root, stdio: 'pipe' });
   const args = [thin ? '_managed/host/capabilities.ts' : 'host/capabilities.ts', 'supplements', '--json'];
   const inspect = () => JSON.parse(execFileSync(process.execPath, args, { cwd: dir, encoding: 'utf8' })).customerAccount;
+  const input = JSON.stringify({ cart: { schemaVersion: 1, configuration: 'supplements', mode: 'one_time',
+    cadenceDays: null, lines: [{ sku: 'ASTER-DAWN-60', quantity: 2 }] }, payment: 'missing' });
+  const resultWithCart = JSON.parse(execFileSync(process.execPath, [...args, '--proposal'], { cwd: dir, encoding: 'utf8', input }));
+  assert.equal(resultWithCart.layout, layout);
+  assert.equal(resultWithCart.operations.quote.eligibility, 'eligible');
+  assert.equal(resultWithCart.operations.purchase.missingBinding, 'paymentChannel');
   const routes = [{ locale: 'en', path: '/account' }, { locale: 'pl', path: '/konto' }];
   if (!thin) {
     assert.deepEqual(inspect().routes, routes.map(route => ({ ...route, client: 'managed' })));

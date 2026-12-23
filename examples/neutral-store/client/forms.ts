@@ -4,6 +4,7 @@ import type { CopyKey } from '../owned/copy.ts';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { act, actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction } from './api.ts';
 import { append, button, el, renderValue } from './dom.ts';
+import { buyerAnswer, buyerCopy, isBuyerPage, showsDiagnostics, type BuyerText } from './buyer-view.ts';
 import { bundleCards } from '../shared/cart-draft.ts';
 import { limitFor, nativeLimits, operationLimits, otherLimits } from '../shared/limits.ts';
 import { sandboxOutcomeAttribute } from '../shared/storefront-bindings.ts';
@@ -19,6 +20,8 @@ export interface FieldSpec {
   label: CopyKey | { label: string };
   type?: 'text' | 'password' | 'email' | 'tel' | 'number' | 'date' | 'textarea' | 'checkbox' | 'select';
   value?: string;
+  /** A fictional value that only the preview without a database fills in. A buyer of a store starts with an empty field. */
+  demo?: string;
   required?: boolean;
   min?: number;
   max?: number;
@@ -26,6 +29,8 @@ export interface FieldSpec {
   pattern?: string;
   options?: Array<{ value: string; text: string }>;
   autocomplete?: string;
+  /** Runs on each edit, for a reference that other details on the page belong to. */
+  onEdit?: (value: string) => void;
   /** A `storefrontAnchor.field` value, rendered as `data-openlup-field` on the control. */
   anchor?: FieldAnchor;
 }
@@ -43,10 +48,16 @@ interface ActionFormBase {
   transform?: (values: ActionInput) => ActionInput;
   prepare?: (values: ActionInput) => Promise<ActionInput | null>;
   onRefusal?: (code: string) => void;
-  onSuccess?: (value: unknown) => void;
+  onSuccess?: (value: unknown) => unknown;
   onFailure?: (code: string) => void;
   display?: (value: unknown) => unknown;
   resultMessage?: (value: unknown) => CopyKey | undefined;
+  /** The buyer's success message when `resultMessage` gives none. */
+  success?: BuyerText;
+  /** A success gives a reference that the buyer needs later, so only a new action removes it. */
+  keep?: true;
+  /** A live region outside the form for a success, when that redraws the form. The next edit or send empties it. */
+  receipt?: HTMLElement;
   /** A `storefrontAnchor.action` value, rendered as `data-openlup-action` on the submit button. */
   submitAnchor?: ActionAnchor;
   /** A sandbox simulate button's outcome, rendered as `data-starter-sandbox-outcome` on the submit button. */
@@ -81,20 +92,22 @@ export function field(context: PageContext, spec: FieldSpec): {
   control: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
 } {
   const id = `field-${++fieldCounter}`;
+  const value = spec.value ?? (document.querySelector('[data-openlup-fixture-banner]') ? spec.demo : undefined) ?? '';
   const attrs = {
     id, name: spec.name, required: spec.required ?? true,
     maxlength: spec.maxLength ?? 200, autocomplete: spec.autocomplete ?? 'off',
   };
   let control: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
   if (spec.type === 'textarea') {
-    control = el('textarea', { ...attrs, rows: 5, maxlength: spec.maxLength ?? 2000 }, spec.value ?? '');
+    control = el('textarea', { ...attrs, rows: 5, maxlength: spec.maxLength ?? 2000 }, value);
   } else if (spec.type === 'select') {
     control = el('select', attrs, ...(spec.options ?? []).map(option =>
       el('option', { value: option.value, selected: spec.value === option.value }, option.text)));
   } else {
-    control = el('input', { ...attrs, type: spec.type ?? 'text', value: spec.value ?? '',
+    control = el('input', { ...attrs, type: spec.type ?? 'text', value,
       pattern: spec.pattern, min: spec.min, max: spec.max, step: spec.type === 'number' ? 1 : undefined });
   }
+  if (spec.onEdit) control.addEventListener('input', () => spec.onEdit!(control.value.trim()));
   if (spec.anchor) control.setAttribute(storefrontAnchor.attribute.field, spec.anchor);
   const wrapper = el('div', { class: spec.type === 'checkbox' ? 'field checkbox-field' : 'field' });
   const label = el('label', { for: id }, typeof spec.label === 'string' ? context.t(spec.label) : spec.label.label);
@@ -103,15 +116,40 @@ export function field(context: PageContext, spec: FieldSpec): {
   return { wrapper, control };
 }
 
+/** Controls that wait for each other: a request of one turns all of them off. */
+export const lockGroup = (...children: HTMLElement[]) => el('fieldset', { class: 'lock' }, ...children);
+
+/**
+ * Runs one request at a time in the group around `at`, or in `at` alone. The controls are off until the answer is on the
+ * page, so an answer always belongs to what the buyer sees. Then the focus returns, or goes to `answer` or the element
+ * around the group when its control is gone or off. `null` leaves it alone. A time limit always opens the group again.
+ */
+export async function oneAtATime<T>(at: HTMLFieldSetElement | HTMLButtonElement, run: () => Promise<T>, answer?: HTMLElement | null): Promise<T | undefined> {
+  const lock = at.parentElement?.closest<HTMLFieldSetElement>('fieldset.lock') ?? at;
+  if (lock.disabled) return undefined;
+  const focused = document.activeElement as HTMLElement | null, inside = answer !== null && lock.contains(focused);
+  const lost = () => inside && document.activeElement === document.body;
+  lock.disabled = true;
+  try { return await run(); } finally {
+    lock.disabled = false;
+    if (lost()) focused?.focus();
+    const next = answer?.isConnected ? answer : lock.parentElement;
+    if (lost() && next) { next.tabIndex = -1; next.focus(); }
+  }
+}
+
 export function actionForm(context: PageContext, options: ActionFormOptions): HTMLElement {
   const form = el('form', { class: 'action-form' });
   const output = el('div', { class: 'action-result', role: 'status', 'aria-live': 'polite' });
+  const kept: HTMLElement[] = [], show = (...nodes: Parameters<typeof output.replaceChildren>) => output.replaceChildren(...kept, ...nodes);
+  // An operator can edit a form while its request runs, and then the late answer is not shown.
+  const operator = !isBuyerPage(context), own = lockGroup();
   const controls: Array<{ spec: FieldSpec; control: ReturnType<typeof field>['control'] }> = [];
   if (options.title) append(form, el('h3', {}, context.t(options.title)));
   for (const spec of options.fields ?? []) {
     const item = field(context, spec);
     controls.push({ spec, control: item.control });
-    append(form, item.wrapper);
+    append(operator ? form : own, item.wrapper);
   }
   const submit = el('button', { type: 'submit' }, typeof options.submit === 'string' ? context.t(options.submit) : options.submit.label);
   if (options.submitAnchor) submit.setAttribute(storefrontAnchor.attribute.action, options.submitAnchor);
@@ -120,26 +158,25 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
   let commandKey: string | undefined;
   let priorInput: string | null = null;
   let uncertain: { input: string; prepared: ActionInput; key: string | undefined } | undefined;
-  let inFlight = false;
   let generation = 0;
-  form.addEventListener('input', () => { ++generation; });
+  form.addEventListener('input', () => { ++generation; options.receipt?.replaceChildren(); });
   form.addEventListener('change', () => { ++generation; });
   const send = options.send;
   const reset = send ? undefined : button(context.t('newAction'), () => {
-    if (inFlight) return;
     ++generation;
     commandKey = undefined;
     priorInput = null;
-    uncertain = undefined;
-    output.replaceChildren();
+    uncertain = undefined; kept.length = 0;
+    for (const answer of [output, options.receipt]) answer?.replaceChildren();
   }, 'secondary');
-  const busy = (value: boolean) => { inFlight = value; submit.disabled = value; if (reset) reset.disabled = value; };
-  append(form, send ? null : el('p', { class: 'muted small' }, context.t('idempotency')),
-    el('div', { class: 'actions' }, submit, reset), output);
+  append(own, send ? null : el('p', { class: 'muted small' }, context.t('idempotency')),
+    el('div', { class: 'actions' }, submit, reset));
+  append(form, own, output);
   form.addEventListener('submit', event => {
     event.preventDefault();
-    if (inFlight || submit.disabled || submit.getAttribute('aria-disabled') === 'true' || !form.isConnected || !form.reportValidity()) return;
+    if (submit.matches(':disabled') || submit.getAttribute('aria-disabled') === 'true' || !form.isConnected || !form.reportValidity()) return;
     const requestGeneration = ++generation;
+    options.receipt?.replaceChildren();
     const submittedWithFocus = document.activeElement === submit;
     const current = () => form.isConnected && generation === requestGeneration;
     const focusFailure = () => {
@@ -151,10 +188,11 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
     };
     const showLocalRefusal = (code: string) => {
       if (!current()) return;
-      output.replaceChildren(refusal(context, code));
+      show(refusal(context, code));
       focusFailure();
     };
-    void (async () => {
+    // This check starts no request, so it does not turn the controls off.
+    const read = () => {
       let values: ActionInput = {};
       for (const { spec, control } of controls) {
         values[spec.name] = spec.type === 'checkbox'
@@ -163,18 +201,18 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
       }
       try {
         if (options.transform) values = options.transform(values);
-        values = { ...values, ...options.input?.(), locale: context.locale };
-      } catch {
-        showLocalRefusal('starter_input_invalid');
-        return;
-      }
+        return { ...values, ...options.input?.(), locale: context.locale };
+      } catch { showLocalRefusal('starter_input_invalid'); }
+    };
+    const entered = read();
+    if (entered) void oneAtATime(own, async () => {
+      let values: ActionInput = entered;
       const input = JSON.stringify(values);
       const { locale: _locale, ...reviewed } = values;
       const keyBefore = options.continuationKey?.();
       if (uncertain && uncertain.key !== keyBefore) uncertain = undefined;
       if (uncertain?.input === input) values = uncertain.prepared;
       else if (options.prepare) {
-        busy(true);
         try {
           const prepared = await options.prepare(values);
           if (!current() || !prepared) return;
@@ -182,12 +220,11 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
         } catch {
           showLocalRefusal('starter_transport_unavailable');
           return;
-        } finally { busy(false); }
+        }
       }
       if (!current() || options.continuationKey?.() !== keyBefore) return;
-      busy(true);
       form.setAttribute('aria-busy', 'true');
-      output.replaceChildren(el('p', {}, context.t('loading')));
+      show(el('p', {}, context.t('loading')));
       try {
         let result: ActionResult | null;
         if (send) result = await send({ reviewed: JSON.stringify(reviewed), body: values });
@@ -200,7 +237,7 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
           result = await act(options.operation, values, key);
         }
         if (result === null) {
-          if (current()) output.replaceChildren(...[options.answerView?.(null) ?? []].flat());
+          if (current()) show(...[options.answerView?.(null) ?? []].flat());
           return;
         }
         const key = options.continuationKey?.();
@@ -210,17 +247,21 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
         if (!result.ok && !uncertain) options.onRefusal?.(result.code);
         if (!current()) return;
         const custom = options.answerView?.(result);
-        if (custom === null) { output.replaceChildren(); return; }
+        if (custom === null) { show(); return; }
         const limit = options.operation === undefined ? undefined : operationLimits[options.operation];
-        output.replaceChildren(custom ?? (result.ok
-          ? el('section', {}, el('h4', {}, context.t('response')),
-            options.resultMessage?.(result.value) ? el('p', {}, context.t(options.resultMessage(result.value)!)) : null,
-            renderValue(options.display ? options.display(result.value) : result.value))
-          : refusal(context, result.code, limit?.code === result.code ? limit.explanation[context.locale] : undefined)));
-        if (!result.ok && result.issues?.length) append(output, renderValue(result.issues));
+        const shown = custom ?? (result.ok
+          ? successView(context, options, result.value)
+          : refusal(context, result.code, limit?.code === result.code ? limit.explanation[context.locale] : undefined));
+        const keep = options.keep && result.ok && !custom;
+        if (keep && !kept.some(item => item.textContent === shown.textContent)) kept.push(shown);
+        show();
+        if (!keep) append(result.ok && options.receipt || output, shown, result.ok ? null : issuesView(context, result.issues));
+        // The answer belongs to the sent values, so the next edit removes it.
+        if (result.ok && !custom && !operator && !keep) form.addEventListener('input', () => shown.remove(), { once: true });
         if (result.ok) {
           for (const { spec, control } of controls) if (spec.type === 'password') control.value = '';
-          options.onSuccess?.(result.value);
+          const redrawn = options.onSuccess?.(result.value);
+          if (!operator) await redrawn;
         } else {
           options.onFailure?.(result.code);
           focusFailure();
@@ -228,11 +269,9 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
       } catch {
         showLocalRefusal('starter_transport_unavailable');
       } finally {
-        busy(false);
         form.removeAttribute('aria-busy');
       }
-    })().catch(() => {
-      busy(false);
+    }, operator ? null : options.receipt ?? output).catch(() => {
       form.removeAttribute('aria-busy');
       showLocalRefusal('starter_transport_unavailable');
     });
@@ -240,23 +279,33 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
   return form;
 }
 
+export function successView(context: PageContext, options: Pick<ActionFormBase, 'resultMessage' | 'display' | 'success'>, value: unknown): HTMLElement {
+  const raw = showsDiagnostics(context), message = options.resultMessage?.(value);
+  const text = message ? context.t(message) : raw ? null : buyerCopy[options.success ?? 'done'][context.locale];
+  return el('section', {}, raw ? el('h4', {}, context.t('response')) : null, text ? el('p', {}, text) : null,
+    buyerAnswer(context, options.display ? options.display(value) : value));
+}
+
+/** The codes and messages under a refusal. The field paths and other details are for a developer. */
+export function issuesView(context: PageContext, issues: Extract<ActionResult, { ok: false }>['issues']): HTMLElement | null {
+  return !issues?.length ? null : showsDiagnostics(context) ? renderValue(issues)
+    : el('ul', {}, ...issues.map(issue => el('li', {}, el('code', {}, issue.code), issue.message ? ` ${issue.message}` : null)));
+}
+
 export function readPanel(context: PageContext, title: CopyKey, operation: Operation, input: ActionInput = {},
   onSuccess?: (value: unknown) => void): HTMLElement {
   const section = el('section', { class: 'panel' }, el('h2', {}, context.t(title)));
   const output = el('div', { role: 'status', 'aria-live': 'polite' });
-  const reload = button(context.t('readStatus'), async () => {
-    reload.disabled = true;
+  const reload = button(showsDiagnostics(context) ? context.t('readStatus') : buyerCopy.show[context.locale], () => oneAtATime(reload, async () => {
     output.replaceChildren(el('p', {}, context.t('loading')));
     try {
       const result = await actWithNewKey(operation, input);
       if (result.ok) onSuccess?.(result.value);
-      output.replaceChildren(result.ok ? renderValue(result.value) : refusal(context, result.code, operationLimits[operation]?.code === result.code ? operationLimits[operation]!.explanation[context.locale] : undefined));
+      output.replaceChildren(result.ok ? buyerAnswer(context, result.value) ?? el('p', {}, buyerCopy.nothingSaved[context.locale]) : refusal(context, result.code, operationLimits[operation]?.code === result.code ? operationLimits[operation]!.explanation[context.locale] : undefined));
     } catch {
       output.replaceChildren(refusal(context, 'starter_transport_unavailable'));
-    } finally {
-      reload.disabled = false;
     }
-  }, 'secondary');
+  }, isBuyerPage(context) ? undefined : null), 'secondary');
   append(section, reload, output);
   return section;
 }
@@ -282,7 +331,9 @@ export function bundleOfferStatus(context: PageContext) {
   return el('p', {}, context.t('catalogAuthoringBody'), ' ', context.t('bundlePurchaseLater'), ': ', String(bundleCards(context.config).length));
 }
 
-export function nativeActions(context: PageContext, ids: readonly string[]): HTMLElement {
+/** Named limits with their inert buttons. A buyer page shows them only with demo diagnostics. */
+export function nativeActions(context: PageContext, ids: readonly string[]): HTMLElement | null {
+  if (!showsDiagnostics(context)) return null;
   const container = el('section', { class: 'panel' }, el('h2', {}, context.t('limits')));
   for (const id of ids) {
     const limit = nativeLimits.find(item => item.id === id);
@@ -293,6 +344,7 @@ export function nativeActions(context: PageContext, ids: readonly string[]): HTM
   return container;
 }
 
-export function otherRefusal(context: PageContext, key: keyof typeof otherLimits): HTMLElement {
+export function otherRefusal(context: PageContext, key: keyof typeof otherLimits): HTMLElement | null {
+  if (!showsDiagnostics(context)) return null;
   return refusedAction(context, key, otherLimits[key]);
 }

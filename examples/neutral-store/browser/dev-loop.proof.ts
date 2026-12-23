@@ -251,8 +251,14 @@ test('scaffold preview serves live owned checkout with the fixture label', {
           await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
           await expect(page, 'Owned checkout stays on the preview origin').toHaveURL(origin + checkout);
           await expect(page.getByRole('heading', { name: 'Checkout', exact: true }), 'Owned fixture checkout is visible').toBeVisible();
+          // Vite reloads an open page after an edit, but only when the page is connected. The test must not reload the
+          // page as well: two reloads at the same time make the browser refuse one of them.
+          await page.goto('about:blank');
+          await Promise.all([
+            page.waitForEvent('console', { predicate: message => message.text() === '[vite] connected.', timeout: 10_000 }),
+            page.goto(origin + checkout),
+          ]);
           writeFileSync(source, edited);
-          await page.reload();
           await expect(page.getByRole('heading', { name: marker }), 'Owned checkout shows the live source edit').toBeVisible();
           await expect(banners, 'Owned fixture preview banner count').toHaveCount(1);
           await expect(banners, 'Owned fixture preview banner is visible').toBeVisible();

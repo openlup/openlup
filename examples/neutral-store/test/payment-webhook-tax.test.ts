@@ -12,6 +12,7 @@ import { admitHost, createOriginPolicy } from '../host/origin-policy.ts';
 import { composePurchaseCapabilities } from '../host/purchase-composition.ts';
 import { buildTaxPostingSnapshot, createUsTaxLifecycleBridge, referenceCardProvider } from '../host/us-exclusive-tax.ts';
 import {
+  createTaxPosting,
   createTaxTransactionWebhookProcessor,
   reconcileStripeOrderRefund,
   recordPendingTaxTransaction,
@@ -19,7 +20,7 @@ import {
 } from '../host/tax-transactions.ts';
 import { cardOnlyPaymentElementOptions, createCardPaymentElementBinding } from '../shared/payment-element.ts';
 import { visiblePurchase } from '../client/purchase.ts';
-import { configurations } from '../owned/store.config.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import type { StoreConfig } from '../shared/config.ts';
 
 async function loopbackPort(): Promise<number> {
@@ -69,7 +70,7 @@ function rawHttp(
 }
 
 function baseConfig(): StoreConfig {
-  const first = Object.values(configurations)[0];
+  const first = selectDemoConfiguration();
   assert.ok(first, 'expected at least one store configuration');
   return structuredClone(first);
 }
@@ -449,6 +450,7 @@ test('tax transaction lifecycle: pending -> idempotent commit -> partial refund 
         }
         return { rows: [] };
       }
+      if (sql.includes('taxSalePositions')) return { rows: [] };
       throw new Error(`Unexpected SQL: ${sql}`);
     },
   };
@@ -573,7 +575,7 @@ test('a supplied payment rail CSP requires a directives object', () => {
 });
 
 test('checkout.read TOCTOU recheck refuses concurrently revoked or expired tokens while admitting concurrent paid settlement', async () => {
-  const config = Object.values(configurations)[0]!;
+  const config = selectDemoConfiguration();
   const orderId = randomUUID();
   const clientId = randomUUID();
   const rawToken = `rcv_${'a'.repeat(43)}`;
@@ -632,6 +634,59 @@ test('checkout.read TOCTOU recheck refuses concurrently revoked or expired token
     ok: true,
     value: { status: 'paid', orderRef: orderId },
   });
+});
+
+test('a sale keeps one posting time whatever the host clock says, and waits for a capture that lies ahead', async t => {
+  const config = makeUsConfig();
+  const captured = '2026-12-01T15:00:00.700Z';
+  const snapshot = {
+    scope: { adapter: 'fixture', adapterVersion: '1', accountRef: 'acct_test', mode: 'test' as const },
+    calculationRef: 'calc_clock', evidenceDigest: 'd'.repeat(64), taxDate: '2026-12-01T14:55:00.000Z', calculatedAt: '2026-12-01T14:55:00.000Z',
+    expiresAt: '2026-12-01T16:00:00.000Z', currency: 'USD', payableMinor: 100, reportable: true, lines: [],
+  };
+  const order = { id: randomUUID(), status: 'paid', currency_code: 'USD', total_amount_minor: 100, tax_calculation_id: randomUUID(),
+    subscription_cycle_id: null, metadata: { quoteSnapshot: { quote: { context: { mode: 'one_time', taxEvidenceDigest: snapshot.evidenceDigest } } } } };
+  const post = async (clock: string, stepsBack = false) => {
+    const requests: unknown[] = [], began = Date.now();
+    const running = () => new Date(Date.parse(clock) + (stepsBack ? -1 : 1) * (Date.now() - began));
+    const base = createUsTaxLifecycleBridge({ config, now: () => new Date(clock) });
+    const taxLifecycle = { ...base, getPostingSnapshot: () => snapshot, reserveCommit: () => undefined,
+      taxAdapter: { ...base.taxAdapter, async commit(request: unknown) { requests.push(request); return { kind: 'refused', code: 'tax_adapter_unavailable' }; } } };
+    const db = { async query(sql: string) { return { rows: sql.includes('tax_transaction_read') ? [{ row: null }] : [order] }; } };
+    await assert.rejects(createTaxTransactionWebhookProcessor({ db, taxLifecycle: taxLifecycle as never, now: running })
+      .onPaymentSucceeded({ orderId: order.id, captureEvidenceRef: 'capture:evt', occurredAt: captured }),
+    stepsBack || clock < '2026-12-01T14:59' ? /^Error: tax_transaction_posting_not_due$/u : /tax_adapter_unavailable/u);
+    return requests;
+  };
+  const [early] = await post('2026-12-01T14:59:59.400Z'), [late] = await post('2026-12-01T15:50:00.000Z');
+  assert.ok(early);
+  assert.deepEqual(early, late);
+  assert.deepEqual(await post('2026-12-01T14:58:00.000Z'), []);
+  assert.deepEqual(await post('2026-12-01T14:59:59.400Z', true), []);
+  // A provider that never answers counts as a lost reply after 30 seconds.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const base = createUsTaxLifecycleBridge({ config }), hanging = { ...base, getPostingSnapshot: () => snapshot, reserveCommit() {},
+    taxAdapter: { ...base.taxAdapter, commit: () => new Promise(() => {}) } };
+  const waiting = assert.rejects(createTaxTransactionWebhookProcessor({ taxLifecycle: hanging as never, now: () => new Date('2026-12-01T15:00:00.000Z'),
+    db: { async query(sql: string) { return { rows: sql.includes('tax_transaction_read') ? [{ row: null }] : [order] }; } } })
+    .onPaymentSucceeded({ orderId: order.id, captureEvidenceRef: 'capture:evt', occurredAt: captured }), /^Error: tax_call_timed_out$/u);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(30_000);
+  await waiting;
+  // A full refund recorded just before the send leaves nothing to post.
+  const refunded = { async query(sql: string) { return { rows: sql.includes('tax_transaction_read') ? [{ row: null }] : [{ ...order, status: 'refunded' }] }; } };
+  assert.deepEqual(await createTaxTransactionWebhookProcessor({ db: refunded, taxLifecycle: hanging as never })
+    .onPaymentSucceeded({ orderId: order.id, captureEvidenceRef: 'capture:evt', occurredAt: captured }), { action: 'skipped_refunded_order' });
+  // So does one that is recorded while the sale waits for its posting time.
+  t.mock.timers.reset();
+  let status = 'paid', sent = 0;
+  const meanwhile = { async query(sql: string) { return { rows: sql.includes('tax_transaction_read') ? [{ row: null }] : [{ ...order, status }] }; } };
+  const began = Date.now(), waits = { ...hanging, taxAdapter: { ...base.taxAdapter, async commit() { sent += 1; throw new Error('sent'); } } };
+  setTimeout(() => { status = 'refunded'; }, 100);
+  assert.deepEqual(await createTaxTransactionWebhookProcessor({ db: meanwhile, taxLifecycle: waits as never,
+    now: () => new Date(Date.parse('2026-12-01T14:59:59.400Z') + Date.now() - began) })
+    .onPaymentSucceeded({ orderId: order.id, captureEvidenceRef: 'capture:evt', occurredAt: captured }), { action: 'skipped_refunded_order' });
+  assert.equal(sent, 0);
 });
 
 test('mixed card webhooks retain posted IDs and wait for an explicit allocation even at the full charge total', async () => {
@@ -751,6 +806,7 @@ test('tax transaction commit and full-refund reversal succeed across brand-new e
   const taxCalcUuid = randomUUID();
   const storeSealDigest = 'a'.repeat(64);
   const txRows = new Map<string, TaxTransactionRecord>();
+  const salePositions = new Map<string, { originalPositionRef: string; postedPositionRef: string }[]>();
 
   const mockDb = {
     async query(sql: string, params?: unknown[]) {
@@ -795,6 +851,7 @@ test('tax transaction commit and full-refund reversal succeed across brand-new e
               id: checkoutOrderId, status: 'paid', currency_code: 'USD', total_amount_minor: quoted.money.payableMinor,
               tax_calculation_id: taxCalcUuid, subscription_cycle_id: null,
               metadata: {
+                ...(salePositions.has(oid) ? { taxSalePositions: salePositions.get(oid) } : {}),
                 quoteSnapshot: {
                   quote: {
                     taxTotal: taxTotalOf(postingSnapshot),
@@ -829,6 +886,7 @@ test('tax transaction commit and full-refund reversal succeed across brand-new e
         }
         return { rows: [] };
       }
+      if (sql.includes('taxSalePositions')) { salePositions.set(String(params?.[0]), JSON.parse(String(params?.[1]))); return { rows: [] }; }
       throw new Error(`Unexpected SQL: ${sql}`);
     },
   };
@@ -854,6 +912,13 @@ test('tax transaction commit and full-refund reversal succeed across brand-new e
   assert.equal(reversed.action, 'reversed');
   assert.equal(txRows.get(checkoutOrderId)?.status, 'reversed');
   assert.equal(reverseBridge.stats().reversals, 1);
+  // The refund names the lines that the provider posted, although this process never saw that posting.
+  const posted = salePositions.get(checkoutOrderId)!;
+  assert.ok(posted.length > 0);
+  assert.deepEqual(reverseBridge.getCommitted(checkoutOrderId)?.units.map(({ originalPositionRef, postedPositionRef }) =>
+    ({ originalPositionRef, postedPositionRef })).sort((x, y) => x.originalPositionRef.localeCompare(y.originalPositionRef)),
+  posted.map(({ originalPositionRef, postedPositionRef }) => ({ originalPositionRef, postedPositionRef }))
+    .sort((x, y) => x.originalPositionRef.localeCompare(y.originalPositionRef)));
 
   // Commit renewal order (snapshot stored under cycleSnapshot.pricingSnapshot) on a third brand-new empty bridge.
   await recordPendingTaxTransaction(mockDb, renewalOrderId, taxCalcUuid);
@@ -1011,7 +1076,7 @@ test('native quote diagnostics stay in the mounted sink and never leak adapter i
   assert.equal(malformed.action, 'escalate');
   assert.match(malformed.reference, /^[a-f0-9-]{36}$/);
   assert.ok(!JSON.stringify(malformed).includes('buyer'));
-  const config = Object.values(configurations)[0]!;
+  const config = selectDemoConfiguration();
   const events: unknown[] = [];
   type Args = Parameters<typeof composePurchaseCapabilities>;
   const mount = (sink?: NonNullable<Args[4]>['onQuoteDiagnostic']) =>
@@ -1108,4 +1173,24 @@ test('createUsTaxLifecycleBridge evicts least-recently-used entries at maxCacheE
   }
   const inclusiveLimited = await actions['offer.validate']!({ cart: null }, inclusiveCtx);
   assert.deepEqual(inclusiveLimited, { ok: false, code: 'starter_attempt_limited' });
+});
+
+test('two busy orders hold two connections, and a third fails at once instead of waiting', async () => {
+  let open = 0, resume = () => {};
+  const settled = new Promise<void>(resolve => { resume = resolve; });
+  const pool = { query: async () => ({ rows: [{ tax_calculation_id: 'calculation' }] }), async connect() {
+    open += 1;
+    return { query: async () => { await settled; return { rows: [{ held: false }] }; }, release: () => { open -= 1; } };
+  } };
+  const posting = createTaxPosting({ pool: pool as never, taxLifecycle: {} as never, includeSubscriptions: true });
+  const refund = (orderId: string) => assert.rejects(posting.refund({ orderId, refundKind: 'full', operationId: orderId,
+    refundEvidenceRef: `refund:${orderId}`, occurredAt: '2031-01-01T00:00:00.000Z' }), /^Error: tax_posting_in_progress$/u);
+  const busy = [refund('a'), refund('b')];
+  await new Promise(resolve => setImmediate(resolve));
+  await refund('c');
+  assert.equal(open, 2);
+  resume();
+  await Promise.all(busy);
+  await refund('c');
+  assert.equal(open, 0);
 });

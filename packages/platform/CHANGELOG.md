@@ -10,6 +10,40 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.17.1]
+
+- Publishable on the npm `latest` dist-tag as `1.17.1`, from tag
+  `openlup-platform-v1.17.1`.
+
+A new platform schema installs on PostgreSQL 16.16 again. With 1.17.0 and
+earlier, PostgreSQL 16.16 and 17.12 stopped the installation at
+`20261129160026_commerce_orders_tax_columns.sql` with `cannot alter table
+"commerce_orders" because function catalog_order_line_sum_acceptance(...) uses
+its row type`. PostgreSQL 16.15 and older 16 releases are not affected. An
+existing database is affected only if it has not applied that migration yet,
+which first shipped in 1.5.0.
+
+If you cannot update yet, create the database on PostgreSQL 16.15. If an
+installation on PostgreSQL 16 has stopped with this error, keep the database,
+update the packages and run the migrations again: they continue from the stopped
+step. An installation that stopped on PostgreSQL 17 cannot be completed; create
+the database on PostgreSQL 16. A database that already has the 1.16.0 or 1.17.0
+schema can move to 16.16 now.
+
+The migration files, their checksums and the final schema are unchanged.
+
+A new installation on another major version, such as PostgreSQL 17, is now
+refused before the first migration. With the `legacy` installation, PostgreSQL
+17.11 and earlier 17 releases were refused only after all of them had run, and
+17.12 stopped at the step above. `status()` and a dry run on an empty database
+now refuse as well. The qualified installations already refused at the start. An
+existing database keeps its behaviour.
+
+## [1.17.0]
+
+- Publishable on the npm `latest` dist-tag as `1.17.0`, from tag
+  `openlup-platform-v1.17.0`.
+
 - Add `readStarterRenewalEstimate` to `@openlup/platform/subscriptions`.
   The account and upcoming reminder can show the next charge and the regular
   estimate for the third cycle using retained starter terms.
@@ -37,6 +71,332 @@ is required.
 Migration: The starter care worker opts in when upgraded. Review existing
 aligned cases with a future renewal and the reschedule notice controls
 before running it. Other hosts can omit the option to preserve their scan.
+
+A subscription renewal that waits because its last paid order has no parcel now
+has an exit. The hold ends when the last outstanding parcel of that order
+reaches the customer. In `auto_align` the next cycle then moves to the arrival
+plus the cadence, never earlier. In `protect` the date stays. Before, the hold
+stayed after the delivery. When an order can never be sent, an operator's
+release of the case now admits the renewal. Before, the next pass held it again.
+An unsent order still holds its renewal until one of these happens. Open
+dunning, an existing later cycle or unknown paid history still needs an operator.
+
+Migration: Apply `20261219231824_alignment_missing_parcel_exit.sql`. It replaces
+two functions, lets the service role call
+`subscription_delivery_alignment_resolve_case` and changes no stored row. The
+modes `off` and `shadow` open no new hold. An open hold keeps the mode it was
+opened in. A release does not move the date. It
+admits renewals until a later order is paid or a new parcel is created for the
+released order. The renewal then waits for that parcel. A release is refused
+while an active subscription has an undelivered parcel. A hold whose parcel was
+delivered before this migration needs an operator's release.
+
+The lifecycle runner's renewal-at-risk warnings no longer stop at the first
+page of candidates. Before, the scan applied its limit before it removed
+subscriptions with an open dunning case, and rows the runner skipped, such as
+a subscription already warned for its renewal day or one without a recipient,
+also used up the page. With more at-risk subscriptions than the run limit,
+later ones never got a warning. The runner now reads
+`public.dunning_lifecycle_scan_at_risk_page_service(integer,integer,integer,timestamptz,uuid)`,
+which removes open cases first and pages by `(next_cycle_at, id)`, and it
+continues past skipped rows until the run made `limit` attempts. Only
+`service_role` may execute the new function. The existing
+`dunning_lifecycle_scan_at_risk_service(integer,integer,integer)` is unchanged.
+
+Migration: Apply `20261219231808_at_risk_scan_page.sql` before deploying the
+updated package; the updated lifecycle runner calls the new function. The
+forward only adds the function.
+
+- Use `compareCommerceConversions` from `@openlup/platform/marketing/server`
+  to compare buyer and server purchase and refund observations against a
+  reconciliation batch. It sends no events and leaves ledger totals unchanged.
+
+Payment adapters receive an `attemptId` in `execute`, new for every attempt.
+Copy it to the provider's metadata under `PAYMENT_ATTEMPT_METADATA_KEY`, so that
+a payment can be found after a lost reply. It does not prove a payment.
+
+A custom adapter no longer loses a started payment when it reports a next action
+the database does not know. The rail uses the handoff instead. A signed payment
+event with the adapter's own text in `attemptRef` no longer fails: the exact
+payment id finds the attempt.
+
+`selectCheckoutMethodFamily` names the method family a checkout page can show
+for an adapter's capture flows.
+
+Compatibility: the new `attemptId` is optional. Existing adapters, stored next
+actions and events without a text reference work as before.
+
+A paid one-time order with a discount code no longer blocks price changes for
+24 hours in a store without purchase selection version 2. The order needs
+tax-inclusive prices and complete, matching payment records. Payment can come
+from the sandbox, or from a qualified provider test account in one attempt with
+a signed event. Live provider payments and refunded orders with a code still
+block a price until they are more than 24 hours old.
+
+Migration: Apply `20261219231823_promotion_review_guard.sql` together with the
+updated checkout host. It replaces one check function and changes no order,
+price or table. The host now records the reviewed code on each new order. Orders
+with a code that were created before the host upgrade lack this record. They can
+block a price until they are more than 24 hours old. Do not edit order history.
+
+First prices, price changes and subscription price plans are blocked while a
+store order from the last 24 hours cannot be verified. The check now recognises
+more orders. All of them need tax-inclusive prices and complete, matching
+payment records:
+
+- one-time purchases made with purchase selection version 2 and paid through the
+  sandbox, with or without a discount code
+- new subscriptions paid through the sandbox, without a first-subscription
+  offer, discount, box or purchase selection
+- one-time purchases without a purchase selection, with one discount code, paid
+  through the sandbox
+- one-time purchases without a purchase selection, with or without a discount
+  code, paid in a provider's test mode in one attempt and confirmed by a signed event from a
+  qualified test account
+- sandbox renewals on unchanged original terms without a discount, if the
+  subscription started without a first-subscription offer. A renewal whose first
+  retry succeeded is also recognised.
+- settled partial or full refunds of a provider test payment, only for a
+  purchase selection version 2 order with one line and no box or discount
+
+Other orders can still block a price until they are more than 24 hours old, for
+example:
+
+- every order paid through a live provider. This check does not accept live
+  payments.
+- purchase selection version 2 orders paid in a provider's test mode and not
+  refunded
+- new subscriptions paid through a provider, also in test mode
+- renewals that succeeded only on a later retry
+- new subscriptions to a size for which you allowed subscriptions in the
+  starter's product panel
+- refunded orders outside the case above, disputes, unsettled reversals and
+  orders with missing evidence
+
+Migration: Apply these files in order, together with the updated checkout host:
+
+- `20261219231817_one_time_selection_guard.sql`
+- `20261219231818_direct_subscription_guard.sql`
+- `20261219231819_provider_price_guard.sql`
+- `20261219231820_renewal_price_guard.sql`
+- `20261219231821_recovered_price_guard.sql`
+- `20261219231822_refund_price_guard.sql`
+- `20261219231823_promotion_review_guard.sql`
+
+They replace check functions, and `20261219231819` and `20261219231820` also add
+one function each. They change no order, price or table. Version 2 purchases,
+direct subscriptions and orders with a discount code placed before the host
+upgrade lack the evidence that the new checks read, so they can block a price for the same 24 hours. Do not edit
+order history or issue another refund to clear a block. Compare the original
+order and payment records, or wait and check again.
+
+- Recheck native PostgreSQL newsletter permission before provider subscribe
+  and update calls. Preserve suppression across subsequent preference edits.
+
+Migration: Apply `20261219231809_account_sync_grant.sql` before upgrading
+native workers. Record an explicit local grant before queuing positive membership
+work. Custom stores can implement `CommunicationSyncStore.canDispatchMarketing`
+to recheck eligibility after claim. Existing custom stores keep their policy.
+
+`createPostgresPromotionSchedule` from `@openlup/platform/promotions` lets an
+administrator schedule or withdraw two kinds of promotion:
+
+- The installed first-subscription offer. It must be the only first-subscription
+  offer in the store, and active when you first schedule it. You can schedule it
+  again after a withdrawal. The older paired offers are not supported.
+- A discount code created by the scheduler. It takes a whole percentage from 1
+  to 99 off a whole one-time order, needs a total use limit and cannot be
+  combined with another promotion. Its text and region cannot change later.
+
+A code that already exists in the database cannot be taken over. Scheduling it
+is refused with `promotion_schedule_unsupported`. A new scheduled code with the
+same text is refused with `promotion_schedule_duplicate_code`.
+
+- `preview(input, priceDigest)` returns the definition and a `reviewKey`.
+- `apply(input, priceDigest, reviewKey)` saves the reviewed change.
+- `replay(input, reviewKey)` returns the saved result, or `null` if there is
+  none. Call it first when the reply to `apply` was lost.
+
+Run all three in a transaction authenticated as a human administrator. The
+service role cannot schedule promotions. If `apply` refuses with
+`promotion_schedule_stale`, preview the change again.
+
+Outside the approved dates, new buyers pay the ordinary price. A custom
+`AcquisitionFinancialPolicy` can opt into this with `isManagedWindow(row)`.
+Return `true` only for the exact approved definition. Without this method your
+policy behaves as before.
+
+Migration: Apply `20261219231815_promotion_schedule.sql`, then
+`20261219231816_acquisition_window.sql`, before the updated package. The updated
+checkout calls these functions even if you never schedule a promotion. The first
+migration adds a receipt table and functions. The second lets price checks treat
+a scheduled first-subscription offer outside its dates as inactive instead of
+failing. Existing promotions stay unchanged until you schedule them. Codes that
+you created without the scheduler keep their current management.
+
+`createTestEmailSender` in the experimental
+`@openlup/platform/communications/resend` subpath is a ready test-mode sender.
+It reads the existing `OPENLUP_EMAIL_*` settings that you pass in and returns
+`{ providerKind, sendTest }` for
+`createOwnedTestEmailTransport`. It sends only to the one address in
+`OPENLUP_EMAIL_TEST_RECIPIENT`. In test mode a missing or malformed setting
+throws `provider_settings_invalid`, which names every wrong setting, its cause
+and its fix without showing a value. There is no live mode.
+
+`RECIPE_AST_GREP_RULES` again contains valid rules. In 1.16.0 the ambient
+fetch rule lost its regex escapes, so ast-grep refused to parse it.
+Regenerate any copies you wrote from this export.
+
+`openlup recipe plan`, `add` and `doctor` now say whether your store calls the
+seam that a recipe names. Before, they pointed to seams that the starter refuses
+or does not have, and reported success. `doctor` now exits `1` with
+`OPENLUP_E_RECIPE_SEAM_NOT_CALLED` for such a recipe. `plan` and `add` show
+`OPENLUP_W_RECIPE_SEAM_NOT_CALLED`, the working seam if there is one, and how
+else you can use the recipe. For a wrongly named tax or shipping seam, they show
+the real name. `openlup recipe scaffold` now writes the real names too.
+
+Migration: The commands read `providerSeams` in the starter's managed
+`ownership.json`, which the managed upgrade adds. Until then, and in a custom
+host, they report `OPENLUP_W_RECIPE_SEAM_UNKNOWN` and do not fail. If `doctor`
+starts to fail in CI, call the recipe from your own store operation or store
+job, or remove it.
+
+Review requests, their follow-ups and one-time reorder reminders now wait for
+all current parcels to arrive with tracking evidence. The planner and dispatch
+claim count from the last arrival and ignore superseded parcels.
+
+Migration: Apply `20261219231810_retention_delivery_window.sql`. Existing
+message windows, winback policy, intent keys and permissions stay unchanged.
+
+Native checkout now refuses a quote when its promotion no longer matches what
+was approved. Request a fresh quote and ask the buyer to review it again.
+
+- `acquisition_terms_not_effective`: the quote contains the scheduled
+  first-subscription discount, but the offer was withdrawn or its dates ended
+  after the quote. A fresh quote uses the ordinary price. The same code appears
+  for new subscribers when the scheduled offer was edited outside the scheduler.
+- `acquisition_terms_changed`: a scheduled promotion changed, or the dates of a
+  discount code ended, after the quote, or the promotion behind a one-time
+  discount is missing or inactive. This also covers inactive promotions that
+  were never scheduled. A scheduled code is refused when the buyer did not enter
+  it, when the order uses tax-exclusive prices, or when its definition was
+  edited outside the scheduler. The starter shows
+  `starter_quote_refresh_required`.
+
+Active codes that were never scheduled keep working in checkout, and completed
+checkouts still return their original result.
+
+If a fresh quote is refused again, a scheduled promotion was probably edited in
+the database. Another quote does not help, and the scheduler refuses to
+reschedule or withdraw it with `promotion_schedule_unsupported`. Ask the
+database owner to restore the last approved definition, revision and active
+state. They are in the `response` of the newest row for that promotion in
+`public.commerce_promotion_schedule_receipts`.
+
+Migration: Once a promotion is scheduled, change it only through the promotion
+schedule API or the starter's **Promotions** panel. Do not edit its database
+row. Custom checkouts should handle both codes by requesting a new quote.
+
+A buyer can ask for help with one upcoming subscription shipment, for example
+to move its date. Staff can suggest a date. Only the buyer's own confirmation
+moves the renewal. A request alone changes no order or subscription.
+
+Migration: Apply `20261219231814_customer_shipment_requests.sql` before the
+updated host, because the starter's support request list reads the new function.
+The migration adds `public.customer_shipment_requests()` for `service_role`.
+It changes no table and no existing request.
+
+- The experimental `checkStoreBrief` reads each image path once, also when many
+  products name it. A refused price or shipping amount names the largest accepted
+  amount. Text with control characters, text direction marks or invisible spaces
+  is refused. Emoji and languages that need a zero-width joiner or non-joiner stay
+  valid. Refused delivery intervals are no longer also reported as repeated, and
+  they no longer hide a repeated one. Each fix now names its place in a sentence of
+  its own.
+
+- Check a description of a new store with the experimental `checkStoreBrief`
+  from `@openlup/platform/lifecycle`. It reads an `openlup.brief/v1` JSON file
+  with products inline, in JSON or in CSV, works offline and writes nothing.
+  Each finding names the file, JSON pointer, CSV row and column, cause and fix.
+  `storeBriefJsonSchema` is the matching JSON Schema. No command creates a store
+  from a brief yet.
+
+The storefront proof looks once more for a skipped consent on the page before
+checkout, when the checkout action is visible. Before, a quote that arrived
+late could bring the consent after the proof had stopped looking, and the proof
+then failed with a missing `email` field.
+
+The storefront proof file accepts the optional string `buyer.address_region`.
+The test runner types a declared region before the postal code and requires its
+field on each delivery step, including after a reload. Without the declaration
+the runner leaves the field alone. This additive contract requires a minor release.
+
+Subscription package edits now check the deadline again when the buyer confirms.
+A confirmation at or after the deadline is refused with
+`subscription_edit_window_closed`, even if the preview was opened in time.
+Nothing is saved. This applies to `createPostgresPackageEditor` and
+`createPostgresSizedEditor`.
+
+The preview now includes the subscription's own edit window. A preview made
+before this upgrade, or before that window changed on the subscription, is
+refused with `subscription_reprice_quote_not_accepted`. Show a new preview and
+ask the buyer to confirm it. Edits that were already completed still return
+their original result.
+
+Migration: No database step is required. After upgrading, buyers with an open
+preview must preview the change again. If you call these editors directly, handle
+both codes. For a closed window, tell the buyer that this renewal can no
+longer be edited.
+
+Stores can assign support exceptions to staff without an external ticket system.
+A case starts with the duty lead. An active administrator can claim it, transfer
+it to a colleague who accepts it, and see its deadline and history. A case that
+misses its deadline moves to a second administrator, the escalation contact,
+once for that deadline. It also moves there when its owner is no longer an
+active administrator. Only that contact can extend a deadline, and a reason is
+required.
+
+Migration: Apply `20261219231811_support_assignments.sql` before the updated
+host and care worker, including when you keep an external ticket system. Both
+call functions from this migration. Without it:
+
+- **Exceptions** opens and pages, but every case has unknown ownership.
+  **Overdue only** returns `support_queue_unavailable`.
+- The care pass ends with `support_assignment_unavailable`, even when
+  `subscriptionCare.enabled` is `false`.
+
+The list behaves the same way in a store with assignment enabled when the duty
+lead or the escalation contact is no longer an active administrator. Without an
+active escalation contact the care pass fails too. Without an active duty lead
+it leaves new cases unassigned. Before you remove either administrator, ask the
+database owner to update the roster row.
+
+The migration adds two tables, their functions and triggers on the payment
+event, shipment, accounting document, document request, document delivery and
+stock wait tables. It assigns no existing cases. Without a row for your store in
+`public.support_assignment_roster`, the external ticket stays authoritative.
+
+To opt in, have the database owner add one roster row with your configuration
+ID, a duty lead (`lead_id`) and a different escalation contact
+(`supervisor_id`). Both must be active administrators. Then schedule the care
+pass for that store. With Compose, run it in the application container:
+
+```sh
+docker compose --project-name "$PROJECT" exec -T application \
+  ./lifecycle care --configuration "$CONFIGURATION"
+```
+
+Outside the container, add `--database-url "$RUNTIME_URL"`. To change a shift,
+update the roster row. Do not delete and reinsert it.
+
+A verified payment webhook that ends in the generic 503 now records why. Each
+failed delivery emits one `provider_payment_webhook_failed` event with the last
+step that started and a fixed reason code, for example
+`tax_transaction_commit_failed:tax_reference_conflict`. Without an
+`operationalEvents` recorder the event is written to the server error log. It
+never contains error text, an event or payment identifier, or customer data.
+`createPostgresProviderPaymentRail` accepts an optional `operationalEvents`
+recorder. Responses and provider retries stay unchanged.
 
 ## [1.16.0]
 
@@ -833,245 +1193,3 @@ Admin policies on legacy tables accepted any `admin_users` row.
 In 1.16.0 `authenticated` loses `INSERT` and full `SELECT` on `public.customer_account_events`, and the customer insert policy is dropped; browser sessions keep `SELECT` on `id`, `client_id`, `event_type`, `entity_type`, `entity_id`, `occurred_at` and `created_at` only. `anon` loses `SELECT` and `INSERT` on `public.admin_users`. Admin policies on the legacy tester, waitlist, business inquiry and e-mail webhook attempt tables and one legacy event table now require `public.is_admin_user()`, an active membership with the `admin` role, so inactive and non-admin members lose browser access to them. Only `service_role` may execute those five functions, and only `service_role` may execute `commerce_canonical_customer_email` and `identity_find_auth_user_by_email`, which are new in 1.16.0. Where the `openlup_mcp_reader` role exists, it loses `EXECUTE` on these functions except `commerce_canonical_customer_email`, and on `submit_feedback_by_hash`. It also loses table-wide `SELECT` on `public.feedback` and `public.commerce_order_feedback` and keeps `SELECT` on named columns only: every `feedback` column except `hash`, and every `commerce_order_feedback` column except `token` and `effect_token`. Tables that `postgres` creates in `public` no longer grant `SELECT` to `anon` and `authenticated` by default; existing tables keep their grants.
 
 Migration: Move any browser write or `payload` read of account events, and any browser call to the functions above, to a server path. A reader query on the two feedback tables must select named columns instead of `*`. Any newly added managed-rail table intended for direct browser reads must declare an explicit `GRANT SELECT` alongside RLS policies.
-
-## [1.15.0]
-
-- Publishable on the npm `latest` dist-tag as `1.15.0`, from tag
-  `openlup-platform-v1.15.0`.
-
-Customer account mutation schemas accept a ten-digit local phone number
-when configured with calling code 1. Existing nine-digit policies are unchanged.
-
-Migration: No database change is required. Select the new policy in the
-account host when serving this numbering plan.
-
-New subscription drafts using the acquisition adapter protect campaign
-selection through commit, including an empty region. A concurrent definition
-write can require a fresh quote even if it concerns another region. Saved
-receipts retain their original terms.
-
-Migration: Apply the native forward `20261207140022_promotion_scope_lock.sql`
-before upgrading the checkout server. The runtime needs execute access to
-`public.commerce_lock_promotion_scope()` through the service role. No direct
-write grant is required.
-
-- The scheduler HTTP entry refuses malformed bearer headers with 401 and treats blank or non-string cron configuration as missing (503). The shared comparison refuses empty credentials.
-
-Migration: Set a nonblank string for `CRON_SECRET`. Whitespace-only configuration previously returned 401.
-
-- Offer pricing excludes a product for missing prices only when no sibling quote fails for another reason.
-- Classic package edits refuse a currency change between current and desired prices, including frozen comparisons.
-- When a changed quote has no context, `mergeSubscriptionAgreedQuote` accepts an optional complete `fallbackContext` from the host. A live context wins as a whole. Without either, the default subscription context uses the requested cadence and an empty list of promo codes.
-
-Migration: No action required. Supply only trusted subscription context when opting into the fallback.
-
-An automatic renewal with a prepared payment attempt now returns
-`awaiting_provider` when the original payment channel is unavailable.
-Restore that channel to reconcile the original attempt on a later run.
-
-Settlement reads now require an active activation record before counting a
-subscription purchase. They reject malformed typed refund evidence and include
-verified native sandbox renewals in test reports. Repeat affected reads to
-refresh saved totals.
-
-Migration: Grant the dedicated reporting role read access to
-`subscription_renewal_outcomes` before updating the reader. No schema change
-is required.
-
-The PostgreSQL reconciliation reader can match cumulative and incremental
-refunds against complete statements, distinguish confirmed zero from missing
-coverage, and report disputes and refund allocations separately.
-The card adapter now retains signed mode and account scope for new disputes.
-Existing events without scope are not backfilled.
-
-Migration: Existing settlement reads are unchanged. To opt in, grant the
-dedicated reporting role read access to payment provider transitions and
-order refund requests. Configure a trusted statement source for exact totals.
-See the orders guide. No schema change is required.
-
-Native subscription hosts can use `admitStockWaitShipment` to create the
-shipment and resume a paid stock wait in one transaction. `stockWaitTimeline`
-summarizes an operator case and suggests the next check.
-
-## [1.14.0]
-
-- Publishable on the npm `latest` dist-tag as `1.14.0`, from tag
-  `openlup-platform-v1.14.0`.
-
-- Add `@experimental` `createDeclarativeHttpScheduler`, `createPollingWorker`, `ScheduledJobFencing` (`"outer_lease"` / `"self_fenced"` enforcement), `{ preserveOutcome: true }` on `scheduledJobsFromContribution`, `SCHEDULER_CAPABILITIES` / `resolveSchedulerCapability` in `@openlup/platform/kernel`, extended `createScheduledJobHttpEntry` options (`resolveInvocation`, `timeoutMs`, `backstop.readState`), and `createManagedJobRunV3Calls` / `{ protocol: "v2" | "v3" }` in `@openlup/platform/job-ledger`, while defaulting `createNodeHost` scheduler timezone to `"UTC"`.
-- Preserve 100% SemVer 1.x behavior and signatures for `createVercelScheduler`, `authorizeCron`, `PLATFORM_BUNDLE_DESCRIPTORS`, `scheduledJobsFromContribution` (default 1-arg form), `createManagedJobRunCalls().finishJobRunV3` (`Promise<void>`), and default `createSupabasePlatformJobRunLedger` calls.
-
-Migration: None; additive TypeScript runtime and port capabilities using existing v2/v3 job-run ledger RPCs.
-
-Use `openlup verify --app ./verification-input.ts --checkout checkout.json --json`
-to check an example purchase against matching package versions, installed capabilities, observed
-bindings and matching storefront proofs. Existing calls without a selection
-keep their previous verification scope. Pass the same checkout goal and trusted
-observations to `evaluateStorefrontPublishGate` to require its complete proof set.
-
-An opt-in `schemaVersion: 2` checkout goal verifies a local sandbox selection
-with keyed one-time and subscription lines. It requires a matching host
-observation, buyer review and PostgreSQL evidence. A mixed order also needs
-two settled renewals matching the recurring subset. Install the additive
-purchase selection migration before enabling the sample. Existing v1 orders
-retain their original interpretation and replay.
-
-When reporting an accepted checkout selection, include the configuration,
-lines and any selected cadence. A generic acceptance flag cannot confirm a
-different cart. One-time verification checks host acceptance and the required
-flows. It does not certify settlement of that exact cart.
-
-Migration: Existing 1.x v1 checkouts remain compatible without changes; stores enabling v2 mixed-order or purchase-selection flows must apply `20261207140011_checkout_purchase_selection.sql` first.
-
-- Add `@experimental` domain `StoreJobDefinition` builders on `@openlup/platform/composition` (`createOutboxDispatchStoreJob`, `createSubscriptionRenewalStoreJob`, `createSubscriptionCareStoreJob`, `createCheckoutRecoveryStoreJob`, `createPromotionClaimSweepStoreJob`, `createPlatformWatchdogStoreJob`, `createJobRunsPruneStoreJob`, `createCustomerDiagnosticPruneStoreJob`, `createEmailHealthWatchdogStoreJob`, `assertHostBudgetMargin`) enforcing single lease ownership, 2s host margins, SQL gap constraints, and 6-fact `policyRefs`, plus additive optional `scheduleId` on `createSubscriptionContribution`.
-- Add `@experimental` dunning retry attempt separation helpers (`buildDunningRetryAttemptKeys`, `classifyDunningRetryPrepareTransition`) on `@openlup/platform/subscriptions`.
-
-Migration: No breaking change for existing 1.x `@openlup/platform/composition` or `@openlup/platform/subscriptions` consumers.
-
-Use `activateNativePurchaseGroups` from `@openlup/platform/subscriptions` for
-native sandbox orders with several renewal intervals. The first payment,
-consent and delivery are shared. Retry registered groups by order ID with
-`resumeNativePurchaseGroups`. Existing single-plan integrations keep their
-activation function.
-
-Use `orderPurchaseLines` from `@openlup/platform/account-support` to read
-the accepted lines from order metadata. For independent renewals,
-`AccountOrderSummary.purchaseLines` includes the original `cadenceDays` on
-each subscription line. One-time lines and single-plan orders omit it.
-
-Migration: Apply `20261207140014_subscription_purchase_groups.sql`,
-`20261207140015_group_delivery_alignment.sql` and
-`20261207140016_group_destinations.sql` in order before upgrading readers
-and workers, even with new sales disabled. Upgrade every renewal worker
-before offering independent intervals. Keep the new readers and workers
-when disabling new sales. A simulated group refund only records evidence
-in the sandbox.
-
-- Add the `@experimental` `platform_job_runs_prune` migration (`20261207140009_job_run_ledger_prune.sql`) and owner-only `platform_runtime_identity` + `platform_runtime_identity_matches` migration (`20261207140010_platform_runtime_identity.sql`), mirrored into `@openlup/platform/sql` alongside the paired managed forward `20261207140008_managed_job_ledger_fence_prune_identity.sql` (which also pins lease-token fencing and trailing `pg_temp` search paths on managed `platform_finish_job_run` / `_v2` / `_v3`).
-- Add `@experimental` helpers on `@openlup/platform/job-ledger`: `JOB_RUN_LEDGER_PRUNE_SQL_URL` (appended as the 4th `JOB_RUN_LEDGER_MIGRATIONS` entry), `prunePostgresJobRuns`, `pruneManagedJobRuns`, `checkPostgresRuntimeIdentity`, and `checkManagedRuntimeIdentity`, while keeping all 1.x ledger interfaces and defaults unchanged.
-
-Migration: Existing 1.x callers need no change. Adopters must apply `20261207140009_job_run_ledger_prune.sql` + `20261207140010_platform_runtime_identity.sql` (or `20261207140008_managed_job_ledger_fence_prune_identity.sql`) first.
-
-- Add `@experimental` versioned `v4` job-ledger migrations (`20261207140017_job_ledger_v4_controls_receipts.sql` and managed `20261207140018_managed_job_ledger_v4_controls_receipts.sql`) enforcing `paused_until` on `v2`/`v3`/`v4`, operator-only pause override, `min_interval_seconds`, auto-reverting `base_runtime_config` + `override_runtime_config` overrides, owner-only `platform_job_config_receipts`, and TypeScript adapters/helpers (`JOB_RUN_LEDGER_V4_SQL_URL`, `protocol: "v4"`, `createManagedJobRunV4Calls`, `computeJobConfigPatchDigest`, `readPostgresJobConfig`/`readManagedJobConfig`, `applyPostgresJobConfig`/`applyManagedJobConfig`, `readPostgresJobConfigReceipt`/`readManagedJobConfigReceipt`).
-
-Migration: Apply `db/platform/migrations/20261207140017_job_ledger_v4_controls_receipts.sql` (or `supabase/migrations/20261207140018_managed_job_ledger_v4_controls_receipts.sql`) before invoking `protocol: "v4"` or the `platform_control_*_job_*` RPC helpers.
-
-- Add the packaged `jobs-catalog.json` artifact covering all nine domain background-job builders (`outbox-dispatch`, `subscription-renewal`, `subscription-care`, `checkout-recovery`, `promotion-claim-sweep`, `platform-watchdog`, `platform-job-runs-prune`, `customer-diagnostic-prune`, `email-health-watchdog`) with default schedules, fencing modes, constraints, and 6-fact `policyRefs`.
-- Add the experimental read-only `openlup jobs list|show|explain|doctor` CLI subcommands (`@openlup/platform`) for offline catalog discovery, alias lookup, diagnostic explanation, and `--app` composition health inspection.
-
-Migration: No breaking change for existing 1.x `@openlup/platform` consumers or CLI invocations.
-
-- Add `@experimental` operator change-control subcommands `openlup jobs diff`, `openlup jobs apply`, and `openlup jobs receipt` (`packages/platform/src/lifecycle/openlup-cli/jobsControl.mjs` wired through `jobs.mjs`) with single-instance `--app` resolution, `--approve-digest` binding to canonical `computeJobConfigPatchDigest` payloads, critical-job and `codeLocked` refusal guards, required `--ttl` or `--permanent-base` on runtime config edits, `--dry-run` rollback, `--export-sql`, and receipt recovery.
-- Add `@experimental` content-hash CAS (`--expected-digest <sha256|absent>`) and absent-row atomic `INSERT ... ON CONFLICT DO NOTHING` / advisory-locked RPC semantics to `openlup settings apply` and `SettingsHost.apply` (`--export-sql --expected-digest absent` emits a concurrency-safe absent guard), plus `digest` output on `openlup settings diff` `override` observations.
-- Add opt-in `policyAuthority?: 'repo' | 'database'` (default `'repo'`) to `examples/neutral-store/` installation seeding, startup drift verification, and scheduled renewal cadence configuration so adopters opting into DB-managed policy edits preserve installed settings across restarts and re-installs.
-
-Migration: Apply `db/platform/migrations/20261207140017_job_ledger_v4_controls_receipts.sql` (or `supabase/migrations/20261207140018_managed_job_ledger_v4_controls_receipts.sql`) before running `openlup jobs diff|apply|receipt` against a database. No breaking change for existing 1.x `SettingsHost` callers or `'repo'`-authority starter configurations.
-
-- Add additive migration `20261207140007_outbox_claim_aggregate_batch.sql` defining `public.outbox_claim_aggregate_batch(text,uuid,text[],text[],integer,integer,integer)` (`SECURITY INVOKER`, pinned `pg_catalog, pg_temp` search path, conditional `service_role` execute grant) for bounded single-aggregate outbox claims with per-aggregate ordering and dormant-type preservation.
-
-Migration: Apply `20261207140007_outbox_claim_aggregate_batch.sql` before deploying callers of `public.outbox_claim_aggregate_batch`. Existing `outbox_claim_batch` callers remain unaffected.
-
-Hosts can supply `beforeRenewalCompletion` to `activateNativePurchaseWithRenewal`
-to record acceptance against the actual subscription before the renewal
-attachment completes. Keep the write idempotent. A retry can repeat it when
-the first acknowledgement was lost.
-
-Use the optional `initialPurchaseIssue` check on `createNativeSubscriptionBinding`
-to defer a fresh charge while the original purchase is under review. Return a
-safe reason code or `null`. Keep reconciliation available for prepared attempts.
-
-Use `createPostgresCommerceSettlementReadPort` from
-`@openlup/platform/commerce/server/postgres` on a dedicated reporting connection
-to reconcile up to 100 orders with payment evidence. See Orders for coverage
-and account selection. Unknown refund amounts remain explicit.
-
-Tax adapters retain coverage for free shipping while omitting zero-basis shipping
-tax positions. Native checkout can require a verified absence of an acquisition
-campaign when the trusted host has disabled the initial offer.
-
-Migration: Apply `20261207140021_tax_calculation_posting.sql` before deploying
-the updated starter. This adds a service-only read for recovering tax posting
-references on replay. Existing calculations and orders stay unchanged.
-
-Harden native commerce, delivery-alignment, and job-ledger SQL routines:
-
-- Fix `subscription_write_purchase_group` so bundle rows set `is_addon = false`
-  and non-bundle rows aggregate `bool_or((p->>'isAddon')::boolean)` instead of
-  failing with `21000` on Hamilton price-split SKUs.
-- Update `catalog_bound_obligations_v2` to validate single-attachment editable
-  virtual bundle templates against `subscription_renewal_term_lines` without
-  falsely marking them `'unknown'`.
-- Add partial index `idx_platform_job_runs_prune_keep` and precompute per-job
-  latest `success`/`failed` run protection once in `platform_job_runs_prune`.
-- Guard `subscription_purchase_group_links` calls in
-  `subscription_delivery_alignment_open_exception_case` and
-  `subscription_delivery_alignment_on_delivery` with `has_function_privilege`.
-- Fall back to quantity/equal shipping weights on 0-minor items in
-  `payment_order_refund_positions` and coalesce `jsonb_agg` so `positions` is
-  never `NULL`.
-- Lock `subscriptions` before `commerce_orders` and guard bundle
-  `subscription_lines` insertion in `subscription_complete_renewal_attachment`.
-- Handle active and released `fulfillment_exception` holds in
-  `subscription_delivery_alignment_on_group_activation` while preserving the
-  monotonic cycle clamp.
-- Enforce `read committed` isolation and cap `lock_timeout` at `50ms` in
-  `subscription_edit_bundle_template`.
-- Read active row count and identity fields in a single statement in
-  `platform_runtime_identity_matches`.
-
-Migration: Apply `20261207140019_stab_1_14_commerce_and_job_ledger_hardening.sql`
-after `20261207140017_job_ledger_v4_controls_receipts.sql` on native hosts (and
-apply `supabase/migrations/20261207140020_managed_job_ledger_prune_and_finish_v3.sql`
-after `20261207140018_managed_job_ledger_v4_controls_receipts.sql` on managed hosts).
-
-Harden commerce restore, bundle subscription editing, group price-list resolution,
-delivery-alignment precedence, and rolling-upgrade order history reads:
-
-- Guard `createPostgresPackageEditor` and `createPostgresSizedEditor` against
-  editing subscriptions backed by a `bundle_template`, mapping
-  `subscription_edit_bundle_not_allowed` to HTTP 409 conflict in both preview
-  and apply phases.
-- Fall through to `catalog_facts_v1` in `resolveNativePurchasePriceList` for
-  v1 groups inside mixed v1/v2 multi-interval orders.
-- Rank `manual_review` ahead of `protected` in `readDeliveryAlignment` so a
-  protected sibling never masks a manual-review case on shared multi-group parcels.
-- Guard `public.payment_order_refunds` in `createPostgresCustomerOrderHistoryReadStore`
-  against SQL `42883` during rolling upgrades.
-- Filter misconfigured choice bundles in `listCheckoutBundles`, validate
-  `editWindowHours` and warn on unresolved group price lists in
-  `nativePurchaseGroups`, group `readEffectiveBundles` feed rows by bundle ID,
-  and document `bundlePricing[].priceReference` input-shape semantics.
-
-Migration: None required.
-
-- Fix `@openlup/platform/composition` multi-population `composeStoreJobs` identity and target resolution (`instanceKey` primary with unambiguous `definitionId` shorthand, rejecting ambiguous `definitionId`, unincluded `overrides`/`replace`/`locked` targets, and duplicate alias-resolved targets), scope `createSubscriptionRenewalStoreJob`'s default `subscriptions-renewal` alias to `population === "default"`, ignore database `activeOverride` values on `codeLocked` entries in `projectStoreJobsDeployment`, emit `cron_cadence_unsupported` in `projectCronManifest` and `evaluateJobHealth` when non-divisor cadences fall back to `"* * * * *"`, reject `NaN`/negative numeric observations, pass `ScheduledJobContext` through all 9 domain builders (stopping prune loops on `signal.aborted`), reuse `prunePostgresJobRuns`, gate `min_host_margin_seconds` on `marginSeconds >= 1`, and enforce `lease` exclusion on `createPlatformWatchdogStoreJob`.
-- Fix `@openlup/platform/scheduler` (`summaryFromPreservedOutcome` unwrapping plain-object `OutboxScheduleResult.detail`, `createPollingWorker` `try/catch` callback isolation + `unrefTimers`, `createScheduledJobHttpEntry` `onError` isolation + bounded `backstop.readState()` deadline), `@openlup/platform/lifecycle` (`evaluateBackgroundWorkPublishGate` deduplicated `durationByTier`, missing-duration check under `maxDurationMsByTier`, and `negativeControlPassed === true` filtering for `requiredEffects`), and `@openlup/platform/job-ledger` (export `PLATFORM_RUNTIME_IDENTITY_SQL_URL` and include `20261207140010_platform_runtime_identity` in `JOB_RUN_LEDGER_MIGRATIONS`).
-
-Migration: None required.
-
-Harden `openlup jobs`: support colon-suffixed error lookup in `jobs explain`, cover all `BackgroundWorkPublishGateFinding` and missing composition/scheduler diagnostic codes, reject disallowed flags per subcommand with exit `64`, and catch evaluation errors in `jobs doctor` with structured `exitCode: 74` output.
-
-Migration: None required.
-
-- Add `@experimental` store background-job composition and projection APIs on `@openlup/platform/composition`: `composeStoreJobs`, `projectStoreJobsDeployment`, `projectCronManifest`, and `evaluateJobHealth`, keeping `definitionDigest` static and independent of `asOf` timestamps and code build IDs (`codeIdentityDigest`), preserving migrated aliases and shared effects without invoking handlers.
-- Add `@experimental` `@openlup/platform/lifecycle` background-work publish gate APIs: `parseBackgroundWorkVerdict` and `evaluateBackgroundWorkPublishGate` (evaluating store/build/config digests, CI provenance, tier-bound observers, negative controls, required effects, and separate per-tier duration budgets without importing composition or scheduler modules).
-
-Migration: No breaking change for existing 1.x `@openlup/platform/composition` or `@openlup/platform/lifecycle` consumers.
-
-Use `resolveCheckoutBundles` from `@openlup/platform/catalog` to expand each
-eligible box into priced physical positions. Retain the purchase keys and
-allocations through order placement, reservation and renewal. Use
-`createPostgresOrderRefunds` from `@openlup/platform/payments` to reserve
-paid positions and reconcile verified provider events before posting tax
-corrections.
-
-Migration: Apply `20261207140012_checkout_bundles.sql` and
-`20261207140013_order_refunds.sql` in order before deploying account and
-operator readers, even with bundle sales disabled. Upgrade renewal workers
-before enabling sales. Original SKU-only calls need no new options. For virtual boxes,
-pass the expanded keyed lines and server-only `bundlePricing` to the quote
-port. Preserve the original and expanded selections in the accepted snapshot.
-Keep the optional `vatAllocation` field on a bundle quote so validators use
-the same rounding as the invoice. The fixed composition feed excludes
-choice offers. Use `listCheckoutBundles` to discover their groups and
-pricing rules.

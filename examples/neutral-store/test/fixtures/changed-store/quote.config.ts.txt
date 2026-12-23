@@ -1,0 +1,12 @@
+import type { QuoteConfiguration } from '../shared/quote-config.ts';
+
+/** Fictional install inputs. An initialized policy is immutable; edits require a fresh demo. */
+export const quoteConfigurations: Record<'harbor', QuoteConfiguration> = {
+  harbor: {
+    policy: { revisionNo: 1, effectiveFrom: '2000-01-01T00:00:00.000Z', channel: 'D2C' },
+    document: { schemaId: 'neutral-store-product.v1', revisionNo: 1, sourceRef: 'harbor-catalogue-v1' },
+    acquisition: { revision: 'harbor-acquisition-off', label: 'First subscription offer', enabled: false,
+      effectiveFrom: '2000-01-01T00:00:00.000Z', effectiveTo: null,
+      initialDiscountBps: 2400, delivery2DiscountBps: 1200, minimumProductPayableMinor: 1, graduationCadenceDays: 30 },
+  },
+};

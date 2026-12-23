@@ -1,5 +1,6 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { createPostgresTransactionalDeliveryStore } from "@openlup/platform/communications";
+import { readAccountRenewal } from "../../examples/neutral-store/host/account-renewal.ts";
 import { createLifecycleNoticeHost } from "../../examples/neutral-store/host/lifecycle-notices.ts";
 import { createPrivateCapture } from "../../examples/neutral-store/host/private-capture.ts";
 import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
@@ -9,7 +10,7 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeEach, expect, it, vi } from "vitest";
-import { api, purchase, admin, at, days, deps, executor, facts, inventory, now, rpc, runtime, runtimeLogin, transaction, checkout, destinations, fulfillment, identity, payments, runtimeUrl, captureStore, withRestoredStore, expectFrozenGenerationShape, frozenGenerationSql, plantExcludedFrozenFields } from "./subscriptionPublicRenewalFixture.js";
+import { api, purchase, admin, at, days, deps, executor, facts, inventory, now, rpc, runtime, runtimeLogin, stock, transaction, checkout, destinations, fulfillment, identity, payments, runtimeUrl, captureStore, withRestoredStore, expectFrozenGenerationShape, frozenGenerationSql, plantExcludedFrozenFields } from "./subscriptionPublicRenewalFixture.js";
 import { allPublicRows } from "./subscriptionStockWaitCases.js";
 import { captureSandboxPurchase } from "../helpers/captureSandboxPurchase.js";
 import type { SubscriptionQueryExecutor } from "@openlup/platform/subscriptions";
@@ -25,9 +26,9 @@ const terms = (discount = 51): RenewalRetainedTerms => ({ version: "native.renew
     delivery2: { discountBps: 2500, discountMinor: discount, basisSubtotalMinor: 200 },
     graduation: { cadenceDays: 30, sizeConstraint: { kind: "configured" }, lines: [{ sku: "G7-REFILL", qty: 3,
       sortOrder: 0, isAddon: false, quoteLine: { unitPriceGross: { amountMinor: 100 }, lineSubtotalGross: { amountMinor: 300 } } }] } } });
-async function active(retained = terms(), options: { addon?: boolean | number; shipping?: number; authorizedAt?: string; acquisitionRef?: string } = {}) {
+async function active(retained = terms(), options: { addon?: boolean | number; clientId?: string; shipping?: number; authorizedAt?: string; acquisitionRef?: string } = {}) {
   const addonQuantity = typeof options.addon === "number" ? options.addon : 1;
-  const p = options.addon ? await addonPurchase(addonQuantity) : await purchase();
+  const p = options.addon ? await addonPurchase(addonQuantity, options.clientId) : await purchase();
   const input = { ...facts, shippingAmountMinor: options.shipping ?? 0, acquisitionRef: options.acquisitionRef ?? null,
     lines: [...facts.lines, ...(options.addon ? [{ lineOrdinal: 2, sku: "SYNTHETIC-ADDON", quantity: addonQuantity, unitAmountMinor: 40 }] : [])],
     unattendedChargeAuthorizedAt: options.authorizedAt ?? "2026-01-01T00:00:00.123456Z", renewalTerms: retained };
@@ -35,8 +36,8 @@ async function active(retained = terms(), options: { addon?: boolean | number; s
   expect(result.renewalAttachment).toBe("complete");
   return { ...p, subscriptionId: String(result.activation.subscriptionId), input };
 }
-async function driver(subscriptionId: string, when = now) {
-  const d = await deps(subscriptionId, "succeeded", when);
+async function driver(subscriptionId: string, when = now, scenario: "succeeded" | "declined" = "succeeded") {
+  const d = await deps(subscriptionId, scenario, when);
   d.input.settlement = api.createPostgresRenewalSettlementPort(executor, d.codec, transaction);
   return d;
 }
@@ -44,6 +45,110 @@ beforeEach(async () => {
   // Fixture isolation is owner-only; the journeys below use the installed package
   // and its restricted runtime, without writing their terms/cycles by hand.
   await admin.query("UPDATE public.subscriptions SET status='cancelled' WHERE status='active'");
+});
+
+async function readCharge(f: Awaited<ReturnType<typeof active>>, db = executor) {
+  const { principal_id: principalId } = (await runtime.query("SELECT principal_id FROM public.clients WHERE id=$1", [f.clientId])).rows[0];
+  const account = await readAccountRenewal(db, { principalId, clientId: f.clientId });
+  return account.subscriptions.find(row => row.subscriptionId === f.subscriptionId)!;
+}
+
+it("quotes standalone retained items and shipping before tax without moving the schedule", async () => {
+  // 2 × 100 and 85 × 40 exercise all term lines. This agreement has no pack, group or bundle.
+  const f = await active({ version: "native.renewal-terms.v1", pricingMode: "net_fixed" }, { addon: 85, shipping: 800 });
+  const account = await readCharge(f);
+  expect(account.nextCharge).toMatchObject({ amountMinor: 4400, currency: facts.currency, source: "retained_terms",
+    itemAmountMinor: 3600, shippingMinor: 800, discountMinor: 0, amountBasis: "exclusive", taxStatus: "pending" });
+  expect(Date.parse(account.chargeAt!)).toBe(Date.parse(days(at, 28)));
+  expect(await readCharge(f)).toMatchObject({ nextCharge: account.nextCharge, nextCycleAt: account.nextCycleAt });
+  await expect(readAccountRenewal(executor, { principalId: randomUUID(), clientId: f.clientId })).rejects.toThrow("starter_account_owner_required");
+});
+
+it.each([200, 201])("projects standalone shipping at a retained free threshold of %i", async freeThresholdMinor => {
+  const f = await active({ version: "native.renewal-terms.v1", shippingTerms: { ...terms().shippingTerms!, freeThresholdMinor } });
+  const expected = freeThresholdMinor === 200 ? 200 : 237;
+  expect((await readCharge(f)).nextCharge).toMatchObject({ amountMinor: expected, shippingMinor: expected - 200 });
+  const d = await driver(f.subscriptionId);
+  expect((await d.input.store.buildCycleSnapshots(d.due)).pricingSnapshot.totalAmountMinor).toEqual(expected);
+});
+
+it("isolates an oversized threshold subtotal to the affected agreement", async () => {
+  const f = await active({ version: "native.renewal-terms.v1", shippingTerms: terms().shippingTerms! });
+  await admin.query("UPDATE public.subscription_renewal_term_lines SET unit_amount_minor=1073741824 WHERE subscription_id=$1", [f.subscriptionId]);
+  expect((await readCharge(f)).nextCharge).toBeNull();
+});
+
+it.each([true, false])("reads the original tax-inclusive claim during a stock wait only with valid tax (valid=%s)", async valid => {
+  const f = await active({ version: "native.renewal-terms.v1", pricingMode: "net_fixed" });
+  const d = await driver(f.subscriptionId);
+  const snapshot = d.codec.withTax!(await d.input.store.buildCycleSnapshots(d.due), {
+    taxAmountMinor: 16, taxCalculationRef: "taxcalc_wait", taxEvidenceDigest: "c".repeat(64),
+    taxCalculationExpiresAt: days(new Date().toISOString(), valid ? 1 : -1),
+  });
+  const { operationId, claimToken, cycleSnapshot } = await d.input.store.claimDue({ snapshot, workerId: d.input.workerId, now });
+  const waits = api.createPostgresStockWaitStore({ executor, codec: d.codec, withTransaction: transaction, workerId: d.input.workerId });
+  await stock(0);
+  try {
+    expect(await waits.admit({ operationId, claimToken, snapshot: cycleSnapshot, now })).toMatchObject({ waiting: true });
+    const account = await readCharge(f);
+    if (!valid) {
+      expect(account.nextCharge).toBeNull();
+      return;
+    }
+    expect(account.nextCharge).toMatchObject({ source: "frozen_claim", currency: facts.currency, amountMinor: 216,
+      itemAmountMinor: 200, taxMinor: 16, taxStatus: "fixed" });
+    await admin.query("UPDATE public.subscription_renewal_term_lines SET unit_amount_minor=999 WHERE subscription_id=$1", [f.subscriptionId]);
+    await admin.query("UPDATE public.subscription_renewal_terms SET currency_code='USD' WHERE subscription_id=$1", [f.subscriptionId]);
+    expect((await readCharge(f)).nextCharge).toEqual(account.nextCharge);
+    await admin.query("UPDATE public.subscription_stock_wait_cases SET state='closed',block_reason='schedule_superseded' WHERE renewal_operation_id=$1", [operationId]);
+    expect((await readCharge(f)).nextCharge).toMatchObject({ source: "retained_terms", amountMinor: 1998, currency: "USD" });
+    expect(d.execute).not.toHaveBeenCalled();
+  } finally { await stock(1000); }
+});
+
+it("keeps the starter pack claim after an expired reservation before a wait case exists", async () => {
+  const f = await active(), d = await driver(f.subscriptionId);
+  const snapshot = await d.input.store.buildCycleSnapshots(d.due);
+  const { operationId, claimToken } = await d.input.store.claimDue({ snapshot, workerId: d.input.workerId, now });
+  expect(await d.input.inventory.reserve({ operationId, claimToken, now })).toMatchObject({ reserved: true });
+  await d.input.inventory.expireReservations({ now: days(now, 1) });
+  expect(await d.input.store.readRenewal(d.codec.identity(snapshot))).toMatchObject({ terminalReason: "reservation_expired" });
+  expect((await readCharge(f)).nextCharge).toMatchObject({ source: "frozen_claim", amountMinor: 186, currency: facts.currency });
+  await admin.query("UPDATE public.subscription_renewal_outcomes SET event_key='unrelated' WHERE renewal_operation_id=$1", [operationId]);
+  expect((await readCharge(f)).nextCharge).toBeNull();
+  expect(d.execute).not.toHaveBeenCalled();
+});
+
+it("keeps a discounted pending payment fixed and refuses incomplete account evidence", async () => {
+  const f = await active();
+  const damaged = (change: (row: Record<string, unknown>) => void) => readCharge(f, {
+    async query(sql, values) {
+      const result = await executor.query(sql, values);
+      for (const row of result.rows) if (row.id === f.subscriptionId && Object.hasOwn(row, "frozen")) change(row);
+      return result;
+    },
+  });
+  const retained = await readCharge(f);
+  expect(retained.nextCharge).toMatchObject({ amountMinor: 186, regularAmountMinor: 300, source: "retained_terms" });
+  for (const patch of [{ facts: null }, { currency: "???" }, { currency: "USD" }, { facts: { shippingAmountMinor: null } }]) {
+    expect((await damaged(row => Object.assign(row, patch))).nextCharge).toBeNull();
+  }
+  const d = await driver(f.subscriptionId, now, "declined");
+  expect((await api.runOneAutomaticSubscriptionRenewal(d.input, d.due, now)).status).toBe("refused");
+  expect(d.execute).toHaveBeenCalledOnce();
+  const frozen = await readCharge(f);
+  expect(frozen.nextCharge).toMatchObject({ source: "frozen_obligation", itemAmountMinor: 200, discountMinor: 51,
+    shippingMinor: 37, amountMinor: 186, taxStatus: "fixed" });
+  expect((await damaged(row => { row.snapshot = null; })).nextCharge).toBeNull();
+  // A competing current claim, even one sorted first, cannot displace the unpaid order.
+  await admin.query("UPDATE public.subscriptions SET next_cycle_at=$2 WHERE id=$1", [f.subscriptionId, days(now, 1)]);
+  await admin.query(`INSERT INTO public.subscription_renewal_operations
+    (subscription_id,scheduled_at,cycle_number,identity_key,operation_fingerprint,cycle_snapshot,state,
+     claim_token,claimed_by,claimed_at,lease_expires_at,created_at)
+    VALUES($1,$2,3,$3,$4,'{}','claimed',gen_random_uuid(),'fixture',$2,$5,now()-interval '1 day')`,
+  [f.subscriptionId, days(now, 1), `subscription:${f.subscriptionId}:cycle:${days(now, 1)}`, "a".repeat(64), days(now, 2)]);
+  expect((await readCharge(f)).nextCharge).toEqual(frozen.nextCharge);
+  expect(d.execute).toHaveBeenCalledOnce();
 });
 
 it.each([149, 150, 151])("retained threshold after discounts at %i charges once and replays without writes", async product => {
@@ -138,11 +243,58 @@ it("graduates before delivery three, leaves the due anchor, and repeats the froz
   expect(await allPublicRows(admin)).toEqual(before);
 }, 30_000);
 
+it("never reprices an unreadable frozen claim or uses a superseded claim", async () => {
+  const f = await active({ version: "native.renewal-terms.v1" }), d = await driver(f.subscriptionId);
+  const snapshot = await d.input.store.buildCycleSnapshots(d.due);
+  const claim = await d.input.store.claimDue({ snapshot, workerId: "account-claim", now });
+  expect((await readCharge(f)).nextCharge).toMatchObject({ source: "frozen_claim", amountMinor: 200 });
+  expect((await readCharge(f, { async query(sql, values) {
+    const result = await executor.query(sql, values);
+    for (const row of result.rows) if (row.id === f.subscriptionId && row.frozen) row.snapshot = null;
+    return result;
+  } })).nextCharge).toBeNull();
+  await admin.query(`INSERT INTO public.subscription_stock_wait_cases(subscription_id,client_id,renewal_operation_id,scheduled_at,
+    cycle_number,state,due_snapshot,cycle_snapshot,fingerprint,identity_key,deficits,block_reason)
+    SELECT subscription_id,$2,id,scheduled_at,cycle_number,'closed','{}',cycle_snapshot,operation_fingerprint,identity_key,'[]','schedule_superseded'
+    FROM public.subscription_renewal_operations WHERE id=$1`, [claim.operationId, f.clientId]);
+  expect((await readCharge(f)).nextCharge).toMatchObject({ source: "retained_terms" });
+});
+
+it("shows a frozen claim through delivery deferral without announcing a pending payment", async ({ onTestFinished }) => {
+  const f = await active(), d = await driver(f.subscriptionId);
+  await admin.query("SELECT public.subscription_delivery_alignment_set_mode('protect')");
+  onTestFinished(async () => { await admin.query("SELECT public.subscription_delivery_alignment_set_mode('off')"); });
+  await fulfillment.createPostgresFulfillmentShipmentSpinePort(executor, { portKey: "g7-parcels" })
+    .createShipment({ idempotencyKey: `claim-parcel:${f.orderId}`, orderId: f.orderId, requestedAt: at });
+  const input = { ...d.input, store: api.withNativeDeliveryAlignmentRenewalAdmission(d.input.store, executor) };
+  expect(await api.runOneAutomaticSubscriptionRenewal(input, d.due, now)).toMatchObject({ status: "deferred" });
+  expect(await readCharge(f)).toMatchObject({ review: { issue: "delivery" },
+    nextCharge: { source: "frozen_claim", amountMinor: 186, taxStatus: "fixed" } });
+  expect(d.execute).not.toHaveBeenCalled();
+});
+
+it("isolates a missing graduation SKU to its agreement and propagates database failures", async () => {
+  const retained = terms();
+  retained.starterPack!.graduation.lines[0].sku = "NOT-IN-CATALOG";
+  const f = await active(retained);
+  const other = await active({ version: "native.renewal-terms.v1" }, { addon: true, clientId: f.clientId });
+  expect((await readCharge(f)).nextCharge).toBeNull();
+  expect((await readCharge(other)).nextCharge).toMatchObject({ amountMinor: 240, source: "retained_terms" });
+  const failure = new Error("catalogue read failed");
+  await expect(readCharge(f, { query(sql, values) {
+    if (sql.includes("SELECT sku,id FROM public.catalog_skus")) throw failure;
+    return executor.query(sql, values);
+  } })).rejects.toBe(failure);
+});
+
 it("requires a settlement transaction and rolls back every artifact on a projection failure", async () => {
   const f = await active(), d = await driver(f.subscriptionId);
   const snapshot = await d.input.store.buildCycleSnapshots(d.due);
   const claim = await d.input.store.claimDue({ snapshot, workerId: "projection-proof", now });
+  const frozen = { amountMinor: 186, chargeAt: snapshot.scheduledAt, source: "frozen_claim" };
+  expect((await readCharge(f)).nextCharge).toMatchObject(frozen);
   expect(await inventory.createPostgresRenewalReservationPort(executor).reserve({ operationId: claim.operationId, claimToken: claim.claimToken, now })).toMatchObject({ reserved: true });
+  expect((await readCharge(f)).nextCharge).toMatchObject(frozen);
   const input = { operationId: claim.operationId, claimToken: claim.claimToken, now };
   const before = await allPublicRows(admin);
   await expect(api.createPostgresRenewalSettlementPort(executor, d.codec).prepareRenewal(input)).rejects.toThrow("transaction_required");
@@ -158,6 +310,7 @@ it("requires a settlement transaction and rolls back every artifact on a project
   await expect(port.prepareRenewal(input)).rejects.toThrow("projection_fault"); expect(fail).toHaveBeenCalledTimes(1);
   expect(await allPublicRows(admin)).toEqual(before);
   const prepared = await d.input.settlement.prepareRenewal(input), projected = await allPublicRows(admin);
+  expect((await readCharge(f)).nextCharge).toMatchObject({ ...frozen, source: "frozen_obligation" });
   expect(await d.input.settlement.prepareRenewal(input)).toMatchObject({ replayed: true, orderId: prepared.orderId });
   expect(await allPublicRows(admin)).toEqual(projected);
 }, 30_000);
@@ -248,7 +401,7 @@ it.each([null, "identity_privacy_erasures", "subscription_command_receipts", "su
   }
 }, 30_000);
 
-async function addonPurchase(addonQuantity: number) {
+async function addonPurchase(addonQuantity: number, clientId?: string) {
   const addon = "44444444-4444-4444-8444-444444444444";
   // Catalogue/price input is installation seed data; all journey facts below use writers.
   await admin.query("INSERT INTO public.catalog_products(id,slug,name) VALUES($1,'synthetic-addon','Addon') ON CONFLICT DO NOTHING", [addon]);
@@ -258,10 +411,11 @@ async function addonPurchase(addonQuantity: number) {
     .recordProviderStockCurrent({ requestKey: `addon-stock:${randomUUID()}`, snapshot: { providerRef: "synthetic-addon", collectedAt: at,
       sourceRevision: null, revisionSource: "collection", quantityKind: "snapshot", skuRef: "SYNTHETIC-ADDON", totalQuantity: 1000,
       forSaleQuantity: 1000, reservedOrUnavailableQuantity: 0, syncRunId: "addon-fixture" }, inventoryClass: "sellable", lastSyncedAt: at, staleAfter: "2027-01-01T00:00:00Z" });
-  const accounts = identity.createPostgresAccountLinkStore({ connectionString: runtimeUrl });
-  let clientId: string;
-  try { clientId = (await accounts.createAccount({ email: `${randomUUID()}@example.invalid`, principalId: randomUUID(), acquisitionSource: "fixture", lifecycleStage: "customer" })).id; }
-  finally { await accounts.close(); }
+  if (!clientId) {
+    const accounts = identity.createPostgresAccountLinkStore({ connectionString: runtimeUrl });
+    try { clientId = (await accounts.createAccount({ email: `${randomUUID()}@example.invalid`, principalId: randomUUID(), acquisitionSource: "fixture", lifecycleStage: "customer" })).id; }
+    finally { await accounts.close(); }
+  }
   const key = randomUUID(), money = (amountMinor: number) => ({ amountMinor, currency: "XXX" }), subtotal = 200 + addonQuantity * 40;
   const quoteLines = [{ sku: "G7-REFILL", productSlug: "g7-refill", quantity: 2, amount: 100 },
     { sku: "SYNTHETIC-ADDON", productSlug: "synthetic-addon", quantity: addonQuantity, amount: 40 }].map(line => ({

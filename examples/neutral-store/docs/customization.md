@@ -114,6 +114,25 @@ Put the input and result types in `owned/operation-types.ts` as a
 forms. Startup refuses names outside `store.*` and collisions.
 Read `application.status` to see each mounted operation and its source file.
 
+If a missing action should block publication, list it in
+`owned/storefront-proof.json`. Add `"requiredOperations": ["store.packContents"]`
+inside `host`, keeping any existing client and command settings. List each
+essential `store.*` name once, independently of the mount. Omit the field
+or use an empty array to skip this check.
+
+Run `./lifecycle verify --json` to check the local registrations. For a
+nonempty list, verification imports the mount. Keep its imports free of
+side effects. Look in `storefront.flows[].proven.findings`. Restore missing
+entries in `owned/host-mount.ts`, repeat verification and restart the host.
+The default local verifier still reports unknown application readiness.
+
+Repeat the external fixture or PostgreSQL proof from a trusted runner with
+the same declaration and `--target-url`. Before admission, the gate requests
+`application.status` from that origin and checks the data mode, built clients
+and required bindings. A matching reply cannot rule out a replay. The
+registration check never calls the listed handlers. Test the action separately
+with a known SKU, an unknown SKU and unavailable data.
+
 Add a `fixtures` map to an operation to provide a scripted action result by
 state ID. The fixture host checks admission and input, then returns that
 state's answer. A missing answer returns
@@ -166,7 +185,9 @@ Use `readOrderDetail` and `orderFacts` for the original purchase. Render
 `parcels` separately. The legacy `fulfillment` field identifies the last parcel.
 A missing item read fails the request. A group awaiting a refund is still
 unsettled. Use `renewalFacts` for current items and amounts. Retained prices
-can still incur additional tax. Only a frozen payment has a fixed amount.
+can still incur additional tax. A renewal claim fixes the amount before
+payment preparation, including during a recoverable stock wait. Show the
+amount as unknown if the claim's tax quote expires before preparation.
 Keep `watchAccountSession` mounted on the account page so an authentication
 change in another tab discards pending reads and reloads the account.
 
@@ -180,10 +201,12 @@ as the next cycle. A renewal date does not promise arrival.
 
 Show the upcoming renewal (`nextCycleAt`), scheduled charge (`chargeAt`) and
 late delivery protection only for an active subscription with a scheduled
-cycle. Paused and cancelled subscriptions can retain those dates. When
-`nextCharge.source` is `frozen_obligation`, show `nextCharge.chargeAt` as a
-pending renewal payment even after pause or cancellation. Keep receipt
-confirmation hidden without an identified, delivered replacement.
+cycle. Paused and cancelled subscriptions can retain those dates. For
+`nextCharge.source` equal to `frozen_claim`, show the fixed renewal amount
+and omit the upcoming charge date. For `frozen_obligation`, show
+`nextCharge.chargeAt` as a pending renewal payment even after pause or
+cancellation. Keep receipt confirmation hidden without an identified,
+delivered replacement.
 
 In `account.paymentMethods`, handle null `last4`, `expMonth`, `expYear` and
 `isDefault` as unknown. Keep a failed read distinct from an empty list.
@@ -367,7 +390,10 @@ component prices. Keep this profile separate from derived recurring pricing.
 
 In the operator panel, open **Bundle administration** and click **Read current state**.
 The list shows the allowed version codes and opens the selectable box editor.
-Preview and confirm each step.
+Preview and confirm each step. The editor checks price windows using
+database time. If a separate subscription price takes effect before
+activation, remove the conflict and request a fresh preview. Changing
+the clock on the application host cannot move that price window.
 
 1. Create draft `SIX-V1`. Replace choices and limits with six slots, Dawn
    and Noon, each with a maximum of six. Set the gross price to `7799`
@@ -439,6 +465,42 @@ Pass its result to `createCardPaymentIntentClient`. Supply one
 webhook verification and USD support. Use the same account in the worker.
 Keep the quote acceptance keyring and tax lifecycle available for recovery.
 Never enable `offlineMixedCard` for an external account.
+
+Tax posting never decides whether a paid subscription starts or renews. The
+webhook records the payment, starts or renews the subscription, and posts the
+sale last. If tax definitely refuses, the webhook returns 200 and the paid order
+keeps the pending sale. If the tax provider is unavailable, reports a conflicting
+reference, or its reply is lost, the
+webhook returns 503, so the payment provider delivers the event again. The
+subscription has started in both cases. Each run of
+`./lifecycle renewal --configuration "$CONFIGURATION"` posts every paid,
+reportable sale that is still unposted, even with renewals turned off. Schedule
+that command with the runtime connection for the configuration that charges tax.
+Without the option it runs the default configuration. Its `taxPosting`
+result gives the number `posted` and lists `unposted` orders with a fixed reason.
+`unreversed` lists fully refunded ordinary orders without a tax reversal. If the command itself
+fails after it has checked the database, it writes that result to standard error and still exits with an error.
+
+One tax call may take 30 seconds. After that it counts as a lost reply, and a
+repeat sends the same request. A store process waits for at most two such calls at a
+time. A call that never answers can stay open after its 30 seconds. A further sale or reversal, or one for an order that is being posted,
+returns 503 and is done when the event arrives again.
+
+The webhook records a full refund at once and then reverses the sale. If the
+reversal cannot run yet, it returns 503 and the repeated event does the reversal.
+In `unreversed`, `tax_reversal_missing` means that the sale is posted: deliver the
+refund event again, or reverse the sale at the tax provider.
+`tax_sale_unconfirmed` means that OpenLup never received a confirmation of the
+sale: check at the tax provider whether it exists, and reverse it there if it does.
+OpenLup cannot see that work, so the order stays listed. A refund that an operator
+records by hand stops a sale whose posting has not begun. It reverses no sale. If
+posting has begun, or the sale is posted, the order is listed. Mixed and grouped orders
+keep the refund procedure below.
+
+Four cases need a check at the tax provider: a full refund that an operator
+records by hand, a full refund that arrives during or after a posting whose reply
+is lost and before the next posting, a listed sale whose calculation expired,
+and a listed sale whose reply an earlier release lost.
 
 For an unattended renewal, the test transport passes recognized issuer
 advice and decline codes to the payment adapter only on a confirmed SDK
@@ -818,7 +880,9 @@ version 1 cart, three parameters describe the selection.
   number of at most 9 digits without sign, fraction or leading zeros; the cart's
   own rules then refuse `0` and anything above 99 or the store's limits. A `+` is
   never valid, encoded or not: no grammar admits it. At most 50 lines are read.
-- `mode`: `one_time` (the default when absent) or `subscription`, given at most once.
+- `mode`: `one_time` or `subscription`, given at most once. When it is absent, the
+  store's start mode applies: `subscription` when every product in the owned
+  configuration permits only subscriptions, otherwise `one_time`.
 - `cadence`: subscription cadence in days, given at most once: a positive whole
   number of at most 9 digits without sign or leading zeros, which the store must
   offer for the selection. Absent means `offer.defaultCadenceDays`. It is ignored,
@@ -885,6 +949,34 @@ In the owned React client, open Support & Profile or Privacy while signed in.
 Both show the same plain text contact and link to signed-in requests.
 Omitting `supportEmail` removes the contact. Opening the link submits nothing.
 [Check the request history and update an existing copy](support.md).
+
+## Buyer text and demo diagnostics
+
+`client/buyer-view.ts` owns the buyer's success messages, field labels and
+statuses in every configured language, so an older `owned/copy.ts` still works.
+It shows only the fields it has a label for, and a choice that the store no
+longer offers as another option. `showsDiagnostics` returns the raw
+output on the operator panel, on the limits page, and on every page when
+`demoDiagnostics` is `true` in the owned configuration.
+
+To add a success message to a form, add text to `buyerCopy` and name it in the
+form's `success` option. When the form's own success redraws the content around
+it, pass a live region outside that content as `receipt`. A form runs one request
+at a time and turns its controls off until the answer is on the page. To make
+several forms and buttons wait for each other, put them in one `lockGroup()` and
+run each button's request through `oneAtATime`. Links keep working.
+An operator form turns only its buttons off.
+To show another field of a saved record, add its label to `labels`. The test
+`test/buyer-pages.test.ts` fails for a new field without a label until you add
+one or name the field in its `omittedFields` list.
+It also checks each sample answer against the host's response schema in
+`shared/operation-types.ts`, so keep the samples complete when a schema changes.
+`buyerStatuses` holds the text of each order, payment, subscription, invoice,
+return, parcel and review status. A status without text shows as unknown, except a parcel status,
+which keeps the host's word. `readDate` in `shared/locales.ts`
+reads ISO dates, also as PostgreSQL writes them. Every page shows other text
+as it is, for example from a database with a nondefault `DateStyle`, because its
+day and month order is ambiguous.
 
 ## Public origin
 
@@ -1048,9 +1140,13 @@ or registered class overrides, use the full editor.
 Use a local image such as `/media/dawn.svg`. **Save product draft** reserves the
 SKU code. It does not publish, set a price or add stock.
 
-Keep the draft ID. Choose **Open product draft** to see its current revision
-after an interruption or `catalog_revision_conflict`. Compare the saved values
-before editing again. **Preview saved revision** checks that revision only.
+In the same tab, choose **Reopen last draft** after an interruption or
+`catalog_revision_conflict`. The tab remembers only the draft ID when session
+storage is available. You can also search by product name, slug or SKU with
+**Find drafts**. Leave the field blank to browse open drafts that fit the simple
+editor. Use **Next page** to continue. Selecting a product reads the current
+revision under your current permissions. Compare the saved values before
+editing again. **Preview saved revision** checks that revision only.
 Use `openlup:g` for net mass from 1 to 2147483647 whole grams. Gross weight
 must equal or exceed net mass. You can save a count in `starter:each` on
 the first draft, but the preview requires net mass even if you enter gross weight.
@@ -1058,8 +1154,8 @@ If an upgrade retains a type without size choices, the form reports
 `starter_catalogue_declaration_required`. Use the full editor until you
 install a catalogue type with size choices.
 **Abandon draft** closes it and retains the SKU reservation. For
-`starter_catalogue_advanced_draft`, read the full payload in the editor under
-**Bundle administration**. Keep the extra fields when revising it.
+`starter_catalogue_advanced_draft`, read the full payload in **Advanced JSON draft editor**
+under **Bundle administration**. Keep the extra fields when revising it.
 
 `owned/catalogue.ts` supplies the draft type. If `owned/catalogue-rules.cjs`
 is present, `./lifecycle up` installs its rules and the operator form uses
@@ -1114,14 +1210,15 @@ run `npm run catalogue:apply -- --reprice`.
    Never overwrite a different entry to resume setup.
 3. Check the warehouse source, last sync time and available quantity for this
    SKU. Have the warehouse operator sync the exact code if stock is missing,
-   stale or zero. The form cannot create inventory.
+   stale or zero. Choose **Refresh stock** to reread the warehouse snapshot,
+   publication and price. This does not start a sync or create inventory.
 4. Choose **Save activation draft**, then **Check publication** and
    **Review activation**. Check the price and the previous publication.
    The administrator approves the saved revision again before choosing
    **Activate sale**. Verify the one-time quote and open the product in
    the storefront. Checkout checks availability again at purchase.
 
-After an interruption, reopen the same draft ID and choose **Check
+After an interruption, reopen the same product and choose **Check
 publication**. The panel checks the publication head, issued SKU, price
 and current stock. A missing receipt in a different administrator's session
 does not prove a publish failed. For `head_conflict` or
@@ -1213,13 +1310,15 @@ sized boxes or change their contents.
 ### Change a price for new sales
 
 In the product panel choose **Change price** beside the active size.
-Check the gross price in minor currency units, the price list, entry,
-effective time, recurring discount and rounding rule. A pending price
-blocks a replacement. Review again when it takes effect.
+Check the price list name, gross price in minor currency units and effective
+time. **Price details** shows the entry, recurring discount and rounding rule.
+A pending price blocks a replacement. Review again when it takes effect.
 
-Enter a new unit price and choose **Preview price change**. Compare the
-amount per payment with the total for two units over 56 days. The example
-separates the product, recurring discount and shipping. Tax is included
+Enter a new unit price and choose **Preview price change**. Check which new
+purchases use that price. A subscription example appears only for eligible
+sizes when the store supports one unit every 28 days and two every 56 days.
+Compare the amount per payment with the total for two units over 56 days.
+The example separates the product, recurring discount and shipping. Tax is included
 in the gross price. A larger payment can cover more days. The example
 does not enable a new plan or predict a particular customer's bill.
 

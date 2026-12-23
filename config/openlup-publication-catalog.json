@@ -98,6 +98,10 @@
       "class": "public-output"
     },
     {
+      "path": ".github/workflows/merge-queue-churn-weekly.yml",
+      "class": "public-output"
+    },
+    {
       "path": ".github/workflows/merge-queue-supersede.yml",
       "class": "public-output"
     },
@@ -107,6 +111,10 @@
     },
     {
       "path": ".github/workflows/native-review-receipt-rerun.yml",
+      "class": "public-output"
+    },
+    {
+      "path": ".github/workflows/postgres-newest-minor-weekly.yml",
       "class": "public-output"
     },
     {
@@ -891,6 +899,10 @@
     },
     {
       "path": "config/vitest-shard-weights.json",
+      "class": "public-output"
+    },
+    {
+      "path": "config/vitest-unit-pure-exclude.json",
       "class": "public-output"
     },
     {
@@ -1702,6 +1714,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/browser/buyer.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/browser/card-payment-element.ts",
       "class": "public-output"
     },
@@ -1903,6 +1919,10 @@
     },
     {
       "path": "examples/neutral-store/client/api.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/client/buyer-view.ts",
       "class": "public-output"
     },
     {
@@ -2275,6 +2295,10 @@
     },
     {
       "path": "examples/neutral-store/host/notice-artifact.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/offer-capabilities.ts",
       "class": "public-output"
     },
     {
@@ -2754,6 +2778,30 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.17.0/manifest.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.17.0/package-lock.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.17.0/snapshot.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.17.1/manifest.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.17.1/package-lock.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.17.1/snapshot.json",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/release-inputs/openlup-core-v1.2.0/snapshot.json",
       "class": "public-output"
     },
@@ -2839,6 +2887,10 @@
     },
     {
       "path": "examples/neutral-store/shared/api.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/shared/application-status.ts",
       "class": "public-output"
     },
     {
@@ -3126,6 +3178,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/buyer-pages.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/card-decline-retry.test.ts",
       "class": "public-output"
     },
@@ -3143,6 +3199,10 @@
     },
     {
       "path": "examples/neutral-store/test/catalogue-upgrade-fixture.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/changed-store.test.ts",
       "class": "public-output"
     },
     {
@@ -3214,6 +3274,34 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/fixtures/changed-store.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/changed-store/market.config.ts.txt",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/changed-store/quote.config.ts.txt",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/changed-store/store.config.ts.txt",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/changed-store/storefront-proof.json.txt",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/changed-store/subscription-editing.ts.txt",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/changed-store/tax-adapter.ts.txt",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/fixtures/client-unit/README.md",
       "class": "public-output"
     },
@@ -3263,6 +3351,14 @@
     },
     {
       "path": "examples/neutral-store/test/fixtures/client-unit/vite.config.mjs.txt",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/demo-store.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/use-demo-store.ts",
       "class": "public-output"
     },
     {
@@ -3351,6 +3447,10 @@
     },
     {
       "path": "examples/neutral-store/test/quote-shipping.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/ready-email-sender.test.ts",
       "class": "public-output"
     },
     {
@@ -5206,6 +5306,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/_internal/gtinRange.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/_internal/hasCronSecret.ts",
       "class": "public-output"
     },
@@ -5219,6 +5323,10 @@
     },
     {
       "path": "packages/platform/src/_internal/pgLoader.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/_internal/providerSettings.ts",
       "class": "public-output"
     },
     {
@@ -8682,6 +8790,34 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/lifecycle/brief/check.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/brief/contracts.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/brief/csv.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/brief/files.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/brief/image.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/brief/jsonSchema.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/brief/schema.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/lifecycle/catalogueProject.mjs",
       "class": "public-output"
     },
@@ -8699,6 +8835,10 @@
     },
     {
       "path": "packages/platform/src/lifecycle/openlup-cli/coreContext.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/openlup-cli/create.mjs",
       "class": "public-output"
     },
     {
@@ -8787,6 +8927,10 @@
     },
     {
       "path": "packages/platform/src/lifecycle/recipe-cli/sourceLexer.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/recipe-cli/starterSeams.mjs",
       "class": "public-output"
     },
     {
@@ -9286,6 +9430,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/payments/checkoutMethodFamily.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/payments/checkoutRecoveryPaymentResolver.ts",
       "class": "public-output"
     },
@@ -9355,6 +9503,10 @@
     },
     {
       "path": "packages/platform/src/payments/nativeInstant.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/payments/paymentAttemptMetadata.ts",
       "class": "public-output"
     },
     {
@@ -9663,6 +9815,10 @@
     },
     {
       "path": "packages/platform/src/payments/verifiedIngress.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/payments/webhookFailureReason.ts",
       "class": "public-output"
     },
     {
@@ -12030,6 +12186,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/communications/resend/testSender.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/communications/smsAndMarketingConformance.test.ts",
       "class": "public-output"
     },
@@ -12690,6 +12850,14 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/lifecycle/createStore.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/fixtures/brief-images.json",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/lifecycle/fixtures/recipe-catalog/index.json",
       "class": "public-output"
     },
@@ -12767,6 +12935,14 @@
     },
     {
       "path": "packages/platform/test/lifecycle/recipeCli.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/recipeSeams.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/storeBrief.test.ts",
       "class": "public-output"
     },
     {
@@ -13311,6 +13487,10 @@
     },
     {
       "path": "packages/platform/test/payments/verifiedIngress.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/payments/verifiedIngressFailure.test.ts",
       "class": "public-output"
     },
     {
@@ -14162,6 +14342,14 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/agent-ci-diagnose.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-ci-diagnose.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/agent-ci-queued-diagnose.ts",
       "class": "public-output"
     },
@@ -14526,11 +14714,23 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/ci-timing-readout.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/ci-timing-readout.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/ci-vitest-duration-keys.test.ts",
       "class": "public-output"
     },
     {
       "path": "scripts/ci-vitest-duration-keys.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/ci-vitest-duration-reporter.mjs",
       "class": "public-output"
     },
     {
@@ -15082,6 +15282,10 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/fixtures/source-preview-release-fixture.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/fulfillment-stock-evidence-proof.ts",
       "class": "public-output"
     },
@@ -15510,6 +15714,14 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/packages/distribution-cli-proof-unit.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/distribution-cli-proof-upgrades.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/packages/distribution-cli-proof.test.ts",
       "class": "public-output"
     },
@@ -15559,6 +15771,10 @@
     },
     {
       "path": "scripts/packages/fixtures/starter-settings.main.json",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/fresh-store-proof.ts",
       "class": "public-output"
     },
     {
@@ -15870,6 +16086,10 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/preflight/static-cache.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/preflight/types.ts",
       "class": "public-output"
     },
@@ -16047,6 +16267,14 @@
     },
     {
       "path": "scripts/site-routes.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/source-preview-release-forwards.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/source-preview-release-runtime.test.ts",
       "class": "public-output"
     },
     {
@@ -32166,6 +32394,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/platform/neutralStoreProductPrice.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/platform/neutralStoreProofFile.test.ts",
       "class": "public-output"
     },
@@ -33362,6 +33594,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/neutralStoreReadyMail.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/neutralStoreRecovery.test.ts",
       "class": "public-output"
     },
@@ -33395,6 +33631,10 @@
     },
     {
       "path": "tests/postgres/newPurchaseStockNative.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/newestPostgresMinor.test.ts",
       "class": "public-output"
     },
     {
@@ -33715,6 +33955,10 @@
     },
     {
       "path": "tests/postgres/starterGraduationCadence.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/starterUpgradeVolumes.test.ts",
       "class": "public-output"
     },
     {

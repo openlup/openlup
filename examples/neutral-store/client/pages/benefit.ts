@@ -1,3 +1,4 @@
+import { benefitRestriction } from '../../shared/offer.ts';
 import { isPolish } from '../../shared/locales.ts';
 import { benefitInput, publicationWire } from '../../shared/operator-catalogue-operation-schemas.ts';
 import { act, actWithNewKey, uncertainAction } from '../api.ts';
@@ -21,13 +22,13 @@ export function benefitPreview(data: FormData) {
 
 export function benefits(context: PageContext) {
   const { config, money } = context;
-  if (config.offer.purchaseSelectionVersion === 2 || config.purchase.taxBasis === 'tax_exclusive') return null;
+  if (benefitRestriction(config, 'coupon')) return null;
   const t = (en: string, pl: string) => isPolish(context.locale) ? pl : en;
   const operation = 'operator.catalogPublication';
   const label = (name: string, control: HTMLElement) => el('label', { class: 'field' }, name, control);
   const option = (value: string, name: string) => el('option', { value }, name);
   const benefit = el('select', { name: 'benefit' },
-    config.quote.acquisition.enabled && option('intro', t('First subscription', 'Pierwsza subskrypcja')),
+    !benefitRestriction(config, 'intro') && option('intro', t('First subscription', 'Pierwsza subskrypcja')),
     option('coupon', t('One-time order code', 'Kod na zakup jednorazowy')));
   const change = el('select', { name: 'change' },
     option('schedule', t('Schedule', 'Zaplanuj')), option('withdraw', t('Withdraw now', 'Wycofaj teraz')));

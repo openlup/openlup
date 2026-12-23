@@ -9,7 +9,7 @@ import { managedOperations, operations } from '../shared/operation-types.ts';
 import { actionAdmissionDocs } from './origin-policy.ts';
 import type { ActionInput, ActionResult, ManagedOperation, Operation } from '../shared/api.ts';
 import { operationLimits } from '../shared/limits.ts';
-import { bindCatalogueOffers, evaluateOffer, isRecord, parseCheckoutCart, unsupportedCartField, validateCheckoutCart } from '../shared/offer.ts';
+import { bindCatalogueOffers, evaluateOffer, isRecord, parseCheckoutCart, selectionPaymentRestriction, unsupportedCartField, validateCheckoutCart } from '../shared/offer.ts';
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
 import type { PersonalDataContributorRegistry } from '@openlup/platform/identity';
 import type { PgQueryExecutor } from '@openlup/platform/data';
@@ -104,7 +104,8 @@ export interface ApplicationBindings {
   authHandlers?: HostAuthHandlers;
   actions: Partial<Record<ManagedOperation, ActionBinding>>;
   resolveCatalogue?: ReturnType<typeof composeCatalogueStorefront>['resolveCatalogue'];
-  resolveBundleCards?(config: StoreConfig): Promise<StoreConfig>;
+  resolveSaleCatalogue?: ReturnType<typeof composeCatalogueStorefront>['resolveSaleCatalogue'];
+  resolveBundleCards?(config: StoreConfig, saleProducts?: readonly StarterCatalogueItem[]): Promise<StoreConfig>;
   readAvailability?(config: StoreConfig, sku: string): Promise<number | null>;
   authenticate: ((request: IncomingMessage) => Promise<VerifiedActor>) & {
     /** Specific to the native authenticator and its actor-independent catalogue binding. */
@@ -348,9 +349,10 @@ export async function dispatchAction(
     }
     // A native receipt is still recoverable when a store switches off new v2 purchases.
     const receiptReader = operation === 'checkout.create' && action?.readsCheckoutReceipt;
-    const selectionAvailable = context.config.purchase.taxBasis === 'tax_exclusive'
-      ? operation === 'offer.validate' && (bindings.offlineMixedQuotes || bindings.scopedMixedQuotes) : bindings.sandboxPayments;
-    if (preCheck.selection && !receiptReader && (context.config.offer.purchaseSelectionVersion !== 2 || !action || !selectionAvailable)) {
+    const netQuoteUnavailable = context.config.purchase.taxBasis === 'tax_exclusive'
+      && (operation !== 'offer.validate' || !(bindings.offlineMixedQuotes || bindings.scopedMixedQuotes));
+    if (preCheck.selection && !receiptReader && (!action || netQuoteUnavailable
+      || selectionPaymentRestriction(context.config, bindings.sandboxPayments))) {
       return { ok: false, code: 'purchase_mode_unavailable' };
     }
     if (action || operation === 'offer.validate') {

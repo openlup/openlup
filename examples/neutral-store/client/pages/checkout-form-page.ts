@@ -3,8 +3,9 @@ import { createReviewRenderer } from '../quote-acceptance.ts';
 import type { PageContext } from '../context.ts';
 import { validateCheckoutCart } from '../../shared/offer.ts';
 import { isPolish, routes } from '../../shared/routes.ts';
-import { append, el, link, button, renderValue } from '../dom.ts';
-import { field, nativeActions, refusal, type FieldSpec } from '../forms.ts';
+import { append, el, link, button } from '../dom.ts';
+import { buyerCopy, statusText } from '../buyer-view.ts';
+import { field, issuesView, nativeActions, refusal, successView, type FieldSpec } from '../forms.ts';
 import { offerIssues, selectionForPage } from './storefront.ts';
 import { continuationMessage, type CheckoutContinuationText } from '../purchase.ts';
 import { continuePaymentTarget, receiptAccountPath } from '../../shared/checkout-browser.ts';
@@ -80,20 +81,20 @@ export function checkoutPage(context: PageContext): HTMLElement {
   const output = el('div', { class: 'action-result', role: 'status', 'aria-live': 'polite' });
   const newAction = button(context.t('newAction'), () => { flow.resetCheckout(); }, 'secondary');
   const fields: FieldSpec[] = [
-    { name: 'firstName', anchor: checkoutFieldAnchors.firstName, maxLength: context.config.purchase.inputLimits.name, label: 'firstName', value: context.t('demoFirstName') },
-    { name: 'lastName', anchor: checkoutFieldAnchors.lastName, maxLength: context.config.purchase.inputLimits.name, label: 'lastName', value: context.t('demoCustomer') },
-    { name: 'email', anchor: checkoutFieldAnchors.email, maxLength: context.config.purchase.inputLimits.email, label: 'email', type: 'email', value: 'customer@example.test' },
-    { name: 'phone', anchor: checkoutFieldAnchors.phone, maxLength: context.config.purchase.inputLimits.phone, label: 'phone', type: 'tel', value: '+48500100200' },
-    { name: 'line1', anchor: checkoutFieldAnchors.line1, maxLength: context.config.purchase.inputLimits.text, label: 'address', value: context.t('demoStreet') },
+    { name: 'firstName', anchor: checkoutFieldAnchors.firstName, maxLength: context.config.purchase.inputLimits.name, label: 'firstName', demo: context.t('demoFirstName') },
+    { name: 'lastName', anchor: checkoutFieldAnchors.lastName, maxLength: context.config.purchase.inputLimits.name, label: 'lastName', demo: context.t('demoCustomer') },
+    { name: 'email', anchor: checkoutFieldAnchors.email, maxLength: context.config.purchase.inputLimits.email, label: 'email', type: 'email', demo: 'customer@example.test' },
+    { name: 'phone', anchor: checkoutFieldAnchors.phone, maxLength: context.config.purchase.inputLimits.phone, label: 'phone', type: 'tel', demo: '+48500100200' },
+    { name: 'line1', anchor: checkoutFieldAnchors.line1, maxLength: context.config.purchase.inputLimits.text, label: 'address', demo: context.t('demoStreet') },
     { name: 'line2', anchor: checkoutFieldAnchors.line2, maxLength: context.config.purchase.inputLimits.text, label: 'address2', required: false },
-    { name: 'city', anchor: checkoutFieldAnchors.city, maxLength: context.config.purchase.inputLimits.text, label: 'city', value: context.t('demoCity') },
+    { name: 'city', anchor: checkoutFieldAnchors.city, maxLength: context.config.purchase.inputLimits.text, label: 'city', demo: context.t('demoCity') },
     ...(context.config.market.country === 'US' || context.config.purchase.taxBasis === 'tax_exclusive'
       ? [{ name: 'subdivisionCode', anchor: checkoutFieldAnchors.subdivisionCode, label: { label: pl ? 'Stan / region' : 'State' },
           maxLength: 16, pattern: '^[A-Z0-9-]{1,16}$',
-          value: context.config.purchase.taxExclusive?.registeredSubdivisions[0] ?? 'NY',
+          demo: context.config.purchase.taxExclusive?.registeredSubdivisions[0] ?? 'NY',
           required: context.config.market.country === 'US' }]
       : []),
-    { name: 'postalCode', anchor: checkoutFieldAnchors.postalCode, maxLength: context.config.purchase.inputLimits.postalCode, label: 'postalCode', value: context.config.market.country === 'US' ? '10001' : '00-001' },
+    { name: 'postalCode', anchor: checkoutFieldAnchors.postalCode, maxLength: context.config.purchase.inputLimits.postalCode, label: 'postalCode', demo: context.config.market.country === 'US' ? '10001' : '00-001' },
     ...(cart && supportsDiscountCode(cart, context.config)
       && !document.querySelector('[data-openlup-fixture-banner]') ? [{
       name: 'promoCode', label: { label: pl ? 'Kod rabatowy (opcjonalnie)' : 'Discount code (optional)' },
@@ -128,7 +129,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
       ...(controls.has('subdivisionCode') ? { subdivisionCode: value('subdivisionCode') } : {}), postalCode: value('postalCode'), promoCode: value('promoCode') };
   };
   const reviewInput = () => ({ cart: context.getCart(), buyer: buyer() });
-  form.addEventListener('input', () => { void flow.updateReview(reviewInput(), { refresh: false }); });
+  form.addEventListener('input', () => { if (drawn.output.kind === 'result') output.replaceChildren(); void flow.updateReview(reviewInput(), { refresh: false }); });
   form.addEventListener('change', event => {
     if ((event.target as HTMLInputElement).name === 'termsAccepted') {
       flow.setConsent(flow.getSnapshot().review.revision, consent()?.checked === true);
@@ -156,14 +157,14 @@ export function checkoutPage(context: PageContext): HTMLElement {
     if (view.text) shown.push(el('p', {}, text(view.text)));
     const order = view.order;
     if (order?.orderRef !== undefined) {
-      shown.push(el('p', { 'data-order-ref': '' }, order.orderRef));
-      if (order.status !== undefined) shown.push(el('p', {}, order.status));
+      shown.push(el('p', {}, context.t('orderRef'), ': ', el('span', { 'data-order-ref': '' }, order.orderRef)));
+      if (order.status !== undefined) shown.push(el('p', {}, statusText(context, 'order', order.status)));
       const total = order.total;
       if (total) {
         const taxRow = cardTaxRow(context, order.tax);
         if (taxRow) shown.push(taxRow);
-        shown.push(el('p', { 'data-order-total': '' },
-          total.currency === context.config.market.currency ? context.money(total.amountMinor) : formatCardAmount(context, total)));
+        shown.push(el('p', {}, buyerCopy.total[context.locale], ': ', el('span', { 'data-order-total': '' },
+          total.currency === context.config.market.currency ? context.money(total.amountMinor) : formatCardAmount(context, total))));
       }
       // The order's own total comes before the way to pay it.
       if (withLink) shown.push(paymentLink());
@@ -185,7 +186,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
   }
 
   function outputNodes(shown: FormOutput): Node[] {
-    const issues = 'issues' in shown && shown.issues?.length ? [renderValue(shown.issues)] : [];
+    const issues = [issuesView(context, 'issues' in shown ? shown.issues : undefined)].filter(node => node !== null);
     switch (shown.kind) {
       case 'none': return [];
       case 'loading': return [el('p', {}, context.t('loading'))];
@@ -193,7 +194,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
       case 'answer': return [lines(shown.lines, false), ...issues];
       case 'storage_refused':
         return [el('div', { class: 'refusal' }, el('strong', {}, context.t('refusal')), el('code', {}, shown.code), el('p', {}, text(shown.text)))];
-      case 'result': return [el('section', {}, el('h4', {}, context.t('response')), renderValue(shown.details)), ...issues];
+      case 'result': return [successView(context, {}, shown.details), ...issues];
     }
   }
 
@@ -212,7 +213,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
   }
 
   function drawReview(value: ReviewSnapshot): void {
-    if (value.clears !== drawn.clears) { drawn.clears = value.clears; review.clear(); }
+    if (value.clears !== drawn.clears) { drawn.clears = value.clears; if (value.disclosure) review.withdraw(); else review.clear(); }
     if (value.render === drawn.render) return;
     drawn.render = value.render;
     if (value.notice) { review.show({ kind: 'refresh_notice' }); return; }

@@ -12,10 +12,10 @@ import { actionForm, readPanel } from '../client/forms.ts';
 import { button } from '../client/dom.ts';
 import { configuration } from '../client/api.ts';
 import type { PageContext } from '../client/context.ts';
-import { configurations } from '../owned/store.config.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { dispatchAction, pendingBindings } from '../host/bindings.ts';
 
-const config = Object.values(configurations)[0]!;
+const config = selectDemoConfiguration();
 const now = Date.parse('2026-01-01T10:00:00Z');
 const quote = {
   mode: 'subscription' as const, cadenceDays: 28, currency: config.market.currency,
@@ -38,9 +38,11 @@ async function fixture(t: TestContext, { initial = quote, render = true, integra
   class Element extends EventTarget {
     isConnected = true;
     checked = false;
+    className = '';
     name = '';
     value = '';
     hidden = false;
+    disabled = false;
     parentElement: Element | null = null;
     attributes = new Map<string, string>();
     children: Element[] = [];
@@ -54,11 +56,15 @@ async function fixture(t: TestContext, { initial = quote, render = true, integra
     getAttribute(name: string) { return this.attributes.get(name); }
     removeAttribute(name: string) { this.attributes.delete(name); }
     reportValidity() { return true; }
-    control(name: string) { return this.children.flatMap(child => child.children).find(child => child.name === name); }
+    matches() { return this.disabled || this.closest()?.disabled === true; }
+    closest(): Element | null { return this.className === 'lock' ? this : this.parentElement?.closest() ?? null; }
+    contains() { return false; }
+    all(): Element[] { return this.children.flatMap(child => [child, ...child.all()]); }
+    control(name: string) { return this.all().find(child => child.name === name); }
     querySelector(): Element | typeof fallbackConsent;
     querySelector(selector: string): Element | typeof fallbackConsent | null | undefined;
     querySelector(selector?: string) {
-      if (selector === 'button[type="submit"]') return this.children.flatMap(child => child.children).find(child => child.getAttribute('type') === 'submit');
+      if (selector === 'button[type="submit"]') return this.all().find(child => child.getAttribute('type') === 'submit');
       if (selector === '[data-quote-payable]' || selector === 'dl') return null;
       return this.control('termsAccepted') ?? fallbackConsent;
     }
@@ -206,7 +212,7 @@ function headless(t: TestContext, overrides: Partial<Parameters<typeof createChe
     currency: config.market.currency, bindCheckoutScope: true, requireDisclosure: false, revalidateOneTime: false,
     disclosure, isQuote: isOfferQuoteView, isActive: () => true,
     validate: input => new Promise(resolve => requests.push({ input, resolve })),
-    render: view => { views.push(view); }, onStateChange: state => { states.push(state); }, onClear() {},
+    render: view => { views.push(view); }, onStateChange: state => { states.push(state); }, onClear() {}, onWithdraw() {},
     ...overrides,
   });
   const reply = (index: number, value: unknown) => requests[index]!.resolve({ ok: true, value });
@@ -229,6 +235,36 @@ function headless(t: TestContext, overrides: Partial<Parameters<typeof createChe
 }
 
 const input = { email: '  buyer@example.test ', termsAccepted: true, locale: config.market.defaultLocale };
+
+test('an edit withdraws prior consent but keeps a tick given while the unchanged terms are still shown', async t => {
+  const { review, reply, present, accept, states } = headless(t);
+  const loaded = review.refresh(input);
+  reply(0, quote);
+  assert.equal(await loaded, true);
+  const revision = accept();
+  const edited = review.refresh({ ...input, city: 'Other City' });
+  assert.equal(states.at(-1)?.consentChecked, false);
+  review.setConsent(revision, true);
+  reply(1, equal);
+  assert.equal(await edited, true);
+  assert.equal(present(), revision);
+  assert.equal(states.at(-1)?.consentChecked, true);
+  assert.equal(states.at(-1)?.quoteRendered, true);
+});
+
+test('a tick given during an edit does not survive terms that changed', async t => {
+  const { review, reply, ready, present, states } = headless(t);
+  const loaded = review.refresh(input);
+  reply(0, quote);
+  assert.equal(await loaded, true);
+  const revision = present();
+  const edited = review.refresh({ ...input, city: 'Other City' });
+  review.setConsent(revision, true);
+  reply(1, { ...quote, secondTotalMinor: 100 });
+  assert.equal(await edited, true);
+  assert.notEqual(ready().revision, revision);
+  assert.equal(states.at(-1)?.consentChecked, false);
+});
 
 test('a change to regular terms alone invalidates consent and an incomplete or inconsistent notice cannot be accepted', async t => {
   const { review, reply, disclosure, accept, states, views } = headless(t, { requireDisclosure: true });
@@ -383,7 +419,7 @@ for (const [label, value] of [
   ['line amounts', { ...equal, lines: [{ ...equal.lines[0]!, unitMinor: 101, lineMinor: 101 }], subtotalMinor: 101, discountMinor: 11 }],
   ['mode', { ...equal, mode: 'one_time' }],
   ['cadence', { ...equal, cadenceDays: 56 }],
-  ['tax basis', { ...equal, taxIncluded: false }],
+  ['tax basis', { ...equal, taxIncluded: false, taxMinor: 0 }],
   ['tax amount', { ...equal, taxMinor: 1 }],
   ['scope', { ...equal, checkoutScope: 'new-scope' }],
   ['second total', { ...equal, secondTotalMinor: 94 }],
@@ -723,9 +759,48 @@ test('configuration() attaches a default AbortSignal timeout and composes caller
 test('main.ts wraps route rendering and startup failures in an actionable error fallback', async () => {
   const mainSource = await readFile(new URL('../client/main.ts', import.meta.url), 'utf8');
   const boundary = mainSource.slice(mainSource.indexOf('let content: HTMLElement;'), mainSource.indexOf("const main = el('main'"));
-  assert.match(boundary, /^let content: HTMLElement;\s*try\s*\{\s*content = pages\[route\.key\]\(context\);/);
+  assert.match(boundary, /^let content: HTMLElement;\s*try\s*\{\s*content = required && sale && !catalogueSettled \? el\('p', \{ role: 'status' \}, context\.t\('loading'\)\) : pages\[route\.key\]\(context\);/);
   assert.match(boundary, /if \(\['invoices', 'classicEdit', 'sizedEdit'\]\.includes\(route\.key\)\) \{\s*context\.onDispose\(watchAccountSession\(\(\) => content\.isConnected\)\);\s*\}\s*\}\s*catch/);
   assert.match(boundary, /catch\s*\{[\s\S]*content = renderErrorFallback\(locale,\s*'starter_render_failed', routes\.home\[locale\]\);\s*\}\s*$/);
   assert.match(mainSource, /renderErrorFallback\(locale,\s*'starter_configuration_unavailable'/);
   assert.match(mainSource, /location\.reload\(\)/);
+});
+
+const waitingOneTime = { ...oneTime, taxIncluded: false };
+const waitingSubscription = { ...quote, taxIncluded: false, renewalSchedule: { version: 1, revision: 'a'.repeat(64), changesAfterSecond: false,
+  nextTotalMinor: 95, regularTotalMinor: 95, nextShippingMinor: 0, regularShippingMinor: 0, regularCadenceDays: 28 } };
+for (const [label, waiting] of [['one-time', waitingOneTime], ['subscription with a schedule and no notice yet', waitingSubscription]] as const)
+  test(`${label}: separate tax that waits for the address is an estimate until the tax is known`, async t => {
+    const { review, reply, views, states, requests, disclosure } = headless(t);
+    const empty = review.refresh(input);
+    reply(0, waiting);
+    assert.equal(await empty, false);
+    assert.equal(views.at(-1)?.kind, 'estimate');
+    assert.equal(states.at(-1)?.quoteRendered, false);
+    // It is no reviewed total: an order is not prepared from it.
+    assert.equal(await review.prepare(input, waiting.mode as 'one_time' | 'subscription'), null);
+    assert.equal(requests.length, 1);
+    // The same cart, now with an address: tax is added to the payable total.
+    const taxed = { ...waiting, taxMinor: 5, totalMinor: 95, expectedTotal: { ...waiting.expectedTotal, amountMinor: 95 } };
+    const { disclosureVersion, renderedDisclosure } = buildRoscaDisclosure({ ...disclosure, quote: waiting.mode === 'subscription' ? taxed as never : quote });
+    const addressed = review.refresh({ ...input, subdivisionCode: 'NY' });
+    reply(1, waiting.mode === 'subscription' ? { ...taxed, renewalNotice: { disclosureVersion, renderedDisclosure } } : taxed);
+    assert.equal(await addressed, true);
+    assert.equal(views.at(-1)?.kind, 'ready');
+  });
+
+test('version 2 without an acceptance yet is an estimate, and ready with the same selection once the tax is known', async t => {
+  const { review, reply, views } = headless(t);
+  const sku = config.offer.products[0]!.sku;
+  const cart = { schemaVersion: 2, configuration: config.id, lines: [{ lineKey: 'line-1', sku, quantity: 1, mode: 'one_time' }] };
+  const waiting = { ...oneTime, taxIncluded: false, purchaseSelection: cart, quoteAcceptance: null,
+    lines: [{ ...oneTime.lines[0]!, lineKey: 'line-1', mode: 'one_time' }] };
+  const empty = review.refresh({ ...input, cart });
+  reply(0, waiting);
+  assert.equal(await empty, false);
+  assert.equal(views.at(-1)?.kind, 'estimate');
+  const addressed = review.refresh({ ...input, cart, subdivisionCode: 'NY' });
+  reply(1, { ...waiting, taxMinor: 5, totalMinor: 95, expectedTotal: { ...waiting.expectedTotal, amountMinor: 95 }, quoteAcceptance: 'us-order-v1.' + 'a'.repeat(64) });
+  assert.equal(await addressed, true);
+  assert.equal(views.at(-1)?.kind, 'ready');
 });

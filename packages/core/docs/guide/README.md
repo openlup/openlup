@@ -3,13 +3,26 @@
 OpenLup is the open-source AI commerce engine: your coding agent builds the
 store in your own code, buying agents get honest terms, and subscriptions run
 themselves. Protocol adapters for buying agents are planned, not shipped; see the
-[roadmap](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/ROADMAP.md). It is subscription-first commerce for direct-to-consumer brands that
+[roadmap](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/ROADMAP.md). It is subscription-first commerce for direct-to-consumer brands that
 sell physical products. This guide explains how to install,
 compose, extend, operate and upgrade the `@openlup/*` packages.
 
+## Build a new store
+
+Do not assemble the store from the packages. This command creates a working
+store with shop, guest checkout, subscriptions, customer panel and operator
+panel:
+
+```sh
+npx @openlup/platform create my-store
+```
+
+Then [customize the starter store](how-to/build/customize-the-starter.md). The
+pages on composing single services are for an application that already exists.
+
 **Status: stable 1.x.** Read the [API stability policy](reference/stability.md#public-api),
 [generated subpath classifications](reference/maturity.md) and
-[installation support boundary](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/.github/INSTALL_SUPPORT_POLICY.md).
+[installation support boundary](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/.github/INSTALL_SUPPORT_POLICY.md).
 Pin exact versions and upgrade all `@openlup/*` packages together.
 
 ## Instructions for agents
@@ -146,4 +159,4 @@ Pin exact versions and upgrade all `@openlup/*` packages together.
   URLs too.
 
 How to change OpenLup itself is in
-[CONTRIBUTING.md](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/CONTRIBUTING.md).
+[CONTRIBUTING.md](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/CONTRIBUTING.md).

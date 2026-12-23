@@ -20,9 +20,29 @@ starting another request. API callers must retain the original Idempotency-Key.
 Reusing it with different input fails. The history shows up to 100 requests,
 pending first. Staff can look up an older reference directly.
 
+## Help with one unpaid renewal
+
+In **Dunning & Failed Renewals**, select **Open payment case** on the
+unpaid renewal. Check the subscription, order and amount. Opening the case
+requires an active communications roster entry as well as admin access.
+If the case cannot open, check access in Diagnostics and refresh. If the
+case has disappeared, verify payment on the order.
+
+Choose **Queue recovery link** when offered. This queues a private notice.
+The buyer decides whether to request a retry. Verify delivery and payment
+separately. After a lost reply, reopen the case. If a link already exists,
+check delivery before taking further action. Manual net renewals and
+unresolved payments require separate review.
+
 ## Review a request
 
-Sign in as an admin. Open Privacy. The queue shows 100 requests at a time,
+Sign in as an admin. For a shipment date, open **Customers**, find the
+buyer and choose **Shipment date requests** on the matching subscription.
+Only requests for that agreement's current cycle appear. Suggesting a date
+records a handoff. The buyer must review and confirm the change in the
+account. If the cycle changed, ask the buyer to review the current shipment.
+
+For the full queue open Privacy. The queue shows 100 requests at a time,
 pending first and then newest first. Select **Load more** for the next page.
 Search by reference to open one request. Check the original
 document or order in the authorized system. Use a verified contact channel

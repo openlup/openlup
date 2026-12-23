@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 /** An isolated, installed starter. Fixture connections travel on stdin only. */
 export function runPurchaseProof({ consumer, ...fixture }: {
   consumer: string; ownerUrl: string; runtimeUrl: string; scenarioHelper: string;
-  checkpoint?: boolean; restoredAt?: number;
+  alignment?: boolean; checkpoint?: boolean; restoredAt?: number;
   promotion?: { units: number; days: number; today: number; second: number; regular: number };
 }) {
   execFileSync(process.execPath, ['--input-type=module', '-', '--configuration', 'supplements'], {
@@ -95,10 +95,10 @@ async function review(email) {
   assert.equal(reviewed.shippingMinor, 0);
   if (!fixture.promotion) assert.equal(reviewed.renewalSchedule.nextTotalMinor, reviewed.lines[0].unitMinor + 640);
   const accepted = { ...input, ...reviewed.renewalNotice, quoteAcceptance: reviewed.quoteAcceptance, expectedTotal: reviewed.expectedTotal };
-  return { reviewed, accepted };
+  return { input, reviewed, accepted };
 }
 // Interrupt after committing the physical reservations, before declaring or dispatching anything.
-async function resumeHolds(state) {
+async function resumeHolds(state, afterHold) {
   const email = 'mixed-holds-' + state + '@example.test';
   const { accepted } = await review(email);
   const key = randomUUID();
@@ -122,6 +122,7 @@ async function resumeHolds(state) {
   if (state === 'expired') await stock.expireReservations({ now: expires_at.toISOString() });
   if (state === 'released') await stock.releaseReservation({ idempotencyKey: randomUUID(), reservationId: reservation, reason: 'cancelled', now: new Date().toISOString() });
   if (state === 'held') {
+    await afterHold?.();
     const calls = [];
     const paymentRail = {
       provider: 'fixture', mode: 'test', adapter: { capabilities: { unattended: 'supported', readback: 'supported' }, readbackPort: {} },
@@ -411,6 +412,114 @@ async function checkPages(orderRef) {
   } finally { await db.query('ROLLBACK'); db.release(); }
 }
 
+async function alignmentAdmission() {
+  const effects = async () => (await owner.query(
+    'SELECT (SELECT count(*)::int FROM public.commerce_orders) AS orders, ' +
+    '(SELECT count(*)::int FROM public.commerce_order_draft_receipts) AS receipts, ' +
+    '(SELECT count(*)::int FROM public.commerce_settlement_intents) AS intents, ' +
+    '(SELECT count(*)::int FROM public.subscription_activations) AS declarations, ' +
+    '(SELECT count(*)::int FROM public.fulfillment_inventory_reservations) AS holds')).rows[0];
+  const operator = await owner.connect();
+  const set = mode => operator.query('SELECT public.subscription_delivery_alignment_set_mode($1)', [mode]);
+  const query = pg.Client.prototype.query;
+  let reads = 0, attempt, draft, beforeCommit;
+  // Pause real PostgreSQL traffic only inside this isolated host process. Keep every statement intact.
+  pg.Client.prototype.query = function (sql, ...args) {
+    if (this.user === 'starter_runtime' && typeof sql === 'string') {
+      if (sql.includes('subscription_delivery_alignment_')) reads++;
+      if (attempt && sql.includes('commerce_record_checkout_attempt')) {
+        const change = attempt;
+        attempt = undefined;
+        return change().then(() => query.call(this, sql, ...args));
+      }
+      if (sql.includes('catalog_admission_attach_legacy_submit')) draft = this;
+      if (draft === this && sql === 'COMMIT' && beforeCommit) {
+        const check = beforeCommit;
+        beforeCommit = undefined;
+        return check(this.processID).then(() => query.call(this, sql, ...args));
+      }
+    }
+    return query.call(this, sql, ...args);
+  };
+  try {
+    assert.equal((await runtime.query('SELECT current_user')).rows[0].current_user, 'starter_runtime');
+    assert.equal((await operator.query('SELECT public.subscription_delivery_alignment_get_mode() AS mode')).rows[0].mode, 'off');
+    const modes = products => products.map(({ sku, permittedPurchaseModes }) => [sku, permittedPurchaseModes]);
+    const catalogue = async () => modes((await exchange('storefront.catalogue', {})).products);
+    const original = modes(config.offer.products);
+    const singles = original.filter(([, modes]) => modes.includes('one_time')).map(([sku]) => [sku, ['one_time']]);
+    assert.notDeepEqual(singles, original);
+    assert.deepEqual(await catalogue(), original);
+    const { input, accepted } = await review('alignment@example.test');
+    assert.equal(reads, 0);
+    config.purchase.deliveryAlignment = 'auto_align';
+    assert.deepEqual(await catalogue(), singles);
+    assert.equal(reads, 1);
+    assert.deepEqual(modes((await (await fetch(base + '/api/config')).json()).config.offer.products), original);
+    assert.equal(reads, 1);
+    const initial = await effects();
+    const key = randomUUID();
+    await set('auto_align');
+    assert.deepEqual(await catalogue(), original);
+    attempt = () => set('protect');
+    const raced = await reply('checkout.create', accepted, key);
+    assert.equal(attempt, undefined);
+    assert.equal(raced.code, 'purchase_mode_unavailable');
+    assert.ok(draft, 'the mode change must roll back a real draft');
+    assert.deepEqual(await catalogue(), singles);
+    assert.deepEqual(await effects(), initial);
+    assert.equal((await reply('offer.validate', input)).code, 'purchase_mode_unavailable');
+    attempt = () => { throw new Error('an early refusal must precede attempt admission'); };
+    assert.equal((await reply('checkout.create', accepted, key)).code, 'purchase_mode_unavailable');
+    assert.ok(attempt);
+    attempt = undefined;
+    const single = { ...input, cart: { schemaVersion: 1, configuration: config.id,
+      mode: 'subscription', cadenceDays: 28, lines: [{ sku: 'ASTER-DAWN-60', quantity: 1 }] } };
+    await set('off');
+    assert.equal((await reply('offer.validate', single)).code, 'purchase_mode_unavailable');
+    await set('auto_align');
+    const quote = await exchange('offer.validate', single);
+    attempt = () => operator.query('DELETE FROM public.subscription_delivery_alignment_control WHERE singleton');
+    assert.equal((await reply('checkout.create', { ...single, ...quote.renewalNotice,
+      quoteAcceptance: quote.quoteAcceptance, expectedTotal: quote.expectedTotal })).code, 'purchase_mode_unavailable');
+    assert.equal(attempt, undefined);
+    assert.deepEqual(await effects(), initial);
+    await operator.query("INSERT INTO public.subscription_delivery_alignment_control (singleton, mode) VALUES (true, 'auto_align')");
+
+    // The operator must be blocked by the same runtime backend before it sends COMMIT.
+    let pending, blocked = false;
+    beforeCommit = async pid => {
+      pending = set('shadow');
+      const until = Date.now() + 2000;
+      do {
+        const { rows } = await owner.query('SELECT $1::int = ANY(pg_blocking_pids($2)) AS blocked', [pid, operator.processID]);
+        blocked = rows[0].blocked;
+        if (!blocked) await new Promise(resolve => setTimeout(resolve, 10));
+      } while (!blocked && Date.now() < until);
+    };
+    const purchase = await exchange('checkout.create', accepted, key);
+    await pending;
+    assert.equal(blocked, true);
+    assert.equal((await operator.query('SELECT public.subscription_delivery_alignment_get_mode() AS mode')).rows[0].mode, 'shadow');
+    const purchased = await effects();
+    assert.deepEqual(purchased, { orders: 1, receipts: 1, intents: 1, declarations: 1, holds: 3 });
+    reads = 0;
+    assert.equal((await exchange('checkout.create', accepted, key)).orderRef, purchase.orderRef);
+    assert.equal((await exchange('checkout.continuation', { action: 'resume', locale: 'en' }, key)).orderRef, purchase.orderRef);
+    assert.deepEqual(await effects(), purchased);
+    const once = { ...single, email: 'once@example.test', cart: { ...single.cart, mode: 'one_time', cadenceDays: null } };
+    const oneQuote = await exchange('offer.validate', once);
+    await exchange('checkout.create', { ...once, quoteAcceptance: oneQuote.quoteAcceptance, expectedTotal: oneQuote.expectedTotal });
+    assert.equal(reads, 0);
+    assert.equal((await effects()).orders, 2);
+    await set('auto_align');
+    await resumeHolds('held', () => set('off'));
+  } finally {
+    pg.Client.prototype.query = query;
+    operator.release();
+  }
+}
+
 async function proveRecovery() {
   const { orderRef, read, amount } = await capture('mixed-restart@example.test');
   const findGap = async configuration => (await repairCommand(null, 0, configuration)).gaps.find(row => row.orderRef === orderRef);
@@ -522,7 +631,8 @@ try {
     const { orderRef, token } = await exchange('checkout.create', accepted);
     assert.equal((await exchange('payment.simulate', { orderRef, token, outcome: 'captured' })).status, 'paid');
     console.info(JSON.stringify({ loginMs, saleMs: Date.now() - fixture.restoredAt }));
-  } else if (fixture.promotion) await provePromotion(fixture.promotion);
+  } else if (fixture.alignment) await alignmentAdmission();
+  else if (fixture.promotion) await provePromotion(fixture.promotion);
   else await proveRecovery();
 } finally {
   server.close();

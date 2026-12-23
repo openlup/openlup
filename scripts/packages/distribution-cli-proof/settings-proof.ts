@@ -30,6 +30,7 @@ export function proveSettingsDiscovery(app: string, execute = (command: string, 
   for (const key of [
     ...(existsSync(join(app, "installation/account-cart.ts")) && /['"]offer\.savedCartDays['"]\s*:/u.test(settingsHostSource)
       ? ["offer.savedCartDays"] : []),
+    ...(/['"]purchase\.deliveryAlignment['"]\s*:/u.test(settingsHostSource) ? ["purchase.deliveryAlignment"] : []),
     "offer.freeShippingFromMinor", "offer.subscriptionDiscountBps", "purchase.reservationMinutes",
     "subscriptionCreation.editWindowHours", "subscriptionOffers.deliveryCycles", "subscriptions.lifecycleNoticeRetryBudget",
   ]) {

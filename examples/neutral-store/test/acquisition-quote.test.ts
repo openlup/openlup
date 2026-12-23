@@ -14,7 +14,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { canonicalCatalogDraftJson, type NeutralSkuEnvelopeV1 } from '@openlup/platform/catalog';
 import { documentDigest, editorDocuments, verifySizedProductDocument, type MixedProductRead } from '../host/editor-catalogue.ts';
 import { configurations } from '../owned/store.config.ts';
+import { demoConfigurations, selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
+import { offerCapabilities } from '../host/offer-capabilities.ts';
+import { demoBundlePromotion } from '../shared/quote-config.ts';
 import { composePurchaseCapabilities } from '../host/purchase-composition.ts';
 import { fixtureActions } from '../host/fixture-actions.ts';
 import { fixtureQuote } from '../host/fixture-quote.ts';
@@ -30,8 +33,9 @@ import { isPolish } from '../shared/locales.ts';
 import { createCheckoutReview } from '../shared/checkout-review.ts';
 import { checkoutQuoteReview, managedOperations } from '../shared/operation-types.ts';
 import { range } from '../shared/policy.ts';
+import { admitsLine } from '../shared/subscription-offer.ts';
 
-const original = Object.values(configurations)[0]!;
+const original = selectDemoConfiguration();
 // The native PostgreSQL tests check the privacy delay. These fixtures assert outcomes and effects.
 const config = { ...original, purchase: { ...original.purchase, responseFloorMs: 0 } };
 const cart = { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays,
@@ -64,12 +68,27 @@ test('quote failures preserve exact public reasons without exposing arbitrary de
 });
 
 test('mixed-store preview preserves one-time quotes and explains the missing subscription binding', async () => {
-  for (const config of Object.values(configurations)) {
+  for (const config of [...Object.values(demoConfigurations), ...Object.values(configurations)]) {
+    const { classic } = config.subscriptionOffers;
+    const units = Math.max(config.offer.minUnits, classic.checkoutMinimumBaseUnits ?? classic.minimumBaseUnits);
+    const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('one_time'));
+    const recurring = config.offer.products.find(item => item.permittedPurchaseModes.includes('subscription')
+      && admitsLine(classic, item.sku, config.offer.defaultCadenceDays, units));
+    // An owner can sell in one mode only; the demo stores sell in both.
+    if (!product || !recurring) continue;
     const selected = { ...cart,configuration: config.id,cadenceDays: config.offer.defaultCadenceDays,
-      lines: [{ sku: config.offer.products[0]!.sku,quantity: config.offer.minUnits }] };
-    const oneTime = await dispatchAction(pendingBindings(), 'offer.validate', { cart: { ...selected,mode: 'one_time',cadenceDays: null } }, { ...context,config });
+      lines: [{ sku: recurring.sku,quantity: units }] };
+    const once = { ...selected, mode: 'one_time', cadenceDays: null, lines: [{ sku: product.sku, quantity: config.offer.minUnits }] };
+    const oneTime = await dispatchAction(pendingBindings(), 'offer.validate', { cart: once }, { ...context, config });
+    const missing = offerCapabilities(config, { cart: once, payment: 'missing' });
+    assert.equal(missing.quote.eligibility, 'eligible');
+    assert.equal(missing.purchase.missingBinding, 'paymentChannel');
+    assert.equal(missing.purchase.eligibility, 'blocked');
     assert.ok(oneTime.ok); assert.ok(isOfferQuoteView(oneTime.value));
-    assert.equal(oneTime.value.lines[0]!.unitMinor, config.offer.products[0]!.unitPrice.amountMinor);
+    assert.deepEqual(await dispatchAction(pendingBindings(), 'checkout.create',
+      { ...payload, cart: once, configuration: config.id, termsRevision: config.legal.revision },
+      { ...context, config }), { ok: false, code: 'host_binding_required' });
+    assert.equal(oneTime.value.lines[0]!.unitMinor, product.unitPrice.amountMinor);
     assert.deepEqual(await dispatchAction(pendingBindings(), 'offer.validate',
       { cart: selected,acquisitionCapability: ACQUISITION_TERMS_CAPABILITY }, { ...context,config }), { ok: false,code: 'host_binding_required' });
   }
@@ -86,6 +105,9 @@ for (const capability of [undefined, 'wrong-protocol']) {
     const db = { query, async connect() { return { query, release() {} }; } } as unknown as Pool;
     const quotes = createNativeQuoteService(db, unavailable);
     const input = { ...payload, ...(capability ? { acquisitionCapability: capability } : {}) };
+    const predicted = offerCapabilities(config, { cart, acquisitionCapability: capability, payment: 'provider' });
+    assert.equal(predicted.quote.reason, 'acquisition_terms_capability_required');
+    assert.equal(predicted.purchase.eligibility, 'blocked');
     await assert.rejects(quotes.quote(input,context), (error: unknown) => error instanceof AcquisitionTermsError
       && error.reason === 'acquisition_terms_capability_required');
     const contacts = { ensureContactClient: async () => { effects++; throw new Error('contact must not run'); } };
@@ -579,7 +601,7 @@ function freshQuoteFixture(
   const listId = '00000000-0000-4000-8000-000000000004', priceId = '00000000-0000-4000-8000-000000000005';
   const actor = { ...context.actor, customerRef: clientId, principalRef: '00000000-0000-4000-8000-000000000001', requesterKey: 'b'.repeat(64) };
   const validFrom = '2000-01-01T00:00:00Z';
-  let price = 1000, signed = false, paidSubscriptions = 0, catalogueReads = 0, policies: Record<string, unknown>[] = [];
+  let price = 1000, active: PromotionRow | undefined, paidSubscriptions = 0, catalogueReads = 0, policies: Record<string, unknown>[] = [];
   const query = async (sql: string, values: unknown[] = []) => {
     if (sql.includes('SELECT email')) return { rows: [{ email: payload.email }] };
     if (/pg_advisory|commerce_order_draft_receipts/u.test(sql)) return { rows: [] };
@@ -610,9 +632,9 @@ function freshQuoteFixture(
       unit_price_minor: price, amount_kind: 'gross', valid_from: validFrom, valid_to: null,
     }] };
     if (sql.startsWith('SELECT d.definition,d.active')) return { rows: [] };
-    if (sql.includes('commerce_promotion_schedule_managed')) return { rows: signed
-      ? [{ promotion_id: row().id, definition: row(), active: true, managed: null }] : [] };
-    if (sql.includes('commerce_promotion_active_definitions')) return { rows: [{ result: signed ? [row()] : [] }] };
+    if (sql.includes('commerce_promotion_schedule_managed')) return { rows: active
+      ? [{ promotion_id: active.id, definition: active, active: true, managed: null }] : [] };
+    if (sql.includes('commerce_promotion_active_definitions')) return { rows: [{ result: active ? [active] : [] }] };
     if (sql.includes('commerce_promotion_paid_order_counts')) return { rows: [{ result: { oneTime: 0, subscription: paidSubscriptions } }] };
     if (sql.includes('commerce_promotion_redemption_counts')) return { rows: [] };
     return onQuery(sql, values);
@@ -620,7 +642,8 @@ function freshQuoteFixture(
   const db = { query, async connect() { return { query, release() {} }; } } as unknown as Pool;
   return { db, actor, clientId, orderId, validFrom, listId, reads: () => catalogueReads,
     setPolicies(rows: Record<string, unknown>[]) { policies = rows; },
-    reprice(amount: number) { price = amount; }, enableSignedTerms(paid = 0) { signed = true; paidSubscriptions = paid; } };
+    reprice(amount: number) { price = amount; }, enableSignedTerms(paid = 0) { active = row(); paidSubscriptions = paid; },
+    setCoupon(promotion: PromotionRow) { active = promotion; } };
 }
 
 async function tenPercentPolicy(listId: string) {
@@ -674,7 +697,7 @@ for (const returning of [false, true]) {
       disclosure: { locale, legalRevision: owned.legal.revision, cancelPath: routes.account[locale] + '#subscriptions',
         money: minor => intl.format(minor / 100) },
       validate: async input => ({ ok: true, value: managedOperations['offer.validate'].wire.parse(quotes.public(await quotes.quote(input, scope))) }),
-      isQuote: isOfferQuoteView, isActive: () => true, onClear() {}, onStateChange() {},
+      isQuote: isOfferQuoteView, isActive: () => true, onClear() {}, onWithdraw() {}, onStateChange() {},
       render(view) { if (view.kind === 'ready') revision = view.revision; },
     });
     t.after(() => review.dispose());
@@ -825,12 +848,46 @@ test('native bundle acceptance binds the revision and the physical allocations a
     assert.fail('unexpected checkout query');
   });
   reprice(3900);
-  const quotes = createNativeQuoteService(db, unavailable, { current: 'fixture-only-acceptance-key-00000000000000' });
+  const keyring = { current: 'fixture-only-acceptance-key-00000000000000' };
+  const quotes = createNativeQuoteService(db, unavailable, keyring);
   const actor = { ...context, config: owned };
   const selection = { schemaVersion: 2 as const, configuration: owned.id,
     lines: [{ lineKey: 'pair', mode: 'one_time' as const, bundle: { code: card.code }, quantity: 2 }] };
   const input = { cart: selection };
   const quote = () => quotes.quote(input, actor);
+  const boxAndExtra = { ...selection, lines: [{ ...selection.lines[0]!, quantity: 1 },
+    { lineKey: 'extra', sku, mode: 'one_time' as const, quantity: 1 }] };
+  const predicted = offerCapabilities(owned, { cart: boxAndExtra, payment: 'sandbox' });
+  assert.equal(predicted.quote.eligibility, 'eligible');
+  assert.equal(predicted.purchase.runtime, 'unknown');
+  const boxed = await quotes.quote({ cart: boxAndExtra }, actor);
+  assert.ok(checkQuoteResponseParity(quotes.public(boxed), boxAndExtra).ok);
+  assert.deepEqual(boxed.projection.lines.map(line => line.bundleLineKey ?? line.lineKey), ['pair', 'pair', 'extra']);
+  assert.equal(boxed.projection.renewalSchedule, undefined);
+  // The local quote is real, but a fresh external order is still unsupported.
+  const external = offerCapabilities(owned, { cart: boxAndExtra, payment: 'provider' });
+  assert.equal(external.quote.reason, 'v2_sandbox_only');
+  assert.equal(external.purchase.eligibility, 'blocked');
+  const net = structuredClone(owned);
+  Object.assign(net.market, { country: 'US', currency: 'USD' });
+  Object.assign(net.purchase, { taxBasis: 'tax_exclusive', taxExclusive: { mode: 'test' } });
+  const excluded = offerCapabilities(net, { cart: boxAndExtra, payment: 'provider' });
+  assert.equal(excluded.quote.reason, 'exclusive_tax');
+  assert.equal(excluded.purchase.reason, 'exclusive_tax');
+  let admissions = 0;
+  const actions = composePurchaseCapabilities(db, {} as never, async () => { admissions++; return { allowed: false }; },
+    {} as never, { predecessors: unavailable, keyring, channelKey: 'card_gateway', sandboxWrites: false });
+  const externalHost = { ...pendingBindings(), actions, sandboxPayments: false };
+  const fresh = { ...payload, cart: boxAndExtra, expectedTotal: quotes.public(boxed).expectedTotal, quoteAcceptance: boxed.token };
+  const refused = { ok: false, code: 'purchase_mode_unavailable' };
+  assert.deepEqual(await dispatchAction(externalHost, 'offer.validate', { cart: boxAndExtra }, actor), refused);
+  assert.deepEqual(await dispatchAction(externalHost, 'checkout.create', fresh, actor), refused);
+  assert.equal(admissions, 0);
+
+  const coupon = { cart: boxAndExtra, promoCodes: ['SAVE'] };
+  assert.equal(offerCapabilities(owned, { ...coupon, payment: 'sandbox' }).purchase.reason, 'starter_promotion_codes_unsupported');
+  await assert.rejects(quotes.quote(coupon, actor), /starter_promotion_codes_unsupported/);
+
   const first = await quote();
   assert.ok(checkQuoteResponseParity(quotes.public(first), selection).ok);
   assert.deepEqual(first.projection.lines.map(line => line.unitMinor), [3900,3899,3900,3899]);
@@ -902,6 +959,68 @@ test('fixture and native subscription quotes refuse a subtotal below the minimum
   assert.deepEqual(fixture.value.expectedTotal, native.snapshot.quote.totalGross);
   assert.equal(fixture.value.discountMinor, 0);
   assert.equal(fixture.value.discountMinor, native.projection.discountMinor);
+});
+
+test('one-time coupon review survives V2 scheduling limits but refuses stale, recurring and net submissions before payment', async () => {
+  const { db, actor, setCoupon, reprice } = freshQuoteFixture();
+  const owned = structuredClone(config);
+  owned.offer.purchaseSelectionVersion = 2;
+  const scope = { ...context, actor, config: owned };
+  const once = { ...cart, mode: 'one_time', cadenceDays: null };
+  const promoCodes = ['SAVE'];
+  setCoupon({ ...demoBundlePromotion(config.id, config.market.country), id: 'existing-code', trigger_type: 'coupon_code',
+    code: 'SAVE', eligibility: {}, stacking_rule: 'exclusive', redemption_limit_global: 8 });
+  const keyring = { current: 'fixture-only-acceptance-key-00000000000000' };
+  let admitted = 0;
+  const actions = composePurchaseCapabilities(db, {} as never, async () => { admitted++; return { allowed: false }; },
+    {} as never, { predecessors: unavailable, keyring });
+  const offered = offerCapabilities(owned, { cart: once, payment: 'provider', promoCodes });
+  assert.equal(offered.operatorEdit.reason, 'v2_scheduling_unavailable');
+  assert.equal(offered.quote.eligibility, 'eligible');
+  assert.equal(offered.purchase.eligibility, 'eligible');
+  assert.equal(offered.purchase.runtime, 'unknown');
+  const input = { ...payload, cart: once, promoCodes };
+  const quotes = createNativeQuoteService(db, unavailable, keyring);
+  const review = quotes.public(await quotes.quote(input, scope));
+  assert.equal(review.discountMinor, 50);
+  assert.ok(review.quoteAcceptance);
+  const accepted = { ...input, expectedTotal: review.expectedTotal, quoteAcceptance: review.quoteAcceptance };
+  const submit = actions['checkout.create']!;
+  reprice(1250);
+  assert.deepEqual(await submit(accepted, scope), { ok: false, code: 'starter_quote_refresh_required' });
+  reprice(1000);
+  const us = structuredClone(owned);
+  us.purchase.taxBasis = 'tax_exclusive';
+  Object.assign(us.market, { country: 'US', currency: 'USD' });
+  us.quote.acquisition.enabled = true;
+  const subscription = { cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY };
+  // Hold cadence constant to isolate the net welcome-terms refusal across owned markets.
+  const { set } = await import('../shared/subscription-offer.ts');
+  const plan = us.subscriptionOffers.classic;
+  plan.days = set(28);
+  plan.defaultDays = 28;
+  plan.bySku = { [cart.lines[0]!.sku]: [{ days: plan.days, quantities: set(1) }] };
+  Object.assign(us.offer, { cadenceDays: [28], defaultCadenceDays: 28 });
+  const usAddress = { country: 'US', subdivisionCode: 'NY' };
+  const bindings = { ...pendingBindings(), actions };
+  for (const [profile, proposal, code] of [
+    [owned, { ...subscription, promoCodes }, 'starter_promotion_codes_unsupported'],
+    [us, { cart: once, promoCodes }, 'starter_promotion_codes_unsupported'],
+    [us, { ...subscription, cart: { ...cart, cadenceDays: 28 } }, 'subscription_intro_or_trial_unsupported'],
+  ] as const) {
+    const blocked = offerCapabilities(profile, { ...proposal, payment: 'provider' });
+    assert.equal(blocked.quote.reason, code);
+    assert.equal(blocked.purchase.eligibility, 'blocked');
+    const refusal = { ok: false, code };
+    const call = { ...scope, config: profile };
+    const invalid = { ...payload, ...proposal, expectedTotal: review.expectedTotal, ...(profile === us && usAddress) };
+    assert.deepEqual(await dispatchAction(bindings, 'offer.validate', proposal, call), refusal);
+    assert.deepEqual(await dispatchAction(bindings, 'checkout.create', invalid, call), refusal);
+  }
+  assert.equal(admitted, 0);
+  // Stop a matching review at the first gate after quote verification, before any order or payment.
+  assert.deepEqual(await submit(accepted, scope), { ok: false, code: 'starter_attempt_limited' });
+  assert.equal(admitted, 1);
 });
 
 test('fresh checkout enforces total shape, signed-verifier precedence and exact money', async t => {
@@ -1093,7 +1212,7 @@ function exactCatalogRefusal(refusal: { code: string; path?: string; fix?: strin
 }
 
 function documentFixture() {
-  const config = Object.values(configurations)[0]!;
+  const config = selectDemoConfiguration();
   const { id: revisionId, document: gramDocument } = editorDocuments(config)[0]!;
   const gram = gramDocument.variants[0]!;
   const sibling = { ...gram, skuId: 'f0000000-0000-4000-8000-000000000001', sku: 'LIQUID',
@@ -1428,7 +1547,7 @@ test('guest one_time quotes resolve canonical eligibility and promotion limit ex
 test('native version cards admit one active code, preserve each eligible mode and replay without a live card', async t => {
   const { resolveBundleCards, matchesAdmittedBox } = await import('../host/bundle-cards.ts');
   const { resolveCheckoutBundles } = await import('@openlup/platform/catalog');
-  const { bundleCards, bundleSlots, addBundle } = await import('../shared/cart-draft.ts');
+  const { bundleCards, saleBundleCards, bundleSlots, addBundle } = await import('../shared/cart-draft.ts');
   const owned = structuredClone(config), sku = cart.lines[0]!.sku;
   const fixed = { code: 'PAIR', title: { en: 'Pair', pl: 'Para' }, permittedPurchaseModes: ['one_time'] as const,
     contents: [{ sku, quantity: 2 }] };
@@ -1537,7 +1656,32 @@ test('native version cards admit one active code, preserve each eligible mode an
   assert.ok(matches());
   expansion.bundleAllocations.at(-1)!.priceId = 'other';
   assert.ok(!matches());
+  const sale = structuredClone(owned);
+  sale.purchase.deliveryAlignment = 'auto_align';
+  const products = [{ ...owned.offer.products[0]!, permittedPurchaseModes: ['one_time' as const] }];
+  const restricted = await resolveBundleCards(db, sale, undefined, undefined, undefined, products);
+  const admittedCard = saleBundleCards(restricted, products)[1]!;
+  assert.deepEqual(admittedCard.permittedPurchaseModes, ['one_time']);
+  assert.equal(matchesAdmittedBox(admittedCard, line, expansion), false);
+  assert.deepEqual(saleBundleCards(restricted, []), []);
+  assert.equal(restricted.offer.products, sale.offer.products);
+  // The live component is still published after leaving the seed configuration.
+  const removed = structuredClone(sale);
+  removed.offer.bundleOffers = [family];
+  removed.offer.products = removed.offer.products.filter(item => item.sku !== sku);
+  delete removed.purchase.stock.quantities[sku];
+  assertConfig(removed);
+  assert.deepEqual(bundleCards(await resolveBundleCards(db, removed)), []);
+  const publishedOnly = await resolveBundleCards(db, removed, undefined, undefined, undefined, products);
+  assert.deepEqual(saleBundleCards(publishedOnly, products), []);
+  assertConfig(publishedOnly);
+  const oneTimeOnly = structuredClone(sale);
+  oneTimeOnly.offer.products = oneTimeOnly.offer.products.map(item => item.sku === sku ? products[0]! : item);
+  assertConfig(oneTimeOnly);
+  const broader = await resolveBundleCards(db, oneTimeOnly, undefined, undefined, undefined, sale.offer.products);
+  assert.deepEqual(bundleCards(broader)[1]?.permittedPurchaseModes, ['one_time']);
   expansion.bundleAllocations.at(-1)!.priceId = target.id;
+  assert.ok(matchesAdmittedBox(admittedCard, line, expansion));
   // Changing the distribution keeps the whole cart total but breaks both individual targets.
   expansion.bundlePricing[0]!.unitGrossMinor--;
   expansion.bundlePricing.at(-1)!.unitGrossMinor++;

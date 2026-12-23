@@ -11,6 +11,7 @@ import pg from 'pg';
 import { test, expect, type Page, type Request, type Route } from '@playwright/test';
 import { createPostgresAccountLinkStore } from '@openlup/platform/identity';
 import { copy } from '../owned/copy.ts';
+import { buyerCopy } from '../client/buyer-view.ts';
 import { quoteCopy } from '../owned/quote-copy.ts';
 import { bindOfflineCardElement, offlineCardModule } from './card-payment-element.ts';
 import { stubFirst } from './route-stub.ts';
@@ -20,6 +21,7 @@ import { buildDemoSeed } from '../owned/demo-seed.ts';
 import { checkoutScopeHeader } from '../shared/api.ts';
 import { routes } from '../shared/routes.ts';
 import * as limits from '../shared/limits.ts';
+import { fillBuyer } from './buyer.ts';
 
 interface Material { id: string; baseURL: string; ownerUrl: string; runtimeUrl: string; state: string }
 type Mode = 'one_time' | 'subscription';
@@ -89,6 +91,7 @@ async function openCheckout(page: Page, mode: Mode, units = configurations[mater
 }
 /** Types the buyer details and waits for the quote of exactly those details to settle. */
 async function details(page: Page, email: string, line1?: string) {
+  await fillBuyer(page);
   const quoted = page.waitForResponse(row => row.url().endsWith('/api/actions/offer.validate')
     && row.request().postDataJSON().email === email && (line1 === undefined || row.request().postDataJSON().line1 === line1));
   if (line1 !== undefined) await page.getByLabel(t.address, { exact: true }).fill(line1);
@@ -296,8 +299,11 @@ test('lost response: corrected details are refused and completing payment pays t
   await page.getByRole('button', { name: t.simulatePaid, exact: true }).click();
   await expect(page.locator('main')).toContainText(t.recoveryPaid);
   await expect.poll(() => record(page)).toBeNull();
+  // The paid order left the cart, so the checkout has nothing to place and nothing to resume.
   await page.goto(routes.checkout[locale]);
-  await expect(placeOrder(page)).toBeVisible();
+  // Wait for the rendered empty checkout first: absences also hold on a page that has not drawn yet.
+  await expect(page.locator(`main a[href="${routes.builder[locale]}"]`)).toBeVisible();
+  await expect(placeOrder(page)).toHaveCount(0);
   await expect(panel(page)).toHaveCount(0);
   expect(await orders(email)).toEqual([{ id: orderRef, status: 'paid' }]);
 });
@@ -633,7 +639,7 @@ async function signIn(page: Page, email: string) {
   await page.goto(new URL(routes.auth[locale], material.baseURL).href);
   await page.getByLabel(t.email, { exact: true }).fill(email);
   await page.getByRole('button', { name: t.sendSignIn, exact: true }).click();
-  await expect(page.locator('.action-result').first()).toContainText('accepted');
+  await expect(page.locator('.action-result').first()).toContainText(buyerCopy.codeRequested[locale]);
   let token: string | undefined;
   await expect.poll(async () => {
     const messages = (await readFile(path, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
@@ -821,7 +827,7 @@ test('lost response: one guest order across the guarded mailbox, another browser
       await account.goto(routes.auth[locale]);
       await account.getByLabel(t.email, { exact: true }).fill(address);
       await account.getByRole('button', { name: t.sendSignIn, exact: true }).click();
-      await expect(account.locator('.action-result').first()).toContainText('accepted');
+      await expect(account.locator('.action-result').first()).toContainText(buyerCopy.codeRequested[locale]);
       const token = mailbox.sent[2]?.text?.split('\n').find(line => /^[A-Za-z0-9_-]{43}$/u.test(line));
       if (!token) throw new Error('customer_challenge_required');
       await account.getByLabel(t.otp, { exact: true }).evaluate((control, value) => { (control as HTMLInputElement).value = value; }, token);

@@ -9,12 +9,13 @@ import { createFixtureHost, readFixtureProof } from '../host/fixture-mode.ts';
 import { createApplication } from '../host/server.ts';
 import type { SchemaStoreOperation, StoreOperation } from '../host/store-operations.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import type { ActionResult, Operation } from '../shared/api.ts';
 import { fixtureQuote } from '../host/fixture-quote.ts';
 import { createCheckoutReview, isOfferQuoteView } from '../shared/checkout-review.ts';
 import { isOperationValue, operationTypes, type OperationInput, type OperationValue } from '../shared/operation-types.ts';
 
-const config = selectConfiguration();
+const config = selectDemoConfiguration();
 const commandKey = 'store-proposal-test-1234';
 const quoteInput: OperationInput<'offer.validate'> = { cart: { schemaVersion: 1, configuration: config.id, mode: 'one_time',
   cadenceDays: null, lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] } };
@@ -85,6 +86,37 @@ test('store operations use HTTP admission and see verified actor references and 
   const status = (await action('application.status')).body;
   assert.deepEqual(status.value.bindings.find((row: { operation: string }) => row.operation === 'store.proposal'),
     { operation: 'store.proposal', declared: true, bound: true, checked: false, path: 'owned/host-mount.ts' });
+});
+
+test('a required pack operation distinguishes a matching SKU, missing data and a disconnected host', async t => {
+  const operation = {
+    name: 'store.packContents', admission: 'public',
+    parseInput: value => typeof value.sku === 'string' ? { sku: value.sku } : undefined,
+    async handler({ sku }) {
+      calls++;
+      if (sku !== 'JUN-60') return { ok: false, code: 'unknown_sku', status: 409 };
+      if (!dataAvailable) return { ok: false, code: 'pack_unavailable', status: 503 };
+      return { ok: true, value: { sku, count: 60 } };
+    },
+  } satisfies StoreOperation<{ sku: string }>;
+  let calls = 0, dataAvailable = true;
+  const connected = await host(t, [operation]);
+  const disconnected = await host(t, []);
+  const input = { sku: 'JUN-60' };
+  const expected = { status: 200, body: { ok: true, value: { sku: 'JUN-60', count: 60 } } };
+  assert.deepEqual(await connected.action(operation.name, input), expected);
+  assert.partialDeepStrictEqual(await connected.action(operation.name, { sku: 'unknown' }),
+    { status: 409, body: { ok: false, code: 'unknown_sku' } });
+  dataAvailable = false;
+  assert.partialDeepStrictEqual(await connected.action(operation.name, input),
+    { status: 503, body: { ok: false, code: 'pack_unavailable' } });
+  assert.equal((await disconnected.action('application.status', {})).status, 200);
+  assert.partialDeepStrictEqual(await disconnected.action(operation.name, input),
+    { status: 404, body: { ok: false, code: 'starter_operation_unknown' } });
+  assert.equal(calls, 3);
+  dataAvailable = true;
+  assert.deepEqual(await connected.action(operation.name, input), expected);
+  assert.equal(calls, 4);
 });
 
 test('startup refuses managed names, duplicate names and names outside the store namespace', () => {
@@ -202,7 +234,7 @@ test('a store.orderBump proposal needs a fresh quote and consent before checkout
       money: String, cancelPath: '/account#subscriptions' },
     isQuote: isOfferQuoteView, isActive: () => true,
     validate: async request => (await action('offer.validate', request)).body,
-    render(view) { if (view.kind === 'ready') revision = view.revision; }, onStateChange() {}, onClear() {},
+    render(view) { if (view.kind === 'ready') revision = view.revision; }, onStateChange() {}, onClear() {}, onWithdraw() {},
   });
   t.after(() => review.dispose());
   await review.refresh(input);

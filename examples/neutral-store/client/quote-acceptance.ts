@@ -1,6 +1,6 @@
 import { isOfferQuoteView } from './live-quote.ts';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/contracts';
-import { createCheckoutReview, type CheckoutReviewState } from '../shared/checkout-review.ts';
+import { createCheckoutReview, taxPendingAddress, type CheckoutReviewState } from '../shared/checkout-review.ts';
 import type { LocaleCopy } from '../shared/locales.ts';
 import { resolveProp65Warning } from '../shared/config.ts';
 import type { OfferQuote } from '../shared/offer.ts';
@@ -61,6 +61,11 @@ export function createReviewRenderer(context: PageContext, summary: HTMLElement,
     target.hidden = false;
   }
 
+  function withdraw() {
+    const checkbox = form && consent();
+    if (checkbox) checkbox.checked = false;
+  }
+
   function setPreviewOnly(active: boolean) {
     if (previewOnly === active || !form) return;
     previewOnly = active;
@@ -75,10 +80,11 @@ export function createReviewRenderer(context: PageContext, summary: HTMLElement,
       form = element as HTMLFormElement;
       previewOnly = false;
     },
-    /** Assent was withdrawn: the consent control clears and the disclosure goes. */
+    /** Assent was withdrawn: the consent control clears; the disclosure stays. */
+    withdraw,
+    /** The review is gone: the consent control clears and the disclosure goes. */
     clear() {
-      const checkbox = form && consent();
-      if (checkbox) checkbox.checked = false;
+      withdraw();
       renderDisclosure(null);
     },
     show(view: ReviewRenderView) {
@@ -100,7 +106,8 @@ export function createReviewRenderer(context: PageContext, summary: HTMLElement,
           break;
         case 'estimate':
           setPreviewOnly(true);
-          summary.replaceChildren(context.fragments.checkoutSummary(context, view.quote), el('p', {}, installedHostRequired[context.locale]));
+          summary.replaceChildren(context.fragments.checkoutSummary(context, view.quote),
+            taxPendingNote(context, view.quote) ?? el('p', {}, installedHostRequired[context.locale]));
           break;
         case 'ready': {
           setPreviewOnly(false);
@@ -177,6 +184,7 @@ export function createQuoteAcceptance(
       presentedRevision = undefined;
       view.clear();
     },
+    onWithdraw: () => view.withdraw(),
     onStateChange: state => options?.onStateChange?.(state),
     render(next) {
       view.show(next);
@@ -216,6 +224,14 @@ export function createQuoteAcceptance(
     refused: (code: string) => review.refused(code, selectionMode(context.getCart()), values),
     prepare: (input: Parameters<typeof review.prepare>[0]) => review.prepare(input, selectionMode(context.getCart())),
   };
+}
+
+/** A quote with separate tax and no tax amount waits for the buyer's address. */
+export function taxPendingNote(context: Pick<PageContext, 'locale'>, quote: OfferQuote): HTMLElement | null {
+  if (!taxPendingAddress(quote)) return null;
+  return el('p', { 'data-tax-pending-address': '' }, isPolish(context.locale)
+    ? 'Szacowana suma bez podatku. Podatek obliczymy po podaniu adresu.'
+    : 'Estimated total before tax. Tax is calculated after you enter your address.');
 }
 
 export function appendQuoteTax(context: PageContext, summaryNode: HTMLElement, quote: OfferQuote) {

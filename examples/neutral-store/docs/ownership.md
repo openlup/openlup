@@ -11,6 +11,10 @@ arrays contain exact application-relative paths. `sourceMappings` maps applicati
 `sourceOnly` lists archive tooling and source-release witnesses, never copied
 into an application.
 No glob, parent checkout discovery or implicit workspace inheritance is needed.
+`providerSeams` records which provider factories in `owned/` the managed host
+calls and which it refuses. Each called factory names the `host` file that calls
+it. `openlup recipe plan`, `add` and `doctor` read it.
+`test/provider-slot.test.ts` compares it with the host, so change both together.
 `demoDataNote`, `pageCopyRequiredFor` and `pageCopyRule` preserve the customer
 environment boundary and direct whole-page and route changes to the owned client.
 
@@ -519,7 +523,8 @@ Edit localized paid subjects and labels in `owned/renewal-copy.ts`.
 | Purchase recovery links | `host/checkout-recovery.ts` | Private capture or one test recipient |
 | Recovery waves, initial declines, checkout expiry and confirmed order cancellation | `host/paid-mail.ts` via `checkout-recovery` | Private capture or one test recipient |
 | Subscription changes, reminders, method warnings, stock delays and operator escalation | `host/lifecycle-notices.ts` via `care` | Private capture by default or one test recipient |
-| Dunning, recovery links for unpaid renewals and winback | `host/lifecycle-notices.ts` and `host/operator-recovery.ts` | Private capture and native receipts |
+| Dunning, operator-issued recovery links and recovery confirmations | `host/lifecycle-notices.ts` via `care` | Private capture by default or one test recipient |
+| Winback | `host/lifecycle-notices.ts` via `care` | Private capture only |
 | Parcels, returns, confirmed refunds and available documents | `host/post-purchase-mail.ts` via `renewal` | Private capture or one test recipient |
 
 The post-purchase handlers check the sales channel's buyer communication owner.
@@ -528,24 +533,37 @@ Keep the private mailbox and delivery receipts when switching modes. Redelivery
 of an accepted or captured event does not send another copy.
 
 The starter consumes shipment dispatch and delivery, return decisions and
-`commerce.order.refund_processed`. An internal hold, manual refund mark or
-return approval cannot confirm a payment. The starter does not produce the
-following controlled events automatically. For local simulations, include
-`orderUuid` in the payload. For `commerce.return.*` events, set the outbox
-`aggregate_type` to `commerce_return` and `aggregate_id` to `returnRequestId`.
-For the other notices below, use `commerce_order` and `orderUuid`.
-Supply the matching facts for each notice.
+the database's full `commerce.order.refund_processed` event. An internal hold,
+manual refund mark or return approval cannot confirm a payment. For local
+parcel simulations use the `commerce_order` aggregate and include `orderUuid`,
+`shipmentUuid` and `trackingNumber`. A tracked delivery or exception needs a
+matching tracking operation on that shipment. For a customer-visible exception,
+set `customerNotification` to `shipment_exception`.
 
-- For each parcel, include `shipmentUuid` and `trackingNumber`. A tracked delivery
-  or exception needs a matching tracking operation on that shipment. For a
-  customer-visible exception, set `customerNotification` to `shipment_exception`.
-- For `commerce.return.received`, include the `returnRequestId` of a physical receipt.
-- For a partial `commerce.order.refund_processed`, include `returnRequestId`,
-  `refundEvidenceVersion` set to `provider-refund.v2`, `refundCents` and `currency`.
-  The settled amount and paid quantities must match exactly one approved partial
-  refund request. Ambiguous matches produce no notice.
-- For `accounting.document.available`, include a `documentRef` the account can
-  download. The notice omits the file and download ticket.
+`operator.returnRecordReceipt` records a new physical receipt and queues
+`commerce.return.received` in one transaction. Repeating the operation,
+even with a new command key, leaves earlier receipts alone.
+
+For partial refunds and documents, connect these server functions from
+`host/post-purchase-mail.ts` in your deployment's adapter. The starter has
+no automatic producer for either source.
+
+- After recording a partial settlement, call `enqueuePartialRefund(db, returnRequestId)`.
+  The settled amount, currency and paid quantities must identify exactly one
+  approved partial return and settlement pair. The function queues
+  `commerce.order.refund_processed` for that return.
+- After confirming a captured document, call
+  `enqueueAvailableDocument(db, config, orderId, documentRef)` with its document
+  UUID. The account must have download access through the configured sandbox
+  provider. The `accounting.document.available` notice omits the file and ticket.
+
+Pass the same transaction client used to record the confirmed result. If
+the source committed separately, keep a durable retry for that specific
+readback. Both functions return the original outbox ID on matching retries
+and throw on missing evidence or conflicting data. Roll back on error, resolve
+any conflict and retry the readback with the same IDs. Do not retry a transfer
+or issue a document to recover mail. Keep these calls out of account reads
+and historical scans. The worker checks the source again before sending.
 
 The host reads the email mode at startup. The `renewal`, `care` and
 `checkout-recovery` commands read it on each invocation. Keep them aligned.
@@ -584,8 +602,35 @@ link, scheduled receipt, account sign-in and expired link across sessions.
 `OPENLUP_EMAIL_TEST_RECIPIENT` and a runtime secret in
 `OPENLUP_EMAIL_API_KEY`. Set these in the process running the command.
 
-In `owned/email-transport.ts`, replace the `null` default for `sender` in
-`createOwnedTestEmailTransport` with your test provider's `{ providerKind, sendTest }`.
+**Choose a ready sender.** One setting in `owned/email-transport.ts` is enough. Set
+`testEmailProvider` to the import of your provider's entry in the installed package:
+
+```ts
+export const testEmailProvider = () => import('@openlup/platform/communications/<provider>');
+```
+
+The entry must export `createTestEmailSender`. If your owned file comes from an
+earlier release, add this line to it. The settings above supply the rest, so
+you write no adapter code. The host checks each recipient before the sender does.
+
+Before the first test message, complete these steps in your provider account:
+
+1. Add your sending domain and publish the DNS records that the provider asks for.
+   Wait until the provider shows the domain as verified.
+2. Set `OPENLUP_EMAIL_FROM` to one plain address on that domain, without a display name.
+3. Create an API key that may only send, for that domain if the provider allows it.
+   Supply it as `OPENLUP_EMAIL_API_KEY` from your secret store.
+4. Set `OPENLUP_EMAIL_TEST_RECIPIENT` to a mailbox that you can open.
+
+Give the web host and the scheduled `renewal`, `care` and `checkout-recovery`
+commands the same settings. The supplied `compose.yaml` does not pass them to
+its web container, so mail from that container stays captured. The ready sender is experimental and supports test
+mode only. Its proof uses a local stand-in. It has not been qualified against a real
+provider account, and an accepted message is no proof of inbox delivery.
+
+**Write your own sender.** Leave `testEmailProvider` at `null` and replace the
+`null` default for `sender` in `createOwnedTestEmailTransport` with your test
+provider's `{ providerKind, sendTest }`.
 The factory binds the host policy with `createGuardedEmailTransport`.
 Your `sendTest(message, decision)` must use `message.to` unchanged,
 `decision.credential` and `message.idempotencyKey`. Return the provider's
@@ -601,8 +646,12 @@ in test mode or an unrecognized mode pauses the email workers before claiming wo
 `paidMail.emailMode` in the result. If it is `unavailable`,
 `paidMail.emailIssue.code` identifies the first invalid binding and
 `paidMail.emailIssue.fix` names the setting or factory to correct. For example,
-`missing_credential` requires the runtime key and `adapter_unconfigured`
-means the factory still returns `null`.
+`missing_credential` requires the runtime key. `invalid_sender` requires the
+sender address. `provider_settings_invalid` names a setting that the chosen
+sender refuses, `provider_unavailable` means that `testEmailProvider` loads no
+ready sender, and `adapter_unconfigured` means that no sender is chosen.
+`care` and `checkout-recovery` report `emailMode` and `emailIssue` at the top level
+of their result.
 
 Set the mode to `disabled` to pause sign-in and order mail. Restore `capture` for new local
 receipts. Keep the private mailbox and database intact across changes.
@@ -612,6 +661,29 @@ not prove inbox delivery. A failed receipt with `email_delivery_unknown`
 means the provider may have accepted the send. Check provider evidence
 before acting. Never delete or rekey the receipt to retry. Replays cannot
 send again, and reusing a provider key for changed content conflicts.
+
+### Verify an unpaid renewal
+
+Keep the same public origin, database, private mailbox and test mail settings
+on the host and the `care` worker. An operator can queue a recovery link.
+Only the worker sends it. The private copy preserves the original language,
+link and expiry. It does not prove that the test mailbox received anything.
+The worker skips an older automatic reminder for the same case so it cannot
+revoke the operator’s link. If a worker stops before saving the reminder,
+let the lease expire and run `care` again. A later operator link for the same
+case and buyer lets the worker skip the old reminder even if the link has
+already been sent. Without that evidence the worker refuses to reconstruct
+the missing message. Reconcile any earlier delivery before intervening.
+Renewals that require manual review, including
+net-priced renewals, receive no repair link from the worker.
+
+After claiming a test send the worker rechecks the recipient, policy,
+renewal and repair link. A payment or a revoked link stops the reminder.
+A recovery confirmation requires settled evidence and contains no repair
+link. If the provider accepted a message before the worker stopped, the
+next receipt read can restore its acknowledgement from matching evidence.
+Keep a withdrawn notice closed. Never issue another link just to repair a
+missing acknowledgement.
 
 ### Follow delivery after acceptance
 

@@ -3,9 +3,10 @@ import test from 'node:test';
 import type { TaxCalculationPortV1 } from '@openlup/platform/tax';
 import { createOwnedTaxQuoteAdapter, taxQuoteAdapter } from './tax-adapter.ts';
 
-test('createOwnedTaxQuoteAdapter defaults to sandbox mode when taxQuoteAdapter is undefined', () => {
-  assert.equal(taxQuoteAdapter, undefined);
-  assert.deepEqual(createOwnedTaxQuoteAdapter(), { mode: 'sandbox', adapter: null });
+test('createOwnedTaxQuoteAdapter defaults to the exported taxQuoteAdapter, or sandbox mode when it is undefined', () => {
+  assert.deepEqual(createOwnedTaxQuoteAdapter(), taxQuoteAdapter === undefined
+    ? { mode: 'sandbox', adapter: null }
+    : { mode: 'provider', adapter: taxQuoteAdapter });
 });
 
 test('createOwnedTaxQuoteAdapter mounts a valid TaxCalculationPortV1 implementation', () => {

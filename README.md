@@ -91,6 +91,63 @@ each subpath.
 
 Requires Node 24 and npm 11.19.0.
 
+**Build your own store.** The starter runs as a local demonstration with test
+payments and captured email. It is not ready to sell. A live store needs your own
+hosting, database, payment, email and legal setup. Read the
+[current limits](packages/core/docs/guide/reference/limits.md) and the
+[production checklist](packages/core/docs/guide/how-to/operate/production-checklist.md) first.
+Do not assemble the store from the packages. In a release after 1.17.1, one
+command creates it:
+
+```sh
+npx @openlup/platform create my-store
+```
+
+It prints how to start the store and the addresses of the shop, the customer
+panel and the operator panel. Then
+[make it yours](packages/core/docs/guide/how-to/build/customize-the-starter.md).
+Up to 1.17.1, use the script below. The demo store has its own lock and release
+schedule.
+
+<details>
+<summary>Create a store without the command</summary>
+
+You need Git, curl and tar. Check Docker Compose and Buildx before starting the database.
+
+Run the following in a new empty download directory. Choose an exact stable
+release in `OPENLUP_VERSION` or leave it unset to try the latest registry
+version. The script stops if an input is absent. In that case select
+the last complete supported release or wait for its qualification inputs.
+Never combine a newer lock with older starter files. Use the
+[adoption identity checks](packages/core/docs/guide/start/adopt-from-npm.md#compare-at-first-adoption-and-upgrade)
+before trusting downloaded code.
+
+```sh
+(
+  set -eu
+  version=${OPENLUP_VERSION:-$(npm view @openlup/core version)}
+  root=https://raw.githubusercontent.com/openlup/openlup/main
+  inputs="$root/examples/neutral-store/release-inputs/openlup-core-v$version"
+  curl -fsSL "$inputs/manifest.json" -o manifest.json
+  curl -fsSL "$inputs/package-lock.json" -o starter-package-lock.json
+  revision=$(node -e 'const {commit} = require("./manifest.json")
+    if (!/^[a-f0-9]{40}$/.test(commit)) process.exit(1)
+    console.log(commit)')
+  curl -fsSL "https://github.com/openlup/openlup/archive/$revision.tar.gz" -o source.tar.gz
+  tar -xzf source.tar.gz
+  node "openlup-$revision/examples/neutral-store/extract.mjs" ../my-store \
+    --mode released --set-version "$version" --source-revision "$revision" \
+    --manifest manifest.json --lockfile starter-package-lock.json
+  cd ../my-store
+  npm ci
+  ./lifecycle origin
+)
+```
+
+Open `../my-store`, follow its `AGENTS.md` and run `./lifecycle up --configuration supplements`.
+
+</details>
+
 **Try the demo store.** The [demo store](https://github.com/openlup/demo-store) is a
 first-party store built only from the published npm packages. It pins its own
 package set, which can trail the latest release. With Docker Compose
@@ -183,8 +240,8 @@ Install every package you use at the same exact version, and upgrade them togeth
 
 ## Status: stable 1.x
 
-OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.16.0
-([upgrade notes](packages/core/docs/guide/upgrade/v1-16-0.md),
+OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.17.1
+([upgrade notes](packages/core/docs/guide/upgrade/v1-17-1.md),
 [all releases](https://github.com/openlup/openlup/releases)). Earlier notes are in the
 [upgrade index](packages/core/docs/guide/upgrade/README.md).
 

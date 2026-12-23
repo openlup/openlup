@@ -126,6 +126,7 @@
     "Dockerfile",
     "README.md",
     "artifacts/README.md",
+    "browser/buyer.ts",
     "browser/fixture-mode.spec.ts",
     "browser/journey.spec.ts",
     "browser/native-acquisition.proof.ts",
@@ -133,6 +134,7 @@
     "browser/native-intake.proof.ts",
     "browser/native-operator.proof.ts",
     "client/api.ts",
+    "client/buyer-view.ts",
     "client/cart.ts",
     "client/context.ts",
     "client/dom.ts",
@@ -170,6 +172,7 @@
     "host/e4-invoice-summary.ts",
     "client/invoice-download.ts",
     "test/e4-limits.test.ts",
+    "test/buyer-pages.test.ts",
     "test/e4-invoice.test.ts",
     "test/e4-oms.test.ts",
     "browser/e4.spec.ts",
@@ -185,6 +188,7 @@
     "host/demonstration-marker.ts",
     "host/catalogue-readiness-jobs.ts",
     "host/capabilities.ts",
+    "host/offer-capabilities.ts",
     "host/catalogue-storefront.ts",
     "host/e-composition.ts",
     "host/fixture-actions.ts",
@@ -220,6 +224,7 @@
     "shared/operator-catalogue-operation-schemas.ts",
     "shared/operator-operation-schemas.ts",
     "shared/api.ts",
+    "shared/application-status.ts",
     "shared/cart-draft.ts",
     "shared/catalogue-presentation.ts",
     "shared/catalogue-products.ts",
@@ -240,6 +245,8 @@
     "test/box-editor.test.ts",
     "test/catalogue-products.test.ts",
     "test/catalogue-upgrade-fixture.ts",
+    "test/fixtures/demo-store.ts",
+    "test/fixtures/use-demo-store.ts",
     "test/child-signal.test.ts",
     "test/child-signal.ts",
     "test/fixture-host.test.ts",
@@ -401,6 +408,45 @@
     "host/editor-catalogue.ts": ["owned/catalogue.ts", "owned/catalogue-rules.cjs"],
     "installation/install.ts": ["owned/catalogue.ts", "owned/catalogue-rules.cjs"]
   },
+  "providerSeams": {
+    "host": "host/native-composition.ts",
+    "called": [
+      { "symbol": "createOwnedPaymentRail", "file": "owned/payment-rail.ts", "host": "host/native-composition.ts" },
+      { "symbol": "createQuoteShipping", "file": "owned/quote-shipping.ts", "host": "host/quote-composition.ts" },
+      { "symbol": "createOwnedTaxQuoteAdapter", "file": "owned/tax-adapter.ts", "host": "host/native-composition.ts" },
+      {
+        "symbol": "createOwnedTestEmailTransport",
+        "file": "owned/email-transport.ts",
+        "host": "host/email-delivery.ts",
+        "limit": "It sends only in test mode and only to the one approved test recipient."
+      }
+    ],
+    "refused": [
+      {
+        "symbol": "createOwnedFulfillmentRegistry",
+        "file": "owned/fulfillment-adapter.ts",
+        "binding": "fulfillmentAdapters",
+        "code": "starter_fulfillment_provider_unused"
+      },
+      {
+        "symbol": "createOwnedEmailTransport",
+        "file": "owned/email-transport.ts",
+        "binding": "emailTransport",
+        "code": "starter_email_provider_unused",
+        "instead": {
+          "symbol": "createOwnedTestEmailTransport",
+          "file": "owned/email-transport.ts",
+          "note": "It does not take the recipe's transport. Set testEmailProvider in the same file to the import of a package entry that exports createTestEmailSender, or pass your own { providerKind, sendTest } sender. It sends only in test mode and only to the one approved test recipient."
+        }
+      },
+      {
+        "symbol": "createOwnedInvoiceProvider",
+        "file": "owned/invoice-provider.ts",
+        "binding": "invoiceProvider",
+        "code": "starter_invoice_provider_unused"
+      }
+    ]
+  },
   "sourceMappings": {
     "AGENTS.md": "AGENTS.template.md",
     "README.md": "README.template.md"
@@ -445,7 +491,15 @@
     "README.template.md",
     "extract.mjs",
     "test/application-client.proof.mjs",
+    "test/changed-store.test.ts",
     "test/extract.test.ts",
+    "test/fixtures/changed-store.ts",
+    "test/fixtures/changed-store/market.config.ts.txt",
+    "test/fixtures/changed-store/quote.config.ts.txt",
+    "test/fixtures/changed-store/store.config.ts.txt",
+    "test/fixtures/changed-store/storefront-proof.json.txt",
+    "test/fixtures/changed-store/subscription-editing.ts.txt",
+    "test/fixtures/changed-store/tax-adapter.ts.txt",
     "test/g3-buyer-path-reproducibility.test.ts",
     "test/publish-gate.test.ts",
     "test/fixtures/client-unit/README.md",
@@ -510,6 +564,12 @@
     "release-inputs/openlup-core-v1.15.0/snapshot.json",
     "release-inputs/openlup-core-v1.16.0/manifest.json",
     "release-inputs/openlup-core-v1.16.0/package-lock.json",
-    "release-inputs/openlup-core-v1.16.0/snapshot.json"
+    "release-inputs/openlup-core-v1.16.0/snapshot.json",
+    "release-inputs/openlup-core-v1.17.0/manifest.json",
+    "release-inputs/openlup-core-v1.17.0/package-lock.json",
+    "release-inputs/openlup-core-v1.17.0/snapshot.json",
+    "release-inputs/openlup-core-v1.17.1/manifest.json",
+    "release-inputs/openlup-core-v1.17.1/package-lock.json",
+    "release-inputs/openlup-core-v1.17.1/snapshot.json"
   ]
 }

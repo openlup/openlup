@@ -8,13 +8,32 @@ reaches a page's structure or workflow.
 
 ## Prepare the application
 
-For the version you chose, use its release source archive together with the
-original `manifest.json` and `package-lock.json`. Find the pair on the
-default branch under `examples/neutral-store/release-inputs/openlup-core-v<version>/`
-or in the retained `starter-carrier` artifact from the successful registry
-qualification run. See [adopting from npm](../../start/adopt-from-npm.md#select-the-packages)
-for the checks that extraction and `npm ci` run. If you start from the demo
-store, follow its README and check the package versions in its lockfile.
+Do not assemble the store from the packages. From the folder that will hold
+the store, run:
+
+```sh
+npx @openlup/platform create my-store
+```
+
+The command downloads the starter of the release you run, extracts it into its
+own Git repository and installs the packages from the release lockfile. It then
+prints the start command and the addresses of the shop, the customer panel and
+the operator panel. The directory must be new or empty. A release becomes
+available here some time after npm; until then the command names the newest
+release it can create, for use with `--release`.
+
+Use Node 24, npm 11.19.0, Git, tar and a running Docker daemon with
+Compose and Buildx. Check `docker compose version`, `docker buildx version`
+and `docker version` from the same shell. Check free disk space for the
+images and a writable npm cache. If the default cache is unavailable, choose
+a private writable directory with `npm_config_cache`.
+
+Open the new application directory. Follow its `AGENTS.md`. Change the
+example products and brand in `owned/`. Check the selected profile before
+the first local purchase. Run `./lifecycle up --configuration supplements`
+for a database-backed store. Use `npm run dev` for layout preview only.
+For structural UI changes, start with [your own client](own-the-client.md).
+You do not need to extract another store to change an existing one.
 
 The database-login, project-record, and lifecycle settings steps in this
 guide apply to starters extracted from this release or later. For the 1.1.0
@@ -23,6 +42,26 @@ demo store, follow its README.
 In a starter extracted from a release after 1.4.0, `./lifecycle origin` prints
 the starter version the store was extracted from, read from
 `.starter-origin.json`. An upgraded store still reports its extraction version.
+
+### Create the store by hand
+
+Use this alternative when you cannot run the command. For the version you
+chose, use its release source archive together with the
+original `manifest.json` and `package-lock.json`. Find the pair on the
+default branch under `examples/neutral-store/release-inputs/openlup-core-v<version>/`
+or in the retained `starter-carrier` artifact from the successful registry
+qualification run. See [adopting from npm](../../start/adopt-from-npm.md#select-the-packages)
+for the checks that extraction and `npm ci` run. If you start from the demo
+store, follow its README and check the package versions in its lockfile.
+
+Follow the [released starter instructions](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/examples/neutral-store/README.md#start-from-an-exact-source-archive)
+for the source archive, manifest and lock. Choose one supported version for
+all three inputs. If an input is missing, choose a complete release or wait
+for its qualification inputs. Review the [adoption identity checks](../../start/adopt-from-npm.md#compare-at-first-adoption-and-upgrade)
+before running downloaded code. Configure your Git author before your first
+personal commit.
+
+### Historical extraction example
 
 For the historical **0.43.0 starter recipe** below, use Node 24, npm 11.19.0,
 Git, curl and tar. Start in a directory with no application named `my-store`.
@@ -35,7 +74,7 @@ they are ordinary public source files, not release assets. Keep the pair and
 source revision together. No author checkout, workspace install or package
 packing is needed.
 
-Use the [repository's released-starter entry](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/examples/neutral-store/README.md#start-from-an-exact-source-archive)
+Use the [repository's released-starter entry](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/examples/neutral-store/README.md#start-from-an-exact-source-archive)
 for the download commands in `examples/neutral-store/README.md`, under “Start
 from an exact source archive”. Those commands download the exact source archive
 and both inputs at the commits above. In the download directory, after unpacking
@@ -76,7 +115,7 @@ workflow; they do not replace these released inputs.
 
 ## Run the local demonstration
 
-For a database-backed demonstration, install Docker with Compose and run from
+For a database-backed demonstration, install Docker with Compose and Buildx and run from
 the prepared application directory:
 
 ```sh
@@ -128,9 +167,53 @@ node --experimental-strip-types host/server.ts
 ```
 
 This host does not compose the database-backed actions. Pass `--configuration`
-and `--port` to select your configuration and listener; the [host CLI](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/examples/neutral-store/host/server.ts)
+and `--port` to select your configuration and listener; the [host CLI](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/examples/neutral-store/host/server.ts)
 owns their defaults. Stop with Ctrl-C before reusing the port. Use the
 [edit loop](#edit-and-refresh) while changing the presentation.
+
+### Keep local stores separate
+
+Give each store its own directory, `COMPOSE_PROJECT_NAME` and free port. Two
+directories with one project name share containers and volumes, and the starter
+does not refuse this. Before you start a second store, check
+`docker compose ls --all` for the name.
+
+While a lifecycle command runs, a second one in the same directory is refused.
+Let the first command finish, then repeat the second. After an interruption,
+retry from the same directory.
+
+`./lifecycle down` keeps the volumes, and the next `./lifecycle up` in the same
+project uses them again. This also applies to a store that an earlier starter
+created, whether it runs or is stopped during the upgrade.
+
+Keep the `volumes` entries in `compose.yaml` unchanged. If the settings of an
+existing volume differ, Compose asks `Recreate (data will be lost)?`. Answer no
+and restore the earlier entries.
+
+Do not name another database volume in a Compose override. The installer updates
+the volume that the override names, but the application starts from
+`compose.yaml` and uses the original one. Other application settings in an
+override, such as `ports`, have no effect either. After an upgrade, the
+application may then run on a database without the new migrations, or fail to
+start. To check, set `PROJECT` to the store's Compose project name:
+
+```sh
+: "${PROJECT:?Set PROJECT to the existing Compose project name}"
+docker inspect --format '{{range .Mounts}}{{println .Name}}{{end}}' \
+  "$(docker compose --project-name "$PROJECT" ps --all --quiet database)"
+docker compose --project-name "$PROJECT" config --no-env-resolution
+```
+
+The first command prints the volume in use. The second prints the settings;
+read `volumes.database.name`. If the names differ, find your orders before you
+change anything:
+
+- The running store shows your orders: they are in the volume in use. Remove the
+  `database` volume from the override and run `./lifecycle up` again. The
+  installer then updates the volume in use.
+- The store does not start or does not show your orders: they can be in the
+  volume that the override names. Keep the override and both volumes, and back
+  that volume up. Removing the entry would start an empty store.
 
 ## Database login
 
@@ -188,7 +271,7 @@ where possible. A normal shutdown clears the lock. If shutdown was unclean and t
 
 ```sh
 : "${VOLUME:?Set VOLUME to the reported data volume name}"
-: "${DATABASE_IMAGE:?Set DATABASE_IMAGE to the project's PostgreSQL image}"
+: "${DATABASE_IMAGE:?Set DATABASE_IMAGE to the PostgreSQL image for this project}"
 docker volume inspect "$VOLUME" >/dev/null || exit 1
 OWNERS=$(docker ps --quiet --filter "volume=$VOLUME") || exit 1
 if [ -n "$OWNERS" ]; then
@@ -227,6 +310,18 @@ The volume removal destroys all data in that demonstration project. A fresh
 startup creates and marks a new demonstration database. Use this procedure
 only with the owner's approval for a disposable demonstration, including
 when correction of an invalid seed issuer changes its retained digest.
+
+## Change the currency or country
+
+Prices and orders in a local demonstration keep the currency they were
+created with. A changed `market.currency` or `market.country` does not match
+that database, so `./lifecycle up` stops during installation. A new currency
+usually reports `starter_price_seed_conflict`. A new country can report another
+installation error. Set the product
+prices, shipping and tax inputs for the new market first. Then follow
+[Reset an interrupted first install](#reset-an-interrupted-first-install) to
+create the database again. The reset deletes all demonstration customers and
+orders. Choose the market before you enter data that you want to keep.
 
 ## Edit and refresh
 
@@ -585,6 +680,66 @@ despite historical account payment messages. The starter's saved-address
 selector is a separate port, outside this action vocabulary. No skip-count
 limit is introduced.
 
+## Sell only subscriptions or only one-time purchases
+
+Set `permittedPurchaseModes` on every product in `owned/store.config.ts` to the
+one mode you sell. The cart then starts in that mode, and the storefront offers
+no other for these products. A product published from the database catalogue also
+permits one-time purchases. A saved cart in the other mode stays until the buyer
+changes or removes it.
+
+A store that sells both modes starts the cart with one-time purchases. An empty
+cart takes the mode of the first product when that product permits no one-time
+purchase.
+
+No other setting is needed. In particular, a store that sells only subscriptions
+does not need `purchase.deliveryAlignment`.
+
+## Require automatic delivery alignment for new purchases
+
+In the source starter, add `deliveryAlignment: 'auto_align'` to `purchase` in
+`owned/store.config.ts` to require automatic alignment for new subscriptions
+and mixed carts. Omit the field to keep current checkout behavior. Any other
+value fails startup with `starter_purchase_configuration_invalid`.
+Run `npm --silent run settings -- show purchase.deliveryAlignment --configuration supplements --json`
+with your configuration ID. The result shows the file requirement (`null` for
+omission). The settings command only reads configuration.
+
+If you opt in before the first `./lifecycle up`, the local demo installer
+selects `auto_align` in the database it creates. It waits for migrations to
+finish and checks the locked control row. It changes only `off`. Wait until
+installation finishes before explicitly selecting `off`, since during first
+setup that value looks the same as the migration default.
+
+On an existing demo database, the installer only reads the mode. This also
+applies if setup stopped after marking the database and before changing the
+mode. Run `./lifecycle up` again to finish installation. Check
+`deliveryAlignment` in the progress output on stderr. A value of `null`
+means the control row is missing. Ask the database operator to investigate
+the installation before accepting new recurring purchases.
+
+Check `SELECT public.subscription_delivery_alignment_get_mode()` on the
+intended store database. The native migration default remains `off`.
+Before an operator selects `auto_align`, verify the renewal admission
+binding and review paid history and outstanding deliveries as described
+under [Control modes](../../concepts/subscriptions.md#control-modes).
+Removing the configuration field leaves the database mode unchanged.
+
+When the requirement is set, the native storefront lists recurring offers
+only while the database reports `auto_align`. A subscription-only store
+can have an empty catalogue. The account and existing payment routes remain
+available. If the catalogue read fails, reload the page after restoring the
+connection. Buyers can remove unavailable items or explicitly choose another
+eligible mode. [Update an owned client](own-the-client.md#keep-a-mode-per-cart-line)
+before enabling this requirement.
+
+The native host checks the mode at quote time and again for a new order,
+holding the control row through draft commit. A missing row or another mode
+returns `purchase_mode_unavailable`, even if the cart still displays the offer.
+Verify the database and request a fresh quote before retrying. One-time carts
+and existing orders can continue. This check covers admission only. A later
+mode change can affect new delivery cases.
+
 ## Configure subscription offers
 
 In starter releases from 1.0.0 onward, edit `subscriptionOffers` in
@@ -681,6 +836,12 @@ Keep an existing selector if it already offers both choices.
    $5, $0 and $0 shipping respectively. Verify destination tax and the
    persisted total. Test a subscription separately without a promotion.
    Confirm that the next charge retains the terms of a pre-change order.
+   In the current starter account, check the retained merchandise, discount
+   and shipping together. For example, $36 in goods and $8 in shipping on a
+   net-priced agreement give a $44 estimate before tax. The customer may
+   owe more once tax is fixed. A pending payment shows the frozen total.
+   Preserve an unavailable amount when evidence is incomplete. Starter pack
+   estimates can show the next and regular totals without an itemized split.
    After a lost response resume the original order with the same key.
 4. Cancel an unapproved proposal without changing the store. A changed
    base needs a new review. To reverse an applied edit, propose the old
@@ -882,6 +1043,8 @@ Changing displayed amounts cannot change the authoritative package quote or
 settle a payment. A valid selection below the minimum stays in the browser cart
 across reloads and storage updates. It remains ineligible for checkout until
 the minimum is met; saved selection state is not an order quote.
+If your store has a storefront proof file, also raise the quantities in its
+selection links when you raise a minimum; the starter's tests open those links.
 
 Add product images below `public/media/`, update the product's `media` and
 localized `mediaAlt`, and add the file to the owned inventory. Product media
@@ -1019,6 +1182,26 @@ whitespace, HTML or a URL scheme. Omit the field to show the unconfigured-contac
 message. Both localized support pages display the value as plain text and link
 to the account page; they add no email link or contact form.
 
+## Show developer output on buyer pages
+
+By default, buyer pages show plain localized text. They format money and dates,
+label saved details, and show the order, return or case reference a customer
+needs. A database with a nondefault `DateStyle` keeps its own date text, because
+its day and month order is ambiguous. Buyer pages leave out field names, minor
+units and internal identifiers. A refused action keeps its message and codes.
+Only a failed account read after a saved subscription change has another text,
+because the change is recorded.
+
+To inspect answers in a demo store, set optional `demoDiagnostics: true` in the
+owned configuration and restart the host. Buyer pages then show each answer
+with its field names, the field paths of a refusal, and the starter's named limits.
+The field accepts only a boolean. Any other value refuses at startup with
+`starter_configuration_invalid`. No URL or browser setting turns it on.
+
+The host sends the configuration to every browser, so all visitors of that
+store see this output. Remove the field before real customers use the store. The
+operator panel and the limits page always show this output.
+
 ## Set the public origin
 
 For your TLS terminator, set `publicOrigin` to the external origin, such as
@@ -1084,16 +1267,16 @@ Unchanged copied bytes alone do not establish working behavior. See
 
 ## Protect local sessions and messages
 
-Sessions are held in process memory; restarting loses them. The [session store](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/examples/neutral-store/host/sessions.ts)
+Sessions are held in process memory; restarting loses them. The [session store](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/examples/neutral-store/host/sessions.ts)
 owns expiry and capacity; a full store refuses with
 `starter_session_capacity_exceeded`. Customer ownership and operator membership are rechecked against
 native stores. Replace this session storage for a production application.
 
 The demonstration captures sign-in messages privately rather than sending mail.
 Read `identity.jsonl` through the application container's filesystem as its
-`node` user; the [capture binding](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/examples/neutral-store/host/native-composition.ts)
+`node` user; the [capture binding](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/examples/neutral-store/host/native-composition.ts)
 defines its private location.
-The [capture binding](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/examples/neutral-store/host/native-composition.ts)
+The [capture binding](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/examples/neutral-store/host/native-composition.ts)
 creates the file with owner-only permissions. Access exposes sign-in tokens; keep it
 private. HTTP serves only built assets, not the mailbox.
 
@@ -1514,6 +1697,53 @@ then choose **Save activation draft**. Check publication again, review
 the activation and approve that revision before choosing **Activate sale**.
 The panel checks a fresh one-time quote. Reopen the same draft after a lost
 response and repeat only the missing step.
+
+### When order history blocks a price check
+
+**Release without sale** publishes the draft. Selling a size still requires
+a price, fresh stock, activation and a successful quote. Both initial pricing
+and [price changes](#change-a-price-for-new-sales) check orders across the
+store. The code identifies the failed check. It cannot tell you which order
+triggered it.
+
+Give the order team the exact code and the time of the check. Keep customer
+details out of the report. Ask them to compare the original records privately.
+
+- For `native_order_guard_unverified`, compare recent orders with the saved
+  quotes, draft receipts and payment records. Check that the corresponding
+  order creation events are present. For a one-time purchase using purchase
+  selection schema version 2, check that the quote and draft carry the same
+  `selectionAcceptanceDigest`. For a new subscription without a welcome
+  discount, check `subscriptionAcceptanceDigest` on both records. Verify that
+  the saved consent, paid cycle and completed renewal setup all belong to
+  that purchase, even if the buyer has another subscription. A previous
+  welcome discount belongs to the original order only.
+  Upgrade the checkout host and apply the
+  platform migrations together. An earlier order may lack this evidence.
+  Leave it intact and recheck after the order is more than 24 hours old.
+  If a new purchase still blocks pricing, escalate with the check time and
+  reason code. Keep tokens and internal digests private.
+- For `native_order_claim_guard_unverified`, also compare the discount and its
+  redeemed promotion record. For a one-time purchase with a discount code and
+  no purchase selection, check that the quote and draft carry the same
+  `promotionAcceptanceDigest`. An order from before the host upgrade lacks it.
+  Recheck after that order is more than 24 hours old.
+- For `native_order_admission_unverified`, verify the original checkout
+  submission and its matching receipt. Missing history and unsupported
+  purchase paths can both prevent verification.
+- For other order checks, follow the panel's guidance on amounts, offer
+  policies or promotion records. Involve the promotions team for discounts.
+
+Keep the original history intact. If records are missing, have the order team
+check the source or a verified backup. Never reconstruct acceptance from
+today's prices. For a comparison, run a [separate fresh demo](#run-the-local-demonstration)
+with the same configuration. Release a test SKU and preview its initial price
+before placing any orders. Expect a confirmation step. A successful preview
+there leaves the original store's history unverified.
+
+After verification, reopen the saved draft and choose **Check publication**,
+or choose **Review again** for a price change. If the panel reports that it
+recorded the price, check the current entry before making another change.
 
 ### Sell a second size and manage each SKU
 

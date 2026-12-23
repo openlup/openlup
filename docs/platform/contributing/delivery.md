@@ -586,9 +586,29 @@ to this repository with no bypass; its private key stays in the main-only
 Handoff's built-in workflow token is read-only. Activation and settings remain
 maintainer actions.
 
+For a read-only Published Tree CI sample, run
+`node scripts/ci-timing-readout.mjs --event pull_request --runs 20 --json`.
+Each sample identifies the run, head and attempt when available. Times start at
+run creation. First failure covers visible jobs that failed or timed out.
+Required success covers
+successful runs with exactly one successful result per required job, including
+native review on PRs and merge groups. Missing or ambiguous elapsed times are
+null. Count missing durations separately. Cancelled run minutes include completed
+siblings. GitHub job snapshots can omit previous attempts, so use attempt-level
+records for costs and compare them separately with billing. Group by workflow
+revision and event before comparing percentiles. Use `--input runs.json` for
+a saved array of GitHub CLI run views with jobs and set `--runs` to the sample size.
+
 For read-only queue diagnostics, run
 `node scripts/merge-queue-churn.mjs --github <since-UTC> <until-UTC> markdown`.
-It reports elapsed job time and exits with status 2 for partial evidence.
+It reports elapsed job time, including the subset spent on repeated attempts,
+and exits with status 2 for partial evidence.
+For live retries, only jobs starting at or after the attempt start count toward
+elapsed time within the window. Jobs that finished before that start are
+carried forward even if GitHub assigned new IDs. Missing or invalid timing and
+jobs starting before the boundary but finishing at or after it make the report
+partial. Both carried and ambiguous jobs are excluded from time and first
+failure attribution. Mark carried jobs with `reused: true` in offline evidence.
 Use `--offline [json|markdown] < evidence.json` for a saved sanitized
 evidence object. Add `--stdin < envelope.json` to the live command to supply
 an object with optional `priorSnapshot`, `subjects` and `attestations`.
@@ -621,6 +641,12 @@ the preflight requires a passing rerun of the removed merge-group commit with
 all required checks successful. A second removal of the same head stops routine
 re-arming. A conflict removal without a merge-group commit is not counted;
 the live mergeability check holds any conflict that remains on the head.
+A manual removal without a merge-group commit is not counted when GitHub's run
+records show that it concerned an older head: every source run of the head being
+armed was created after the removal, and the removed entry had no merge-group run.
+The preflight holds when it cannot show this, for example for the same head or for
+a removal older than 30 days. A new commit clears the same-head case. An older
+removal, or an entry that had a merge-group run, needs a new pull request.
 Diagnose any hold before considering further action. Missing or late
 receipts require a receipt fix. A timely
 valid receipt rejected without a conflict is a defect to diagnose.

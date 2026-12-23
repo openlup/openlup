@@ -1,3 +1,4 @@
+import { SupportRequests } from './SupportRequests.ts';
 import { exceptionLink } from './ExceptionsView.ts';
 import { createElement as h, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { act, createBrowserIdentifier, browserIdentifierUnavailable, uncertainAction, type OperationInput, type OperationValue } from '../api.ts';
@@ -23,10 +24,13 @@ function retryLabel(change: Change, pl: boolean) {
   }
 }
 
-function SubscriptionControls({ sub, busy, locale, send }: {
+function SubscriptionControls({ sub, busy, locale, send, onUnauthorized }: {
+  onUnauthorized: () => void;
   sub: Subscription; busy: boolean; locale: Locale; send: (change: Change) => void;
 }) {
   const pl = (locale as string) === 'pl';
+  const [showRequests, setShowRequests] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
   const [reason, setReason] = useState('');
   const [nextDate, setNextDate] = useState('');
   const target = new Date(nextDate + 'Z');
@@ -34,10 +38,14 @@ function SubscriptionControls({ sub, busy, locale, send }: {
   const input = { subscriptionId: sub.subscriptionId, revision: sub.revision, reason: reason.trim(), locale };
   const disabled = busy || !input.reason;
   const active = sub.status === 'active';
-  return h('div', { className: 'panel' },
+  return h('div', { className: 'panel', 'data-agreement': sub.subscriptionId },
     exceptionLink('subscription', sub.subscriptionId, pl),
     h('p', null, `${sub.subscriptionId} · ${sub.status} · ${sub.cadenceDays} d · ${pl ? 'Następny cykl' : 'Next cycle'}: ${active && sub.nextCycleAt ? sub.nextCycleAt : '—'}`),
-    active || sub.status === 'paused' ? h('fieldset', { disabled: busy },
+    active && h('button', { type: 'button', 'aria-expanded': showRequests, disabled: busy || reviewing,
+      onClick: () => setShowRequests(!showRequests) }, pl ? 'Prośby o zmianę terminu' : 'Shipment date requests'),
+    active && showRequests && h(SupportRequests, { dateFor: sub.subscriptionId, pl, onUnauthorized,
+      busy: busy || reviewing, setBusy: setReviewing }),
+    active || sub.status === 'paused' ? h('fieldset', { disabled: busy || reviewing },
       h('legend', null, pl ? 'Zmień subskrypcję' : 'Change subscription'),
       h('label', null, pl ? 'Powód zmiany' : 'Reason for change', h('input', {
         required: true, maxLength: 500, value: reason,
@@ -319,7 +327,7 @@ export function CustomersView({
             pl ? 'Ponów to samo żądanie' : 'Retry same request'),
         ) : null,
         detail.subscriptions.map(sub => h(SubscriptionControls, {
-          key: sub.subscriptionId + sub.revision, sub, busy: busy || Boolean(retry), locale,
+          key: sub.subscriptionId + sub.revision, sub, busy: busy || Boolean(retry), locale, onUnauthorized,
           send: change => void runSubMutation(change),
         })),
         h('h4', null, (locale as string) === 'pl' ? 'Zamówienia' : 'Recent orders'),

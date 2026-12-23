@@ -1,5 +1,17 @@
 # @openlup/outbox for agents
 
+## Build a new store
+
+Do not assemble the store from the packages. Create the ready-made one and
+change its brand, products and prices:
+
+```sh
+npx @openlup/platform create my-store
+```
+
+Then follow the `AGENTS.md` inside the new store. The rest of this page is for
+an application that already exists.
+
 ## Purpose and kind
 
 Kind: `rail`.
@@ -38,8 +50,8 @@ export const bindStore = (executor: SqlExecutor) => createPostgresOutboxStore(ex
 ```
 
 The executor must commit each operation before resolving. Follow
-[installation and transaction ownership](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/core/docs/guide/how-to/build/outbox.md#postgresql-installation-and-transactions)
-and [deliver events with the outbox](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/core/docs/guide/how-to/build/outbox.md).
+[installation and transaction ownership](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/how-to/build/outbox.md#postgresql-installation-and-transactions)
+and [deliver events with the outbox](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/how-to/build/outbox.md).
 
 ## Sources and declarations
 
@@ -51,8 +63,8 @@ Composition can report `OPENLUP_E_PORT_MISSING`, `OPENLUP_E_EVENT_UNHANDLED`, `O
 
 ## Using this package in an application
 
-Read [application ownership](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/core/docs/guide/start/adopt-from-npm.md#keep-application-ownership)
-and [extension seams](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/core/docs/guide/how-to/extend/choose-an-extension-seam.md).
+Read [application ownership](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/start/adopt-from-npm.md#keep-application-ownership)
+and [extension seams](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/how-to/extend/choose-an-extension-seam.md).
 
 Public handlers, policies, ports and compatible adapters need no per-function
 record or upstream release. A missing seam needs a local reproducer and actual

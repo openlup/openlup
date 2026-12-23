@@ -3,6 +3,7 @@ import { test as base, expect } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { copy } from '../owned/copy.ts';
+import { buyerCopy } from '../client/buyer-view.ts';
 import { routes } from '../shared/routes.ts';
 import { expectNativeBindings } from './native-intake-contract.ts';
 import { acquisitionAddresses } from '../owned/acquisition-addresses.ts';
@@ -91,7 +92,8 @@ test('native public intake, operator authority, quotas and restart persistence',
   await page.goto(routes.partners[market.defaultLocale]);
   const form = page.locator('main form');
   const partnerEmail = `partner-${randomUUID()}@example.test`;
-  await form.locator('[name=email]').fill(partnerEmail);
+  for (const [name, value] of Object.entries({ company: 'Fictional Studio', firstName: 'Alex', lastName: 'Example', email: partnerEmail }))
+    await form.locator(`[name=${name}]`).fill(value);
   const submission = page.waitForResponse(response => response.url().endsWith('/api/actions/partners.submit'));
   await form.getByRole('button', { name: copy[market.defaultLocale].sendInquiry, exact: true }).click();
   const receipt = await (await submission).json();
@@ -99,6 +101,7 @@ test('native public intake, operator authority, quotas and restart persistence',
   expect(Object.keys(receipt.value)).toEqual(['caseRef']);
   expect(JSON.stringify(receipt)).not.toContain(partnerEmail);
   const caseRef = receipt.value.caseRef;
+  await expect(form.locator('.action-result')).toContainText(buyerCopy.formSent[market.defaultLocale]);
   await expect(form.locator('.action-result')).toContainText(caseRef);
   const replay = page.waitForResponse(response => response.url().endsWith('/api/actions/partners.submit'));
   await form.getByRole('button', { name: copy[market.defaultLocale].sendInquiry, exact: true }).click();

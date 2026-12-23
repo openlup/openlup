@@ -6,7 +6,7 @@ import { act, actWithNewKey, createBrowserIdentifier } from '../api.ts';
 import type { PageContext } from '../context.ts';
 import { routes } from '../../shared/routes.ts';
 import { button, el, link } from '../dom.ts';
-import { reviewPrice } from './product-price.ts';
+import { orderPriceRemedy, reviewPrice } from './product-price.ts';
 import type { OperationValue } from '../../shared/operation-types.ts';
 
 const publication = 'operator.catalogPublication', drafts = 'operator.catalogDrafts';
@@ -24,7 +24,20 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
   const stale = t('Reopen the saved draft to check its current state.', 'Otwórz ponownie szkic i sprawdź jego stan.');
   const lastActive = t('Keep one size active. Activate or restore another size first, or use the full editor to withdraw the entire product.',
     'Jeden rozmiar musi pozostać aktywny. Najpierw aktywuj lub przywróć inny rozmiar albo wycofaj cały produkt w pełnym edytorze.');
-  function stop(code: string) {
+  function stop(code: string, { subject = code, priceRecorded = false } = {}) {
+    const orderRemedy = orderPriceRemedy(t, subject);
+    if (orderRemedy) {
+      status.textContent = [
+        priceRecorded && t('Initial price recorded.', 'Zapisano pierwszą cenę.'),
+        t('Price check blocked. The store could not verify order history. Publishing a draft alone does not put a size up for sale.',
+          'Nie można sprawdzić ceny, bo nie udało się zweryfikować historii zamówień. Samo opublikowanie szkicu nie włącza sprzedaży rozmiaru.'),
+        orderRemedy,
+        t('After verification, reopen the saved draft and choose Check publication.',
+          'Po weryfikacji otwórz ponownie zapisany szkic i wybierz Sprawdź publikację.'),
+        code, subject !== code && subject,
+      ].filter(Boolean).join(' · ');
+      return steps.replaceChildren();
+    }
     const remedy = code === 'operator_stock_unavailable'
       ? t('Request a fresh stock sync for this SKU.', 'Odśwież stan magazynowy tego SKU.')
       : code === 'catalog_lifecycle_last_active_child' ? lastActive
@@ -116,15 +129,17 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
           ...(change?.price ? { price: change.price } : {}) }, publishKey);
         if (!issued.ok) {
           const check = await actWithNewKey(publication, { action: 'receipt', productId, commandKey: publishKey });
-          if (!check.ok || !('receipt' in check.value) || !('head' in check.value.receipt))
-            return stop(issued.code);
+          if (!check.ok || !('receipt' in check.value) || !('head' in check.value.receipt)) {
+            const subject = issued.path === 'pricing.readiness' ? issued.subject : undefined;
+            return stop(issued.code, { subject: subject ?? issued.code });
+          }
         }
         await inspect();
       });
     });
   }
 
-  async function inspect() {
+  async function inspect(priceRecorded = false) {
     steps.replaceChildren();
     correct.remove();
     const current = await actWithNewKey(publication, { action: 'current', productId });
@@ -163,7 +178,7 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
         if (lifecycleState === 'active') next(t('Change price', 'Zmień cenę') + ' · ' + code, async () => {
           const panel = el('section', { 'data-price-review': code });
           steps.replaceChildren(panel);
-          await reviewPrice(code, item.reference.skuId, t, panel, (label, run) => next(label, run, panel), inspect);
+          await reviewPrice(code, item.reference.skuId, context.config, t, panel, (label, run) => next(label, run, panel), inspect);
         });
         if (hasDraft) continue;
         if (lifecycleState === 'withdrawn') {
@@ -199,13 +214,14 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
     const available = !!row?.updatedAt && !row.stale && (row.availableQuantity ?? 0) > 0;
     steps.append(el('p', {}, t('Warehouse ', 'Magazyn '), row?.source ?? '—', ' · ', row?.availableQuantity ?? '—', ' · ',
       row?.updatedAt ?? '—', available ? '' : t(' · Request a fresh stock sync for this SKU.', ' · Odśwież stan magazynowy tego SKU.')));
+    next(t('Refresh stock', 'Odśwież stan SKU') + ' · ' + sku, inspect);
     const priceTarget = await actWithNewKey(publication, { action: 'price-target' });
     if (!priceTarget.ok) return stop(priceTarget.code);
     if (!('policy' in priceTarget.value)) return stop('price_setup_dependency_unavailable');
     const { priceListId, policy, currency } = priceTarget.value;
     const query = { priceListId, variantId };
-    const preview = await actWithNewKey(publication, { action: 'price-preview', ...query });
-    if (!preview.ok) return stop(preview.code);
+    const preview = await actWithNewKey(publication, { action: 'price-preview', productDetails: true, ...query });
+    if (!preview.ok) return stop(preview.code, { priceRecorded });
     if (live && !pending && 'priceSetup' in preview.value && preview.value.priceSetup.hasPending) {
       status.textContent = t('A price change is scheduled. Select Change price for details.',
         'Zaplanowano zmianę ceny. Wybierz Zmień cenę, aby sprawdzić szczegóły.');
@@ -214,21 +230,25 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
     if (!('priceSetup' in preview.value) || !preview.value.listEffective || preview.value.priceSetup.hasPending)
       return stop('price_list_not_active');
     const { current: entry, currentCount } = preview.value.priceSetup;
+    const priceList = (name?: string) => el('p', {}, t('Price list', 'Cennik'), ' · ', name ?? priceListId, ' · ', currency);
+    steps.append(priceList(preview.value.priceListName));
     if (currentCount === 0 && !entry && !live) {
       const amount = el('input', { type: 'number', required: true, min: 1, max: 2147483647, step: 1 });
       steps.append(el('label', {}, t('Initial gross price in minor units', 'Pierwsza cena brutto w najmniejszych jednostkach'), ' · ', currency, amount));
       next(t('Preview initial price', 'Sprawdź pierwszą cenę'), async () => {
         if (!amount.reportValidity()) return;
         const unitPriceMinor = amount.valueAsNumber;
-        const proposed = await actWithNewKey(publication, { action: 'price-preview', ...query, unitPriceMinor });
+        const proposed = await actWithNewKey(publication, { action: 'price-preview', productDetails: true, ...query, unitPriceMinor });
         if (!proposed.ok) return stop(proposed.code);
         if (!('priceSetup' in proposed.value) || !proposed.value.listEffective || proposed.value.priceSetup.hasPending
           || proposed.value.priceSetup.currentCount || !proposed.value.priceSetup.proposed) return stop('expected_state_mismatch');
-        steps.replaceChildren(el('p', {}, sku, ' · ', currency, ' · ', unitPriceMinor, ' · ', priceListId));
+        steps.replaceChildren(priceList(proposed.value.priceListName),
+          el('p', {}, sku, ' · ', currency, ' · ', unitPriceMinor, ' · ', context.money(unitPriceMinor)));
         next(t('Confirm initial price', 'Zatwierdź pierwszą cenę'), async () => {
           const price = await actWithNewKey(publication, { action: 'price-apply', ...query, unitPriceMinor, policyRevisionId: policy.revisionId });
           if (!price.ok) return stop(price.code);
-          await inspect();
+          await inspect('receipt' in price.value && 'current' in price.value.receipt
+            && price.value.receipt.current.unitPriceMinor === unitPriceMinor);
         });
       });
       return;

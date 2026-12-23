@@ -16,6 +16,7 @@ import { resolvePublicTypecheckArgs, runPublicTypecheckProjects } from "./oss-pu
 import { isExpandOnlyPlatformForward } from "./oss-source-release-contract.ts";
 import { isManifestPinnedSqlArea } from "./oss-publication-policy.ts";
 import { REQUIRED_CONTEXTS, contextPassed } from "./packages/release-gate.ts";
+import { STARTER_PROOF_PARTS } from "./packages/starter-source-tests.mjs";
 import {
   PUBLIC_EXECUTION_ENTRYPOINTS,
   PUBLICATION_CATALOG_PATH,
@@ -600,14 +601,25 @@ describe("complete public CI", () => {
     expect(job).not.toMatch(/npm ci|install-supabase|setup-cli|supabase /u);
     expect(job).toContain("node-version: 24.21.0");
   });
-  it("runs the non-required managed-services raw job on Node 24 with registry login and no package cache", () => {
-    const job = workflowJob("managed-services");
-    expect(job).toContain("    needs: [reuse-gate, scope-gate]\n");
-    expect(job).toContain("needs.scope-gate.outputs.run_managed_services != 'false'");
-    expect(job).toContain("package-manager-cache: false");
-    expect(job).not.toMatch(/npm ci|actions\/cache|install-supabase|setup-cli|supabase /u);
-    expect(job).toContain("run: node scripts/public-ci-managed-services.mjs");
-    expect(job).toContain("          OPENLUP_TEST_FENCED_RESTORE: '1'\n        run: node scripts/public-ci-managed-services.mjs");
+  it("runs the non-required managed-services matrix legs on Node 24 with registry login and a fail-closed aggregator", () => {
+    const legJob = workflowJob("managed-services-leg");
+    expect(legJob).toContain("    needs: [reuse-gate, scope-gate]\n");
+    expect(legJob).toContain("needs.scope-gate.outputs.run_managed_services != 'false'");
+    expect(legJob).toContain("    runs-on: ubuntu-24.04-arm\n");
+    expect(legJob).toContain("    timeout-minutes: 15\n");
+    expect(legJob).toContain("      fail-fast: false\n");
+    expect(legJob).toContain("        legs: ['fenced-stock', 'restore,fenced-cloudsql', 'replay,fenced-provided']\n");
+    expect(legJob).toContain("package-manager-cache: false");
+    expect(legJob).not.toMatch(/npm ci|actions\/cache|install-supabase|setup-cli|supabase /u);
+    expect(legJob).toContain("          OPENLUP_TEST_FENCED_RESTORE: '1'\n          MANAGED_SERVICES_LEGS: ${{ matrix.legs }}\n        run: node scripts/public-ci-managed-services.mjs --legs \"$MANAGED_SERVICES_LEGS\"");
+    const aggJob = workflowJob("managed-services");
+    expect(aggJob).toContain("    needs: [reuse-gate, scope-gate, managed-services-leg]\n");
+    expect(aggJob).toContain("needs.scope-gate.outputs.run_managed_services != 'false'");
+    expect(aggJob).toContain("    runs-on: ubuntu-latest\n");
+    expect(aggJob).toContain("    timeout-minutes: 2\n");
+    expect(aggJob).not.toMatch(/packages: read|docker login|npm ci|actions\/cache/u);
+    expect(aggJob).toContain("      - name: Require all managed-services legs to succeed\n");
+    expect(aggJob).toContain("          LEGS_RESULT: ${{ needs.managed-services-leg.result }}\n        run: test \"$LEGS_RESULT\" = \"success\"");
     expect(workflowJob("test")).not.toContain("managed-services");
   });
   it("limits registry authentication to non-reused image-pull jobs with read permissions", () => {
@@ -617,7 +629,7 @@ describe("complete public CI", () => {
     const fixture = workflowJob("install-fixture");
     expect(fixture).toContain("    permissions:\n      contents: read\n      actions: read\n    steps:\n");
     expect(fixture).not.toMatch(/docker login|GH_TOKEN|^ {4}services:/mu);
-    for (const [name, command] of [["test-full-shard", "node scripts/ci-vitest-shard.mjs"], ["pgtap", "node scripts/public-ci-pgtap.mjs"], ["managed-services", "node scripts/public-ci-managed-services.mjs"], ["blob-s3", "npm run test:hosted -- server/adapters/s3/objectStorageConformance.test.ts"], ["install-packages", "node --experimental-strip-types scripts/packages/required-package-gates.ts"], ["install-browser", "node --experimental-strip-types scripts/starter-browser-ci.mjs"]]) {
+    for (const [name, command] of [["test-full-shard", "node scripts/ci-vitest-shard.mjs"], ["pgtap", "node scripts/public-ci-pgtap.mjs"], ["managed-services-leg", "node scripts/public-ci-managed-services.mjs --legs \"$MANAGED_SERVICES_LEGS\""], ["blob-s3", "npm run test:hosted -- server/adapters/s3/objectStorageConformance.test.ts"], ["install-packages", "node --experimental-strip-types scripts/packages/required-package-gates.ts"], ["install-browser", "node --experimental-strip-types scripts/starter-browser-ci.mjs"]]) {
       const job = workflowJob(name);
       expect(job).toContain("    permissions:\n      contents: read\n      actions: read\n      packages: read\n");
       const login = job.split("      - name: Authenticate GitHub Container Registry pulls\n")[1]?.split(/(?=^ {6}- )/mu)[0];
@@ -661,6 +673,7 @@ describe("complete public CI", () => {
       'echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin',
       'node --experimental-strip-types scripts/packages/required-package-gates.ts --packages "$RUNNER_TEMP/package-gates" --expected-commit "$(git rev-parse HEAD)"',
       'node --experimental-strip-types scripts/packages/guide-tutorial.ts --page packages/core/docs/guide/start/tutorial.md --packages "$RUNNER_TEMP/package-gates" --database-url "postgresql://postgres@127.0.0.1:$OPENLUP_PROOF_SERVICE_PORT/postgres"',
+      'node --experimental-strip-types scripts/packages/fresh-store-proof.ts --packages "$RUNNER_TEMP/package-gates" --expected-commit "$(git rev-parse HEAD)"',
       "docker rm --force install-proof-postgres",
     ]);
     expect(workflowJob("install-packages")).toContain("          fetch-depth: 0\n");
@@ -883,7 +896,14 @@ describe("complete public CI", () => {
     expect(outsideRipgrep).toContain('test "$(command -v rg)" = "$RUNNER_TEMP/ripgrep/rg"');
     expect(browser).toContain('--manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --groups "$BROWSER_GROUPS"');
     expect(browser).not.toContain("--tier fixture");
-    expect(workflowCommands(fixture).at(-1)).toBe('node --experimental-strip-types scripts/starter-browser-ci.mjs --manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --tier fixture');
+    expect(starter).toContain("name: install-starter (${{ matrix.part }})\n");
+    expect(starter).toContain(`    strategy:\n      fail-fast: false\n      matrix:\n        part: [${STARTER_PROOF_PARTS.join(", ")}]\n`);
+    expect(starter).toContain("          STARTER_PART: ${{ matrix.part }}\n");
+    expect(workflowCommands(starter).at(-1)).toMatch(/harness\.ts --starter-only --part "\$STARTER_PART"$/u);
+    expect(fixture).toContain("name: install-fixture (${{ matrix.part }})\n");
+    expect(fixture).toContain("    strategy:\n      fail-fast: false\n      matrix:\n        part: [managed, owned]\n");
+    expect(fixture).toContain("          FIXTURE_PART: ${{ matrix.part }}\n");
+    expect(workflowCommands(fixture).at(-1)).toBe('node --experimental-strip-types scripts/starter-browser-ci.mjs --manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --tier fixture --fixture-part "$FIXTURE_PART"');
   });
   it("runs package proof, root shards and database diagnostics independently", () => {
     expect(workflowJob("test-prep")).toContain("    needs: [reuse-gate, scope-gate]\n");
@@ -903,14 +923,27 @@ describe("complete public CI", () => {
       expect(job).toContain(`    runs-on: ubuntu-24.04-arm\n    timeout-minutes: ${timeoutMinutes}\n`);
       expect(job).toContain("      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false\n");
       expect(job).toContain("      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: 24.21.0\n          cache: npm\n");
-      const unconditionalPrGroup = job.replace(/^ {8}if: (?:needs\.scope-gate\.outputs\.run_install_pack != 'false'|needs\.install-pack\.outputs\.run_reference_build != 'false' \|\| needs\.install-pack\.outputs\.run_package_gates != 'false'|needs\.install-pack\.outputs\.run_(?:reference_build|package_gates) != 'false'|always\(\) && steps\.postgres\.outcome != 'skipped')\n/gmu, "");
-      expect(unconditionalPrGroup).not.toMatch(/^ {6}(?:- | {2})if:|^ {10}ref:|continue-on-error/mu);
+      // Only the public recipe catalogue is checked out at another ref: one exact commit in its own path, without credentials.
+      const recipes = [...job.matchAll(/^ {6}- name: Check out recipes with \.(ts|js) imports\n {8}if: needs\.install-pack\.outputs\.run_package_gates != 'false'\n {8}uses: actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n {8}with:\n {10}repository: openlup\/recipes\n {10}ref: [a-f0-9]{40}\n {10}path: \.context\/recipes-\1\n {10}persist-credentials: false\n/gmu)];
+      expect(recipes.map(([, imports]) => imports)).toEqual(name === "install-packages" ? ["ts", "js"] : []);
+      const withoutRecipes = recipes.reduce((text, [step]) => text.replace(step, ""), job);
+      // Quotes, flow maps and letter case must not hide a second checkout or another ref.
+      expect(withoutRecipes.match(/actions\/checkout/giu)).toHaveLength(1);
+      expect(withoutRecipes).not.toMatch(/(?:^|[\s{,"'])ref["']?\s*:/imu);
+      const unconditionalPrGroup = withoutRecipes
+        .replace(/^ {8}if: (?:needs\.scope-gate\.outputs\.run_install_pack != 'false'|needs\.install-pack\.outputs\.run_reference_build != 'false' \|\| needs\.install-pack\.outputs\.run_package_gates != 'false'|needs\.install-pack\.outputs\.run_(?:reference_build|package_gates) != 'false'|always\(\) && steps\.postgres\.outcome != 'skipped')\n/gmu, "")
+        .replace(/( {6}- name: Upload shard Vitest duration telemetry\n) {8}if: always\(\)\n( {8}uses: actions\/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7\.0\.2\n {8}with:\n {10}name: vitest-durations-\$\{\{ matrix\.shard \}\}\n)/u, "$1$2");
+      expect(unconditionalPrGroup).not.toMatch(/^ {6}(?:- | {2})if:|continue-on-error/mu);
       expect(job.indexOf("      - name: Assert Node and npm contract\n")).toBeGreaterThan(0);
       expect(job.indexOf("      - run: npm ci")).toBeGreaterThan(job.indexOf("      - name: Assert Node and npm contract\n"));
     }
     expect(workflowJob("test-full-shard")).toContain("          fetch-depth: 0\n");
     const packages = workflowJob("install-packages");
     expect(packages).not.toMatch(/services:|job\.services/u);
+    // The scope selector turns package gates on for every starter change, and the reference build only for some.
+    expect(packages).toContain("      - name: A fresh store survives a real change\n        if: needs.install-pack.outputs.run_package_gates != 'false'\n        timeout-minutes: 8\n        env:\n"
+      + "          OPENLUP_RECIPES_TS: ${{ github.workspace }}/.context/recipes-ts\n          OPENLUP_RECIPES_JS: ${{ github.workspace }}/.context/recipes-js\n"
+      + "        run: node --experimental-strip-types scripts/packages/fresh-store-proof.ts ");
     expect(packages).toContain('image.sources = image.sources.slice(0, 1); console.log(await pullWithRetry(image))');
     expect(packages).toContain('docker run --pull=never --detach --name install-proof-postgres');
     expect(packages).toContain("OPENLUP_PROOF_SERVICE_CONTAINER: ${{ steps.postgres.outputs.container }}");
@@ -1062,7 +1095,7 @@ describe("the workflow stays in step with what it claims to run", () => {
       if (contractSeen) expect(step).toContain("if: needs.reuse-gate.outputs.reuse != 'true'");
     }
     expect(contractSeen).toBe(true);
-    for (const name of ["install-pack", "test-prep", "test-full-shard", "pgtap", "managed-services", "blob-s3"]) {
+    for (const name of ["install-pack", "test-prep", "test-full-shard", "pgtap", "managed-services-leg", "managed-services", "blob-s3"]) {
       const job = workflowJob(name);
       expect(job).not.toContain("scripts/public-ci-reuse.mjs");
       expect(job.split("\n").find(line => line.startsWith("    if:"))).toContain("needs.reuse-gate.outputs.reuse != 'true'");
@@ -1094,7 +1127,7 @@ describe("the workflow stays in step with what it claims to run", () => {
   });
   it("exposes six required contexts, three raw diagnostics and optional native admission with trusted event fences", () => {
     const jobs = [...(workflow.split("\njobs:\n")[1] ?? "").matchAll(/^ {2}([a-z][a-z0-9-]*):$/gm)].map((match) => match[1]);
-    expect(jobs).toEqual(["dco", "reuse-gate", "scope-gate", "typecheck", "typecheck-cache-seed", "install-pack", "install-packages", "install-starter", "install-browser", "install-fixture", "lookup-matrix", "install-proof", "test-prep", "test-full-shard", "test", "self-check", "gitleaks", "pgtap", "managed-services", "blob-s3", "native-review"]);
+    expect(jobs).toEqual(["dco", "reuse-gate", "scope-gate", "typecheck", "typecheck-cache-seed", "install-pack", "install-packages", "install-starter", "install-browser", "install-fixture", "lookup-matrix", "install-proof", "test-prep", "test-full-shard", "test", "self-check", "gitleaks", "pgtap", "managed-services-leg", "managed-services", "blob-s3", "native-review"]);
     expect(workflow).not.toContain("needs: applies");
     const predicate = "    if: ${{ github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}";
     const reusePredicate = predicate.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && ");
@@ -1112,14 +1145,15 @@ describe("the workflow stays in step with what it claims to run", () => {
     expect(workflow.split("\n").filter((line) => line === packPredicate)).toHaveLength(1);
     expect(workflow.split("\n").filter((line) => line === testPrepPredicate)).toHaveLength(1);
     expect(workflow.split("\n").filter((line) => line === pgtapPredicate)).toHaveLength(1);
-    expect(workflow.split("\n").filter((line) => line === managedServicesPredicate)).toHaveLength(1);
+    expect(workflow.split("\n").filter((line) => line === managedServicesPredicate)).toHaveLength(2);
     expect(workflow.split("\n").filter((line) => line === blobS3Predicate)).toHaveLength(1);
     for (const job of ["dco", "scope-gate", "self-check", "gitleaks"]) expect(workflow).toContain(`  ${job}:\n    name: ${job}\n${predicate}\n`);
     expect(workflow).toContain(`  typecheck:\n    name: typecheck\n    needs: [reuse-gate]\n${reusePredicate}\n`);
     expect(workflow).toContain(`  install-pack:\n    name: install-pack\n    needs: [reuse-gate, scope-gate]\n${packPredicate}\n`);
     expect(workflow).toContain(`  test-prep:\n    name: test-prep\n    needs: [reuse-gate, scope-gate]\n${testPrepPredicate}\n`);
     expect(workflow).toContain(`  pgtap:\n    name: pgtap\n    needs: [reuse-gate, scope-gate]\n${pgtapPredicate}\n`);
-    expect(workflow).toContain(`  managed-services:\n    name: managed-services\n    needs: [reuse-gate, scope-gate]\n${managedServicesPredicate}\n`);
+    expect(workflow).toContain(`  managed-services-leg:\n    name: managed-services-leg (\${{ matrix.legs }})\n    needs: [reuse-gate, scope-gate]\n${managedServicesPredicate}\n`);
+    expect(workflow).toContain(`  managed-services:\n    name: managed-services\n    needs: [reuse-gate, scope-gate, managed-services-leg]\n${managedServicesPredicate}\n`);
     expect(workflow).toContain(`  blob-s3:\n    name: blob-s3\n    needs: [reuse-gate, scope-gate]\n${blobS3Predicate}\n`);
     expect(workflow).toContain("  reuse-gate:\n    name: reuse-gate\n    if: ${{ github.event.repository.private == false && (github.event_name == 'push' || github.event_name == 'merge_group') }}\n");
     expect(workflow.replace("    name: dco", "    name: dco-renamed")).not.toContain(`  dco:\n    name: dco\n${predicate}\n`);
@@ -1272,7 +1306,7 @@ describe("the workflow stays in step with what it claims to run", () => {
     expect(uses.length).toBeGreaterThan(0);
     expect(uses.every((sha) => /^[a-f0-9]{40}$/u.test(sha))).toBe(true);
     expect(readFileSync(join(ROOT, ".nvmrc"), "utf8").trim()).toBe("24.21.0");
-    for (const name of ["typecheck", "install-pack", "install-packages", "install-starter", "install-browser", "install-fixture", "lookup-matrix", "test-prep", "test-full-shard", "pgtap", "managed-services", "blob-s3"]) {
+    for (const name of ["typecheck", "install-pack", "install-packages", "install-starter", "install-browser", "install-fixture", "lookup-matrix", "test-prep", "test-full-shard", "pgtap", "managed-services-leg", "blob-s3"]) {
       const job = workflowJob(name);
       expect(job).toContain('test "$(node -p \'process.versions.node.split(".")[0]\')" = "24"');
       expect(job).toContain('test "$(npm --version)" = "11.19.0"');

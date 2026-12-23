@@ -24,6 +24,7 @@ import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
 import { stripePaymentCapabilities } from '@openlup/platform/payments/stripe';
 
 export const referenceCardProvider = stripePaymentCapabilities.providerKind;
+export const offlineCardProvider = 'card_gateway';
 export { stripePaymentCapabilities };
 
 export function mixedPaymentScope(config: StoreConfig) {
@@ -33,6 +34,13 @@ export function mixedPaymentScope(config: StoreConfig) {
     || !cfg.installationRef?.trim() || !cfg.paymentAccountRef?.trim()) return undefined;
   return { installationRef: cfg.installationRef, channelKey: cfg.channelKey, methodKey: 'card', providerKey: cfg.providerKey,
     accountRef: cfg.paymentAccountRef, mode: cfg.mode, currency: config.market.currency } as const;
+}
+
+/** Local checkout declarations only. Both card paths still require a matching test adapter. */
+export function declaredMixedChannel(config: StoreConfig) {
+  const cfg = config.purchase.taxExclusive;
+  if (cfg?.mode === 'test' && cfg.channelKey === offlineCardProvider && cfg.providerKey === cfg.channelKey) return cfg.channelKey;
+  return mixedPaymentScope(config)?.channelKey;
 }
 
 export function matchesMixedConfiguration(context: Record<string, unknown>, config: StoreConfig): boolean {
@@ -1222,6 +1230,11 @@ export async function executeUsExclusiveQuote(input: {
     const subCheck = validateSubdivisionCode(country, rawSubdivision);
     if (!subCheck.ok || !subCheck.value) throw new Error('starter_input_invalid');
   }
+  // Tax is calculated for the buyer's own address only. A part that is missing is never replaced by a default.
+  const addressPart = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+  const line1 = addressPart(payload.line1), city = addressPart(payload.city), postalCode = addressPart(payload.postalCode);
+  const hasDestination = hasSubdivision && line1 !== '' && city !== '' && postalCode !== '';
+  if (requireDestination && !hasDestination) throw new Error('starter_input_invalid');
 
   // Read authoritative net prices from active tax_exclusive price list in PostgreSQL.
   const { selection, bundle } = input;
@@ -1421,8 +1434,8 @@ export async function executeUsExclusiveQuote(input: {
       resolvedUnitAmountMinor: part.unitNetMinor, resolvedLineAmountMinor: part.unitNetMinor * part.quantity,
     } };
   }
-  // Storefront / PDP net preview before checkout supplies a US state destination.
-  if (!requireDestination && !hasSubdivision) {
+  // Net estimate until the request names the street, city, state and postal code. Tax follows the address.
+  if (!hasDestination) {
     const currency = config.market.currency;
     const money = (amountMinor: number) => ({ amountMinor, currency });
     const lines = items.map((line) => {
@@ -1527,10 +1540,7 @@ export async function executeUsExclusiveQuote(input: {
 
   const recipientName = `${String(payload.firstName ?? 'Guest').trim() || 'Guest'} ${String(payload.lastName ?? 'Customer').trim() || 'Customer'}`.trim();
   const contactPhone = String(payload.phone ?? '+12125550100').trim() || '+12125550100';
-  const line1 = String(payload.line1 ?? '123 Main St').trim() || '123 Main St';
   const line2 = typeof payload.line2 === 'string' && payload.line2.trim() ? payload.line2.trim() : undefined;
-  const city = String(payload.city ?? 'New York').trim() || 'New York';
-  const postalCode = String(payload.postalCode ?? (state === 'CA' ? '90210' : '10001')).trim() || '10001';
   const contactEmail = typeof payload.email === 'string' && payload.email.trim() ? payload.email.trim().toLowerCase() : undefined;
 
   const evaluationKey = sha256({

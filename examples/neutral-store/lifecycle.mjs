@@ -6,14 +6,14 @@ import { createRequire } from 'node:module';
 import { env } from 'node:process';
 import { stripVTControlCharacters } from 'node:util';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { parseTargetOriginUrl, readStarterDiagnostic, starterDiagnostic } from './shared/refusals.ts';
+import { parseTargetOriginUrl, readStarterDiagnostic, starterDiagnostic, unusedSeamCodes } from './shared/refusals.ts';
 import { seedPhysicalGuidance } from './shared/seed-physical.ts';
 import { actionPath } from './shared/action-path.ts';
 import { assertRuntimeIdentity, connectRuntime, mountedRuntimeLine, prepareRuntimeHandoff,
   runtimeAuthFailed, runtimeConnectionString, runtimeMounted, runtimeReadFailed, runtimeUrl } from './host/runtime-database.ts';
 import { applicationHealthcheck } from './host/healthcheck.ts';
 import { browserGroupConfigurations, browserGroupNeedsCatalogueTemplate, browserJourneyGroups, storefrontProofGroupIndex, storefrontProofFiles, storefrontProofPlaywrightArguments } from './browser-groups.mjs';
-import { catalogueApplyFix, catalogueApplyRefusal, isSkuLocalPriceRefusal, localPortFix, operatorChallengeGuidance, repriceRecovery, starterGuidance, starterRefusals } from './lifecycle-refusals.mjs';
+import { catalogueApplyFix, catalogueApplyRefusal, isSkuLocalPriceRefusal, localPortFix, operatorChallengeGuidance, repriceRecovery, reportUnreadable, starterGuidance, starterRefusals } from './lifecycle-refusals.mjs';
 import { installationFailure, installationFinding, installationReport, refusal } from './installation/refusals.ts';
 
 const moduleDir = dirname(fileURLToPath(import.meta.url));
@@ -79,6 +79,9 @@ function physicalReport({ code, path, observed, cause, fix, recheck, subject }) 
   const safeSubject = subject.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char => `\\u{${char.codePointAt(0).toString(16)}}`);
   return installationReport(refusal(code, path, observed, cause, fix, recheck)) + `Subject: ${safeSubject}\n`;
 }
+function guidedReport({ code, guidance }) {
+  return `${code}\nPath: ${guidance.path}\nFix: ${guidance.fix}\n`;
+}
 function commandRefusal(error, stage, allowLegacy = false) {
   const known = installationFinding(error) ?? physicalFinding(error);
   if (typeof error?.causeText === 'string' && starterGuidance(error.code))
@@ -107,13 +110,16 @@ function installReport(configuration, packs, finding) {
     configuration, packs, findings: finding ? [finding] : [] };
 }
 
-function emit(report) {
+function emit(report, mark = '') {
   process.exitCode = report.exitCode;
-  return new Promise((done, fail) => process.stdout.write(JSON.stringify(report) + '\n', error => error ? fail(error) : done()));
+  return new Promise((done, fail) => process.stdout.write(mark + JSON.stringify(report) + '\n', error => error ? fail(error) : done()));
 }
 
 const fields = (row, keys) => row && typeof row === 'object' && !Array.isArray(row)
   && Object.keys(row).length === keys.length && keys.every(key => Object.hasOwn(row, key));
+// Compose can print its own text on the installer's stdout, even without a line break.
+// Only `up` asks for the mark, so a direct `install --json` stays plain JSON.
+const reportMark = 'openlup-install-report:', markedReport = 'OPENLUP_STARTER_MARKED_REPORT';
 async function readInstallReport(compose, argv, configuration) {
   const child = spawn('docker', [...compose.args, ...argv], { cwd: root, env: compose.env, stdio: ['ignore', 'pipe', 'pipe'] });
   let tail = '';
@@ -127,16 +133,31 @@ async function readInstallReport(compose, argv, configuration) {
   const launchFinding = composeFinding(tail, compose.env);
   if (launchFinding) throw starterDiagnostic(launchFinding);
   if (status !== 2) composeOutput(tail);
-  const line = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks));
-  if (failed || signal || !line.endsWith('\n') || line.indexOf('\n') !== line.length - 1 || line.includes('\r'))
-    throw new Error('starter_installation_failed');
-  const report = JSON.parse(line);
+  const printed = Buffer.concat(chunks).toString();
+  const [before, marked, ...repeated] = printed.split(reportMark);
+  const end = marked?.indexOf('\n') ?? -1;
+  const report = failed || signal || repeated.length || end < 0 ? undefined
+    : await acceptInstallReport(marked.slice(0, end), status, configuration);
+  if (report) {
+    composeOutput(before + marked.slice(end + 1));
+    return report;
+  }
+  composeOutput(printed, 8192);
+  if (failed || signal || status !== 0) throw new Error('starter_installation_failed');
+  throw refusal('starter_installation_report_unreadable', '/installation',
+    'The installer finished without an error, but the starter could not read its report.',
+    ...reportUnreadable);
+}
+
+async function acceptInstallReport(line, status, configuration) {
+  let report;
+  try { report = JSON.parse(line); } catch { return; }
   const catalogProductTypeRefSchema = Array.isArray(report?.packs) && report.packs.length
     ? (await import('@openlup/platform/catalog')).catalogProductTypeRefSchema : undefined;
   const version = catalogProductTypeRefSchema?.shape.version;
   if (!fields(report, ['formatVersion', 'state', 'exitCode', 'configuration', 'packs', 'findings'])
     || report.formatVersion !== 1 || report.exitCode !== status || report.configuration !== configuration
-    || !Array.isArray(report.packs) || !Array.isArray(report.findings)) throw new Error('starter_installation_failed');
+    || !Array.isArray(report.packs) || !Array.isArray(report.findings)) return;
   if (report.state === 'satisfied' && status === 0 && report.findings.length === 0 && report.packs.every(pack =>
     fields(pack, ['id', 'version', 'outcome', 'types', 'taxClasses']) && typeof pack.id === 'string'
     && version.safeParse(pack.version).success && ['installed', 'unchanged'].includes(pack.outcome)
@@ -148,7 +169,6 @@ async function readInstallReport(compose, argv, configuration) {
   if (report.state === 'violated' && status === 2 && report.packs.length === 0 && report.findings.length === 1
     && fields(finding, findingFields) && findingFields.every(key => typeof finding[key] === 'string')
     && starterGuidance(finding.code)) return report;
-  throw new Error('starter_installation_failed');
 }
 
 function composeFinding(stderr, environment) {
@@ -219,11 +239,29 @@ async function recordProject(project) {
   } finally { await rm(pending, { recursive: true, force: true }); }
 }
 
-function composeOutput(output) {
+function composeOutput(output, limit = Infinity) {
   const safe = stripVTControlCharacters(output)
     .replace(/[^\S\n\t ]/gu, ' ')
     .replace(/SCRAM-SHA-256\$[^\s"']+|[a-f0-9]{64}/giu, '[redacted]');
-  if (safe) process.stderr.write(safe);
+  // Cut last, so that a shortened secret cannot escape the redaction.
+  if (safe) process.stderr.write(safe.slice(-limit));
+}
+
+const dockerPrerequisites = [
+  [['version', '--format', '{{.Server.Version}}'], 'Docker daemon',
+    'Check the Docker daemon and active context with `docker version`.'],
+  [['compose', 'version'], 'Docker Compose',
+    'Run `docker compose version` in the same shell. Install the Compose plugin or restore the Docker CLI plugin path for this HOME.'],
+];
+const buildPrerequisite = [['buildx', 'version'], 'Docker Buildx',
+  'Run `docker buildx version` in the same shell. Install the Buildx plugin or restore the Docker CLI plugin path for this HOME.'];
+function checkDocker(commands) {
+  for (const [args, dependency, fix] of commands) {
+    const result = spawnSync('docker', args, { cwd: root, stdio: 'ignore' });
+    if (result.status !== 0)
+      throw refusal('starter_installation_failed', '/installation', dependency + ' is unavailable.',
+        'The local image build needs a working Docker installation.', fix, 'Run `./lifecycle up --json` again.');
+  }
 }
 
 function composeRun(compose, argv, input, finding) {
@@ -311,11 +349,11 @@ if (command === 'refusals') {
   let final, handoff, unlock, dataVolume;
   try {
     const selected = lifecycleOptions(args);
-    const { assertConfig, isConfigurationId, parseStarterPort } = await import('./shared/config.ts');
+    const { assertConfig, assertConfigurationId, parseStarterPort } = await import('./shared/config.ts');
     stage = '/configuration';
     const owner = await import('./owned/store.config.ts');
     const config = ownedConfiguration(owner, selected);
-    if (json && !isConfigurationId(config.id)) throw starterDiagnostic('starter_configuration_invalid');
+    if (json) assertConfigurationId(config.id);
     configuration = config.id;
     assertConfig(config);
     stage = '/arguments';
@@ -327,28 +365,44 @@ if (command === 'refusals') {
     // Give each Compose subprocess the same listener port, ahead of any .env value.
     env.OPENLUP_STARTER_PORT = String(port);
     stage = '/installation';
+    const start = Date.now();
+    const progress = step => process.stderr.write(`[up +${Date.now() - start}ms] ${step}\n`);
+    progress('preflight');
+    checkDocker(dockerPrerequisites);
     const compose = { args: ['compose'], env: { ...env, OPENLUP_STARTER_PREFLIGHT_HANDOFF: '/dev/null' } };
     const { stdout } = composeRun(compose, ['config', '--no-env-resolution', '--format', 'json']);
     const { name: project, volumes } = JSON.parse(stdout);
     await admitProjectState();
     unlock = await lockProjectOperation();
     if (!/^[a-z0-9][a-z0-9_-]*$/u.test(project)) throw starterDiagnostic('starter_runtime_project_record_invalid');
+    const recorded = await recordedProject();
+    if (recorded && recorded !== project) throw starterDiagnostic('starter_runtime_project_mismatch');
+    compose.args.push('--project-name', project);
     await recordProject(project);
     dataVolume = volumes?.database?.name ?? project + '_database';
     handoff = prepareRuntimeHandoff(project, [root]);
-    compose.args.push('--project-name', project);
-    compose.env = { ...env, ...handoff.environment };
-    const build = composeRun(compose, ['build']);
+    Object.assign(compose.env, handoff.environment);
+    progress('build images');
+    let build;
+    try { build = composeRun(compose, ['build']); }
+    catch (error) {
+      // Some Compose versions build without Buildx, so its absence only explains a failed build.
+      checkDocker([buildPrerequisite]);
+      throw error;
+    }
     composeOutput(build.stdout + build.stderr);
+    progress('database');
     const databaseSince = new Date().toISOString();
     const database = composeRun(compose, ['up', '--wait', 'database'], undefined,
       () => serviceFinding(compose, 'database', databaseSince, [databaseLockHeld]));
     composeOutput(database.stdout + database.stderr);
-    const report = await readInstallReport(compose, ['run', '--rm', '--no-deps', '-T', 'installation',
+    progress('install migrations and catalogue');
+    const report = await readInstallReport(compose, ['run', '--rm', '--no-deps', '-T', '--env', markedReport + '=1', 'installation',
       'node', 'lifecycle.mjs', 'install', '--configuration', configuration, '--json'], configuration);
     if (report.state === 'violated') final = report;
     else {
       packs = report.packs;
+      progress('application');
       // Install and runtime receive the same non-secret configuration through arguments.
       const override = { services: { application: { command: [
         'node', '--experimental-strip-types', 'lifecycle.mjs', 'serve-demo',
@@ -360,9 +414,11 @@ if (command === 'refusals') {
       if (healthcheck) override.services.application.healthcheck = healthcheck;
       const appSince = new Date().toISOString();
       composeRun(compose, ['-f', 'compose.yaml', '-f', '-', 'up', '--wait', 'application'], JSON.stringify(override),
-        () => serviceFinding(compose, 'application', appSince, [runtimeReadFailed, runtimeAuthFailed]));
+        () => serviceFinding(compose, 'application', appSince, [runtimeReadFailed, runtimeAuthFailed, ...Object.values(unusedSeamCodes)]));
+      progress('runtime probe');
       composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs', 'runtime-probe'], undefined,
         ({ stdout }) => [runtimeReadFailed, runtimeAuthFailed].includes(stdout?.trim()) ? stdout.trim() : undefined);
+      progress('ready');
       final = installReport(configuration, packs);
     }
   } catch (error) {
@@ -406,9 +462,8 @@ if (command === 'refusals') {
       (error instanceof Error && starterGuidance(error.message) ? error.message : 'starter_demo_start_failed');
     const finding = physicalFinding(error);
     const fullRefusal = error instanceof Error && starterGuidance(code) && error.message.startsWith(`${code}\nObserved: `);
-    if (diagnostic?.guidance?.path === 'owned/host-mount.ts') {
-      process.stderr.write(`${diagnostic.code}\nPath: ${diagnostic.guidance.path}\nFix: ${diagnostic.guidance.fix}\n`);
-    } else process.stderr.write(finding ? physicalReport(finding) : fullRefusal ? `${error.message}\n` : `${code}\n`);
+    if (!finding && diagnostic?.guidance?.fix) process.stderr.write(guidedReport(diagnostic));
+    else process.stderr.write(finding ? physicalReport(finding) : fullRefusal ? `${error.message}\n` : `${code}\n`);
     process.exitCode = 2;
   }
 } else if (command === 'install') {
@@ -424,13 +479,14 @@ if (command === 'refusals') {
     const [installation, owner] = await Promise.all([
       import('./installation/install.ts'), import('./owned/store.config.ts'),
     ]).catch(error => {
-      if (json && readStarterDiagnostic(error)) throw error;
+      const diagnostic = readStarterDiagnostic(error);
+      if (json ? diagnostic : diagnostic?.guidance?.fix && !physicalFinding(error)) throw error;
       throw installationFailure(error);
     });
     const config = ownedConfiguration(owner, selected);
     if (json) {
-      const { assertConfig, isConfigurationId } = await import('./shared/config.ts');
-      if (!isConfigurationId(config.id)) throw starterDiagnostic('starter_configuration_invalid');
+      const { assertConfig, assertConfigurationId } = await import('./shared/config.ts');
+      assertConfigurationId(config.id);
       configuration = config.id;
       assertConfig(config);
     }
@@ -443,15 +499,16 @@ if (command === 'refusals') {
       const finding = physicalFinding(error);
       let report = finding ? physicalReport(finding) : installationReport(error);
       if (!report) {
+        const diagnostic = readStarterDiagnostic(error);
         const code = error instanceof Error ? error.message : 'starter_installation_failed';
         const hint = [error?.hint, error?.cause?.hint].find(value => typeof value === 'string' && value.trim());
-        report = `${code}\n${hint ? hint.trim().replace(/\s+/gu, ' ').slice(0, installationHintLimit) + '\n' : ''}`;
+        report = diagnostic?.guidance?.fix ? guidedReport(diagnostic) : `${code}\n${hint ? hint.trim().replace(/\s+/gu, ' ').slice(0, installationHintLimit) + '\n' : ''}`;
       }
       process.exitCode = 2;
       await new Promise((resolve, reject) => process.stderr.write(report, error => error ? reject(error) : resolve()));
     }
   } finally { Reflect.deleteProperty(globalThis, installEntry); }
-  if (json) await emit(final);
+  if (json) await emit(final, env[markedReport] === '1' ? reportMark : '');
   // The installed runner owns its pool; this one-shot process owns its lifetime.
   process.exit(process.exitCode ?? 0);
 } else if (command === 'browser') {
@@ -464,22 +521,44 @@ if (command === 'refusals') {
       process.exitCode = 1;
     } else {
       const target = resolve(root, destination);
-      await mkdir(target, { recursive: true });
-      if ((await readdir(target)).length > 0) {
+      const entries = await readdir(target).catch(error => {
+        if (error.code === 'ENOENT') return [];
+        throw error;
+      });
+      const sourceMode = await access(resolve(moduleDir, 'extract.mjs')).then(() => true, () => false);
+      const { extractSkeleton, portRefusal } = entries.length || sourceMode ? {} :
+        await (await import('./skeleton-extract.mjs')).prepareSkeleton(moduleDir);
+      if (entries.length > 0) {
         process.stderr.write('starter_extract_directory_not_empty\n');
         process.exitCode = 1;
-      } else if (await access(resolve(moduleDir, 'extract.mjs')).then(() => true, () => false)) {
+      } else if (sourceMode) {
         const res = spawnSync(process.execPath, [resolve(moduleDir, 'extract.mjs'), target, '--skeleton'], {
           cwd: moduleDir,
           stdio: 'inherit',
         });
         process.exitCode = res.status ?? 1;
+      } else if (portRefusal) {
+        process.stderr.write(portRefusal);
+        process.exitCode = 2;
       } else {
-        const { extractSkeleton } = await import('./skeleton-extract.mjs');
-        const provenance = JSON.parse(await readFile(resolve(moduleDir, 'starter-release.json'), 'utf8'));
-        const application = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
-        await extractSkeleton({ source: moduleDir, target, provenance, application });
-        process.stdout.write(`Created thin storefront skeleton: ${target}\n`);
+        const { skeletonProvenance } = await import('./starter-upgrade.mjs');
+        let provenance, application;
+        try {
+          application = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
+          provenance = await skeletonProvenance(root, await starterOrigin(), application);
+        } catch (error) {
+          const observed = error?.observed ?? (error instanceof SyntaxError || error?.code
+            ? 'Missing or invalid starter input.' : error.message);
+          writeProofRefusal(refusal('starter_origin_invalid', '.starter-origin.json', observed,
+            'Scaffolding needs a consistent full starter extraction.',
+            'Use a clean released parent. Check access to its release inputs, finish any pending upgrade and run npm ci.',
+            'Run ./lifecycle origin and repeat scaffold skeleton.'));
+          process.exitCode = 2;
+        }
+        if (provenance) {
+          await extractSkeleton({ source: moduleDir, target, provenance, application });
+          process.stdout.write(`Created thin storefront skeleton: ${target}\n`);
+        }
       }
     }
   } else {
@@ -641,6 +720,8 @@ if (command === 'refusals') {
   try { await access(binary); }
   catch { throw new Error('starter_installed_verify_unavailable'); }
   const explicitApp = args.some(arg => arg === '--app' || arg.startsWith('--app='));
+  // Only the starter verifier is always local. A caller-supplied app owns its environment.
+  if (!explicitApp) delete env.OPENLUP_STOREFRONT_TARGET_URL;
   delegate(binary, ['verify', ...args, ...(explicitApp ? [] : ['--app', `./${managedPrefix}verification-input.ts`])]);
 } else if (command === 'upgrade') {
   if (['plan', 'apply', 'impact'].includes(args[0])) {
@@ -1200,7 +1281,7 @@ function parseFixtureProofArgs(argv) {
   return { scenario, width, targetUrl, allowLocalTarget };
 }
 
-async function runPublishGate({ verdictDirectory, verdictFiles, identity, configuration, tier, scenarioId, widths }) {
+async function runPublishGate({ targetUrl, proofFile, verdictDirectory, verdictFiles, identity, configuration, tier, scenarioId, widths }) {
   const { evaluateStorefrontPublishGate, storefrontFlows, storefrontScenarioResult } = await import('@openlup/platform/lifecycle');
   const verdicts = await Promise.all(verdictFiles.map(async file =>
     JSON.parse(await readFile(resolve(root, verdictDirectory, file), 'utf8'))));
@@ -1241,6 +1322,11 @@ async function runPublishGate({ verdictDirectory, verdictFiles, identity, config
       first?.cause ?? starterGuidance('starter_publish_gate_refused').cause,
       first?.fix ?? starterGuidance('starter_publish_gate_refused').fix,
       first?.recheck ?? starterGuidance('starter_publish_gate_refused').recheck);
+  }
+  if (proofFile.host?.requiredOperations !== undefined) {
+    const { checkRequiredStoreOperations } = await import('./browser/storefront-proof-kit.ts');
+    const finding = await checkRequiredStoreOperations(proofFile.host.requiredOperations, { targetUrl, tier, clients: identity.build.clients });
+    if (finding) throw refusal('starter_publish_gate_refused', finding.file, finding.observed, finding.cause, finding.fix, finding.recheck);
   }
   process.stdout.write(`Publish gate (${tier}): admitted (${configuration})\n`);
 }
@@ -1348,6 +1434,7 @@ async function storefrontProofFixture(argv) {
     process.exitCode = await completeStorefrontProof(kit.verdictDirectory, tag, reports);
     if (targetUrl && process.exitCode === 0) {
       await runPublishGate({
+        targetUrl, proofFile: proof.proofFile,
         verdictDirectory: kit.verdictDirectory,
         verdictFiles: reports.flatMap(report => report.verdictFiles),
         identity,
@@ -1553,6 +1640,7 @@ async function storefrontProofPostgres(argv) {
   if (targetUrl && process.exitCode === 0) {
     try {
       await runPublishGate({
+        targetUrl, proofFile: proof.proofFile,
         verdictDirectory: kit.verdictDirectory,
         verdictFiles: reports.flatMap(report => report.verdictFiles),
         identity,

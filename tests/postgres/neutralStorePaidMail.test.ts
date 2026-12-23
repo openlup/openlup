@@ -24,8 +24,14 @@ import { assertRenewalConfig } from '../../examples/neutral-store/shared/renewal
 import type { StoreConfig } from '../../examples/neutral-store/shared/config.ts';
 import type { PaidMailArtifactV1 } from '../../examples/neutral-store/host/paid-mail-artifact.ts';
 import { createPostgresOutboxStore } from '@openlup/outbox/postgres';
+import type { OwnedTestEmail } from '../../examples/neutral-store/host/email-delivery.ts';
 import { closePostgres, dockerAvailable, postgresTeardownTimeoutMs, runPostgresContainer,
   waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
+
+// Only the owned value changes. The scheduled pass still loads the owned file itself.
+const owned = vi.hoisted(() => ({ testEmailProvider: null as unknown }));
+vi.mock('../../examples/neutral-store/owned/email-transport.ts', async original => ({ ...await original<object>(),
+  get testEmailProvider() { return owned.testEmailProvider; } }));
 
 let container: PostgresContainer | undefined;
 let owner: Pool, migration: Pool, runtime: Pool;
@@ -338,6 +344,40 @@ it('the scheduled pass delivers to the approved address through the owned test s
       text: expect.stringContaining('Frozen item') }]);
     expect(await readdir(directory)).toEqual([]);
   });
+});
+
+it('the scheduled pass sends one message through the sender that the owned file chooses, and none while a setting is missing', async () => {
+  const { email, orderId } = await fixture('paid');
+  const inbox = createInMemoryEmailTransport();
+  const chosen: OwnedTestEmail['testEmailProvider'] = async () => ({
+    createTestEmailSender: () => ({ providerKind: 'synthetic', sendTest: message => inbox.send(message) }) });
+  owned.testEmailProvider = chosen;
+  try {
+    await local(async directory => {
+      const run = async (override: Record<string, string> = {}) => (await runScheduledRenewal(runtimeUrl, config(), { diagnostics: true,
+        capture: createPrivateCapture(directory),
+        email: { env: { ...testProfile, OPENLUP_EMAIL_TEST_RECIPIENT: email, ...override } } }))!.paidMail;
+      for (const [setting, code] of [['OPENLUP_EMAIL_API_KEY', 'missing_credential'], ['OPENLUP_EMAIL_FROM', 'invalid_sender']] as const) {
+        expect(await run({ [setting]: '' })).toMatchObject({ emailMode: 'unavailable', claimed: 0,
+          emailIssue: { code, fix: expect.stringContaining(setting) } });
+      }
+      expect((await owner.query(`SELECT attempts,status FROM public.outbox_events
+        WHERE aggregate_id=$1 AND event_type='commerce.order.paid.email'`, [orderId])).rows).toEqual([{ attempts: 0, status: 'pending' }]);
+      // The web host and the checkout recovery command compose their mail here.
+      const { composeStoreEmail } = await import('../../examples/neutral-store/host/native-composition.ts');
+      expect(await composeStoreEmail(runtimeUrl, runtime, { env: testProfile })).toMatchObject({ mode: 'test' });
+      const { runCheckoutRecovery } = await import('../../examples/neutral-store/host/paid-mail.ts');
+      const delivery = await composeStoreEmail(runtimeUrl, runtime, { env: { ...testProfile, OPENLUP_EMAIL_API_KEY: '' } });
+      expect(await runCheckoutRecovery({ executor: runtime, config: config(), publicOrigin: 'http://127.0.0.1:4319',
+        capture: createPrivateCapture(directory), delivery })).toMatchObject({ emailMode: 'unavailable', emailIssue: { code: 'missing_credential' } });
+      expect(await runCheckoutRecovery({ executor: runtime, config: config(), publicOrigin: 'http://127.0.0.1:4319', enabled: false,
+        capture: createPrivateCapture(directory), delivery })).toMatchObject({ enqueued: { skipped: true }, emailIssue: { code: 'missing_credential' } });
+      expect(await run()).toMatchObject({ emailMode: 'test', claimed: 1, processed: 1 });
+      expect(await run()).toMatchObject({ claimed: 0 });
+      expect(inbox.sent).toMatchObject([{ to: email, text: expect.stringContaining('Frozen item') }]);
+      expect(await readdir(directory)).toEqual([]);
+    });
+  } finally { owned.testEmailProvider = null; }
 });
 
 it('can inspect the paid queue from the CLI without any email configuration', async () => {
@@ -761,6 +801,33 @@ it.each(['settlement first', 'paid first'] as const)('a real purchase captures o
   });
 }, 10_000);
 
+it('explains in the host log why a captured mailbox received no second sign-in code', async () => {
+  const { composeNativeBindings } = await import('../../examples/neutral-store/host/native-composition.ts');
+  const { createOriginPolicy } = await import('../../examples/neutral-store/host/origin-policy.ts');
+  const f = await fixture('paid'), store = config();
+  const log = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+  try {
+    await local(async directory => {
+      const bindings = await composeNativeBindings(runtimeUrl, createOriginPolicy(store, 4319), store,
+        undefined, undefined, { email: { env: { OPENLUP_EMAIL_MODE: 'capture' } }, captureDirectory: directory });
+      try {
+        const customer = bindings.authHandlers!.customerOtp!;
+        const hints = () => log.mock.calls.filter(([line]) => String(line).startsWith('Sign-in code not captured:')).length;
+        expect((await customer.requestCode(f.email)).delivered).toBe(true);
+        expect(hints()).toBe(0);
+        expect(await customer.requestCode(f.email)).toEqual({ delivered: false });
+        expect(hints()).toBe(1);
+        // The operator sign-in has its own refusal path.
+        expect(await bindings.authHandlers!.operatorOtp!.requestCode('unknown-operator@example.test')).toEqual({ delivered: false });
+        expect(hints()).toBe(2);
+        expect(log.mock.calls.flat().join('')).not.toContain('unknown-operator@example.test');
+        expect(log.mock.calls.flat().join('')).toMatch(/not eligible, or its limit of 1 code per minute and 5 per hour is reached\. Check the address\. Wait a minute/u);
+        expect(log.mock.calls.flat().join('')).not.toContain(f.email);
+      } finally { await bindings.close(); }
+    });
+  } finally { log.mockRestore(); }
+}, 10_000);
+
 it('routes actual customer and operator codes to the guarded inbox, expires codes, then runs the scheduled receipt once', async () => {
   const { composeNativeBindings } = await import('../../examples/neutral-store/host/native-composition.ts');
   const { createOriginPolicy } = await import('../../examples/neutral-store/host/origin-policy.ts');
@@ -1132,14 +1199,31 @@ it('routes post-purchase mail by parcel and paid component and requires independ
       };
       await request('rejected');
       const returnRequestId = await request('approved');
+      const { enqueueReturnReceipt, enqueuePartialRefund, enqueueAvailableDocument } =
+        await import('../../examples/neutral-store/host/post-purchase-mail.ts');
+      const persisted = async (type: string, aggregate: string) => {
+        const { rows } = await runtime.query('SELECT * FROM public.outbox_events WHERE event_type=$1 AND aggregate_id=$2', [type, aggregate]);
+        expect(rows).toHaveLength(1);
+        return rows[0];
+      };
       const received = event('commerce.return.received', { returnRequestId });
       expect(await dispatch(received)).toMatchObject({ detail: { skipped: 'return_unconfirmed' } });
+      await expect(enqueueReturnReceipt(runtime, returnRequestId)).rejects.toThrow('starter_return_unconfirmed');
       const actor = randomUUID();
       await owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'mail')", [actor]);
+      await owner.query('INSERT INTO public.platform_human_principals(principal_id,email) VALUES ($1,$2)', [actor, actor + '@example.invalid']);
+      await owner.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+        VALUES ($1,'admin','active','legacy',now())`, [actor]);
       const { decideStock } = await import('../../examples/neutral-store/host/return-stock.ts');
-      const receiveKey = randomUUID();
-      const receive = (id = item.id, quantity = 1) => runtime.query("SELECT public.commerce_return_receive($1,$2,'intact',$3,$4) AS receipt",
-        [returnRequestId, actor, { [id]: quantity }, receiveKey]);
+      const { composeAdminPortalActions } = await import('../../examples/neutral-store/host/admin-composition.ts');
+      const { createSessions } = await import('../../examples/neutral-store/host/sessions.ts');
+      const admin = composeAdminPortalActions({ pool: runtime, sessions: createSessions(false), authorizeOperator: async () => true });
+      const staff = { config: store, commandKey: randomUUID(), actor: { operatorRef: actor, customerRef: null } };
+      const receive = (commandKey = staff.commandKey) => admin['operator.returnRecordReceipt']!({
+        returnRef: returnRequestId.toUpperCase(), receivedCondition: 'intact', lines: [{ orderItemId: item.id, quantity: 1 }],
+      }, { ...staff, commandKey });
+      const invalidReceipt = (id: string, quantity = 1) => runtime.query("SELECT public.commerce_return_receive($1,$2,'intact',$3,$4)",
+        [returnRequestId, actor, { [id]: quantity }, staff.commandKey]);
       const other = (await owner.query('SELECT id FROM public.commerce_order_items WHERE order_id=$1 AND id<>$2', [orderId, item.id])).rows[0];
       const stock = await owner.connect();
       try {
@@ -1160,11 +1244,20 @@ it('routes post-purchase mail by parcel and paid component and requires independ
             return { ok: true, replayed: inserted.rowCount === 0 };
           },
         }, actor, { returnRef: returnRequestId, orderItemId, disposition });
-        await expect(receive(item.id, 2)).rejects.toThrow('contents');
-        await expect(receive(other.id)).rejects.toThrow('contents');
+        await expect(invalidReceipt(item.id, 2)).rejects.toThrow('contents');
+        await expect(invalidReceipt(other.id)).rejects.toThrow('contents');
         expect(await decide(item.id)).toMatchObject({ ok: false });
-        expect((await receive()).rows[0].receipt.replayed).toBe(false);
-        expect((await receive()).rows[0].receipt.replayed).toBe(true);
+        // A conflicting delivery identity must roll the physical receipt back too.
+        const collision = await owner.query(`INSERT INTO public.outbox_events(aggregate_type,aggregate_id,event_type,idempotency_key,payload)
+          VALUES ('commerce_return',$1,$2,$3,'{}') RETURNING id`, [returnRequestId, received.event_type, 'return_received:' + returnRequestId]);
+        await expect(receive()).rejects.toThrow('starter_post_purchase_event_conflict');
+        await expect(enqueueReturnReceipt(runtime, returnRequestId)).rejects.toThrow('starter_return_unconfirmed');
+        await owner.query('DELETE FROM public.outbox_events WHERE id=$1', [collision.rows[0].id]);
+        const recorded = await receive();
+        expect(recorded).toMatchObject({ ok: true, value: { returnRequestId } });
+        expect(recorded).not.toHaveProperty('replayed', true);
+        expect(await receive()).toMatchObject({ ok: true, replayed: true });
+        expect(await receive(randomUUID())).toMatchObject({ ok: true, replayed: true });
         expect(await decide(other.id)).toMatchObject({ ok: false });
         expect(calls).toBe(0);
         expect(await decide(item.id)).toMatchObject({ ok: true, replayed: false });
@@ -1175,7 +1268,13 @@ it('routes post-purchase mail by parcel and paid component and requires independ
           UNION ALL SELECT 1 FROM public.payment_refund_evidence e JOIN public.commerce_settlement_intents i
           ON i.id=e.payment_intent_id WHERE i.order_id=$1`, [orderId])).rows).toEqual([]);
       } finally { stock.release(true); }
-      expect(await sendOnce(received, returnRequestId)).not.toMatch(/refund/i);
+      const receiptEvent = await persisted(received.event_type, returnRequestId);
+      expect(receiptEvent.payload).toEqual(received.payload);
+      expect(await sendOnce(receiptEvent, returnRequestId)).not.toMatch(/refund/i);
+      // A receipt that predates this producer must stay silent even with a fresh command key.
+      await owner.query('DELETE FROM public.outbox_events WHERE id=$1', [receiptEvent.id]);
+      expect(await receive(randomUUID())).toMatchObject({ ok: true, replayed: true });
+      expect((await runtime.query('SELECT id FROM public.outbox_events WHERE event_type=$1', [received.event_type])).rows).toEqual([]);
       const refund = event('commerce.order.refund_processed', { returnRequestId, refundEvidenceVersion: 'provider-refund.v2',
         refundCents: item.amount, currency: 'XTS' });
       expect(await dispatch(refund)).toMatchObject({ detail: { skipped: 'refund_unconfirmed' } });
@@ -1190,6 +1289,7 @@ it('routes post-purchase mail by parcel and paid component and requires independ
         SELECT id,1,'Pair',1,7799,7799 FROM doc`, [invoiceId, orderId]);
       await payment.refund('partially_refunded', item.amount, 'first');
       expect(await dispatch(refund)).toMatchObject({ detail: { skipped: 'refund_unconfirmed' } });
+      await expect(enqueuePartialRefund(runtime, returnRequestId)).rejects.toThrow('starter_refund_unconfirmed');
       await external.recordExternal({ ...command(1), providerEventId: 'evt:' + orderId + ':first' });
       expect(await dispatch(event('commerce.order.refund_processed', { ...refund.payload, refundCents: item.amount + 1 })))
         .toMatchObject({ detail: { skipped: 'refund_unconfirmed' } });
@@ -1199,7 +1299,12 @@ it('routes post-purchase mail by parcel and paid component and requires independ
       };
       await refuseRefund(await request('approved', 'none'));
       await refuseRefund(await request('approved', 'partial', item.amount + 1));
-      const refunded = await sendOnce(refund, returnRequestId);
+      const partialId = await enqueuePartialRefund(runtime, returnRequestId.toUpperCase());
+      expect(await enqueuePartialRefund(runtime, returnRequestId)).toBe(partialId);
+      const partial = await persisted(refund.event_type, orderId);
+      expect(partial.id).toBe(partialId);
+      expect(partial.payload).toEqual(refund.payload);
+      const refunded = await sendOnce(partial, returnRequestId);
       expect(refunded).toMatch(/refund/i);
       expect(refunded).toContain('XTS');
       const { composePortalCapabilities } = await import('../../examples/neutral-store/host/e4-composition.ts');
@@ -1210,7 +1315,6 @@ it('routes post-purchase mail by parcel and paid component and requires independ
       if (!correction.ok) throw new Error(correction.code);
       const review = operatorSupport(runtime, async () => actor);
       const decision = { action: 'forwarded', requestId: (correction.value as { eventId: string }).eventId };
-      const staff = { config: store, commandKey: randomUUID(), actor: { operatorRef: actor, customerRef: null } };
       expect(await review(decision, staff)).toMatchObject({ ok: true, value: { requests: [
         { entityId: invoiceId, invoiceOrderRef: orderId, status: 'forwarded' }] } });
       expect((await runtime.query('SELECT id,status FROM public.accounting_documents WHERE order_id=$1', [orderId])).rows)
@@ -1218,19 +1322,22 @@ it('routes post-purchase mail by parcel and paid component and requires independ
       // A second compatible approval makes the one settlement ambiguous for both requests.
       await refuseRefund(await request('approved'));
       await refuseRefund(returnRequestId);
+      await expect(enqueuePartialRefund(runtime, returnRequestId)).rejects.toThrow('starter_refund_unconfirmed');
       await payment.refund('refunded', 7799 - item.amount, 'last');
       const [full] = (await owner.query(`SELECT * FROM public.outbox_events
-        WHERE aggregate_id=$1 AND event_type='commerce.order.refund_processed'`, [orderId])).rows;
+        WHERE aggregate_id=$1 AND event_type='commerce.order.refund_processed' AND NOT payload ? 'returnRequestId'`, [orderId])).rows;
       expect(await sendOnce(full, orderId)).toMatch(/77[.,]99/);
       await owner.query(`UPDATE public.commerce_orders
         SET metadata=metadata||'{"source":"admin_manual_refund"}'::jsonb WHERE id=$1`, [orderId]);
       expect(await dispatch({ ...full, id: randomUUID() })).toMatchObject({ detail: { skipped: 'refund_unconfirmed' } });
       expect(await dispatch(event('accounting.document.available', { documentRef: randomUUID() })))
         .toMatchObject({ detail: { skipped: 'document_unavailable' } });
-      // Controlled positive authorization from the invoice owner. No PDF bytes or ticket in email.
+      const documentRef = invoiceId;
+      await expect(enqueueAvailableDocument(runtime, store, randomUUID(), documentRef)).rejects.toThrow('starter_document_unavailable');
+      await expect(enqueueAvailableDocument(runtime, store, orderId, documentRef)).rejects.toThrow('starter_document_access_unknown');
+      // Mock only the positive invoice authorization. Order ownership, the document and outbox use PostgreSQL.
       const invoices = await import('@openlup/platform/invoicing/postgres');
       const { vi } = await import('vitest');
-      const documentRef = randomUUID();
       const documents = invoices.createPostgresInvoiceAccountHistory(runtime);
       const access = vi.spyOn(invoices, 'createPostgresInvoiceAccountHistory').mockReturnValue({
         ...documents, async resolveDownload(input) {
@@ -1241,8 +1348,12 @@ it('routes post-purchase mail by parcel and paid component and requires independ
         },
       });
       try {
-        expect(await sendOnce(event('accounting.document.available', { documentRef }), documentRef))
-          .not.toMatch(/private-ticket|invoice.pdf|internal-id/);
+        const docId = await enqueueAvailableDocument(runtime, store, orderId, documentRef.toUpperCase());
+        expect(await enqueueAvailableDocument(runtime, store, orderId, documentRef)).toBe(docId);
+        const document = await persisted('accounting.document.available', orderId);
+        expect(document.id).toBe(docId);
+        expect(document.payload).toEqual({ orderUuid: orderId, documentRef });
+        expect(await sendOnce(document, documentRef)).not.toMatch(/private-ticket|invoice.pdf|internal-id/);
       } finally { access.mockRestore(); }
       await owner.query(`WITH channel AS (INSERT INTO public.sales_channels(slug,kind,display_name,buyer_comms_owner)
         VALUES('mail-fixture','external','Mail fixture','channel') RETURNING id)

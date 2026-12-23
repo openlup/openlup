@@ -75,6 +75,10 @@ export function matchesPurchaseSelection(cart: unknown, quote: QuoteView): boole
     && quote.cadenceDays === (cart.subscription?.cadenceDays ?? null);
 }
 
+/** Separate tax without an amount: the host calculates it after the buyer enters an address. */
+export const taxPendingAddress = (quote: Pick<OfferQuote, 'taxIncluded' | 'taxMinor'>) =>
+  quote.taxIncluded === false && quote.taxMinor === undefined;
+
 function observe(quote: QuoteView, binding: string) {
   const review = checkoutQuoteReview(quote);
   if (!review || (quote.mode === 'subscription' && (!Number.isSafeInteger(quote.cadenceDays) || quote.cadenceDays! <= 0))) return;
@@ -119,10 +123,15 @@ interface ReviewOptions {
   readConsent?(): boolean;
   render(view: ReviewView): void;
   onClear(): void;
+  /** The input changed: the assent given for it is withdrawn while the shown terms stay for the next read. */
+  onWithdraw(): void;
   onStateChange(state: CheckoutReviewState): void;
 }
 
-/** Equal observations retain the acceptance and deadline the customer reviewed. */
+/**
+ * Equal observations retain the acceptance and deadline the customer reviewed. A changed input withdraws assent at once;
+ * assent given again while the same terms are still shown is kept only if the new read returns those terms.
+ */
 export function createCheckoutReview(options: ReviewOptions) {
   let generation = 0;
   let revision = 0;
@@ -153,6 +162,15 @@ export function createCheckoutReview(options: ReviewOptions) {
     if (!disposed) notify();
   }
 
+  function expireAt(accepted: NonNullable<typeof current>) {
+    clearTimeout(expiry);
+    if (Number.isFinite(accepted.validUntil)) expiry = setTimeout(() => {
+      if (disposed || current !== accepted) return;
+      clear();
+      if (options.isActive()) options.render({ kind: 'refresh' });
+    }, Math.max(0, accepted.validUntil - Date.now()));
+  }
+
   function reset() {
     ++generation;
     clear();
@@ -164,10 +182,15 @@ export function createCheckoutReview(options: ReviewOptions) {
     const ownGeneration = ++generation;
     const review = normalized(input);
     const binding = JSON.stringify(review);
-    if (current && (current.binding !== binding || current.validUntil <= Date.now())) clear();
-    const reviewed = hasConsent() ? current : undefined;
-    // Loading can replace the display while the same input still has a presented review.
+    if (current && current.validUntil <= Date.now()) clear();
+    const reviewed = current;
+    // Loading can replace the display while the presented terms are still shown.
     pending = true;
+    if (current && current.binding !== binding && hasConsent()) {
+      consent = false;
+      options.onWithdraw();
+      notify();
+    }
     options.render({ kind: 'loading' });
     const result = await options.validate({ ...review,
       ...(options.bindCheckoutScope ? { checkoutScope: true } : {}),
@@ -190,9 +213,11 @@ export function createCheckoutReview(options: ReviewOptions) {
       options.render({ kind: 'unavailable', code: 'starter_promotion_codes_unsupported' });
       return false;
     }
-    if (!next) {
-      const preview = quote.mode === 'one_time' && quote.expectedTotal === undefined
-        && quote.quoteAcceptance === undefined && quote.acquisitionTerms === undefined;
+    const waitsForTax = taxPendingAddress(quote);
+    if (!next || waitsForTax) {
+      // Neither can be ordered: a price without an installed host, and a total whose tax is not known yet.
+      const preview = waitsForTax || (quote.mode === 'one_time' && quote.expectedTotal === undefined
+        && quote.quoteAcceptance === undefined && quote.acquisitionTerms === undefined);
       if (!estimate || !preview) clear();
       estimate = preview;
       options.render(preview ? { kind: 'estimate', quote } : { kind: 'unavailable' });
@@ -200,7 +225,7 @@ export function createCheckoutReview(options: ReviewOptions) {
     }
     estimate = false;
     if (!reviewed || reviewed !== current || reviewed.terms !== next.terms || reviewed.checkoutScope !== next.checkoutScope ||
-      reviewed.validUntil <= Date.now() || !hasConsent()) {
+      reviewed.validUntil <= Date.now() || (reviewed.binding === binding && !hasConsent())) {
       clear();
       let disclosure: RoscaDisclosure | null;
       try {
@@ -220,12 +245,10 @@ export function createCheckoutReview(options: ReviewOptions) {
         options.render({ kind: 'unavailable' });
         return false;
       }
-      const accepted = current = { ...next, revision: ++revision, disclosure };
-      if (Number.isFinite(accepted.validUntil)) expiry = setTimeout(() => {
-        if (disposed || current !== accepted) return;
-        clear();
-        if (options.isActive()) options.render({ kind: 'refresh' });
-      }, Math.max(0, accepted.validUntil - Date.now()));
+      expireAt(current = { ...next, revision: ++revision, disclosure });
+    } else if (reviewed.binding !== binding) {
+      // Same terms for the new input: the revision and its assent stay, the acceptance and deadline are the new read's.
+      expireAt(current = { ...next, revision: reviewed.revision, disclosure: reviewed.disclosure });
     }
     const ready = current!;
     options.render({ kind: 'ready', quote, revision: ready.revision, disclosure: ready.disclosure });

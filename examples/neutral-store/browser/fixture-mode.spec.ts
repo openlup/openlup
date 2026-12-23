@@ -17,7 +17,7 @@ import { createPageHandle, runStorefrontScenario, storefrontFixtureStates, store
 import { purchaseRecordKey } from '../client/purchase.ts';
 import { readStorefrontProof, starterStorefrontCommands, starterStorefrontKeyHeader, storefrontBuildIdentity, storefrontTestTimeoutMs } from './storefront-proof-kit.ts';
 import { bindOfflineCardElement, offlineCardModule } from './card-payment-element.ts';
-import { createApplication } from '../host/server.ts';
+import { buildSsrOffersBySku, createApplication } from '../host/server.ts';
 import { createFixtureHost, readFixtureProof } from '../host/fixture-mode.ts';
 import { projectStarterQuoteView } from '../host/quote-view.ts';
 import { fixtureQuote } from '../host/fixture-quote.ts';
@@ -219,6 +219,23 @@ for (const state of storefrontFixtureStates) {
       await expect(recurring, 'account.signed_in recurring_price_missing').toBeVisible();
       await expect(recurring, 'account.signed_in stale_recurring_price').toHaveText(price);
     }
+  });
+}
+
+for (const status of ['paused', 'cancelled'] as const) {
+  test(`fixture current package shows no renewal date or amount when ${status}`, async ({ page }) => {
+    await page.route('**/api/actions/account.read', async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      for (const subscription of json.value.subscriptionEditors) Object.assign(subscription, { status, canEditUpcomingPackage: false });
+      await route.fulfill({ response, json });
+    });
+    await page.goto(origin + states.find(value => value.id === 'account.signed_in')!.address);
+    const entry = page.getByTestId('subscription-editor-entries').locator('[data-editor-subscription]');
+    await expect(entry.locator('li')).not.toHaveCount(0);
+    // The heading, the package lines and why it cannot be edited; no paragraph promises a renewal or names its price.
+    await expect(entry.locator(':scope > p')).toHaveCount(1);
+    await expect(entry.locator(':scope > p')).toHaveAttribute('role', 'alert');
   });
 }
 
@@ -1211,6 +1228,171 @@ test.describe(() => {
     }
   }
 
+  test('sale eligibility refreshes owned product offers from the catalogue as alignment changes', async ({ page }) => {
+    await withOwnedPreview(async base => {
+      const store = structuredClone(config), product = store.offer.products[0]!;
+      store.purchase.deliveryAlignment = 'auto_align';
+      let products = [product];
+      await page.route('**/api/config', route => route.fulfill({ json: { config: store } }));
+      await page.route('**/api/actions/storefront.catalogue', route => route.fulfill({ json: { ok: true, value: { products } } }));
+      // Supply the same per-document state as the owned SSR host on this static preview.
+      await page.route('**/products**', async route => {
+        const response = await route.fetch();
+        const path = new URL(route.request().url()).pathname;
+        const state = JSON.stringify({ catalogueProducts: products, catalogueError: null,
+          offersBySku: buildSsrOffersBySku(store, base, path, products) }).replaceAll('<', '\\u003c');
+        await route.fulfill({ response, body: (await response.text()).replace('</head>',
+          `<script type="application/json" data-openlup-ssr>${state}</script></head>`) });
+      });
+      const open = () => page.getByRole('link', { name: 'View product' }).click();
+      const catalogue = () => page.locator('.product-detail').getByRole('link', { name: 'Catalog' }).click();
+      const offer = page.locator('.product-detail').getByText(/Subscription offer/);
+      await page.goto(base + routes.catalog.en);
+      await open();
+      await expect(offer).toContainText('37.00 per unit / 28 days');
+      products = [{ ...product, permittedPurchaseModes: ['one_time'] }];
+      await catalogue();
+      await open();
+      await expect(page.locator('.product-detail')).toBeVisible();
+      await expect(offer).toHaveCount(0);
+      await catalogue();
+      await expect(page.getByRole('link', { name: 'View product' })).toBeVisible();
+      products = [{ ...product, unitPrice: { ...product.unitPrice, amountMinor: 5000 }, permittedPurchaseModes: ['subscription'] }];
+      await open();
+      await expect(offer).toContainText('47.50 per unit / 28 days');
+      // Playwright disables the back/forward cache. Exercise its restore signal explicitly.
+      products = [{ ...product, permittedPurchaseModes: ['one_time'] }];
+      const restored = page.waitForEvent('framenavigated', frame => frame === page.mainFrame());
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+      await restored;
+      await expect(page.locator('.product-detail')).toBeVisible();
+      await expect(offer).toHaveCount(0);
+    });
+  });
+
+  test('a store that sells only subscriptions shows prices and fills the cart from a product page in both clients', async ({ browser }) => {
+    const store = structuredClone(config);
+    for (const product of store.offer.products) product.permittedPurchaseModes = ['subscription'];
+    const product = store.offer.products[0]!, { en } = product.name;
+    await withOwnedPreview(async ownedOrigin => {
+      for (const address of [origin, ownedOrigin]) {
+        const page = await browser.newPage();
+        try {
+          await page.route('**/api/config', route => route.fulfill({ json: { config: store } }));
+          await page.route('**/api/actions/storefront.catalogue', route => route.fulfill({ json: { ok: true, value: { products: store.offer.products } } }));
+          await page.goto(address + routes.catalog.en);
+          await expect(page.getByRole('heading', { name: en!, exact: true })).toBeVisible();
+          await expect(page.locator('main .price')).toHaveCount(store.offer.products.length);
+          for (const price of await page.locator('main .price').all()) await expect(price).toHaveText(/[0-9]/u);
+          await page.goto(`${address}${routes.catalog.en}/${product.slug}`);
+          await page.getByRole('spinbutton').first().fill(String(store.offer.minUnits));
+          await page.getByRole('button', { name: /add to cart/iu }).first().click();
+          await page.goto(address + routes.cart.en);
+          await expect(page.locator('[data-openlup-action="proceed_to_checkout"]')).toBeVisible();
+          const saved = await page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? 'null'), `neutral-store:cart:v1:${store.id}`);
+          expect(saved).toMatchObject({ mode: 'subscription', cadenceDays: store.offer.defaultCadenceDays });
+        } finally { await page.close(); }
+      }
+    });
+  });
+
+  test('sale eligibility preserves reloaded drafts until explicit conversion in both clients', async ({ browser }) => {
+    await withOwnedPreview(async ownedOrigin => {
+      for (const address of [origin, ownedOrigin]) {
+        const page = await browser.newPage();
+        try {
+          const store = structuredClone(config), product = store.offer.products[0]!;
+          store.purchase.deliveryAlignment = 'auto_align';
+          store.offer.purchaseSelectionVersion = 2;
+          store.quote.acquisition.enabled = store.features.acquisition = false;
+          store.offer.bundleOffers = [{ code: 'BOX', title: { en: 'Set', pl: 'Zestaw' },
+            permittedPurchaseModes: ['one_time', 'subscription'], contents: [{ sku: product.sku, quantity: store.offer.minUnits }] }];
+          const key = `neutral-store:cart:v1:${store.id}`;
+          const bundle = { schemaVersion: 2, configuration: store.id,
+            lines: [{ lineKey: 'saved', bundle: { code: 'BOX' }, mode: 'subscription', quantity: 1 }],
+            subscription: { offerVersion: 'classic', cadenceDays: store.offer.defaultCadenceDays } };
+          const single = { schemaVersion: 1, configuration: store.id, mode: 'subscription',
+            cadenceDays: store.offer.defaultCadenceDays, lines: [{ sku: product.sku, quantity: store.offer.minUnits }] };
+          const read = () => page.evaluate(k => JSON.parse(localStorage.getItem(k) ?? 'null'), key);
+          await page.route('**/api/config', route => route.fulfill({ json: { config: store } }));
+          let release!: () => void;
+          const gate = new Promise<void>(resolve => { release = resolve; });
+          let state = 'one_time', quotes = 0;
+          await page.route('**/api/actions/storefront.catalogue', async route => {
+            await gate;
+            const products = state === 'empty' ? [] : [{ ...product, permittedPurchaseModes: [state] }];
+            await route.fulfill({ json: state === 'failed' ? { ok: false, code: 'host_binding_required' } : { ok: true, value: { products } } });
+          });
+          await page.route('**/api/actions/offer.validate', route => {
+            quotes++;
+            return route.fulfill({ json: { ok: false, code: 'purchase_mode_unavailable' } });
+          });
+          await page.addInitScript(({ key, bundle }) => {
+            if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify(bundle));
+          }, { key, bundle });
+          await page.goto(address + routes.cart.en);
+          await expect(page.getByText('Loading…', { exact: true }).first()).toBeVisible();
+          const recurrence = page.locator('option[value="subscription"], [data-line-cadence], [data-plan-cadence], [data-add-alternate]');
+          await expect(recurrence).toHaveCount(0);
+          release();
+          const lineMode = page.locator('[data-line-mode]');
+          await expect(lineMode).toHaveValue('');
+          await page.reload();
+          await expect(lineMode).toHaveValue('');
+          await expect(recurrence).toHaveCount(0);
+          expect(await read()).toEqual(bundle);
+          expect(quotes).toBe(0);
+          await lineMode.selectOption('one_time');
+          await expect.poll(read).toEqual({ schemaVersion: 2, configuration: store.id, lines: [{ ...bundle.lines[0], mode: 'one_time' }] });
+          await expect(lineMode).toHaveValue('one_time');
+          await expect(recurrence).toHaveCount(0);
+          await page.evaluate(({ key, single }) => localStorage.setItem(key, JSON.stringify(single)), { key, single });
+          await page.goto(address + routes.builder.en);
+          await expect(page.locator('select[name="mode"]')).toHaveValue('');
+          await expect(page.locator('select[name="cadenceDays"]')).toBeHidden();
+          await expect(page.locator('option[value="subscription"]')).toHaveCount(0);
+          expect(await read()).toEqual(single);
+          await page.locator('select[name="mode"]').selectOption('one_time');
+          await expect(page.locator('select[name="mode"]')).toHaveValue('one_time');
+          expect(await read()).toEqual(single);
+          await page.goto(address + routes.cart.en);
+          const cartMode = page.locator('select[name="mode"]');
+          await expect(cartMode).toHaveValue('');
+          await expect(recurrence).toHaveCount(0);
+          expect(await read()).toEqual(single);
+          await cartMode.selectOption('one_time');
+          if (address === origin) await page.getByRole('button', { name: 'Update', exact: true }).click();
+          await expect.poll(read).toEqual({ ...single, mode: 'one_time', cadenceDays: null });
+          state = 'subscription';
+          await page.evaluate(({ key, bundle }) => localStorage.setItem(key, JSON.stringify(bundle)), { key, bundle });
+          await page.reload();
+          await expect(lineMode).toHaveValue('subscription');
+          await expect(page.locator('[data-plan-cadence]')).toBeVisible();
+          expect(await read()).toEqual(bundle);
+          state = 'one_time';
+          await page.locator('a[href="/products"]').first().click();
+          await expect(page.locator('[data-bundle-code="BOX"]')).toBeVisible();
+          await expect(recurrence).toHaveCount(0);
+          for (state of ['empty', 'failed']) {
+            store.offer.independentRenewals = true;
+            await page.evaluate(({ key, bundle }) => localStorage.setItem(key, JSON.stringify(bundle)), { key, bundle });
+            await page.goto(address + routes.cart.en);
+            await expect(lineMode).toBeDisabled();
+            await expect(recurrence).toHaveCount(0);
+            expect(await read()).toEqual(bundle);
+            await page.getByRole('button', { name: 'Remove', exact: true }).click();
+            await expect.poll(async () => (await read()).lines).toEqual([]);
+            await page.goto(address + routes.catalog.en);
+            await expect(page.locator('main h1').first()).toBeVisible();
+            await expect(page.locator('[data-bundle-code], .product-card')).toHaveCount(0);
+          }
+          await page.goto(address + routes.account.en);
+          await expect(page.getByRole('link', { name: 'Sign in', exact: true }).last()).toBeVisible();
+        } finally { await page.close(); }
+      }
+    });
+  });
+
   test('owned account reloads the requested order and discards a late response across sessions', async ({ page }) => {
     await withOwnedPreview(async base => {
       const id = '44444444-4444-4444-8444-444444444444';
@@ -1498,13 +1680,17 @@ test.describe(() => {
 
     test('reviews one agreement and retries the same lost skip in both account views', async ({ page }) => {
       const now = '2027-01-01T10:00:00Z', subscriptionRef = randomUUID(), careRevision = 'a'.repeat(64);
+      let claimed = false;
       await page.clock.setFixedTime(new Date(now));
       await page.route('**/api/actions/account.read', async route => {
         const response = await route.fetch(), json = await response.json();
         const subscriptions = json.value.renewal.subscriptions;
         subscriptions.push({ ...subscriptions[0], subscriptionId: subscriptionRef, careRevision, cadenceDays: 56,
+          chargeAt: '2027-02-26T10:00:00Z',
           nextCycleAt: '2027-02-26T10:00:00Z', editCutoffAt: '2027-02-23T10:00:00Z',
-          nextCharge: { source: 'retained_terms', currency: 'USD', amountMinor: 1609, chargeAt: '2027-02-26T10:00:00Z' } });
+          nextCharge: { source: 'retained_terms', currency: 'USD', amountMinor: 1609, chargeAt: '2027-02-26T10:00:00Z',
+            itemAmountMinor: 1109, discountMinor: 0, shippingMinor: 500, amountBasis: 'exclusive', taxStatus: 'pending',
+            ...(claimed && { source: 'frozen_claim', amountMinor: 1709, taxMinor: 100, amountBasis: 'inclusive', taxStatus: 'fixed' }) } });
         await route.fulfill({ response, json });
       });
       const attempts: Request[] = [], addresses: Request[] = [];
@@ -1520,6 +1706,7 @@ test.describe(() => {
       });
       await withOwnedPreview(async owned => {
         for (const base of [origin, owned]) {
+          claimed = false;
           attempts.length = addresses.length = 0;
           const managed = base === origin;
           await page.goto(base + '/api/fixtures/state/account.renewal_upcoming');
@@ -1528,10 +1715,13 @@ test.describe(() => {
           await expect(card).toBeFocused();
           await expect(card.getByRole('heading', { name: subscriptionRef })).toBeVisible();
           await expect(card.locator('[name=subscriptionRef]')).toHaveCount(0);
+          await expect(card).toContainText('Items — $11.09');
+          await expect(card).toContainText('Shipping — $5.00');
+          await expect(card).toContainText('Estimate before any additional tax — $16.09');
           if (managed) await card.getByRole('button', { name: 'Skip one delivery' }).click();
           const review = managed ? page.getByRole('dialog') : card;
           await expect(review).toContainText('Skip Feb 26, 2027. Renew on Apr 23, 2027.');
-          await expect(review).toContainText('$16.09');
+          await expect(review).toContainText('Estimated renewal before tax $16.09');
           await review.getByRole('button', { name: managed ? 'Skip one delivery' : 'Skip delivery' }).click();
           const retrySkip = card.getByRole('button', { name: managed ? /Try again — Skip/ : 'Retry pending action — Skip delivery' });
           await expect(retrySkip).toBeVisible();
@@ -1560,6 +1750,10 @@ test.describe(() => {
             subscriptionRef, careRevision, action: 'skip', ...(managed && { locale: 'en' }),
           })));
           expect(attempts[1]!.headers()['idempotency-key']).toBe(attempts[0]!.headers()['idempotency-key']);
+          claimed = true;
+          await page.reload();
+          await expect(card).toContainText('Fixed renewal amount — $17.09');
+          await expect(card).not.toContainText(/Pending (renewal )?payment|Next charge:|\$16\.09/);
         }
       });
     });

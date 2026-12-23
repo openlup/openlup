@@ -40,6 +40,12 @@ describe("operational events", () => {
     ).toEqual({ reason: "redacted" });
   });
 
+  it("keeps the cause of a failed payment webhook and drops an identifier", () => {
+    const details = { eventType: "payment.succeeded", stage: "result_apply", reason: "database_unavailable" };
+    expect(sanitizeOperationalEvent({ name: "provider_payment_webhook_failed", domain: "payment", surface: "webhook",
+      details: { ...details, paymentEventId: "33333333-3333-4333-8333-333333333333" } }).details).toEqual(details);
+  });
+
   it("carries the out-of-band payment reconciliation fields on the payment/webhook surface", () => {
     expect(
       sanitizeOperationalEvent({

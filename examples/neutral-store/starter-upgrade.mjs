@@ -20,6 +20,7 @@ const agentRules = /^<!-- BEGIN:openlup-agent-rules -->$[\s\S]*?^<!-- END:openlu
 const quote = value => "'" + value.replaceAll("'", "'\"'\"'") + "'";
 const json = bytes => JSON.parse(bytes.toString());
 const validVersion = value => typeof value === 'string' && versionPattern.test(value);
+const compareVersions = (from, to) => from.localeCompare(to, 'en', { numeric: true });
 const ref = version => `openlup-core-v${version}`;
 const carrierPath = version => `examples/neutral-store/release-inputs/${ref(version)}/snapshot.json`;
 
@@ -73,6 +74,76 @@ export async function releasedSnapshot(version, pins, fetcher, backfill, recheck
   return { ...snapshot, regions: { 'AGENTS.md': rules } };
 }
 
+async function managedSnapshot(directory) {
+  const inventory = json(await readFile(join(directory, 'ownership.json')));
+  const files = await Promise.all(inventory.managed.filter(path => !inventory.generated.includes(path)).map(async path => {
+    const file = resolve(directory, path);
+    if (!file.startsWith(directory + sep) || await realpath(file) !== file || !(await lstat(file)).isFile())
+      throw new Error('A managed file is missing or outside the extraction.');
+    return [path, new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readFile(file))];
+  }));
+  const rules = (await readFile(join(directory, 'AGENTS.md'), 'utf8')).match(agentRules)?.[0];
+  if (!rules) throw new Error('Managed agent rules are missing.');
+  return { files, rules };
+}
+
+// Scaffold from the installed parent, not the source tree's local-candidate metadata.
+// The parent's lock and content hashes describe the original extraction, not a later upgrade.
+export async function skeletonProvenance(root, origin, application) {
+  const directory = await realpath(root);
+  const record = json(await readFile(join(directory, originName)));
+  const { mode, starterVersion, sourceRevision } = origin;
+  const { upgrade } = record;
+  if (record.pendingUpgrade !== undefined) throw new Error('Finish the pending upgrade before scaffolding.');
+  if (record.profile === 'skeleton') throw new Error('Start from the full extraction, not a second skeleton.');
+  if (mode === 'candidate')
+    throw new Error('A skeleton cannot retain candidate tarball bindings. Keep the full application or scaffold from a released extraction.');
+  if (record.schemaVersion === 1 && mode === 'local-candidate' && !starterVersion && !sourceRevision && upgrade === undefined) {
+    return { kind: mode, setVersion: starterVersion, sourceRevision };
+  }
+  const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
+  if (record.schemaVersion !== 2 || !['released', 'reconstructed'].includes(mode)
+    || !validVersion(starterVersion) || !sourceRevision || !digest(record.lockfileSha256) || !digest(record.contentSha256))
+    throw new Error('A released parent needs a version, source revision and extraction digests.');
+  if (upgrade !== undefined && (!validVersion(upgrade?.from) || !validVersion(upgrade?.to)
+    || upgrade.source !== 'released carrier' || compareVersions(starterVersion, upgrade.from) > 0
+    || compareVersions(upgrade.from, upgrade.to) >= 0))
+    throw new Error('The recorded transition must start at or after extraction and advance to a newer release.');
+  const version = upgrade?.to ?? starterVersion;
+  const lock = json(await readFile(join(directory, 'package-lock.json')));
+  const hidden = join(directory, 'node_modules/.package-lock.json');
+  const locks = [lock];
+  if (await lstat(hidden).catch(error => error.code === 'ENOENT' ? undefined : Promise.reject(error)))
+    locks.push(await readJsonIfFile(hidden));
+  checkReleasePins(application, version);
+  for (const input of locks) checkReleaseLock(input, version, input === lock);
+
+  let pin;
+  for (const name of STARTER_MANAGED_PACKAGES) {
+    const path = 'node_modules/' + name;
+    const installed = json(await readFile(join(directory, path, 'package.json')));
+    if (installed.name !== name || installed.version !== version)
+      throw new Error('The application, lock and installed package set must agree.');
+    if (name === '@openlup/platform') pin = installed.openlupStarterSnapshots?.[version];
+  }
+  const { files, rules } = await managedSnapshot(directory);
+  const snapshot = { version, files: Object.fromEntries(files.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) };
+  if (!pin || pin.snapshot !== sha256(JSON.stringify(snapshot, null, 2) + '\n') || pin.rules !== sha256(rules))
+    throw new Error('Managed files differ from the installed release.');
+  const original = await releasePair(starterVersion);
+  if (original.commit !== sourceRevision) throw new Error('The original source revision differs from the release manifest.');
+  if (mode === 'released' && original.lockDigest !== record.lockfileSha256)
+    throw new Error('The recorded extraction lock digest differs from the original release.');
+  if (upgrade && upgrade.from !== starterVersion) await releasePair(upgrade.from);
+  const effective = upgrade ? await releasePair(version) : original;
+  for (const pkg of effective.packages) {
+    if (locks.some(input => input.packages['node_modules/' + pkg.name].integrity !== pkg.integrity))
+      throw new Error(`The locked integrity for ${pkg.name} differs from release ${version}.`);
+  }
+  return { kind: mode, setVersion: version, sourceRevision: effective.commit,
+    ...(upgrade ? { parentOrigin: { setVersion: starterVersion, sourceRevision } } : {}) };
+}
+
 async function localCandidate(directory, version, recheck) {
   try {
     directory = await realpath(directory);
@@ -80,15 +151,7 @@ async function localCandidate(directory, version, recheck) {
     const lock = await readFile(join(directory, 'package-lock.json'));
     if (record.mode !== 'candidate' || record.setVersion !== version || record.lockfileSha256 !== sha256(lock))
       throw new Error('Candidate identity differs');
-    const inventory = json(await readFile(join(directory, 'ownership.json')));
-    const files = await Promise.all(inventory.managed.filter(path => !inventory.generated.includes(path)).map(async path => {
-      const file = resolve(directory, path);
-      if (!file.startsWith(directory + sep) || await realpath(file) !== file || !(await lstat(file)).isFile())
-        throw new Error('Candidate path is outside the extraction or is not a regular file');
-      return [path, new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readFile(file))];
-    }));
-    const rules = (await readFile(join(directory, 'AGENTS.md'), 'utf8')).match(agentRules)?.[0];
-    if (!rules) throw new Error('Candidate agent rules are missing');
+    const { files, rules } = await managedSnapshot(directory);
     const manifest = json(await readFile(join(directory, 'package.json')));
     return { snapshot: { version, files: Object.fromEntries(files), regions: { 'AGENTS.md': rules } }, lock, manifest };
   } catch {
@@ -302,25 +365,94 @@ async function warnPreservedManagedPaths(root, plan) {
   }
 }
 
+// npm can install an alias at any depth. Some lock records identify it only in a registry URL.
+function checkPackageCopies(packages, invalid) {
+  for (const [entry, record] of Object.entries(packages ?? {})) {
+    if (!entry) continue;
+    const identity = typeof record?.name === 'string' ? record.name.toLowerCase() : undefined;
+    const registryPath = registryPackagePath(record?.resolved);
+    const path = '/' + entry.toLowerCase();
+    for (const name of STARTER_MANAGED_PACKAGES) {
+      const key = 'node_modules/' + name;
+      if (entry !== key && (path.endsWith('/' + key)
+        || identity === name || registryPath.includes('/' + name + '/-/')))
+        invalid(`Found another copy of ${name} at ${entry}.`);
+    }
+  }
+}
+
+function registryPackagePath(value) {
+  if (typeof value !== 'string' || !/^https?:\/\//iu.test(value)) return '';
+  try { return decodeURIComponent(new URL(value).pathname).toLowerCase(); }
+  catch { return value.toLowerCase().replaceAll('%40', '@').replaceAll('%2f', '/'); }
+}
+
+function checkReleasePins(manifest, version) {
+  if (version) {
+    for (const name of STARTER_MANAGED_PACKAGES) {
+      if (manifest?.dependencies?.[name] !== version)
+        throw new Error(`The application and root lock must pin ${name} to ${version}.`);
+    }
+  }
+  for (const [section, pins] of Object.entries(dependencyPinMap(manifest))) {
+    for (const [name, spec] of Object.entries(pins)) {
+      const alias = typeof spec === 'string' && spec.trim().toLowerCase().match(/^npm:\s*(@openlup\/[^@]+)(?:@|$)/u);
+      const path = registryPackagePath(spec);
+      if ((alias && STARTER_MANAGED_PACKAGES.has(alias[1]))
+        || (path && [...STARTER_MANAGED_PACKAGES].some(pkg => path.includes('/' + pkg + '/-/')))
+        || (version && section !== 'dependencies' && STARTER_MANAGED_PACKAGES.has(name)))
+        throw new Error(`Remove the extra OpenLup dependency ${name} from ${section}.`);
+    }
+  }
+}
+
+const validIntegrity = value => typeof value === 'string' && /^sha512-[A-Za-z0-9+/]{86}==$/u.test(value);
+
+function checkReleaseLock(lock, version, requireRoot) {
+  if (lock?.lockfileVersion !== 3 || !lock.packages || (requireRoot && !lock.packages['']))
+    throw new Error(`Missing or invalid npm lock for ${version}.`);
+  checkPackageCopies(lock.packages, observed => { throw new Error(observed); });
+  for (const [entry, record] of Object.entries(lock.packages))
+    checkReleasePins(record, entry === '' ? version : undefined);
+  for (const name of STARTER_MANAGED_PACKAGES) {
+    const entry = lock.packages['node_modules/' + name];
+    const tarball = `${registry}/${name}/-/${name.slice(9)}-${version}.tgz`;
+    if (entry?.version !== version || !validIntegrity(entry.integrity) || entry.link || entry.resolved !== tarball
+      || (entry.name !== undefined && entry.name !== name))
+      throw new Error(`The lock needs one registry package for ${name} at ${version}.`);
+  }
+}
+
+async function releasePair(version) {
+  async function carrier(file) {
+    const url = `${raw}/main/examples/neutral-store/release-inputs/${ref(version)}/${file}`;
+    const bytes = await download(url, fetch).catch(() => undefined);
+    if (!bytes) throw new Error(`Cannot verify ${version}. Check access to ${url}.`);
+    return bytes;
+  }
+  const [manifestBytes, lockBytes] = await Promise.all([carrier('manifest.json'), carrier('package-lock.json')]);
+  const data = json(manifestBytes), lock = json(lockBytes);
+  const expected = new Set(STARTER_MANAGED_PACKAGES);
+  if (data?.schemaVersion !== 2 || typeof data.commit !== 'string' || !/^[a-f0-9]{40}$/u.test(data.commit)
+    || !Array.isArray(data.packages) || data.packages.length !== expected.size
+    || data.packages.some(pkg => !expected.delete(pkg?.name) || pkg.version !== version || !validIntegrity(pkg.integrity)))
+    throw new Error(`The release manifest for ${version} is incomplete or invalid.`);
+  checkReleaseLock(lock, version, true);
+  for (const { name, integrity } of data.packages) {
+    if (lock.packages['node_modules/' + name].integrity !== integrity)
+      throw new Error(`The release lock for ${version} does not match the manifest for ${name}.`);
+  }
+  return { ...data, lockDigest: sha256(lockBytes) };
+}
+
 async function prepareCandidateLock(root, candidate, environment, recheck) {
   const path = join(root, 'package-lock.json');
   const current = await readJsonIfFile(join(root, 'package.json'));
   const selected = json(candidate.lock).packages;
   const invalid = (observed, fix) => refuse('starter_upgrade_candidate_invalid', path, observed, recheck, fix);
   const check = packages => {
-    // npm can install an alias at any depth. Some lock records only identify it in the registry URL.
-    for (const [entry, record] of Object.entries(packages ?? {})) {
-      if (!entry) continue;
-      const identity = typeof record?.name === 'string' ? record.name.toLowerCase() : undefined;
-      const registryPath = /^https?:\/\//iu.test(record?.resolved)
-        ? record.resolved.toLowerCase().replaceAll('%40', '@').replaceAll('%2f', '/') : '';
-      for (const name of STARTER_MANAGED_PACKAGES) {
-        const key = 'node_modules/' + name;
-        if (entry !== key && (entry.endsWith('/' + key) || identity === name || registryPath.includes('/' + name + '/-/')))
-          invalid(`Found another copy of ${name} at ${entry}.`,
-            'Remove the alias or adjust the store dependency pins to use one copy of each candidate package.');
-      }
-    }
+    checkPackageCopies(packages, observed => invalid(observed,
+      'Remove the alias or adjust the store dependency pins to use one copy of each candidate package.'));
     for (const name of STARTER_MANAGED_PACKAGES) {
       const key = 'node_modules/' + name;
       const pin = selected?.[key], actual = packages?.[key];
@@ -508,7 +640,7 @@ export async function starterUpgrade(launcherRoot, argv, loadOrigin, lifecycle, 
     try { pins = { ...pins, ...await platformPins(to, fetcher) }; } catch { /* The carrier refusal names the expected locations. */ }
   }
   const rawBefore = await releasedSnapshot(from, pins, fetcher, true, recheck);
-  if (!flags.candidate && from !== to && from.localeCompare(to, 'en', { numeric: true }) > 0)
+  if (!flags.candidate && from !== to && compareVersions(from, to) > 0)
     refuse('starter_upgrade_arguments_invalid', '--to', `The target ${to} precedes the current starter ${from}.`, recheck);
   const candidate = flags.candidate ? await localCandidate(resolve(flags.candidate), to, recheck) : undefined;
   const rawAfter = candidate?.snapshot ?? (from === to ? rawBefore : await releasedSnapshot(to, pins, fetcher, false, recheck));

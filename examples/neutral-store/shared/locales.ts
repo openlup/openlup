@@ -18,14 +18,22 @@ export function isPolish(locale: PlatformLocale): boolean {
 }
 
 export function assertLocaleMarket(market: LocaleMarket): void {
-  if (!Array.isArray(market.locales) || !market.locales.length
-    || new Set(market.locales).size !== market.locales.length) throw starterDiagnostic('starter_locales_invalid');
+  if (!Array.isArray(market.locales) || !market.locales.length || new Set(market.locales).size !== market.locales.length) {
+    throw starterDiagnostic('starter_locales_invalid', undefined, { path: 'market.locales',
+      fix: 'market.locales must be a list with at least one language, each named once.' });
+  }
   for (const locale of market.locales) {
     if (!supportedLocales.some(supported => supported === locale)) {
-      throw starterDiagnostic(`starter_locale_unsupported: ${String(locale)}`);
+      // The refusal catalogue knows only short names.
+      const name = /^[A-Za-z0-9_-]{1,32}$/u.test(String(locale)) ? locale : 'invalid';
+      throw starterDiagnostic(`starter_locale_unsupported: ${name}`, undefined, { path: 'market.locales',
+        fix: `market.locales must have only the languages ${supportedLocales.join(' and ')}.` });
     }
   }
-  if (!market.locales.includes(market.defaultLocale)) throw starterDiagnostic('starter_default_locale_invalid');
+  if (!market.locales.includes(market.defaultLocale)) {
+    throw starterDiagnostic('starter_default_locale_invalid', undefined, { path: 'market.defaultLocale',
+      fix: `market.defaultLocale must be one of the values in market.locales: ${market.locales.join(' or ')}.` });
+  }
 }
 
 export function isConfiguredLocale(value: unknown, market: Pick<LocaleMarket, 'locales'>): value is Locale {
@@ -53,4 +61,23 @@ export function assertLocaleCopy(copy: unknown, locales: readonly Locale[], path
       if (typeof text !== 'string' || !text.trim()) throw starterDiagnostic(`starter_locale_copy_missing: ${path}.${key} (${locale})`);
     }
   }
+}
+
+const isoDate = /^((?:\d{4,6}|\+\d{6})-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)(?:Z|([+-])(\d{2}|\d{3}(?=:|$))(?::?([0-5]\d)(?::?([0-5]\d))?)?)?)?$/u;
+/** Reads ISO text, also as PostgreSQL writes it. Any other `DateStyle` is `undefined`: its day and month order is unknown. No zone means UTC. */
+export function readDate(text: string | null): Date | undefined {
+  const [, written = '', time = '00:00', sign = '+', ...offset] = isoDate.exec(text ?? '') ?? [];
+  // PostgreSQL writes a year after 9999 without the sign and the padding of ISO.
+  const day = written.replace(/^\d{5,6}-/u, year => `+${year.padStart(7, '0')}`), local = new Date(`${day}T${time}Z`);
+  const [hours = 0, minutes = 0, seconds = 0] = offset.map(part => Number(part ?? 0));
+  // A day that the calendar does not have would move to the next month.
+  if (!Number.isFinite(local.getTime()) || !local.toISOString().startsWith(day)) return undefined;
+  const read = new Date(local.getTime() - Number(`${sign}1000`) * ((hours * 60 + minutes) * 60 + seconds));
+  return Number.isFinite(read.getTime()) ? read : undefined;
+}
+/** Text that `readDate` cannot read stays as it is, and so does a day before our era: the locale text would not name the era. */
+export function localTime(value: string, locale: Locale, options: Intl.DateTimeFormatOptions = { timeZoneName: 'short' }): string {
+  const date = readDate(value);
+  const era = date?.toLocaleString('en', { timeZone: options.timeZone, year: 'numeric', era: 'short' });
+  return !date || era?.endsWith('BC') ? value : date.toLocaleString(locale, options);
 }

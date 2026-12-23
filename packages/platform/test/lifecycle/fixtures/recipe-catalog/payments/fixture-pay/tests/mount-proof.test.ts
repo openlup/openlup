@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createPaymentProviderRegistry } from "@openlup/platform/payments";
-import { createFixturePayAdapter } from "../server/index.js";
+import { createFixturePayAdapter } from "../server/index.ts";
 
 describe("payments/fixture-pay mount proof", () => {
   it("mounts into PaymentProviderRegistry and rejects tampered signatures", async () => {

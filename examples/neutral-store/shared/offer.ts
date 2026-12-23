@@ -1,4 +1,4 @@
-import { admitsLine, choices, contains, MAX_CHECKOUT_LINE_QUANTITY, recurringTemplateRule } from './subscription-offer.ts';
+import { admitsLine, choices, contains, MAX_CHECKOUT_LINE_QUANTITY, recurringTemplateRule, sellsMode } from './subscription-offer.ts';
 import { isPolish } from './locales.ts';
 import type { BundleCard, Locale, PurchaseMode, StoreConfig } from './config.ts';
 import type { StarterCatalogueItem } from './catalogue-products.ts';
@@ -352,6 +352,20 @@ export function bundleContents(card: BundleCard, choice: BundleChoice): readonly
   return items;
 }
 
+export function benefitRestriction(config: StoreConfig, benefit: 'intro' | 'coupon') {
+  if (config.purchase.taxBasis === 'tax_exclusive') return 'exclusive_tax';
+  if (config.offer.purchaseSelectionVersion === 2) return 'v2_scheduling_unavailable';
+  if (benefit === 'intro' && !config.quote.acquisition.enabled) return 'acquisition_disabled';
+  return null;
+}
+
+/** Fresh native V2 quotes and purchases. A retained receipt keeps its original payment channel. */
+export function selectionPaymentRestriction(config: StoreConfig, sandboxWrites: boolean | undefined) {
+  if (config.offer.purchaseSelectionVersion !== 2) return 'v2_disabled';
+  if (config.purchase.taxBasis !== 'tax_exclusive' && !sandboxWrites) return 'v2_sandbox_only';
+  return null;
+}
+
 // Passing this profile gate still requires validation of the actual lines and a fresh quote.
 export function selectionRestriction(config: StoreConfig, mixed: boolean, independent: boolean) {
   if (config.offer.purchaseSelectionVersion !== 2) return 'v2_disabled';
@@ -429,8 +443,11 @@ export function evaluateOffer(
   return { ok: true, cart, quote: { ...quote, mode: cart.mode, cadenceDays: cart.cadenceDays } };
 }
 
+/** A cart starts with one-time purchases, or with a subscription in a store that sells nothing else. */
 export function emptyCart(config: StoreConfig): Cart {
-  return { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null, lines: [] };
+  const recurring = !sellsMode(config, 'one_time') && sellsMode(config, 'subscription');
+  return { schemaVersion: 1, configuration: config.id, mode: recurring ? 'subscription' : 'one_time',
+    cadenceDays: recurring ? config.offer.defaultCadenceDays : null, lines: [] };
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

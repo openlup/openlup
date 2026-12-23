@@ -45,8 +45,8 @@ export const nativeLimits: readonly NativeLimit[] = [
   {
     id: 'N1', actions: ['promotion', 'promotionAdmin'], code: 'starter_promotion_write_unavailable',
     explanation: {
-      en: 'Checkout promotion codes and promotion editing are unavailable. Catalogue publication and pricing use a separate operator workflow.',
-      pl: 'Kody promocyjne przy zakupie i edycja promocji są niedostępne. Publikacja katalogu i ustalanie cen mają osobną procedurę operatora.',
+      en: 'Eligible one-time orders accept one discount code. Scheduling a promotion requires a separate operator preview and is unavailable for V2 or tax-exclusive profiles.',
+      pl: 'W kwalifikującym się zamówieniu jednorazowym można użyć jednego kodu rabatowego. Planowanie promocji wymaga podglądu w panelu operatora i jest niedostępne dla profili V2 lub z cenami netto.',
     },
   },
   {
@@ -127,7 +127,7 @@ export function limitFor(action: CopyKey): NativeLimit | undefined {
 }
 
 /** Release boundaries rendered from the same localized copy as checkout. */
-export const releaseLimits = ['attemptLimitsInterim', 'localDatabaseOnly', 'acquisitionInterim', 'guestPurchase', 'guestRecovery'] as const satisfies readonly CopyKey[];
+export const releaseLimits = ['attemptLimitsInterim', 'localDatabaseOnly', 'guestPurchase', 'guestRecovery'] as const satisfies readonly CopyKey[];
 
 /** Managed buyer texts of the checkout continuation panel and its answers. Panel texts are keyed by name, answers by code.
  * `{minutes}` is the request-limit window, rounded up. A store that customises them re-applies them on upgrade. */

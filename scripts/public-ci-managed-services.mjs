@@ -259,6 +259,72 @@ const pgDumpIdent = (id) => (/^[a-z_][a-z0-9_$]*$/u.test(id) ? id : quoteIdent(i
 const unquoteIdent = (tok) => (tok.startsWith('"') && tok.endsWith('"') ? tok.slice(1, -1).replaceAll('""', '"') : tok);
 const lexSort = (arr) => arr.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
+export const MANAGED_SERVICES_LEGS = Object.freeze([
+  "replay",
+  "restore",
+  "fenced-stock",
+  "fenced-cloudsql",
+  "fenced-provided",
+]);
+const MANAGED_SERVICES_LEG_SET = new Set(MANAGED_SERVICES_LEGS);
+const VALID_LEGS_HINT = `valid legs: ${MANAGED_SERVICES_LEGS.join(", ")}`;
+const KNOWN_CLI_VALUE_FLAGS = new Set(["--database-url", "--provider-profile", "--adopter-roles"]);
+
+export function parseManagedServicesLegs(argv, env = processEnvironment) {
+  let raw = null;
+  let hasDatabaseUrl = false;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--legs" || arg.startsWith("--legs=")) {
+      if (raw !== null) throw new Error("duplicate --legs option");
+      raw = arg === "--legs" ? argv[++i] : arg.slice("--legs=".length);
+      if (!raw || (arg === "--legs" && raw.startsWith("--")) || !raw.trim()) {
+        throw new Error(`missing value for --legs (${VALID_LEGS_HINT})`);
+      }
+      continue;
+    }
+    const eq = arg.indexOf("=");
+    const flag = eq === -1 ? arg : arg.slice(0, eq);
+    if (KNOWN_CLI_VALUE_FLAGS.has(flag)) {
+      if (flag === "--database-url") hasDatabaseUrl = true;
+      if (eq === -1 && argv[i + 1] !== undefined && !argv[i + 1].startsWith("--")) i++;
+      continue;
+    }
+    throw new Error(arg.startsWith("-") ? `cli_invalid: unknown CLI option (${VALID_LEGS_HINT})` : "cli_invalid: unexpected CLI positional argument");
+  }
+  if (raw === null) {
+    return env?.OPENLUP_TEST_FENCED_RESTORE === "1" ? [...MANAGED_SERVICES_LEGS] : ["replay", "restore"];
+  }
+  if (hasDatabaseUrl) {
+    throw new Error("cli_invalid: --legs cannot be combined with --database-url");
+  }
+  const legs = [];
+  const seen = new Set();
+  for (const token of raw.split(",")) {
+    const leg = token.trim();
+    if (!leg) throw new Error(`cli_invalid: empty leg in --legs (${VALID_LEGS_HINT})`);
+    if (!MANAGED_SERVICES_LEG_SET.has(leg)) throw new Error(`cli_invalid: unknown leg in --legs (${VALID_LEGS_HINT})`);
+    if (seen.has(leg)) throw new Error(`cli_invalid: duplicate leg "${leg}" in --legs (${VALID_LEGS_HINT})`);
+    seen.add(leg);
+    legs.push(leg);
+  }
+  return legs;
+}
+
+function stripLegsArg(argv) {
+  const out = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--legs") {
+      i++;
+      continue;
+    }
+    if (arg.startsWith("--legs=")) continue;
+    out.push(arg);
+  }
+  return out;
+}
+
 export function parseCliArgs(argv) {
   let databaseUrl = null, adopterRoles = null, providerProfile = null;
   const readVal = (flag, arg, i) => {
@@ -2643,7 +2709,9 @@ export async function main(argv = process.argv.slice(2), depsOverrides = {}) {
     const { runFencedRestore } = await import("./managed-restore.mjs");
     return runFencedRestore(argv, depsOverrides.fencedRestore);
   }
-  const { databaseUrl, adopterRoles, providerProfile } = parseCliArgs(argv);
+  const hasLegs = argv.some((arg) => arg === "--legs" || arg.startsWith("--legs="));
+  const explicitLegs = hasLegs ? parseManagedServicesLegs(argv, processEnvironment) : null;
+  const { databaseUrl, adopterRoles, providerProfile } = parseCliArgs(stripLegsArg(argv));
   const parsedDb = databaseUrl ? parseDatabaseUrl(databaseUrl) : null;
   const secrets = parsedDb ? parsedDb.secrets : [];
   const deps = { readCiImage, pullWithRetry, imageIo, readGuideSqlBlocks, readManagedMigrationChain, runSubprocess: run, ...depsOverrides };
@@ -2673,10 +2741,19 @@ export async function main(argv = process.argv.slice(2), depsOverrides = {}) {
       );
       await runSuppliedDatabaseMode({ ...baseCtx, postgresImage }, parsedDb, deps);
     } else {
-      const blocks = deps.readGuideSqlBlocks(root, ALL_GUIDE_SQL_BLOCKS);
-      const migrations = deps.readManagedMigrationChain(root);
-      const [postgresPin, authPin, postgrestPin] = [deps.readCiImage("install-proof-postgres"), deps.readCiImage("managed-services-auth"), deps.readCiImage("managed-services-postgrest")];
-      const [postgresImage, authImage, postgrestImage] = await Promise.all([deps.pullWithRetry(postgresPin), deps.pullWithRetry(authPin), deps.pullWithRetry(postgrestPin)]);
+      const legs = explicitLegs ?? parseManagedServicesLegs([], processEnvironment);
+      const needReplayOrRestore = legs.includes("replay") || legs.includes("restore");
+      const needFenced = legs.some((leg) => leg.startsWith("fenced-"));
+      const blocks = needReplayOrRestore ? deps.readGuideSqlBlocks(root, ALL_GUIDE_SQL_BLOCKS) : null;
+      const migrations = needReplayOrRestore ? deps.readManagedMigrationChain(root) : null;
+      const postgresPin = deps.readCiImage("install-proof-postgres");
+      const authPin = deps.readCiImage("managed-services-auth");
+      const postgrestPin = needReplayOrRestore ? deps.readCiImage("managed-services-postgrest") : null;
+      const [postgresImage, authImage, postgrestImage] = await Promise.all([
+        deps.pullWithRetry(postgresPin),
+        deps.pullWithRetry(authPin),
+        postgrestPin ? deps.pullWithRetry(postgrestPin) : Promise.resolve(null),
+      ]);
       console.log(`Pinned images ready (${elapsed()})`);
       const ctx = {
         ...baseCtx,
@@ -2690,13 +2767,13 @@ export async function main(argv = process.argv.slice(2), depsOverrides = {}) {
         postgrestPin,
         cliOpts: { adopterRoles },
       };
-      await runReplayLeg(ctx);
-      await runRestoreLeg(ctx);
-      if (processEnvironment.OPENLUP_TEST_FENCED_RESTORE === "1") {
-        const { runFencedFixture } = await import("./fixtures/managed-restore/lane.mjs");
-        await runFencedFixture(ctx);
-        await runFencedFixture({ ...ctx, targetProfile: "cloudsql" });
-        await runFencedFixture({ ...ctx, targetProvided: true });
+      const runFenced = needFenced ? (await import("./fixtures/managed-restore/lane.mjs")).runFencedFixture : null;
+      for (const leg of legs) {
+        if (leg === "replay") await runReplayLeg(ctx);
+        else if (leg === "restore") await runRestoreLeg(ctx);
+        else if (leg === "fenced-stock") await runFenced(ctx);
+        else if (leg === "fenced-cloudsql") await runFenced({ ...ctx, targetProfile: "cloudsql" });
+        else if (leg === "fenced-provided") await runFenced({ ...ctx, targetProvided: true });
       }
     }
   } catch (error) {

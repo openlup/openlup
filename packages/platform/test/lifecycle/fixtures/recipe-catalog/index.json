@@ -28,11 +28,11 @@
         "browser/csp.json": "sha256:3382ef345325e610a7bd62d4b96ffe61d76fb68dd8ea4111816301bedff78f6e",
         "browser/index.ts": "sha256:63506e3ac4257aae947974974075ad6ca2d002cf0cc92e1d3388b14b40e3e0e5",
         "recipe.json": "sha256:7d516126375c5a9b42c0f8ffa2e34a5423580dc618d362fd56e86bdbae8500ca",
-        "server/adapter.ts": "sha256:facd189ffc7cd3b85329baa465102d7513110073c24615b49d90738c2d189b42",
+        "server/adapter.ts": "sha256:23c208ba16cec05f19b27eca4928e884bd928e9ba66b8706117eff8a459779ab",
         "server/client-contract.ts": "sha256:adfaf2908795641527c5f716d76ae8a0e2a720ae33219588bf327d7cf4d36067",
-        "server/index.ts": "sha256:b59b325ad2ca747ba418db6e6b23f117277016ff1314d2ff65d59c7eb30cb0b8",
-        "tests/conformance.test.ts": "sha256:04db467ce0557d86ffccb9e9f3a14455457b63512a295761f861072921e5a993",
-        "tests/mount-proof.test.ts": "sha256:c0e8ba93da05c8fe844115b41620378fa6a1074e9117a69c757a46be472937bc"
+        "server/index.ts": "sha256:2e2ca94a6af134be0725c5a8a9eb84b075d1553a84137d9aedb5d86a264f4d4c",
+        "tests/conformance.test.ts": "sha256:c16f50d580e4c99ae23a15a7970c9877f3858d6b2ba401b9c179e41495daa759",
+        "tests/mount-proof.test.ts": "sha256:d16edbd79300cdde5711916753020d425788a137eee6db46a2aa08de2b77f6db"
       }
     },
     {
@@ -56,11 +56,11 @@
       "fileDigests": {
         "LIVE_QUALIFICATION.md": "sha256:f79c73fa7f27fbd1e6e940d72d14709146fd776fbcf8c11eb47958dd9a3d2110",
         "recipe.json": "sha256:9f6b2bc3ecaed117c94659b063e873a969c9c22b89b29d6b4f888d13e3063ecc",
-        "server/adapter.ts": "sha256:60934550efa1d632f11ae7c235d98f37a2446182407d3f85d8333367d55c406b",
+        "server/adapter.ts": "sha256:117e90267bc29b1506f634681a5a1895a8e8b96249ff90eda28e55f035a928fc",
         "server/client-contract.ts": "sha256:ae7357d99f64fd4a37708a75b465fe1fa5208155c6ecfd7ade3a1109304ccd6e",
-        "server/index.ts": "sha256:78391d9ead2370a658250c50481aee2666c362a8f0f37228d0483377946ac1c5",
-        "tests/conformance.test.ts": "sha256:2c2aa80f08386a9b622228526bbd785cb660bc0c729b8df122dcfc2d991ed03a",
-        "tests/mount-proof.test.ts": "sha256:9cbb57746c334abcce6b3dff731c9faa7821c38f47f60763efe6de6f5c86fef6"
+        "server/index.ts": "sha256:58022ea4cbd98e97e855f6d924081a900a5e854d8415476ad08fd835f9bf8cdd",
+        "tests/conformance.test.ts": "sha256:39a55a4f0d2aae87af6cbb5cbff71db7d674b4d400d68cfc9fe1e4d0874a93ec",
+        "tests/mount-proof.test.ts": "sha256:10c318516b19bf67883851e603cd7a44f569920779c5270ded4bcfbd52b89e66"
       }
     }
   ]

@@ -1,6 +1,6 @@
 import childProcess, { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -29,12 +29,42 @@ import {
 } from './fixtures/agent-review-derived-fixture.ts';
 
 let f: DerivedFixture;
+let baseDistBackup: string | undefined;
+
+function saveBaseDist() {
+  if (baseDistBackup) return;
+  const backup = mkdtempSync(join(tmpdir(), 'landing-base-dist-'));
+  try {
+    for (const owner of ['core', 'platform']) {
+      cpSync(join(f.root, 'packages', owner, 'dist'), join(backup, owner), { recursive: true });
+    }
+    baseDistBackup = backup;
+  } catch (error) {
+    rmSync(backup, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+function ensureBaseDist() {
+  f.checkout(f.base);
+  if (!baseDistBackup) {
+    f.coldBuild('core', 'platform');
+    saveBaseDist();
+    return;
+  }
+  for (const owner of ['core', 'platform']) {
+    const destination = join(f.root, 'packages', owner, 'dist');
+    rmSync(destination, { recursive: true, force: true });
+    cpSync(join(baseDistBackup, owner), destination, { recursive: true });
+  }
+}
 
 beforeAll(async () => {
   f = await createDerivedFixture({ runInitialLanding: false });
 }, 180000);
 
 afterAll(() => {
+  if (baseDistBackup) rmSync(baseDistBackup, { recursive: true, force: true });
   f?.cleanup();
 });
 
@@ -95,6 +125,7 @@ it('lands cold owner bytes after an added Core export and version bump on a warm
       rmSync(join(f.root, 'packages', owner, leaf), { force: true, recursive: true });
     }
     f.fixtureCommand(process.execPath, ['scripts/build-packages-incremental.mjs']);
+    saveBaseDist();
     const declaration = 'packages/platform/dist/fulfillment/providerDispatchWorker.d.ts';
     const cleanDeclaration = f.read(declaration);
     const entry = 'packages/core/src/subscription/index.ts';
@@ -125,8 +156,7 @@ it('lands cold owner bytes after an added Core export and version bump on a warm
 
 describe('registered output conflicts', () => {
   beforeAll(() => {
-    f.checkout(f.base);
-    f.coldBuild('core', 'platform');
+    ensureBaseDist();
   }, 60000);
 
   it.each([
@@ -158,8 +188,7 @@ describe('registered output conflicts', () => {
 
 describe('the maturity reference page', () => {
   beforeAll(() => {
-    f.checkout(f.base);
-    f.coldBuild('core', 'platform');
+    ensureBaseDist();
   }, 60000);
 
   const conflict = async (edit: (label: string, page: string) => string) => {

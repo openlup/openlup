@@ -34,9 +34,22 @@ describe('merge queue churn', () => {
       ],
     } });
     expect(report.timeline).toMatchObject({ entries: 1, actors: { app: 1 }, removals: { merged: 1, deliberate: 1 } });
-    expect(report.latency.unknown.entryToMerge).toEqual({ samples: 1, missing: 0, medianSeconds: 10, p95Seconds: 10 });
+    expect(report.latency.unknown.entryToMerge).toEqual({ samples: 1, missing: 0, medianSeconds: 10, p90Seconds: 10, p95Seconds: 10 });
     expect(report.latency.unknown.intentToEntry.medianSeconds).toBe(4);
     expect(report.timeline.removals).not.toHaveProperty('conflict');
+  });
+
+  it('distinguishes the ninth and tenth ranked queue latencies at p90 and p95', () => {
+    const events = Array.from({ length: 10 }, (_, index) => ({
+      id: `entry-${index}`, pr: index + 1, kind: 'added', createdAt: time(index + 1),
+    }));
+    const head = 'a'.repeat(40);
+    const entries = events.map(({ id, pr }) => ({
+      eventId: id, pr, head, intent: { id: `command-${pr}`, kind: 'request', head, authorizedAt: time(0) },
+    }));
+    const report = buildQueueChurnReport({ since, until, coverage, events, attempts: [],
+      attestations: { ...attestation, entries } });
+    expect(report.latency.unknown.intentToEntry).toMatchObject({ samples: 10, p90Seconds: 9, p95Seconds: 10 });
   });
 
   it('charges successful siblings to the failed attempt and identifies the underlying shard', () => {
@@ -61,7 +74,13 @@ describe('merge queue churn', () => {
     expect(report.groups.failures).toEqual([{ attemptId: '11:1', jobId: '42', jobName: 'test-full-shard (3/8)',
       groupSha: null, sourceHead: null, completedAt: time(17), jobCompletedAt: time(15), url: 'https://github.com/openlup/openlup/actions/runs/11/job/42' }]);
     expect(report.groups.jobSeconds).toEqual({ failed: 27, cancelled: 5, superseded: 0, other: 0, unknown: 0 });
-    expect(report.groups).toMatchObject({ observedJobSeconds: 32, wastedJobSeconds: 32 });
+    expect(report.groups).toMatchObject({ observedJobSeconds: 32, wastedJobSeconds: 32, retryJobSeconds: 0 });
+    const retry = { id: '12:2', conclusion: 'success', completedAt: time(20), jobs: [
+      job('48', 'test', 'success', time(-5), time(20)),
+      job('49', 'typecheck', 'skipped', time(0), time(20)),
+    ] };
+    const repeated = buildQueueChurnReport({ since, until, coverage, events: [], attempts: [...attempts, retry] });
+    expect(repeated.groups).toMatchObject({ observedJobSeconds: 52, wastedJobSeconds: 32, retryJobSeconds: 20 });
   });
 
   it('recognizes exactly the historical and current full-root shard names', () => {
@@ -81,14 +100,19 @@ describe('merge queue churn', () => {
   it('attributes fixture and browser job failures to their group commit', () => {
     const groupSha = 'c'.repeat(40);
     const shard = (attempt: number, name: string) => ({ id: `${20 + attempt}:1`, groupSha, conclusion: 'failure', completedAt: time(attempt),
-      jobs: [{ id: String(60 + attempt), name, conclusion: 'failure', startedAt: time(attempt - 1), completedAt: time(attempt) }] });
+      jobs: [{ id: String(60 + attempt), name, conclusion: 'failure', startedAt: time(attempt - 1), completedAt: time(attempt),
+        ...(name === 'managed-services' ? { dependencyGuardFailed: false } : {}) }] });
     const names = ['0', '1', '2', '3,5', '4', '6', '7', '8', '9', '10', '11', '1,2', '1,6', '2,4', '7,8']
       .map(groups => `install-browser (${groups})`);
-    names.push('install-starter', 'install-fixture');
+    names.push('install-starter', 'install-starter (extract)', 'install-starter (stores)', 'install-starter (application)', 'install-fixture', 'install-fixture (managed)', 'install-fixture (owned)', 'managed-services', 'blob-s3',
+      'managed-services-leg (fenced-stock)', 'managed-services-leg (restore,fenced-cloudsql)', 'managed-services-leg (replay,fenced-provided)');
     const unknown = 'install-browser (12)';
-    const report = buildQueueChurnReport({ since, until, coverage, events: [], attempts: [...names, unknown].map((name, index) => shard(index + 1, name)) });
+    const unknownFixturePart = 'install-fixture (unknown)';
+    const unknownStarterPart = 'install-starter (unknown)';
+    const unknownManagedLeg = 'managed-services-leg (unknown)';
+    const report = buildQueueChurnReport({ since, until, coverage, events: [], attempts: [...names, unknown, unknownFixturePart, unknownStarterPart, unknownManagedLeg].map((name, index) => shard(index + 1, name)) });
     expect(report.groups.failures.map(({ jobName, groupSha: commit }: { jobName: string; groupSha: string }) => [jobName, commit]))
-      .toEqual([...names, 'unknown'].map(name => [name, groupSha]));
+      .toEqual([...names, 'unknown', 'unknown', 'unknown', 'unknown'].map(name => [name, groupSha]));
   });
 
   it('keeps an incomplete migration sample distinct from verified churn', () => {
@@ -133,7 +157,7 @@ describe('merge queue churn', () => {
           steps: [{ name: ordinal === 1 ? 'Require all eight full-root shards and pgTAP to succeed'
             : 'Require all full-root shards and pgTAP to succeed', conclusion: 'failure' }] },
       ] }] : { ...run, workflow_id: mismatched && ordinal === 2 ? 99 : run.workflow_id, run_attempt: ordinal, status: 'completed', conclusion: 'failure',
-        updated_at: time(ordinal === 1 ? -15 : 5) };
+        run_started_at: time(ordinal === 1 ? -40 : 0), updated_at: time(ordinal === 1 ? -15 : 5) };
     };
     const evidence = await collectQueueChurn({ since, until }, read);
     const report = buildQueueChurnReport(evidence);
@@ -142,7 +166,7 @@ describe('merge queue churn', () => {
     expect(requested.filter(request => request.includes('/attempts/'))).toHaveLength(4);
     expect(report.partial).toEqual(['events', 'attempts', 'migrations', 'latency']);
     expect(report.latency.unknown.entryToMerge).toMatchObject({ medianSeconds: null, missing: 1 });
-    expect(report.groups.observedJobSeconds).toBe(4);
+    expect(report.groups).toMatchObject({ observedJobSeconds: 4, retryJobSeconds: 4 });
     expect(report.missing.events).not.toContain('PR #5 timeline incomplete page 1');
     mismatched = true;
     const invalid = buildQueueChurnReport(await collectQueueChurn({ since, until }, read));
@@ -152,6 +176,38 @@ describe('merge queue churn', () => {
       'run 19 attempt 2 metadata identity unavailable', 'run 19 attempt 2 job identity mismatch',
     ]));
   });
+});
+
+it('distinguishes fresh job IDs from fresh executions on a partial rerun', async () => {
+  const run = { repository: { full_name: 'openlup/openlup', id: 1376035358 }, id: 20, event: 'merge_group',
+    workflow_id: 361484090, path: '.github/workflows/published-tree-ci.yml', run_attempt: 2, head_sha: 'a'.repeat(40) };
+  const collect = (retryStart?: string) => collectQueueChurn({ since, until }, async (args: string[]) => {
+    const path = args.find(arg => arg.startsWith('repos/'));
+    if (path?.includes('/workflows/')) return [{ workflow_runs: [run], total_count: 1 }];
+    const ordinal = Number(/\/attempts\/(\d)/u.exec(path ?? '')?.[1]);
+    if (!ordinal) throw new Error('unrelated read');
+    if (!path?.includes('/jobs')) return { ...run, run_attempt: ordinal, status: 'completed', conclusion: 'failure',
+      updated_at: time(ordinal === 1 ? 8 : 20), run_started_at: ordinal === 2 ? retryStart : undefined };
+    const job = (id: number, start: number, finish: number | null, conclusion = 'failure') => ({
+      run_id: run.id, run_attempt: ordinal, head_sha: run.head_sha, id, name: 'dco', conclusion,
+      started_at: time(start), completed_at: finish === null ? null : time(finish),
+    });
+    const jobs = ordinal === 1 ? [job(1, 1, 5, 'success'), job(2, 5, 8)] : [
+      job(3, 1, 5, 'success'), job(4, 5, 8), job(5, 10, 15), job(6, 16, 20, 'success'),
+      job(7, 9, 10), job(8, 9, 11), job(9, 10, null), job(10, 12, 11), job(11, 10, null, 'skipped'),
+    ];
+    return [{ jobs, total_count: jobs.length }];
+  });
+  const evidence = await collect(time(10));
+  expect(evidence.attempts[1].jobs).toMatchObject([{ reused: true }, { reused: true }, { id: '5' }, { id: '6' }, { id: '11' }]);
+  const report = buildQueueChurnReport(evidence);
+  expect(report.missing.attempts).toContain('run 20 attempt 2 job timing ambiguous');
+  expect(report.groups).toMatchObject({ observedJobSeconds: 16, retryJobSeconds: 9, failures: [{ jobId: '2' }, { jobId: '5' }] });
+  for (const start of [undefined, 'invalid']) {
+    const incomplete = buildQueueChurnReport(await collect(start));
+    expect(incomplete.missing.attempts).toContain('run 20 attempt 2 start unavailable');
+    expect(incomplete.groups).toMatchObject({ observedJobSeconds: 7, retryJobSeconds: 0, failedAttemptsWithoutProducer: 1 });
+  }
 });
 
 it('preserves independent review failures when another required job also failed', () => {
@@ -367,7 +423,7 @@ it('joins live timeline rows to an offline attestation by exact IDs and refuses 
     queue: [{ pr: 7, id: 'q-7' }], activeRunIds: [],
   } }, read);
   const report = buildQueueChurnReport(evidence);
-  expect(report.latency.unknown.entryToMerge).toEqual({ medianSeconds: 6, p95Seconds: 6, samples: 1, missing: 2 });
+  expect(report.latency.unknown.entryToMerge).toEqual({ medianSeconds: 6, p90Seconds: 6, p95Seconds: 6, samples: 1, missing: 2 });
   expect(report.linkage).toMatchObject({ attestedSource: 'independent-fixture', missing: { conflictingAttestations: 1, mergeAttempt: 2 } });
   expect(report.linkage.matchedEntries).toEqual([{ eventId: 'add-5', pr: 5, head, scope: 'unknown', intent: null, mergeEventId: 'merge-5' }]);
   invalidOrder = true;
@@ -394,7 +450,7 @@ it.each(['untimed producer', 'unclassified aggregate'])('marks first failure unk
   expect(report.groups.failures[0]?.jobId).toBeNull();
   expect(report.groups.failedAttemptsWithoutProducer).toBe(1);
   expect(report.missing.attempts).toContain('first failure evidence incomplete for 1 attempts');
-  expect(renderQueueChurnSummary(report)).toContain('ordinary intent to entry seconds, median unknown, p95 unknown');
+  expect(renderQueueChurnSummary(report)).toContain('ordinary intent to entry seconds, median unknown, p90 unknown, p95 unknown');
   expect(renderQueueChurnSummary(report)).toContain('Invalid proposed migration versions 0, invalid landed versions 0');
 });
 
@@ -549,4 +605,110 @@ it('accepts an empty filtered timeline but still requires the unfiltered queue t
   expect(evidence.events).toEqual([]);
   expect(evidence.missing.events).not.toContain('PR #5 timeline incomplete page 1');
   expect(evidence.missing.currentQueue).toContain('main queue incomplete page 1');
+});
+
+it('attributes managed-services aggregator guard failures to the failing managed-services-leg shard', async () => {
+  const repository = { full_name: 'openlup/openlup', id: 1376035358 };
+  const run = { repository, id: 29, workflow_id: 361484090, path: '.github/workflows/published-tree-ci.yml',
+    run_attempt: 1, head_sha: 'a'.repeat(40),
+    head_branch: 'gh-readonly-queue/main/pr-9-1111', event: 'merge_group', status: 'completed',
+    conclusion: 'failure', created_at: time(0), updated_at: time(10) };
+  const read = async (args: string[]) => {
+    const path = args.find(value => value.startsWith('repos/'));
+    if (args.join(' ').includes('search/issues')) return [{ items: [], total_count: 0 }];
+    if (args.join(' ').includes('mergeQueue(')) {
+      return { data: { repository: { nameWithOwner: 'openlup/openlup', databaseId: 1376035358,
+        mergeQueue: { entries: { totalCount: 0, nodes: [], pageInfo: { hasNextPage: false } } } } } };
+    }
+    if (path?.includes('/workflows/')) return [{ workflow_runs: [run], total_count: 1 }];
+    if (path?.includes('/jobs')) {
+      return [{ total_count: 2, jobs: [
+        { run_id: 29, run_attempt: 1, head_sha: run.head_sha, id: 101,
+          name: 'managed-services-leg (restore,fenced-cloudsql)', conclusion: 'failure',
+          started_at: time(1), completed_at: time(8), steps: [{ name: 'Managed SQL replay', conclusion: 'failure' }] },
+        { run_id: 29, run_attempt: 1, head_sha: run.head_sha, id: 102,
+          name: 'managed-services', conclusion: 'failure',
+          started_at: time(8), completed_at: time(9), steps: [{ name: 'Require all managed-services legs to succeed', conclusion: 'failure' }] },
+      ] }];
+    }
+    return run;
+  };
+  const evidence = await collectQueueChurn({ since, until }, read);
+  expect(evidence.attempts[0]?.jobs.find((entry: { name: string }) => entry.name === 'managed-services')?.dependencyGuardFailed).toBe(true);
+  const report = buildQueueChurnReport(evidence);
+  expect(report.groups.failures.map(({ jobName }: { jobName: string }) => jobName)).toEqual(['managed-services-leg (restore,fenced-cloudsql)']);
+  expect(renderQueueChurnSummary(report)).toContain('managed-services-leg (restore,fenced-cloudsql)');
+});
+
+it('attributes pre-split monolithic managed-services failures and earlier job failures while failing closed on ambiguous steps', async () => {
+  const repository = { full_name: 'openlup/openlup', id: 1376035358 };
+  const preSplitStep = 'Managed SQL replay without superuser on stock PostgreSQL with Auth and PostgREST';
+  const makeRun = (id: number) => ({
+    repository, id, workflow_id: 361484090, path: '.github/workflows/published-tree-ci.yml',
+    run_attempt: 1, head_sha: 'a'.repeat(40),
+    head_branch: `gh-readonly-queue/main/pr-${id}-1111`, event: 'merge_group', status: 'completed',
+    conclusion: 'failure', created_at: time(0), updated_at: time(600),
+  });
+  const jobsByRun = new Map<number, object[]>([
+    [30, [
+      { run_id: 30, run_attempt: 1, head_sha: 'a'.repeat(40), id: 201,
+        name: 'managed-services', conclusion: 'failure',
+        started_at: time(10), completed_at: time(480),
+        steps: [
+          { name: 'Authenticate GitHub Container Registry pulls', conclusion: 'success' },
+          { name: preSplitStep, conclusion: 'failure' },
+        ] },
+    ]],
+    [31, [
+      { run_id: 31, run_attempt: 1, head_sha: 'a'.repeat(40), id: 202,
+        name: 'typecheck', conclusion: 'failure',
+        started_at: time(10), completed_at: time(120),
+        steps: [{ name: 'Lint and typecheck', conclusion: 'failure' }] },
+      { run_id: 31, run_attempt: 1, head_sha: 'a'.repeat(40), id: 203,
+        name: 'managed-services', conclusion: 'failure',
+        started_at: time(10), completed_at: time(480),
+        steps: [
+          { name: 'Authenticate GitHub Container Registry pulls', conclusion: 'success' },
+          { name: preSplitStep, conclusion: 'failure' },
+        ] },
+    ]],
+    [32, [
+      { run_id: 32, run_attempt: 1, head_sha: 'a'.repeat(40), id: 204,
+        name: 'managed-services', conclusion: 'failure',
+        started_at: time(10), completed_at: time(480),
+        steps: [{ name: 'Authenticate GitHub Container Registry pulls', conclusion: 'failure' }] },
+    ]],
+    [33, [
+      { run_id: 33, run_attempt: 1, head_sha: 'a'.repeat(40), id: 205,
+        name: 'managed-services', conclusion: 'failure',
+        started_at: time(10), completed_at: time(480),
+        steps: [] },
+    ]],
+  ]);
+  const runs = [...jobsByRun.keys()].map(makeRun);
+  const read = async (args: string[]) => {
+    const path = args.find(value => value.startsWith('repos/'));
+    if (args.join(' ').includes('search/issues')) return [{ items: [], total_count: 0 }];
+    if (args.join(' ').includes('mergeQueue(')) {
+      return { data: { repository: { nameWithOwner: 'openlup/openlup', databaseId: 1376035358,
+        mergeQueue: { entries: { totalCount: 0, nodes: [], pageInfo: { hasNextPage: false } } } } } };
+    }
+    if (path?.includes('/workflows/')) return [{ workflow_runs: runs, total_count: runs.length }];
+    const runId = Number(/\/runs\/(\d+)\//u.exec(path ?? '')?.[1]);
+    if (path?.includes('/jobs')) {
+      const jobs = jobsByRun.get(runId) ?? [];
+      return [{ total_count: jobs.length, jobs }];
+    }
+    return makeRun(runId);
+  };
+  const evidence = await collectQueueChurn({ since, until }, read);
+  const findGuard = (id: string) => evidence.attempts
+    .find((attempt: { id: string }) => attempt.id === id)?.jobs
+    .find((job: { name: string }) => job.name === 'managed-services')?.dependencyGuardFailed;
+  expect([findGuard('30:1'), findGuard('31:1'), findGuard('32:1'), findGuard('33:1')])
+    .toEqual([false, false, undefined, undefined]);
+  const report = buildQueueChurnReport(evidence);
+  expect(report.groups.failures.map(({ attemptId, jobName }: { attemptId: string; jobName: string | null }) => [attemptId, jobName]))
+    .toEqual([['30:1', 'managed-services'], ['31:1', 'typecheck'], ['32:1', null], ['33:1', null]]);
+  expect(report.groups.failedAttemptsWithoutProducer).toBe(2);
 });

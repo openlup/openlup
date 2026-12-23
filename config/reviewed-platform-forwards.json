@@ -12070,6 +12070,146 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "one-time-selection-guard",
+        "path": "db/platform/migrations/20261219231817_one_time_selection_guard.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.catalog_price_setup_order_protection_verified(uuid,jsonb,jsonb,jsonb)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "052f26d5fb397049ab48f68fbabe639494824c5144be80a95d8ef5ceab95ef62"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
+        "row": "direct-subscription-guard",
+        "path": "db/platform/migrations/20261219231818_direct_subscription_guard.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.catalog_price_setup_order_protection_verified(uuid,jsonb,jsonb,jsonb)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "a663b628ddf5b6b2b074fafa7ffe6b908e4c56677b339a2c131216af4adaf6e1"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
+        "row": "provider-price-guard",
+        "path": "db/platform/migrations/20261219231819_provider_price_guard.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.catalog_price_setup_order_protection_verified(uuid,jsonb,jsonb,jsonb)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "7e9c4b197d2defb5426298e2eee8b78edbb00b3f1a2a0b923da86a489d84bc78"
+          }
+        ],
+        "createdFunctions": [
+          {
+            "signature": "public.catalog_price_setup_provider_capture_verified(uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
+        "row": "renewal-price-guard",
+        "path": "db/platform/migrations/20261219231820_renewal_price_guard.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.catalog_price_setup_assert_order_guards(timestamptz)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "83696c790072209c04727f1cc3fb9d316416f4d6b83fe564907a1b9820a8e293"
+          }
+        ],
+        "createdFunctions": [
+          {
+            "signature": "public.catalog_price_setup_renewal_verified(uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
+        "row": "recovered-price-guard",
+        "path": "db/platform/migrations/20261219231821_recovered_price_guard.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.catalog_price_setup_renewal_verified(uuid)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "5a97e260e31a942e1ad6a0d36d3c362c3055007bafa486c0f8cc60ebd8c4dc3f"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
+        "row": "refund-price-guard",
+        "path": "db/platform/migrations/20261219231822_refund_price_guard.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.catalog_price_setup_provider_capture_verified(uuid)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "ecbaedabee1644ba1d00c471d9bebc2d92233fa27ff9ae22a30617e1e042d196"
+          },
+          {
+            "signature": "public.catalog_price_setup_order_protection_verified(uuid,jsonb,jsonb,jsonb)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "0d03fd01bb87a96bd2a96a537d815163558b7e25661c9ef53d4a041898dabe8b"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
+        "row": "promotion-review-guard",
+        "path": "db/platform/migrations/20261219231823_promotion_review_guard.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.catalog_price_setup_order_protection_verified(uuid,jsonb,jsonb,jsonb)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "f83caca986723edf8b55a4d9c74cd0d6a0b342f5a8a2bec62f1a89c1aded2fa9"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
+        "row": "alignment-missing-parcel-exit",
+        "path": "db/platform/migrations/20261219231824_alignment_missing_parcel_exit.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.subscription_delivery_alignment_admit_renewal(uuid,timestamptz,timestamptz)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "c67a4f3cd6c8868fd1452deb1867af27707b265ee0fc21cfe233e4b0a9b06057"
+          },
+          {
+            "signature": "public.subscription_delivery_alignment_on_delivery()",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "ad606d43739f3caeaaf366fb861d84880cc7d38b5f6d9379e7c9f0fd60b82e1c"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [
+          {
+            "signature": "public.subscription_delivery_alignment_resolve_case(uuid,text,text)",
+            "grantTo": [
+              "service_role"
+            ],
+            "revokeFrom": []
+          }
+        ],
+        "dataStatements": []
       }
     ]
   },
@@ -18486,6 +18626,114 @@
           "afterSha256": "77fd49beb0d621cef161c8f29dcbec8bd2f7796e815c40a2d6abc961344ee511"
         }
       ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231817_one_time_selection_guard.sql",
+      "sha256": "74d4bd39ca0e1f1374b58354948766527524e4e6fbc5f40a4f0d79bdfaabec72",
+      "functions": [
+        {
+          "signature": "public.catalog_price_setup_order_protection_verified(uuid,jsonb,jsonb,jsonb)",
+          "beforeSha256": "052f26d5fb397049ab48f68fbabe639494824c5144be80a95d8ef5ceab95ef62",
+          "afterSha256": "a663b628ddf5b6b2b074fafa7ffe6b908e4c56677b339a2c131216af4adaf6e1"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231818_direct_subscription_guard.sql",
+      "sha256": "7513778970a8fa3e8c372ee8d1e424bad4d7dd0a8a8abfd8f8a1fe69fb7caf4b",
+      "functions": [
+        {
+          "signature": "public.catalog_price_setup_order_protection_verified(uuid,jsonb,jsonb,jsonb)",
+          "beforeSha256": "a663b628ddf5b6b2b074fafa7ffe6b908e4c56677b339a2c131216af4adaf6e1",
+          "afterSha256": "7e9c4b197d2defb5426298e2eee8b78edbb00b3f1a2a0b923da86a489d84bc78"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231819_provider_price_guard.sql",
+      "sha256": "d3114d0f43ef1cc7c8b47787a1bff3798a2fbb0706d916a2d418e2ab4609a633",
+      "functions": [
+        {
+          "signature": "public.catalog_price_setup_order_protection_verified(uuid,jsonb,jsonb,jsonb)",
+          "beforeSha256": "7e9c4b197d2defb5426298e2eee8b78edbb00b3f1a2a0b923da86a489d84bc78",
+          "afterSha256": "0d03fd01bb87a96bd2a96a537d815163558b7e25661c9ef53d4a041898dabe8b"
+        },
+        {
+          "signature": "public.catalog_price_setup_provider_capture_verified(uuid)",
+          "beforeSha256": null,
+          "afterSha256": "ecbaedabee1644ba1d00c471d9bebc2d92233fa27ff9ae22a30617e1e042d196"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231820_renewal_price_guard.sql",
+      "sha256": "3408f1c20389d56d0ee7ec366a83e071288b6cdd0d795cc331b24e4a8b3e21a3",
+      "functions": [
+        {
+          "signature": "public.catalog_price_setup_assert_order_guards(timestamptz)",
+          "beforeSha256": "83696c790072209c04727f1cc3fb9d316416f4d6b83fe564907a1b9820a8e293",
+          "afterSha256": "035b2518816599075476acbc5e8c78f3e6fafc28d28e123f2caf6e1d11f689b4"
+        },
+        {
+          "signature": "public.catalog_price_setup_renewal_verified(uuid)",
+          "beforeSha256": null,
+          "afterSha256": "5a97e260e31a942e1ad6a0d36d3c362c3055007bafa486c0f8cc60ebd8c4dc3f"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231821_recovered_price_guard.sql",
+      "sha256": "57caac5baf954c4d20c0c4343a6f82df1c6e15ced0274ce12e50d7f0fb5c9ad6",
+      "functions": [
+        {
+          "signature": "public.catalog_price_setup_renewal_verified(uuid)",
+          "beforeSha256": "5a97e260e31a942e1ad6a0d36d3c362c3055007bafa486c0f8cc60ebd8c4dc3f",
+          "afterSha256": "e4ec5ff148a2855c969b560370ceaa3f047ff6d0f237458acca14f5af3fdadf2"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231822_refund_price_guard.sql",
+      "sha256": "ecd2bb5421dac320593a4aaaddf879c3424049f50c39f8f404bd075991018952",
+      "functions": [
+        {
+          "signature": "public.catalog_price_setup_provider_capture_verified(uuid)",
+          "beforeSha256": "ecbaedabee1644ba1d00c471d9bebc2d92233fa27ff9ae22a30617e1e042d196",
+          "afterSha256": "61ea1f712954b0efe50e750e560e6bef82a5de677d691bf13b4500a035b71a2f"
+        },
+        {
+          "signature": "public.catalog_price_setup_order_protection_verified(uuid,jsonb,jsonb,jsonb)",
+          "beforeSha256": "0d03fd01bb87a96bd2a96a537d815163558b7e25661c9ef53d4a041898dabe8b",
+          "afterSha256": "f83caca986723edf8b55a4d9c74cd0d6a0b342f5a8a2bec62f1a89c1aded2fa9"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231823_promotion_review_guard.sql",
+      "sha256": "2508c6c760d1b58401467dd4322abf4ba4ac5c90dcef75e4bf277a685eb25e8e",
+      "functions": [
+        {
+          "signature": "public.catalog_price_setup_order_protection_verified(uuid,jsonb,jsonb,jsonb)",
+          "beforeSha256": "f83caca986723edf8b55a4d9c74cd0d6a0b342f5a8a2bec62f1a89c1aded2fa9",
+          "afterSha256": "8757860a59fc1af5da09293d9b255e14030fc44d384dc1bd7ae60a59a7987729"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231824_alignment_missing_parcel_exit.sql",
+      "sha256": "6572f69dace294654af38d07c3435b53b6a8b62875a2476e6e15afbeb0085b69",
+      "functions": [
+        {
+          "signature": "public.subscription_delivery_alignment_admit_renewal(uuid,timestamptz,timestamptz)",
+          "beforeSha256": "c67a4f3cd6c8868fd1452deb1867af27707b265ee0fc21cfe233e4b0a9b06057",
+          "afterSha256": "b335851b8fca212bf76852438262cccc21f3b83660e660ea0702f914bb206538"
+        },
+        {
+          "signature": "public.subscription_delivery_alignment_on_delivery()",
+          "beforeSha256": "ad606d43739f3caeaaf366fb861d84880cc7d38b5f6d9379e7c9f0fd60b82e1c",
+          "afterSha256": "f72b9b72dcca4edda05e30118009373de26e3b9d427cab2838331e727ef23322"
+        }
+      ]
     }
   ],
   "managedExactForwards": [
@@ -18573,6 +18821,11 @@
       "path": "supabase/migrations/20261219220000_revoke_default_browser_select.sql",
       "sha256": "c59bd6a58827da7705cd2c1ef7603c54f7de97e890ccf1003d3ddef7e8887402",
       "prefixSha256": "072135b9679ff2e394129e095ef091a7bd0b988197855939e19696fc60cdfef6"
+    },
+    {
+      "path": "supabase/migrations/20261219231825_require_captured_amount.sql",
+      "sha256": "50c55269b31588bfeecb384df04ceceb581fba42a5d9d580b4dcec2c72e4be36",
+      "prefixSha256": "ba30b21a87ca83a8ecfaed5e2c71e2c4dbbfa480766f92c465d977d7ebf575b5"
     }
   ]
 }

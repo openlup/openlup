@@ -43,6 +43,9 @@ export function createPostgresPaymentWebhookControlPort(db: PaymentProviderExecu
         settlementIntentId: input.paymentIntentId ?? null, amountMinor: input.amountMinor ?? null,
         currency: input.currency?.toUpperCase() ?? null, occurredAt: observedAt, payloadFingerprint,
       });
+      // An adapter's own text reference is no attempt row. The exact provider payment id then
+      // finds the attempt, and the reported value stays in the stored evidence.
+      const paymentAttemptId = z.guid().safeParse(input.paymentAttemptId).data ?? null;
       // The opt-in receipt envelope captures the same database transaction time
       // as evidence.created_at; redelivery reads those committed bytes unchanged.
       const parsed = receipt.safeParse((await db.query(
@@ -52,7 +55,7 @@ export function createPostgresPaymentWebhookControlPort(db: PaymentProviderExecu
               to_jsonb(to_char(transaction_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')),true)
           ELSE $10::jsonb END) AS response`,
         [input.provider, input.providerEventId, input.eventType, input.providerPaymentId, input.paymentIntentId ?? null,
-          input.paymentAttemptId ?? null, input.amountMinor ?? null, input.currency ?? null, true,
+          paymentAttemptId, input.amountMinor ?? null, input.currency ?? null, true,
           JSON.stringify({ ...input.rawPayload, __paymentTruth: {
             fingerprint: eventFingerprint, evidence: sourceEvidence,
             capturedAmountBasis: input.capturedAmountBasis,

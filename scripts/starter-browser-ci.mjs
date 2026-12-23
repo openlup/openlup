@@ -21,6 +21,20 @@ import { isHostedCi, reportFlakyRetries } from './ci-flaky-retry.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const execute = promisify(execFile);
 const fixtureRecheck = 'Rerun the starter browser command with --tier fixture.';
+export const FIXTURE_PARTS = Object.freeze(['managed', 'owned']);
+export const FIXTURE_PART_PHASES = Object.freeze({
+  managed: Object.freeze([
+    'incomplete_lock',
+    'application_client',
+    'fixture_proof',
+    'fixture_states',
+    'owned_exclusive_review',
+  ]),
+  owned: Object.freeze([
+    'scaffold_fixture_proof',
+    'owned_fixture_checkout',
+  ]),
+});
 
 class FixtureDiagnostic extends Error {
   constructor(code, observed, cause, fix) {
@@ -142,7 +156,7 @@ export async function runStarterImageCanary(application, archive, imageDigest, e
 
 export function parseArguments(args) {
   const result = {};
-  const names = new Map([['--manifest', 'manifest'], ['--expected-commit', 'commit'], ['--local-image', 'localImage'], ['--groups', 'groups'], ['--tier', 'tier']]);
+  const names = new Map([['--manifest', 'manifest'], ['--expected-commit', 'commit'], ['--local-image', 'localImage'], ['--groups', 'groups'], ['--tier', 'tier'], ['--fixture-part', 'fixturePart']]);
   for (let index = 0; index < args.length; index += 2) {
     const name = names.get(args[index]), value = args[index + 1];
     if (!name || !value || value.startsWith('--') || result[name] !== undefined) throw new Error('starter_browser_arguments_invalid');
@@ -151,6 +165,11 @@ export function parseArguments(args) {
   if (!result.manifest || !/^[a-f0-9]{40}$/u.test(result.commit ?? '')) throw new Error('starter_browser_arguments_invalid');
   if (result.tier !== undefined && (result.tier !== 'fixture' || result.groups !== undefined || result.localImage !== undefined))
     throw new Error('starter_browser_arguments_invalid');
+  if (result.fixturePart !== undefined) {
+    if (result.tier !== 'fixture' || (result.fixturePart !== 'all' && !FIXTURE_PARTS.includes(result.fixturePart)))
+      throw new Error('starter_browser_arguments_invalid');
+  }
+  if (result.tier === 'fixture' && result.fixturePart === undefined) result.fixturePart = 'all';
   if (result.groups !== undefined) {
     if (!/^(?:0|[1-9]\d*)(?:,(?:0|[1-9]\d*))*$/u.test(result.groups)) throw new Error('starter_browser_arguments_invalid');
     result.groups = result.groups.split(',').map(Number);
@@ -354,41 +373,53 @@ export const scaffoldBrowserTitles = [
 
 const livePreviewSpec = 'browser/dev-loop.proof.ts';
 const livePreviewTitle = 'scaffold preview serves live owned checkout with the fixture label';
-// These messages are fixed by the spec and carry no assertion values or locations.
-const livePreviewMessages = new Set([
-  'The checkout source edit must change the heading',
-  'Timed out: printed owned development origin',
-  'Timed out: proxied host',
-  'Fixture state opens the managed cart',
-  'Managed cart stays on the preview origin',
-  'Managed cart selection is visible',
-  'Managed cart selection has the fixture quantity',
-  'Managed fixture preview banner count',
-  'Managed fixture preview banner is visible',
-  'Owned checkout stays on the preview origin',
-  'Owned fixture checkout is visible',
-  'Owned checkout shows the live source edit',
-  'Owned fixture preview banner count',
-  'Owned fixture preview banner is visible',
-  'Owned fixture preview banner has the simulation label',
-  'Owned normal checkout is visible',
-  'Normal preview banner count',
-  'Timed out: npm and preview pipes close',
-  'Owned preview listener stops',
-  'Managed host listener stops',
-]);
+// The preview check makes these calls too. The lists above belong to the reports of the other browser checks.
+const previewCalls = new Set(['browserType.launch', 'browser.newPage', 'browser.close', 'page.close', 'page.waitForEvent']);
+const previewErrors = new Set([...knownErrors, 'EvalError', 'URIError', 'AggregateError']);
+const knownBrowserReasons = new Set(['net::ERR_ABORTED', 'net::ERR_CONNECTION_REFUSED', 'net::ERR_CONNECTION_RESET', 'net::ERR_EMPTY_RESPONSE',
+  'net::ERR_FAILED', 'net::ERR_INSUFFICIENT_RESOURCES', 'net::ERR_NETWORK_CHANGED', 'net::ERR_TIMED_OUT',
+  'Protocol error (Page.navigate): Not attached to an active page', 'Protocol error (Page.reload): Not attached to an active page',
+  'Target page, context or browser has been closed']);
 
-function livePreviewDiagnostic(status, output) {
-  const failures = stripVTControlCharacters(output).matchAll(/^not ok \d+ - ([^\r\n]+)\r?\n  ---\r?\n([\s\S]*?)^  \.\.\.\r?$/gmu);
+/**
+ * The reason of a failed preview test. Only fixed text is printed: a message that the public spec gives to a check,
+ * or a name or reason from the lists above. No other part of a message is printed.
+ */
+function livePreviewReason(firstLine, field, spec) {
+  const label = firstLine.replace(/^Timed out: /u, '');
+  if (label.includes(' ') && [')', ', 30_000)'].some(end => spec.includes(`, '${label}'${end}`))) return firstLine;
+  if (field('failureType') === 'testTimeoutFailure') return 'The test reached its time limit';
+  const classification = classifyTestFailure({ error: { message: firstLine } });
+  if (classification.startsWith('expect.') && classification !== 'expect.other') return `${classification} failed`;
+  const [, receiver, action, rest = ''] = /^([a-z][A-Za-z]*)\.([a-z][A-Za-z]*): (.*)$/u.exec(firstLine) ?? [];
+  const call = (knownReceivers.has(receiver) && knownActions.has(action)) || previewCalls.has(`${receiver}.${action}`)
+    ? `${receiver}.${action}` : undefined;
+  const reason = /^Timeout \d+ms exceeded(?:\.| while waiting |$)/u.test(rest) ? 'Timeout exceeded'
+    : [...knownBrowserReasons].find(known => rest === known || [' at ', '; maybe frame was detached?'].some(next => rest.startsWith(known + next)));
+  if (call && reason) return `${call}: ${reason}`;
+  // TAP leaves the name out when it is only `Error`.
+  const name = field('name') ?? 'Error', known = [previewErrors.has(name) ? name : undefined, call].filter(Boolean).join(' in ');
+  return `${known ? `${known}. ` : ''}The message is withheld because it can hold private values`;
+}
+
+function livePreviewDiagnostic(status, output, spec) {
+  // A message can hold a lone carriage return or a Unicode line separator, which a multiline pattern takes for a new line.
+  const text = stripVTControlCharacters(output).replace(/\r\n/gu, '\n').replace(/[\r\u2028\u2029]/gu, ' ');
+  const failures = text.matchAll(/^not ok \d+ - (.+)\n  ---\n([\s\S]*?)^  \.\.\.$/gmu);
   const checks = Array.from(failures, ([, name, details]) => {
-    // TAP quotes single-line errors and uses a block for multiline assertions.
-    const error = /^  error: (?:(['"`])([^\r\n]*)\1\r?$|\|-\r?\n    ([^\r\n]*))/mu.exec(details);
-    const firstLine = (error?.[2] ?? error?.[3] ?? '').trim();
-    const classification = classifyTestFailure({ error: { message: firstLine } });
-    const message = livePreviewMessages.has(firstLine) ? firstLine
-      : classification.startsWith('expect.') ? `${classification} failed` : 'See the selected preview spec for details';
+    const field = key => new RegExp(`^  ${key}: (['"\`])(.*)\\1$`, 'mu').exec(details)?.[2];
+    const block = key => new RegExp(`^  ${key}: \\|-\\n((?:    .*\\n|\\n)*)`, 'mu').exec(details)?.[1] ?? '';
+    // TAP quotes a message of one line and uses a block for a longer one.
+    const message = (field('error') ?? block('error')).split('\n').map(line => line.trim().replace(/^at /u, ''));
+    const [firstLine] = message;
+    // Node copies a message line that looks like a stack frame into the stack, so a line that the message holds is not a
+    // frame. Playwright names the file by its path and Node by its URL.
+    const [, file, start] = /^(.*browser\/dev-loop\.proof\.ts):(\d+):\d+$/u.exec(field('location') ?? '') ?? [];
+    const frames = file ? [...new Set(block('stack').split('\n').map(line => line.trim()).filter(line => !message.includes(line))
+      .map(line => /^:(\d+):\d+\)?$/u.exec(line.replace(pathToFileURL(file).href, file).split(file)[1] ?? '')?.[1]).filter(Boolean))] : [];
+    const at = frames.length ? `line ${frames.join(', called from line ')}` : start ? `the test at line ${start}` : 'an unknown line';
     const title = name === livePreviewTitle ? livePreviewTitle : livePreviewSpec;
-    return `\nFailed test: ${title}\nFailure: ${message}`;
+    return `\nFailed test: ${title}\nFailure: ${livePreviewReason(firstLine, field, spec)}\nAt: ${livePreviewSpec}, ${at}`;
   });
   return new FixtureDiagnostic('starter_scaffold_live_preview', `Node test exited with ${status}.${checks.join('')}`,
     'The live preview did not satisfy its browser checks.', `Run ${livePreviewSpec} with OPENLUP_TEST_SCAFFOLD_BROWSER=1 in the scaffolded store.`);
@@ -483,7 +514,7 @@ export async function proveScaffoldFixture(app, run) {
   const scaffoldEnvironment = { OPENLUP_TEST_SCAFFOLD_BROWSER: '1' };
   const preview = await run(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=scaffold preview', livePreviewSpec],
     scaffoldEnvironment);
-  if (preview.status !== 0) throw livePreviewDiagnostic(preview.status, preview.output);
+  if (preview.status !== 0) throw livePreviewDiagnostic(preview.status, preview.output, await readFile(join(app, livePreviewSpec), 'utf8').catch(() => ''));
   await rm(verdictDir, { recursive: true, force: true });
   const verdicts = async () => Promise.all((await readdir(verdictDir))
     .filter(name => name.endsWith('.json') && !name.startsWith('run-'))
@@ -1457,14 +1488,22 @@ export async function runStarterBrowser(options) {
       const env = Object.fromEntries(['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'TZ', 'CI']
         .filter(key => processEnvironment[key] !== undefined).map(key => [key, processEnvironment[key]]));
       const installStarted = performance.now();
+      const fixtureParts = options.tier === 'fixture'
+        ? (options.fixturePart === 'all' || options.fixturePart === undefined ? FIXTURE_PARTS : [options.fixturePart])
+        : [];
+      const fixturePhases = new Set(fixtureParts.flatMap(part => FIXTURE_PART_PHASES[part]));
       if (options.tier === 'fixture') {
         const { prepareStarterCandidate } = await import('./packages/exact-set-qualification.mjs');
         const run = (file, args, cwd = root) =>
           execFileSync(file, args, { cwd, env, encoding: 'utf8', timeout: browserCommandTimeoutMs, stdio: ['ignore', 'pipe', 'pipe'] });
-        const incomplete = join(scratch, 'incomplete-lock');
-        proveIncompleteStarterLock(join(incomplete, 'application'),
-          invoke => prepareStarterCandidate(commit, options.manifest, incomplete, invoke), run);
-        console.log('Starter fixture install refused an incomplete lock without retry');
+        if (fixturePhases.has('incomplete_lock')) {
+          phase = 'incomplete_lock';
+          const incomplete = join(scratch, 'incomplete-lock');
+          proveIncompleteStarterLock(join(incomplete, 'application'),
+            invoke => prepareStarterCandidate(commit, options.manifest, incomplete, invoke), run);
+          console.log('Starter fixture install refused an incomplete lock without retry');
+        }
+        phase = 'application';
         const prepared = prepareStarterCandidate(commit, options.manifest, scratch, run);
         app = prepared.application;
         console.log(`Starter fixture candidate lock ${prepared.receipt.buildContextLockfileSha256}`);
@@ -1479,97 +1518,113 @@ export async function runStarterBrowser(options) {
       }
       assertInstalledPackages(app, ['@openlup/core', '@openlup/outbox', '@openlup/platform']);
       if (options.tier === 'fixture') {
-        const fixtureCatalogue = await readInstalledFixtureCatalogue(app);
+        const fixtureCatalogue = fixturePhases.has('fixture_states')
+          ? await readInstalledFixtureCatalogue(app)
+          : undefined;
         console.log(`Starter fixture install: ${Math.round(performance.now() - installStarted)} ms`);
         phase = 'fixture_browser_download';
         const downloadStarted = performance.now();
         await command(process.execPath, ['node_modules/@playwright/test/cli.js', 'install', 'chromium', '--only-shell'], app, env);
         console.log(`Starter fixture browser download: ${Math.round(performance.now() - downloadStarted)} ms`);
-        phase = 'fixture_proof';
-        const empty = await purchaseReadiness(app, command, env);
-        if (empty.proof !== 'not_run' || empty.proven.state !== 'not_run' ||
-          empty.proven.tiers.some(tier => tier.present.length)) throw new Error('starter_browser_unbuilt_fixture_credited');
-        phase = 'application_client';
-        const applicationProof = await command(process.execPath, ['--test',
-          join(root, 'examples/neutral-store/test/application-client.proof.mjs')], app, env);
-        scanPrivateOutput(applicationProof, privateValues);
-        console.log(applicationProof.trim());
-        phase = 'fixture_proof';
         const report = join(app, '.context', browserReportName);
-        let failedReport, commandFailure;
-        try {
-          await command('npm', ['run', 'proof:fixture'], app, { ...env, PLAYWRIGHT_JSON_OUTPUT_FILE: report }, fixtureProofTimeoutMs);
-        } catch (error) {
-          failedReport = report;
-          if (!cancellation.signal.aborted) commandFailure = error.cause;
-          throw error;
-        } finally {
-          await reportFixtureProof(outputs.slice(-2).join('\n'), privateValues, failedReport, console.log, commandFailure);
+        if (fixturePhases.has('application_client')) {
+          phase = 'fixture_proof';
+          const empty = await purchaseReadiness(app, command, env);
+          if (empty.proof !== 'not_run' || empty.proven.state !== 'not_run' ||
+            empty.proven.tiers.some(tier => tier.present.length)) throw new Error('starter_browser_unbuilt_fixture_credited');
+          phase = 'application_client';
+          const applicationProof = await command(process.execPath, ['--test',
+            join(root, 'examples/neutral-store/test/application-client.proof.mjs')], app, env);
+          scanPrivateOutput(applicationProof, privateValues);
+          console.log(applicationProof.trim());
         }
-        await assertOrdinaryFixtureReadiness(app, command, env);
-        phase = 'fixture_states';
-        await runFixtureStateWitness(fixtureCatalogue, {
-          report, privateValues,
-          run: () => command(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', fixtureStatesSpec,
-            '--retries=0', '--reporter=dot,json', '--output=.context/fixture-state-results'], app,
-          { ...env, PLAYWRIGHT_JSON_OUTPUT_FILE: report }),
-        });
-        phase = 'owned_exclusive_review';
-        const ownedExample = join(scratch, 'storefront-fixture-ui');
-        const exampleSource = join(root, 'examples/storefront-fixture-ui');
-        await mkdir(ownedExample);
-        for (const file of ['index.html', 'main.jsx', 'styles.css', 'checkout.js', 'exclusive-fixture-host.js',
-          'playwright.config.js', 'storefront-adapter.js', 'storefront-proof.json', 'storefront.spec.js']) {
-          await copyFile(join(exampleSource, file), join(ownedExample, file));
-        }
-        const examplePackage = JSON.parse(await readFile(join(exampleSource, 'package.template.json'), 'utf8'));
-        for (const name of ['core', 'platform']) {
-          const artifact = relative(ownedExample, join(app, 'artifacts', `openlup-${name}.tgz`));
-          examplePackage.dependencies[`@openlup/${name}`] = `file:${artifact}`;
-        }
-        await writeFile(join(ownedExample, 'package.json'), JSON.stringify(examplePackage));
-        await command('npm', ['install', '--ignore-scripts', '--prefer-offline', '--no-audit', '--fund=false'], ownedExample, env);
-        assertInstalledPackages(ownedExample, ['@openlup/core', '@openlup/platform']);
-        await command('npm', ['run', 'build'], ownedExample, env);
-        await runRequiredBrowserWitness({
-          label: 'owned exclusive review', report, requiredTitles: ownedExclusiveReviewTests, count: ownedExclusiveReviewTests.length, privateValues,
-          recheck: 'Run the React fixture storefront spec against the installed starter.',
-          run: () => command(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', 'storefront.spec.js',
-            '--grep', 'exclusive review displays supplied tax and revalidates assent', '--retries=0', '--reporter=dot,json'], ownedExample,
-          { ...env, OPENLUP_FIXTURE_STARTER: app, PLAYWRIGHT_JSON_OUTPUT_FILE: report }),
-        });
-        phase = 'scaffold_fixture_proof';
-        const declaration = join(app, 'owned/storefront-proof.json');
-        const shippedDeclaration = await readFile(declaration);
-        await rename(join(app, storefrontVerdictDirectory), join(scratch, 'managed-fixture-verdicts'));
-        const evidence = await proveScaffoldFixture(app, async (file, args, extraEnv) => {
-          const fixtureReport = extraEnv?.PLAYWRIGHT_JSON_OUTPUT_FILE;
-          let output;
+        if (fixturePhases.has('fixture_proof')) {
+          phase = 'fixture_proof';
+          let failedReport, commandFailure;
           try {
-            output = await command(file, args, app, { ...env, ...extraEnv }, fixtureProofTimeoutMs);
+            await command('npm', ['run', 'proof:fixture'], app, { ...env, PLAYWRIGHT_JSON_OUTPUT_FILE: report }, fixtureProofTimeoutMs);
           } catch (error) {
-            if (fixtureReport) await reportFixtureProof(outputs.slice(-2).join('\n'), privateValues, fixtureReport, console.log, error.cause);
-            if (typeof error.cause?.code !== 'number') throw error;
-            return { status: error.cause.code, output: error.cause.stdout ?? '' };
+            failedReport = report;
+            if (!cancellation.signal.aborted) commandFailure = error.cause;
+            throw error;
+          } finally {
+            await reportFixtureProof(outputs.slice(-2).join('\n'), privateValues, failedReport, console.log, commandFailure);
           }
-          if (fixtureReport) await reportFixtureProof(output, privateValues);
-          return { status: 0, output };
-        });
-        console.log(`Starter scaffold live preview and fixture proof PASS (${evidence.slots} verdicts): ${JSON.stringify(evidence.builds)}`);
-        await rename(join(app, 'owned/client'), join(scratch, 'scaffold-client'));
-        await rename(join(app, storefrontVerdictDirectory), join(scratch, 'scaffold-fixture-verdicts'));
-        await writeFile(declaration, shippedDeclaration);
-        phase = 'owned_fixture_checkout';
-        await proveOwnedFixtureCheckout(app, async (file, args, additions) => {
-          try {
-            const output = await command(file, args, app, { ...env, ...additions }, fixtureProofTimeoutMs);
+          await assertOrdinaryFixtureReadiness(app, command, env);
+        }
+        if (fixturePhases.has('fixture_states')) {
+          phase = 'fixture_states';
+          await runFixtureStateWitness(fixtureCatalogue, {
+            report, privateValues,
+            run: () => command(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', fixtureStatesSpec,
+              '--retries=0', '--reporter=dot,json', '--output=.context/fixture-state-results'], app,
+            { ...env, PLAYWRIGHT_JSON_OUTPUT_FILE: report }),
+          });
+        }
+        if (fixturePhases.has('owned_exclusive_review')) {
+          phase = 'owned_exclusive_review';
+          const ownedExample = join(scratch, 'storefront-fixture-ui');
+          const exampleSource = join(root, 'examples/storefront-fixture-ui');
+          await mkdir(ownedExample);
+          for (const file of ['index.html', 'main.jsx', 'styles.css', 'checkout.js', 'exclusive-fixture-host.js',
+            'playwright.config.js', 'storefront-adapter.js', 'storefront-proof.json', 'storefront.spec.js']) {
+            await copyFile(join(exampleSource, file), join(ownedExample, file));
+          }
+          const examplePackage = JSON.parse(await readFile(join(exampleSource, 'package.template.json'), 'utf8'));
+          for (const name of ['core', 'platform']) {
+            const artifact = relative(ownedExample, join(app, 'artifacts', `openlup-${name}.tgz`));
+            examplePackage.dependencies[`@openlup/${name}`] = `file:${artifact}`;
+          }
+          await writeFile(join(ownedExample, 'package.json'), JSON.stringify(examplePackage));
+          await command('npm', ['install', '--ignore-scripts', '--prefer-offline', '--no-audit', '--fund=false'], ownedExample, env);
+          assertInstalledPackages(ownedExample, ['@openlup/core', '@openlup/platform']);
+          await command('npm', ['run', 'build'], ownedExample, env);
+          await runRequiredBrowserWitness({
+            label: 'owned exclusive review', report, requiredTitles: ownedExclusiveReviewTests, count: ownedExclusiveReviewTests.length, privateValues,
+            recheck: 'Run the React fixture storefront spec against the installed starter.',
+            run: () => command(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', 'storefront.spec.js',
+              '--grep', 'exclusive review displays supplied tax and revalidates assent', '--retries=0', '--reporter=dot,json'], ownedExample,
+            { ...env, OPENLUP_FIXTURE_STARTER: app, PLAYWRIGHT_JSON_OUTPUT_FILE: report }),
+          });
+        }
+        if (fixturePhases.has('scaffold_fixture_proof')) {
+          phase = 'scaffold_fixture_proof';
+          const declaration = join(app, 'owned/storefront-proof.json');
+          const shippedDeclaration = await readFile(declaration);
+          if (fixturePhases.has('fixture_proof')) {
+            await rename(join(app, storefrontVerdictDirectory), join(scratch, 'managed-fixture-verdicts'));
+          }
+          const evidence = await proveScaffoldFixture(app, async (file, args, extraEnv) => {
+            const fixtureReport = extraEnv?.PLAYWRIGHT_JSON_OUTPUT_FILE;
+            let output;
+            try {
+              output = await command(file, args, app, { ...env, ...extraEnv }, fixtureProofTimeoutMs);
+            } catch (error) {
+              if (fixtureReport) await reportFixtureProof(outputs.slice(-2).join('\n'), privateValues, fixtureReport, console.log, error.cause);
+              if (typeof error.cause?.code !== 'number') throw error;
+              return { status: error.cause.code, output: error.cause.stdout ?? '' };
+            }
+            if (fixtureReport) await reportFixtureProof(output, privateValues);
             return { status: 0, output };
-          } catch (error) {
-            return { status: error.cause?.code, output: `${error.cause?.stdout ?? ''}
+          });
+          console.log(`Starter scaffold live preview and fixture proof PASS (${evidence.slots} verdicts): ${JSON.stringify(evidence.builds)}`);
+          await rename(join(app, 'owned/client'), join(scratch, 'scaffold-client'));
+          await rename(join(app, storefrontVerdictDirectory), join(scratch, 'scaffold-fixture-verdicts'));
+          await writeFile(declaration, shippedDeclaration);
+        }
+        if (fixturePhases.has('owned_fixture_checkout')) {
+          phase = 'owned_fixture_checkout';
+          await proveOwnedFixtureCheckout(app, async (file, args, additions) => {
+            try {
+              const output = await command(file, args, app, { ...env, ...additions }, fixtureProofTimeoutMs);
+              return { status: 0, output };
+            } catch (error) {
+              return { status: error.cause?.code, output: `${error.cause?.stdout ?? ''}
 ${error.cause?.stderr ?? ''}` };
-          }
-        });
-        console.log('Starter owned fixture checkout and retained verdict PASS');
+            }
+          });
+          console.log('Starter owned fixture checkout and retained verdict PASS');
+        }
         return;
       }
       const proveReadiness = !options.groups || options.groups.includes(storefrontProofGroupIndex);

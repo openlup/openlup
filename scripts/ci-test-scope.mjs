@@ -16,7 +16,8 @@ import { CONTROL_POSTGRES_SUITES, PG_SUITE_CLOSURES_PATH, readPgSuiteClosures } 
 // migration helpers, preflight, oss-* and unknown scripts all bail out), and
 // test setup.
 export const SHARED_INPUTS = ['tests/setup/', 'src/test/',
-  'src/checkout/machine/commerceRequestCache.ts'];
+  'src/checkout/machine/commerceRequestCache.ts',
+  'config/vitest-unit-pure-exclude.json'];
 
 // Explicit fail-closed allowlist for files under scripts/ that do NOT trigger
 // the global bailout:
@@ -32,6 +33,7 @@ export const NON_BAILOUT_SCRIPTS = [
   'scripts/public-ci-reuse.mjs',
   'scripts/merge-queue-check-arm.mjs',
   'scripts/ci-receipt-rerun.mjs',
+  'scripts/ci-timing-readout.mjs',
   'scripts/agent-review-queue.mjs',
   'scripts/agent-review-queue-planner.mjs',
   'scripts/merge-queue-churn.mjs',
@@ -45,6 +47,7 @@ export const NON_BAILOUT_SCRIPTS = [
   'scripts/verify-local.mjs',
   'scripts/test-hosted.mjs',
   'scripts/workflow-jobs.ts',
+  'scripts/agent-ci-diagnose.ts',
   'scripts/agent-ci-queued-diagnose.ts',
   'scripts/agent-context/evaluate.mjs',
   'scripts/agent-context/matrix-exit.mjs',
@@ -210,6 +213,8 @@ const STATIC_TOOLING_INPUTS = {
   'scripts/sql-admit.test.ts': ['config/reviewed-platform-forwards.json', ...AGENT_REVIEW_QUEUE_SCRIPTS], // Synthetic Git fixtures reading the committed forward registry and scripts/ admission rules.
   'scripts/ast-grep/check-filewide-ignore.test.ts': ['scripts/ast-grep/'], // Fixture source; actual rules under scripts/ast-grep/.
   'scripts/ast-grep/rule-tests/portable-no-industry-contracts.test.ts': ['scripts/ast-grep/'], // Fixture source and rules.
+  'scripts/packages/distribution-cli-proof-unit.test.ts': ['packages/', 'examples/neutral-store/', 'config/openlup-packages.json', 'config/ci-images.json'], // Pure unit/AST/mock proofs for distribution-cli-proof and starter-reconcile.
+  'scripts/packages/distribution-cli-proof-upgrades.test.ts': ['packages/', 'examples/neutral-store/', 'config/openlup-packages.json', 'config/ci-images.json', 'docs/platform/DEVELOPMENT_AND_RELEASE.md'], // Retained unpublished candidate pack and qualification proofs.
   'scripts/packages/distribution-cli-proof.test.ts': ['packages/', 'examples/neutral-store/', 'config/openlup-packages.json', 'config/ci-images.json'], // Starter upgrade/extraction proof, CLI and candidate packs.
   'scripts/packages/distribution-cli-settings.test.ts': ['packages/', 'examples/neutral-store/', 'config/openlup-packages.json', 'config/ci-images.json', 'tests/helpers/packWorkspaceTarball.ts'], // Starter settings discovery/upgrade/MCP proofs and packed platform binary.
   'scripts/packages/eslint-import-map.test.ts': [...PACKAGE_MANIFESTS, ...PACKAGE_SRC_DIRS, 'src/', 'server/'], // Config reads workspace exports and domain directories.

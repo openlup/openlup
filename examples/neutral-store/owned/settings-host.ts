@@ -285,6 +285,20 @@ export function createSettingsBindings({ db, configuration }: {
         },
       },
     },
+    'purchase.deliveryAlignment': {
+      value: config.purchase?.deliveryAlignment ?? null,
+      location: { file, symbol: 'purchase.deliveryAlignment' },
+      descriptor: {
+        domain: 'subscriptions',
+        goal: 'Require automatic delivery alignment before selling a new subscription or mixed cart.',
+        schema: z.literal('auto_align').nullable().describe('Omit for no sale requirement (reported as null), or set auto_align.'),
+        effect: {
+          appliesTo: 'The starter checks the database mode at quote and draft creation without changing it.',
+          frozenOn: ['Existing orders can continue and active subscriptions retain their agreements.'],
+          impact: 'customer-promise',
+        },
+      },
+    },
     'purchase.attemptLimits': {
       value: config.purchase?.attemptLimits,
       location: { file, symbol: 'purchase.attemptLimits' },

@@ -3,7 +3,7 @@ import {
   formatAmount, storefrontAnchor,
   type QuoteSessionSnapshot, type QuoteView,
 } from '@openlup/platform/storefront';
-import { createBrowserCart, editableCart, lineActions, lineCadence, selectionLineLabel, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan } from '@starter/shared/cart-draft';
+import { createBrowserCart, editableCart, cartModes, staleSelection, lineActions, lineCadence, selectionLineLabel, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan } from '@starter/shared/cart-draft';
 import { quoteStateAnchors } from '@starter/shared/checkout-browser';
 import type { StoreConfig } from '@starter/shared/config';
 import type { Locale } from '@starter/shared/locales';
@@ -154,7 +154,10 @@ export function CartView({
 }: { config: StoreConfig; products: readonly StarterCatalogueItem[]; catalogueUnavailable: boolean; locale: Locale; onNavigate: (path: string) => void }) {
   const pl = isPolish(locale);
   const initial = useMemo(() => readSelectionState(config, products, catalogueUnavailable), [config, products, catalogueUnavailable]);
-  const [cart, setCart] = useState<CheckoutSelection>(() => editableCart(config, initial.cart));
+  const [cart, setCart] = useState<CheckoutSelection>(() => staleSelection(config, products, initial.cart)
+    ? initial.cart : editableCart(config, initial.cart));
+  const stale = staleSelection(config, products, cart);
+  const modes = cart.schemaVersion === 1 ? cartModes(config, products, cart.lines) : [];
   const [selectionChoice, setSelectionChoice] = useState<SelectionChoice>(initial.choice);
   const [qtyNotice, setQtyNotice] = useState<string | null>(null);
   const [consentNotice, setConsentNotice] = useState<string | null>(null);
@@ -209,11 +212,11 @@ export function CartView({
   useEffect(() => {
     const syncHandler = () => {
       const current = cartRef.current;
-      if (current.lines.length > 0) void session.refresh(current, { force: true });
+      if (current.lines.length > 0 && !stale) void session.refresh(current, { force: true });
     };
     window.addEventListener('openlup:quote-sync', syncHandler);
     return () => window.removeEventListener('openlup:quote-sync', syncHandler);
-  }, [session]);
+  }, [session, stale]);
 
   function commitCart(next: CheckoutSelection): void {
     const draft = createBrowserCart(config, () => undefined, () => products);
@@ -327,12 +330,13 @@ export function CartView({
           <p>{entryText('questionIntro')}</p>
           {([['offered', selectionChoice.offered], ['current', selectionChoice.held]] as const).map(([source, selection]) =>
             <div key={source}><h3>{entryText(source)}</h3>
-              <p>{selectionMode(selection) === 'one_time' ? (pl ? 'Jednorazowo' : 'One-time')
+              <p>{staleSelection(config, products, selection) ? (pl ? 'Tryb zakupu niedostępny' : 'Purchase mode unavailable')
+                : selectionMode(selection) === 'one_time' ? (pl ? 'Jednorazowo' : 'One-time')
                 : selection.schemaVersion === 2 && selection.subscription?.groups
                   ? (pl ? 'Osobne subskrypcje' : 'Separate subscriptions')
                   : (pl ? `Co ${selectionCadence(selection)} dni` : `Every ${selectionCadence(selection)} days`)}</p>
               <ul>{selection.lines.map(line => <li key={'lineKey' in line ? line.lineKey : line.sku}>
-                {selectionLineLabel(products, line, locale)} × {line.quantity}{'mode' in line && ` — ${purchaseLabel(line.mode, locale,
+                {selectionLineLabel(products, line, locale)} × {line.quantity}{'mode' in line && !staleSelection(config, products, selection) && ` — ${purchaseLabel(line.mode, locale,
                   selection.schemaVersion === 2 && selection.subscription?.groups ? lineCadence(selection.subscription, line.lineKey) : undefined)}`}
               </li>)}</ul>
             </div>)}
@@ -377,7 +381,7 @@ export function CartView({
                 {cart.lines.map(line => {
                   const product = products.find(item => item.sku === line.sku);
                   const key = 'lineKey' in line ? line.lineKey : line.sku;
-                  const actions = cart.schemaVersion === 2 && 'lineKey' in line ? lineActions(config, cart, line, product) : null;
+                  const actions = cart.schemaVersion === 2 && 'lineKey' in line ? lineActions(config, cart, line, product, products) : null;
                   return (
                     <div key={key} className="field" data-line-key={actions ? key : undefined}>
                       <label>
@@ -397,12 +401,13 @@ export function CartView({
                       </label>
                       {actions && 'mode' in line && <label>
                         <span>{pl ? 'Tryb zakupu' : 'Purchase mode'}</span>
-                        <select data-line-mode="" disabled={!actions.canChange} value={line.mode} onChange={() => commitCart(actions.change())}>
-                          {[line.mode, actions.other].map(mode => <option key={mode} value={mode}>{modeLabel(mode)}</option>)}
+                        <select data-line-mode="" disabled={!actions.canChange} value={actions.stale ? '' : line.mode} onChange={() => commitCart(actions.change())}>
+                          {actions.stale && <option value="" disabled>{pl ? 'Tryb zakupu niedostępny' : 'Purchase mode unavailable'}</option>}
+                          {actions.options.map(mode => <option key={mode} value={mode}>{modeLabel(mode)}</option>)}
                         </select>
                       </label>}
                       {cart.schemaVersion === 2 && (config.offer.independentRenewals || cart.subscription?.groups)
-                        && 'mode' in line && line.mode === 'subscription' && <label>
+                        && !actions?.stale && 'mode' in line && line.mode === 'subscription' && <label>
                         <span>{pl ? 'Częstotliwość (dni)' : 'Cadence (days)'}</span>
                         <select data-line-cadence="" value={lineCadence(cart.subscription, key)}
                           onChange={event => commitCart(withPlan(config, cart.lines, cart.subscription, { key, days: Number(event.target.value) }))}>
@@ -423,7 +428,8 @@ export function CartView({
                   <span>{pl ? 'Tryb zakupu' : 'Purchase mode'}</span>
                   <select
                     name="mode"
-                    value={cart.mode}
+                    disabled={!modes.length}
+                    value={stale ? '' : cart.mode}
                     onChange={event => {
                       const nextMode = event.target.value === 'subscription' ? 'subscription' : 'one_time';
                       commitCart({
@@ -433,11 +439,12 @@ export function CartView({
                       });
                     }}
                   >
-                    <option value="one_time">{pl ? 'Jednorazowo' : 'One-time'}</option>
-                    <option value="subscription">{pl ? 'Subskrypcja' : 'Subscription'}</option>
+                    {stale && <option value="" disabled>{pl ? 'Tryb zakupu niedostępny' : 'Purchase mode unavailable'}</option>}
+                    {modes.includes('one_time') && <option value="one_time">{pl ? 'Jednorazowo' : 'One-time'}</option>}
+                    {modes.includes('subscription') && <option value="subscription">{pl ? 'Subskrypcja' : 'Subscription'}</option>}
                   </select>
                 </label>}
-                {selectionMode(cart) === 'subscription' && !(cart.schemaVersion === 2 && (config.offer.independentRenewals || cart.subscription?.groups)) && (
+                {!stale && selectionMode(cart) === 'subscription' && !(cart.schemaVersion === 2 && (config.offer.independentRenewals || cart.subscription?.groups)) && (
                   <label>
                     <span>{pl ? 'Częstotliwość (dni)' : 'Cadence (days)'}</span>
                     <select

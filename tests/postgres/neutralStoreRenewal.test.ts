@@ -21,11 +21,12 @@ import { createCareCapture, createLifecycleNoticeHost } from '../../examples/neu
 import { expect, it, vi } from 'vitest';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
 import { sandboxRetryMethod } from '../../examples/neutral-store/host/renewal-review.ts';
+import { createInitialPurchaseActivation } from '../../examples/neutral-store/host/acquisition-predecessors.ts';
 import { composeRenewalSandbox } from '../../examples/neutral-store/host/renewal-sandbox.ts';
 import { createRenewalJob, renewalLedgerReady, summarizeRenewalRun } from '../../examples/neutral-store/host/renewal-job.ts';
 import { readAccountRenewal } from '../../examples/neutral-store/host/account-renewal.ts';
 import { binding, parcel, resizeForRenewal } from './subscriptionPublicRenewalCases.js';
-import { api, active, admin, deps, destinations, later, payments, executor, facts, inventory, now, retire, runtime, runtimeUrl, stock, transaction } from './subscriptionPublicRenewalFixture.js';
+import { api, active, admin, deps, destinations, later, payments, executor, facts, inventory, now, purchase as capturedPurchase, purchaseForClient, retire, runtime, runtimeUrl, stock, transaction } from './subscriptionPublicRenewalFixture.js';
 
 // Native installation/pack takes its fixture's setup allowance. Case bounds are
 // measured independently below before the checkpoint; no hosted timing claim.
@@ -55,6 +56,144 @@ it.each(Object.values(configurations))('$id: persisted sandbox retry recovers on
   expect(await runtime.query('SELECT id,external_ref,status FROM public.commerce_settlement_intents WHERE id=$1', [before.settlementIntentId])).toMatchObject({ rows: effects.rows });
   expect((await admin.query('SELECT count(*)::int AS n FROM public.payment_simulator_attempts WHERE settlement_intent_id=$1', [before.settlementIntentId])).rows[0].n).toBe(1);
   expect((await runtime.query('SELECT status FROM public.subscriptions WHERE id=$1', [purchase.subscriptionId])).rows[0].status).toBe('active');
+}, 30000);
+
+it.each(['succeeded', 'declined'] as const)('verifies retained sandbox renewals separately for equal-price siblings during price setup (initial %s)', async initial => {
+  await retire(); await stock(1000);
+  const first = await capturedPurchase();
+  const second = await purchaseForClient(first.clientId);
+  const activation = createInitialPurchaseActivation(runtime);
+  const config = structuredClone(configurations.supplements!.renewal);
+  config.sandbox = { initial, retry: 'succeeded' };
+  async function renew(purchase: typeof first) {
+    const { rows: [order] } = await runtime.query("SELECT metadata->'quoteSnapshot' AS quote FROM public.commerce_orders WHERE id=$1", [purchase.orderId]);
+    const attached = await activation.activateWithResult({ ...purchase, acceptedQuote: order.quote,
+      currency: facts.currency, stockSourceKey: facts.stockSourceKey, templateId: facts.templateId,
+      methodFacts: { authorizationRef: `sandbox:demo:${purchase.orderId}`, unattendedChargeAuthorizedAt: facts.unattendedChargeAuthorizedAt,
+        payerAccountRef: facts.payerAccountRef, methodRef: facts.methodRef, methodEvidenceRef: facts.methodEvidenceRef } });
+    expect(attached).toMatchObject({ renewalAttachment: 'complete', subscriptionId: expect.any(String) });
+    const d = await deps(attached!.subscriptionId!, initial);
+    const host = composeRenewalSandbox({ executor, withTransaction: transaction, codec: d.codec, config,
+      now: () => now, failureTemplate: 'failed', recoveredTemplate: 'recovered', recoveryPath: '/recover' });
+    await host.refresh();
+    const lifecycle = api.createPostgresRetryLifecycleBinding({ executor, withTransaction: transaction,
+      settlement: db => api.createPostgresRenewalSettlementPort(db, d.codec, transaction),
+      correlate: wire => d.codec.decode(wire).cycle, retryCadence: host.retry.retryCadence,
+      failureTemplate: 'failed', recoveryPath: '/recover' });
+    const result = await api.runOneAutomaticSubscriptionRenewal({ ...d.input, ...lifecycle, policy: host.policy, paymentRails: host.paymentRails }, d.due, now);
+    expect(result.status).toBe(initial === 'declined' ? 'refused' : 'succeeded');
+    return result.operationId;
+  }
+  const left = await renew(first), right = await renew(second);
+  const retryFaults: [string, string][] = [];
+  if (initial === 'declined') {
+    const store = api.createPostgresRetryStore(executor);
+    const codec = api.createNativeRenewalCodec();
+    for (const [operationId, sibling] of [[left, right], [right, left]] as const) {
+      const debt = (await store.read(operationId))!;
+      const other = await store.read(sibling);
+      expect(debt.state).toBe('waiting');
+      const host = composeRenewalSandbox({ executor, withTransaction: transaction, codec, config,
+        now: () => debt.nextRetryAt!, failureTemplate: 'failed', recoveredTemplate: 'recovered', recoveryPath: '/recover' });
+      await host.refresh(operationId);
+      const driver = api.createNativeRetryDriver({ executor, withTransaction: transaction, decode: codec.decode, ...host.retry,
+        validateInput: host.policy.validateInput, classifyFailure: host.policy.classifyFailure, failureTemplate: 'failed', recoveryPath: '/recover' });
+      expect(await driver.run(debt.nextRetryAt!, 10)).toEqual([{ operationId, status: 'succeeded' }]);
+      expect(await driver.run(debt.nextRetryAt!, 10)).toEqual([]);
+      expect(await store.read(operationId)).toMatchObject({ orderId: debt.orderId, cycleId: debt.cycleId,
+        settlementIntentId: debt.settlementIntentId, state: 'recovered', externalAttemptSequence: 1 });
+      expect(await store.read(sibling)).toEqual(other);
+      expect((await admin.query(`SELECT a.state,v.outcome FROM public.payment_simulator_attempts a
+        JOIN public.payment_truth_events v USING (settlement_intent_id) WHERE a.settlement_intent_id=$1`,
+      [debt.settlementIntentId])).rows).toEqual([{ state: 'captured', outcome: 'captured' }]);
+    }
+    retryFaults.push(
+      ['missing retry preparation', `DELETE FROM public.subscription_retry_receipts WHERE kind='prepare'
+        AND obligation_id=(SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1)`],
+      ['sibling retry input', `UPDATE public.subscription_retry_receipts SET input=(
+        SELECT r.input FROM public.subscription_retry_receipts r JOIN public.subscription_retry_obligations d ON r.obligation_id=d.id
+        WHERE r.kind='prepare' AND d.renewal_operation_id=$2) WHERE kind='prepare'
+        AND obligation_id=(SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1)`],
+      ['sibling retry result', `UPDATE public.subscription_retry_receipts SET result=(
+        SELECT r.result FROM public.subscription_retry_receipts r JOIN public.subscription_retry_obligations d ON r.obligation_id=d.id
+        WHERE r.kind='prepare' AND d.renewal_operation_id=$2) WHERE kind='prepare'
+        AND obligation_id=(SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1)`],
+      ['sibling recovery receipt', `UPDATE public.subscription_retry_receipts SET result=(
+        SELECT r.result FROM public.subscription_retry_receipts r JOIN public.subscription_retry_obligations d ON r.obligation_id=d.id
+        WHERE r.kind='recovery' AND d.renewal_operation_id=$2) WHERE kind='recovery'
+        AND obligation_id=(SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1)`],
+      ['only recovery settlement swapped', `UPDATE public.subscription_retry_receipts SET result=jsonb_set(result,
+        '{settlement_intent_id}',(SELECT to_jsonb(settlement_intent_id) FROM public.subscription_retry_obligations
+          WHERE renewal_operation_id=$2)) WHERE kind='recovery'
+        AND obligation_id=(SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1)`],
+      ['extra recovery snapshot key', `UPDATE public.subscription_retry_receipts SET result=jsonb_set(result,
+        '{cycle_snapshot,extra}','true'::jsonb) WHERE kind='recovery'
+        AND obligation_id=(SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1)`],
+      ['debt and recovery disagree with frozen cycle', `WITH changed AS (
+        UPDATE public.subscription_retry_obligations SET logical_cycle_number=logical_cycle_number+1
+        WHERE renewal_operation_id=$1 RETURNING id,logical_cycle_number)
+        UPDATE public.subscription_retry_receipts SET result=jsonb_set(result,'{logical_cycle_number}',to_jsonb(changed.logical_cycle_number))
+        FROM changed WHERE kind='recovery' AND obligation_id=changed.id`],
+      ['missing applied capture', `DELETE FROM public.payment_truth_events
+        WHERE settlement_intent_id=(SELECT settlement_intent_id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1)`],
+    );
+  }
+  const db = await admin.connect();
+  try {
+    await db.query('BEGIN');
+    // Both ungoverned fixture purchases precede the renewals. Test the inclusive lower edge
+    // of the actual selector without moving a single order or changing the window.
+    const { rows: [window] } = await db.query(`SELECT (min(created_at)+interval '24 hours')::text AS at
+      FROM public.commerce_orders WHERE renewal_operation_id=ANY($1)`, [[left, right]]);
+    const check = () => db.query('SELECT public.catalog_price_setup_assert_order_guards($1)', [window.at]);
+    const read = async () => (await db.query(`SELECT op.id,op.subscription_id,s.next_cycle_at,op.cycle_snapshot,
+      o.total_amount_minor::int AS total,r.purchase_facts,l.unit_amount_minor::int AS unit
+      FROM public.subscription_renewal_operations op JOIN public.commerce_orders o ON o.renewal_operation_id=op.id
+      JOIN public.subscriptions s ON s.id=op.subscription_id
+      JOIN public.subscription_renewal_attachments r ON r.subscription_id=s.id
+      JOIN public.subscription_renewal_term_lines l ON l.subscription_id=s.id
+      WHERE op.id=ANY($1) ORDER BY op.id`, [[left,right]])).rows;
+    const before = await read();
+    expect(before).toHaveLength(2);
+    expect(before[0].subscription_id).not.toBe(before[1].subscription_id);
+    for (const row of before) expect(row).toMatchObject({ total: 200, unit: 100, next_cycle_at: expect.any(Date) });
+    await check();
+    for (const [label, sql] of [
+      ['sibling cycle', `UPDATE public.commerce_orders SET subscription_cycle_id=(
+        SELECT subscription_cycle_id FROM public.commerce_orders WHERE renewal_operation_id=$2) WHERE renewal_operation_id=$1`],
+      ['sibling attempt', `UPDATE public.commerce_settlement_intents SET external_ref=(
+        SELECT external_ref FROM public.commerce_settlement_intents WHERE renewal_operation_id=$2) WHERE renewal_operation_id=$1`],
+      ['missing observation', "DELETE FROM public.subscription_renewal_outcomes WHERE renewal_operation_id=$1 AND event_key LIKE 'sandbox-observation:%'"],
+      ['missing terminal receipt', "DELETE FROM public.subscription_renewal_outcomes WHERE renewal_operation_id=$1 AND event_key LIKE '%:provider-%'"],
+      ...retryFaults,
+      ['unpaid cycle', "UPDATE public.subscription_cycles SET status='payment_pending' WHERE renewal_operation_id=$1"],
+      ['different authorization', `UPDATE public.subscription_renewal_attachments SET purchase_facts=purchase_facts||'{"authorizationRef":"other"}'
+        WHERE subscription_id=(SELECT subscription_id FROM public.subscription_renewal_operations WHERE id=$1)`],
+      ['same total, changed lines', `UPDATE public.commerce_order_items SET quantity=1,unit_amount_minor=200
+        WHERE order_id=(SELECT id FROM public.commerce_orders WHERE renewal_operation_id=$1)`],
+    ] as const) {
+      await db.query('SAVEPOINT corrupt');
+      await db.query("SET LOCAL session_replication_role='replica'");
+      expect((await db.query(sql, sql.includes('$2') ? [left,right] : [left])).rowCount, label).toBe(1);
+      await db.query("SET LOCAL session_replication_role='origin'");
+      await expect(check(), label).rejects.toMatchObject({ code: '55000', message: 'catalog_price_setup_native_order_admission_unverified' });
+      await db.query('ROLLBACK TO SAVEPOINT corrupt');
+    }
+    if (initial === 'declined') {
+      await db.query('SAVEPOINT reconcile');
+      const key = `refused:${left}`;
+      expect((await db.query(`SELECT public.payment_truth_record_reconciliation(
+        v.id,$2,$3,'observed','refused',v.occurred_at + interval '1 second','authorization_refused',NULL,'{}',
+        'failed','/recover','recovered')
+        FROM public.payment_truth_events v JOIN public.subscription_retry_obligations d USING (settlement_intent_id)
+        WHERE d.renewal_operation_id=$1 AND v.state='settled' AND v.outcome='captured'`,
+      [left, key, createHash('sha256').update(key).digest('hex')])).rowCount).toBe(1);
+      await expect(check()).rejects.toMatchObject({ code: '55000', message: 'catalog_price_setup_native_order_admission_unverified' });
+      await db.query('ROLLBACK TO SAVEPOINT reconcile');
+    }
+    await check();
+    expect(await read()).toEqual(before);
+  } finally { await db.query('ROLLBACK'); db.release(); }
 }, 30000);
 
 it('refills a limit-one run past an unsimulatable due sandbox method', async () => {

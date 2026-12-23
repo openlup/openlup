@@ -214,8 +214,8 @@ const texts = {
     },
     edit: {
       observed: (f) => `${f.at}: the step edits ${f.name}, which is not a buyer field the runner types.`,
-      cause: "A rearrange step's edit names a field outside first_name, last_name, phone, address_line1, address_line2, city and postal_code, or address_line2 while the proof file declares no value for it, so the runner cannot change the payload the scenario names.",
-      fix: "Name one of those buyer fields in the step's edit, and declare buyer.address_line2 in the proof file to edit that field.",
+      cause: "A rearrange step's edit names a field outside first_name, last_name, phone, address_line1, address_line2, city, address_region and postal_code, or an optional field while the proof file declares no value for it, so the runner cannot change the payload the scenario names.",
+      fix: "Name one of those buyer fields in the step's edit, and declare buyer.address_line2 or buyer.address_region in the proof file before editing either optional field.",
     },
   } },
   observer_subject_unseen: { part: "observer", causes: {

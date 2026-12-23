@@ -2,35 +2,42 @@
 
 The durable event rail of OpenLup, the commerce engine agents build on. `@openlup/outbox` lets your Node.js application enqueue an event in the same PostgreSQL transaction as the change that caused it, then dispatch it at least once to typed handlers, with retry, snooze, discard, pruning and lease-bound scheduled jobs. Use it with `@openlup/core` alone or underneath `@openlup/platform`. Your application owns database transactions, credentials, drivers and handler idempotency.
 
+**Building a new store? Start here.** Do not assemble the store from the packages. From an empty folder, run:
+
+```sh
+npx @openlup/platform create my-store
+```
+
+It creates a working store with shop, guest checkout, subscriptions, customer panel and operator panel, then prints the command that starts it. Payments and email are simulated until you connect providers. Needs Node 24, npm, Git, tar and, to run the store, Docker. See [Customize the starter store](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/docs/guide/how-to/build/customize-the-starter.md).
+
 [![Node >=24](https://img.shields.io/badge/node-%3E%3D24-339933)](https://nodejs.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6)](https://www.typescriptlang.org)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/outbox/LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/outbox/LICENSE)
 [![npm provenance](https://img.shields.io/badge/npm-provenance-CB3837)](https://www.npmjs.com/package/@openlup/outbox)
 
-[Outbox Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/core/docs/guide/how-to/build/outbox.md) ·
-[Changelog](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/outbox/CHANGELOG.md) ·
-[Upgrade Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/core/docs/guide/upgrade/README.md) ·
-[Stability Policy](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/core/docs/guide/reference/stability.md#public-api) ·
-[Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/outbox/AGENTS.md)
+[Outbox Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/how-to/build/outbox.md) ·
+[Changelog](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/outbox/CHANGELOG.md) ·
+[Upgrade Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/upgrade/README.md) ·
+[Stability Policy](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/reference/stability.md#public-api) ·
+[Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/outbox/AGENTS.md)
+
+## What's new in 1.17.0
+
+Outbox keeps the runtime, exports and SQL from 1.14.0, with `@openlup/core` pinned to `1.17.0`. Install the same exact version of each OpenLup package you use.
+
+Read [Upgrading to 1.17.0](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/upgrade/v1-17-0.md) before you upgrade.
 
 ## What's new in 1.16.0
 
 Outbox keeps the runtime, exports and SQL from 1.14.0, with `@openlup/core` pinned to `1.16.0`. Install the same exact version of each OpenLup package you use.
 
-Read [Upgrading to 1.16.0](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/core/docs/guide/upgrade/v1-16-0.md) before you upgrade.
+Read [Upgrading to 1.16.0](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/upgrade/v1-16-0.md) before you upgrade.
 
 ## What's new in 1.15.0
 
 Outbox keeps the runtime, exports and SQL from 1.14.0. Install the same exact version of each OpenLup package you use.
 
-Read [Upgrading to 1.15.0](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/core/docs/guide/upgrade/v1-15-0.md) before you upgrade.
-
-## What's new in 1.14.0
-
-- Adds `@experimental` `AggregateOutboxStore`, `OutboxBatchClaimOutcome`, `runImmediateAggregateDrain`, `createPostgresAggregateOutboxStore`, `resolvePostgresOutboxSchemaVersion`, and `POSTGRES_OUTBOX_AGGREGATE_SCHEMA` backed by canonical SQL migration `sql/0003_outbox_claim_aggregate_batch.sql`, plus immutable per-run config resolution (`resolveOutboxRunConfig`, `resolveImmediateRunConfig`), `maxEventsPerRun` (preserving `batchSize` strictly per batch), and per-batch `checkBatchAdmission` gating (`@openlup/outbox` and `@openlup/outbox/postgres`).
-- Keeps `OutboxStore`, `createPostgresOutboxStore`, and `POSTGRES_OUTBOX_SCHEMA` 100% compatible with `1.x` callers; fixes bound `admitAndClaimAggregateBatch` invocation and terminal `"discarded"` loop progress in `runOutboxDrainLoop`.
-
-Follow the [1.14.0 upgrade guide](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/core/docs/guide/upgrade/v1-14-0.md) before adopting `sql/0003_outbox_claim_aggregate_batch.sql`.
+Read [Upgrading to 1.15.0](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/upgrade/v1-15-0.md) before you upgrade.
 
 ## Which `@openlup/*` package do I need?
 
@@ -54,9 +61,9 @@ import type { SqlExecutor } from "@openlup/core/readiness";
 export const bindStore = (executor: SqlExecutor) => createPostgresOutboxStore(executor);
 ```
 
-This CI-compiled example binds a PostgreSQL outbox store; the supplied `executor` must commit each operation before resolving. Dispatch provides at-least-once delivery with claim/acknowledgement fencing, not a universal exactly-once guarantee — read [Idempotency across retries](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/core/docs/guide/concepts/idempotency.md#handler-effects-across-retries) and [Deliver events with the outbox](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/core/docs/guide/how-to/build/outbox.md) before production use.
+This CI-compiled example binds a PostgreSQL outbox store; the supplied `executor` must commit each operation before resolving. Dispatch provides at-least-once delivery with claim/acknowledgement fencing, not a universal exactly-once guarantee — read [Idempotency across retries](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/concepts/idempotency.md#handler-effects-across-retries) and [Deliver events with the outbox](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/how-to/build/outbox.md) before production use.
 
-Declaration maps connect `dist/` declarations to shipped `src/`; JavaScript source maps are not shipped. Read the [Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/outbox/AGENTS.md) for application ownership and extension boundaries.
+Declaration maps connect `dist/` declarations to shipped `src/`; JavaScript source maps are not shipped. Read the [Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/outbox/AGENTS.md) for application ownership and extension boundaries.
 
 ## Package Surface Maturity
 
@@ -70,20 +77,20 @@ Declaration maps connect `dist/` declarations to shipped `src/`; JavaScript sour
 
 ## PostgreSQL installation and transactions
 
-[`sql/manifest.json`](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/outbox/sql/manifest.json) binds [`sql/0001_outbox.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/outbox/sql/0001_outbox.sql) to its public migration owner.
+[`sql/manifest.json`](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/outbox/sql/manifest.json) binds [`sql/0001_outbox.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/outbox/sql/0001_outbox.sql) to its public migration owner.
 
 - **PostgreSQL 16+:** Required for the validated timestamp parser used by compaction. Claims retain six fractional timestamp digits.
 - **Compaction & retention:** Prune defaults are 30 days for processed events and 90 days for discarded events, in batches of 500 (`src/postgres.ts`).
-- **Configuration & diagnostics:** The parser and `validateScheduledConfig` live in [`src/config.ts`](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/outbox/src/config.ts); the optional diagnostics deadline in `src/worker.ts` is three seconds.
-- **Runtime admission:** Follow [Admit and bind the candidate](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/core/docs/guide/how-to/build/outbox.md#admit-and-bind-the-candidate) and [PostgreSQL installation and transactions](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/core/docs/guide/how-to/build/outbox.md#postgresql-installation-and-transactions).
+- **Configuration & diagnostics:** The parser and `validateScheduledConfig` live in [`src/config.ts`](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/outbox/src/config.ts); the optional diagnostics deadline in `src/worker.ts` is three seconds.
+- **Runtime admission:** Follow [Admit and bind the candidate](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/how-to/build/outbox.md#admit-and-bind-the-candidate) and [PostgreSQL installation and transactions](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/how-to/build/outbox.md#postgresql-installation-and-transactions).
 
 ## Documentation & Guides
 
-- [Deliver events with the outbox](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/core/docs/guide/how-to/build/outbox.md) — handler composition, schedules, readiness, and retention.
-- [Idempotency](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/core/docs/guide/concepts/idempotency.md#handler-effects-across-retries) — deduplicating handler effects across retries.
-- [Start and tutorial](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/core/docs/guide/start/README.md) — adopting OpenLup from npm.
-- [Extension seams](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/core/docs/guide/how-to/extend/choose-an-extension-seam.md) — choosing ports, handlers, and adapters without patching package bytes.
-- [Glossary](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/core/docs/guide/glossary.md) — shared domain terminology.
+- [Deliver events with the outbox](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/how-to/build/outbox.md) — handler composition, schedules, readiness, and retention.
+- [Idempotency](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/concepts/idempotency.md#handler-effects-across-retries) — deduplicating handler effects across retries.
+- [Start and tutorial](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/start/README.md) — adopting OpenLup from npm.
+- [Extension seams](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/how-to/extend/choose-an-extension-seam.md) — choosing ports, handlers, and adapters without patching package bytes.
+- [Glossary](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/glossary.md) — shared domain terminology.
 
 ## For AI Coding Agents
 
@@ -105,11 +112,11 @@ Declaration maps connect `dist/` declarations to shipped `src/`; JavaScript sour
 }
 ```
 
-See [Agent context lookup](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/core/README.md#agent-context-lookup) for CLI flags and MCP tool usage; your application's `AGENTS.md` governs.
+See [Agent context lookup](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/README.md#agent-context-lookup) for CLI flags and MCP tool usage; your application's `AGENTS.md` governs.
 
 ## Upgrading & Compatibility
 
 - **Release channel & provenance:** Published to npm on the `latest` dist-tag with OIDC provenance from annotated release tags (`openlup-outbox-v<version>`).
-- **SemVer & open unions:** Stable subpaths follow the [stable API contract](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/core/docs/guide/reference/stability.md#public-api). Unions and literal sets are open — additions are minor, so consumers must keep a default branch for unknown values.
-- **Upgrade the set together:** Pin exact versions and read [CHANGELOG.md](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/outbox/CHANGELOG.md) and the [Upgrade Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/core/docs/guide/upgrade/README.md) before upgrading. Use ports and composition; do not patch installed package bytes.
-- **Contributor verification & artifact limits:** See [CONTRIBUTING.md](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/CONTRIBUTING.md#test-scope-and-diagnostics), the [outbox disposable PostgreSQL consumer proof](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/docs/platform/DEVELOPMENT_AND_RELEASE.md#outbox-disposable-postgresql-consumer-proof), and [package artifact limits](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/.github/VERSIONING_AND_EOL.md#package-artifact-limits).
+- **SemVer & open unions:** Stable subpaths follow the [stable API contract](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/reference/stability.md#public-api). Unions and literal sets are open — additions are minor, so consumers must keep a default branch for unknown values.
+- **Upgrade the set together:** Pin exact versions and read [CHANGELOG.md](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/outbox/CHANGELOG.md) and the [Upgrade Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/docs/guide/upgrade/README.md) before upgrading. Use ports and composition; do not patch installed package bytes.
+- **Contributor verification & artifact limits:** See [CONTRIBUTING.md](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/CONTRIBUTING.md#test-scope-and-diagnostics), the [outbox disposable PostgreSQL consumer proof](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/docs/platform/DEVELOPMENT_AND_RELEASE.md#outbox-disposable-postgresql-consumer-proof), and [package artifact limits](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/.github/VERSIONING_AND_EOL.md#package-artifact-limits).

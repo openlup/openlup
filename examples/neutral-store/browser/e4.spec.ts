@@ -2,6 +2,7 @@ import { market } from '../owned/market.config.ts';
 import { test as base, expect, type Locator } from '@playwright/test';
 import { readFileSync, existsSync } from 'node:fs';
 import { copy } from '../owned/copy.ts';
+import { buyerCopy } from '../client/buyer-view.ts';
 import { routes } from '../shared/routes.ts';
 import type { Operation } from '../shared/api.ts';
 import { operationLimits, operationLimitDefinitions } from '../shared/limits.ts';
@@ -63,11 +64,16 @@ test('localized order controls and owned PDF in both languages', async ({ page, 
     await page.goto(routes.research[locale]);
     await submitRefused(page.locator('main form'), 'research.submit', { caseReference: fixture.orderRef, feedback: 'Example response' });
     await page.goto(routes.invoices[locale]);
-    const downloadForm = page.locator('form').filter({ has: page.locator('[name=documentRef]') });
-    await downloadForm.locator('[name=orderRef]').fill(fixture.orderRef.toUpperCase());
-    await downloadForm.locator('[name=documentRef]').fill(fixture.documentRef.toUpperCase());
+    // The buyer finds the document in the order's history and never types a document reference.
+    await expect(page.locator('[name=documentRef]')).toHaveCount(0);
+    const history = page.locator('form').filter({ has: page.getByRole('heading', { name: copy[locale].invoiceHistory, exact: true }) });
+    await history.locator('[name=orderRef]').fill(fixture.orderRef.toUpperCase());
+    await history.getByRole('button', { name: copy[locale].read, exact: true }).click();
+    const downloadForm = page.locator('[data-invoice-corrections] form').filter({ has: page.getByRole('button', { name: copy[locale].download, exact: true }) });
+    const requested = page.waitForRequest(request => request.url().endsWith('/api/actions/account.invoice') && Boolean(request.postDataJSON().documentRef));
     const downloadEvent = page.waitForEvent('download');
     await downloadForm.getByRole('button', { name: copy[locale].download, exact: true }).click();
+    expect((await requested).postDataJSON().documentRef.toLowerCase()).toBe(fixture.documentRef.toLowerCase());
     const download = await downloadEvent;
     expect(download.suggestedFilename()).toMatch(/\.pdf$/);
     const path = await download.path();
@@ -75,8 +81,7 @@ test('localized order controls and owned PDF in both languages', async ({ page, 
     const bytes = readFileSync(path);
     expect(bytes.subarray(0, 5).toString()).toBe('%PDF-');
     expect(bytes.toString().includes('NON-FISCAL TEST DOCUMENT')).toBe(true);
-    await expect(downloadForm.locator('.action-result')).toContainText('application/pdf');
-    await expect(downloadForm.locator('.action-result')).not.toContainText('base64');
+    await expect(downloadForm.locator('.action-result')).toHaveText(buyerCopy.downloaded[locale]);
     await context.clearCookies();
     await context.addCookies(operatorCookies);
     await page.goto(routes.admin[locale]);

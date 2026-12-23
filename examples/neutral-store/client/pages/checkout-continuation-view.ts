@@ -4,6 +4,8 @@ import { el, button } from '../dom.ts';
 import type { CheckoutContinuationText } from '../purchase.ts';
 import { isOfferQuoteView } from '../live-quote.ts';
 import { isPolish, routes } from '../../shared/routes.ts';
+import { emptyCart } from '../../shared/offer.ts';
+import { sameCart } from '../../shared/cart-draft.ts';
 import { createCheckoutFlow } from '../checkout-wiring.ts';
 import {
   attachPaymentElement, storefrontAnchor, type PaymentElementBinding, type PaymentElementHandle, type PaymentElementView,
@@ -124,12 +126,16 @@ export function pageFlow(context: PageContext, entry: CheckoutFlowOptions['entry
     sandboxPayments: true,
     isQuote: isOfferQuoteView,
     ...(readConsent ? { readConsent } : {}),
+    // A paid order leaves the cart it came from; a cart changed since the order stays.
+    onPaid: ordered => {
+      if (sameCart(context.getCart(), ordered)) context.setCart(emptyCart(context.config));
+    },
   });
 }
 
 export function formatCardAmount(context: PageContext, amount: OrderAmount): string {
-  return new Intl.NumberFormat(context.locale, { style: 'currency', currency: amount.currency, currencyDisplay: 'code',
-    minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount.amountMinor / 100);
+  const format = new Intl.NumberFormat(context.locale, { style: 'currency', currency: amount.currency, currencyDisplay: 'code' });
+  return format.format(amount.amountMinor / 10 ** (format.resolvedOptions().maximumFractionDigits ?? 2));
 }
 
 /** The frozen tax row of an order, shown only beside its usable total in the same currency. */

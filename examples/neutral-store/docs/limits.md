@@ -9,6 +9,10 @@ It owns session/security limits, shipment projections, purchase bounds and named
 refusals. The [operation catalogue](../shared/limits.ts) supplies the exact
 localized explanations used by action results and the limits page.
 
+Buyer pages do not show the limit panels or their inert buttons. Open the limits
+page to try them. A demo store can set `demoDiagnostics: true` in
+`owned/store.config.ts` to show them on the buyer pages too.
+
 Use the [starter verification recipe](proof.md) for current checks and the
 [application README](../README.md) for installation and composition.
 
@@ -48,6 +52,8 @@ The native demonstration supports eligible one-time purchases of published
 SKUs. A changed price requires a new review. Remove withdrawn items from
 the cart before checking out. A quote marked `tax_calculated_at_address`
 lets the buyer enter an address and review the total with tax before ordering.
+`offer.validate` gives that estimate until the request holds the street
+(`line1`), city, state and postal code. A state alone gives no tax.
 See the [published catalogue limits](https://github.com/openlup/openlup/blob/main/packages/core/docs/guide/reference/limits.md#published-starter-catalogue-limits)
 for the scope of each demonstration.
 

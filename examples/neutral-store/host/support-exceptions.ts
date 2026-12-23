@@ -88,39 +88,42 @@ AND ($7::timestamptz IS NULL OR deadline <= $7) AND ($8::text IS NULL OR referen
 ORDER BY deadline,reference LIMIT $6`;
 }
 
-export async function readExceptions(pool: Pool, { scope, after, dueThrough, limit = 25 }: OperationInput<'operator.exceptionsList'>,
-  storeId: string, actorId: string, reference?: string): Promise<Page | null> {
+export async function readExceptions(pool: Pool, { scope, reference, after, dueThrough, limit = 25 }: OperationInput<'operator.exceptionsList'>,
+  storeId: string, actorId: string): Promise<Page | null> {
   const values = [storeId, scope?.kind, scope?.id, after?.dueAt, after?.reference, limit + 1, dueThrough, reference];
   type Row = Omit<Item, 'dueAt' | 'evidenceAt'> & { deadline: Date; due: Date; evidence: Date; witness: string };
-  const page = (rows: Row[], staff?: Page['staff']) => {
+  const page = (rows: Row[], staff?: Page['staff'], order?: 'source') => {
     const items = rows.slice(0, limit).map(({ deadline, due: _due, evidence, witness: _witness, ...row }) =>
       ({ ...row, dueAt: deadline.toISOString(), evidenceAt: evidence.toISOString() }));
     const last = items.at(-1);
     return exceptionsResult.parse({ items, ...(staff ? { staff } : {}),
-      next: last && rows.length > limit ? { dueAt: last.dueAt, reference: last.reference } : null });
+      next: last && rows.length > limit ? { dueAt: last.dueAt, reference: last.reference, ...(order && { order }) } : null });
   };
   try {
     const staff = await readAssignmentStaff(pool, storeId);
     if (!staff) return page((await pool.query<Row>(exceptionSources + queue(false), values)).rows);
     const members = new Set(staff.members.map(member => member.principalId));
     if (!members.has(actorId)) return null;
-    const { rows } = await pool.query<Row>(exceptionSources + `
-      SELECT p.*,coalesce(public.support_assignment_head($1,p.reference,p.witness),
-        '{"status":"unknown","reason":"pending"}'::jsonb) AS assignment
-      FROM (${queue(true)}) p ORDER BY deadline,reference`, values);
-    for (const row of rows) {
-      if (row.assignment?.status === 'assigned' && !members.has(row.assignment.ownerId)) {
-        row.assignment = { status: 'unknown', reason: 'unavailable' };
+    if (after?.order !== 'source') {
+      const { rows } = await pool.query<Row>(exceptionSources + `
+        SELECT p.*,coalesce(public.support_assignment_head($1,p.reference,p.witness),
+          '{"status":"unknown","reason":"pending"}'::jsonb) AS assignment
+        FROM (${queue(true)}) p ORDER BY deadline,reference`, values);
+      for (const row of rows) {
+        if (row.assignment?.status === 'assigned' && !members.has(row.assignment.ownerId)) {
+          row.assignment = { status: 'unknown', reason: 'unavailable' };
+        }
       }
+      return page(rows, { ...staff, actorId });
     }
-    return page(rows, { ...staff, actorId });
   } catch {
-    // Never resume an effective-deadline cursor in source order or vice versa.
-    if (after || dueThrough) throw new Error('support_queue_unavailable');
-    const { rows } = await pool.query<Row>(exceptionSources + queue(false), values);
-    if (rows.length > limit) throw new Error('support_queue_unavailable');
-    return page(rows.map(row => ({ ...row, assignment: { status: 'unknown', reason: 'unavailable' } })));
+    // Ownership is unknown. Continue below in source order.
   }
+  // Never resume an effective-deadline cursor in source order or vice versa. The
+  // marked cursor keeps source order, even when ownership is readable again.
+  if (dueThrough || (after && after.order !== 'source')) throw new Error('support_queue_unavailable');
+  const { rows } = await pool.query<Row>(exceptionSources + queue(false), values);
+  return page(rows.map(row => ({ ...row, assignment: { status: 'unknown', reason: 'unavailable' } })), undefined, 'source');
 }
 
 export async function readAssignmentStaff(pool: Pool, storeId: string, scheduled = false) {

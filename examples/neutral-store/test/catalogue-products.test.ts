@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { projectPublishedCatalogOfferPage, type CatalogStorefrontPageResult } from '@openlup/platform/catalog';
-import { configurations } from '../owned/store.config.ts';
+import { market } from '../owned/market.config.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { mapStarterPresentation } from '../shared/catalogue-presentation.ts';
 import { publishedToStarterProducts, readStarterProducts, selectCatalogueProduct } from '../shared/catalogue-products.ts';
 import { validateCart } from '../shared/offer.ts';
 import type { Product } from '../shared/config.ts';
 
 type Page = Extract<CatalogStorefrontPageResult, { protocol: 'governed' }>;
-const config = Object.values(configurations)[0]!;
+const config = selectDemoConfiguration();
 const shortName: Record<string, string> = { en: 'Short article' };
 const presentation = { title: 'Article', shortName,
   mediaRef: '/media/article-1.svg', routePath: { en: '/articles/sample' }, accent: '#bca321' };
@@ -70,14 +71,14 @@ test('only exact receipt-backed public attributes reach the offer, and presentat
 
 test('localized presentation and gross price map to exact eligible sibling selections', () => {
   assert.equal(mapStarterPresentation(presentation)?.contents, '');
-  assert.deepEqual(mapStarterPresentation(presentation)?.details, Object.fromEntries(config.market.locales.map(locale => [locale, ''])));
+  assert.deepEqual(mapStarterPresentation(presentation)?.details, Object.fromEntries(market.locales.map(locale => [locale, ''])));
   assert.equal('accent' in mapStarterPresentation(presentation)!, false);
-  const names = Object.fromEntries(config.market.locales.map(locale => [locale, shortName[locale] ?? 'Article']));
+  const names = Object.fromEntries(market.locales.map(locale => [locale, shortName[locale] ?? 'Article']));
   assert.deepEqual(mapStarterPresentation(presentation)?.name, names);
   assert.deepEqual(mapStarterPresentation(presentation)?.mediaAlt, names);
-  assert.deepEqual(mapStarterPresentation(presentation)?.description, Object.fromEntries(config.market.locales.map(locale => [locale, ''])));
+  assert.deepEqual(mapStarterPresentation(presentation)?.description, Object.fromEntries(market.locales.map(locale => [locale, ''])));
   const fallback = mapStarterPresentation({ title: 'Fallback', routePath: { en: '/articles/fallback' } });
-  assert.deepEqual(fallback?.name, Object.fromEntries(config.market.locales.map(locale => [locale, 'Fallback'])));
+  assert.deepEqual(fallback?.name, Object.fromEntries(market.locales.map(locale => [locale, 'Fallback'])));
   assert.equal(fallback?.media, '');
   assert.equal(mapStarterPresentation(null), undefined);
   assert.equal(mapStarterPresentation({ shortName: { en: 'Missing title' } }), undefined);
@@ -408,11 +409,18 @@ test('capability command requires an explicit known profile and returns bounded 
   const { spawnSync } = await import('node:child_process');
   const { fileURLToPath } = await import('node:url');
   const path = fileURLToPath(new URL('../host/capabilities.ts', import.meta.url));
-  const run = (...args: string[]) => spawnSync(process.execPath, [path, ...args], { encoding: 'utf8' });
+  const useDemoStore = ['--import', new URL('./fixtures/use-demo-store.ts', import.meta.url).href];
+  const run = (...args: string[]) => spawnSync(process.execPath, [...useDemoStore, path, ...args], { encoding: 'utf8' });
   const result = run(config.id, '--json');
   assert.equal(result.status, 0, result.stderr);
   const report = JSON.parse(result.stdout);
   assert.equal(report.configuration, config.id);
+  assert.equal(report.operations.quote.reason, 'cart_required');
+  for (const input of ['{', '{"cart": {}, "payment": "unexpected-value"}']) {
+    const invalid = spawnSync(process.execPath, [...useDemoStore, path, config.id, '--json', '--proposal'], { input, encoding: 'utf8' });
+    assert.equal(invalid.status, 1);
+    assert.deepEqual(JSON.parse(invalid.stdout), { schemaVersion: 1, scope: 'unavailable', code: 'invalid_offer_proposal' });
+  }
   assert.match(report.packages.versions.platform, /^\d+\.\d+\.\d+$/);
   for (const args of [['--json'], ['no_such_configuration', '--json'], [config.id, '--json', 'extra']]) {
     const refusal = run(...args);
@@ -420,4 +428,50 @@ test('capability command requires an explicit known profile and returns bounded 
     assert.equal(JSON.parse(refusal.stdout).scope, 'unavailable');
     assert.equal(refusal.stdout.includes(path), false);
   }
+});
+
+test('offer capabilities keep cart, code, scheduling and payment decisions separate', async () => {
+  const { offerCapabilities } = await import('../host/offer-capabilities.ts');
+  const current = structuredClone(config);
+  current.offer.purchaseSelectionVersion = 2;
+  const line = { sku: current.offer.products[0]!.sku, quantity: 2, mode: 'one_time', lineKey: 'item' };
+  const cart = { schemaVersion: 2, configuration: current.id, lines: [line] };
+  const proposal = { cart, promoCodes: ['PRIVATE_CODE'], payment: 'provider' };
+  const operations = offerCapabilities(current, proposal);
+  assert.deepEqual(Object.keys(operations), ['display', 'quote', 'purchase', 'operatorEdit', 'renewal', 'recovery']);
+  for (const decision of Object.values(operations)) {
+    assert.equal(decision.runtime, 'unknown');
+    assert.match(decision.reason, /^[a-z0-9_]+$/);
+    assert.ok(Object.hasOwn(decision, 'missingBinding') && decision.next && decision.verify);
+  }
+  assert.equal(operations.display.eligibility, 'eligible');
+  assert.equal(operations.quote.eligibility, 'blocked');
+  assert.equal(operations.quote.reason, 'v2_sandbox_only');
+  assert.equal(operations.purchase.reason, 'v2_sandbox_only');
+  assert.equal(operations.operatorEdit.reason, 'v2_scheduling_unavailable');
+  assert.equal(operations.renewal.eligibility, 'not_applicable');
+  assert.equal(operations.recovery.eligibility, 'not_applicable');
+  assert.equal(JSON.stringify(operations).includes(proposal.promoCodes[0]!), false);
+  const sandbox = offerCapabilities(current, { ...proposal, payment: 'sandbox' });
+  assert.equal(sandbox.quote.eligibility, 'eligible');
+  assert.equal(sandbox.purchase.eligibility, 'eligible');
+  for (const operation of ['quote', 'purchase'] as const) {
+    assert.equal(offerCapabilities(current, { cart })[operation].eligibility, 'unknown');
+    assert.equal(offerCapabilities(current, { cart, payment: 'missing' })[operation].missingBinding, 'paymentChannel');
+    const v1 = { schemaVersion: 1, configuration: current.id, mode: 'one_time', lines: [{ sku: line.sku, quantity: 2 }] };
+    assert.equal(offerCapabilities(current, { ...proposal, cart: v1 })[operation].eligibility, 'eligible');
+  }
+  const unpublished = { ...cart, lines: [{ ...line, sku: 'ONLY-IN-DATABASE' }] };
+  assert.equal(offerCapabilities(current, { cart: unpublished }).quote.eligibility, 'unknown');
+  current.offer.bundleOffers = [{ code: 'BOX', nativeVersions: ['BOX-A'], title: { en: 'Box', pl: 'Pudełko' },
+    permittedPurchaseModes: ['one_time'], contents: { groups: [{ quantity: 1, skus: [line.sku] }], pricing: 'fixed' } }];
+  const box = { ...cart, lines: [{ lineKey: 'item', mode: 'one_time', quantity: 1, bundle: { code: 'BOX-A' } }] };
+  assert.equal(offerCapabilities(current, { cart: box }).display.reason, 'bundle_version_required');
+  current.offer.bundleSales = false;
+  assert.equal(offerCapabilities(current, { cart: box }).display.eligibility, 'blocked');
+  delete current.offer.purchaseSelectionVersion;
+  assert.equal(offerCapabilities(current, proposal).quote.reason, 'v2_disabled');
+  current.quote.acquisition.enabled = false;
+  assert.equal(offerCapabilities(current, { cart, benefit: 'intro' }).operatorEdit.reason, 'acquisition_disabled');
+  assert.equal(offerCapabilities(current, { cart }).operatorEdit.eligibility, 'eligible');
 });

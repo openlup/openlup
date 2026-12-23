@@ -1,18 +1,25 @@
+import { readAccountRenewal } from "../../examples/neutral-store/host/account-renewal.ts";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { createPostgresSandboxPaymentSimulator } from "@openlup/platform/payments";
+import { createPostgresProviderPaymentControlPort, createPostgresPaymentWebhookControlPort, createPostgresSandboxPaymentSimulator, createVerifiedPaymentIngress } from "@openlup/platform/payments";
 import { createPostgresDestinationPort } from "@openlup/platform/commerce/server/destinations";
 import { createPostgresFulfillmentStockSyncPort } from "@openlup/platform/fulfillment";
+import { createPostgresPromotionSchedule } from "@openlup/platform/promotions";
 import { applyDemoSeed, demonstrationMarker } from "../../examples/neutral-store/installation/install.ts";
+import { demoIdentifier } from "../../examples/neutral-store/owned/demo-seed.ts";
+import { addBundle, addProduct, editableCart } from "../../examples/neutral-store/shared/cart-draft.ts";
+import { emptyCart } from "../../examples/neutral-store/shared/offer.ts";
 import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
 import { createNativeRenewalCodec, createPostgresPurchaseRenewalWriter, createPostgresRenewalStore, createPostgresSubscriptionCommandStore } from "@openlup/platform/subscriptions";
 import { createPostgresCommercePriceAuthorityReadPort } from "@openlup/platform/commerce/server/postgres";
-import { createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore } from "@openlup/platform/pricing";
+import { canonicalCatalogPriceSetupCommand, createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore } from "@openlup/platform/pricing";
 import type { CatalogFactsProvenance } from "@openlup/platform/pricing/contracts";
 import type { NativeCheckoutDraftRequest } from "@openlup/platform/commerce/server/native-checkout";
 import { createAcquisitionFinancialPolicy } from "../../examples/neutral-store/owned/acquisition-policy.ts";
+import { canonicalCatalogDraftJson } from "@openlup/platform/catalog";
+import { harness, providerPayment } from "./checkoutOrderRefunds.js";
 import { acquisitionFixture, configured } from "./acquisitionAdmissionFixture.js";
 import { captureSandboxPurchase } from "../helpers/captureSandboxPurchase.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
@@ -81,9 +88,11 @@ interface PurchaseOptions {
   clientId?: string;
   useAcquisitionAdapter?: boolean;
   coSettle?: boolean;
+  reviewedSelection?: boolean;
+  reviewedCode?: string;
   derived?: { quantity: number; unit: number; discount: number; facts: CatalogFactsProvenance };
 }
-async function startPurchase(store: typeof f, options: PurchaseOptions = {}) {
+async function purchaseDraft(store: typeof f, options: PurchaseOptions = {}) {
   const { mode = "one_time", threshold = 500, shipping = 0 } = options;
   const promotionIds = [options.discount, options.extraDiscount].filter(id => id !== undefined);
   const discount = options.derived?.discount ?? 240;
@@ -106,13 +115,25 @@ async function startPurchase(store: typeof f, options: PurchaseOptions = {}) {
     quote.subtotalGross = subtotal;
   }
   quote.discounts = promotionIds.map(promotionId => ({ promotionId, appliesTo: "order_total", amountOffMinor: discount, reasonCode: "example" }));
+  if (options.reviewedCode) {
+    quote.discounts[0]!.code = options.reviewedCode;
+    Object.assign(quote.context, { promoCodes: [options.reviewedCode], promotionDigest: digest("reviewed definition") });
+  }
   quote.discountTotalGross = money(orderDiscount);
   quote.shippingGross = money(shipping);
   quote.netTotal = quote.totalGross = money(quote.subtotalGross.amountMinor - orderDiscount + shipping);
   const input: NativeCheckoutDraftRequest = { idempotencyKey: `purchase:${randomUUID()}`, quoteSnapshot: { contractVersion: "commerce.v0", quote } };
   const submit = { schemaVersion: 1, ownerNamespace: "example:checkout", clientId, lane: "example-checkout", requestKey: input.idempotencyKey,
-    acceptanceTokenDigest: options.terms ? digest(input.idempotencyKey) : null,
+    acceptanceTokenDigest: options.terms || options.reviewedSelection || options.reviewedCode ? digest(input.idempotencyKey) : null,
     submitDigest: digest(options.derived ? JSON.stringify({ clientId, requestKey: input.idempotencyKey }) : clientId) };
+  if (options.reviewedSelection) {
+    const purchaseSelection = { schemaVersion: 2, configuration: "fixture",
+      lines: [{ lineKey: "item", sku: line.sku, quantity: line.quantity, mode: "one_time" }] };
+    Object.assign(quote.context, { purchaseSelection,
+      selectionAcceptanceDigest: digest(canonicalCatalogDraftJson(["selection-acceptance.v1",submit,{ purchaseSelection }])) });
+  }
+  if (options.reviewedCode) Object.assign(quote.context, {
+    promotionAcceptanceDigest: digest(canonicalCatalogDraftJson(["promotion-acceptance.v1",submit,quote.context])) });
   const session = await store.runtime.connect();
   let result;
   try {
@@ -147,6 +168,11 @@ async function startPurchase(store: typeof f, options: PurchaseOptions = {}) {
     await createPostgresDestinationPort(store.runtime).registerOrder({ orderId: id, idempotencyKey: `destination:${id}`, now: at,
       address: { recipientName: "Example Buyer", line1: "1 Example Lane", city: "Example", postalCode: "00000", country: "ZZ" } });
   }
+  return { id, clientId, input, submit, result, quote, line, at };
+}
+async function startPurchase(store: typeof f, options: PurchaseOptions = {}) {
+  const { id, clientId, input, submit, result, quote, line, at } = await purchaseDraft(store, options);
+  const shipping = options.shipping ?? 0;
   const intent = await val(store.runtime, "SELECT public.commerce_open_settlement_intent($1,$2,'sandbox',$3,'XXX','{}',$4) AS value",
     [`intent:${id}`,id,quote.totalGross.amountMinor,at]);
   const intentId = String(intent.settlement.id);
@@ -177,20 +203,314 @@ async function startPurchase(store: typeof f, options: PurchaseOptions = {}) {
   }
   return { id, intentId, clientId, input, submit, result, activate };
 }
-async function edit(work: (db: PoolClient) => Promise<void>) {
-  const db = await f.owner.connect();
+async function edit(work: (db: PoolClient) => Promise<void>, owner = f.owner) {
+  const db = await owner.connect();
   try {
     await db.query("BEGIN");
     await work(db);
   } finally { await db.query("ROLLBACK"); db.release(); }
 }
-async function assertReadyOrder(db: Pool | PoolClient = read) {
+async function assertReadyOrder(db: Pool | PoolClient = read, count = 1) {
   const result = await readiness(db);
   expect(result).toMatchObject({ contractVersion: "commerce-offer-policy-v2-readiness.v1", evidence: {
-    automaticV2MoneyCheckedCount: 1, automaticV2MoneyMismatchCount: 0,
+    automaticV2MoneyCheckedCount: count, automaticV2MoneyMismatchCount: 0,
   } });
   return result;
 }
+
+// Each probe rolls back even successful writes, so all paths see the same sale and list.
+async function probePriceWrites(blocked: boolean, recordEvidence?: (db: PoolClient) => Promise<void>) {
+  await edit(async db => {
+    if (recordEvidence) {
+      await recordEvidence(db);
+      await db.query("SAVEPOINT readiness");
+      await refuses(readiness(db), guardRefusal);
+      await db.query("ROLLBACK TO readiness");
+    }
+    const actor = randomUUID(), other = randomUUID();
+    await db.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)", [actor, `${actor}@example.invalid`]);
+    await db.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+      VALUES($1,'admin','active','legacy',clock_timestamp())`, [actor]);
+    await db.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: actor, role: "authenticated" })]);
+    await db.query(`INSERT INTO public.catalog_skus(id,product_id,sku,title,sellable_in_subscription)
+      VALUES($1,$2,$3,'Another item',true)`, [other,f.product,`OTHER-${other}`]);
+    const entryId = await val(db, `UPDATE public.price_entries SET mode='one_time',min_qty=1,amount_kind='gross'
+      WHERE price_list_id=$1 AND variant_id=$2 RETURNING id AS value`, [f.list, f.product]);
+    await db.query(`WITH revision AS (SELECT gen_random_uuid() AS id,date_trunc('milliseconds',now()) AS starts)
+      INSERT INTO public.subscription_price_policy_revisions
+        (id,price_list_id,region_code,currency,channel,revision_no,discount_bps,rounding_quantum_minor,rounding_rule,effective_from,digest)
+      SELECT id,$1,'ZZ','XXX','D2C',1,500,10,'FLOOR_TO_QUANTUM',starts,
+        public.catalog_price_setup_policy_digest(id,1,$1,'ZZ','XXX','D2C',starts,NULL,500,10,'FLOOR_TO_QUANTUM')
+      FROM revision`, [f.list]);
+    const probe = async (execute: () => Promise<unknown>, matches: object) => {
+      await db.query("SAVEPOINT probe");
+      if (blocked) await refuses(execute(), guardRefusal);
+      else expect(await execute()).toMatchObject(matches);
+      await db.query("ROLLBACK TO probe");
+    };
+    await db.query("SET LOCAL ROLE authenticated");
+    for (const variantId of [f.product, other]) {
+      const expected = variantId === other ? { entryId: null, unitPriceMinor: null } : { entryId, unitPriceMinor: 1000 };
+      const bytes = canonicalCatalogPriceSetupCommand({ schemaVersion: 1, commandKey: randomUUID(), variantId,
+        priceListId: f.list, mode: "one_time", minQty: 1, amountKind: "gross", unitPriceMinor: 1200, expected });
+      await probe(() => val(db, "SELECT public.catalog_price_setup_preview($1,$2,1200) AS value", [variantId,f.list]),
+        { proposed: { readiness: expect.any(Object) } });
+      await probe(() => val(db, "SELECT public.catalog_price_setup_apply($1,$2) AS value", [bytes,digest(bytes)]),
+        { outcome: "committed" });
+    }
+  });
+}
+
+it("checks first price and reprice across buyers before and after a provider sale and refunds", async () => {
+  const first = await startPurchase(f);
+  await startPurchase(f, { clientId: first.clientId });
+  const row = await promotion(f.owner, v2("example:price-probe", await fromYesterday(f.owner)));
+  await startPurchase(f, { discount: row.id });
+  await assertReadyOrder(read, 3);
+  await probePriceWrites(false);
+  const order = await purchaseDraft(f);
+  const payment = await providerPayment(f, order.id, order.at, 1000);
+  for (const stage of ["paid","partial","full"]) {
+    if (stage === "partial") await payment.refund("partially_refunded",300,"partial");
+    if (stage === "full") await payment.refund("refunded",700,"final");
+    expect(await val(f.owner,"SELECT status AS value FROM public.commerce_orders WHERE id=$1",[order.id]))
+      .toBe(stage === "full" ? "refunded" : "paid");
+    expect(await val(f.owner,"SELECT payment_status AS value FROM public.payment_provider_states WHERE id=$1",[payment.intentId]))
+      .toBe(stage === "full" ? "refunded" : stage === "partial" ? "partially_refunded" : "succeeded");
+    await refuses(readiness(read), guardRefusal);
+    await probePriceWrites(true);
+  }
+});
+
+async function qualifiedPurchase(order: Pick<Awaited<ReturnType<typeof purchaseDraft>>, "id" | "clientId" | "quote" | "at">,
+  store: typeof f = f, opened?: string) {
+  const provider = "synthetic-provider", account = "fixture-account";
+  const { id, clientId, quote } = order, { amountMinor, currency } = quote.totalGross;
+  const control = createPostgresProviderPaymentControlPort(store.runtime, settings);
+  const { id: intent } = opened ? { id: opened } : await control.createIntent({ idempotencyKey: "intent:" + id, targetKind: "one_time_order",
+    orderId: id, amountMinor, currency, metadata: {}, channelKey: provider, at: order.at });
+  const request = { idempotencyKey: "prepare:" + id, paymentIntentId: intent, provider,
+    providerIdempotencyKey: "provider:" + id, providerRequestFingerprint: digest(id), providerFlow: "one_time_payment" as const,
+    requestPayload: { clientId, orderRef: id, purpose: "initial", orderMode: "one_time", mode: "test", amountMinor, currency } };
+  const { paymentAttemptId: attempt } = await control.prepareProviderAttempt(request);
+  const remote = "payment:" + attempt;
+  await control.finalizeProviderAttempt({ ...request, idempotencyKey: "finalize:" + id, paymentAttemptId: attempt,
+    providerAttemptId: remote, providerSessionId: null, attemptStatus: "processing", nextActionKind: null, responsePayload: {} });
+  const webhook = createPostgresPaymentWebhookControlPort(store.runtime, settings);
+  const at = new Date(Math.ceil(Date.parse(order.at) / 1000) * 1000).toISOString();
+  const event = { provider, providerEventId: "capture:" + id, providerPaymentId: remote,
+    paymentIntentId: intent, paymentAttemptId: attempt, eventType: "payment.succeeded" as const,
+    amountMinor, currency, occurredAt: at, capturedAmountBasis: "provider_capture_v1" as const,
+    rawPayload: { captureTimeBasis: "signed_event_v1", livemode: false, providerAccountRef: account,
+      openlupEvidence: { providerOccurredAt: at }, openlupReceipt: { receivedAt: at } } };
+  const { paymentEventId } = await webhook.ingestPaymentEvent(event);
+  const result = { idempotencyKey: "apply:" + id, paymentIntentId: intent, paymentEventId,
+    resultStatus: "succeeded" as const, occurredAt: at, failureReason: null };
+  await webhook.applyPaymentResult!(result);
+  expect((await webhook.ingestPaymentEvent(event)).paymentEventId).toBe(paymentEventId);
+  await webhook.applyPaymentResult!(result);
+  return { provider, account, intent, attempt, paymentEventId, webhook, event };
+}
+
+it("requires a qualified one-time provider payment and a consistent result before new prices", async () => {
+  const order = await purchaseDraft(f);
+  const { provider, account, intent, attempt, paymentEventId, event, webhook } = await qualifiedPurchase(order);
+  await refuses(readiness(read), guardRefusal);
+  await f.owner.query(`INSERT INTO public.payment_capture_time_test_qualification VALUES(true,now(),$1,'signed_webhook',$2)`, [provider,account]);
+  try {
+    expect(await val(f.owner, "SELECT kind AS value FROM public.payment_read_capture_time($1,NULL)", [order.id])).toBe("authoritative");
+    await assertReadyOrder();
+    await probePriceWrites(false);
+    for (const [sql, value] of [
+      ["UPDATE public.payment_capture_time_test_qualification SET provider_account_ref='other' WHERE provider_ref=$1", provider],
+      ["UPDATE public.payment_provider_attempts SET request_payload=request_payload||jsonb_build_object('clientId',gen_random_uuid()) WHERE id=$1", attempt],
+      ["UPDATE public.payment_provider_attempts SET request_payload=jsonb_set(request_payload,'{mode}',to_jsonb('live'::text)) WHERE id=$1", attempt],
+      ["UPDATE public.payment_provider_attempts SET amount_minor=amount_minor+1 WHERE id=$1", attempt],
+      ["UPDATE public.payment_truth_events SET event_fingerprint=repeat('0',64) WHERE settlement_intent_id=$1", intent],
+      [`INSERT INTO public.payment_provider_reconciliation_runs(provider,payment_attempt_id,local_status,provider_status,idempotency_key)
+        VALUES('synthetic-provider',$1,'succeeded','failed','conflict')`, attempt],
+      ["UPDATE public.payment_provider_states SET provider_payment_id='copied' WHERE id=$1", intent],
+      ["DELETE FROM public.payment_provider_receipts WHERE scope='commerce.payment_result.apply' AND idempotency_key=$1", "apply:" + order.id],
+      ["UPDATE public.payment_provider_attempt_evidence SET signature_verified=false WHERE id=$1", paymentEventId],
+    ] as const) await edit(async db => {
+      expect((await db.query(sql,[value])).rowCount).toBe(1);
+      await refuses(readiness(db), guardRefusal);
+    });
+    const conflictingMoney = money(event.amountMinor + 1, event.currency);
+    for (const payload of [{ observedMoney: conflictingMoney }, { normalizedStatus: "succeeded", ...conflictingMoney }]) {
+      await probePriceWrites(true, async db => {
+        await db.query(`SELECT public.commerce_payment_control_record_reconciliation(
+          $1,$2,$3,$4,$5,'succeeded','succeeded','observed',$6,$7)`,
+        ["read:" + order.id, provider, event.providerPaymentId, intent, attempt, event.occurredAt, payload]);
+      });
+    }
+    await probePriceWrites(true, async db => {
+      await db.query(`SELECT public.payment_truth_record_reconciliation(
+        id,$2,$3,'observed','refused',$4,'authorization_refused',NULL,'{}',$5,$6,$7)
+        FROM public.payment_truth_events WHERE settlement_intent_id=$1`,
+      [intent, "refused:" + order.id, digest("refused:" + order.id), event.occurredAt,
+        settings.dunningTemplateSlug, settings.recoveryUrlPath, settings.recoveryTemplateSlug]);
+    });
+    await webhook.ingestPaymentEvent({ ...event, providerEventId: "second:" + order.id, amountMinor: event.amountMinor+1 });
+    await refuses(readiness(read), guardRefusal);
+    await probePriceWrites(true);
+  } finally { await f.owner.query("DELETE FROM public.payment_capture_time_test_qualification WHERE singleton"); }
+});
+
+it("admits a qualified provider test payment for a reviewed discount code, never an unqualified or refunded one", async () => {
+  const row = await promotion(f.owner, v2("example:code", await fromYesterday(f.owner)));
+  const { id, ...order } = await purchaseDraft(f, { discount: row.id, reviewedCode: "SAVE24" });
+  const { provider, account } = await qualifiedPurchase({ id, ...order });
+  await refuses(readiness(read));
+  await f.owner.query("INSERT INTO public.payment_capture_time_test_qualification VALUES(true,now(),$1,'signed_webhook',$2)", [provider,account]);
+  try {
+    await assertReadyOrder();
+    await probePriceWrites(false);
+    for (const sql of ["UPDATE public.commerce_orders SET status='refunded' WHERE id=$1",
+      `UPDATE public.payment_provider_attempts SET request_payload=jsonb_set(request_payload,'{mode}','"live"')
+        WHERE settlement_intent_id=(SELECT id FROM public.commerce_settlement_intents WHERE order_id=$1)`]) await edit(async db => {
+      await db.query("SET LOCAL session_replication_role='replica'");
+      expect((await db.query(sql,[id])).rowCount).toBe(1);
+      await evaluateEdited(db,claimRefusal);
+    });
+  } finally { await f.owner.query("DELETE FROM public.payment_capture_time_test_qualification"); }
+});
+
+// Persist a reviewed gross selection through the native draft and provider ports.
+// This does not enable provider checkout for selections in the starter.
+async function withRefundPurchase(selection: boolean, work: (fixture: {
+  orderId: string;
+  intent: string;
+  refund: (index: number, amountMinor: number, reversal?: "refund" | "chargeback") => Promise<{ eventId: string; replay: () => Promise<void> }>;
+}) => Promise<void>) {
+  const order = await purchaseDraft(f, { reviewedSelection: selection, threshold: 1001, shipping: 50 });
+  const { provider, account, intent, attempt, webhook, event } = await qualifiedPurchase(order);
+  const refund = async (index: number, amountMinor: number, reversal?: "refund" | "chargeback") => {
+    const providerEventId = `evt:${order.id}:${index}`;
+    const originalPaymentMoney = money(event.amountMinor);
+    const ingress = createVerifiedPaymentIngress({ provider, paymentControlPort: webhook,
+      verifyPort: { async verifyAndNormalize() {
+        return { kind: "money", provider, providerEventId, providerPaymentRef: event.providerPaymentId,
+          providerOccurredAt: event.occurredAt, fingerprint: digest(JSON.stringify([providerEventId, amountMinor, reversal])),
+          intentRef: intent, attemptRef: attempt, outcome: "refunded", money: originalPaymentMoney,
+          providerAuditPayload: { livemode: false, providerAccountRef: account },
+          refund: reversal
+            ? { operationId: providerEventId, originalPaymentMoney, kind: "full-reversal", reason: reversal }
+            : { operationId: providerEventId, originalPaymentMoney, kind: "event-delta", refundedMoney: money(amountMinor) } };
+      } },
+    });
+    const receive = () => ingress.receive({ receivedAt: event.occurredAt, rawBody: new Uint8Array(), headers: {} });
+    const first = await receive();
+    expect(first).toMatchObject({ status: 200, data: { replayed: false, paymentEventId: expect.any(String) } });
+    const eventId = String(first.data.paymentEventId);
+    return { eventId, async replay() {
+      expect(await receive()).toMatchObject({ status: 200, data: { paymentEventId: eventId, replayed: true } });
+    } };
+  };
+  await f.owner.query("INSERT INTO public.payment_capture_time_test_qualification VALUES(true,now(),$1,'signed_webhook',$2)", [provider,account]);
+  try { await work({ orderId: order.id, intent, refund }); }
+  finally { await f.owner.query("DELETE FROM public.payment_capture_time_test_qualification WHERE singleton"); }
+}
+
+it("keeps a legacy refund under review without captured position keys", async () => {
+  await withRefundPurchase(false, async ({ orderId, refund }) => {
+    await assertReadyOrder();
+    const { port, command } = harness(f, orderId);
+    await expect(port.request(command())).rejects.toThrow("payment_refund_unsupported_order");
+    await refund(1,1050);
+    await refuses(readiness(read), guardRefusal);
+    await probePriceWrites(true);
+  });
+});
+
+it("admits a reconciled partial refund and final delivery once, refusing pending or ambiguous positions", async () => {
+  await withRefundPurchase(true, async ({ orderId, intent, refund }) => {
+    const { port, command, evidence, calls } = harness(f, orderId);
+    for (const [index, target, amount, remaining] of [
+      [1,command(1),1000,50],
+      [2,command(),50,0],
+    ] as const) {
+      expect(await port.request(target)).toMatchObject({ status: "pending", amountMinor: amount });
+      await refuses(readiness(read), guardRefusal);
+      const { eventId, replay } = await refund(index,amount);
+      await replay();
+      await refuses(readiness(read), guardRefusal);
+      const result = await port.reconcile(evidence(target,index));
+      expect(result).toMatchObject({ status: "settled", amountMinor: amount,
+        positions: [{ sourceOrdinal: index === 1 ? 1 : 0, lineKey: index === 1 ? "item" : "delivery:0", amountMinor: amount }] });
+      await replay();
+      expect(await port.reconcile(evidence(target,index))).toEqual({ ...result, replayed: true });
+      expect(calls).toHaveLength(index);
+      expect(await val(f.owner, `SELECT count(*)::int AS value FROM public.payment_provider_transitions
+        WHERE provider_event_id=$1 AND transition_kind='refund'`, [eventId])).toBe(index === 1 ? 1 : 2);
+      if (remaining === 0) await edit(async db => {
+        expect((await db.query(`DELETE FROM public.payment_provider_receipts
+          WHERE scope='commerce.payment_result.apply' AND idempotency_key=$1`, ["order-refund-complete:" + result.id])).rowCount).toBe(1);
+        await refuses(readiness(db), guardRefusal);
+      });
+      expect(await val(f.runtime,"SELECT public.payment_order_refund_balance($1) AS value",[orderId]))
+        .toMatchObject({ status: "confirmed", remainingMinor: remaining, currency: "XXX" });
+      await assertReadyOrder();
+      await probePriceWrites(false);
+      for (const [sql, value] of [
+        [`UPDATE public.payment_order_refund_requests SET positions=jsonb_set(positions,'{0,lineKey}','"other"') WHERE id=$1`,result.id],
+        [`UPDATE public.payment_order_refund_requests SET positions=positions||positions WHERE id=$1`,result.id],
+        ["UPDATE public.payment_order_refund_requests SET from_minor=from_minor+1 WHERE id=$1",result.id],
+        ["UPDATE public.payment_provider_attempt_evidence SET amount_minor=amount_minor-1 WHERE id=$1",eventId],
+        ["UPDATE public.payment_provider_attempt_evidence SET currency='XTS' WHERE id=$1",eventId],
+        ["UPDATE public.payment_provider_attempt_evidence SET event_fingerprint=repeat('0',64) WHERE id=$1",eventId],
+        [`INSERT INTO public.payment_provider_transitions(settlement_intent_id,payment_attempt_id,provider_event_id,
+          transition_kind,from_status,to_status,reason,idempotency_key,occurred_at,payload)
+          SELECT settlement_intent_id,payment_attempt_id,provider_event_id,transition_kind,from_status,to_status,
+            reason,'duplicate:'||idempotency_key,occurred_at,payload FROM public.payment_provider_transitions
+          WHERE provider_event_id=$1 AND transition_kind='refund' AND to_status='partially_refunded'`,eventId],
+        [`UPDATE public.payment_provider_attempt_evidence SET payload=jsonb_set(payload,'{providerAccountRef}','"other"') WHERE id=$1`,eventId],
+        ["DELETE FROM public.payment_provider_receipts WHERE scope='commerce.payment_result.apply' AND idempotency_key=$1", "provider-webhook:synthetic-provider:evt:" + orderId + ":" + index + ":apply"],
+        ["UPDATE public.payment_truth_events SET event_fingerprint=repeat('0',64) WHERE settlement_intent_id=$1",intent],
+      ] as const) await edit(async db => {
+        expect((await db.query(sql,[value])).rowCount).toBe(1);
+        await refuses(readiness(db), guardRefusal);
+      });
+    }
+  });
+});
+
+it("admits a signed full-reversal refund only after reconciling the entire charge", async () => {
+  await withRefundPurchase(true, async ({ orderId, refund }) => {
+    const { port, command, evidence } = harness(f, orderId);
+    const target = command();
+    expect(await port.request(target)).toMatchObject({ status: "pending", amountMinor: 1050 });
+    const { eventId, replay } = await refund(1,1050,"refund");
+    await refuses(readiness(read), guardRefusal);
+    expect(await port.reconcile(evidence(target,1))).toMatchObject({ status: "settled", amountMinor: 1050,
+      positions: [{ sourceOrdinal: 1, amountMinor: 1000 }, { sourceOrdinal: 0, amountMinor: 50 }] });
+    await replay();
+    expect(await val(f.runtime,"SELECT public.payment_order_refund_balance($1) AS value",[orderId]))
+      .toMatchObject({ status: "confirmed", remainingMinor: 0, currency: "XXX" });
+    await assertReadyOrder();
+    await probePriceWrites(false);
+    for (const change of [{ reason: "chargeback" }, { operationId: "other" },
+      { originalPaymentMoney: money(1050,"XTS") }, { refundedMoney: money(1050) }]) await edit(async db => {
+      expect((await db.query(`UPDATE public.payment_provider_attempt_evidence SET payload=jsonb_set(payload,
+        '{openlupEvidence,refund}',(payload#>'{openlupEvidence,refund}') || $2::jsonb) WHERE id=$1`, [eventId,change])).rowCount).toBe(1);
+      await refuses(readiness(db), guardRefusal);
+    });
+  });
+});
+
+it("blocks a dispute even after a reconciled partial refund", async () => {
+  await withRefundPurchase(true, async ({ orderId, refund }) => {
+    const { port, command, evidence } = harness(f, orderId);
+    const target = command(1);
+    await port.request(target);
+    await refund(1,1000);
+    await port.reconcile(evidence(target,1));
+    await assertReadyOrder();
+    await refund(2,1050,"chargeback");
+    await refuses(readiness(read), guardRefusal);
+    await probePriceWrites(true);
+  });
+});
 
 it.each([
   ["charged shipping", { threshold: 1001, shipping: 50 }],
@@ -466,6 +786,14 @@ it.each(["actor", "command", "frozen"] as const)("prices and applies a derived-o
     ]);
     expect(await operations()).toEqual(frozen);
     if (path !== "frozen") await claim(newQuantity, 210);
+    else {
+      const account = await readAccountRenewal(runtime, { principalId: buyer, clientId });
+      const { pricingSnapshot } = JSON.parse(frozen[0].cycle_snapshot);
+      expect(account.subscriptions.find(row => row.subscriptionId === subscriptionId)?.nextCharge).toMatchObject({
+        source: "frozen_claim", chargeAt: scheduledAt, items: [{ sku, quantity }],
+        itemAmountMinor: quantity * 110, amountMinor: pricingSnapshot.totalAmountMinor,
+      });
+    }
     expect(await subscription()).toEqual({ ...bound, template_version: 2 });
   } finally { await store.close(); }
 }, postgresSetupTimeoutMs);
@@ -830,7 +1158,10 @@ it("upgrades the existing evidence through the real runner", async () => {
   } finally { await old.close(); }
 }, postgresSetupTimeoutMs);
 
-it("passes readiness for a starter purchase strictly above the free-shipping threshold", async () => {
+it.each([
+  ["v1 and v2 one-time orders above the free-shipping threshold, including a bundle and loose unit of the same SKU", "one_time"],
+  ["subscriptions for one buyer with the acquisition discount only on the first purchase", "subscription"],
+] as const)("protects paid starter %s", async (_label,mode) => {
   const starter = await acquisitionFixture(undefined,"starter_runtime");
   try {
     const config = structuredClone(Object.values(configurations)[0]!);
@@ -843,49 +1174,338 @@ it("passes readiness for a starter purchase strictly above the free-shipping thr
       }), close:async () => {} });
     await configure(starter.owner,config.market.currency);
     const reader = await starter.publication();
+    const product = config.offer.products[0]!;
     const host = new URL("../../examples/neutral-store/host/", import.meta.url);
     const driver = `
       import {createHash,randomUUID} from "node:crypto";
       import {readFileSync} from "node:fs";
       import {createPostgresAccountLinkStore} from "@openlup/platform/identity";
+      import {createPostgresProviderPaymentControlPort} from "@openlup/platform/payments";
       import {composeNativeBindings} from ${JSON.stringify(new URL("native-composition.ts",host).href)};
       import {createOriginPolicy} from ${JSON.stringify(new URL("origin-policy.ts",host).href)};
-      const {url,config} = JSON.parse(readFileSync(0,"utf8"));
+      const {url,config,cart,buyer,promoCodes,unneeded,provider} = JSON.parse(readFileSync(0,"utf8"));
       const accounts = createPostgresAccountLinkStore({connectionString:url});
       const bindings = await composeNativeBindings(url,createOriginPolicy(config,3210),config,
-        {current:"example-acquisition-test-material-000000000000000"});
+        {current:"example-acquisition-test-material-000000000000000"},undefined,provider && {paymentRail:{
+          provider,mode:"test",adapter:{capabilities:{unattended:"supported",readback:"supported"},readbackPort:{}},
+          controlFor:session => createPostgresProviderPaymentControlPort(session,config.purchase.sandbox),
+          readAttempt:async () => null,execute:async () => ({execution:{},attempt:{}})}});
       try {
-        const principalRef = randomUUID();
-        const client = await accounts.createAccount({email:principalRef+"@example.invalid",principalId:principalRef,
+        const principalRef = buyer?.principalRef ?? randomUUID();
+        const client = buyer ?? await accounts.createAccount({email:principalRef+"@example.invalid",principalId:principalRef,
           acquisitionSource:"example",lifecycleStage:"customer"});
         const actor = {customerRef:client.id,principalRef,operatorRef:null,
           requesterKey:createHash("sha256").update(principalRef).digest("hex"),requestOrigin:"http://127.0.0.1:3210"};
-        const call = async (action,payload) => {
-          const result = await bindings.actions[action](payload,{config,actor,commandKey:randomUUID()});
+        const call = async (action,payload,commandKey=randomUUID()) => {
+          const result = await bindings.actions[action](payload,{config,actor,commandKey});
           if (!result.ok) throw new Error(action+" refused: "+result.code);
           return result.value;
         };
         const submit = {acquisitionCapability:"subscription-acquisition.v1",locale:"en",configuration:config.id,country:config.market.country,
           termsRevision:config.legal.revision,termsAccepted:true,firstName:"Example",lastName:"Buyer",phone:"000000000",
-          line1:"1 Example Lane",city:"Example",postalCode:"00000",
-          cart:{schemaVersion:1,configuration:config.id,mode:"one_time",cadenceDays:null,
-            lines:[{sku:config.offer.products[0].sku,quantity:1}]}};
-        const reviewed = await call("offer.validate",submit);
-        const {orderRef} = await call("checkout.create",{...submit,expectedTotal:reviewed.expectedTotal});
-        await call("payment.simulate",{orderRef,outcome:"captured"});
-        process.stdout.write(orderRef);
+          line1:"1 Example Lane",city:"Example",postalCode:"00000",cart,...(promoCodes && {promoCodes})};
+        const {expectedTotal,quoteAcceptance,renewalNotice} = await call("offer.validate",submit);
+        const commandKey = randomUUID(), request = {...submit,...renewalNotice,expectedTotal,...(quoteAcceptance && {quoteAcceptance}),...(unneeded && {quoteAcceptance:unneeded})};
+        const {orderRef} = await call("checkout.create",request,commandKey);
+        if (!provider) await call("payment.simulate",{orderRef,outcome:"captured"});
+        const {quoteAcceptance:_unneeded,...without} = request;
+        for (const repeat of provider ? [] : unneeded ? [request,{...request,quoteAcceptance:"another"},without] : [request]) {
+          const replay = await call("checkout.create",repeat,commandKey);
+          if (replay.orderRef !== orderRef) throw new Error("checkout replay changed the order");
+        }
+        const acceptanceDigest = quoteAcceptance ? createHash("sha256").update(JSON.stringify(quoteAcceptance)).digest("hex") : null;
+        process.stdout.write(JSON.stringify({id:orderRef,acceptanceDigest,buyer:{id:client.id,principalRef}}));
       } finally { await bindings.close(); await accounts.close(); }
     `;
-    const id = execFileSync(process.execPath,["--experimental-strip-types","--input-type=module","-e",driver],{
-      cwd:starter.consumer,input:JSON.stringify({url:starter.runtimeUrl,config}),encoding:"utf8",timeout:20_000,
-    }).trim();
-    expect(id).toMatch(/^[0-9a-f-]{36}$/u);
-    const quote = await val(starter.owner,"SELECT metadata#>'{quoteSnapshot,quote}' AS value FROM public.commerce_orders WHERE id=$1",[id]);
-    expect(quote.subtotalGross.amountMinor).toBeGreaterThan(config.offer.freeShippingFromMinor);
-    expect(quote.discounts).toEqual([]);
-    expect(quote.shippingGross.amountMinor).toBe(0);
-    expect(await val(starter.owner,"SELECT count(*)::integer AS value FROM public.commerce_order_adjustments WHERE order_id=$1",[id])).toBe(0);
-    await assertReadyOrder(reader);
+    type Buyer = { id: string; principalRef: string };
+    function purchase(cart: unknown, buyer?: Buyer, promoCodes?: string[], options: { unneeded?: string; provider?: string } = {}): { id: string; acceptanceDigest: string | null; buyer: Buyer } {
+      return JSON.parse(execFileSync(process.execPath,["--experimental-strip-types","--input-type=module","-e",driver],{
+        cwd:starter.consumer,input:JSON.stringify({url:starter.runtimeUrl,config,cart,buyer,promoCodes,...options}),encoding:"utf8",timeout:20_000,
+      }));
+    }
+    const storedAcceptance = (id: string) => val(starter.owner,
+      "SELECT metadata#>'{catalogAdmissionSubmit,acceptanceTokenDigest}' AS value FROM public.commerce_orders WHERE id=$1",[id]);
+    async function verifyDraftCompaction(id: string, count: number, refusal: string = guardRefusal) {
+      await edit(async db => {
+        await db.query("UPDATE public.outbox_events SET payload='{}' WHERE aggregate_id=$1 AND event_type='commerce.order_draft.created'",[id]);
+        await evaluateEdited(db,refusal);
+      },starter.owner);
+      // A terminal event may legitimately lack its payload. The receipt and acceptance checks still apply.
+      await starter.owner.query("UPDATE public.outbox_events SET status='processed',processed_at=now() WHERE aggregate_id=$1 AND event_type='commerce.order_draft.created'",[id]);
+      await starter.owner.query("SELECT public.commerce_outbox_compact_terminal(500,now()+interval '31 days')");
+      expect(await val(starter.owner,"SELECT payload AS value FROM public.outbox_events WHERE aggregate_id=$1 AND event_type='commerce.order_draft.created'",[id])).toEqual({});
+      await assertReadyOrder(reader,count);
+      for (const invalid of ['""', 'false', '"not a date"']) {
+        await edit(async db => {
+          await db.query(`UPDATE public.outbox_events SET metadata=jsonb_set(metadata,'{retentionCompactedAt}',$2::jsonb)
+            WHERE aggregate_id=$1 AND event_type='commerce.order_draft.created'`,[id,invalid]);
+          await evaluateEdited(db,refusal);
+        },starter.owner);
+      }
+    }
+    if (mode === "subscription") {
+      const cart = { ...emptyCart(config), mode, cadenceDays: config.offer.defaultCadenceDays,
+        lines: [{ sku: product.sku, quantity: 1 }] };
+      const first = purchase(cart);
+      await assertReadyOrder(reader);
+      const second = purchase(cart,first.buyer);
+      expect(second.id).not.toBe(first.id);
+      const { rows } = await starter.owner.query(`SELECT o.id,o.status,o.metadata#>'{quoteSnapshot,quote}' AS quote,
+        o.metadata#>>'{catalogAdmissionSubmit,acceptanceTokenDigest}' AS digest,a.subscription_id,
+        a.state,c.status AS cycle_status,r.completed_at IS NOT NULL AS attached,
+        t.id AS acceptance_id,t.pricing_mode,t.rendered_disclosure
+        FROM public.commerce_orders o LEFT JOIN public.subscription_activations a ON a.order_id=o.id AND a.client_id=o.client_id
+        LEFT JOIN public.subscription_cycles c ON c.id=o.subscription_cycle_id AND c.subscription_id=a.subscription_id
+        LEFT JOIN public.subscription_renewal_attachments r ON r.order_id=o.id AND r.subscription_id=a.subscription_id
+        LEFT JOIN public.subscription_terms_acceptances t ON t.order_id=o.id AND t.subscription_id=a.subscription_id AND t.client_id=o.client_id
+        WHERE o.client_id=$1 ORDER BY o.id=$2 DESC`,[first.buyer.id,first.id]);
+      expect(rows).toHaveLength(2);
+      expect(first.acceptanceDigest).toMatch(/^[a-f0-9]{64}$/u);
+      expect(second.acceptanceDigest).toBeNull();
+      for (const [index,order] of [first,second].entries()) {
+        expect(rows[index]).toMatchObject({ id:order.id, status:"paid", digest:order.acceptanceDigest, state:"active",
+          cycle_status:"paid", attached:true, pricing_mode:"gross_fixed", acceptance_id:expect.any(String),
+          quote:{ context:{mode:"subscription",acquisitionCapability:"subscription-acquisition.v1"} } });
+        expect(rows[index].rendered_disclosure).toBe(rows[index].quote.context.termsDisclosure.renderedDisclosure);
+      }
+      expect(rows[1].acceptance_id).not.toBe(rows[0].acceptance_id);
+      expect(rows[1].subscription_id).not.toBe(rows[0].subscription_id);
+      const promotionId = `demo-acquisition:${config.id}`;
+      expect(rows[0].quote.context.acquisitionTerms.sourcePromotionId).toBe(promotionId);
+      expect(rows[0].quote.discounts).toMatchObject([{ promotionId }]);
+      expect(rows[1].quote.context.acquisitionTerms).toBeUndefined();
+      expect(rows[1].quote.discounts).toEqual([]);
+      expect(rows[1].quote.discountTotalGross.amountMinor).toBe(0);
+      expect(await val(starter.owner,"SELECT count(*)::int AS value FROM public.commerce_order_adjustments WHERE order_id=$1",[second.id])).toBe(0);
+      expect((await starter.owner.query(`SELECT order_id,promotion_id,status FROM public.commerce_promotion_claims
+        WHERE client_id=$1`,[first.buyer.id])).rows).toEqual([{order_id:first.id,promotion_id:promotionId,status:"redeemed"}]);
+      expect((await starter.owner.query(`SELECT i.order_id,e.state,e.outcome FROM public.commerce_settlement_intents i
+        LEFT JOIN public.payment_truth_events e ON e.settlement_intent_id=i.id ORDER BY i.order_id=$1 DESC`,[first.id])).rows)
+        .toEqual([first,second].map(order => ({order_id:order.id,state:"settled",outcome:"captured"})));
+      const before = await starter.effects();
+      const result = await assertReadyOrder(reader,2);
+      expect(result.evidence.priceMismatchCount).toBe(0);
+      expect(await starter.effects()).toEqual(before);
+      const { id } = second;
+      const { context } = rows[1].quote;
+      expect(context.subscriptionAcceptanceDigest).toMatch(/^[a-f0-9]{64}$/u);
+      await verifyDraftCompaction(id,2);
+      // Without the event payload, the receipt and both snapshots must still bind the accepted context.
+      await edit(async db => {
+        const previous = { ...context };
+        delete previous.subscriptionAcceptanceDigest;
+        await replaceSnapshot(db,id,["context"],previous);
+        await evaluateEdited(db,guardRefusal);
+      },starter.owner);
+      await edit(async db => {
+        await replaceSnapshot(db,id,["context","renewalLegalRevision"],"other-revision");
+        await evaluateEdited(db,guardRefusal);
+      },starter.owner);
+      // The buyer and method are shared. Each settlement still has its own authorization.
+      await edit(async db => {
+        await db.query("SET LOCAL session_replication_role='replica'");
+        expect((await db.query(`UPDATE public.subscription_activations a SET payment_fingerprint=b.payment_fingerprint
+          FROM public.subscription_activations b WHERE a.order_id=$1 AND b.order_id=$2
+          AND a.payment_fingerprint<>b.payment_fingerprint`,[id,first.id])).rowCount).toBe(1);
+        await evaluateEdited(db,guardRefusal);
+      },starter.owner);
+      for (const field of ["authorizationRef","methodEvidenceRef","unattendedChargeAuthorizedAt"]) await edit(async db => {
+        await db.query("SET LOCAL session_replication_role='replica'");
+        expect((await db.query(`UPDATE public.subscription_renewal_attachments r
+          SET purchase_facts=jsonb_set(r.purchase_facts,ARRAY[$3::text],b.purchase_facts->$3::text)
+          FROM public.subscription_renewal_attachments b WHERE r.order_id=$1 AND b.order_id=$2
+          AND r.purchase_facts->$3::text <> b.purchase_facts->$3::text`,[id,first.id,field])).rowCount,field).toBe(1);
+        await evaluateEdited(db,guardRefusal);
+      },starter.owner);
+      for (const [label,sql] of [
+        ["changed submit", `UPDATE public.commerce_orders SET metadata=jsonb_set(metadata,
+          '{catalogAdmissionSubmit,submitDigest}',to_jsonb(repeat('a',64))) WHERE id=$1`],
+        ["activation cadence", "UPDATE public.subscription_activations SET cadence_days=cadence_days+1 WHERE order_id=$1"],
+        ["paid cycle time", `UPDATE public.subscription_cycles SET scheduled_at=scheduled_at+interval '1 second'
+          WHERE id=(SELECT subscription_cycle_id FROM public.commerce_orders WHERE id=$1)`],
+        ["pending attachment", "UPDATE public.subscription_renewal_attachments SET completed_at=NULL WHERE order_id=$1"],
+        ["changed payer", `UPDATE public.subscription_renewal_attachments
+          SET purchase_facts=jsonb_set(purchase_facts,'{payerAccountRef}','"sandbox:other"') WHERE order_id=$1`],
+        ["changed method", `UPDATE public.subscription_renewal_attachments
+          SET purchase_facts=jsonb_set(purchase_facts,'{methodRef}','"sandbox:other"') WHERE order_id=$1`],
+        ["changed renewal line", `UPDATE public.subscription_renewal_attachments
+          SET purchase_facts=jsonb_set(purchase_facts,'{lines,0,quantity}','2') WHERE order_id=$1`],
+        ["foreign consent", "UPDATE public.subscription_terms_acceptances SET client_id=gen_random_uuid() WHERE order_id=$1"],
+        ["changed disclosure", "UPDATE public.subscription_terms_acceptances SET rendered_disclosure='Changed' WHERE order_id=$1"],
+      ] as const) await edit(async db => {
+        await db.query("SET LOCAL session_replication_role='replica'");
+        expect((await db.query(sql,[id])).rowCount,label).toBe(1);
+        await evaluateEdited(db,guardRefusal);
+      },starter.owner);
+      // An acceptance that this agreement does not need is not evidence, and is not stored.
+      const presented = purchase(cart,first.buyer,undefined,{ unneeded:"not needed" });
+      expect(presented.acceptanceDigest).toBeNull();
+      expect(await storedAcceptance(presented.id)).toBeNull();
+      await assertReadyOrder(reader,3);
+      return;
+    }
+    const card = { code: "PAIR", title: { en: "Dawn pair", pl: "Para Świt" },
+      permittedPurchaseModes: ["one_time"], contents: [{ sku: product.sku, quantity: 2 }] } as const;
+    config.offer.purchaseSelectionVersion = 2;
+    config.offer.bundleOffers = [card];
+    const bundleId = randomUUID();
+    await starter.owner.query("INSERT INTO public.catalog_bundles(id,code,title,status) VALUES($1,$2,$3,'active')",
+      [bundleId,card.code,card.title.en]);
+    await starter.owner.query("INSERT INTO public.catalog_bundle_components(bundle_id,catalog_sku_id,quantity) VALUES($1,$2,2)",
+      [bundleId,demoIdentifier(config,"sku",product.sku)]);
+    await starter.owner.query(`INSERT INTO public.catalog_bundle_prices(bundle_id,price_list_id,mode,target_price_minor,valid_from)
+      VALUES($1,$2,'any',7799,statement_timestamp()-interval '1 day')`,[bundleId,demoIdentifier(config,"price-list",config.market.currency)]);
+    const single = addProduct(config,emptyCart(config),product,1);
+    const bundle = addBundle(config,emptyCart(config),card,"one_time",[])!;
+    const carts = [single,editableCart(config,single),addProduct(config,bundle,product,1)];
+    for (const [index,cart] of carts.entries()) {
+      const { id, acceptanceDigest } = purchase(cart);
+      expect(id).toMatch(/^[0-9a-f-]{36}$/u);
+      const { rows: [order] } = await starter.owner.query(`SELECT status,metadata#>'{quoteSnapshot,quote}' AS quote,
+        metadata#>'{catalogAdmissionSubmit,acceptanceTokenDigest}' AS digest FROM public.commerce_orders WHERE id=$1`,[id]);
+      expect(order).toMatchObject({ status: "paid", digest: acceptanceDigest });
+      const { quote } = order;
+      expect(quote.subtotalGross.amountMinor).toBeGreaterThan(config.offer.freeShippingFromMinor);
+      expect(quote.discounts).toEqual([]);
+      expect(quote.shippingGross.amountMinor).toBe(0);
+      expect(await val(starter.owner,"SELECT count(*)::integer AS value FROM public.commerce_order_adjustments WHERE order_id=$1",[id])).toBe(0);
+      if (index === 0) {
+        expect(acceptanceDigest).toBeNull();
+        expect(quote.context.purchaseSelection).toBeUndefined();
+      } else {
+        expect(acceptanceDigest).toMatch(/^[0-9a-f]{64}$/u);
+        expect(quote.context.purchaseSelection.schemaVersion).toBe(2);
+        if (cart.lines.length > 1) {
+          expect(quote.context.bundleSelection).toEqual(cart);
+          expect(quote.context.bundleAllocations).toHaveLength(2);
+        } else expect(quote.context.purchaseSelection).toEqual(cart);
+      }
+      const units = await val(starter.owner,`SELECT jsonb_agg(i.unit_amount_minor ORDER BY i.unit_amount_minor) AS value
+        FROM public.commerce_order_items i JOIN public.catalog_skus s ON s.id=i.sku_id
+        WHERE i.order_id=$1 AND s.sku=$2 AND i.quantity=1`,[id,product.sku]);
+      expect(units).toEqual(index === 2 ? [3899,3900,3900] : [3900]);
+      const before = await starter.effects();
+      const result = await assertReadyOrder(reader,index+1);
+      expect(result.evidence.priceMismatchCount).toBe(0);
+      expect(await starter.effects()).toEqual(before);
+      if (cart.schemaVersion !== 2) continue;
+      expect(quote.context.selectionAcceptanceDigest).toMatch(/^[a-f0-9]{64}$/u);
+      for (const [field,invalid] of [
+        ["lane",'"other-checkout"'], ["submitDigest",JSON.stringify(digest("different submit"))],
+        ["acceptanceTokenDigest","null"], ["acceptanceTokenDigest",'"malformed"'],
+        ["acceptanceTokenDigest","1".repeat(64)], ["acceptanceTokenDigest",JSON.stringify(digest("different acceptance"))],
+      ] as const) {
+        await edit(async db => {
+          await db.query("SET LOCAL session_replication_role='replica'");
+          await db.query(`UPDATE public.commerce_orders SET metadata=jsonb_set(metadata,
+            ARRAY['catalogAdmissionSubmit',$2],$3::jsonb) WHERE id=$1`,[id,field,invalid]);
+          await evaluateEdited(db,guardRefusal);
+        },starter.owner);
+      }
+      await verifyDraftCompaction(id,index+1);
+      if (quote.context.bundleSelection) {
+        for (const [path,value] of [
+          [["bundleAllocations","0","bundleCode"],"DIFFERENT"],
+          [["bundleAllocations","0","bundleIndex"],99],
+          [["bundleSelection","lines","0","bundle","code"],"DIFFERENT"],
+        ] as const) {
+          await edit(async db => {
+            await replaceSnapshot(db,id,["context",...path],value);
+            await evaluateEdited(db,guardRefusal);
+          },starter.owner);
+        }
+      }
+      // Rebuild both snapshots and the receipt as they were before the acceptance binding existed.
+      await edit(async db => {
+        const previous = { ...quote.context };
+        delete previous.selectionAcceptanceDigest;
+        await replaceSnapshot(db,id,["context"],previous);
+        await evaluateEdited(db,guardRefusal);
+      },starter.owner);
+      await edit(async db => {
+        await replaceSnapshot(db,id,["context","purchaseSelection","lines","0","quantity"],2);
+        await evaluateEdited(db,guardRefusal);
+      },starter.owner);
+    }
+    // The same simple cart with a code from the Promotions panel carries a signed review and no selection.
+    const [actor,promotionId] = [randomUUID(),randomUUID()];
+    await starter.owner.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)",[actor,`${actor}@example.invalid`]);
+    await starter.owner.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+      VALUES($1,'admin','active','legacy',statement_timestamp())`,[actor]);
+    const panel = await starter.owner.connect();
+    try {
+      await panel.query("SELECT set_config('request.jwt.claims',$1,false)",[JSON.stringify({ sub:actor,role:"authenticated" })]);
+      await panel.query("SET ROLE authenticated");
+      const schedule = createPostgresPromotionSchedule({ query: (sql,args) => panel.query(sql,args as unknown[]) });
+      const input = { promotionId,action:"schedule",validFrom:await fromYesterday(starter.owner),validTo:"2099-01-01T00:00:00.000Z",
+        coupon:{ code:"SAVE10",region:config.market.country,discountBps:1000,limit:5 } } as const;
+      const review = await schedule.preview(input,"a".repeat(64));
+      expect(await schedule.apply(input,"a".repeat(64),review.reviewKey)).toMatchObject({ active:true });
+    } finally { panel.release(true); }
+    const { id, acceptanceDigest } = purchase(single,undefined,["SAVE10"]);
+    const { rows: [{ quote, draft, submit }] } = await starter.owner.query(`SELECT metadata#>'{quoteSnapshot,quote}' AS quote,
+      metadata->'orderDraftSnapshot' AS draft,(metadata->'catalogAdmissionSubmit')-'legacyReviewEvidence' AS submit
+      FROM public.commerce_orders WHERE id=$1`,[id]);
+    expect(submit.acceptanceTokenDigest).toBe(acceptanceDigest);
+    expect(acceptanceDigest).toMatch(/^[0-9a-f]{64}$/u);
+    expect(quote.context.purchaseSelection).toBeUndefined();
+    expect(quote.discounts).toMatchObject([{ promotionId,code:"SAVE10" }]);
+    const orders = carts.length + 1;
+    expect((await assertReadyOrder(reader,orders)).evidence.priceMismatchCount).toBe(0);
+    await verifyDraftCompaction(id,orders,claimRefusal);
+    // Rebuild every record that hashes the frozen draft, so that only the named fact is wrong.
+    const rebuild = async (db: PoolClient, contextPatch: Record<string,unknown>, discountPatch: Record<string,unknown> = {}, reviewed?: string | null) => {
+      const context = { ...quote.context,...contextPatch };
+      delete context.promotionAcceptanceDigest;
+      if (reviewed !== null) context.promotionAcceptanceDigest = reviewed ?? digest(canonicalCatalogDraftJson(["promotion-acceptance.v1",submit,context]));
+      await replaceSnapshot(db,id,["discounts"],[{ ...draft.discounts[0],...discountPatch }]);
+      await replaceSnapshot(db,id,["context"],context);
+      await db.query(`UPDATE public.commerce_order_items SET promotion_allocation_fingerprint=encode(sha256(convert_to(
+        (SELECT (metadata->'orderDraftSnapshot')::text FROM public.commerce_orders WHERE id=$1)||'|effective-line-allocation.v1','UTF8')),'hex')
+        WHERE order_id=$1`,[id]);
+    };
+    await edit(async db => {
+      await rebuild(db,{ starterRequest:"another request" });
+      await db.query("SET LOCAL ROLE openlup_catalog_publication");
+      await assertReadyOrder(db,orders);
+    },starter.owner);
+    for (const [label,patch,discount] of [
+      ["another code",{ promoCodes:["OTHER"] }], ["a second code",{ promoCodes:["SAVE10","OTHER"] }], ["no code",{ promoCodes:[] }],
+      ["another discount",{},{ code:"OTHER" }], ["a shipping discount",{},{ appliesTo:"shipping" }], ["no reviewed definition",{ promotionDigest:"unknown" }],
+      ["the first policy pair",{ pricingPolicy:{ offerPolicyVersion:"commerce.offer-policy.v1",promotionEngineVersion:"promotion-engine.v1" } }],
+    ] as [string,Record<string,unknown>,Record<string,unknown>?][]) await edit(async db => {
+      await rebuild(db,patch,discount);
+      await db.query("SET LOCAL ROLE openlup_catalog_publication");
+      await expect(readiness(db),label).rejects.toMatchObject({ code:"55000",message:claimRefusal });
+    },starter.owner);
+    // An order frozen before the host recorded its review, and a review of other facts.
+    await edit(async db => { await rebuild(db,{},{},null); await evaluateEdited(db,claimRefusal); },starter.owner);
+    await edit(async db => { await rebuild(db,{},{},"0".repeat(64)); await evaluateEdited(db,claimRefusal); },starter.owner);
+    for (const field of ["submitDigest","acceptanceTokenDigest"]) await edit(async db => {
+      await db.query("SET LOCAL session_replication_role='replica'");
+      await db.query(`UPDATE public.commerce_orders SET metadata=jsonb_set(metadata,ARRAY['catalogAdmissionSubmit',$2],to_jsonb(repeat('a',64)))
+        WHERE id=$1`,[id,field]);
+      await evaluateEdited(db,claimRefusal);
+    },starter.owner);
+    for (const [name,sql] of orderMutations) if (name.startsWith("claim ")) await edit(async db => {
+      await db.query("SET LOCAL session_replication_role='replica'");
+      expect((await db.query(sql,[id])).rowCount,name).toBeGreaterThan(0);
+      await evaluateEdited(db,claimRefusal);
+    },starter.owner);
+    // The verified acceptance above is stored. A plain cart needs none, so the host does not store one it did not check.
+    const presented = purchase(single,undefined,undefined,{ unneeded:"not needed" });
+    expect(await storedAcceptance(presented.id)).toBeNull();
+    await assertReadyOrder(reader,orders+1);
+    // The same through a provider in test mode, on the payment intent that the host opened.
+    const paid = purchase(single,undefined,undefined,{ unneeded:"not needed",provider:"synthetic-provider" });
+    expect(await storedAcceptance(paid.id)).toBeNull();
+    const { rows: [opened] } = await starter.owner.query(`SELECT i.id AS intent,o.metadata#>'{quoteSnapshot,quote}' AS quote
+      FROM public.commerce_orders o JOIN public.commerce_settlement_intents i ON i.order_id=o.id WHERE o.id=$1`,[paid.id]);
+    const { provider,account } = await qualifiedPurchase({ id:paid.id,clientId:paid.buyer.id,quote:opened.quote,at:new Date().toISOString() },
+      starter,opened.intent);
+    await refuses(readiness(reader),guardRefusal);
+    await starter.owner.query("INSERT INTO public.payment_capture_time_test_qualification VALUES(true,now(),$1,'signed_webhook',$2)",[provider,account]);
+    await assertReadyOrder(reader,orders+2);
   } finally { await starter.close(); }
 }, postgresSetupTimeoutMs);
 

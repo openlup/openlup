@@ -17,7 +17,8 @@ import { createPostgresSandboxPaymentSimulator } from '@openlup/platform/payment
 import { createCheckoutPaymentContinuationCodec } from '@openlup/platform/commerce/server';
 import { sandboxRecoveryPolicy } from '../../examples/neutral-store/owned/acquisition-policy.ts';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
-import { createPostgresTransactionalDeliveryStore } from '@openlup/platform/communications';
+import { createGuardedEmailTransport, createInMemoryEmailTransport, createPostgresTransactionalDeliveryStore } from '@openlup/platform/communications';
+import { createStoreEmailDelivery } from '../../examples/neutral-store/host/email-delivery.ts';
 import { createLifecycleNoticeHost } from '../../examples/neutral-store/host/lifecycle-notices.ts';
 import { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
 import { createPostgresOperatorIdentityStore, createPostgresAccountLinkStore, createDirectOperatorInvitationStore } from '@openlup/platform/identity';
@@ -122,10 +123,11 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
         else witnessedCustomerCooldown = true;
       }
       if (operator) {
+        // The shared operator also has a five-per-hour limit. Isolate consumed codes only.
         await owner.query(`UPDATE public.operator_identity_challenges
-          SET created_at = created_at - interval '2 minutes',
-              expires_at = expires_at - interval '2 minutes',
-              used_at = used_at - interval '2 minutes'
+          SET created_at = created_at - interval '61 minutes',
+              expires_at = expires_at - interval '61 minutes',
+              used_at = used_at - interval '61 minutes'
           WHERE principal_id IN (SELECT principal_id FROM public.platform_human_principals WHERE email=$1)
             AND used_at IS NOT NULL`, [email]);
       } else {
@@ -291,6 +293,17 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
     await signIn(email, true);
     await signIn(f.email);
     const command = { operationId: f.operationId, expectedAttempt: 1 };
+    const support = () => call('operator.dunningList', { supportFor: f.operationId }, email);
+    await owner.query("INSERT INTO public.platform_communication_operators(principal_id,active) VALUES($1,true) ON CONFLICT(principal_id) DO UPDATE SET active=true", [actor]);
+    const customerRef = (await runtime.query('SELECT client_id FROM public.subscriptions WHERE id=$1', [f.subscriptionId])).rows[0].client_id;
+    const link = { customerRef, caseRef: f.row.caseId, locale: config.market.defaultLocale,
+      renewal: { ...command, orderId: f.row.orderId, subscriptionId: f.subscriptionId } };
+    expect(await support()).toMatchObject({ value: { items: [{ operationId: f.operationId, subscriptionId: f.subscriptionId,
+      support: { customerRef, caseRef: f.row.caseId, link: 'eligible' } }] } });
+    expect((await call('operator.recovery', { ...link, renewal: { ...link.renewal, orderId: sibling.row.orderId } }, email)).ok).toBe(false);
+    await owner.query('UPDATE public.platform_communication_operators SET active=false WHERE principal_id=$1', [actor]);
+    expect((await call('operator.recovery', link, email)).ok).toBe(false);
+    await owner.query('UPDATE public.platform_communication_operators SET active=true WHERE principal_id=$1', [actor]);
     const retryKey = randomUUID();
     const retry = (input = command, key = randomUUID()) => call('operator.dunningRetry', input, email, key);
     const details = { token, orderRef: f.row.orderId, includeDetails: true, action: 'authorize' };
@@ -438,6 +451,10 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
     // Reopen both panels after settlement. Neither the old operator retry nor the buyer link can collect again.
     expect(await operatorList()).toMatchObject({ value: { items: expect.not.arrayContaining([
       expect.objectContaining({ operationId: f.operationId })]) } });
+    expect(await support()).toMatchObject({ value: { items: [], totalCount: 0 } });
+    expect((await call('operator.recovery', link, email)).ok).toBe(false);
+    expect((await runtime.query("SELECT id FROM public.subscription_dunning_notifications WHERE case_id=$1 AND notification_kind='payment_recovery'",
+      [f.row.caseId])).rows).toHaveLength(0);
     const settled = await buyerAccount();
     expect(settled).toMatchObject({ value: { renewal: { subscriptions: expect.arrayContaining([
       expect.objectContaining({ subscriptionId: f.subscriptionId, action: null,
@@ -455,6 +472,15 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
       WHERE settlement_intent_id=$1 AND outcome='captured' AND public.payment_truth_readback(id,true)#>>'{event,applicationStatus}'='applied'`,
     [f.row.settlementIntentId])).rows;
     expect(applied).toHaveLength(1);
+    // This starter pack has a discounted second delivery. Its paid retry is real,
+    // but no allocated order adjustment proves how that discount was distributed.
+    const priced = await owner.query(`SELECT public.catalog_price_setup_renewal_verified(o.id) AS verified,
+      (op.cycle_snapshot#>>'{pricingSnapshot,acquisition,discountMinor}')::int AS discount,
+      (SELECT count(*)::int FROM public.commerce_order_adjustments WHERE order_id=o.id) AS adjustments
+      FROM public.commerce_orders o JOIN public.subscription_renewal_operations op ON op.id=o.renewal_operation_id
+      WHERE o.id=$1 AND o.renewal_operation_id=$2`, [f.row.orderId, f.operationId]);
+    expect(priced.rows).toMatchObject([{ verified: false, adjustments: 0 }]);
+    expect(priced.rows[0].discount).toBeGreaterThan(0);
     const fact = { requestKey: `paid-${f.row.orderId}`, orderRef: f.row.orderId, paidFactRef: applied[0].source_event_id };
     const shipment = await paid.ensureObligation(fact);
     expect(await paid.ensureObligation(fact)).toEqual({ fulfillmentRef: shipment.fulfillmentRef, replayed: true });
@@ -835,7 +861,101 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
       obligations: expect.arrayContaining([expect.objectContaining({ operationId, state: 'outstanding' })]) } } });
   }
 
+  it('retires a reclaimed reminder only after a newer operator link supersedes it', async () => {
+    await owner.query("UPDATE public.subscription_dunning_notifications SET status='skipped' WHERE status='queued'");
+    const f = await declined(true);
+    const operator = await administrator();
+    await signIn(operatorEmail, true);
+    await owner.query("INSERT INTO public.platform_communication_operators(principal_id,active) VALUES($1,true) ON CONFLICT(principal_id) DO UPDATE SET active=true", [operator]);
+    const [claimed] = (await runtime.query('SELECT id,case_id,recipient_ref FROM public.subscription_dunning_claim_batch(1,60,6)')).rows;
+    expect(claimed.case_id).toBe(f.row.caseId);
+    const expire = () => owner.query("UPDATE public.subscription_dunning_notifications SET lease_expires_at=now()-interval '1 second' WHERE id=$1 AND status='sending'", [claimed.id]);
+    const key = 'subscription-notice:dunning:' + claimed.id;
+    const capture = createPrivateCapture(resolve(state, '.context/captured-messages'));
+    const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+    // A batch can also process unrelated enrollment events from earlier cases.
+    const keys = new Set([key]);
+    const run = async () => {
+      const notices = createLifecycleNoticeHost({ config, publicOrigin: base, withTransaction: transaction, capture, receipts });
+      const sends: string[] = [], failures: string[] = [];
+      await subscriptions.createPostgresLifecycleMessages({
+        ...notices, reconcileChanges: true,
+        async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
+        delivery: { ...notices.delivery, send(command) {
+          if (keys.has(command.idempotencyKey)) sends.push(command.idempotencyKey);
+          return notices.delivery.send(command);
+        } },
+        onError({ source, id }) {
+          const failedKey = `subscription-notice:${source}:${id}`;
+          if (keys.has(failedKey)) failures.push(failedKey);
+        },
+      }).run(1);
+      return { sends, failures };
+    };
+    try {
+      // The first worker stopped before binding. Missing capture alone is not permission to skip or reissue.
+      await expire();
+      expect(await run()).toEqual({ sends: [], failures: [key] });
+      expect(await capture.read(key)).toBeNull();
+      expect(await receipts.readReceipt(key)).toBeNull();
+      expect((await call('operator.recovery', { customerRef: claimed.recipient_ref, caseRef: claimed.case_id,
+        locale: 'en' }, operatorEmail, randomUUID())).ok).toBe(true);
+      const [link] = (await runtime.query("SELECT id FROM public.subscription_dunning_notifications WHERE case_id=$1 AND notification_kind='payment_recovery'", [claimed.case_id])).rows;
+      const linkKey = 'subscription-notice:dunning:' + link.id;
+      keys.add(linkKey);
+      const original = JSON.stringify(await capture.read(linkKey));
+      const before = await digest();
+      // The operator link can already be sent when the abandoned claim expires.
+      expect(await run()).toEqual({ sends: [linkKey], failures: [] });
+      const accepted = await receipts.readReceipt(linkKey);
+      expect(accepted?.state).toBe('accepted');
+      expect((await runtime.query('SELECT status FROM public.subscription_dunning_notifications WHERE id=$1', [link.id])).rows)
+        .toEqual([{ status: 'sent' }]);
+      await expire();
+      expect(await run()).toEqual({ sends: [], failures: [] });
+      expect((await runtime.query('SELECT status,error,claim_token FROM public.subscription_dunning_notifications WHERE id=$1', [claimed.id])).rows)
+        .toEqual([{ status: 'skipped', error: 'notice_payment_ineligible', claim_token: null }]);
+      expect(await run()).toEqual({ sends: [], failures: [] });
+      expect(await capture.read(key)).toBeNull();
+      expect(await receipts.readReceipt(key)).toBeNull();
+      expect(JSON.stringify(await capture.read(linkKey)) === original).toBe(true);
+      expect(await receipts.readReceipt(linkKey)).toEqual(accepted);
+      expect(await digest()).toBe(before);
+    } finally { await receipts.close(); }
+  });
+
+  it('refuses a second operator link once the buyer schedules the same retry', async () => {
+    const f = await declined(true), actor = await administrator();
+    await signIn(operatorEmail, true);
+    await signIn(f.email);
+    await owner.query("INSERT INTO public.platform_communication_operators(principal_id,active) VALUES($1,true) ON CONFLICT(principal_id) DO UPDATE SET active=true", [actor]);
+    const customerRef = (await runtime.query('SELECT client_id FROM public.subscriptions WHERE id=$1', [f.subscriptionId])).rows[0].client_id;
+    const input = { customerRef, caseRef: f.row.caseId, locale: config.market.defaultLocale };
+    const scoped = { ...input, renewal: { operationId: f.operationId, subscriptionId: f.subscriptionId,
+      orderId: f.row.orderId, expectedAttempt: f.row.retryAttempt } };
+    expect((await call('operator.recovery', scoped, operatorEmail)).ok).toBe(true);
+    const notices = async () => (await runtime.query(`SELECT id FROM public.subscription_dunning_notifications
+      WHERE case_id=$1 AND notification_kind='payment_recovery'`, [f.row.caseId])).rows;
+    const [notice] = await notices();
+    const messageKey = `subscription-notice:dunning:${notice.id}`;
+    const { token } = JSON.parse(await readFile(resolve(state, '.context/captured-messages', sha(messageKey) + '.json'), 'utf8')).record;
+    privateValues.add(token);
+    expect(await call('payment.recover', { token, includeDetails: true, action: 'authorize' }, f.email))
+      .toMatchObject({ ok: true, value: { state: 'authorized_retry', renewal: { phase: 'scheduled' } } });
+
+    // The token is revoked, but the worker has yet to prepare the scheduled payment.
+    expect(await call('operator.dunningList', { supportFor: f.operationId }, operatorEmail)).toMatchObject({
+      value: { items: [{ operationId: f.operationId, state: 'retry_scheduled', support: { link: 'review' } }] },
+    });
+    for (const stale of [scoped, input]) {
+      expect(await call('operator.recovery', stale, operatorEmail)).toEqual({ ok: false, code: 'starter_recovery_unavailable' });
+    }
+    expect(await notices()).toEqual([notice]);
+  }, 30_000);
+
   it('captures a human-operator link once and refuses missing or changed capture on replay', async () => {
+    // Isolate this pair from any pending dunning rows left by earlier cases.
+    await owner.query("UPDATE public.subscription_dunning_notifications SET status='skipped' WHERE status='queued'");
     const f = await declined(true);
     const operator = await administrator();
     await signIn(operatorEmail, true);
@@ -844,8 +964,12 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     const key = randomUUID(), input = { customerRef: upper(f.row.subscriptionId), caseRef: upper(f.row.caseId!), locale: 'en' };
     const clientId = (await runtime.query('SELECT client_id FROM public.subscriptions WHERE id=$1', [f.subscriptionId])).rows[0].client_id;
     input.customerRef = upper(clientId);
-    const operatorResult = await call('operator.recovery', input, operatorEmail, key);
+    const scoped = { ...input, renewal: { operationId: f.operationId, subscriptionId: f.subscriptionId,
+      orderId: f.row.orderId, expectedAttempt: f.row.retryAttempt } };
+    const operatorResult = await call('operator.recovery', scoped, operatorEmail, key);
     expect(operatorResult.ok).toBe(true);
+    expect((await call('operator.recovery', scoped, operatorEmail, key)).ok).toBe(true);
+    expect((await call('operator.recovery', scoped, operatorEmail)).ok).toBe(false);
     const notice = (await runtime.query("SELECT id,recovery_url_path FROM public.subscription_dunning_notifications WHERE case_id=$1 AND notification_kind='payment_recovery'", [f.row.caseId])).rows[0];
     const messageKey = `subscription-notice:dunning:${notice.id}`, path = resolve(state, '.context/captured-messages', sha(messageKey) + '.json');
     const bytes = await readFile(path, 'utf8');
@@ -861,22 +985,60 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     expect((await readFile(path, 'utf8')) === bytes).toBe(true);
     const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
     try {
-      const claimed = (await runtime.query('SELECT * FROM public.subscription_dunning_claim_batch(100,60,6)')).rows
-        .find(row => row.id === notice.id);
-      expect(Boolean(claimed)).toBe(true);
-      const notices = createLifecycleNoticeHost({ config, publicOrigin: base, withTransaction: transaction,
+      const status = async (kind: string) => (await runtime.query(`SELECT status FROM public.subscription_dunning_notifications
+        WHERE case_id=$1 AND recipient_kind='customer' AND notification_kind=$2`, [f.row.caseId, kind])).rows[0].status;
+      expect(await status('payment_failed')).toBe('queued');
+      expect(await status('payment_recovery')).toBe('queued');
+      const inbox = createInMemoryEmailTransport();
+      const email = createStoreEmailDelivery({ receipts, env: { OPENLUP_EMAIL_MODE: 'test',
+        OPENLUP_EMAIL_FROM: 'sender@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic', OPENLUP_EMAIL_TEST_RECIPIENT: f.email },
+        createTransport: policy => createGuardedEmailTransport({ policy, providerKind: 'synthetic', send: message => inbox.send(message) }) });
+      const host = (publicOrigin: string) => createLifecycleNoticeHost({ config, email, publicOrigin, withTransaction: transaction,
         capture: createPrivateCapture(resolve(state, '.context/captured-messages')), receipts });
-      const command = { ...await notices.bind({ id: notice.id, messageKey, source: 'dunning',
-        subscriptionId: f.subscriptionId, clientId, kind: 'payment_recovery',
-        templateSlug: 'subscription-payment-recovery', payload: {}, recoveryUrlPath: notice.recovery_url_path },
-      { email: f.email, firstName: null, country: null }), idempotencyKey: messageKey };
-      const tokenBefore = (await runtime.query('SELECT id,revoked_at,xmin::text FROM public.commerce_checkout_recovery_tokens WHERE token_hash=$1', [sha(original.token)])).rows;
-      expect((await notices.delivery.send(command)).state).toBe('accepted');
-      outputs.push(JSON.stringify(command), JSON.stringify(await notices.delivery.readReceipt(messageKey)));
+      const run = (interrupt = false) => {
+        const notices = host(base);
+        return subscriptions.createPostgresLifecycleMessages({ ...notices, reconcileChanges: true,
+          async withSession(work) { const db = await runtime.connect(); try { return await work(db); } finally { db.release(); } },
+          async bind(row, recipient) {
+            if (row.id === notice.id) {
+              await expect(host('https://other.example.test').bind(row, recipient)).rejects.toThrow('starter_notice_identity_unavailable');
+              await rm(path);
+              await expect(notices.bind(row, recipient)).rejects.toThrow('starter_notice_identity_unavailable');
+              await writeFile(path, bytes, { mode: 0o600 });
+            }
+            return notices.bind(row, recipient);
+          },
+          delivery: { ...notices.delivery, async send(command) {
+            const result = await notices.delivery.send(command);
+            if (interrupt && command.idempotencyKey === messageKey) {
+              outputs.push(JSON.stringify(command));
+              throw new Error('interrupted after acceptance');
+            }
+            return result;
+          } },
+        }).run(1);
+      };
+      const repairs = () => inbox.sent.filter(message => message.text?.includes('token='));
+      await run();
+      expect(await status('payment_failed')).toBe('skipped');
+      expect(await status('payment_recovery')).toBe('queued');
+      expect(repairs().length).toBe(0);
+      await run(true);
+      expect(await status('payment_recovery')).toBe('sending');
+      expect(repairs().length).toBe(1);
+      expect(repairs()[0]!.text === original.body).toBe(true);
+      const receipt = await receipts.readReceipt(messageKey);
+      expect(receipt?.state).toBe('accepted');
+      expect(receipt?.deliveryReference).toBe((await email.read(messageKey))?.deliveryReference);
+      outputs.push(JSON.stringify(receipt));
+      await owner.query("UPDATE public.subscription_dunning_notifications SET lease_expires_at=now()-interval '1 second' WHERE id=$1", [notice.id]);
+      expect((await run()).replayed).toBe(1);
+      expect(await status('payment_recovery')).toBe('sent');
+      expect(repairs().length).toBe(1);
       expect((await readFile(path, 'utf8')) === bytes).toBe(true);
-      expect((await runtime.query('SELECT id,revoked_at,xmin::text FROM public.commerce_checkout_recovery_tokens WHERE token_hash=$1', [sha(original.token)])).rows).toEqual(tokenBefore);
+      expect(await digest()).toBe(before);
       await rm(path);
-      await expect(notices.delivery.send(command)).rejects.toThrow('starter_notice_identity_unavailable');
+      await expect(host(base).delivery.readReceipt(messageKey)).rejects.toThrow('starter_notice_identity_unavailable');
       await writeFile(path, bytes, { mode: 0o600 });
     } finally { await receipts.close(); }
     await rm(path);

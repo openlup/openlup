@@ -3,9 +3,9 @@ import { describeRequest, supportResult, type SupportCursor, type SupportRequest
 import { renewalDateTarget } from '../../shared/account-client.ts';
 import { callAdminOp } from './api.ts';
 
-export function SupportRequests({ pl, onUnauthorized, busy, setBusy, refreshPrivacy }: {
+export function SupportRequests({ pl, onUnauthorized, busy, setBusy, refreshPrivacy, dateFor }: {
   pl: boolean; onUnauthorized: () => void; busy: boolean;
-  setBusy: (busy: boolean) => void; refreshPrivacy: () => Promise<void>;
+  setBusy: (busy: boolean) => void; refreshPrivacy?: () => Promise<void>; dateFor?: string;
 }) {
   const [rows, setRows] = useState<SupportRequest[]>([]);
   const [next, setNext] = useState<SupportCursor | null>(null);
@@ -17,16 +17,17 @@ export function SupportRequests({ pl, onUnauthorized, busy, setBusy, refreshPriv
     const controller = current.current = new AbortController();
     setBusy(true);
     setError(null);
-    const response = await callAdminOp('operator.support', after ? { action, after } : { action, requestId, suggestedAt }, { signal: controller.signal });
+    const response = await callAdminOp('operator.support', { action, after, requestId, suggestedAt, dateFor }, { signal: controller.signal });
     if (controller.signal.aborted) return;
     // A lost decision reply can still mean the outstanding list changed.
-    if (!initial && !after && (response.ok || response.code !== 'operator_required')) await refreshPrivacy();
+    if (!initial && !after && (response.ok || response.code !== 'operator_required')) await refreshPrivacy?.();
     if (controller.signal.aborted) return;
     setBusy(false);
     if (!response.ok && response.code === 'operator_required') return onUnauthorized();
     const parsed = response.ok && supportResult.safeParse(response.value);
     // A failed next page keeps the rows already shown and the cursor for a retry.
-    if (!parsed || !parsed.success) {
+    if (!parsed || !parsed.success || (dateFor && parsed.data.requests.some(row =>
+      row.kind !== 'shipment' || row.topic !== 'date' || row.entityId !== dateFor))) {
       if (!response.ok && response.code === 'starter_shipment_review_unavailable') {
         setError(pl ? 'Przesyłka jest niedostępna. Sprawdź termin przed zapisaniem odmowy.' :
           'Shipment unavailable. Check the renewal date before recording a refusal.');
@@ -56,9 +57,11 @@ export function SupportRequests({ pl, onUnauthorized, busy, setBusy, refreshPriv
     h('h2', null, pl ? 'Zgłoszenia klientów' : 'Customer requests'),
     h('p', null, pl ? 'Sprawdź dane w systemie źródłowym. Zapisz decyzję po rozpatrzeniu. Nie zmienia to danych klienta.' :
       'Check the source records. Record the decision after review. This leaves customer data unchanged.'),
-    h('label', null, pl ? 'Numer zgłoszenia' : 'Request reference', h('input', { ref: search })),
+    !dateFor && h('label', null, pl ? 'Numer zgłoszenia' : 'Request reference', h('input', { ref: search })),
     h('button', { type: 'button', disabled: busy, onClick: () => void run('list', search.current?.value.trim() || undefined) },
-      pl ? 'Szukaj lub odśwież' : 'Find or refresh'),
+      dateFor ? (pl ? 'Odśwież prośby' : 'Refresh requests') : (pl ? 'Szukaj lub odśwież' : 'Find or refresh')),
+    dateFor && !busy && !error && !rows.length && h('p', { role: 'status' },
+      pl ? 'Brak próśb o zmianę terminu tej przesyłki.' : 'No date requests for this shipment.'),
     error ? h('p', { role: 'alert' }, error) : null,
     h('ul', null, rows.map(row => h('li', { key: row.requestId }, describeRequest(row, pl),
       row.kind === 'shipment' && row.status === 'pending' && h('p', null,

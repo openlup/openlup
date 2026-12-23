@@ -37,6 +37,7 @@ type WorkspaceMeta = OperationValue<'operator.workspaceMetadata'>;
 
 function initialTab(): AdminTabId {
   const query = new URLSearchParams(location.search);
+  if (query.has('renewal') || query.has('dunning')) return 'dunning';
   if (query.has('exceptions')) return 'exceptions';
   if (query.has('return') || query.has('returns')) return 'returns';
   return adminTarget('customer') ? 'customers' : 'orders';

@@ -37,6 +37,21 @@ rather than requiring any particular textual spelling of the clamp.
 Installed readers follow the
 [package-local lookup](../../packages/core/docs/guide/upgrade/database-migrations.md#find-the-current-function-definition).
 
+## PostgreSQL minor releases and row-type defaults
+
+Since 16.16 and 17.12, PostgreSQL refuses to add a column with a default or
+generated value, or to change a column's type, while a function's parameter
+default or `BEGIN ATOMIC` body uses that table's row type. A plain row-type
+argument is allowed. `public.catalog_order_line_sum_acceptance` has two such
+defaults on `commerce_orders`, so the
+[runner](../../packages/platform/src/migrations/postgresRunner.ts) moves them
+behind a temporary function while it applies the issued
+`20261129160026_commerce_orders_tax_columns.sql`, then restores the definition in
+the same transaction. A new forward that makes such a change to `commerce_orders`
+must do the same in its own SQL. Do not add row-type defaults to new functions.
+The [newest-minor witness](../../tests/postgres/newestPostgresMinor.test.ts)
+installs on the newest pinned minors; the weekly workflow runs it on the moving tags.
+
 ## Native outbox partial indexes and atomic label/address RPCs
 
 The [outbox active partial indexes forward](../../db/platform/migrations/20261124100000_outbox_active_partial_indexes.sql)
@@ -2017,7 +2032,7 @@ catalog test and these named files:
 `scripts/ci-test-scope.mjs`, `scripts/ci-image-pull.mjs`, `scripts/ci-image-mirror.mjs`,
 `scripts/disposable-docker.mjs`, `scripts/ci-vitest-duration-keys.ts`,
 `scripts/coverage-summary-protocol.ts`, `src/test/setup.ts`,
-`src/checkout/machine/commerceRequestCache.ts`, `config/ci-images.json`, `.npmrc`
+`src/checkout/machine/commerceRequestCache.ts`, `config/ci-images.json`, `config/vitest-unit-pure-exclude.json`, `.npmrc`
 and everything under `tests/setup/`. Code those files run, and deliberately evasive
 changes, are a review duty. Function bodies, data statements, statement kinds and
 object kinds beyond functions and relations stay on the whole-file hash and the
@@ -2634,6 +2649,14 @@ function has its own before/after pin; no table or capture/restore membership is
 added. The [fulfillment recipe](../../packages/core/docs/guide/how-to/build/fulfillment.md#bind-replacement-and-customer-alignment)
 owns host composition.
 
+`20261219231824_alignment_missing_parcel_exit.sql` replaces the delivery trigger
+function and renewal admission, with the same invoker rights and search path. A
+case without a shipment and with a known cycle number becomes `protected` when
+a parcel of its order arrives, inside the existing subscription lock. Unknown
+history, dunning and existing successor artifacts keep manual review. Admission
+now reads a settled case back when the order has no parcel. The service role can
+execute `subscription_delivery_alignment_resolve_case`.
+
 ## Native offer-policy inputs
 
 The native `20261122170000_offer_policy_readiness_inputs` unit supplies unbound
@@ -2676,13 +2699,54 @@ feature; the migration fragment describes the separate RLS-preserving twin.
 
 ### Recent native order protection
 
+First price, reprice and publication of a V2 price plan share the same
+store-wide readiness check. It includes orders created from 24 hours before
+the check through the check time, inclusive, in paid, fulfillment pending,
+fulfilled or refunded state. Changing the SKU, buyer or list does not isolate
+a write from shared pricing policy or promotion evidence. Price preview checks
+the proposed state without retaining it. A fresh price write or publication
+checks before and after the mutations in one transaction. Replaying a completed
+command returns its original receipt before fresh readiness. Publication
+without a V2 price plan skips this particular price-plan check.
+
+A partial provider refund can leave an order paid. A full refund can change
+its status to refunded. Both remain candidates. An accepted payment result
+alone proves neither the original checkout nor the remaining exposure.
+
 Price Setup and Publish can evaluate readiness with recent one-time orders and
-activated initial V2 acquisition subscription orders. Each needs a bound native
-draft and direct sandbox capture. The check includes undiscounted one-time
+verified initial V2 subscription orders. Each needs a bound native
+draft. Direct sandbox captures and the narrow provider path below can qualify. The check includes undiscounted one-time
 orders with free shipping. It evaluates shipping after non-shipping discounts.
 The governed server runtime is trusted by design because it already holds write
 authority over orders and evidence, and readiness checks the durable facts it
 produces to catch ungoverned or legacy writes, partial writes and later drift.
+
+For a tax-inclusive one-time V2 selection the starter verifies the signed
+quote and total before freezing the order. The quote context carries
+`selectionAcceptanceDigest`, the lowercase hexadecimal SHA-256 of the UTF-8
+output of `canonicalCatalogDraftJson(["selection-acceptance.v1", submit, selectionFacts])`.
+`submit` includes the full checkout scope and both digests. It excludes only
+`legacyReviewEvidence`, which the writer appends at commit. `selectionFacts`
+contains the keys present in the quote context among `purchaseSelection`,
+`bundleSelection` and `bundleAllocations`. An explicit null differs from an
+absent key.
+
+The price guard recomputes the digest and checks the frozen selection against
+the draft, receipt, creation event and order lines without reading current
+prices. An empty event payload requires a processed or discarded event with
+matching terminal compaction metadata and a finite ISO timestamp.
+Earlier unbound V2 orders stay unverified through the same window.
+
+A tax-inclusive one-time order without a selection can carry one reviewed
+discount code. The starter then freezes `promotionAcceptanceDigest`, using the
+same encoding with `["promotion-acceptance.v1", submit, context]` before adding
+the digest to the quote context. The
+[discount code guard](../../db/platform/migrations/20261219231823_promotion_review_guard.sql)
+recomputes it. The order must have one `order_total` discount with the reviewed
+code. The creation event and compaction checks above apply, and the claim must
+be redeemed for the same definition and amount. Without this digest, a one-time
+order without a selection still requires a null acceptance digest. A code order
+that was created before the host upgrade stays unverified for the same window.
 
 For subscription acquisition, the quote must carry the acquisition capability
 and standalone V2 terms. The submit has a non-null 64-hex
@@ -2693,6 +2757,69 @@ receive a refusal. An intervening promotion definition or activity change that
 was reverted leaves no history for the check to inspect. A repaired activation
 qualifies when it links to the paid cycle and records the settlement time.
 
+For a plain tax-inclusive initial subscription without a promotion, the
+starter checks the expected total and rendered disclosure. There is no
+promotion token or claim. The starter freezes `subscriptionAcceptanceDigest`
+using the same encoding as above with
+`["subscription-acceptance.v1", submit, context]` before adding the digest
+to the quote context. The same creation event and compaction checks apply.
+
+The guard matches the schedule and legal revisions, disclosure text and
+acceptance time to the buyer's saved gross consent. It checks the paid cycle
+and activation against the settled payment, including its original reference.
+The registered authorization, time, payer, method and evidence must match the
+captured sandbox attempt. The guard compares the completed renewal attachment
+with the original cadence, currency, shipping and ordered lines. The purchase
+must have no acquisition reference. Each order stands on its own evidence,
+even when the buyer already has a subscription. No current customer count or
+editable renewal price is used to infer acceptance.
+
+For a simple gross one-time payment the guard can also use the installation
+owner's qualified test account and a signed provider event. It requires the
+payment clock reader's authoritative result, the local order and buyer on the
+prepared attempt, the same provider handle and money, a single settled truth
+and the matching applied result receipt. The existing frozen quote, item and
+promotion checks run first. This path excludes scoped selections, subscriptions,
+live payments, a second attempt, competing events and outstanding refund evidence.
+Any reconciliation evidence on the settled truth or provider run linked by
+intent, attempt or provider payment handle also blocks the change. Even a
+successful read can report different money without changing the settled truth.
+Replaying the same event and result is safe.
+Inspect the original payment and reconcile missing or conflicting evidence
+through the payment owner before trying a new price. Never change account
+qualification to work around an unresolved payment.
+
+[Returned value](../../db/platform/migrations/20261219231822_refund_price_guard.sql)
+has a separate proof for an existing single-item gross test capture with
+frozen V2 positions. Trace each refund from its request through the signed
+event and transition to its item or shipping position and the remaining
+balance. A signed `full-reversal` qualifies only when its reason is `refund`
+and one settled request covers the entire original charge, including delivery.
+A return decision alone cannot reduce the balance. For missing
+positions, a dispute or an unsettled reversal, ask the payments operator to
+reconcile the original requests and provider events before reviewing prices
+again. Never issue another refund to clear a price check. This read does
+not enable new external V2 checkout.
+
+A sandbox renewal can pass with the original gross agreement and a
+`native.purchase-renewal.v2` snapshot. The guard checks the activation,
+registered authorization, frozen lines and shipping, paid cycle, settlement
+and subscription receipt against one operation. Both the sandbox observation
+and the terminal success must name its acknowledged attempt. A sibling with
+the same amount cannot supply that evidence. Edited templates, acquisition
+discounts and net renewals remain outside this proof. See the
+[renewal guard](../../db/platform/migrations/20261219231820_renewal_price_guard.sql)
+and its [sibling test](../../tests/postgres/neutralStoreRenewal.test.ts).
+
+For a [recovered renewal](../../db/platform/migrations/20261219231821_recovered_price_guard.sql),
+the original attempt must still show a refusal. A single retry must prove
+the same debt, authorized method, applied payment and paid cycle. The stored
+preparation must replay the same snapshot and request. Any reconciliation
+evidence on the capture blocks this proof, even if it stays settled. A recovery
+link, an expired checkout or replacement lineage alone cannot prove payment.
+Keep the refusal if discounted positions cannot be verified. See the
+[recreation tests](../../tests/postgres/checkoutRecoveryRecreation.test.ts).
+
 An unsupported stored policy pair still raises
 `catalog_price_setup_native_order_policy_pair_unverified` first. An
 incomplete order with a claim raises
@@ -2702,10 +2829,10 @@ unambiguous acquisition schedule whose source definition is unchanged, then
 recheck. Other incomplete V2 orders raise
 `catalog_price_setup_native_order_guard_unverified`. Remaining incomplete
 orders raise `catalog_price_setup_native_order_admission_unverified`. Recheck
-after unresolved orders age past the inclusive 24-hour window. Provider
-captures, renewals, recovery replacements, unbound drafts, subscription orders
-without acquisition terms, legacy-pair subscriptions and refunded orders keep
-their hard refusals during that window.
+after unresolved orders age past the inclusive 24-hour window. Unqualified provider
+captures, unverified renewals, recovery replacements, unbound drafts, subscriptions without
+either form of proof, legacy-pair subscriptions and refunds without the
+required proof still block price changes during that window.
 
 Once the recent orders pass, the read verdict can expose
 `first_subscription_mirror_not_ready`, `first_subscription_pair_invalid`,

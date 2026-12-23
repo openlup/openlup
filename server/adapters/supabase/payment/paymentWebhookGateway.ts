@@ -202,7 +202,7 @@ export function createSubscriptionWebhookDunningAfterProcessedViaGateway(
           const error = result.error;
           throw error instanceof Error
             ? error
-            : new Error(`subscription_webhook_dunning_failed: ${String(error.message ?? error.code ?? "unknown")}`);
+            : new Error(`subscription_webhook_dunning_failed: ${String(error.message ?? error.code ?? "unknown")}`, { cause: error });
         }
       }),
     });
@@ -279,7 +279,7 @@ async function maybeSingle(builder: {
   maybeSingle(): PromiseLike<{ data: unknown; error: unknown | null }>;
 }): Promise<Record<string, unknown> | null> {
   const { data, error } = await builder.maybeSingle();
-  if (error) throw error instanceof Error ? error : new Error("tpay_webhook_lookup_failed");
+  if (error) throw error instanceof Error ? error : new Error("tpay_webhook_lookup_failed", { cause: error });
   return data && typeof data === "object" ? data as Record<string, unknown> : null;
 }
 

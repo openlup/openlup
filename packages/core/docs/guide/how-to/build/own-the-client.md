@@ -135,6 +135,19 @@ and mode, the editor combines their quantities. In host code, build links with
 Pass the same version 2 selection through quote review and checkout.
 Verify each line and the renewal terms again when the selection changes.
 
+If the source starter requires [automatic delivery alignment](customize-the-starter.md#require-automatic-delivery-alignment-for-new-purchases),
+wait for the sale products from `storefront.catalogue` or the server-rendered
+page. Keep the configured products for account and order history. An empty
+sale list is valid. On failure, withhold new purchase controls and let the
+buyer remove items or resume a pending payment.
+
+Use `saleBundleCards(config, products)` for listings and pass the same products
+as the fifth argument to `lineActions(config, cart, line, product, products)`.
+Show only the returned options. A stale selection needs an explicit choice
+before conversion. Hide its delivery interval and alternate add button.
+Use `cartModes` for single-mode drafts and the configurator. Test a saved
+bundle with alignment turned off and again after restoring it.
+
 ### Offer separate renewal intervals
 
 When `offer.independentRenewals` is enabled alongside

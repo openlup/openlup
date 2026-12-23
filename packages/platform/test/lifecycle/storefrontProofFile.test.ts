@@ -13,7 +13,7 @@ function completeProofFile(): StorefrontProofFile {
     },
     autoProgress: ["continue_payment"],
     changedPayloadPolicy: "update_in_place",
-    buyer: { first_name: "Ada", city: "Example City" },
+    buyer: { first_name: "Ada", city: "Example City", address_region: "NY" },
     recheck: "npm run proof -- --scenario {scenario}",
     adapterModule: "proof/storefront-adapter.ts",
     host: { anything: [1] },
@@ -125,7 +125,7 @@ describe("parseStorefrontProofFile", () => {
       ["widths.0", 0], ["widths.0", 1.5], ["widths.0", -390],
       ["changedPayloadPolicy", "Refuse Changed"], ["changedPayloadPolicy", ""],
       ["autoProgress.0", "Continue Payment"], ["recheck", ""],
-      ["routes.surfaces.Cart", "/cart"], ["buyer.city", 1], ["host", []],
+      ["routes.surfaces.Cart", "/cart"], ["buyer.city", 1], ["buyer.address_region", 1], ["host", []],
     ];
     for (const [path, value] of refused) {
       const proofFile = completeProofFile() as unknown as Record<string, unknown>;
@@ -166,7 +166,8 @@ describe("storefrontProofFileJsonSchema", () => {
     for (const path of ["/", "/a", "//a", "a", "/a?b", "/a#b", "/a\\b"]) {
       values.push({ ...base, routes: { surfaces: { cart: path } } }, { ...base, routes: { selectionEntry: { one_time: path } } });
     }
-    values.push({ ...base, buyer: { email: "x@example.test" } }, { ...base, buyer: { phone: 1 } }, { ...base, changedPayloadPolicy: "Refuse" });
+    values.push({ ...base, buyer: { email: "x@example.test" } }, { ...base, buyer: { phone: 1 } },
+      { ...base, buyer: { address_region: 1 } }, { ...base, changedPayloadPolicy: "Refuse" });
     const disagreements: string[] = [];
     for (const value of values) {
       const text = typeof value === "string" ? value : JSON.stringify(value);

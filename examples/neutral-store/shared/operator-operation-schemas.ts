@@ -126,7 +126,8 @@ export const returnApproveInput = returnRejectInput.extend({ refundMode: z.enum(
 export const returnResult = returnLifecycleResult.extend({ status: z.enum(['requested', 'approved', 'rejected']) });
 export const paymentLinkInput = z.strictObject({ orderRef: guid, delivery: z.unknown(), locale });
 export const paymentLinkResult = adminCommerceOrderPaymentLinkResponseSchema.extend({ orderRef: guid });
-export const recoveryInput = z.strictObject({ customerRef: uuid, caseRef: uuid, locale: text });
+export const recoveryInput = z.strictObject({ customerRef: uuid, caseRef: uuid, locale: text,
+  renewal: z.strictObject({ operationId: uuid, subscriptionId: uuid, orderId: uuid, expectedAttempt: count }).optional() });
 export const recoveryResult = z.object({ state: z.literal('queued') });
 
 export function paymentLinkWire(input: Record<string, unknown>) {
@@ -340,6 +341,7 @@ export const recoveryPage = z.strictObject({
   pageTotals: z.array(recoveryAmount.extend({ count, oldestAgeSeconds: minor.nullable() })).max(100),
 });
 export const dunningListInput = z.strictObject({
+  supportFor: uuid.optional(),
   includeRecovery: z.boolean().optional(),
   includePayment: z.boolean().optional(),
   page: z.coerce.number().int().min(1).default(1),
@@ -357,6 +359,7 @@ export const dunningListResult = z.strictObject({
     attemptCount: minor.nullable(),
     automaticRetryLimit: count.optional(),
     retryEligible: z.boolean(),
+    support: z.strictObject({ caseRef: uuid, customerRef: uuid, link: z.enum(['eligible', 'existing', 'review']) }).optional(),
     originalPayment: z.strictObject({ orderId: uuid, amountMinor: minor, currency: bounded(3) }).optional(),
     updatedAt: date,
   })),
@@ -461,12 +464,14 @@ export const returnsListResult = z.strictObject({
   page: count,
   pageSize: count,
 });
-export const returnInspectInput = z.strictObject({ returnRef: guid, locale });
+export const returnInspectInput = z.strictObject({ returnRef: guid, includeReceiptAndHandoff: z.boolean().optional(), locale });
 const disposition = z.enum(['quarantine', 'write_off', 'restock']);
+const receivedCondition = z.enum(['intact', 'opened', 'damaged']);
 export const returnInspectResult = returnContents.extend({
   review: z.strictObject({
     mode: z.enum(['full', 'partial', 'none']).nullable(),
     approvedBy: guid.nullable(),
+    receivedCondition: receivedCondition.nullish(),
     positions: z.array(z.strictObject({
       orderItemId: guid, sourceOrdinal: count, paidQuantity: count, lineKey: nullableText, box: nullableText,
       stock: z.strictObject({ disposition, movement: z.enum(['confirmed', 'pending', 'unknown']) }).nullable(),
@@ -474,7 +479,7 @@ export const returnInspectResult = returnContents.extend({
     refunds: orderRefunds,
     balance: refundBalance.nullable(),
     decision: z.enum(['none', 'awaiting_receipt', 'request_remaining', 'review', 'settled']),
-    finance: z.strictObject({ reference: bounded(70), ownerId: guid.nullable(), dueAt: date.nullable() }).nullable(),
+    finance: z.strictObject({ reference: bounded(70), ownerId: guid.nullable(), proposedId: guid.nullish(), dueAt: date.nullable() }).nullable(),
   }).optional(),
   returnRequestId: uuid,
   orderId: uuid,
@@ -489,7 +494,7 @@ export const returnInspectResult = returnContents.extend({
 });
 export const returnRecordReceiptInput = z.strictObject({
   returnRef: guid,
-  receivedCondition: z.enum(['intact', 'opened', 'damaged']),
+  receivedCondition,
   lines: z.array(returnedLine).min(1).refine(lines => new Set(lines.map(line => line.orderItemId.toLowerCase())).size === lines.length),
   locale,
 });
@@ -644,19 +649,22 @@ const assignment = z.discriminatedUnion('status', [
     })).max(10),
   }),
 ]);
-const exceptionCursor = z.strictObject({ dueAt: date, reference: bounded(70) });
+const exceptionPosition = z.strictObject({ dueAt: date, reference: bounded(70) });
+// Without readable ownership the queue sorts by the source target. Such a cursor says so.
+const exceptionCursor = exceptionPosition.extend({ order: z.literal('source').optional() });
 export const exceptionsInput = z.strictObject({
   scope: z.strictObject({ kind: z.enum(['order', 'customer', 'subscription']), id: guid }).optional(),
+  reference: z.templateLiteral(['refund:', guid]).optional(),
   after: exceptionCursor.optional(),
   dueThrough: date.optional(),
   limit: count.max(50).optional(),
-});
+}).refine(value => value.reference === undefined || value.scope?.kind === 'order');
 export const exceptionsResult = z.strictObject({
   staff: z.strictObject({
     actorId: guid, leadId: guid, supervisorId: guid,
     members: z.array(z.strictObject({ principalId: guid, email: text })).max(200),
   }).optional(),
-  items: z.array(exceptionCursor.extend({
+  items: z.array(exceptionPosition.extend({
     evidenceAt: date,
     kind: z.enum(['payment', 'net_review', 'activation', 'delivery', 'stock', 'hold', 'refund', 'document']),
     orderId: guid.nullable(), customerId: guid.nullable(), subscriptionId: guid.nullable(),

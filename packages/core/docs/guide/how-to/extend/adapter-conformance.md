@@ -7,7 +7,7 @@ Its re-export from `@openlup/platform/communications/testing` is for tests only.
 
 ## Run the example
 
-Save the complete [offline Node example](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/docs/platform/communications-conformance.mjs)
+Save the complete [offline Node example](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/docs/platform/communications-conformance.mjs)
 as `communications-conformance.mjs` in your application root. The application
 must have `@openlup/platform` installed with that exported helper. Run:
 

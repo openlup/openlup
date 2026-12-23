@@ -6,7 +6,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createPostgresLifecycleMessages, type NativeLifecycleMessagesOptions, type NativeLifecycleNotice } from "@openlup/platform/subscriptions";
 import { createPostgresOperatorAuthority } from "@openlup/platform/account-support";
 import { createPostgresProviderPaymentControlPort } from "@openlup/platform/payments";
-import { createPostgresTransactionalDeliveryStore, createTransactionalDelivery } from "@openlup/platform/communications";
+import { createStoreEmailDelivery } from "../../examples/neutral-store/host/email-delivery.ts";
+import { createGuardedEmailTransport, createInMemoryEmailTransport, createPostgresTransactionalDeliveryStore, createTransactionalDelivery } from "@openlup/platform/communications";
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
 import { qualifiedPostgresStartupOptions, type QualifiedPostgresInstallation } from "../../server/adapters/postgres/qualifiedInstall.js";
 import { closePostgres, runPostgresContainer, waitForPostgresTcpReady, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, type PostgresContainer } from "../helpers/postgresContainer.js";
@@ -104,11 +105,13 @@ async function protectedRows() {
 }
 function binding(zone: string, delivery: Delivery, extra: {
   bind?: NativeLifecycleMessagesOptions["bind"]; query?: QueryHook;
+  isObsoleteCapture?: NativeLifecycleMessagesOptions["isObsoleteCapture"];
   dispatch?: NativeLifecycleMessagesOptions["dispatch"]; recovered?: NativeLifecycleMessagesOptions["recovered"];
   bindOperator?: NativeLifecycleMessagesOptions["bindOperator"];
 } = {}) {
   return createPostgresLifecycleMessages({
     delivery, dispatch: extra.dispatch, recovered: extra.recovered, bindOperator: extra.bindOperator,
+    isObsoleteCapture: extra.isObsoleteCapture,
     bind: extra.bind ?? (async value => ({ recipientReference: `client:${value.clientId}`, templateReference: value.templateSlug })),
     async withSession(work) {
       const db = await runtime.connect();
@@ -388,6 +391,101 @@ it("withdraws the original exhaustion alert when the replacement fails on the sa
   expect(bound).not.toContain(first.notificationId);
   expect(await notice(first.notificationId)).toMatchObject({ status: "skipped" });
 });
+
+it.each(["replay", "replay expired", "lost reply", "paid", "changed address", "revoked link", "consent", "wrong mailbox", "disconnected", "exhausted", "manual", "manual after claim"])(
+  "guards renewal mailbox delivery after claiming the send · %s", async scenario => {
+    const f = await sandboxRenewal(admin), original = await prepareOriginal(admin, f);
+    await call(runtime, "subscription_retry_apply_failure", [f.operation, randomUUID(), decline(0, new Date().toISOString()),
+      ...(["exhausted", "replay expired"].includes(scenario) ? [{ backoffHours: [] }] : [])]);
+    const opened = await call(runtime, "subscription_retry_open_case", [f.operation, "failed", "/repair"]);
+    const key = `subscription-notice:dunning:${opened.notificationId}`;
+    const makeManual = async () => {
+      await admin.query(`UPDATE public.subscription_retry_obligations SET cycle_snapshot=jsonb_set(cycle_snapshot,
+        '{pricingSnapshot}',coalesce(cycle_snapshot->'pricingSnapshot','{}')||'{"pricingMode":"net_fixed"}')
+        WHERE renewal_operation_id=$1`, [f.operation]);
+    };
+    if (scenario === "manual") await makeManual();
+    const directory = `.context/scratch/v/mail-${randomUUID()}`;
+    const store = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+    const recipient = `${f.client}@example.invalid`;
+    const inbox = createInMemoryEmailTransport();
+    const env = { OPENLUP_EMAIL_MODE: "test", OPENLUP_EMAIL_FROM: "sender@example.test", OPENLUP_EMAIL_API_KEY: "synthetic",
+      OPENLUP_EMAIL_TEST_RECIPIENT: scenario === "wrong mailbox" ? "other@example.test" : recipient };
+    let claims = 0;
+    const settle = async () => (await capture(f, original.settlementIntentId))();
+    const email = createStoreEmailDelivery({ env, receipts: { ...store, async recordFailed(input) {
+      const result = await store.recordFailed(input);
+      if (input.errorCode === "email_delivery_unknown" && ++claims === 1) {
+        if (scenario === "paid") await settle();
+        if (scenario === "manual after claim") await makeManual();
+        if (scenario === "changed address") await admin.query("UPDATE public.clients SET email=$2 WHERE id=$1", [f.client, "changed@example.invalid"]);
+        if (scenario === "consent") await admin.query(`INSERT INTO public.communication_recipient_consents
+          (recipient_fingerprint,purpose,state) VALUES($1,'subscription_dunning','denied')`, [createHash("sha256").update(recipient).digest("hex")]);
+        if (scenario === "revoked link") await admin.query("UPDATE public.commerce_checkout_recovery_tokens SET revoked_at=now() WHERE order_id=$1", [original.orderId]);
+      }
+      return result;
+    } }, createTransport: policy => scenario === "disconnected" ? null : createGuardedEmailTransport({
+      policy, providerKind: "synthetic", async send(message) {
+        const result = await inbox.send(message);
+        if (scenario === "lost reply") throw new Error("no reply");
+        return result;
+      },
+    }) });
+    const attempt = (interrupt = false, channel = email) => createLifecycleNoticeHost({ config: context.config, publicOrigin: "http://localhost:4319",
+      email: channel, capture: createPrivateCapture(directory), receipts: { ...store, async recordAccepted(input) {
+        if (interrupt && input.idempotencyKey === key) throw new Error("interrupted");
+        return store.recordAccepted(input);
+      } }, async withTransaction(work) {
+        const db = await runtime.connect();
+        try { await db.query("BEGIN"); const result = await work(db); await db.query("COMMIT"); return result; }
+        catch (error) { await db.query("ROLLBACK"); throw error; }
+        finally { db.release(); }
+      },
+    });
+    const run = (host = attempt()) => binding("UTC", host.delivery, host).run();
+    try {
+      const interrupted = scenario.startsWith("replay");
+      await run(attempt(interrupted));
+      const expected = interrupted || scenario === "lost reply" || scenario === "exhausted";
+      expect(inbox.sent.length).toBe(expected ? 1 : 0);
+      expect(claims).toBe(["wrong mailbox", "disconnected", "manual"].includes(scenario) ? 0 : 1);
+      if (scenario.startsWith("manual")) {
+        expect((await runtime.query(`SELECT public.subscription_retry_decision(id,now())->>'route' AS route
+          FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1`, [f.operation])).rows[0].route).toBe("manual");
+        expect((await email.read(key))?.state).toBe(scenario === "manual" ? undefined : "refused");
+      }
+      if (scenario === "manual") {
+        expect((await notice(opened.notificationId)).status).toBe("skipped");
+        expect((await runtime.query("SELECT id FROM public.commerce_checkout_recovery_tokens WHERE order_id=$1", [original.orderId])).rows).toHaveLength(0);
+      }
+      if (expected) expect(inbox.sent[0]!.text?.includes("token=")).toBe(true);
+      if (interrupted) {
+        expect(await store.readReceipt(key)).toBeNull();
+        expect((await email.read(key))?.state).toBe("accepted");
+        await settle();
+        const changed = createStoreEmailDelivery({ receipts: store, env: { ...env, OPENLUP_EMAIL_FROM: "other@example.test" },
+          createTransport: policy => createGuardedEmailTransport({ policy, providerKind: "synthetic", send: message => inbox.send(message) }) });
+        await expect(attempt(false, changed).delivery.readReceipt(key)).rejects.toThrow("starter_notice_identity_unavailable");
+        expect(await store.readReceipt(key)).toBeNull();
+        // Settlement withdraws an in-flight payment_failed. A receipt read still
+        // repairs the missing acknowledgement without reopening that notice.
+        if (scenario === "replay") expect((await attempt().delivery.readReceipt(key))?.state).toBe("accepted");
+      }
+      await admin.query("UPDATE public.subscription_dunning_notifications SET lease_expires_at=now()-interval '1 second' WHERE id=$1 AND status='sending'", [opened.notificationId]);
+      await run();
+      if (scenario === "paid" || interrupted) {
+        const recovered = inbox.sent.filter(message => !message.text?.includes("token="));
+        expect(recovered.length).toBe(1);
+      }
+      expect(inbox.sent.filter(message => message.text?.includes("token=")).length).toBe(expected ? 1 : 0);
+      if (scenario === "lost reply") expect((await email.read(key))?.state).toBe("unknown");
+      if (interrupted || scenario === "exhausted") {
+        expect((await notice(opened.notificationId)).status).toBe(scenario === "replay" ? "skipped" : "sent");
+        expect((await store.readReceipt(key))?.deliveryReference).toBe((await email.read(key))?.deliveryReference);
+      } else expect((await store.readReceipt(key))?.state).not.toBe("accepted");
+    } finally { await store.close(); await rm(directory, { recursive: true, force: true }); }
+  },
+);
 
 it("refuses a saved retry promise on lease reclaim if the method has become unavailable", async () => {
   const f = await sandboxRenewal(admin);

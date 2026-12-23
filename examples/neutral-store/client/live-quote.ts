@@ -30,7 +30,7 @@ export function nativeUnitPrice(context: PageContext, product: Product): HTMLEle
   const published = context.catalogueProducts.find(item => item.sku === product.sku && item.minQuantity !== undefined);
   const saved = context.getCart();
   const cartMode = saved.schemaVersion === 2 ? 'one_time' : saved.mode;
-  const mode = published && !product.permittedPurchaseModes.includes(cartMode) ? product.permittedPurchaseModes[0]! : cartMode;
+  const mode = !product.permittedPurchaseModes.includes(cartMode) ? product.permittedPurchaseModes[0]! : cartMode;
   if (published && ['home', 'catalog'].includes(context.route.key)) {
     target.textContent = context.money(published.unitPrice.amountMinor);
     return target;

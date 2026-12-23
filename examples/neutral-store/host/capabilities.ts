@@ -6,6 +6,7 @@ import type { StoreConfig } from '../shared/config.ts';
 
 type Versions = { core: string; platform: string; outbox: string };
 const offer = await import('../shared/offer.ts').catch(() => undefined);
+const capabilities = await import('./offer-capabilities.ts').catch(() => undefined);
 const cart = await import('../shared/cart-draft.ts').catch(() => undefined);
 
 function version(name: keyof Versions) {
@@ -17,10 +18,10 @@ function version(name: keyof Versions) {
 }
 
 /** Local declarations only. Never infer runtime access or checkout authorization. */
-export function profileCapabilities(config: StoreConfig, versions: Versions, timeline: boolean) {
+export function profileCapabilities(config: StoreConfig, versions: Versions, timeline: boolean, proposal?: unknown) {
   if (!/^\d+\.\d+\.\d+$/.test(versions.platform) ||
     versions.core !== versions.platform || versions.outbox !== versions.platform) throw new Error('starter_package_mismatch');
-  if (!offer || !cart) throw new Error('starter_offer_unavailable');
+  if (!offer || !cart || !capabilities) throw new Error('starter_offer_unavailable');
   const { taxBasis = 'tax_inclusive' } = config.purchase;
   if ((taxBasis !== 'tax_inclusive' && taxBasis !== 'tax_exclusive') ||
     (config.offer.purchaseSelectionVersion !== undefined && config.offer.purchaseSelectionVersion !== 2) ||
@@ -69,6 +70,7 @@ export function profileCapabilities(config: StoreConfig, versions: Versions, tim
     packages: { versions, stockWaitTimeline: timeline ? 'observed' : 'missing' },
     renewalStock: { operation: 'operator.catalogStockList', access: 'operator', runtime: 'unknown',
       recheck: 'Open Settings as an operator. Check waiting.protectionDays, the last SKU sync and the waiting cycle before acting.' },
+    operations: capabilities.offerCapabilities(config, proposal),
     declaredOffer, taxBasis, acquisition: config.quote.acquisition.enabled,
     bundles: {
       configured: config.offer.bundleOffers?.length ?? 0,
@@ -99,7 +101,12 @@ if (import.meta.main) {
   const [id, format, ...extra] = process.argv.slice(2);
   let code = 'expected_profile_and_json';
   try {
-    if (!id || format !== '--json' || extra.length) throw new Error(code);
+    if (!id || format !== '--json' || extra.length > 1 || (extra.length && extra[0] !== '--proposal')) throw new Error(code);
+    let proposal: unknown;
+    if (extra.length) {
+      code = 'invalid_offer_proposal';
+      proposal = JSON.parse(readFileSync(0, 'utf8'));
+    }
     code = 'verify_installed_packages';
     const versions = { core: version('core'), outbox: version('outbox'), platform: version('platform') };
     const subscriptions = await import('@openlup/platform/subscriptions');
@@ -109,12 +116,12 @@ if (import.meta.main) {
     const config = selectConfiguration(id);
     assertConfig(config);
     code = 'verify_profile_and_packages';
-    console.log(JSON.stringify(profileCapabilities(config, versions, typeof Reflect.get(subscriptions, 'stockWaitTimeline') === 'function')));
+    console.log(JSON.stringify(profileCapabilities(config, versions, typeof Reflect.get(subscriptions, 'stockWaitTimeline') === 'function', proposal)));
   } catch (error) {
     const failure = error instanceof Error && 'code' in error && error.code === 'starter_client_declaration_invalid'
       && 'observed' in error && 'fix' in error && 'recheck' in error
       ? { code: error.code, file: proofPath, observed: error.observed, fix: error.fix, recheck: error.recheck }
-      : { code };
+      : { code: error instanceof Error && error.message === 'invalid_offer_proposal' ? error.message : code };
     console.log(JSON.stringify({ schemaVersion: 1, scope: 'unavailable', ...failure }));
     process.exitCode = 1;
   }

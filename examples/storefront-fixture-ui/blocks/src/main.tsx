@@ -43,12 +43,16 @@ const cleanPath = (path = location.pathname) => (path.length > 1 ? path.replace(
 void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
   const sandbox = sandboxPayments === true;
   // A direct cart, builder or checkout visit has no server-rendered catalogue.
-  // Only an explicitly unbound store uses its configured products.
+  // Only an explicitly unbound store without alignment requirements uses configured products.
   let catalogue = initialSsr;
-  let loadingCatalogue = false;
-  const offersBySku = initialSsr?.offersBySku;
+  let navigation = 0;
+  const required = config.purchase.deliveryAlignment;
+  // The catalogue action omits offer prices and intervals. Use a fresh SSR
+  // document for product links and history traversal when alignment is required.
+  const productDocument = required && resolveRoute(cleanPath(), config.market).key === 'product';
   const knownOwned = (path: string) => {
     const route = resolveRoute(path, config.market);
+    if (productDocument || (required && route.key === 'product')) return false;
     if (['home', 'catalog', 'product', 'account', 'auth', 'callback', 'repair', 'returns', 'terms'].includes(route.key)) return true;
     return config.market.locales.some(item =>
       path === routes.cart[item] || path === routes.builder[item] || path === routes.completion[item]
@@ -64,46 +68,52 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
     }
     root.render(node);
   };
-  const render = (canHydrate: boolean) => {
+  const render = async (canHydrate: boolean) => {
+    const entry = ++navigation;
     const path = cleanPath();
     const route = resolveRoute(path, config.market);
     const locale = config.market.locales.find(item =>
       path === routes.cart[item] || path === routes.builder[item] || path === routes.completion[item]
       || path === routes.checkout[item] || path === `${routes.checkout[item]}/status`) ?? route.locale;
     document.documentElement.lang = locale;
+    // Refresh prices on each list visit and eligibility on every opted-in shopping visit.
+    if (!canHydrate && (required || route.key === 'home' || route.key === 'catalog')) catalogue = null;
+    const header = <StoreHeader config={config} locale={locale} />;
+    const pl = isPolish(locale);
     if (!catalogue?.catalogueProducts && ['home', 'catalog', 'product', 'cart', 'builder', 'checkout'].includes(route.key)) {
-      if (!loadingCatalogue) {
-        loadingCatalogue = true;
-        void storefrontCatalogue().then(result => {
-          catalogue = result.ok ? { catalogueProducts: result.products }
-            : result.code === 'host_binding_required' ? { catalogueProducts: config.offer.products }
-            : { catalogueProducts: [], catalogueError: result.code };
-          render(false);
-        });
-      }
-      return;
+      mount(<>{header}<main><p role="status">{pl ? 'Wczytywanie…' : 'Loading…'}</p></main></>, false);
+      const result = await storefrontCatalogue().catch(() => ({ ok: false as const, code: 'starter_catalogue_unavailable' }));
+      if (entry !== navigation) return;
+      catalogue = result.ok ? { catalogueProducts: result.products }
+        : !required && result.code === 'host_binding_required' ? { catalogueProducts: config.offer.products }
+        : { catalogueProducts: [], catalogueError: result.code };
     }
     const catalogueError = catalogue?.catalogueError ?? null;
     const products = catalogueError ? [] : catalogue?.catalogueProducts ?? [];
-    const header = <StoreHeader config={config} locale={locale} />;
     let body: React.ReactElement;
     let isSsr = false;
     let pageTitle = config.brand.name;
-    const pl = isPolish(locale);
     if (route.key === 'home') {
       isSsr = true;
       pageTitle = `${config.copy.heroTitle[locale]} — ${config.brand.name}`;
-      body = <HomeView config={config} locale={locale} products={products} catalogueError={catalogueError} />;
+      body = <HomeView key={entry} config={config} locale={locale} products={products} catalogueError={catalogueError} />;
     } else if (route.key === 'catalog') {
       isSsr = true;
       pageTitle = `${pl ? 'Katalog' : 'Catalog'} — ${config.brand.name}`;
-      body = <CatalogView config={config} locale={locale} products={products} catalogueError={catalogueError} />;
+      body = <CatalogView key={entry} config={config} locale={locale} products={products} catalogueError={catalogueError} />;
     } else if (route.key === 'product') {
       isSsr = true;
       const slug = route.slug ?? '';
       const skuSelection = new URLSearchParams(location.search).getAll('sku');
       const matched = skuSelection.length <= 1 ? selectCatalogueProduct(products, slug, skuSelection[0] ?? null) : undefined;
       pageTitle = `${matched ? matched.name[locale] : (pl ? 'Nie znaleziono produktu' : 'Product not found')} — ${config.brand.name}`;
+      // Configured subscription rules may have no catalogue recurring amount.
+      // Keep their server estimate only while the same variant and price inputs still match.
+      const original = matched && selectCatalogueProduct(initialSsr?.catalogueProducts ?? [], slug, matched.sku);
+      const unchanged = original && matched && !original.recurring && !matched.recurring
+        && original.minQuantity === matched.minQuantity && original.unitPrice.currency === matched.unitPrice.currency
+        && original.unitPrice.amountMinor === matched.unitPrice.amountMinor;
+      const offersBySku = catalogue?.offersBySku ?? (unchanged ? initialSsr?.offersBySku : undefined);
       body = <ProductView key={`${slug}:${location.search}`} config={config} locale={locale} products={products} slug={slug}
         selections={skuSelection} catalogueError={catalogueError} offers={matched ? offersBySku?.[matched.sku] : undefined} />;
     } else if (path === routes.cart[locale]) {
@@ -159,7 +169,7 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
     history.pushState(null, '', url.pathname + url.search + url.hash);
     captureCompletionEntry();
     captureRecoveryEntry();
-    render(false);
+    void render(false);
     window.scrollTo(0, 0);
   }
   document.addEventListener('click', event => {
@@ -172,6 +182,10 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
     event.preventDefault();
     navigate(url.pathname + url.search + url.hash);
   });
-  window.addEventListener('popstate', () => { captureRecoveryEntry(); render(false); });
-  render(true);
+  if (productDocument) {
+    window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+  } else {
+    window.addEventListener('popstate', () => { captureRecoveryEntry(); void render(false); });
+  }
+  return render(true);
 }).catch(() => createRoot(mountNode).render(<main><p role="alert">Store configuration is unavailable. Try reloading this page.</p></main>));

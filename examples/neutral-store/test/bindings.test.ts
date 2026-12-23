@@ -4,7 +4,9 @@ import pg from 'pg';
 import type { ZodType } from 'zod';
 import { commerceQuoteV2Schema } from '@openlup/platform/pricing';
 import { createFixtureBindings } from '@openlup/platform/storefront/testing';
+import { market } from '../owned/market.config.ts';
 import { configurations } from '../owned/store.config.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { assertConfig, type StoreConfig } from '../shared/config.ts';
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import * as operatorSchemas from '../shared/operator-operation-schemas.ts';
@@ -18,7 +20,7 @@ import { once } from 'node:events';
 import { request as httpRequest } from 'node:http';
 import { createHash } from 'node:crypto';
 import { composeNativeBindings, resolveOwnedPaymentComposition } from '../host/native-composition.ts';
-import { buildProduct, readProductForm } from '../host/catalogue-form.ts';
+import { buildProduct, productDraftSummary, readProductForm } from '../host/catalogue-form.ts';
 import { starterCatalogue } from '../host/editor-catalogue.ts';
 import { composeCatalogueStorefront } from '../host/catalogue-storefront.ts';
 import { composeAdminPortalActions } from '../host/admin-composition.ts';
@@ -36,7 +38,7 @@ import { sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
 import { managedOperations, operationTypes, purchaseSelectionInputs, type OperationInput, type TypedOperation } from '../shared/operation-types.ts';
 
 const context: ActionContext = {
-  commandKey: 'test-command-123456', actor: { customerRef: null, operatorRef: null }, config: Object.values(configurations)[0]!,
+  commandKey: 'test-command-123456', actor: { customerRef: null, operatorRef: null }, config: selectDemoConfiguration(),
 };
 
 const config = context.config;
@@ -583,7 +585,7 @@ test('offer.validate validates the HTTP request schema once before pricing', asy
   const parse = request.safeParse.bind(request);
   const validate = t.mock.method(request, 'safeParse', parse);
   const bindings = pendingBindings();
-  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  const server = createApplication(bindings, config).listen(0, '127.0.0.1');
   t.after(() => server.close());
   await once(server, 'listening');
   const port = (server.address() as { port: number }).port;
@@ -639,7 +641,7 @@ test('a requester key replacement that returns a non-digest answers 503 and logs
       const key = requesterKey(request);
       return { customerRef: null, operatorRef: null, ...(key ? { requesterKey: key } : {}) };
     };
-    const server = createApplication(bindings).listen(0, '127.0.0.1');
+    const server = createApplication(bindings, config).listen(0, '127.0.0.1');
     try {
       await once(server, 'listening');
       const address = server.address();
@@ -803,7 +805,7 @@ test('catalogue uses request metadata only for the registered public binding', a
     requests++;
     return { customerRef: null, operatorRef: null, requesterKey: 'a'.repeat(64) };
   } };
-  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  const server = createApplication(bindings, config).listen(0, '127.0.0.1');
   t.after(() => server.close());
   await once(server, 'listening');
   const port = (server.address() as { port: number }).port;
@@ -840,7 +842,7 @@ test('only the registered public acquisition binding uses requester metadata wit
     requests++;
     return { customerRef: null, operatorRef: null, requesterKey };
   } };
-  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  const server = createApplication(bindings, config).listen(0, '127.0.0.1');
   t.after(() => server.close());
   await once(server, 'listening');
   const port = (server.address() as { port: number }).port;
@@ -968,7 +970,7 @@ test('HTTP success validates serialized values before releasing a cookie', async
     call.setCookie?.(cookie);
     return result as ActionResult;
   };
-  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  const server = createApplication(bindings, config).listen(0, '127.0.0.1');
   t.after(() => { server.close(); });
   await once(server, 'listening');
   const port = (server.address() as { port: number }).port;
@@ -1008,7 +1010,7 @@ test('HTTP status and early acceptance use the same success path and preserve re
   bindings.actions['checkout.recoveryStart'] = async () => { reached++; return { ok: true, value: null }; };
   bindings.actions['checkout.create'] = async () => { reached++; return { ok: true, value: null }; };
   bindings.actions['ingest.submit'] = async () => { reached++; return { ok: true, value: null }; };
-  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  const server = createApplication(bindings, config).listen(0, '127.0.0.1');
   t.after(() => { server.close(); });
   await once(server, 'listening');
   const port = (server.address() as { port: number }).port;
@@ -1066,7 +1068,7 @@ test('all declared managed wire contracts are enforced', async t => {
   const bindings = pendingBindings();
   const actor = { ...context.actor, customerRef: reference, operatorRef: reference, principalRef: reference };
   bindings.authenticate = async () => actor;
-  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  const server = createApplication(bindings, config).listen(0, '127.0.0.1');
   t.after(() => { server.close(); });
   await once(server, 'listening');
   const port = (server.address() as { port: number }).port;
@@ -1198,6 +1200,25 @@ test('all declared managed wire contracts are enforced', async t => {
   }
 });
 
+test('product search forwards the native cursor only for an authorized draft list', async t => {
+  const calls: unknown[] = [];
+  const host = composeOperatorCapabilities({ connectionString: 'postgresql://unused.invalid/none',
+    executor: { async query(_sql, params) {
+      calls.push(params);
+      return { rows: [{ result: { items: [], nextCursor: null } }] };
+    } } });
+  t.after(() => host.close?.());
+  const list = host.actions['operator.catalogDrafts']!;
+  const input = { afterDraftId: reference, productDetails: true };
+  assert.deepEqual(await list(input, context), { ok: false, code: 'operator_required' });
+  assert.deepEqual(calls, []);
+  const result = await list(input, { ...context, actor: { ...context.actor, operatorRef: reference } });
+  assert.deepEqual(calls, [[reference, 30]]);
+  assert.deepEqual(result, { ok: true, value: { outcome: 'listed', page: { items: [], nextCursor: null }, products: [] } });
+  const legacy = await list({}, { ...context, actor: { ...context.actor, operatorRef: reference } });
+  assert.deepEqual(legacy, { ok: true, value: { outcome: 'listed', page: { items: [], nextCursor: null } } });
+});
+
 test('first product form binds the installed type and refuses a lossy advanced edit', async () => {
   const operation = 'operator.catalogDrafts', definition = starterCatalogue().current!;
   const noSize = { ok: false, code: 'starter_catalogue_declaration_required' };
@@ -1206,7 +1227,7 @@ test('first product form binds the installed type and refuses a lossy advanced e
   if (!definition.dimensions.some(dimension => dimension.key === 'size')) return assert.deepEqual(blank, noSize);
   assert.ok(blank.ok);
   const { type } = blank.value;
-  const name = Object.fromEntries(config.market.locales.map(locale => [locale, 'Sample ' + locale]));
+  const name = Object.fromEntries(market.locales.map(locale => [locale, 'Sample ' + locale]));
   const fields = { slug: 'single-item', sku: 'SAMPLE-ONE', name, variant: name, unit: 'starter:each', net: '1', grams: '100',
     size: 'large', taxClass: null, logisticsRef: 'warehouse:sample', mediaRef: '/media/dawn.svg',
     gtin: '5901234123457', issuer: 'starter:example' };
@@ -1220,6 +1241,12 @@ test('first product form binds the installed type and refuses a lossy advanced e
     commandKey: context.commandKey, fingerprint: 'f'.repeat(64), actorId: reference, createdAt: '2025-01-01T00:00:00Z' };
   assert.deepEqual(built.value.product.sharedContent.document?.variantName, fields.variant);
   assert.deepEqual(built.value.product.sharedContent.publicationSkus[0]!.facts, {});
+  const products = productDraftSummary(definition, record);
+  assert.deepEqual(products, [{ draftId: reference, name, slug: fields.slug, skus: [fields.sku] }]);
+  const { payload: _payload, ...summary } = record;
+  const page = { items: [summary], nextCursor: reference };
+  assert.equal(catalogueSchemas.draftInput.safeParse({ afterDraftId: 'invalid' }).success, false);
+  assert.equal(prepareActionSuccess(operation, { ok: true, value: { outcome: 'listed', page, products } }, { productDetails: true }).ok, true);
   const loaded = readProductForm(definition, record);
   assert.ok(loaded.ok);
   assert.deepEqual(loaded.value.saved?.fields, fields);
@@ -1228,7 +1255,7 @@ test('first product form binds the installed type and refuses a lossy advanced e
   for (const separator of ['\r', '\n']) {
     const advanced = structuredClone(record);
     const presentation = advanced.payload.product.sharedContent.presentation;
-    presentation.shortName = { ...name, [config.market.locales.at(-1)!]: 'A' + separator + 'B' };
+    presentation.shortName = { ...name, [market.locales.at(-1)!]: 'A' + separator + 'B' };
     const operation = advanced.payload.publication.operations.find(row => row.op === 'set_product_presentation');
     assert.ok(operation);
     operation.presentation = presentation;
@@ -1240,13 +1267,14 @@ test('first product form binds the installed type and refuses a lossy advanced e
   record.payload.product.sharedContent.presentation.extra = 'retain me';
   const original = structuredClone(record);
   assert.deepEqual(readProductForm(definition, record), { ok: false, code: 'starter_catalogue_advanced_draft' });
+  assert.deepEqual(productDraftSummary(definition, record), []);
   assert.deepEqual(record, original);
 });
 
 test('operator and intake replies preserve wire values and reject malformed branch values', async t => {
   const bindings = pendingBindings();
   bindings.authenticate = async () => ({ ...context.actor, operatorRef: reference });
-  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  const server = createApplication(bindings, config).listen(0, '127.0.0.1');
   t.after(() => { server.close(); });
   await once(server, 'listening');
   const port = (server.address() as { port: number }).port;
@@ -1310,7 +1338,7 @@ test('operator and intake replies preserve wire values and reject malformed bran
 test('HTTP validates the binding envelope before routing and releasing cookies', async t => {
   const bindings = pendingBindings();
   bindings.authenticate = async () => ({ ...context.actor, operatorRef: reference });
-  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  const server = createApplication(bindings, config).listen(0, '127.0.0.1');
   t.after(() => { server.close(); });
   await once(server, 'listening');
   const port = (server.address() as { port: number }).port;
@@ -1405,18 +1433,27 @@ test('return inspection keeps paid positions distinct and separates approval, wa
       orderId: loose, customerId: null, subscriptionId: null, action: 'inspect_order', witness: reference,
       due, deadline: due, evidence: received }] };
   });
-  const actions = composeAdminPortalActions({ pool, sessions: createSessions(false), authorizeOperator: async () => true,
+  let authorized = true;
+  const reads: string[] = [];
+  const actions = composeAdminPortalActions({ pool, sessions: createSessions(false), authorizeOperator: async () => authorized,
     issueReturnRefund: async () => assert.fail('inspection cannot pay'),
     decideReturnStock: {
-      readCondition: async () => 'damaged', decide: async () => assert.fail('inspection cannot move stock'),
+      async readCondition(id) {
+        reads.push(id);
+        if (reads.length > 1) throw Error('receipt reader unavailable');
+        return 'opened';
+      },
+      decide: async () => assert.fail('inspection cannot move stock'),
       readDecision: async (returnRequestId, orderItemId) => ({
         returnRequestId, orderItemId, quantity: orderItemId === reference ? 1 : 2,
         disposition: 'quarantine', movement: 'pending',
       }),
     },
   });
-  const inspect = async () => {
-    const response = await actions['operator.returnInspect']!({ returnRef: reference },
+  const legacy = { returnRef: reference, locale: config.market.defaultLocale };
+  const details = { ...legacy, includeReceiptAndHandoff: true };
+  const inspect = async (input: OperationInput<'operator.returnInspect'> = details) => {
+    const response = await actions['operator.returnInspect']!(input,
       { ...context, actor: { customerRef: null, operatorRef: reference } });
     assert.ok(response.ok);
     return operatorSchemas.returnInspectResult.parse(response.value);
@@ -1424,15 +1461,38 @@ test('return inspection keeps paid positions distinct and separates approval, wa
   const pay = () => actions['operator.returnIssueRefund']!({ returnRef: reference, reason: 'Approved return' },
     { ...context, actor: { customerRef: null, operatorRef: reference } });
   assert.deepEqual(await pay(), { ok: false, code: 'return_refund_review_required' });
-  const result = await inspect();
-  assert.equal(result.currency, 'EUR');
-  assert.equal(result.refundAmountMinor, 300);
-  assert.deepEqual(result.review, {
+  // Already loaded admin clients reject any additional keys in review or finance.
+  const legacyReview = {
     mode: 'partial', approvedBy: reference, decision: 'review', balance: null, refunds: [],
     positions: [{ ...row.positions[0], stock: { disposition: 'quarantine', movement: 'pending' } },
       { ...row.positions[1], stock: null }],
     finance: { reference: 'refund:' + reference, ownerId: null, dueAt: due.toISOString() },
+  };
+  assert.deepEqual((await inspect(legacy)).review, legacyReview);
+  assert.deepEqual((await inspect({ ...legacy, includeReceiptAndHandoff: false })).review, legacyReview);
+  assert.deepEqual(reads, []);
+  const result = await inspect();
+  assert.equal(result.currency, 'EUR');
+  assert.equal(result.refundAmountMinor, 300);
+  assert.deepEqual(result.review, {
+    ...legacyReview, receivedCondition: 'opened', finance: { ...legacyReview.finance, proposedId: null },
   });
+  assert.deepEqual(reads, [reference]);
+  const unavailable = await inspect();
+  assert.equal(unavailable.review?.receivedCondition, null);
+  assert.deepEqual(unavailable.review?.positions, result.review?.positions);
+  assert.equal(unavailable.receivedAt, result.receivedAt);
+  Object.assign(row.contents, { receivedAt: null });
+  assert.equal(Object.hasOwn((await inspect(legacy)).review!, 'receivedCondition'), false);
+  assert.equal((await inspect()).review?.receivedCondition, null);
+  row.contents.receivedAt = received.toISOString();
+  authorized = false;
+  for (const input of [legacy, details]) {
+    assert.deepEqual(await actions['operator.returnInspect']!(input,
+      { ...context, actor: { customerRef: null, operatorRef: reference } }), { ok: false, code: 'operator_required' });
+  }
+  assert.deepEqual(reads, [reference, reference]);
+  authorized = true;
   row.refund_mode = 'full';
   assert.equal((await inspect()).review?.decision, 'review');
   row.whole_order = true;
@@ -1613,7 +1673,7 @@ test('native payment link preserves its refusal after operator admission', async
   bindings.authenticate = async () => ({ ...context.actor, operatorRef: reference });
   const pool = { query: () => assert.fail('Invalid delivery must reach no database read') } as unknown as pg.Pool;
   bindings.actions = composePortalCapabilities(pool, async () => true);
-  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  const server = createApplication(bindings, config).listen(0, '127.0.0.1');
   t.after(() => { server.close(); });
   await once(server, 'listening');
   const port = (server.address() as { port: number }).port;
@@ -1628,7 +1688,7 @@ test('native payment link preserves its refusal after operator admission', async
 test('operator receipts reject malformed native bounds and command echoes over HTTP', async t => {
   const bindings = pendingBindings();
   bindings.authenticate = async () => ({ ...context.actor, operatorRef: reference });
-  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  const server = createApplication(bindings, config).listen(0, '127.0.0.1');
   t.after(() => { server.close(); });
   await once(server, 'listening');
   const port = (server.address() as { port: number }).port;
@@ -1758,7 +1818,7 @@ test('operator receipts reject malformed native bounds and command echoes over H
 test('HTTP checks each checkout payment and recovery success branch', async t => {
   const fixtures = pendingBindings();
   fixtures.authenticate = async () => ({ ...context.actor, customerRef: reference, principalRef: reference });
-  const server = createApplication(fixtures).listen(0, '127.0.0.1');
+  const server = createApplication(fixtures, config).listen(0, '127.0.0.1');
   t.after(() => { server.close(); });
   await once(server, 'listening');
   const port = (server.address() as { port: number }).port;
@@ -1902,7 +1962,7 @@ test('account and catalogue HTTP contracts preserve response bytes and reject ma
   const databaseStamps = ['1997-12-07 13:07:16.5+05:30', '0044-03-15 04:07:02-07:52:58 BC', '12/06/1997 23:37:16.5 PST',
     '07/12/1997 11:37:16.5 +04', 'Sat Dec 06 23:37:16.5 1997 PST', 'Sun 07 Dec 13:07:16.5 1997 IST',
     'Fri 15 Mar 04:07:02 0044 LMT BC', '17.12.2035 00:00:00 UTC', '01/02/2035 05:00:00 +5', '29.02.2024 23:59:59.999999 UTC',
-    '12345-06-01 00:00:00+00', '280000-01-01 00:00:00+00', '294277-01-02 00:59:59+25', '4713-11-24 00:00:00+00 BC', '0001-02-29 12:00:00+00 BC', '0005-02-29 12:00:00+00 BC',
+    '12345-06-01 00:00:00+00', '280000-01-01 00:00:00+00', '294277-01-02 00:59:59+25', '2030-02-04 12:00:00-100:30', '12/06/1997 23:37:16.5 +100:30', '4713-11-24 00:00:00+00 BC', '0001-02-29 12:00:00+00 BC', '0005-02-29 12:00:00+00 BC',
     'infinity', '-infinity'];
   // Shapes PostgreSQL can never emit as timestamptz text: impossible calendar dates and clock values.
   const impossibleStamps = ['2035-13-01 00:00:00+00', '2035-00-00 99:99:99+00', '2035-02-29 00:00:00+00',
@@ -2229,4 +2289,44 @@ test('communications outbox is read-only even for older operator clients', async
   assert.deepEqual(await actions['operator.commsOutboxList']!({}, operator), { ok: true, value: { items: [] } });
   assert.equal(query.mock.callCount(), 1);
   assert.match(String(Array.from(query.mock.calls[0]!.arguments)[0]), /^\s*SELECT /);
+});
+
+test('sale eligibility can be empty without invalidating the shell or changing editor products', async () => {
+  const store = structuredClone(config);
+  let mode = 'protect', reads = 0;
+  const catalogue = composeCatalogueStorefront({ async run(work) {
+    return work({ async query(sql) {
+      if (sql.includes('subscription_delivery_alignment_get_mode')) {
+        reads++;
+        if (mode === 'failed') throw new Error('test failure');
+        return { rows: mode ? [{ mode }] : [] };
+      }
+      assert.match(sql, /FROM public\.catalog_skus/u);
+      return { rows: [{ count: 0 }] };
+    } });
+  } }, legacyCataloguePage);
+  const sale = () => catalogue.action({}, { ...context, config: store });
+  const original = { ok: true, value: { products: store.offer.products } };
+  assert.deepEqual(await sale(), original);
+  assert.equal(reads, 0);
+  store.purchase.deliveryAlignment = 'auto_align';
+  const products = store.offer.products.map(item => ({ ...item, permittedPurchaseModes: ['subscription' as const] }));
+  store.offer.products = products;
+  assertConfig(store);
+  assert.deepEqual(await sale(), { ok: true, value: { products: [] } });
+  assert.equal(reads, 1);
+  assert.deepEqual(await catalogue.resolveCatalogue(store), { ok: true, value: { products } });
+  assert.equal(reads, 1);
+  assertConfig(store);
+  store.offer.products = [config.offer.products[0]!, ...products.slice(1)];
+  for (mode of ['off', '', 'protect']) {
+    const expected = { ok: true, value: { products: [{ ...store.offer.products[0], permittedPurchaseModes: ['one_time'] }] } };
+    assert.deepEqual(await sale(), expected);
+    assert.deepEqual(await catalogue.resolveSaleCatalogue(store), expected);
+  }
+  mode = 'auto_align';
+  assert.deepEqual(await sale(), { ok: true, value: { products: store.offer.products } });
+  mode = 'failed';
+  assert.equal((await sale()).ok, false);
+  assertConfig(store);
 });

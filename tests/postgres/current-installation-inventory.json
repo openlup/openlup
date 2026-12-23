@@ -2,10 +2,42 @@
   "current": {
     "profiles": {
       "legacy": {
-        "count": 300,
-        "exactTailCount": 190,
-        "objectInventorySha256": "ccdc6be62d74fcac13ed85b6b443ada13019eb9db38cffdcf932ea5643e3af2d",
+        "count": 308,
+        "exactTailCount": 198,
+        "objectInventorySha256": "4cf32de83b6eb4cce1a7f8548ce2a12a4c12c489000b1d0384ea369392de8bb5",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261219231824_alignment_missing_parcel_exit.sql",
+            "sha256": "6572f69dace294654af38d07c3435b53b6a8b62875a2476e6e15afbeb0085b69"
+          },
+          {
+            "file": "db/platform/migrations/20261219231823_promotion_review_guard.sql",
+            "sha256": "2508c6c760d1b58401467dd4322abf4ba4ac5c90dcef75e4bf277a685eb25e8e"
+          },
+          {
+            "file": "db/platform/migrations/20261219231822_refund_price_guard.sql",
+            "sha256": "ecd2bb5421dac320593a4aaaddf879c3424049f50c39f8f404bd075991018952"
+          },
+          {
+            "file": "db/platform/migrations/20261219231821_recovered_price_guard.sql",
+            "sha256": "57caac5baf954c4d20c0c4343a6f82df1c6e15ced0274ce12e50d7f0fb5c9ad6"
+          },
+          {
+            "file": "db/platform/migrations/20261219231820_renewal_price_guard.sql",
+            "sha256": "3408f1c20389d56d0ee7ec366a83e071288b6cdd0d795cc331b24e4a8b3e21a3"
+          },
+          {
+            "file": "db/platform/migrations/20261219231819_provider_price_guard.sql",
+            "sha256": "d3114d0f43ef1cc7c8b47787a1bff3798a2fbb0706d916a2d418e2ab4609a633"
+          },
+          {
+            "file": "db/platform/migrations/20261219231818_direct_subscription_guard.sql",
+            "sha256": "7513778970a8fa3e8c372ee8d1e424bad4d7dd0a8a8abfd8f8a1fe69fb7caf4b"
+          },
+          {
+            "file": "db/platform/migrations/20261219231817_one_time_selection_guard.sql",
+            "sha256": "74d4bd39ca0e1f1374b58354948766527524e4e6fbc5f40a4f0d79bdfaabec72"
+          },
           {
             "file": "db/platform/migrations/20261219231816_acquisition_window.sql",
             "sha256": "984b405fd17cab93bbf6fdef4a96fb82defefa13e8ce48d1ef9656c4dab4387b"
@@ -1209,10 +1241,42 @@
         ]
       },
       "bootstrap": {
-        "count": 306,
-        "exactTailCount": 191,
-        "objectInventorySha256": "fa512fd769d04668198ceb65bb427d5abce4964cb31e7e13b75c48b622832b39",
+        "count": 314,
+        "exactTailCount": 199,
+        "objectInventorySha256": "204df98a20bbce693f12708d2c50e87393e470d574375d1bd6e892b7257eb001",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261219231824_alignment_missing_parcel_exit.sql",
+            "sha256": "6572f69dace294654af38d07c3435b53b6a8b62875a2476e6e15afbeb0085b69"
+          },
+          {
+            "file": "db/platform/migrations/20261219231823_promotion_review_guard.sql",
+            "sha256": "2508c6c760d1b58401467dd4322abf4ba4ac5c90dcef75e4bf277a685eb25e8e"
+          },
+          {
+            "file": "db/platform/migrations/20261219231822_refund_price_guard.sql",
+            "sha256": "ecd2bb5421dac320593a4aaaddf879c3424049f50c39f8f404bd075991018952"
+          },
+          {
+            "file": "db/platform/migrations/20261219231821_recovered_price_guard.sql",
+            "sha256": "57caac5baf954c4d20c0c4343a6f82df1c6e15ced0274ce12e50d7f0fb5c9ad6"
+          },
+          {
+            "file": "db/platform/migrations/20261219231820_renewal_price_guard.sql",
+            "sha256": "3408f1c20389d56d0ee7ec366a83e071288b6cdd0d795cc331b24e4a8b3e21a3"
+          },
+          {
+            "file": "db/platform/migrations/20261219231819_provider_price_guard.sql",
+            "sha256": "d3114d0f43ef1cc7c8b47787a1bff3798a2fbb0706d916a2d418e2ab4609a633"
+          },
+          {
+            "file": "db/platform/migrations/20261219231818_direct_subscription_guard.sql",
+            "sha256": "7513778970a8fa3e8c372ee8d1e424bad4d7dd0a8a8abfd8f8a1fe69fb7caf4b"
+          },
+          {
+            "file": "db/platform/migrations/20261219231817_one_time_selection_guard.sql",
+            "sha256": "74d4bd39ca0e1f1374b58354948766527524e4e6fbc5f40a4f0d79bdfaabec72"
+          },
           {
             "file": "db/platform/migrations/20261219231816_acquisition_window.sql",
             "sha256": "984b405fd17cab93bbf6fdef4a96fb82defefa13e8ce48d1ef9656c4dab4387b"
@@ -2440,10 +2504,42 @@
         ]
       },
       "separate": {
-        "count": 306,
-        "exactTailCount": 191,
-        "objectInventorySha256": "4f674700f687404d230169f901e1627f687e72fa3f2a92c8728a1a4932262b93",
+        "count": 314,
+        "exactTailCount": 199,
+        "objectInventorySha256": "3efa4c2e46bb61ae071b2c8d8245f64e80b05a4750c2201e9de30397c15c1c03",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261219231824_alignment_missing_parcel_exit.sql",
+            "sha256": "6572f69dace294654af38d07c3435b53b6a8b62875a2476e6e15afbeb0085b69"
+          },
+          {
+            "file": "db/platform/migrations/20261219231823_promotion_review_guard.sql",
+            "sha256": "2508c6c760d1b58401467dd4322abf4ba4ac5c90dcef75e4bf277a685eb25e8e"
+          },
+          {
+            "file": "db/platform/migrations/20261219231822_refund_price_guard.sql",
+            "sha256": "ecd2bb5421dac320593a4aaaddf879c3424049f50c39f8f404bd075991018952"
+          },
+          {
+            "file": "db/platform/migrations/20261219231821_recovered_price_guard.sql",
+            "sha256": "57caac5baf954c4d20c0c4343a6f82df1c6e15ced0274ce12e50d7f0fb5c9ad6"
+          },
+          {
+            "file": "db/platform/migrations/20261219231820_renewal_price_guard.sql",
+            "sha256": "3408f1c20389d56d0ee7ec366a83e071288b6cdd0d795cc331b24e4a8b3e21a3"
+          },
+          {
+            "file": "db/platform/migrations/20261219231819_provider_price_guard.sql",
+            "sha256": "d3114d0f43ef1cc7c8b47787a1bff3798a2fbb0706d916a2d418e2ab4609a633"
+          },
+          {
+            "file": "db/platform/migrations/20261219231818_direct_subscription_guard.sql",
+            "sha256": "7513778970a8fa3e8c372ee8d1e424bad4d7dd0a8a8abfd8f8a1fe69fb7caf4b"
+          },
+          {
+            "file": "db/platform/migrations/20261219231817_one_time_selection_guard.sql",
+            "sha256": "74d4bd39ca0e1f1374b58354948766527524e4e6fbc5f40a4f0d79bdfaabec72"
+          },
           {
             "file": "db/platform/migrations/20261219231816_acquisition_window.sql",
             "sha256": "984b405fd17cab93bbf6fdef4a96fb82defefa13e8ce48d1ef9656c4dab4387b"
@@ -3671,10 +3767,42 @@
         ]
       },
       "admin-managed": {
-        "count": 304,
-        "exactTailCount": 190,
-        "objectInventorySha256": "f3585f6597b4167d1573614e6e68fd49274ad2300e68bbf883125bf619bcb16a",
+        "count": 312,
+        "exactTailCount": 198,
+        "objectInventorySha256": "ade84febdc1549f05260bd4476a82ecb7f20fc8fa328e4f017b056f69b7e6fdc",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261219231824_alignment_missing_parcel_exit.sql",
+            "sha256": "6572f69dace294654af38d07c3435b53b6a8b62875a2476e6e15afbeb0085b69"
+          },
+          {
+            "file": "db/platform/migrations/20261219231823_promotion_review_guard.sql",
+            "sha256": "2508c6c760d1b58401467dd4322abf4ba4ac5c90dcef75e4bf277a685eb25e8e"
+          },
+          {
+            "file": "db/platform/migrations/20261219231822_refund_price_guard.sql",
+            "sha256": "ecd2bb5421dac320593a4aaaddf879c3424049f50c39f8f404bd075991018952"
+          },
+          {
+            "file": "db/platform/migrations/20261219231821_recovered_price_guard.sql",
+            "sha256": "57caac5baf954c4d20c0c4343a6f82df1c6e15ced0274ce12e50d7f0fb5c9ad6"
+          },
+          {
+            "file": "db/platform/migrations/20261219231820_renewal_price_guard.sql",
+            "sha256": "3408f1c20389d56d0ee7ec366a83e071288b6cdd0d795cc331b24e4a8b3e21a3"
+          },
+          {
+            "file": "db/platform/migrations/20261219231819_provider_price_guard.sql",
+            "sha256": "d3114d0f43ef1cc7c8b47787a1bff3798a2fbb0706d916a2d418e2ab4609a633"
+          },
+          {
+            "file": "db/platform/migrations/20261219231818_direct_subscription_guard.sql",
+            "sha256": "7513778970a8fa3e8c372ee8d1e424bad4d7dd0a8a8abfd8f8a1fe69fb7caf4b"
+          },
+          {
+            "file": "db/platform/migrations/20261219231817_one_time_selection_guard.sql",
+            "sha256": "74d4bd39ca0e1f1374b58354948766527524e4e6fbc5f40a4f0d79bdfaabec72"
+          },
           {
             "file": "db/platform/migrations/20261219231816_acquisition_window.sql",
             "sha256": "984b405fd17cab93bbf6fdef4a96fb82defefa13e8ce48d1ef9656c4dab4387b"
@@ -4894,10 +5022,42 @@
         ]
       },
       "admin-operator": {
-        "count": 304,
-        "exactTailCount": 190,
-        "objectInventorySha256": "7194b0567651324b837174ff3d507a3a02ca2bd39dd2edb31146d889af608dd0",
+        "count": 312,
+        "exactTailCount": 198,
+        "objectInventorySha256": "5af57451d1b75b8eec9012974580e621e37f73847bdca0644987065c1e0f0596",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261219231824_alignment_missing_parcel_exit.sql",
+            "sha256": "6572f69dace294654af38d07c3435b53b6a8b62875a2476e6e15afbeb0085b69"
+          },
+          {
+            "file": "db/platform/migrations/20261219231823_promotion_review_guard.sql",
+            "sha256": "2508c6c760d1b58401467dd4322abf4ba4ac5c90dcef75e4bf277a685eb25e8e"
+          },
+          {
+            "file": "db/platform/migrations/20261219231822_refund_price_guard.sql",
+            "sha256": "ecd2bb5421dac320593a4aaaddf879c3424049f50c39f8f404bd075991018952"
+          },
+          {
+            "file": "db/platform/migrations/20261219231821_recovered_price_guard.sql",
+            "sha256": "57caac5baf954c4d20c0c4343a6f82df1c6e15ced0274ce12e50d7f0fb5c9ad6"
+          },
+          {
+            "file": "db/platform/migrations/20261219231820_renewal_price_guard.sql",
+            "sha256": "3408f1c20389d56d0ee7ec366a83e071288b6cdd0d795cc331b24e4a8b3e21a3"
+          },
+          {
+            "file": "db/platform/migrations/20261219231819_provider_price_guard.sql",
+            "sha256": "d3114d0f43ef1cc7c8b47787a1bff3798a2fbb0706d916a2d418e2ab4609a633"
+          },
+          {
+            "file": "db/platform/migrations/20261219231818_direct_subscription_guard.sql",
+            "sha256": "7513778970a8fa3e8c372ee8d1e424bad4d7dd0a8a8abfd8f8a1fe69fb7caf4b"
+          },
+          {
+            "file": "db/platform/migrations/20261219231817_one_time_selection_guard.sql",
+            "sha256": "74d4bd39ca0e1f1374b58354948766527524e4e6fbc5f40a4f0d79bdfaabec72"
+          },
           {
             "file": "db/platform/migrations/20261219231816_acquisition_window.sql",
             "sha256": "984b405fd17cab93bbf6fdef4a96fb82defefa13e8ce48d1ef9656c4dab4387b"

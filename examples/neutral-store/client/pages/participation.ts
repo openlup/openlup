@@ -8,11 +8,11 @@ export function acquisitionPage(context: PageContext): HTMLElement {
     el('p', {}, context.t('acquisitionBody')),
     el('p', {}, context.t('demoContact')),
     actionForm(context, {
-      operation: 'acquisition.submit', submit: 'apply',
+      operation: 'acquisition.submit', submit: 'apply', success: 'formSent', keep: true,
       fields: [
         { name: 'addressChoiceId', label: 'acquisitionAddress', type: 'select',
           options: acquisitionAddresses.map(choice => ({ value: choice.id, text: choice.label[context.locale] })) },
-        { name: 'email', label: 'email', type: 'email', value: 'applicant@example.test' },
+        { name: 'email', label: 'email', type: 'email', demo: 'applicant@example.test' },
         { name: 'consent', label: 'consent', type: 'checkbox' },
       ],
     }));
@@ -22,7 +22,7 @@ export function researchPage(context: PageContext): HTMLElement {
   return el('div', {}, el('h1', {}, context.t('research')),
     el('p', {}, context.t('researchBody')),
     actionForm(context, {
-      operation: 'research.submit', submit: 'submit',
+      operation: 'research.submit', submit: 'submit', success: 'formSent', keep: true,
       fields: [
         { name: 'caseReference', label: 'caseRef' },
         { name: 'surveyType', label: 'surveyType', type: 'select', options: [
@@ -41,12 +41,12 @@ export function partnersPage(context: PageContext): HTMLElement {
     el('p', {}, context.t('partnersBody')),
     el('p', {}, context.t('demoContact')),
     actionForm(context, {
-      operation: 'partners.submit', submit: 'sendInquiry',
+      operation: 'partners.submit', submit: 'sendInquiry', success: 'formSent', keep: true,
       fields: [
-        { name: 'company', label: 'company', value: context.t('demoCompany') },
-        { name: 'firstName', label: 'firstName', value: context.t('demoFirstName') },
-        { name: 'lastName', label: 'lastName', value: context.t('demoPartner') },
-        { name: 'email', label: 'email', type: 'email', value: 'partner@example.test' },
+        { name: 'company', label: 'company', demo: context.t('demoCompany') },
+        { name: 'firstName', label: 'firstName', demo: context.t('demoFirstName') },
+        { name: 'lastName', label: 'lastName', demo: context.t('demoPartner') },
+        { name: 'email', label: 'email', type: 'email', demo: 'partner@example.test' },
         { name: 'phone', label: 'phone', type: 'tel', required: false },
         { name: 'notes', label: 'partnerNotes', type: 'textarea', required: false },
       ], input: () => ({ country: context.config.market.country, policyVersion: context.config.legal.revision }),

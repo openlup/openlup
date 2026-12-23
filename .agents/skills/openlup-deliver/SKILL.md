@@ -74,7 +74,8 @@ description: Use when writing, checking, or handing off a repository contributio
    - Within submission authority, run
      `npm run pr:open -- create --title "$TITLE" --body-file "$TASK_RECORD"`
      (never pass `--ready` after already running preflight on this HEAD) to
-     push and open a draft. Promote it when review starts, or immediately for
+     push and open a draft. Stop for draft-only work. Within Ready authority,
+     promote it when review starts, or immediately for
      CI-only changes (reviewer floor zero), using:
      `npm run pr:open -- ready "$PR" --require-receipt`. Investigate a miss
      before rerunning. Use `--skip-preflight --reason` only where receipts
@@ -93,6 +94,10 @@ description: Use when writing, checking, or handing off a repository contributio
    node scripts/agent-review-session.mjs verify
    node scripts/agent-review-session.mjs receipt "$PR"
    ```
+
+   The receipt command prints locally. Publish the verified receipt only
+   within the agreed delivery scope. Follow [Deliver a change](../../../CONTRIBUTING.md#deliver-a-change)
+   through the authorized endpoint without repeating approval requests.
 
 7. Record each FAIL. Start each repair round in a fresh writer session with
    the open finding cards and rulings in its brief. Check `status --explain`.

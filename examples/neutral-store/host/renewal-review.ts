@@ -15,6 +15,10 @@ export function renewalReview(sandboxOnly = false) {
   return `WITH cases AS (
   SELECT op.id, op.subscription_id, sc.id AS cycle_id, c.email, c.id AS client_id, c.principal_id, r.retry_attempt,
          r.id AS obligation_id, r.attempt_sequence,
+         CASE WHEN d.subscription_id=s.id AND d.client_id=c.id AND d.cycle_id=sc.id
+           AND sc.subscription_id=s.id AND r.subscription_id=s.id AND r.cycle_id=sc.id
+           AND r.order_id=i.order_id AND r.settlement_intent_id=i.id THEN d.id END AS case_id,
+         decision->>'route' AS retry_route,
          CASE WHEN decision->>'route' = 'reconcile' AND decision->>'reconcileReason' <> 'prepared' THEN decision->>'reconcileReason'
               WHEN decision->>'methodUnavailable' = 'true' OR (${unavailable}) THEN 'payment_method_unavailable'
               ELSE COALESCE(decision->>'failureClass', r.failure_class, op.terminal_reason) END AS failure_code,
@@ -57,6 +61,35 @@ export function renewalReview(sandboxOnly = false) {
      AND (r.id IS NULL OR r.state IN ('waiting','prepared'))
      AND (d.id IS NULL OR d.status IN ('open', 'expired'))
 )`;
+}
+
+// A support read requires the communications roster in addition to the admin session.
+// An interrupted automatic notice can be replaced. A buyer decision still
+// applies to this attempt after authorization revokes the link.
+export async function readRecoveryCase(db: Pool | PoolClient, actor: string, operationId: string, sandboxOnly = false) {
+  await db.query('SELECT public.communications_require_active_operator($1)', [actor]);
+  const { rows } = await db.query(`${renewalReview(sandboxOnly)}
+    SELECT r.*, false AS retry_eligible, 1 AS total_count,
+      CASE WHEN (d.status='open' AND s.status='active' AND c.lifecycle_stage='customer'
+            AND d.retry_attempt=r.retry_attempt AND o.status='pending_payment' AND i.status='failed'
+            AND NOT r.net_fixed AND r.retry_route IN ('retry','customer')
+            AND r.failure_code IS DISTINCT FROM 'payment_method_unavailable'
+            AND NOT EXISTS (SELECT FROM public.subscription_retry_recovery_authorizations a
+              WHERE a.obligation_id=r.obligation_id AND a.retry_attempt=r.retry_attempt)
+            AND EXISTS (SELECT FROM public.subscription_dunning_notifications n WHERE n.case_id=d.id
+              AND n.notification_kind='payment_failed' AND n.recipient_kind='customer')) IS NOT TRUE THEN 'review'
+           WHEN EXISTS (SELECT FROM public.subscription_dunning_notifications n WHERE n.case_id=d.id
+              AND n.notification_kind='payment_recovery' AND n.recipient_kind='customer')
+            AND EXISTS (SELECT FROM public.commerce_checkout_recovery_tokens t WHERE t.order_id=o.id
+              AND t.client_id=r.client_id AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp()) THEN 'existing'
+           ELSE 'eligible' END AS link
+    FROM cases r JOIN public.subscription_dunning_cases d ON d.id=r.case_id
+    JOIN public.subscriptions s ON s.id=r.subscription_id
+    JOIN public.clients c ON c.id=r.client_id
+    JOIN public.commerce_orders o ON o.id=r.order_id AND o.client_id=c.id AND o.subscription_cycle_id=r.cycle_id
+    JOIN public.commerce_settlement_intents i ON i.order_id=o.id AND i.renewal_operation_id=r.id
+    WHERE r.id=$1`, [operationId]);
+  return rows.length === 1 ? rows[0] : null;
 }
 
 // Only bounded remedies and the local support reference cross the customer boundary.

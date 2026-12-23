@@ -20,9 +20,11 @@ manually for net renewals. The queue never retries or moves money.
 Ask the database owner to configure a duty lead and a different supervisor
 under **Provision operator rosters** in
 `node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md`.
-Verify both administrators in [Diagnostics](customization.md#check-operator-access-and-stock).
-Have the scheduler run `./lifecycle care` for that same store. Wait for the
-first pass before assigning a newly detected case.
+Verify both active administrators in [Diagnostics](customization.md#check-operator-access-and-stock).
+Have the scheduler run `./lifecycle care --configuration "$CONFIGURATION"`
+for that store as described under **Run a bounded background pass** in the
+same guide. Refresh the case after the pass. If ownership is still unknown,
+check the selected configuration and scheduler result before assigning.
 
 1. Check the responsible operator and UTC deadline. The lead is responsible
    until an active administrator selects **Claim**.
@@ -50,8 +52,10 @@ identifies a revision. The current assignment may already have changed.
 
 The PostgreSQL binding for `operator.exceptionsList` requires a current
 operator on every page. Send an optional `scope` with `kind` (order, customer
-or subscription) and UUID `id`. Pass the returned `next` as `after` with the
-same scope and cutoff. The default limit is 25 and the maximum is 50.
+or subscription) and UUID `id`. For one refund case, send the order scope
+and the exact `reference` from `operator.returnInspect` (`review.finance.reference`).
+The queue matches both before pagination. Pass the returned `next` as `after`
+unchanged, with the same scope, reference and cutoff. The default limit is 25 and the maximum is 50.
 The live queue sorts by the effective deadline (`dueAt`) to the millisecond,
 then by case reference. It uses the current assignment deadline, including
 any extension, or the source target when the case has no assignment.
@@ -82,8 +86,16 @@ Choose **Overdue only** to show work due through the time of the first
 read on your device. Each page keeps the same inclusive `dueThrough` cutoff
 until refresh. The source time and age at read describe the current evidence.
 They never prove resolution. Refresh from the start after an update, a
-changed roster or a handoff. A failed secondary read can prevent safe
-pagination. Restore access and refresh before assigning work.
+changed roster or a handoff.
+
+If ownership cannot be read, for example because the assignment migration is
+missing or the duty lead is no longer an active administrator, the list still
+opens and pages. Every case then shows **Ownership unknown**, and the queue
+sorts by the source target. `next` carries `order: "source"`, so later pages
+keep that order even when ownership is readable again. In this state **Overdue
+only** and a cursor from the earlier deadline order return
+`support_queue_unavailable`. Clear the filter and refresh from the start. Restore
+access and refresh before assigning work.
 
 An empty list does not prove shipment or settlement. Open **Orders** to
 inspect a missing shipment. Open **Returns** to check a request and its
@@ -99,6 +111,10 @@ Until that check, the queue shows ownership as unknown. When the current
 deadline passes, the scheduler escalates once, even if nobody claimed the
 case. An extension sets a new deadline that can trigger another escalation.
 The panel shows up to ten assignment history entries, newest first.
+A transfer shows the responsible operator and proposed recipient. Acceptance
+shows who accepted and the previous owner. If the preceding revision is
+missing, the previous owner stays unknown. Check the current owner above
+the history before acting.
 
 Securing stock ends the current assignment. If the same subscription
 returns to waiting for stock, refresh after the next scheduled check.
@@ -154,8 +170,9 @@ one shipment**. Choose the topic and keep the request ID. The request names
 one agreement and its scheduled date. It contains no new address or payment
 details. For an already paid order, start an address request from that order.
 
-In the staff support queue, find the request ID and verify the agreement
-and scheduled date. Decline the request or record a handoff while the
+For a date request, open **Customers** and choose **Shipment date requests**
+on the buyer's matching agreement. For other topics use the
+[full support queue](support.md#review-a-request). Verify the scheduled date. Decline the request or record a handoff while the
 shipment is still eligible. A handoff makes no change to products, dates,
 money or addresses. If the cycle has moved, review the new shipment with
 the buyer. Never use an agreement-wide edit to promise a one-off exception.
@@ -180,15 +197,36 @@ of a change.
 ### Match a received return to the order
 
 Open the return reference in Returns. Check the original paid position and
-quantity, including the box and line key when present. Record condition on
-receipt. Read stock disposition and movement from the warehouse binding.
-Without a matching read the movement stays unknown. Receiving an item does
-not authorize a payment or end the subscription.
+quantity, including the box and line key when present. Match the order item
+ID when a loose item has the same SKU. Record one condition for the whole
+receipt. Reopen the return to check **Condition at receipt**. Returns calls
+`operator.returnInspect` with `includeReceiptAndHandoff: true` to request
+`review.receivedCondition` and, on finance cases, `review.finance.proposedId`.
+Older callers that omit this flag receive neither field. If the authorized
+reader `decideReturnStock.readCondition` is absent or cannot confirm the
+condition, the requested condition is `null`. Check with the warehouse before acting.
+Read stock disposition and movement separately for each item. Without a
+matching read the movement stays unknown. Receiving an item does not
+authorize a payment or end the subscription.
 
 For a partial approval enter the amount in the order currency's minor units.
-Use the Finance reference, owner and deadline on the received case. Compare
-the approved lines, quantities and amount with payment evidence. Keep an
-unmatched or uncertain transfer open. When a discount splits one source line
+Approval and receipt require an active administrator with the matching
+Commerce operator row. Reopen the received return and choose **Open refund case**
+under **Finance**. This opens just that return's exception, even when the
+order has several. If the case disappears, recheck the payment evidence.
+
+- With external tickets, look up the displayed reference and confirm the assignee there.
+- With [native assignments](#hand-off-a-case-without-an-external-ticket-system),
+  check the responsible operator and choose **Claim** if unclaimed. Select
+  the active administrator handling finance by email and choose **Transfer**.
+  Share the case link with that colleague. You remain responsible until they
+  select **Accept**. Reload to verify their email, acceptance and original
+  deadline in the case history. Finance is a responsibility within the
+  store. No separate finance permission is granted.
+
+A handoff leaves the payment unchanged. Compare the approved lines,
+quantities and amount with payment evidence. Keep an unmatched or uncertain
+transfer open. When a discount splits one source line
 across paid items, a refund for part of that line cannot identify which
 item was returned. Finance keeps the case open and the store withholds the
 return-specific refund notice. The built-in payment action is limited

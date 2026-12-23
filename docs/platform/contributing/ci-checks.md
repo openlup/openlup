@@ -260,7 +260,7 @@ local listener; they never establish provider-account readiness.
 Required root `test` accepts only success from all ten `test-full-shard` jobs;
 failed, cancelled or skipped shard jobs refuse it. Main-push reuse requires a
 complete successful exact-commit merge-group run, including raw pgTAP.
-The `test-full-shard`, `pgtap` and `managed-services` jobs authenticate ghcr.io pulls with the
+The `test-full-shard`, `pgtap` and `managed-services-leg` jobs authenticate ghcr.io pulls with the
 job's `GITHUB_TOKEN` and `packages: read` before non-reused tests; login failure
 fails the job.
 `install-packages` and every `install-browser` shard also authenticate before
@@ -286,12 +286,21 @@ fingerprints. The runner takes one of the five planned `--sabotage` switches,
 each of which must fail. It is not a required context of its own; the required
 `test` aggregate, which native review waits for, requires it.
 
-The non-required raw `managed-services` job runs `node scripts/public-ci-managed-services.mjs`
-with GHCR login and no package cache when `scope-gate` sets `run_managed_services=true`
+The non-required `managed-services` check aggregates a three-shard ARM64
+(`ubuntu-24.04-arm`) `managed-services-leg` matrix (`fail-fast: false`,
+`timeout-minutes: 15`) with balanced leg slices: `fenced-stock`,
+`restore,fenced-cloudsql`, and `replay,fenced-provided`. Each shard runs with
+GHCR login (`GITHUB_TOKEN` and `packages: read`), no package cache, and
+`OPENLUP_TEST_FENCED_RESTORE: '1'`, invoking
+`node scripts/public-ci-managed-services.mjs --legs "$MANAGED_SERVICES_LEGS"`
+when `scope-gate` sets `run_managed_services=true`
 (changes to `supabase/migrations/`,
 `packages/core/docs/guide/how-to/operate/run-managed-sql-on-plain-postgresql.md`,
 `scripts/public-ci-managed-services.mjs`, its fenced-restore helpers or fixtures,
-`config/managed-restore/`, or `config/ci-images.json`). It extracts
+`config/managed-restore/`, or `config/ci-images.json`). The lightweight
+`managed-services` aggregator runs on `ubuntu-latest` (`timeout-minutes: 2`)
+without GHCR login and requires every `managed-services-leg` shard to succeed.
+The script extracts
 the exact fenced SQL blocks from that reader guide, replays the committed
 managed chain without PostgreSQL superuser on the digest-pinned stock PostgreSQL
 17 image (`install-proof-postgres`), verifies the `openlup_admin.apply_bypass_policies`
@@ -309,7 +318,11 @@ before capture, refuses pending Auth migrations, and rechecks the ledger after
 capture before preparing the target. It then starts the pinned Auth image on the
 sealed restored target and requires unchanged ledger, schema, data, Auth
 sequence and privilege evidence across startup before the login probes.
-Locally it also accepts `--database-url <url>` to run the replay
+Locally, `node scripts/public-ci-managed-services.mjs` defaults to `replay,restore`
+(or all five legs when `OPENLUP_TEST_FENCED_RESTORE=1`) and accepts
+`--legs <list>` (comma-separated subset of `replay`, `restore`, `fenced-stock`,
+`fenced-cloudsql`, `fenced-provided`; cannot be combined with `--database-url`).
+It also accepts `--database-url <url>` to run the replay
 leg against a supplied empty non-superuser database on a fresh disposable instance
 (refusing any user object, any existing managed cluster role, or unexpected
 administrator attributes before resolving Auth/PostgREST images or modifying the
@@ -322,7 +335,7 @@ modifying committed migration bytes. It needs Docker,
 requires no npm install or Supabase CLI, removes its disposable containers,
 volumes, and network on exit, and does not feed any required check aggregate.
 
-The job sets `OPENLUP_TEST_FENCED_RESTORE=1` to exercise the checkout-only
+The `managed-services-leg` matrix sets `OPENLUP_TEST_FENCED_RESTORE=1` to exercise the checkout-only
 fenced restore against disposable PostgreSQL 17 pairs. The stock and restricted
 Cloud SQL stand-in use the pinned Auth image and confirm database parity after
 health. The stock extension fixtures exercise exact-version `pgcrypto`,
@@ -336,8 +349,8 @@ See [Test scope and diagnostics](testing.md#test-scope-and-diagnostics) for sele
 sharding, discovery and test-author guidance.
 
 The required `install-proof` context checks the cold pack, `install-packages`,
-`install-starter`, `install-fixture` and all `install-browser` shards. On an ordinary run it
-requires success from each dependency. `install-starter` may skip when
+every `install-starter` part, both `install-fixture` parts and all `install-browser` shards. On an ordinary run it
+requires success from each dependency. All `install-starter` parts may skip when
 `run_package_gates` is explicitly `false`, and both browser proofs may skip when
 `run_browser` is explicitly `false`. On main pushes and merge groups, `reuse-gate`
 runs `scripts/public-ci-reuse.mjs`; dependent heavy jobs share its decision so a
@@ -384,17 +397,40 @@ the neutral starter's cold-consumer and source-release proofs in parallel with
 `install-packages` (which sets `OPENLUP_SKIP_STARTER_CONSUMER=1` so the starter proof
 runs once under `install-proof`), and `install-browser` runs
 the starter's installed PostgreSQL browser journeys in eight shards, with up to eight in parallel, through
-[`starter-browser-ci.mjs`](../../../scripts/starter-browser-ci.mjs). Pinned official artifact
+[`starter-browser-ci.mjs`](../../../scripts/starter-browser-ci.mjs). `install-starter` has three
+parallel parts, selected with `--part`: `extract` runs `test/extract.test.ts`, `stores` runs
+`test/changed-store.test.ts`, and `application` runs every other source-only test file and the installed
+application. Omitting `--part` runs all of them locally. Pinned official artifact
 actions transfer only the verified manifest and public tarballs from the package
 job, retained for one day; private browser output is never uploaded. Each shard
 verifies all manifest hashes, the package inventory and the exact checkout commit
 before installing, then checks installed-package confinement. The zero-based
 `--groups` selections are `0`, `10`, `1`, `2,4`, `3,5`, `6`, `7,8` and `9`, covering every group once.
-The separate `install-fixture` job extracts the starter from the same verified
-candidate set and runs `proof:fixture` without PostgreSQL. It installs the
-Chromium headless shell and records install, browser download, type-check,
-build, host start, browser and verdict times in the contributor CI log. Its
-proof command has a fifteen-minute timeout within the 20-minute job limit.
+
+The last proof in `install-packages` is
+[`fresh-store-proof.ts`](../../../scripts/packages/fresh-store-proof.ts). It shows that a
+fresh store survives a real change. From the packed candidates it creates a store and
+changes the brand, products, prices and market in owned files. It then adds two recipes
+from the public `openlup/recipes` repository. `openlup recipe verify` must accept both.
+The recipe with `.ts` imports must load in Node, and an owned file imports it. The recipe
+with `.js` imports must give the loading warning. The store's own test, type-check and
+build then run, and its host starts without a database and stops. No managed file may
+change. The step has an eight-minute limit.
+
+The workflow checks out the recipes at two exact commits. These are the only pins. To run
+the proof locally, set `OPENLUP_RECIPES_TS` and `OPENLUP_RECIPES_JS` to checkouts at those
+commits. A missing checkout is an error, not a skip.
+
+The separate `install-fixture` matrix extracts the starter from the same verified
+candidate set and runs without PostgreSQL across two parallel parts selected with
+`--fixture-part` (`managed` and `owned`; omitting `--fixture-part` runs `all`
+locally). `managed` runs the incomplete-lock refusal, application-client proof,
+ordinary `proof:fixture` readiness, named fixture states and owned exclusive
+review. `owned` runs the scaffold live preview and fixture proof plus the owned
+fixture checkout and retained-verdict proof. Each part installs the Chromium
+headless shell and records install, browser download, type-check, build, host
+start, browser and verdict times in the contributor CI log. Its proof command
+has a fifteen-minute timeout within the 20-minute job limit.
 Each shard acquires an isolated disposable
 PostgreSQL 16 per configuration through the shared test helper and `test-postgres`
 inventory pin. The package job's PostgreSQL 17 service retains its package proofs. The runner
