@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
+import { PAYMENT_ATTEMPT_METADATA_KEY } from "@openlup/platform/payments";
 import type { PaymentAdapter, VerifiedPaymentEvidence } from "@openlup/platform/payments/contracts";
 
 interface ProviderPayment {
   id: string; status: "open" | "paid" | "failed"; amountMinor: number; currency: string; key: string;
-  customer: string | null; saveMethod: boolean; mandate: string | null; metadata: { intentRef: string }; paidAt: string | null;
+  customer: string | null; saveMethod: boolean; mandate: string | null; metadata: { intentRef: string; [key: string]: string }; paidAt: string | null;
 }
 
 /** An in-memory provider with a hosted payment page. The store knows the payment id from its own create call, and the webhook
@@ -76,7 +77,7 @@ export function createHostedPageAdapter(provider: ReturnType<typeof createHosted
           }
         }
         const payment = await provider.client.create({ key: input.providerIdempotencyKey, ...input.money, customer,
-          saveMethod: input.saveForFutureUse === true, metadata: { intentRef: input.intentRef } });
+          saveMethod: input.saveForFutureUse === true, metadata: { intentRef: input.intentRef, ...(input.attemptId ? { [PAYMENT_ATTEMPT_METADATA_KEY]: input.attemptId } : {}) } });
         return {
           outcome: { kind: "attempt", status: "processing" }, dispatch: { kind: "dispatched", providerPaymentRef: payment.id },
           ...(input.purpose === "renewal-unattended" ? {} : { handoff: { kind: "redirect" as const, url: provider.state.address(payment.id) } }),

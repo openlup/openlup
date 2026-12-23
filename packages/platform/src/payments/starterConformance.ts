@@ -1,0 +1,103 @@
+import type { PaymentAttemptPort, PaymentExecutionEnvelope } from "./contracts/adapter.js";
+import type { VerifiedPaymentEvidence } from "./contracts/evidence.js";
+import { selectCheckoutMethodFamily } from "./checkoutMethodFamily.js";
+import type { PaymentAdapterTestSubject, PaymentStarterScenario } from "./paymentTestingScenarios.js";
+
+/** What to change for each refusal. The starter needs every one of these facts to sell and to renew. */
+const REMEDIES = {
+  METHOD_FAMILY_UNAVAILABLE: "declare a capture flow with a redirect or a client confirmation for card or wallet, or for bank-redirect in one-time orders",
+  PAYMENT_REFUSED: "start a one-time payment without customerRef, storedMethod or payer",
+  CUSTOMER_REFUSED: "create the provider's customer from clientId when saveForFutureUse is set and customerRef is absent",
+  CUSTOMER_NOT_REPORTED: "return persistence.customerProviderRef",
+  CUSTOMER_NOT_REUSED: "key the provider's customer on clientId, so that a second attempt finds the same customer",
+  HANDOFF_MISSING: "return the https address of the payment page, or the client confirmation, as handoff",
+  ATTEMPT_ID_NOT_SENT: "copy attemptId to the provider's metadata under PAYMENT_ATTEMPT_METADATA_KEY, or state in attemptIdSent why it cannot be carried",
+  PAYMENT_NOT_VERIFIED: "verify the provider's signed success event as money evidence with outcome succeeded and the paid amount",
+  PAYMENT_REFERENCE_CHANGED: "return at the start the payment id that the signed event names; the store finds the attempt by it",
+  INTENT_NOT_REPORTED: "return the store's intentRef from the signed or authenticated provider metadata; the store finds the buyer by it",
+  METHOD_NOT_SAVED: "return the active reusableMethod with its customer in the evidence of a paid first subscription payment",
+  METHOD_NOT_CHARGEABLE: "report the saved method as card, or as wallet with consentSnapshot.recurringModel \"O\"",
+  RENEWAL_REFUSED: "accept the saved method with its customer for an unattended charge",
+} as const;
+export type PaymentStarterFailureCode = keyof typeof REMEDIES;
+
+type ExecutionInput = Parameters<PaymentAttemptPort["execute"]>[0];
+
+/** Runs the purchases that the starter makes and names every fact it would miss. Offline: it qualifies no provider. */
+export async function runPaymentStarterScenario(subject: PaymentAdapterTestSubject, starter: PaymentStarterScenario): Promise<void> {
+  const { adapter, executionInput: { money, mode } } = subject;
+  const failures = new Set<PaymentStarterFailureCode>();
+  const requireFact = (value: boolean, code: PaymentStarterFailureCode) => { if (!value) failures.add(code); return value; };
+  let attempts = 0;
+  // The inputs come from here and not from the fixture, so a fixture cannot supply what the starter does not have.
+  const start = async (input: Partial<ExecutionInput>, refused: PaymentStarterFailureCode) => {
+    const number = ++attempts;
+    const intentRef = starterId(100 + number), attemptId = starterId(200 + number);
+    const request: ExecutionInput = { attemptRef: `checkout:starter-${number}:attempt`, intentRef, fingerprint: `starter-${number}`,
+      providerIdempotencyKey: `checkout:starter-${number}:attempt`, money, mode, purpose: "initial", orderRef: starterId(300 + number),
+      clientId: starterId(1), ...input };
+    let execution: PaymentExecutionEnvelope | undefined;
+    try {
+      adapter.attemptPort.validateInput(request);
+      execution = await adapter.attemptPort.execute({ ...request, attemptId });
+    } catch { /* A thrown refusal is reported like a returned one. */ }
+    if (!execution || !requireFact(execution.outcome.kind === "attempt" && execution.dispatch.kind === "dispatched", refused)) {
+      failures.add(refused);
+      return null;
+    }
+    if (typeof starter.attemptIdSent === "function") requireFact(starter.attemptIdSent() === attemptId, "ATTEMPT_ID_NOT_SENT");
+    else requireFact(starter.attemptIdSent.unsupported.trim().length > 0, "ATTEMPT_ID_NOT_SENT");
+    return { execution, intentRef };
+  };
+  const paid = async ({ execution, intentRef }: { execution: PaymentExecutionEnvelope; intentRef: string }): Promise<VerifiedPaymentEvidence | null> => {
+    const evidence = await adapter.verifyPort.verifyAndNormalize(await starter.successEvent(execution));
+    if (evidence.kind !== "money" || evidence.outcome !== "succeeded" || evidence.money?.amountMinor !== money.amountMinor
+      || evidence.money.currency !== money.currency) {
+      failures.add("PAYMENT_NOT_VERIFIED");
+      return null;
+    }
+    requireFact(execution.dispatch.kind === "dispatched" && evidence.providerPaymentRef === execution.dispatch.providerPaymentRef, "PAYMENT_REFERENCE_CHANGED");
+    requireFact(evidence.intentRef === intentRef, "INTENT_NOT_REPORTED");
+    return evidence;
+  };
+  const interactive = (execution: PaymentExecutionEnvelope) => requireFact(execution.handoff?.kind === "client-confirmed"
+    || (execution.handoff?.kind === "redirect" && isBuyerAddress(execution.handoff.url)), "HANDOFF_MISSING");
+
+  const oneTimeFamily = selectCheckoutMethodFamily(adapter.capabilities, "one_time");
+  if (requireFact(oneTimeFamily !== null, "METHOD_FAMILY_UNAVAILABLE")) {
+    const started = await start({ orderMode: "one_time", methodSelection: { family: oneTimeFamily! } }, "PAYMENT_REFUSED");
+    if (started) { interactive(started.execution); await paid(started); }
+  }
+  const family = selectCheckoutMethodFamily(adapter.capabilities, "subscription_cycle");
+  if (adapter.capabilities.unattended === "supported" && requireFact(family !== null, "METHOD_FAMILY_UNAVAILABLE")) {
+    const first = { orderMode: "subscription_cycle", saveForFutureUse: true, methodSelection: { family: family! } } as const;
+    const started = await start(first, "CUSTOMER_REFUSED");
+    const repeated = started && await start(first, "CUSTOMER_REFUSED");
+    if (started) {
+      interactive(started.execution);
+      const customer = started.execution.persistence?.customerProviderRef;
+      if (requireFact(Boolean(customer), "CUSTOMER_NOT_REPORTED") && repeated) {
+        requireFact(repeated.execution.persistence?.customerProviderRef === customer, "CUSTOMER_NOT_REUSED");
+      }
+      const evidence = await paid(started);
+      const method = evidence?.reusableMethod;
+      if (evidence && requireFact(Boolean(method?.providerMethodRef) && method?.status === "active"
+        && (!customer || method.providerCustomerRef === customer), "METHOD_NOT_SAVED")) {
+        requireFact(method!.methodKind === "card"
+          || (method!.methodKind === "wallet" && method!.consentSnapshot?.recurringModel === "O"), "METHOD_NOT_CHARGEABLE");
+        const renewed = await start({ purpose: "renewal-unattended", ...(method!.providerCustomerRef ? { customerRef: method!.providerCustomerRef } : {}),
+          storedMethod: { reference: method!.providerMethodRef, mandate: { recurringModel: "unscheduled" } } }, "RENEWAL_REFUSED");
+        if (renewed) await paid(renewed);
+      }
+    }
+  }
+  if (failures.size) throw new Error([...failures].map(code => `payment_adapter_starter:${code}: ${REMEDIES[code]}`).join("\n"));
+}
+
+/** Shaped like the identifiers of a starter database. */
+function starterId(number: number): string {
+  return `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
+}
+function isBuyerAddress(value: string): boolean {
+  try { const url = new URL(value); return url.protocol === "https:" && !url.username && !url.password; } catch { return false; }
+}

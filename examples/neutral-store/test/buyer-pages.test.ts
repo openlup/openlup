@@ -1221,6 +1221,14 @@ for (const locale of store.market.locales) {
       assert.ok(!page.textContent.includes('amountMinor'), `${name}: ${page.textContent}`);
       if (name === 'paid') assert.match(page.textContent.replace(/\s/gu, ' '), pl ? /Razem\D*123,45/u : /Total\D*123\.45/u);
     }
+    // A payment on the provider's own page: the link while it is open, then a waiting line until the store reads the result.
+    const address = 'https://pay.example.test/one';
+    const unpaid = { orderRef, status: 'pending_payment', total };
+    const linked = await open({ orderRef }, { 'checkout.read': { ...unpaid, paymentHandoff: { kind: 'redirect', url: address, attemptRef } } });
+    assert.deepEqual(linked.all().filter(node => node.tagName === 'A' && node.getAttribute('href') === address).map(node => node.textContent), [copy[locale].recoveryPay]);
+    const awaited = await open({ orderRef }, { 'checkout.read': { ...unpaid, paymentPending: { attemptRef } } });
+    assert.ok(awaited.textContent.includes(pl ? 'Oczekuje na wynik płatności' : 'Waiting for the payment outcome'), awaited.textContent);
+    assert.ok(!awaited.all().some(node => node.getAttribute('href') === address), 'a payment the buyer finished is not linked again');
     // The answer of a payment action stays under its form until the next status read.
     const page = await open({ orderRef }, { 'checkout.payment': idle, 'payment.simulate': { orderRef, status: 'paid', total } });
     fetchHold(t);

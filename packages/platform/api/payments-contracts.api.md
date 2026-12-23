@@ -106,8 +106,12 @@ export interface PaymentAttemptPort {
             mode: "test" | "live";
             currency: string;
         };
+        /** The store's client, also for a guest. Key the provider's customer on it. */
         clientId?: string;
+        /** The provider's customer; pass it unchanged. A first subscription payment has none: with
+         * `saveForFutureUse` and `clientId`, create the customer and report `persistence.customerProviderRef`. */
         customerRef?: string;
+        /** The payment method must be chargeable later without the buyer. */
         saveForFutureUse?: boolean;
         methodSelection?: {
             family: PaymentMethodFamily;
@@ -259,6 +263,8 @@ export interface PaymentAdapterConformanceEvidence {
         name: string;
         passed: boolean;
     }[];
+    /** Subjects without a `starter` scenario: nothing shows that they can sell and renew in the starter. */
+    withoutStarter?: readonly string[];
 }
 import type { PaymentExecutionBaseInput, PaymentExecutionContractResult } from "@openlup/core/testing";
 export type ExecutionCapability = {

@@ -51,10 +51,21 @@ export interface PaymentAdapterSafetyScenarios {
     webhooks: Record<"valid" | "duplicate" | "signatureMismatch" | "partialAmount" | "zeroAmount" | "missingAmount" | "missingCurrency" | "chargeback", PaymentWebhookFixture>;
     partialMoney: PaymentMoney;
 }
+/** Purchases as the starter makes them. The runner builds every payment input itself. */
+export interface PaymentStarterScenario {
+    /** The provider's signed success event for the payment that `execution` started, as original bytes. */
+    successEvent: (execution: PaymentExecutionEnvelope) => PaymentWebhookFixture["input"] | Promise<PaymentWebhookFixture["input"]>;
+    /** The attempt identifier in the last payment request to the provider, or why the provider cannot carry it. */
+    attemptIdSent: (() => string | null) | {
+        unsupported: string;
+    };
+}
 /** Existing baseline callers remain valid; supply safety for the complete kit. */
 export type PaymentAdapterTestSubject = PaymentAdapterConformanceSubject & {
     verification: readonly PaymentWebhookFixture[];
     safety?: PaymentAdapterSafetyScenarios;
+    /** Shows that the adapter can sell and renew in the starter. Without it the runner lists the subject in `withoutStarter`. */
+    starter?: PaymentStarterScenario;
 };
 ```
 ## dist/payments/testing/index.d.ts
@@ -64,7 +75,7 @@ export type PaymentAdapterTestSubject = PaymentAdapterConformanceSubject & {
 export { runPaymentAdapterConformance } from "../adapterConformance.js";
 export { createScriptedPaymentFake, ScriptedPaymentTransportError } from "./scriptedFake.js";
 export type { ScriptedPaymentOutcome } from "./scriptedFake.js";
-export type { PaymentAdapterSafetyScenarios, PaymentAdapterTestSubject, PaymentTransportScenario, PaymentTransportFixture, PaymentWebhookFixture } from "../paymentTestingScenarios.js";
+export type { PaymentAdapterSafetyScenarios, PaymentAdapterTestSubject, PaymentStarterScenario, PaymentTransportScenario, PaymentTransportFixture, PaymentWebhookFixture } from "../paymentTestingScenarios.js";
 ```
 ## dist/payments/testing/scriptedFake.d.ts
 
