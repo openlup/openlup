@@ -66,8 +66,8 @@ export async function admitStoreJobs(db: Reader, config: StoreConfig, _work: Sto
   const found = rows.filter(row => others.includes(String(row.owner)))
     .map(row => ({ id: String(row.owner).slice(stockSource('').length), open: Number(row.open) }));
   if (!found.length) return { admitted: true };
-  // Every other owner, also an unknown one, counts as this store.
-  return { admitted: false, ...otherStoreGuidance(config.id, found, rows.length > found.length) };
+  // Every other owner, also an unknown one, counts as this store. Only its own ones stop the other store too.
+  return { admitted: false, ...otherStoreGuidance(config.id, found, rows.some(row => row.owner === stockSource(config.id))) };
 }
 
 /** The result of a job that did not start. */
@@ -109,8 +109,9 @@ export function ownOrderMail(pool: Pool, store: OutboxStore, config: StoreConfig
     let broken: Error | undefined, rows: Awaited<ReturnType<OutboxStore['claimBatch']>>;
     try {
       await db.query('BEGIN');
-      // One such claim at a time. A row that another one still held could be free again before the claim below.
-      await db.query("SELECT pg_advisory_xact_lock(hashtextextended('starter-order-mail',0))");
+      // One such claim at a time, because a row that another one holds could be free again before the claim below. This one
+      // does not wait: it would hold a connection that the other one can need. The next pass claims the mail.
+      if ((await db.query("SELECT pg_try_advisory_xact_lock(hashtextextended('starter-order-mail',0)) AS free")).rows[0]?.free !== true) return [];
       await db.query(`SELECT e.id ${foreignMail} AND e.event_type=ANY($1::text[]) AND e.status IN ('pending','failed','processing')
         ORDER BY e.id FOR UPDATE OF e`, [input.eventTypes, others]);
       rows = await store.claimBatch(input);

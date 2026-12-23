@@ -541,6 +541,8 @@ its orders count as those of the running store. A finished history does not stop
 the jobs. Order mail and tax posting of the other demo wait for its own worker.
 In such a database the mail claim needs a pool of at least two connections, and
 stops with `starter_mail_pool_too_small` otherwise. The starter's pools have more.
+A job asks once, when a pass starts. It sees a subscription that becomes active
+later in its next pass.
 Some limits stay when the other demo has no active or paused subscription. The
 checkout recovery, the host's timer or the panel of the running store can close
 its unpaid orders. The recovery plans their reminders with the running store's

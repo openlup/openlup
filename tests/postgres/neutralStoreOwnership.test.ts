@@ -213,6 +213,21 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
       expect(await event(orderRef)).toEqual({ status: 'pending', attempts: 6 });
     } finally { await release(); rival.release(); }
   }));
+  it('two claims at a time end with a pool of two connections', cancelled(async () => {
+    const small = new Pool({ connectionString: runtimeUrl, max: 2 }), store = createPostgresOutboxStore(small), before = await facts();
+    let entered = () => {};
+    const inside = new Promise<void>(done => { entered = done; });
+    try {
+      const first = ownOrderMail(small, { ...store, async claimBatch(input) {
+        entered();
+        await new Promise(next => setTimeout(next, 200));
+        return store.claimBatch(input);
+      } }, own[other]).claimBatch(paid);
+      await inside;
+      expect(await Promise.all([ownOrderMail(small, store, own[other]).claimBatch(paid), first])).toEqual([[], []]);
+      expect(await facts()).toEqual(before);
+    } finally { await small.end(); }
+  }));
   it('one that is written during the claim goes back unsent with its attempt', cancelled(async () => {
     const { orderRef } = orders[0]!, store = createPostgresOutboxStore(runtime);
     const { rows: [row] } = await owner.query("DELETE FROM public.outbox_events WHERE aggregate_id=$1 AND event_type='commerce.order.paid.email' RETURNING *", [orderRef]);
@@ -268,6 +283,10 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
       expect(await admitStoreJobs(db, own[other], 'recurring')).toMatchObject({ admitted: false, code: refusedCode });
       await db.query('DELETE FROM public.subscription_renewal_terms');
       expect(await admitStoreJobs(db, own[other], 'recurring')).toMatchObject({ admitted: false, code: refusedCode });
+      // Its other sale has no owner now. Both stores count that one as their own, so only this store is stopped.
+      const unknown = await admitStoreJobs(db, own[other], 'recurring');
+      expect(unknown).toMatchObject({ admitted: false, observed: expect.stringContaining(`\`${seller}\` (`), fix: expect.stringContaining(`--configuration ${seller}`) });
+      expect(await admitStoreJobs(db, own[seller], 'recurring')).toEqual({ admitted: true });
       // A first order names its store also without a reservation.
       await db.query("UPDATE public.commerce_orders SET metadata=jsonb_set(metadata,'{catalogAdmissionSubmit,ownerNamespace}',to_jsonb($2::text)) WHERE id=$1",
         [unattached.orderRef, `starter-demo:${seller}`]);
