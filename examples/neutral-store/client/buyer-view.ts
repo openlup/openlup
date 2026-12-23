@@ -17,7 +17,6 @@ export const showsDiagnostics = (context: PageContext) => context.config?.demoDi
 
 /** Managed buyer text. It lives here, not in `owned/copy.ts`, so a store that keeps an older copy file still upgrades. */
 export const buyerCopy = Object.freeze({
-  done: { en: 'Done.', pl: 'Gotowe.' },
   // The host accepts every address alike and does not say whether it sent a code.
   codeRequested: { en: 'Check your email for a sign-in code. If none arrives, the address may have no account, a code may have been sent a moment ago, or this store does not send email now.',
     pl: 'Sprawdź, czy w skrzynce jest kod logowania. Jeśli go nie ma, adres może nie mieć konta, kod mógł być wysłany przed chwilą albo sklep nie wysyła teraz e-maili.' },
@@ -26,7 +25,7 @@ export const buyerCopy = Object.freeze({
   downloaded: { en: 'Your download has started.', pl: 'Rozpoczęto pobieranie.' }, show: { en: 'Show saved details', pl: 'Pokaż zapisane dane' },
   nothingSaved: { en: 'Nothing is saved yet.', pl: 'Nic jeszcze nie zapisano.' }, noOrders: { en: 'You have no orders yet.', pl: 'Nie masz jeszcze zamówień.' },
   notRefreshed: { en: 'The page could not load the current details. Refresh it to see them.', pl: 'Nie udało się wczytać aktualnych danych. Odśwież stronę, aby je zobaczyć.' },
-  noRequests: { en: 'You have no requests here yet.', pl: 'Nie masz tu jeszcze zgłoszeń.' },
+  done: { en: 'Done.', pl: 'Gotowe.' }, noRequests: { en: 'You have no requests here yet.', pl: 'Nie masz tu jeszcze zgłoszeń.' },
   paymentFailed: { en: 'The last renewal payment did not go through.', pl: 'Ostatnia płatność za odnowienie nie powiodła się.' },
   paymentNoProblem: { en: 'No problem is known with your payment method.', pl: 'Nie ma znanych problemów z metodą płatności.' },
   frozen_obligation: { en: 'A renewal has started and its payment is pending.', pl: 'Odnowienie trwa, a jego płatność czeka na realizację.' },
@@ -44,8 +43,7 @@ const labels = {
   returnRequestId: 'returnRef', caseRef: 'caseRef', fullName: { en: 'Name', pl: 'Imię i nazwisko' }, recipientName: { en: 'Recipient', pl: 'Odbiorca' },
   name: { en: 'Name', pl: 'Nazwa' }, companyName: { en: 'Company', pl: 'Firma' }, taxId: { en: 'Tax ID', pl: 'Numer podatkowy' }, email: 'email', phone: 'phone', contactPhone: 'phone', kind: 'addressKind',
   address: { en: 'Address', pl: 'Adres' }, line1: 'address', line2: 'address2', postalCode: 'postalCode', city: 'city', country: 'country',
-  deliveryNotes: 'deliveryNotes', courierInstructions: 'courierInstructions',
-  isDefault: { en: 'Default', pl: 'Domyślny' }, scope: 'preferenceScope', methodKind: { en: 'Payment method', pl: 'Metoda płatności' }, deliveryKind: { en: 'Delivery', pl: 'Dostawa' },
+  deliveryNotes: 'deliveryNotes', courierInstructions: 'courierInstructions', isDefault: { en: 'Default', pl: 'Domyślny' }, scope: 'preferenceScope', methodKind: { en: 'Payment method', pl: 'Metoda płatności' }, deliveryKind: { en: 'Delivery', pl: 'Dostawa' },
   providerKind: { en: 'Provider', pl: 'Dostawca' }, carrierKind: 'preferenceCarrierKind', carrierCode: 'preferenceCarrierCode', serviceCode: 'preferenceService',
   pickupPoint: { en: 'Pickup point', pl: 'Punkt odbioru' }, rating: { en: 'Rating', pl: 'Ocena' }, comment: 'comment', moderation: 'status',
   hasDefaultShippingAddress: { en: 'Default delivery address', pl: 'Domyślny adres dostawy' }, hasDefaultBillingAddress: { en: 'Default billing address', pl: 'Domyślny adres rozliczeniowy' },

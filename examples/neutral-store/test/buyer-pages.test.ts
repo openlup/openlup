@@ -6,6 +6,7 @@ import { fragments } from '../owned/fragments.ts';
 import { assertConfig, type StoreConfig } from '../shared/config.ts';
 import { localTime, type Locale } from '../shared/locales.ts';
 import { purchaseLabel } from '../shared/offer.ts';
+import { price } from '../client/buyer-view.ts';
 import { managedOperations } from '../shared/operation-types.ts';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -203,7 +204,7 @@ function install(t: TestContext, changed: Record<string, unknown> = {}) {
 
 type Page = { config: typeof store; locale: Locale; key: string; query?: string; onDispose?: (run: () => void) => void };
 const pageContext = ({ config, locale, key, query = '', onDispose = () => {} }: Page) => ({ config, locale, route: { key, locale }, query: new URLSearchParams(query), fragments,
-  catalogueProducts: config.offer.products, t: (name: keyof typeof copy[Locale]) => copy[locale][name], money: (minor: number) => String(minor / 100),
+  catalogueProducts: config.offer.products, t: (name: keyof typeof copy[Locale]) => copy[locale][name], money: (amountMinor: number) => price({ locale }, { amountMinor, currency: config.market.currency }),
   getCart: () => ({ schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null, lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] }),
   setCart() {}, navigate() {}, onDispose }) as never;
 const show = (page: unknown) => Object.assign(page as FakeNode, { root: true });
@@ -343,11 +344,25 @@ test('demo diagnostics are off unless the store configuration says true, and acc
     assert.throws(() => assertConfig({ ...structuredClone(store), demoDiagnostics } as never), /starter_configuration_invalid/u);
 });
 
-test('an amount follows the decimals of its currency on every checkout page', async () => {
-  const { price } = await import('../client/buyer-view.ts'), { formatCardAmount } = await import('../client/pages/checkout-continuation-view.ts');
+test('an amount follows the decimals of its currency on every buyer page', async t => {
+  install(t);
+  const { formatCardAmount } = await import('../client/pages/checkout-continuation-view.ts');
   const context = { locale: 'en' } as never;
   for (const [code, digits] of [['JPY', '12,345'], ['EUR', '123.45'], ['KWD', '12.345']] as const) for (const format of [price, formatCardAmount])
     assert.equal(format(context, { amountMinor: 12345, currency: code }).replace(/[^\d.,]/gu, ''), digits, code);
+  const { quoteRows } = await import('../client/editors/view.ts');
+  for (const [code, digits] of [['JPY', '+1,000'], ['EUR', '+10.00'], ['KWD', '+1.000']] as const) for (const [change, sign] of [[1000, '+'], [0, '+'], [-1000, '-']] as const) {
+    const money = (amountMinor: number) => ({ amountMinor, currency: code });
+    const cells = (quoteRows(pageContext({ config: store, locale: 'en' as Locale, key: 'account' }), money(12345), money(12345 + change), money(change)) as unknown as FakeNode).children.map(node => node.textContent);
+    assert.equal(cells[1]!.replace(/[^\d.,]/gu, ''), price(context, money(12345)).replace(/[^\d.,]/gu, ''));
+    assert.ok(cells[5]!.startsWith(sign), cells[5]);
+    if (change > 0) assert.equal(cells[5]!.replace(/[^+\d.,]/gu, ''), digits, code);
+  }
+  const { subscriptionEditorEntries } = await import('../client/editors/entries.ts');
+  const editor = { ...liveRow, templateVersion: 1, compositionConstraint: null, offerVersion: 'classic', canEditUpcomingPackage: true, editBlockedReason: null, lines: [], recurringTotal: { amountMinor: 12345, currency: 'JPY' } };
+  const entries = show(subscriptionEditorEntries(pageContext({ config: inCurrency('JPY'), locale: 'en' as Locale, key: 'account' }), Promise.resolve({ ok: true, value: { subscriptionEditors: [editor] } }) as never));
+  await settle();
+  assert.ok(entries.textContent.includes('¥12,345'), entries.textContent);
   // The page context of the store formats with the same function.
   assert.match(readFileSync(new URL('../client/main.ts', import.meta.url), 'utf8'), /money: amountMinor => price\(/u);
 });
@@ -1210,16 +1225,18 @@ for (const locale of store.market.locales) {
     assert.ok(formOf(page, copy[locale].simulatePaid).textContent.includes(pl ? 'Opłacone' : 'Paid'), page.textContent);
     t.mock.restoreAll();
     // The checkout page answers a check of an earlier order in its own panel.
-    changed['checkout.continuation'] = { orderRef, status: 'pending_payment', total };
-    tab.getItem = key => key === `neutral-store:checkout-continuation:v1:${store.id}` ? JSON.stringify({ v: 1, id: clientId, ordered: true, orderRef }) : null;
-    const checkout = show(checkoutPage(pageContext({ config: store, locale, key: 'checkout' })));
-    await settle();
-    for (const node of checkout.all()) if (node.tagName === 'BUTTON' && node.textContent === (pl ? 'Dokończ płatność za wcześniejsze zamówienie' : 'Complete payment for the earlier order')) node.fire('click');
-    await settle();
-    const earlier = checkout.all().find(node => node.className === 'continuation-answer')!;
-    assert.ok(earlier.textContent.includes(pl ? 'Oczekuje na płatność' : 'Waiting for payment'), checkout.textContent);
-    assert.ok(earlier.textContent.replace(/\s+/gu, ' ').includes(`${copy[locale].orderRef} : ${orderRef}`), earlier.textContent);
-    assert.match(earlier.textContent, pl ? /Razem\s+:\s+\d/u : /Total\s+:\s+\d/u);
+    for (const [one, amount] of [[store, { en: '€123.45', pl: '123,45 €' }], [inCurrency('JPY'), { en: '¥12,345', pl: '12 345 JPY' }]] as const) {
+      changed['checkout.continuation'] = { orderRef, status: 'pending_payment', total: { amountMinor: 12345, currency: one.market.currency } };
+      tab.getItem = key => key === `neutral-store:checkout-continuation:v1:${one.id}` ? JSON.stringify({ v: 1, id: clientId, ordered: true, orderRef }) : null;
+      const checkout = show(checkoutPage(pageContext({ config: one, locale, key: 'checkout' })));
+      await settle();
+      for (const node of checkout.all()) if (node.tagName === 'BUTTON' && node.textContent === (pl ? 'Dokończ płatność za wcześniejsze zamówienie' : 'Complete payment for the earlier order')) node.fire('click');
+      await settle();
+      const earlier = checkout.all().find(node => node.className === 'continuation-answer')!;
+      assert.ok(earlier.textContent.includes(pl ? 'Oczekuje na płatność' : 'Waiting for payment'), checkout.textContent);
+      assert.ok(earlier.textContent.replace(/\s+/gu, ' ').includes(`${copy[locale].orderRef} : ${orderRef}`), earlier.textContent);
+      assert.ok(earlier.textContent.replace(/\s+/gu, ' ').includes(`${pl ? 'Razem' : 'Total'} : ${amount[locale as 'en' | 'pl']}`), earlier.textContent);
+    }
   });
 
   test(`${locale}: ISO and PostgreSQL ISO dates show the day that is written`, async () => {

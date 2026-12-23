@@ -2,7 +2,7 @@ import type { PackageEditMoney } from '@openlup/platform/subscriptions/contracts
 import type { PageContext } from '../context.ts';
 import { act, uncertainAction, browserIdentifierUnavailable, createBrowserIdentifier } from '../api.ts';
 import { el, button } from '../dom.ts';
-import { dateText } from '../buyer-view.ts';
+import { dateText, price } from '../buyer-view.ts';
 import { isRecord } from '../../shared/offer.ts';
 import { localTime } from '../../shared/locales.ts';
 import type { EditorSubscription } from '../../shared/subscription-edit.ts';
@@ -96,8 +96,7 @@ export function currentPackage(context: PageContext, subscription: EditorSubscri
 
 export function quoteRows(context: PageContext,current: PackageEditMoney,next: PackageEditMoney,delta: PackageEditMoney,
   shipping?: { currentMinor: number; proposedMinor: number }, taxMinor?: number | null): HTMLElement {
-  const money = (value: PackageEditMoney,signed = false) => new Intl.NumberFormat(context.locale,{ style: 'currency',currency: value.currency,
-    ...(signed ? { signDisplay: 'always' as const } : {}) }).format(value.amountMinor/100);
+  const money = (value: PackageEditMoney,signed = false) => (signed && value.amountMinor >= 0 ? '+' : '') + price(context, value);
   const pl = isPolish(context.locale);
   const rows = el('dl',{ class: 'response-fields','data-testid': 'price-review' },
     el('dt',{},text(context,'currentPrice')),el('dd',{},money(current)),
