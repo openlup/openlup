@@ -4074,6 +4074,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/core/scripts/documentation-managed-sql-refusals.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/core/scripts/documentation-maturity.ts",
       "class": "public-output"
     },
@@ -32447,6 +32451,10 @@
     },
     {
       "path": "tests/platform/mailEgressCallers.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/platform/managedSqlRefusalCodes.test.ts",
       "class": "public-output"
     },
     {
