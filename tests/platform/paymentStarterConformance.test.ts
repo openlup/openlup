@@ -94,6 +94,7 @@ describe("the starter scenario of the payment conformance runner", () => {
     ["PAYMENT_NOT_VERIFIED", { evidence: ({ capturedAmountBasis: _basis, ...evidence }) => evidence }],
     ["PAYMENT_NOT_VERIFIED", { evidence: evidence => ({ ...evidence, providerOccurredAt: null }) }],
     ["PAYMENT_NOT_VERIFIED", { evidence: evidence => ({ ...evidence, fingerprint: "bad-fingerprint" }) }],
+    ["PAYMENT_NOT_VERIFIED", { evidence: evidence => ({ ...evidence, providerEventId: "" }) }],
     ["READBACK_UNAVAILABLE", { readback: async (input, read) => {
       const { handoff: _handoff, ...open } = await read(input) as { handoff?: unknown } & Awaited<ReturnType<typeof read>>;
       return open as Awaited<ReturnType<typeof read>>;
@@ -102,7 +103,7 @@ describe("the starter scenario of the payment conformance runner", () => {
     ["INTENT_NOT_REPORTED", { evidence: evidence => ({ ...evidence, intentRef: null }) }],
     ["METHOD_NOT_SAVED", { evidence: ({ reusableMethod: _method, ...evidence }) => evidence }],
     ["METHOD_NOT_CHARGEABLE", { evidence: evidence => evidence.reusableMethod
-      ? { ...evidence, reusableMethod: { ...evidence.reusableMethod, methodKind: "sepa_debit" } } : evidence }],
+      ? { ...evidence, reusableMethod: { ...evidence.reusableMethod, methodKind: "sepa_debit", consentSnapshot: { recurringModel: "O" } } } : evidence }],
     ["METHOD_NOT_CHARGEABLE", { evidence: evidence => evidence.reusableMethod
       ? { ...evidence, reusableMethod: { ...evidence.reusableMethod, consentSnapshot: { recurringModel: "C" } } } : evidence }],
     ["RENEWAL_REFUSED", { execute: async (input, run) => {
@@ -126,6 +127,8 @@ describe("the starter scenario of the payment conformance runner", () => {
   });
 
   it("names two faults of one event together", async () => {
+    expect(await codes({ evidence: evidence => evidence.reusableMethod ? { ...evidence, reusableMethod: { ...evidence.reusableMethod,
+      providerCustomerRef: "another-customer", consentSnapshot: { recurringModel: "C" } } } : evidence })).toEqual(["METHOD_NOT_CHARGEABLE", "METHOD_NOT_SAVED"]);
     expect(await codes({ evidence: ({ capturedAmountBasis: _basis, ...evidence }) => ({ ...evidence, intentRef: null }) }))
       .toEqual(["PAYMENT_NOT_VERIFIED", "INTENT_NOT_REPORTED"]);
   });

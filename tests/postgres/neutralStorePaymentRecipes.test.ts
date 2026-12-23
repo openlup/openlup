@@ -344,6 +344,26 @@ describe('a paid subscription that starts late', () => {
     } finally { line.mockRestore(); await store.close(); }
   }, 60_000);
 
+  it.each(['subscription_terms_acceptances', 'subscription_renewal_terms'])('counts from the start when a lock on %s outlasts the renewal date', async table => {
+    const provider = createHostedPageProvider(), store = await host(createHostedPageAdapter(provider, { currency: config.market.currency }));
+    const locker = await owner.connect();
+    try {
+      const { value } = await buy(store, 'subscription');
+      const due = Date.now() + 2500, event = provider.settle(paymentOf(value.paymentHandoff.url), 'paid', new Date(due - cadence * day));
+      await locker.query('BEGIN');
+      await locker.query(`LOCK TABLE public.${table} IN SHARE MODE`);
+      const delivered = store.webhook(event);
+      await vi.waitFor(async () => expect((await locker.query('SELECT 1 FROM pg_locks WHERE NOT granted AND relation=$1::regclass', [`public.${table}`])).rowCount).toBe(1), { timeout: 2000 });
+      expect(Date.now()).toBeLessThan(due);
+      await new Promise(done => setTimeout(done, due + 300 - Date.now()));
+      const before = Date.now();
+      await locker.query('COMMIT');
+      expect(await delivered).toBe(200);
+      const [started] = await dates(value.orderRef);
+      expect(started!.next_cycle_at.getTime()).toBeGreaterThanOrEqual(before + cadence * day);
+    } finally { locker.release(true); await store.close(); }
+  }, 60_000);
+
   it('compares calendar days, as the first date was counted, also over a clock change', async () => {
     const provider = createHostedPageProvider(), store = await host(createHostedPageAdapter(provider, { currency: config.market.currency }));
     const line = vi.spyOn(console, 'error').mockImplementation(() => {});

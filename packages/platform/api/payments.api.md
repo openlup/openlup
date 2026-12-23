@@ -1177,7 +1177,8 @@ export interface PostgresProviderPaymentRail {
     control: ReturnType<typeof createPostgresProviderPaymentControlPort>;
     controlFor(executor: PaymentProviderExecutor): ReturnType<typeof createPostgresProviderPaymentControlPort>;
     reconciliation: ReturnType<typeof createPostgresPaymentProviderReconciliationPort>;
-    readAttempt(intentId: string, attemptId?: string | null): Promise<PostgresProviderAttemptSnapshot | null>;
+    /** `executor` reads on a connection that the caller already holds. */
+    readAttempt(intentId: string, attemptId?: string | null, executor?: PaymentProviderExecutor): Promise<PostgresProviderAttemptSnapshot | null>;
     execute(request: Parameters<PaymentAttemptPort["validateInput"]>[0]): Promise<{
         execution: PaymentExecutionEnvelope;
         attempt: PreparedAttemptPersistenceResult;
