@@ -5262,6 +5262,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/_internal/gtinRange.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/_internal/hasCronSecret.ts",
       "class": "public-output"
     },
@@ -8735,6 +8739,34 @@
     },
     {
       "path": "packages/platform/src/lifecycle/backgroundWorkPublishGate.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/brief/check.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/brief/contracts.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/brief/csv.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/brief/files.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/brief/image.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/brief/jsonSchema.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/brief/schema.ts",
       "class": "public-output"
     },
     {
@@ -12746,6 +12778,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/lifecycle/fixtures/brief-images.json",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/lifecycle/fixtures/recipe-catalog/index.json",
       "class": "public-output"
     },
@@ -12823,6 +12859,10 @@
     },
     {
       "path": "packages/platform/test/lifecycle/recipeCli.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/storeBrief.test.ts",
       "class": "public-output"
     },
     {
