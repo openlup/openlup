@@ -114,6 +114,10 @@
       "class": "public-output"
     },
     {
+      "path": ".github/workflows/postgres-newest-minor-weekly.yml",
+      "class": "public-output"
+    },
+    {
       "path": ".github/workflows/publish-package.yml",
       "class": "public-output"
     },
@@ -5231,6 +5235,10 @@
     },
     {
       "path": "packages/platform/api/tax.api.md",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/changes/postgres-newest-minor.md",
       "class": "public-output"
     },
     {
@@ -33595,6 +33603,10 @@
     },
     {
       "path": "tests/postgres/newPurchaseStockNative.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/newestPostgresMinor.test.ts",
       "class": "public-output"
     },
     {
