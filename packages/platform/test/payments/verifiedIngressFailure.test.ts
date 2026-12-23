@@ -457,12 +457,13 @@ describe("a verified webhook that ends in the generic 503", () => {
       }
     }
     expect(raised).toContain(known);
-    const unlisted: string[] = [];
-    for (const code of raised) {
-      const f = applyFails(new Error(code));
-      if ((await f.receive()).status === 503 && f.recorded.mock.calls[0][0].details.reason !== code) unlisted.push(code);
+    const unlisted = new Set<string>();
+    // The managed database client reports the same refusal as a plain object, which can answer differently from an Error.
+    for (const code of raised) for (const refused of [new Error(code), { code: "22023", message: code, details: null, hint: null }]) {
+      const f = applyFails(refused);
+      if ((await f.receive()).status === 503 && f.recorded.mock.calls[0][0].details.reason !== code) unlisted.add(code);
     }
-    expect(unlisted, "Add these codes to webhookFailureReason.ts").toEqual([]);
+    expect([...unlisted], "Add these codes to webhookFailureReason.ts").toEqual([]);
   });
 
   it("knows every refusal and unavailable code of the tax contract", async () => {
