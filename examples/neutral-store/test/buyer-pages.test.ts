@@ -307,7 +307,9 @@ for (const locale of store.market.locales) {
     assert.ok(plain('preferences').includes(copy[locale].preferenceCard), 'the saved method has its label');
     assert.ok(plain('preferences').includes(pl ? 'Nic jeszcze nie zapisano.' : 'Nothing is saved yet.'));
     assert.match(plain('invoices'), new RegExp(`INV-1\\s+·\\s+${pl ? 'Wystawiona' : 'Issued'}`, 'u'));
+    assert.ok(plain('invoices').includes(`${pl ? 'Data wystawienia' : 'Issued on'}\n${on('2030-01-03')}`), 'the invoice has its date');
     assert.ok(plain('invoices').includes(correctionRef), 'a correction request keeps its reference');
+    assert.ok(plain('invoices').split(pl ? 'Data wystawienia' : 'Issued on')[1]!.includes(amount), 'the invoice has its total');
     assert.ok(plain('invoices').includes('Example Street 1, 00-001 Exampletown, ' + store.market.country));
     assert.ok(plain('completion').split('\n').includes(orderRef), 'the buyer keeps the order reference');
     assert.ok(nodes.completion!.all().some(node => node.getAttribute('data-payment-attempt') === attemptRef));
@@ -891,19 +893,85 @@ for (const locale of store.market.locales) {
     assert.deepEqual(announced(requests), [pl ? 'Nie masz tu jeszcze zgłoszeń.' : 'You have no requests here yet.']);
   });
 
-  test(`${locale}: an invoice correction shows its reference at once`, async t => {
-    const history = invoiceHistory;
-    install(t, { 'account.read': accountWith([]), 'account.invoice': { ...history, documents: [{ ...history.documents[0], isCurrent: true }] } });
+  test(`${locale}: an invoice document names its type, its own number and a known total`, async t => {
+    install(t);
+    const { invoiceView } = await import('../client/buyer-view.ts');
+    type Document = Parameters<typeof invoiceView>[1];
+    const base = invoiceHistory.documents[0] as Document;
+    const context = pageContext({ config: store, locale, key: 'invoices' });
+    const rows = (changed: Partial<Document>) => (invoiceView(context, { ...base, ...changed }) as unknown as FakeNode).all()
+      .filter(node => node.tagName === 'DT' || node.tagName === 'DD').map(node => node.textContent);
+    const [issued, created, total] = pl ? ['Data wystawienia', 'Data utworzenia', 'Razem'] : ['Issued on', 'Created on', 'Total'];
+    const day = (iso: string) => new Intl.DateTimeFormat(locale, { timeZone: store.market.timezone, dateStyle: 'long' }).format(new Date(iso));
+    const known = { invoiceRef: 'INV-1', issuedAt: '2030-01-03T12:00:00Z', createdAt: '2030-01-02T12:00:00Z', totalGrossMinor: 12345, currency: 'JPY' };
+    const money = pl ? '12 345 JPY' : '¥12,345';
+    assert.deepEqual(rows({ ...known, role: 'correction', providerDocumentNumber: 'P-7' }).map(text => text.replace(/\s/gu, ' ')),
+      [pl ? 'Rodzaj dokumentu' : 'Document type', pl ? 'Korekta' : 'Correction', pl ? 'Numer dokumentu' : 'Document number', 'P-7', issued, day(known.issuedAt), total, money]);
+    assert.deepEqual(rows({ ...known, role: 'replacement', providerDocumentNumber: 'INV-1' })[1], pl ? 'Dokument zastępczy' : 'Replacement');
+    // A draft has no issue date and no total yet, and a number that repeats the reference is not shown twice.
+    for (const providerDocumentNumber of ['INV-1', '   ', null])
+      assert.deepEqual(rows({ ...known, role: base.role, providerDocumentNumber, issuedAt: null, totalGrossMinor: null }), [created, day(known.createdAt)]);
+    assert.deepEqual(rows({ ...known, invoiceRef: ' INV-1 ', role: base.role, providerDocumentNumber: ' INV-1 ', issuedAt: null, totalGrossMinor: null }), [created, day(known.createdAt)]);
+    // Zero is a known total. A date that the browser cannot hold, or whose era the text would lose, stays as received.
+    for (const issuedAt of ['275760-09-13 00:00:00-01', '0000-01-03T12:00:00Z'])
+      assert.deepEqual(rows({ ...known, role: base.role, providerDocumentNumber: null, issuedAt, totalGrossMinor: 0 })
+        .map(text => text.replace(/\s/gu, ' ')), [issued, issuedAt, total, pl ? '0 JPY' : '¥0']);
+    assert.deepEqual(rows({ ...known, role: base.role, providerDocumentNumber: null, issuedAt: '2030-01-03T12:00:00+20:00', totalGrossMinor: null }), [issued, day('2030-01-02T16:00:00Z')]);
+    // PostgreSQL also writes the offset of a fixed zone, which can be longer than a day.
+    for (const [issuedAt, instant] of [['2030-02-04 12:00:00+25', '2030-02-03T11:00:00Z'], ['2030-02-04 12:00:00-100:30', '2030-02-08T16:30:00Z']] as const)
+      assert.deepEqual(rows({ ...known, role: base.role, providerDocumentNumber: null, issuedAt, totalGrossMinor: null }), [issued, day(instant)]);
+    // The diagnostics of a developer keep the received text.
+    const diagnostics = pageContext({ config: { ...store, demoDiagnostics: true } as typeof store, locale, key: 'invoices' });
+    assert.ok((invoiceView(diagnostics, { ...base, ...known }) as unknown as FakeNode).all().some(node => node.tagName === 'DD' && node.textContent === known.issuedAt));
+    // The first day of our era depends on the time zone of the store.
+    for (const [timezone, issuedAt, text] of [['UTC', '0001-01-01T00:00:00Z', pl ? '1 stycznia 1' : 'January 1, 1'],
+      ['America/New_York', '0001-01-01T00:00:00Z', '0001-01-01T00:00:00Z'], ['America/New_York', '0001-01-01T12:00:00Z', pl ? '1 stycznia 1' : 'January 1, 1']] as const) {
+      const zoned = pageContext({ config: { ...store, market: { ...store.market, timezone } } as typeof store, locale, key: 'invoices' });
+      const shown = (invoiceView(zoned, { ...base, ...known, role: base.role, providerDocumentNumber: null, issuedAt }) as unknown as FakeNode).all().filter(node => node.tagName === 'DD');
+      assert.equal(shown[0]!.textContent, text, `${timezone} ${issuedAt}`);
+    }
+  });
+
+  for (const entry of ['', `orderRef=${orderRef}`]) test(`${locale}: each invoice document shows its own details ${entry ? 'in the tasks of an order' : 'after a search'}`, async t => {
+    const documents = [
+      { role: 'original', invoiceRef: 'INV-1', providerDocumentNumber: null, issuedAt: '2030-01-03T12:00:00Z', totalGrossMinor: 10000, currency: 'USD' },
+      { role: 'correction', invoiceRef: 'INV-2', providerDocumentNumber: 'P-2', issuedAt: '2030-02-04T12:00:00Z', totalGrossMinor: -20000, currency: 'EUR' },
+      { role: 'replacement', invoiceRef: 'INV-3', providerDocumentNumber: 'P-3', issuedAt: null, createdAt: '2030-03-05T12:00:00Z', totalGrossMinor: 300, currency: 'JPY' },
+    ].map((document, index) => ({ ...invoiceHistory.documents[0]!, ...document, documentRef: `document-${index}` }));
+    install(t, { 'account.read': accountWith([]), 'account.invoice': { ...invoiceHistory, documents }, ...entry && { 'account.orders':
+      { order: { orderId: orderRef, status: 'paid', total, createdAt: '2030-01-02T12:00:00Z', recoverableCheckout: false, returns: [], items: [] } } } });
     const { invoicesPage } = await import('../client/pages/account.ts');
-    const page = show(invoicesPage(pageContext({ config: store, locale, key: 'invoices' })));
+    const page = show(invoicesPage(pageContext({ config: store, locale, key: 'invoices', query: entry })));
     await settle();
-    formOf(page, copy[locale].read).fire('submit');
+    if (!entry) formOf(page, copy[locale].read).fire('submit');
     await settle();
-    const form = formOf(page, copy[locale].save);
-    form.fire('submit');
-    await settle();
-    const [receipt] = announced(form);
-    assert.ok(receipt?.includes(copy[locale].correctionRecorded) && receipt.includes(correctionRef), receipt);
+    const day = (iso: string) => new Intl.DateTimeFormat(locale, { timeZone: store.market.timezone, dateStyle: 'long' }).format(new Date(iso));
+    const money = (amount: number, currency: string) => new Intl.NumberFormat(locale, { style: 'currency', currency }).format(amount);
+    const panels = page.all().filter(node => node.tagName === 'DIV' && node.children[0]?.tagName === 'H3' && node.children[0].textContent.startsWith('INV-'));
+    assert.deepEqual(panels.map(panel => [panel.children[0]!.textContent.slice(0, 5), ...panel.all().filter(node => node.tagName === 'DD').map(node => node.textContent)]), [
+      ['INV-1', day('2030-01-03T12:00:00Z'), money(100, 'USD')],
+      ['INV-2', pl ? 'Korekta' : 'Correction', 'P-2', day('2030-02-04T12:00:00Z'), money(-200, 'EUR')],
+      ['INV-3', pl ? 'Dokument zastępczy' : 'Replacement', 'P-3', day('2030-03-05T12:00:00Z'), money(300, 'JPY')],
+    ]);
+  });
+
+  test(`${locale}: an invoice keeps an ambiguous database date, and a correction shows its reference at once`, async t => {
+    for (const issuedAt of ['03/04/2030 12:00:00 UTC', '01/02/2030 12:00:00 UTC', '03.04.2030 12:00:00 UTC', 'Thu Jan 03 12:00:00 2030 UTC', 'Mon Feb 04 12:00:00 2030 UTC']) {
+      await t.test(issuedAt, async t => {
+        install(t, { 'account.read': accountWith([]), 'account.invoice': { ...invoiceHistory, documents: [{ ...invoiceHistory.documents[0], issuedAt, isCurrent: true }] } });
+        const { invoicesPage } = await import('../client/pages/account.ts');
+        const page = show(invoicesPage(pageContext({ config: store, locale, key: 'invoices' })));
+        await settle();
+        formOf(page, copy[locale].read).fire('submit');
+        await settle();
+        assert.ok(page.all().some(node => node.tagName === 'DD' && node.textContent === issuedAt), 'the database text is unchanged');
+        const form = formOf(page, copy[locale].save);
+        form.fire('submit');
+        await settle();
+        const [receipt] = announced(form);
+        assert.ok(receipt?.includes(copy[locale].correctionRecorded) && receipt.includes(correctionRef), receipt);
+      });
+    }
   });
 }
 
@@ -1802,4 +1870,119 @@ test('a saved record shows every field of its answer that is not left out on pur
       if (!recordView(context, path.split('.').reduceRight<unknown>((inner, key) => ({ [key]: inner }), value) as Record<string, unknown>)) missing.add(path);
     assert.deepEqual([...missing].sort(), [...omittedFields[name]!].sort(), `${name}: add a label to \`labels\` in client/buyer-view.ts, or name the field in \`omittedFields\``);
   }
+});
+
+for (const preview of [false, true]) test(`contact fields ${preview ? 'hold fictional values in the preview without a database' : 'start empty in a store'}`, async t => {
+  install(t);
+  if (preview) (globalThis.document as unknown as { querySelector(selector: string): unknown }).querySelector =
+    selector => selector === '[data-openlup-fixture-banner]' ? {} : null;
+  const { checkoutPage } = await import('../client/pages/checkout.ts'), { authPage } = await import('../client/pages/account.ts');
+  const { acquisitionPage, partnersPage } = await import('../client/pages/participation.ts');
+  const pages = { checkout: checkoutPage, auth: authPage, acquisition: acquisitionPage, partners: partnersPage };
+  const typed = Object.fromEntries(Object.entries(pages).map(([key, build]) => {
+    const page = show(build(pageContext({ config: salesTax, locale: store.market.defaultLocale, key, onDispose: run => { t.after(run); } })));
+    return [key, page.all().filter(node => ['INPUT', 'TEXTAREA'].includes(node.tagName) && node.value).map(node => node.name)];
+  }));
+  await settle();
+  assert.deepEqual(typed, preview ? {
+    checkout: ['firstName', 'lastName', 'email', 'phone', 'line1', 'city', 'subdivisionCode', 'postalCode'],
+    auth: ['email'], acquisition: ['email'], partners: ['company', 'firstName', 'lastName', 'email'],
+  } : { checkout: [], auth: [], acquisition: [], partners: [] });
+});
+
+for (const locale of store.market.locales) test(`${locale}: a review without the buyer's address says that tax is not known yet`, async t => {
+  install(t);
+  const { createReviewRenderer } = await import('../client/quote-acceptance.ts');
+  const { el } = await import('../client/dom.ts');
+  const summary = el('div', {});
+  const context = pageContext({ config: salesTax, locale, key: 'checkout' });
+  const review = createReviewRenderer(context, summary);
+  const quote = { mode: 'one_time', cadenceDays: null, currency: 'USD', lines: [], subtotalMinor: 1000, discountMinor: 0, shippingMinor: 500, totalMinor: 1500, taxIncluded: false };
+  const shown = (more: { taxMinor?: number }) => {
+    review.show(more.taxMinor === undefined ? { kind: 'estimate', quote: quote as never }
+      : { kind: 'ready', revision: 1, quote: { ...quote, ...more } as never, disclosure: null });
+    return (summary as unknown as FakeNode).all();
+  };
+  const row = (nodes: FakeNode[], name: string) => nodes.filter(node => node.getAttribute(name) !== null);
+  const pending = shown({});
+  assert.equal(row(pending, 'data-quote-tax').length, 0, 'no tax amount is invented');
+  assert.ok(pending.some(node => node.tagName === 'DIV' && node.children[0]?.tagName === 'DT' && node.children[0].textContent === copy[locale].total
+    && node.children[1]?.textContent === new Intl.NumberFormat(locale, { style: 'currency', currency }).format(15)), 'the estimated total is shown');
+  assert.match(row(pending, 'data-tax-pending-address')[0]?.textContent ?? '', (locale as string) === 'pl' ? /Podatek obliczymy/u : /Tax is calculated after/u);
+  for (const taxMinor of [0, 80]) {
+    const known = shown({ taxMinor });
+    assert.deepEqual(row(known, 'data-quote-tax').map(node => node.children.at(-1)!.textContent.replace(/\s/gu, ' ')),
+      [new Intl.NumberFormat(locale, { style: 'currency', currency }).format(taxMinor / 100).replace(/\s/gu, ' ')]);
+    assert.equal(row(known, 'data-tax-pending-address').length, 0, String(taxMinor));
+  }
+});
+
+for (const locale of store.market.locales) test(`${locale}: checkout shows the host's estimate until the typed address is complete, and the order carries that address`, async t => {
+  const { executeUsExclusiveQuote } = await import('../host/us-exclusive-tax.ts');
+  const { createNativeQuoteService, projectQuote } = await import('../host/quote-composition.ts');
+  const taxExclusive = { installationRef: 'starter-demo:example', accountRef: 'acct_test_example', mode: 'test', channelKey: 'sandbox', providerKey: 'sandbox',
+    paymentAccountRef: 'acct_test_example', market: 'US', shipFromRef: 'origin-example', policyRevision: 'policy-v1', classMapRevision: 'class-map-v1',
+    defaultTaxClassKey: 'standard', shippingTaxClassKey: 'shipping', carrierRef: 'carrier-example', serviceRef: 'ground', registeredSubdivisions: ['NY', 'CA'],
+    origin: { line1: '1 Placeholder Way', city: 'San Francisco', postalCode: '94105', countryCode: 'US', subdivisionCode: 'CA' } };
+  const config = { ...store, id: `${store.id}-us`, market: { ...store.market, country: 'US' },
+    offer: { ...store.offer, products: store.offer.products.map(product => ({ ...product, permittedPurchaseModes: ['one_time'] })) },
+    purchase: { ...store.purchase, taxBasis: 'tax_exclusive', taxExclusive } } as unknown as typeof store;
+  const address = { subdivisionCode: 'NY', line1: '1 Example Lane', city: 'Example City', postalCode: '10001' };
+  const reviews: Array<Record<string, unknown>> = [], orders: Array<Record<string, unknown>> = [];
+  const price = { line_key: 'line-1', price_entry_id: addressId, price_list_id: profileId, unit_price_minor: 1000 };
+  /** The answer of the real host. There is no tax adapter to ask, so the test adds the tax of the complete address. */
+  const answer = async (payload: Record<string, unknown>, taxMinor?: number) => {
+    const snapshot = await executeUsExclusiveQuote({ bindings: {} as never, db: { query: async () => ({ rows: [price] }) } as never, config,
+      cart: payload.cart as never, products: config.offer.products, payload, actor: { customerRef: null }, requestIdentity: 'a'.repeat(64), atTime: new Date().toISOString() });
+    if (taxMinor !== undefined) {
+      const { quote } = snapshot;
+      Object.assign(quote, { taxTotal: { ...quote.taxTotal, amountMinor: taxMinor }, totalGross: { ...quote.totalGross, amountMinor: quote.totalGross.amountMinor + taxMinor },
+        context: { ...quote.context, taxCalculationId: addressId, subdivisionCode: address.subdivisionCode } });
+    }
+    return createNativeQuoteService({} as never, {} as never).public({ snapshot, request: { promoCodes: [] }, token: null, terms: undefined,
+      projection: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor), termsRevision: config.legal.revision, locale } as never);
+  };
+  // The page ends before its globals go, so no timer of its review stays behind.
+  const disposers: Array<() => void> = [];
+  t.after(() => { for (const dispose of disposers) dispose(); });
+  install(t, {
+    'offer.validate': async (input: Record<string, unknown>) => {
+      reviews.push(input);
+      const { subdivisionCode: _state, ...rest } = input;
+      const complete = Object.entries(address).every(([name, value]) => input[name] === value);
+      try {
+        return Response.json({ ok: true, value: { ...await (complete ? answer(rest, 80) : answer(input)), checkoutScope: 'c'.repeat(64) } });
+      } catch { return Response.json({ ok: false, code: 'starter_quote_unavailable' }); }
+    },
+    'checkout.create': async (input: Record<string, unknown>) => { orders.push(input); return Response.json({ ok: false, code: 'starter_example_refused' }); },
+  });
+  const tab = new Map<string, string>();
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: { getItem: (key: string) => tab.get(key) ?? null,
+    setItem: (key: string, value: string) => { tab.set(key, value); }, removeItem: (key: string) => { tab.delete(key); } } });
+  const { checkoutPage } = await import('../client/pages/checkout.ts');
+  const page = show(checkoutPage(pageContext({ config, locale, key: 'checkout', onDispose: run => { disposers.push(run); } })));
+  const type = async (name: string, value: string) => {
+    const control = page.all().find(node => node.tagName === 'INPUT' && node.name === name)!;
+    control.value = value;
+    control.fire('input');
+    control.fire('change');
+    await settle();
+  };
+  const shown = (attribute: string) => page.all().filter(node => node.hasAttribute(attribute)).length;
+  await settle();
+  for (const [name, value] of Object.entries({ firstName: 'Example', lastName: 'Buyer', email: 'buyer@example.test', phone: '2125550101' })) await type(name, value);
+  for (const [name, value] of Object.entries(address)) {
+    assert.deepEqual([shown('data-tax-pending-address'), shown('data-quote-tax')], [1, 0], `before ${name}`);
+    await type(name, value);
+    assert.equal(reviews.at(-1)![name], value);
+  }
+  assert.partialDeepStrictEqual(reviews.at(-1), address);
+  assert.deepEqual([shown('data-tax-pending-address'), shown('data-quote-tax')], [0, 1], 'the complete address has its tax');
+  const consent = page.all().find(node => node.name === 'termsAccepted')!;
+  consent.checked = true;
+  consent.fire('change');
+  formOf(page, copy[locale].placeOrder).fire('submit');
+  await settle();
+  assert.equal(orders.length, 1);
+  assert.partialDeepStrictEqual(orders[0], address);
 });

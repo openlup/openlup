@@ -282,11 +282,12 @@ it("checks first price and reprice across buyers before and after a provider sal
   }
 });
 
-async function qualifiedPurchase(order: Awaited<ReturnType<typeof purchaseDraft>>) {
-  const provider = "synthetic-provider", account = "fixture-account", currency = "XXX";
-  const { id, clientId, quote } = order, amountMinor = quote.totalGross.amountMinor;
-  const control = createPostgresProviderPaymentControlPort(f.runtime, settings);
-  const { id: intent } = await control.createIntent({ idempotencyKey: "intent:" + id, targetKind: "one_time_order",
+async function qualifiedPurchase(order: Pick<Awaited<ReturnType<typeof purchaseDraft>>, "id" | "clientId" | "quote" | "at">,
+  store: typeof f = f, opened?: string) {
+  const provider = "synthetic-provider", account = "fixture-account";
+  const { id, clientId, quote } = order, { amountMinor, currency } = quote.totalGross;
+  const control = createPostgresProviderPaymentControlPort(store.runtime, settings);
+  const { id: intent } = opened ? { id: opened } : await control.createIntent({ idempotencyKey: "intent:" + id, targetKind: "one_time_order",
     orderId: id, amountMinor, currency, metadata: {}, channelKey: provider, at: order.at });
   const request = { idempotencyKey: "prepare:" + id, paymentIntentId: intent, provider,
     providerIdempotencyKey: "provider:" + id, providerRequestFingerprint: digest(id), providerFlow: "one_time_payment" as const,
@@ -295,7 +296,7 @@ async function qualifiedPurchase(order: Awaited<ReturnType<typeof purchaseDraft>
   const remote = "payment:" + attempt;
   await control.finalizeProviderAttempt({ ...request, idempotencyKey: "finalize:" + id, paymentAttemptId: attempt,
     providerAttemptId: remote, providerSessionId: null, attemptStatus: "processing", nextActionKind: null, responsePayload: {} });
-  const webhook = createPostgresPaymentWebhookControlPort(f.runtime, settings);
+  const webhook = createPostgresPaymentWebhookControlPort(store.runtime, settings);
   const at = new Date(Math.ceil(Date.parse(order.at) / 1000) * 1000).toISOString();
   const event = { provider, providerEventId: "capture:" + id, providerPaymentId: remote,
     paymentIntentId: intent, paymentAttemptId: attempt, eventType: "payment.succeeded" as const,
@@ -1179,12 +1180,16 @@ it.each([
       import {createHash,randomUUID} from "node:crypto";
       import {readFileSync} from "node:fs";
       import {createPostgresAccountLinkStore} from "@openlup/platform/identity";
+      import {createPostgresProviderPaymentControlPort} from "@openlup/platform/payments";
       import {composeNativeBindings} from ${JSON.stringify(new URL("native-composition.ts",host).href)};
       import {createOriginPolicy} from ${JSON.stringify(new URL("origin-policy.ts",host).href)};
-      const {url,config,cart,buyer,promoCodes} = JSON.parse(readFileSync(0,"utf8"));
+      const {url,config,cart,buyer,promoCodes,unneeded,provider} = JSON.parse(readFileSync(0,"utf8"));
       const accounts = createPostgresAccountLinkStore({connectionString:url});
       const bindings = await composeNativeBindings(url,createOriginPolicy(config,3210),config,
-        {current:"example-acquisition-test-material-000000000000000"});
+        {current:"example-acquisition-test-material-000000000000000"},undefined,provider && {paymentRail:{
+          provider,mode:"test",adapter:{capabilities:{unattended:"supported",readback:"supported"},readbackPort:{}},
+          controlFor:session => createPostgresProviderPaymentControlPort(session,config.purchase.sandbox),
+          readAttempt:async () => null,execute:async () => ({execution:{},attempt:{}})}});
       try {
         const principalRef = buyer?.principalRef ?? randomUUID();
         const client = buyer ?? await accounts.createAccount({email:principalRef+"@example.invalid",principalId:principalRef,
@@ -1200,21 +1205,26 @@ it.each([
           termsRevision:config.legal.revision,termsAccepted:true,firstName:"Example",lastName:"Buyer",phone:"000000000",
           line1:"1 Example Lane",city:"Example",postalCode:"00000",cart,...(promoCodes && {promoCodes})};
         const {expectedTotal,quoteAcceptance,renewalNotice} = await call("offer.validate",submit);
-        const commandKey = randomUUID(), request = {...submit,...renewalNotice,expectedTotal,...(quoteAcceptance && {quoteAcceptance})};
+        const commandKey = randomUUID(), request = {...submit,...renewalNotice,expectedTotal,...(quoteAcceptance && {quoteAcceptance}),...(unneeded && {quoteAcceptance:unneeded})};
         const {orderRef} = await call("checkout.create",request,commandKey);
-        await call("payment.simulate",{orderRef,outcome:"captured"});
-        const replay = await call("checkout.create",request,commandKey);
-        if (replay.orderRef !== orderRef) throw new Error("checkout replay changed the order");
+        if (!provider) await call("payment.simulate",{orderRef,outcome:"captured"});
+        const {quoteAcceptance:_unneeded,...without} = request;
+        for (const repeat of provider ? [] : unneeded ? [request,{...request,quoteAcceptance:"another"},without] : [request]) {
+          const replay = await call("checkout.create",repeat,commandKey);
+          if (replay.orderRef !== orderRef) throw new Error("checkout replay changed the order");
+        }
         const acceptanceDigest = quoteAcceptance ? createHash("sha256").update(JSON.stringify(quoteAcceptance)).digest("hex") : null;
         process.stdout.write(JSON.stringify({id:orderRef,acceptanceDigest,buyer:{id:client.id,principalRef}}));
       } finally { await bindings.close(); await accounts.close(); }
     `;
     type Buyer = { id: string; principalRef: string };
-    function purchase(cart: unknown, buyer?: Buyer, promoCodes?: string[]): { id: string; acceptanceDigest: string | null; buyer: Buyer } {
+    function purchase(cart: unknown, buyer?: Buyer, promoCodes?: string[], options: { unneeded?: string; provider?: string } = {}): { id: string; acceptanceDigest: string | null; buyer: Buyer } {
       return JSON.parse(execFileSync(process.execPath,["--experimental-strip-types","--input-type=module","-e",driver],{
-        cwd:starter.consumer,input:JSON.stringify({url:starter.runtimeUrl,config,cart,buyer,promoCodes}),encoding:"utf8",timeout:20_000,
+        cwd:starter.consumer,input:JSON.stringify({url:starter.runtimeUrl,config,cart,buyer,promoCodes,...options}),encoding:"utf8",timeout:20_000,
       }));
     }
+    const storedAcceptance = (id: string) => val(starter.owner,
+      "SELECT metadata#>'{catalogAdmissionSubmit,acceptanceTokenDigest}' AS value FROM public.commerce_orders WHERE id=$1",[id]);
     async function verifyDraftCompaction(id: string, count: number, refusal: string = guardRefusal) {
       await edit(async db => {
         await db.query("UPDATE public.outbox_events SET payload='{}' WHERE aggregate_id=$1 AND event_type='commerce.order_draft.created'",[id]);
@@ -1327,6 +1337,11 @@ it.each([
         expect((await db.query(sql,[id])).rowCount,label).toBe(1);
         await evaluateEdited(db,guardRefusal);
       },starter.owner);
+      // An acceptance that this agreement does not need is not evidence, and is not stored.
+      const presented = purchase(cart,first.buyer,undefined,{ unneeded:"not needed" });
+      expect(presented.acceptanceDigest).toBeNull();
+      expect(await storedAcceptance(presented.id)).toBeNull();
+      await assertReadyOrder(reader,3);
       return;
     }
     const card = { code: "PAIR", title: { en: "Dawn pair", pl: "Para Świt" },
@@ -1477,6 +1492,20 @@ it.each([
       expect((await db.query(sql,[id])).rowCount,name).toBeGreaterThan(0);
       await evaluateEdited(db,claimRefusal);
     },starter.owner);
+    // The verified acceptance above is stored. A plain cart needs none, so the host does not store one it did not check.
+    const presented = purchase(single,undefined,undefined,{ unneeded:"not needed" });
+    expect(await storedAcceptance(presented.id)).toBeNull();
+    await assertReadyOrder(reader,orders+1);
+    // The same through a provider in test mode, on the payment intent that the host opened.
+    const paid = purchase(single,undefined,undefined,{ unneeded:"not needed",provider:"synthetic-provider" });
+    expect(await storedAcceptance(paid.id)).toBeNull();
+    const { rows: [opened] } = await starter.owner.query(`SELECT i.id AS intent,o.metadata#>'{quoteSnapshot,quote}' AS quote
+      FROM public.commerce_orders o JOIN public.commerce_settlement_intents i ON i.order_id=o.id WHERE o.id=$1`,[paid.id]);
+    const { provider,account } = await qualifiedPurchase({ id:paid.id,clientId:paid.buyer.id,quote:opened.quote,at:new Date().toISOString() },
+      starter,opened.intent);
+    await refuses(readiness(reader),guardRefusal);
+    await starter.owner.query("INSERT INTO public.payment_capture_time_test_qualification VALUES(true,now(),$1,'signed_webhook',$2)",[provider,account]);
+    await assertReadyOrder(reader,orders+2);
   } finally { await starter.close(); }
 }, postgresSetupTimeoutMs);
 
