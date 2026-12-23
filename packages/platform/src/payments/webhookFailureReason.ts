@@ -230,7 +230,7 @@ function listedReason(message: string): string | undefined {
   if (REASONS.has(message)) return message;
   // Only a plain name can stand before the code. Any other text is context that somebody added.
   const name = message.indexOf("_"), own = message.slice(name + 1);
-  return /^[a-z0-9]+$/u.test(message.slice(0, Math.max(name, 0))) && PROVIDER_REASONS.has(own) ? `provider_${own}` : undefined;
+  return /^[A-Za-z0-9]+$/u.test(message.slice(0, Math.max(name, 0))) && PROVIDER_REASONS.has(own) ? `provider_${own}` : undefined;
 }
 
 /** The PostgreSQL driver reports these connection failures without a code. */

@@ -491,7 +491,7 @@ describe("a verified webhook that ends in the generic 503", () => {
   it("reports a provider's own code without the text before it", async () => {
     for (const [message, reason, code] of [["secret_webhook_lookup_failed", "provider_webhook_lookup_failed"],
       ["tpay_alias_guard_invalid_method: detail", "provider_alias_guard_invalid_method"], ["tpay_unknown", "unclassified"],
-      ["webhook_lookup_failed", "unclassified"], ["gateway: tpay_webhook_lookup_failed", "database_unavailable", "08006"]]) {
+      ["PayGate2_webhook_lookup_failed", "provider_webhook_lookup_failed"], ["webhook_lookup_failed", "unclassified"], ["gateway: tpay_webhook_lookup_failed", "database_unavailable", "08006"]]) {
       const f = applyFails(Object.assign(new Error(message), { code }));
       expect(await f.receive()).toEqual(FAILED);
       expect(f.recorded.mock.calls[0][0].details.reason).toBe(reason);
