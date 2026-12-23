@@ -50,12 +50,45 @@ const ROUTINE_IDENTITY_ARGUMENTS_SQL = "ARRAY(SELECT pg_catalog.format_type(inpu
 const USER_TYPE_SELECTION_SQL = "(t.typtype OPERATOR(pg_catalog.=) ANY(ARRAY['d','e','r','m','b']::pg_catalog.\"char\"[]) AND t.typrelid OPERATOR(pg_catalog.=) 0 OR t.typtype OPERATOR(pg_catalog.=) 'c' AND EXISTS (SELECT 1 FROM pg_catalog.pg_class type_relation WHERE type_relation.oid OPERATOR(pg_catalog.=) t.typrelid AND type_relation.relkind OPERATOR(pg_catalog.=) 'c'))";
 const userSchemaPredicate = (column: string): string =>
   `pg_catalog.left(${column},3) OPERATOR(pg_catalog.<>) 'pg_' AND ${column} OPERATOR(pg_catalog.<>) 'information_schema'`;
+// PostgreSQL stores a grant list even when it equals the owner's built-in default, but
+// pg_dump writes no GRANT for it: a restored database has no list and the same rights.
+// Read a missing list as that default, so both forms give one inventory. The issued
+// inventories recorded the public relations below as missing a list. Keep them as issued;
+// a relation added later needs no entry, because its inventory is measured with this rule.
+const ISSUED_WITHOUT_GRANT_LIST = `
+  accounting_document_deliveries accounting_document_delivery_attempts accounting_document_operations
+  accounting_document_positions accounting_document_requests accounting_documents accounting_payout_batches
+  accounting_payout_items catalog_bundle_components catalog_bundle_prices catalog_bundle_write_events
+  catalog_bundles catalog_product_document_revisions catalog_products catalog_sku_identifiers catalog_skus
+  channel_order_ingests commerce_checkout_compensations commerce_offer_continuations commerce_operators
+  commerce_order_holds commerce_order_items commerce_order_operations commerce_orders commerce_return_lines
+  commerce_return_operations commerce_return_receipts commerce_return_requests commerce_settings
+  commerce_settlement_intents commerce_settlement_transitions communication_native_observations
+  communication_native_policy_decisions communication_native_sends communication_native_sync_state
+  customer_delivery_preferences customer_payment_preferences fulfillment_inventory_reservation_lines
+  fulfillment_inventory_reservations fulfillment_ports fulfillment_provider_archetypes
+  fulfillment_shipment_operations fulfillment_shipments fulfillment_stock_current fulfillment_stock_evidence
+  fulfillment_stock_operations fulfillment_stock_snapshots fulfillment_stock_sync_cursors
+  identity_operator_invitation_events identity_operator_invitations identity_privacy_erasures
+  notification_recipients operator_identity_challenges outbox_dormant_event_types outbox_events
+  payment_truth_events payment_truth_reconciliation_evidence platform_job_controls platform_job_runs
+  platform_schema_migrations price_entries price_lists risk_assessments risk_blocklist_entries
+  risk_case_events risk_manual_review_cases sales_channel_connections sales_channel_listings
+  sales_channel_quarantine sales_channels shipment_external_refs subscription_activations subscription_cycles
+  subscription_edit_quotes subscription_events subscription_lines subscription_paid_activation_gaps
+  subscription_pause_windows subscription_price_policy_revisions subscription_renewal_operations
+  subscription_renewal_outcomes subscription_renewal_term_lines subscription_renewal_terms subscriptions
+  transactional_delivery_receipts
+`.trim().split(/\s+/u);
+const ISSUED_WITHOUT_GRANT_LIST_SQL = `ARRAY[${ISSUED_WITHOUT_GRANT_LIST.map(name => `'${name}'`).join(",")}]::pg_catalog.name[]`;
+const RELATION_ACL_SQL = `CASE WHEN c.relacl IS NULL AND NOT (n.nspname OPERATOR(pg_catalog.=) 'public' AND c.relname OPERATOR(pg_catalog.=) ANY(${ISSUED_WITHOUT_GRANT_LIST_SQL})) THEN pg_catalog.acldefault(CASE WHEN c.relkind OPERATOR(pg_catalog.=) 'S' THEN 's'::pg_catalog."char" ELSE 'r'::pg_catalog."char" END,c.relowner) ELSE c.relacl END`;
+const schemaAclSql = (alias: string): string => `COALESCE(${alias}.nspacl,pg_catalog.acldefault('n'::pg_catalog."char",${alias}.nspowner))`;
 const CATALOG_SQL = String.raw`
 WITH ns AS (
  SELECT oid,nspname FROM pg_catalog.pg_namespace WHERE ${userSchemaPredicate("nspname")}
 ), objects AS (
  SELECT 'schema' kind,NULL::pg_catalog.text schema,n.nspname name,ARRAY[]::pg_catalog.text[] arguments,NULL::pg_catalog.text definition,
-   pg_catalog.jsonb_build_object('owner',pg_catalog.pg_get_userbyid(x.nspowner),'aclStored',x.nspacl IS NOT NULL,
+   pg_catalog.jsonb_build_object('owner',pg_catalog.pg_get_userbyid(x.nspowner),'aclStored',${schemaAclSql("x")} IS NOT NULL,
      'description',pg_catalog.obj_description(n.oid,'pg_namespace'))::pg_catalog.text attributes
  FROM ns n JOIN pg_catalog.pg_namespace x ON x.oid OPERATOR(pg_catalog.=) n.oid
  UNION ALL SELECT 'function',n.nspname,p.proname,${ROUTINE_IDENTITY_ARGUMENTS_SQL},pg_catalog.pg_get_functiondef(p.oid),
@@ -64,7 +97,7 @@ WITH ns AS (
  FROM pg_catalog.pg_proc p JOIN ns n ON n.oid OPERATOR(pg_catalog.=) p.pronamespace
  UNION ALL SELECT 'relation',n.nspname,c.relname,ARRAY[]::pg_catalog.text[],CASE WHEN c.relkind OPERATOR(pg_catalog.=) ANY(ARRAY['v','m']::pg_catalog."char"[]) THEN pg_catalog.pg_get_viewdef(c.oid,true) ELSE NULL END,
    pg_catalog.jsonb_build_object('kind',c.relkind,'owner',pg_catalog.pg_get_userbyid(c.relowner),'rls',c.relrowsecurity,
-     'forceRls',c.relforcerowsecurity,'aclStored',c.relacl IS NOT NULL,'description',pg_catalog.obj_description(c.oid,'pg_class'))::pg_catalog.text
+     'forceRls',c.relforcerowsecurity,'aclStored',(${RELATION_ACL_SQL}) IS NOT NULL,'description',pg_catalog.obj_description(c.oid,'pg_class'))::pg_catalog.text
  FROM pg_catalog.pg_class c JOIN ns n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace WHERE c.relkind OPERATOR(pg_catalog.=) ANY(ARRAY['r','p','v','m','S','f']::pg_catalog."char"[])
  UNION ALL SELECT 'column',n.nspname,a.attname,ARRAY[c.relname],pg_catalog.pg_get_expr(d.adbin,d.adrelid),
    pg_catalog.jsonb_build_object('ordinal',a.attnum,'type',pg_catalog.format_type(a.atttypid,a.atttypmod),'notNull',a.attnotnull,
@@ -101,9 +134,9 @@ WITH ns AS (
      'bypassRls',r.rolbypassrls,'connectionLimit',r.rolconnlimit,'validUntil',CASE WHEN r.rolvaliduntil IS NULL THEN NULL WHEN r.rolvaliduntil OPERATOR(pg_catalog.=) 'infinity'::pg_catalog.timestamptz THEN 'infinity' ELSE pg_catalog.to_char(pg_catalog.timezone('UTC',r.rolvaliduntil),'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') END,'description',pg_catalog.shobj_description(r.oid,'pg_authid'))::pg_catalog.text
  FROM pg_catalog.pg_roles r
 ), acl_sources AS (
- SELECT 'schema'::pg_catalog.text target_class,pg_catalog.jsonb_build_object('kind','schema','schema',NULL,'name',n.nspname,'arguments','[]'::pg_catalog.jsonb) target,NULL::pg_catalog.text target_schema,n.nspname target_name,ARRAY[]::pg_catalog.text[] target_arguments,n.nspowner owner_oid,n.nspacl acl,'n'::pg_catalog."char" default_code FROM pg_catalog.pg_namespace n JOIN ns ON ns.oid OPERATOR(pg_catalog.=) n.oid
+ SELECT 'schema'::pg_catalog.text target_class,pg_catalog.jsonb_build_object('kind','schema','schema',NULL,'name',n.nspname,'arguments','[]'::pg_catalog.jsonb) target,NULL::pg_catalog.text target_schema,n.nspname target_name,ARRAY[]::pg_catalog.text[] target_arguments,n.nspowner owner_oid,${schemaAclSql("n")} acl,'n'::pg_catalog."char" default_code FROM pg_catalog.pg_namespace n JOIN ns ON ns.oid OPERATOR(pg_catalog.=) n.oid
  UNION ALL SELECT 'routine',pg_catalog.jsonb_build_object('kind','function','schema',n.nspname,'name',p.proname,'arguments',pg_catalog.to_jsonb(${ROUTINE_IDENTITY_ARGUMENTS_SQL})),n.nspname,p.proname,${ROUTINE_IDENTITY_ARGUMENTS_SQL},p.proowner,p.proacl,'f'::pg_catalog."char" FROM pg_catalog.pg_proc p JOIN ns n ON n.oid OPERATOR(pg_catalog.=) p.pronamespace
- UNION ALL SELECT CASE WHEN c.relkind OPERATOR(pg_catalog.=) 'S' THEN 'sequence' ELSE 'relation' END,pg_catalog.jsonb_build_object('kind','relation','schema',n.nspname,'name',c.relname,'arguments','[]'::pg_catalog.jsonb),n.nspname,c.relname,ARRAY[]::pg_catalog.text[],c.relowner,c.relacl,CASE WHEN c.relkind OPERATOR(pg_catalog.=) 'S' THEN 's'::pg_catalog."char" ELSE 'r'::pg_catalog."char" END FROM pg_catalog.pg_class c JOIN ns n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace WHERE c.relkind OPERATOR(pg_catalog.=) ANY(ARRAY['r','p','v','m','S','f']::pg_catalog."char"[])
+ UNION ALL SELECT CASE WHEN c.relkind OPERATOR(pg_catalog.=) 'S' THEN 'sequence' ELSE 'relation' END,pg_catalog.jsonb_build_object('kind','relation','schema',n.nspname,'name',c.relname,'arguments','[]'::pg_catalog.jsonb),n.nspname,c.relname,ARRAY[]::pg_catalog.text[],c.relowner,${RELATION_ACL_SQL},CASE WHEN c.relkind OPERATOR(pg_catalog.=) 'S' THEN 's'::pg_catalog."char" ELSE 'r'::pg_catalog."char" END FROM pg_catalog.pg_class c JOIN ns n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace WHERE c.relkind OPERATOR(pg_catalog.=) ANY(ARRAY['r','p','v','m','S','f']::pg_catalog."char"[])
  UNION ALL SELECT 'column',pg_catalog.jsonb_build_object('kind','column','schema',n.nspname,'name',a.attname,'arguments',pg_catalog.jsonb_build_array(c.relname)),n.nspname,a.attname,ARRAY[c.relname],c.relowner,a.attacl,NULL::pg_catalog."char" FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) a.attrelid JOIN ns n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace WHERE a.attnum OPERATOR(pg_catalog.>) 0 AND NOT a.attisdropped AND c.relkind OPERATOR(pg_catalog.=) ANY(ARRAY['r','p','v','m','f']::pg_catalog."char"[]) AND a.attacl IS NOT NULL
  UNION ALL SELECT 'type',pg_catalog.jsonb_build_object('kind','type','schema',n.nspname,'name',t.typname,'arguments','[]'::pg_catalog.jsonb),n.nspname,t.typname,ARRAY[]::pg_catalog.text[],t.typowner,t.typacl,'T'::pg_catalog."char" FROM pg_catalog.pg_type t JOIN ns n ON n.oid OPERATOR(pg_catalog.=) t.typnamespace WHERE ${USER_TYPE_SELECTION_SQL}
 ), acl_rows AS (
