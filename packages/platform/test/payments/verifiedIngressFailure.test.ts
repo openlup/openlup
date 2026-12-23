@@ -55,7 +55,10 @@ const withImports = (files: readonly string[]) => {
   }
   return [...reached];
 };
-/** Codes that a helper completes from a fixed argument, such as `required(row, "orderId")`. */
+const isCompared = (node: ts.Node) => ts.isBinaryExpression(node.parent)
+  && [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken].includes(node.parent.operatorToken.kind);
+/** Codes that a helper completes from a fixed argument, such as `required(row, "orderId")`, and codes that a
+ * function returns to a caller that throws them, such as `const code = reasonOf(error); throw new Error(code)`. */
 const completedCodes = (file: string) => {
   const helpers = new Map<string, { index: number; before: string; after: string }>(), codes: string[] = [];
   const visit = (node: ts.Node, act: (node: ts.Node) => void) => { act(node); node.forEachChild(child => visit(child, act)); };
@@ -74,6 +77,24 @@ const completedCodes = (file: string) => {
     const helper = ts.isCallExpression(node) ? helpers.get(node.expression.getText()) : undefined;
     const argument = helper && (node as ts.CallExpression).arguments[helper.index];
     if (argument && ts.isStringLiteralLike(argument)) codes.push(helper.before + argument.text + helper.after);
+  });
+  const results = new Map<string, string>(), thrown = new Set<string>();
+  visit(root, node => {
+    if (ts.isVariableDeclaration(node) && node.initializer) {
+      const call = ts.isAwaitExpression(node.initializer) ? node.initializer.expression : node.initializer;
+      if (ts.isCallExpression(call)) results.set(node.name.getText(), call.expression.getText());
+    }
+    const argument = ts.isNewExpression(node) && node.expression.getText().endsWith("Error") ? node.arguments?.[0] : undefined;
+    if (argument && ts.isIdentifier(argument)) thrown.add(argument.text);
+  });
+  const returning = new Set([...thrown].map(name => results.get(name)));
+  visit(root, node => {
+    if (!ts.isFunctionDeclaration(node) || !returning.has(node.name?.text)) return;
+    visit(node, inner => {
+      if (ts.isReturnStatement(inner)) visit(inner, part => {
+        if (ts.isStringLiteralLike(part) && !isCompared(part) && /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/u.test(part.text)) codes.push(part.text);
+      });
+    });
   });
   return codes;
 };
@@ -567,7 +588,7 @@ describe("a verified webhook that ends in the generic 503", () => {
 
   it("knows every fixed code the native rail, renewals and the starter's own steps throw", async () => {
     const codes = withImports(NATIVE_CALLERS).flatMap(file => [...completedCodes(file), ...[...source(file).matchAll(/new \w*Error\(\s*["']([a-z][a-z0-9]*(?:_[a-z0-9]+)+)["'][,)]/gu)].map(match => match[1]!)]);
-    expect(codes).toEqual(expect.arrayContaining(["tax_transaction_accepted_quote_missing", "subscription_renewal_snapshot_wire_mismatch",
+    expect(codes).toEqual(expect.arrayContaining(["tax_transaction_accepted_quote_missing", "tax_posting_failed", "subscription_renewal_snapshot_wire_mismatch",
       "subscription_renewal_snapshot_authorizationRef_invalid"]));
     const unlisted: string[] = [];
     for (const code of codes) {
