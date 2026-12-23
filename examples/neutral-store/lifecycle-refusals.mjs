@@ -1,5 +1,5 @@
 import { buildGuidance, infrastructure, rulesRecheck, up } from './installation/refusals.ts';
-import { hostPortFix, ownedClientImportGuidance, ownedClientImportRefusalCode, storeGuidance, unusedSeamGuidance } from './shared/refusals.ts';
+import { briefGuidance, hostPortFix, ownedClientImportGuidance, ownedClientImportRefusalCode, storeGuidance, unusedSeamGuidance } from './shared/refusals.ts';
 import { seedPhysicalGuidance } from './shared/seed-physical.ts';
 
 const retryBrowser = 'Run `./lifecycle browser` again.';
@@ -254,6 +254,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   },
   starter_storefront_surface_client_mismatch: browser('Align the surface route, host.client.paths and host.surfaceClients.'),
   ...storeGuidance,
+  ...briefGuidance,
   starter_configuration_invalid: checkConfig,
   starter_configuration_unknown: { fix: 'Select an ID exported by owned/store.config.ts.', recheck: up },
   starter_customer_session_binding_required: { fix: 'Restore the native customer session binding for the starter runtime.', recheck: up },

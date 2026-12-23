@@ -57,6 +57,16 @@ function lifecycleOptions(argv, allowConfiguration = true) {
   return configuration;
 }
 
+/** Take `--brief <file>` out of the arguments of `up`. */
+function briefOption(argv) {
+  const index = argv.indexOf('--brief');
+  if (index < 0) return { rest: argv };
+  if (argv.indexOf('--brief', index + 1) >= 0) throw starterDiagnostic('starter_argument_duplicate');
+  const path = argv[index + 1];
+  if (!path || path.startsWith('--')) throw starterDiagnostic('starter_argument_value_required');
+  return { path, rest: argv.toSpliced(index, 2) };
+}
+
 function ownedConfiguration(owner, selected) {
   const key = selected ?? owner.defaultConfigurationId;
   if (json && owner.configurations && !Object.hasOwn(owner.configurations, key))
@@ -67,7 +77,7 @@ function ownedConfiguration(owner, selected) {
 const argumentObserved = {
   starter_argument_unknown: 'The lifecycle command received an unsupported option.',
   starter_argument_duplicate: 'The lifecycle command received the same option more than once.',
-  starter_argument_value_required: 'The configuration option has no value.',
+  starter_argument_value_required: 'An option has no value.',
   starter_port_invalid: 'The lifecycle command received an invalid OPENLUP_STARTER_PORT.',
 };
 function physicalFinding(error) {
@@ -274,6 +284,13 @@ function composeRun(compose, argv, input, finding) {
 }
 
 const databaseLockHeld = 'starter_runtime_database_lock_held';
+function volumeExists(name) {
+  const { status, stderr, error } = spawnSync('docker', ['volume', 'inspect', name], { encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] });
+  if (status === 0) return true;
+  if (!error && /no such volume/iu.test(stderr)) return false;
+  throw error ?? new Error('starter_installation_failed');
+}
+
 function serviceFinding(compose, service, since, codes) {
   const { stdout } = spawnSync('docker', [...compose.args, 'logs', '--no-color', '--since', since, '--tail', '25', service],
     { cwd: root, env: compose.env, maxBuffer: 32_768, encoding: 'utf8' });
@@ -346,13 +363,20 @@ if (command === 'refusals') {
   }
 } else if (command === 'up') {
   let configuration = '', packs = [], stage = '/arguments';
-  let final, handoff, unlock, dataVolume;
+  let final, handoff, unlock, dataVolume, briefStep;
   try {
-    const selected = lifecycleOptions(args);
+    const { path: briefPath, rest } = briefOption(args);
+    const selected = lifecycleOptions(rest);
+    let prepared;
+    if (briefPath) {
+      stage = '/brief';
+      briefStep = await import('./installation/brief.ts');
+      if (selected !== undefined) throw briefStep.briefRefusal('starter_brief_configuration_conflict', '--configuration', 'The command received both `--brief` and `--configuration`.');
+      prepared = await briefStep.prepareBrief(root, briefPath);
+    }
     const { assertConfig, assertConfigurationId, parseStarterPort } = await import('./shared/config.ts');
     stage = '/configuration';
-    const owner = await import('./owned/store.config.ts');
-    const config = ownedConfiguration(owner, selected);
+    const config = prepared?.config ?? ownedConfiguration(await import('./owned/store.config.ts'), selected);
     if (json) assertConfigurationId(config.id);
     configuration = config.id;
     assertConfig(config);
@@ -378,8 +402,10 @@ if (command === 'refusals') {
     const recorded = await recordedProject();
     if (recorded && recorded !== project) throw starterDiagnostic('starter_runtime_project_mismatch');
     compose.args.push('--project-name', project);
-    await recordProject(project);
     dataVolume = volumes?.database?.name ?? project + '_database';
+    if (prepared) progress(await prepared.apply(volumeExists(dataVolume) ? dataVolume : undefined) ? 'wrote the store from the brief' : 'the brief is unchanged');
+    if (prepared?.unconnected) progress(`not connected by this command: ${prepared.unconnected}`);
+    await recordProject(project);
     handoff = prepareRuntimeHandoff(project, [root]);
     Object.assign(compose.env, handoff.environment);
     progress('build images');
@@ -419,20 +445,29 @@ if (command === 'refusals') {
       progress('runtime probe');
       composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs', 'runtime-probe'], undefined,
         ({ stdout }) => [runtimeReadFailed, runtimeAuthFailed].includes(stdout?.trim()) ? stdout.trim() : undefined);
-      progress('ready');
+      progress(`ready: ${config.publicOrigin ?? `http://127.0.0.1:${port}`}`);
       final = installReport(configuration, packs);
     }
   } catch (error) {
-    const finding = commandRefusal(error, stage, stage !== '/installation');
-    if (finding.code === databaseLockHeld && typeof dataVolume === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/u.test(dataVolume))
-      finding.fix = finding.fix.replace('<volume>', dataVolume);
-    if (json) final = installReport(configuration, packs, finding);
-    else {
-      if (Object.hasOwn(finding, 'subject')) process.stderr.write(physicalReport(finding));
-      else if (stage === '/installation' && finding.code.startsWith('starter_runtime_'))
-        process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
-      else process.stderr.write(`${finding.code}\nFix: ${finding.fix}\n`);
-      process.exitCode = 2;
+    if (briefStep && error instanceof briefStep.StoreBriefRefusedError) {
+      const { findings, omittedFindings } = briefStep.briefReport(error);
+      if (json) final = { ...installReport('', []), state: 'violated', exitCode: 2, findings, omittedFindings };
+      else {
+        process.stderr.write(briefStep.briefText(findings, omittedFindings));
+        process.exitCode = 2;
+      }
+    } else {
+      const finding = commandRefusal(error, stage, stage !== '/installation');
+      if (finding.code === databaseLockHeld && typeof dataVolume === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/u.test(dataVolume))
+        finding.fix = finding.fix.replace('<volume>', dataVolume);
+      if (json) final = installReport(configuration, packs, finding);
+      else {
+        if (Object.hasOwn(finding, 'subject')) process.stderr.write(physicalReport(finding));
+        else if (finding.code.startsWith('starter_brief_') || stage === '/installation' && finding.code.startsWith('starter_runtime_'))
+          process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
+        else process.stderr.write(`${finding.code}\nFix: ${finding.fix}\n`);
+        process.exitCode = 2;
+      }
     }
   } finally { try { handoff?.cleanup(); } finally { await unlock?.(); } }
   if (json) await emit({ command: 'up', ...final });
@@ -764,7 +799,7 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else {
-  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
+  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--brief <file> | --configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
   process.exitCode = 2;
 }
 

@@ -67,6 +67,13 @@ const ownedBundles = {
       "import type { Product } from '../shared/config.ts';",
       "import type { EditorProduct, SubscriptionEditorConfig } from '../shared/subscription-edit.ts';",
     ],
+    'owned/brief-store.ts': [
+      "import { catalogInternalGtin } from '@openlup/platform/catalog';",
+      "import type { StoreBrief } from '@openlup/platform/lifecycle';",
+      "import type { StoreConfig } from '../shared/config.ts';",
+      "import type { SubscriptionOffers } from '../shared/subscription-offer.ts';",
+      "import { range, set } from '../shared/policy.ts';",
+    ],
     'owned/store.config.ts': [
       "import { market } from './market.config.ts';",
       "import { quoteConfigurations } from './quote.config.ts';",
@@ -76,6 +83,9 @@ const ownedBundles = {
       "import type { SubscriptionOffers } from '../shared/subscription-offer.ts';",
       "import { choices, set, range, type Numbers } from '../shared/policy.ts';",
       "import { subscriptionEditing } from './subscription-editing.ts';",
+      "import { brief } from './brief.ts';",
+      "import { storeFromBrief } from './brief-store.ts';",
+      "import type { StoreBrief } from '@openlup/platform/lifecycle';",
     ],
   },
   'owned/catalogue.ts': {
@@ -84,10 +94,15 @@ const ownedBundles = {
     ],
   },
   'owned/copy.ts': {
+    'owned/brief.ts': [
+      "import type { StoreBrief } from '@openlup/platform/lifecycle';",
+    ],
     'owned/market.config.ts': [
       "import type { Locale as PlatformLocale } from '@openlup/platform/communications/contracts';",
+      "import { hasBrief } from './brief.ts';",
     ],
     'owned/copy.ts': [
+      "import { hasBrief } from './brief.ts';",
       "import type { LocaleCopy } from '../shared/locales.ts';",
       "import type { CopyKey } from '../shared/copy-keys.ts';",
       "export type { CopyKey } from '../shared/copy-keys.ts';",
@@ -175,6 +190,8 @@ const ownedShimTargets = {
   'quote.config.ts': 'store.config.ts',
   'acquisition-addresses.ts': 'store.config.ts',
   'subscription-editing.ts': 'store.config.ts',
+  'brief-store.ts': 'store.config.ts',
+  'brief.ts': 'copy.ts',
   'catalogue.ts': 'catalogue.ts',
   'market.config.ts': 'copy.ts',
   'copy.ts': 'copy.ts',

@@ -269,6 +269,7 @@ it('the local bootstrap marks a new test store once and never changes a marker',
   for (const result of runs) expect(result.code, result.stderr).toBe(0);
   expect(runs.flatMap(result => result.stderr.match(/^wrote .+$/gmu) ?? [])).toEqual([`wrote COMMENT ON DATABASE neutral_store IS '${shopMarker}'`]);
   await owner.postgres!.query('CREATE DATABASE demo TEMPLATE neutral_store OWNER starter_install');
+  await owner.postgres!.query('CREATE DATABASE brief TEMPLATE neutral_store OWNER starter_install');
   owner.neutral_store = pool('neutral_store', 'starter_install');
   expect(await readMarker('neutral_store')).toBe(shopMarker);
   const repeated = await bootstrap('shop-a');
@@ -295,9 +296,43 @@ it('the local bootstrap marks a new test store once and never changes a marker',
   await owner.demo.end();
   await owner.postgres!.query('CREATE DATABASE unmarked TEMPLATE demo OWNER starter_install');
   await owner.postgres!.query('CREATE DATABASE pairs OWNER starter_install');
-  for (const name of ['demo', 'unmarked', 'pairs']) owner[name] = pool(name, 'starter_install');
+  for (const name of ['demo', 'unmarked', 'pairs', 'brief']) owner[name] = pool(name, 'starter_install');
   for (const name of ['neutral_store', 'demo', 'unmarked']) await serveDatabase(name);
 }, 240_000);
+
+it('a store from a brief fills its database once with only its own products and refuses the database of another store', async () => {
+  const { checkStoreBrief } = await import('@openlup/platform/lifecycle');
+  const file = join(scratch, 'brief.json');
+  const product = (slug: string, price: string, subscribable: boolean) => ({ slug, sku: slug.toUpperCase(), name: slug, description: 'Text.', details: 'Text.',
+    contents: '60 capsules', price, subscribable, stock: 25, netWeightG: 90 });
+  writeFileSync(file, JSON.stringify({ format: 'openlup.brief/v1', store: { id: 'northleaf', mode: 'demo' },
+    brand: { name: 'Northleaf', strapline: 'Text', description: 'Text', supportEmail: 'help@northleaf.example',
+      colors: { ink: '#14231b', paper: '#fbfaf6', accent: '#1f6b45', accentInk: '#ffffff', border: '#d9ddd3' }, hero: { alt: 'Text', title: 'Text', body: 'Text' } },
+    market: { country: 'US', currency: 'USD', locale: 'en', timezone: 'America/New_York' },
+    products: [product('magnesium', '29.00', true), product('shaker', '12.00', false)],
+    plans: { cadencesDays: [30, 60], defaultCadenceDays: 30, discountPercent: '10' }, shipping: { flat: '5.00', freeFrom: '50.00' },
+    tax: { mode: 'not_calculated_test_only' }, providers: { payments: 'simulator', email: 'capture', tax: 'none', shipping: 'manual' }, target: { kind: 'local' } }));
+  const report = await checkStoreBrief({ briefPath: file, recheck: 'test' });
+  if (report.status !== 'valid') throw new Error(JSON.stringify(report.findings));
+  const brief = store.configurationFromBrief(report.brief);
+  const seed = async (database: string) => {
+    const connection = await owner[database]!.connect();
+    try { await installer.applyDemoSeed(brief, { connection, installRole: 'starter_install', runtimeRole: 'starter_runtime', close: async () => {} }); }
+    finally { connection.release(); }
+  };
+  const before = await digest('demo');
+  await expect(seed('demo')).rejects.toMatchObject({ code: 'starter_brief_store_exists' });
+  expect(await digest('demo')).toBe(before);
+
+  await comment('brief', demoMarker);
+  await seed('brief');
+  expect((await owner.brief!.query('SELECT sku, sellable_in_subscription FROM public.catalog_skus ORDER BY sku')).rows)
+    .toEqual([{ sku: 'MAGNESIUM', sellable_in_subscription: true }, { sku: 'SHAKER', sellable_in_subscription: false }]);
+  expect((await owner.brief!.query('SELECT 1 FROM public.commerce_promotion_definitions')).rows).toEqual([]);
+  const installed = await digest('brief');
+  await seed('brief');
+  expect(await digest('brief')).toBe(installed);
+}, 120_000);
 
 it('only the marker of this configuration passes the check', async () => {
   const runtime = pool('pairs', 'starter_runtime');

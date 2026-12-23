@@ -42,10 +42,20 @@ export function accountPolicyForMarket(country: string) {
   return country === 'US' ? { ...customerAccountPolicy, phone: { callingCode: '1', localDigits: 10 } } : customerAccountPolicy;
 }
 
-/** Fictional demonstration address formats, including a numeric checksum mechanism. */
+/** United States ZIP codes and telephone numbers. */
+const usAddress = {
+  normalizePostalCode: (value: string) => value.trim(),
+  isValidPostalCode: (value: string) => /^\d{5}(-\d{4})?$/.test(value),
+  normalizePhone: (value: string) => {
+    const digits = value.replace(/[\s().+-]/g, '');
+    return /^1?\d{10}$/.test(digits) ? `+1${digits.slice(-10)}` : null;
+  },
+};
+
+/** Fictional demonstration address formats, including a numeric checksum mechanism. A US store checks US formats. */
 export function savedAddressValidation(country: string) {
-  return { country, countryAliases: ['example'], phonePrefix: customerAccountPolicy.phone.callingCode,
-    local: {
+  return { country, countryAliases: country === 'US' ? [] : ['example'], phonePrefix: accountPolicyForMarket(country).phone.callingCode,
+    local: country === 'US' ? usAddress : {
       normalizePostalCode: (value: string) => value.replace(/\s/g, ''),
       isValidPostalCode: (value: string) => /^[A-Z]{2}\d{4}$/.test(value),
       normalizePhone: (value: string) => {

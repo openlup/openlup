@@ -17,7 +17,6 @@ import { resolveRoute } from '../shared/routes.ts';
 import { installationFinding } from '../shared/refusals.ts';
 import { createStoreEmailDelivery } from '../host/email-delivery.ts';
 import { childScope, childTestTimeoutMs } from './child-signal.ts';
-import { composeFixture } from './compose-fixture.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 // Loaded by name, so that a missing module fails the test that needs it and not the whole file.
@@ -387,15 +386,13 @@ test('up reports the refusal of the application and not the warning of an earlie
   const project = `store-mode-proof-${pid}`, selected = selectConfiguration().id, accepted = { formatVersion: 1, configuration: selected, exitCode: 0, state: 'satisfied', packs: [], findings: [] };
   stub('docker', `#!${process.execPath}
     import { readFileSync } from 'node:fs';
-    import { argv, env } from 'node:process';
-    const args = argv.slice(2), call = args[3] === '--project-name' ? args[5] : args[3];
+    import { argv } from 'node:process';
+    const args = argv.slice(2), call = args.find(arg => ['config', 'run', 'logs', 'up'].includes(arg));
     if (args[0] !== 'compose') process.exit(0);
     if (args.includes('logs')) process.stdout.write(readFileSync('application-log'));
     else if (call === 'config') {
-      const fixture = ${JSON.stringify(composeFixture(project, 'workspace'))};
-      for (const volume of Object.values(fixture.volumes)) volume.labels['com.openlup.starter.workspace'] = env.OPENLUP_STARTER_WORKSPACE;
-      process.stdout.write(JSON.stringify(fixture));
-    } else if (call === 'run') process.stdout.write(${JSON.stringify(JSON.stringify(accepted) + '\n')});
+      process.stdout.write(${JSON.stringify(JSON.stringify({ name: project, volumes: { database: { name: `${project}_database` } } }))});
+    } else if (call === 'run') process.stdout.write(${JSON.stringify('openlup-install-report:' + JSON.stringify(accepted) + '\n')});
     else if (args.at(-1) === 'application') process.exitCode = 1;
   `);
   const home = mkdtempSync(join(realpathSync(tmpdir()), 'store-mode-home-'));

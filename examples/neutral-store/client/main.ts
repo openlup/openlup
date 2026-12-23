@@ -239,9 +239,11 @@ function shellFooter(context: PageContext): HTMLElement {
     ['acquisition', 'acquisition'], ['research', 'research'], ['review', 'review'],
     ['destinations', 'destinations'], ['admin', 'admin'],
   ];
+  // A form that the store turned off gets no link.
+  const features: Partial<Record<RouteKey, boolean>> = context.config.features;
   return el('footer', {}, el('p', {}, context.config.brand.description[context.locale]),
     el('nav', { 'aria-label': context.t('support') },
-      ...links.map(([key, label]) => link(context.t(label), routes[key][context.locale]))),
+      ...links.filter(([key]) => features[key] !== false).map(([key, label]) => link(context.t(label), routes[key][context.locale]))),
     el('p', { class: 'small muted' }, context.t('preview')));
 }
 

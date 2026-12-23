@@ -118,6 +118,8 @@ export interface StoreConfig {
   id: string;
   /** `demo` uses fictional local data; `test_store` is a separate store without real payments. `live` is reserved. Read it through `storeMode`. */
   mode?: 'demo' | 'test_store' | 'live';
+  /** The database holds this store only: no demo promotion, and installation refuses a database that another configuration used. */
+  soleStore?: boolean;
   inventory: { renewalProtection: RenewalStockProtectionPolicy };
   checkoutRecoveryReminders: CheckoutRecoveryReminderSchedule;
   subscriptionCreation: { editWindowHours: number };
@@ -407,7 +409,8 @@ export function assertConfig(config: StoreConfig): void {
     'subscriptionCreation.editWindowHours', 'a whole number from 1 to 720']]);
   requireFields('starter_configuration_invalid', [[config.policyAuthority === undefined || config.policyAuthority === 'repo' || config.policyAuthority === 'database',
     'policyAuthority', 'repo or database, or omitted']]);
-  requireFields('starter_configuration_invalid', [[['undefined', 'boolean'].includes(typeof config.demoDiagnostics), 'demoDiagnostics', 'true or false, or omitted']]);
+  requireFields('starter_configuration_invalid', [[['undefined', 'boolean'].includes(typeof config.demoDiagnostics), 'demoDiagnostics', 'true or false, or omitted'],
+    [['undefined', 'boolean'].includes(typeof config.soleStore), 'soleStore', 'true or false, or omitted']]);
   assertRenewalConfig(config.renewal, config.market.locales);
   assertRetention(config.renewal.subscriptionCare);
   for (const offer of Object.values(config.subscriptionOffers)) assertSubscriptionOffer(offer, config.subscriptionEditing.catalogue.map(product => product.sku));

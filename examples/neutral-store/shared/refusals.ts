@@ -54,6 +54,30 @@ export const storeGuidance = {
     recheck: up,
   },
 };
+const separateStore = 'start it as a new store: extract another starter directory, set COMPOSE_PROJECT_NAME to a new name and OPENLUP_STARTER_PORT to a free port, and run the same command there.';
+const briefUp = 'Run `./lifecycle up --brief <file>`.';
+/** Refusals of `up --brief` after the brief itself passed its check. */
+export const briefGuidance = {
+  starter_brief_store_exists: {
+    cause: 'A store from a brief has a database with only its own products.',
+    fix: `Keep the existing store. For the store in the brief, ${separateStore}`, recheck: briefUp,
+  },
+  starter_brief_change_refused: {
+    cause: 'The installed database keeps the products, prices, stock, plans and market of the first brief. Orders and subscriptions depend on them.',
+    fix: `Restore the named fields. You can still change texts, images, colors, delivery prices, warnings and the target. For the changed brief, ${separateStore} To replace a disposable local store instead, first follow “Reset an interrupted first install” in the installed starter guide.`, recheck: briefUp,
+  },
+  starter_brief_configuration_conflict: {
+    cause: 'A brief defines the only configuration of its store.', fix: 'Remove `--configuration`.', recheck: briefUp,
+  },
+  starter_brief_owned_files_missing: {
+    cause: 'The brief needs the owned files of a starter that supports it. An upgrade keeps your own files, so it does not add this support.',
+    fix: 'Use a new extraction of the starter for a store from a brief.', recheck: briefUp,
+  },
+  starter_brief_dependencies_missing: {
+    cause: 'The check of the brief is part of the installed @openlup packages.', fix: 'Run `npm ci` in the starter directory.', recheck: briefUp,
+  },
+};
+
 export type StoreRefusalCode = keyof typeof storeGuidance;
 
 /** Carry all parts in the message too, so an uncaught error and the container log show the complete refusal. */

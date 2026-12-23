@@ -1,0 +1,106 @@
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, extname, resolve } from 'node:path';
+import type { StoreBrief, StoreBriefFinding } from '@openlup/platform/lifecycle';
+import { assertConfig } from '../shared/config.ts';
+import { briefGuidance, installationReport, refusal } from './refusals.ts';
+
+const briefFile = 'owned/brief.ts';
+const refused = (code: keyof typeof briefGuidance, path: string, observed: string) => {
+  const { cause, fix, recheck } = briefGuidance[code];
+  return refusal(code, path, observed, cause, fix, recheck);
+};
+export const briefRefusal = refused;
+
+/** The brief did not pass its check. Nothing was written. */
+export class StoreBriefRefusedError extends Error {
+  readonly findings: readonly StoreBriefFinding[];
+  readonly omitted: number;
+  constructor(findings: readonly StoreBriefFinding[], omitted: number) {
+    super('starter_brief_refused');
+    this.findings = findings;
+    this.omitted = omitted;
+  }
+}
+
+const place = ({ location: { file, row, column, pointer } }: StoreBriefFinding) =>
+  [file, row === null ? '' : `row ${row}`, column === null ? '' : `column ${column}`, pointer].filter(Boolean).join(', ');
+export const briefReport = ({ findings, omitted }: StoreBriefRefusedError) =>
+  ({ findings: findings.map(finding => ({ ...finding, path: place(finding) })), omittedFindings: omitted });
+/** Each finding starts with its place, so an agent can correct the brief without the JSON report. */
+export const briefText = (findings: ReturnType<typeof briefReport>['findings'], omitted: number) =>
+  'The brief was refused. Nothing was written.\n\n' + findings.map(({ code, path, observed, cause, fix, recheck }) => `Where: ${path}\n`
+    + installationReport(refusal(code, path, observed, cause, fix, recheck))).join('\n') + (omitted ? `\n${omitted} more findings are not shown.\n` : '');
+
+/** What the generated store runs without a provider. */
+const builtIn = { payments: 'simulator', email: 'capture', tax: 'none', shipping: 'manual' } as const;
+const unconnected = ({ providers }: StoreBrief) => (Object.keys(builtIn) as (keyof typeof builtIn)[])
+  .filter(kind => providers[kind] !== builtIn[kind]).map(kind => `${kind} ${providers[kind]} (uses ${builtIn[kind]})`).join(', ');
+
+/** Reads and checks the brief and builds the complete store from it. Writes nothing. */
+export async function prepareBrief(root: string, briefPath: string) {
+  const { checkStoreBrief } = await import('@openlup/platform/lifecycle').catch(() => {
+    throw refused('starter_brief_dependencies_missing', 'node_modules', 'The @openlup/platform package is not installed.');
+  });
+  const recheck = `./lifecycle up --brief ${/^[\w./-]+$/u.test(briefPath) ? briefPath : `'${briefPath.replaceAll("'", "'\\''")}'`}`;
+  const path = resolve(briefPath), report = await checkStoreBrief({ briefPath: path, recheck });
+  if (report.status === 'refused') throw new StoreBriefRefusedError(report.findings, report.omittedFindings);
+  const { configurationFromBrief } = await import('../owned/store.config.ts');
+  const { brief: current } = await import('../owned/brief.ts').catch(() => ({ brief: undefined }));
+  if (typeof configurationFromBrief !== 'function' || current === undefined)
+    throw refused('starter_brief_owned_files_missing', 'owned/store.config.ts', 'The owned configuration does not read a brief.');
+  const images = new Map<string, Buffer>();
+  async function image(name: string, file: string | undefined) {
+    if (!file) return undefined;
+    const bytes = await readFile(resolve(dirname(path), file));
+    const media = `/media/${name}-${createHash('sha256').update(bytes).digest('hex').slice(0, 12)}${extname(file).toLowerCase()}`;
+    images.set(media, bytes);
+    return media;
+  }
+  const brief: StoreBrief = structuredClone(report.brief);
+  brief.brand.hero.image = await image('hero', brief.brand.hero.image);
+  for (const product of brief.products) product.image = await image(`product-${product.slug}`, product.image);
+  const config = configurationFromBrief(brief);
+  assertConfig(config);
+  return { config, unconnected: unconnected(brief), apply: (volume?: string) => applyBrief(root, brief, current, images, volume) };
+}
+
+/** The part that the installed database keeps. Everything else may change with the next `up`. */
+function kept({ store, market, plans, products }: StoreBrief): Record<string, unknown> {
+  const facts: Record<string, unknown> = { 'store.id': store.id, 'store.mode': store.mode, market, plans: plans ?? null, 'products (order or number)': products.map(({ sku }) => sku) };
+  for (const { sku, slug, priceMinor, subscribable, stock, netWeightG, gtin } of products) {
+    for (const [name, value] of Object.entries({ slug, price: priceMinor, subscribable, stock, netWeightG, gtin })) facts[`products.${sku}.${name}`] = value;
+  }
+  return facts;
+}
+
+async function applyBrief(root: string, brief: StoreBrief, current: StoreBrief | null, images: ReadonlyMap<string, Buffer>, volume?: string) {
+  if (volume && !current) throw refused('starter_brief_store_exists', 'database', `The database volume ${volume} already exists, and this directory has no store from a brief.`);
+  if (volume && current) {
+    const before = kept(current), after = kept(brief);
+    const fields = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(key => JSON.stringify(before[key]) !== JSON.stringify(after[key]));
+    if (fields.length) throw refused('starter_brief_change_refused', briefFile,
+      `The brief changes ${fields.slice(0, 10).join(', ')}${fields.length > 10 ? ` and ${fields.length - 10} more fields` : ''}.`);
+  }
+  const source = `import type { StoreBrief } from '@openlup/platform/lifecycle';
+
+/** \`./lifecycle up --brief <file>\` writes this file. Change the brief and run that command again. */
+export const hasBrief: boolean = true;
+export const brief: StoreBrief | null = ${JSON.stringify(brief, null, 2)};
+`;
+  const file = resolve(root, briefFile), media = (name: string) => resolve(root, `public${name}`);
+  let changed = false;
+  async function write(target: string, bytes: Buffer | string) {
+    if (await readFile(target).then(old => old.equals(Buffer.from(bytes)), () => false)) return;
+    changed = true;
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(`${target}.new`, bytes);
+    await rename(`${target}.new`, target);
+  }
+  // The images come first, so an interrupted run never leaves a store that names a missing image.
+  for (const [name, bytes] of images) await write(media(name), bytes);
+  await write(file, source);
+  const old = current ? [current.brand.hero.image, ...current.products.map(({ image }) => image)] : [];
+  for (const name of old) if (name && !images.has(name)) { changed = true; await rm(media(name), { force: true }); }
+  return changed;
+}

@@ -17,7 +17,7 @@ import { readQuoteAcceptanceKeyring } from '../host/quote-secret.ts';
 import { mountedRuntimeLine, runtimeMounted } from '../host/runtime-database.ts';
 import { demonstrationMarker, demonstrationMarkerQuery, isDemonstrationMarker, storeMarker, storeMarkerRefusal } from '../host/demonstration-marker.ts';
 import type { buildDemoSeed } from '../owned/demo-seed.ts';
-import { buildRefusal, installationFailure, isInstallationRefusal, packBuildFilename, refusal, rulesRecheck, up } from './refusals.ts';
+import { briefGuidance, buildRefusal, installationFailure, isInstallationRefusal, packBuildFilename, refusal, rulesRecheck, up } from './refusals.ts';
 
 export { demonstrationMarker };
 
@@ -377,6 +377,13 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
       throw installerRoleRequired();
     }
     assertInstallTarget(target.marker, config);
+    if (config.soleStore) {
+      // Every installed configuration has this row. Demo stores share one marker, so the marker cannot tell them apart.
+      const others = await connection.query(`SELECT 1 FROM public.commerce_settings
+        WHERE key LIKE 'starter\\_sized\\_subject:%' AND key <> $1 LIMIT 1`, [`starter_sized_subject:${config.id}`]);
+      if (others.rows.length) throw refusal('starter_brief_store_exists', 'database', 'The database already holds another store.',
+        briefGuidance.starter_brief_store_exists.cause, briefGuidance.starter_brief_store_exists.fix);
+    }
     const legacyDefinition = createCatalogProductTypeRegistry(fixtures.flatMap(({ pack }) =>
       (pack as CatalogPackInput).types)).resolve(starterCatalogueType);
     let legacyPack;
