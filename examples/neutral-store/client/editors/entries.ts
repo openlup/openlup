@@ -2,6 +2,7 @@ import type { PageContext } from '../context.ts';
 import type { readAccountData } from '../../shared/account-client.ts';
 import { el, link } from '../dom.ts';
 import { routes } from '../../shared/routes.ts';
+import { price } from '../buyer-view.ts';
 import { consumeSavedPackage, appendBundleTaxNotice, editorAccount, text, notice, date } from './view.ts';
 
 /** The account owns entry points; editor state lives on its separate pages. */
@@ -16,7 +17,7 @@ export function subscriptionEditorEntries(context: PageContext, initialAccount: 
       // Only an active subscription has a renewal ahead; a paused or cancelled one promises neither a date nor a charge.
       const renews = subscription.status === 'active';
       if (renews) card.append(el('p',{},text(context,'nextCycle',{ date: date(context,subscription.nextCycleAt) })));
-      if (renews && subscription.recurringTotal) card.append(el('p',{},new Intl.NumberFormat(context.locale,{ style: 'currency',currency: subscription.recurringTotal.currency }).format(subscription.recurringTotal.amountMinor/100)));
+      if (renews && subscription.recurringTotal) card.append(el('p',{},price(context, subscription.recurringTotal)));
       if (renews && subscription.bundles && subscription.recurringTotal) appendBundleTaxNotice(context, card);
       if (!subscription.canEditUpcomingPackage) card.append(el('p',{ role: 'alert' },notice(context,subscription.editBlockedReason ?? 'unavailable')));
       else {

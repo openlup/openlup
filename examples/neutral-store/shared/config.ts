@@ -129,6 +129,8 @@ export interface StoreConfig {
   allowInsecurePublicOrigin?: boolean;
   /** Public support contact, rendered as plain text only. */
   supportEmail?: string;
+  /** Show raw answers and named limits on buyer pages, for a developer of a demo store. Off unless `true`. */
+  demoDiagnostics?: boolean;
   brand: {
     name: string;
     strapline: Localized;
@@ -401,6 +403,7 @@ export function assertConfig(config: StoreConfig): void {
     'subscriptionCreation.editWindowHours', 'a whole number from 1 to 720']]);
   requireFields('starter_configuration_invalid', [[config.policyAuthority === undefined || config.policyAuthority === 'repo' || config.policyAuthority === 'database',
     'policyAuthority', 'repo or database, or omitted']]);
+  requireFields('starter_configuration_invalid', [[['undefined', 'boolean'].includes(typeof config.demoDiagnostics), 'demoDiagnostics', 'true or false, or omitted']]);
   assertRenewalConfig(config.renewal, config.market.locales);
   assertRetention(config.renewal.subscriptionCare);
   for (const offer of Object.values(config.subscriptionOffers)) assertSubscriptionOffer(offer, config.subscriptionEditing.catalogue.map(product => product.sku));

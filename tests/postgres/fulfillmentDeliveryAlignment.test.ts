@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterAll,beforeAll,expect,it } from 'vitest';
 import { createPostgresDeliveryAlignmentPort,createPostgresFulfillmentDispatchStore,createPostgresFulfillmentShipmentSpinePort } from '@openlup/platform/fulfillment';
 import { createPostgresRenewalSettlementPort } from '../../server/adapters/postgres/commerce/renewalSettlement.js';
-import { executor,fixture,nativeHarness,openCase,replacement,schedule } from '../helpers/fulfillmentNative.js';
+import { executor,fixture,nativeHarness,openCase,paidOrder,replacement,schedule } from '../helpers/fulfillmentNative.js';
 const h=nativeHarness('alignment');
 beforeAll(()=>h.start(),postgresSetupTimeoutMs);afterAll(()=>h.stop(), postgresTeardownTimeoutMs);
 const arrival=(shipment:string,at='2026-09-04T12:00:00.000Z',key=`arrival-${shipment}`) => createPostgresDeliveryAlignmentPort(executor(h.pool)).recordArrival({requestKey:key,parcelRef:shipment,deliveredAt:at,evidenceRef:`evidence:${shipment}`});
@@ -119,6 +119,87 @@ it('A9 existing-cycle renewal-operation replay and dunning retry proceed through
  const retry=(await h.pool.query("SELECT public.dunning_lifecycle_handle_failure($1,now(),'temporary','retry',2,now()+interval '1 hour','fixture_notice','/recover') AS response",[dunning])).rows[0].response;
  expect(retry).toMatchObject({paused:false,terminal:false,retryAttempt:2});expect((await schedule(h.pool,f.subscription)).status).toBe('active');
  expect((await h.pool.query('SELECT * FROM public.subscription_delivery_alignment_admission_receipts WHERE subscription_id=$1',[f.subscription])).rows).toEqual(before);expect(before).toHaveLength(1);expect(before[0].consumed_at).toBeNull();expect((await cases(f.order))[0].state).toBe('protected');
+});
+async function unsent(mode='auto_align',number: number | null=1) {
+ const f=await fixture(h.pool,number);await h.pool.query('DELETE FROM public.fulfillment_shipments WHERE id=$1',[f.shipment]);
+ await h.pool.query('SELECT public.subscription_delivery_alignment_set_mode($1)',[mode]);
+ expect(await admit(f.subscription)).toMatchObject({allowed:false,state:'manual_review',reason:number===null?'missing_renewal_correlation':'delivery_alignment_manual_review'});
+ return f;
+}
+const open=async(order:string)=>{const id=randomUUID();await h.pool.query("INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,create_idempotency_key) VALUES($1,$2,'fixture-port','3pl',$3)",[id,order,`create-${id}`]);return id;};
+const release=async(id:string)=>(await h.pool.query("SELECT public.subscription_delivery_alignment_resolve_case($1,'operator_confirmed','the order cannot be sent') AS response",[id])).rows[0].response;
+const insertCycle=(subscription:string,at:string)=>h.pool.query("INSERT INTO public.subscription_cycles(subscription_id,scheduled_at,status) VALUES($1,$2,'payment_pending')",[subscription,at]);
+it('the first parcel of a held order settles its hold on arrival and extends the next cycle, never before',async()=>{
+ const f=await unsent();const parcel=await open(f.order);
+ expect(await admit(f.subscription)).toMatchObject({allowed:false});
+ expect(await arrival(parcel)).toMatchObject({disposition:'aligned',nextCycleAt:'2026-10-02T12:00:00.000Z'});
+ expect(await cases(f.order)).toMatchObject([{shipment_id:null,state:'aligned'}]);
+ expect(await admit(f.subscription)).toMatchObject({allowed:false,reason:'stale_next_cycle_at'});
+ expect(await admit(f.subscription,'2026-10-02T12:00:00.000Z')).toMatchObject({allowed:true});
+ await insertCycle(f.subscription,'2026-10-02T12:00:00.000Z');
+ await expect(insertCycle(f.subscription,'2026-10-02T12:00:00.000Z')).rejects.toThrow('admission_required');
+});
+it('a held order with a split or lost first parcel waits for the last unsuperseded arrival',async()=>{
+ const split=await unsent();const one=await open(split.order);const two=await replacement(h.pool,split,one,1);const last=await replacement(h.pool,split,one,2);
+ await arrival(two);expect(await cases(split.order)).toMatchObject([{state:'protected'}]);
+ expect(await admit(split.subscription)).toMatchObject({allowed:false,state:'protected'});
+ expect(await arrival(last,'2026-09-08T12:00:00Z')).toMatchObject({disposition:'aligned',nextCycleAt:'2026-10-06T12:00:00.000Z'});
+ const lost=await unsent();const substitute=await replacement(h.pool,lost,await open(lost.order));
+ expect(await arrival(substitute)).toMatchObject({disposition:'aligned',nextCycleAt:'2026-10-02T12:00:00.000Z'});
+});
+it('an exception on the parcel of a held order settles together with the earlier hold',async()=>{
+ const f=await unsent();const parcel=await open(f.order);
+ await h.pool.query("INSERT INTO public.commerce_order_holds(order_id,reason,status,idempotency_key) VALUES($1,'fulfillment_exception','active',$2)",[f.order,`exception-${f.order}`]);
+ expect((await cases(f.order)).map(row=>row.state).sort()).toEqual(['manual_review','protected']);
+ await arrival(parcel);expect((await cases(f.order)).map(row=>row.state)).toEqual(['aligned','aligned']);
+ expect((await schedule(h.pool,f.subscription)).next_cycle_at.toISOString()).toBe('2026-10-02T12:00:00.000Z');
+});
+it('an arrival settles the earlier hold after an operator released only the case of the parcel',async()=>{
+ const f=await unsent();const parcel=await open(f.order);
+ await h.pool.query("INSERT INTO public.commerce_order_holds(order_id,reason,status,idempotency_key) VALUES($1,'fulfillment_exception','active',$2)",[f.order,`exception-${f.order}`]);
+ await h.pool.query("UPDATE public.subscriptions SET status='paused' WHERE id=$1",[f.subscription]);
+ await release((await cases(f.order)).find(row=>row.shipment_id===parcel)!.id);
+ await h.pool.query("UPDATE public.subscriptions SET status='active' WHERE id=$1",[f.subscription]);
+ await arrival(parcel);
+ expect((await cases(f.order)).map(row=>row.state).sort()).toEqual(['aligned','released']);
+ expect(await admit(f.subscription,'2026-10-02T12:00:00.000Z')).toMatchObject({allowed:true});
+});
+it('protect releases a held order on arrival without a date change, and open dunning keeps its review',async()=>{
+ const f=await unsent('protect');await arrival(await open(f.order));
+ expect(await cases(f.order)).toMatchObject([{state:'released'}]);
+ expect((await schedule(h.pool,f.subscription)).next_cycle_at.toISOString()).toBe('2026-08-29T12:00:00.000Z');
+ const dunning=await unsent();
+ await h.pool.query('INSERT INTO public.subscription_dunning_cases(subscription_id,cycle_id,client_id,idempotency_key) VALUES($1,$2,$3,$4)',[dunning.subscription,dunning.cycle,dunning.client,`dunning-${dunning.cycle}`]);
+ await arrival(await open(dunning.order));
+ expect(await cases(dunning.order)).toMatchObject([{state:'manual_review',manual_review_reason:'open_dunning'}]);
+ expect(await admit(dunning.subscription)).toMatchObject({allowed:false,state:'manual_review'});
+ await h.pool.query("UPDATE public.subscription_dunning_cases SET status='recovered',recovered_at=now() WHERE subscription_id=$1",[dunning.subscription]);
+ await release((await cases(dunning.order))[0].id);expect(await admit(dunning.subscription)).toMatchObject({allowed:true});
+});
+it('an operator release admits one renewal for an order that was never sent, and the next unsent order holds again',async()=>{
+ const f=await unsent();const [held]=await cases(f.order);const at='2026-08-29T12:00:00.000Z';
+ expect(await release(held.id)).toMatchObject({state:'released',resolved:true});
+ expect(await admit(f.subscription)).toMatchObject({allowed:true,state:'released'});await insertCycle(f.subscription,at);
+ await expect(insertCycle(f.subscription,at)).rejects.toThrow('admission_required');
+ // The released renewal is paid and its order is never sent either. The old release must not admit the one after it.
+ const operation=randomUUID();const order=randomUUID();const next='2026-09-26T12:00:00.000Z';
+ await h.pool.query(`INSERT INTO public.subscription_renewal_operations(id,subscription_id,scheduled_at,cycle_number,identity_key,operation_fingerprint,cycle_snapshot,state,claim_token,claimed_by,claimed_at,lease_expires_at,terminal_outcome,terminal_at)
+  VALUES($1,$2,$3,2,$4,$5,'{}','succeeded',$6,'fixture',now(),now()+interval '1 hour','succeeded',now())`,[operation,f.subscription,at,`subscription:${f.subscription}:cycle:${at}`,'a'.repeat(64),randomUUID()]);
+ const paid=(await h.pool.query("UPDATE public.subscription_cycles SET status='paid',renewal_operation_id=$3,renewal_operation_fingerprint=$4 WHERE subscription_id=$1 AND scheduled_at=$2 RETURNING id",[f.subscription,at,operation,'a'.repeat(64)])).rows[0].id;
+ await paidOrder(h.pool,order,f.client,paid);await h.pool.query('UPDATE public.subscriptions SET next_cycle_at=$2 WHERE id=$1',[f.subscription,next]);
+ expect(await admit(f.subscription,next)).toMatchObject({allowed:false,state:'manual_review'});
+ expect(await cases(f.order)).toMatchObject([{state:'released'}]);expect(await cases(order)).toMatchObject([{state:'manual_review',shipment_id:null}]);
+ const sent=await unsent();const [waiting]=await cases(sent.order);await release(waiting.id);const parcel=await open(sent.order);
+ expect(await admit(sent.subscription)).toMatchObject({allowed:false,state:'protected'});
+ await expect(release((await cases(sent.order)).find(row=>row.shipment_id===parcel)!.id)).rejects.toThrow('release_would_strand');
+ const uncorrelated=await unsent('auto_align',null);await arrival(await open(uncorrelated.order));
+ expect(await admit(uncorrelated.subscription)).toMatchObject({allowed:false,reason:'missing_renewal_correlation'});
+});
+it('a confirmed arrival without a parcel record admits its aligned date',async()=>{
+ const f=await unsent();const [held]=await cases(f.order);
+ expect((await h.pool.query("SELECT public.subscription_delivery_alignment_confirm_replacement($1,'arrived') AS response",[held.id])).rows[0].response).toMatchObject({state:'aligned',confirmed:true});
+ // The database keeps microseconds that a JavaScript date drops.
+ expect((await h.pool.query('SELECT public.subscription_delivery_alignment_admit_renewal(id,next_cycle_at,next_cycle_at) AS response FROM public.subscriptions WHERE id=$1',[f.subscription])).rows[0].response).toMatchObject({allowed:true,state:'aligned'});
 });
 it('A10 new overdue cycle inserts require admission exactly as the donor guard, and cannot bypass an outstanding parcel',async()=>{
  const f=await fixture(h.pool);await h.pool.query("SELECT public.subscription_delivery_alignment_set_mode('auto_align')");

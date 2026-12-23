@@ -1148,6 +1148,26 @@ whitespace, HTML or a URL scheme. Omit the field to show the unconfigured-contac
 message. Both localized support pages display the value as plain text and link
 to the account page; they add no email link or contact form.
 
+## Show developer output on buyer pages
+
+By default, buyer pages show plain localized text. They format money and dates,
+label saved details, and show the order, return or case reference a customer
+needs. A database with a nondefault `DateStyle` keeps its own date text, because
+its day and month order is ambiguous. Buyer pages leave out field names, minor
+units and internal identifiers. A refused action keeps its message and codes.
+Only a failed account read after a saved subscription change has another text,
+because the change is recorded.
+
+To inspect answers in a demo store, set optional `demoDiagnostics: true` in the
+owned configuration and restart the host. Buyer pages then show each answer
+with its field names, the field paths of a refusal, and the starter's named limits.
+The field accepts only a boolean. Any other value refuses at startup with
+`starter_configuration_invalid`. No URL or browser setting turns it on.
+
+The host sends the configuration to every browser, so all visitors of that
+store see this output. Remove the field before real customers use the store. The
+operator panel and the limits page always show this output.
+
 ## Set the public origin
 
 For your TLS terminator, set `publicOrigin` to the external origin, such as
