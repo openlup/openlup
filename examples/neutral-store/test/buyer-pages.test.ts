@@ -83,7 +83,7 @@ const subscriptionId = '00000000-0000-4000-8000-0000000000a5', attemptRef = '000
 const correctionRef = '00000000-0000-4000-8000-0000000000a7';
 const store = Object.values(configurations)[0]!;
 /** A store in the US offers no saved address for a subscription. A generated store changes `store`, so each case sets its own country. */
-const choosing = { ...store, market: { ...store.market, country: 'PL' }, purchase: { ...store.purchase, taxBasis: 'tax_inclusive' } } as typeof store;
+const choosing = { ...store, market: { ...store.market, country: 'DE' }, purchase: { ...store.purchase, taxBasis: 'tax_inclusive' } } as typeof store;
 const salesTax = { ...store, market: { ...store.market, country: 'US' } } as typeof store;
 const currency = store.market.currency, total = { amountMinor: 12345, currency };
 const clientId = '00000000-0000-4000-8000-0000000000a8', caseRef = 'acquisition-case:00000000-0000-4000-8000-0000000000a9';
