@@ -117,9 +117,11 @@ export function storeWorkerJobs(connectionString: string, config: StoreConfig, p
     { name: 'checkout-recovery', everySeconds: 300, async run() {
       const { runCheckoutRecovery } = await import('./paid-mail.ts');
       const { composeStoreEmail } = await import('./native-composition.ts');
+      const { assertStoreDatabase } = await import('./demonstration-marker.ts');
       const pool = new pg.Pool({ connectionString });
       try {
-        const delivery = await composeStoreEmail(connectionString, pool, { env });
+        await assertStoreDatabase(pool, config);
+        const delivery = await composeStoreEmail(connectionString, pool, config, { env });
         const result = await runCheckoutRecovery({ executor: pool, config, publicOrigin, delivery });
         // The command reports this failure in its result.
         if (!result.enqueued.ok) throw new Error('checkout_recovery_enqueue_failed');
