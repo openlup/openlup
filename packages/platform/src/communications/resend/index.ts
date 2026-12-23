@@ -20,10 +20,11 @@ export function createResendTransport(input: {
   });
 }
 
-/** An encoded international label must decode, and encode back to the same text. */
+/** An encoded international label must decode to letters, digits and inner hyphens, and encode back to the same text. */
 const encodedDomain = (domain: string) => {
   const decoded = domainToUnicode(domain);
-  return !/(?:^|\.)xn--/iu.test(decoded) && domainToASCII(decoded) === domain.toLowerCase();
+  return decoded.split(".").every(label => /^[\p{L}\p{N}](?:(?:[\p{L}\p{N}\p{M}\u00B7\u30FB-]|\u200C|\u200D)*[\p{L}\p{N}\p{M}])?$/u.test(label))
+    && !/(?:^|\.)xn--/iu.test(decoded) && domainToASCII(decoded) === domain.toLowerCase();
 };
 const mailbox = (value: string) => value.length <= 254
   && /^(?=[^@]{1,64}@)[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+(?:[A-Za-z]{2,63}|[Xx][Nn]--[A-Za-z0-9-]{0,58}[A-Za-z0-9])$/u.test(value)

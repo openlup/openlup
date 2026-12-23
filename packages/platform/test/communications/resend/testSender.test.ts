@@ -99,14 +99,15 @@ describe("the ready test sender", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it.each(["o'connor@example.test", "first.last+tag@mail.example.test", "qa@example.xn--p1ai"])("accepts the plain mailbox %s", async address => {
+  it.each(["o'connor@example.test", "first.last+tag@mail.example.test", "qa@example.xn--p1ai", "qa@xn--bcher-kva.example.test",
+    "qa@xn--11b4c3d.example.test"])("accepts the plain mailbox %s", async address => {
     const request = accepted();
     await createTestEmailSender({ settings: { ...settings, OPENLUP_EMAIL_FROM: address, OPENLUP_EMAIL_TEST_RECIPIENT: address }, fetch: request })
       .sendTest({ ...message, to: address }, { ...decision, recipient: address, intendedRecipient: address });
     expect(JSON.parse(String(request.mock.calls[0]![1]!.body))).toMatchObject({ to: [address] });
   });
 
-  it.each(["qa@example.xn---p1ai", "qa@example.xn--p1a1", "qa@xn--p1a1.example.test"])("refuses the undecodable domain of %s", address => {
+  it.each(["qa@example.xn---p1ai", "qa@example.xn--p1a1", "qa@xn--p1a1.example.test", "qa@xn----bga.example.test", "qa@xn--ls8h.example.test"])("refuses the undecodable domain of %s", address => {
     expect(() => createTestEmailSender({ settings: { ...settings, OPENLUP_EMAIL_TEST_RECIPIENT: address }, fetch: accepted() }))
       .toThrow(expect.objectContaining({ message: expect.stringContaining("provider_settings_invalid") }));
   });
