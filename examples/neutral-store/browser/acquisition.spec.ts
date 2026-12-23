@@ -735,6 +735,7 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     await expect(button(installedPrice, /Confirm price change|Zatwierdź zmianę ceny/u)).toBeVisible();
     await expect(installedPrice).toContainText(/New one-time purchases and new subscriptions|Nowe zakupy jednorazowe i nowe subskrypcje/u);
     await button(installedPrice, /Back to products|Wróć do produktów/u).click();
+    await expect(button(listed, /Change price|Zmień cenę/u).filter({ hasText: installed.sku })).toBeVisible();
     await button(panel, /Change price|Zmień cenę/u).filter({ hasText: large }).click();
     const card = panel.locator('[data-price-review]');
     await expect(card).toContainText(buildDemoSeed(config).priceLists[0]!.name);

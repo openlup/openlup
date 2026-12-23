@@ -434,7 +434,8 @@ control-plane owner to reconcile that identity before rechecking. For
 `starter_price_seed_conflict`, restore the original owned price, discount and
 rounding inputs if you changed them after seeding. A price that an operator
 changed in the panel never causes this refusal. A price row that was edited
-directly in the database does. Ask the pricing owner to
+directly in the database does, except in a store with explicit package prices,
+which checks its prices only at the first installation. Ask the pricing owner to
 reconcile divergent retained rows, close other active or open explicit rows,
 or withdraw pending rows while preserving price history. You can also rebuild
 a disposable demo. Use `./lifecycle up --json` or `./lifecycle refusals` for

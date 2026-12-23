@@ -267,7 +267,7 @@ async function installExplicitPriceList(connection: InstallConnection, list: Ret
 
 /**
  * An operator's price change closes the seeded row and leaves a receipt that names both rows. Follow the receipts to the
- * price in effect. A row that was closed or changed in another way has no matching receipt and is refused, and so is a
+ * price in effect. Every fact that a receipt records about the two rows (ID, amount and start) must still hold. A row that was closed or changed in another way has no matching receipt and is refused, and so is a
  * replaced row that somebody opened again.
  */
 async function requireCurrentPrice(connection: InstallConnection, seeded: string) {
@@ -287,6 +287,7 @@ async function requireCurrentPrice(connection: InstallConnection, seeded: string
         AND (r.response_payload #>> '{receipt,previous,unitPriceMinor}')::bigint=p.unit_price_minor
         AND (r.response_payload #>> '{receipt,previous,validFrom}')::timestamptz=p.valid_from
         AND (r.response_payload #>> '{receipt,current,unitPriceMinor}')::bigint=n.unit_price_minor
+        AND (r.response_payload #>> '{receipt,current,validFrom}')::timestamptz=n.valid_from
       FOR SHARE OF p,n`, [id])).rows : [];
     if (next.length !== 1) throw starterDiagnostic('starter_price_seed_conflict');
     id = String(next[0]!.id);
