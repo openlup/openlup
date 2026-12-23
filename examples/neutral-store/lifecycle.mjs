@@ -203,7 +203,7 @@ async function lockProjectOperation() {
   });
   async function checkDirectory(path) {
     const state = await lstat(path);
-    if (!state.isDirectory() || state.uid !== uid || (state.mode & 0o777) !== 0o700) throw busy();
+    if (!state.isDirectory() || state.uid !== uid || (state.mode & 0o777) !== (own.mode & 0o777)) throw busy();
   }
   const lock = resolve(dirname(projectFile), '.compose-operation');
   const prefix = join(dirname(lock), '.pending-');
@@ -211,12 +211,14 @@ async function lockProjectOperation() {
   // Publish only a complete lock. The unique owner entry lets one retry reclaim it.
   const owner = process.pid + '-' + pending.slice(prefix.length);
   await writeFile(resolve(pending, owner), '', { mode: 0o600 });
+  // Expect 0700 and 0600, or what a file system with fixed modes gives instead.
+  const [own, ownMarker] = await Promise.all([pending, resolve(pending, owner)].map(path => lstat(path)));
   async function release(name) {
     await checkDirectory(lock);
     const path = resolve(lock, name);
     const marker = await lstat(path);
     if (!marker.isFile() || marker.uid !== uid || marker.nlink !== 1 || marker.size !== 0
-      || (marker.mode & 0o777) !== 0o600) throw busy();
+      || (marker.mode & 0o777) !== (ownMarker.mode & 0o777)) throw busy();
     await unlink(path);
     try { await rmdir(lock); }
     catch (error) { if (!['ENOENT', 'ENOTEMPTY'].includes(error.code)) throw error; }

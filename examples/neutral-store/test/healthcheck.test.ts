@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -166,6 +166,7 @@ if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_ru
       ] as const) {
         const started = start(ports, extra);
         assert.equal(started.status, 0, ports + started.stderr);
+        await assert.rejects(readdir(resolve(directory, '.context/.compose-operation')), { code: 'ENOENT' });
       }
       const unusedSeam = JSON.parse(start('', { FAIL_APP: '1', APP_CODE: 'starter_email_provider_unused' }).stdout).findings[0];
       assert.equal(unusedSeam.code, 'starter_email_provider_unused');
@@ -183,18 +184,28 @@ test('lifecycle holds one lock per directory and recovers it after an interrupti
     await writeFile(resolve(directory, 'package.json'), '{"type":"module"}');
     // The first command holds the lock while Docker starts a contender.
     await writeFile(resolve(directory, 'docker'), `#!/bin/sh
-if [ -n "$CONTEND" ]; then CONTEND="" "$NODE" lifecycle.mjs down 2> contender; echo "$?" >> contender; fi
-echo "$2" >> mutations
+if [ -n "$CONTEND" ]; then
+  for command in down up; do CONTEND="" "$NODE" lifecycle.mjs $command > /dev/null 2> contender-$command; echo "$?" >> contender-$command; done
+fi
+if [ "$2" = config ]; then echo '{"name":"lock"}'; exit 0; fi
+case " $* " in *" version "*) ;; *" down "*) echo down >> mutations;; *) echo "$*" >> mutations;; esac
 `, { mode: 0o755 });
-    const down = (contend = '') => spawnSync(process.execPath, ['lifecycle.mjs', 'down'],
+    const down = (contend = '', ...preload: string[]) => spawnSync(process.execPath, [...preload, 'lifecycle.mjs', 'down'],
       { cwd: directory, env: { PATH: directory, HOME: directory, NODE: process.execPath, CONTEND: contend }, encoding: 'utf8' });
     const mutations = () => readFile(resolve(directory, 'mutations'), 'utf8');
     const busy = () => assert.match(down().stderr, /starter_runtime_project_busy/u);
+    const project = resolve(directory, '.context/compose-project');
+    const lock = resolve(directory, '.context/.compose-operation');
+    await mkdir(dirname(project));
+    await writeFile(project, 'lock\n', { mode: 0o600 });
     const holder = down('1');
     assert.equal(holder.status, 0, holder.stderr);
-    assert.match(await readFile(resolve(directory, 'contender'), 'utf8'), /starter_runtime_project_busy[\s\S]*\n2\n$/u);
+    for (const command of ['down', 'up'])
+      assert.match(await readFile(resolve(directory, 'contender-' + command), 'utf8'), /starter_runtime_project_busy[\s\S]*\n2\n$/u);
     assert.equal(await mutations(), 'down\n');
-    const lock = resolve(directory, '.context/.compose-operation');
+    // `down` frees the directory for another project, and no command leaves its lock.
+    await assert.rejects(readFile(project), { code: 'ENOENT' });
+    await assert.rejects(readdir(lock), { code: 'ENOENT' });
     await symlink(directory, lock);
     busy();
     await rm(lock);
@@ -225,5 +236,15 @@ echo "$2" >> mutations
     const retry = down();
     assert.equal(retry.status, 0, retry.stderr);
     assert.equal(await mutations(), 'down\ndown\ndown\n');
+    // Some mounted file systems report one fixed mode for every entry.
+    await writeFile(resolve(directory, 'fixed-modes.mjs'), `import promises from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+const { lstat } = promises;
+promises.lstat = async path => { const state = await lstat(path); state.mode = state.mode & ~0o777 | 0o755; return state; };
+syncBuiltinESMExports();
+`);
+    const fixed = down('', '--import', './fixed-modes.mjs');
+    assert.equal(fixed.status, 0, fixed.stderr);
+    await assert.rejects(readdir(lock), { code: 'ENOENT' });
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
