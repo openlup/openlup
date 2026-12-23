@@ -1,12 +1,23 @@
 import { readFile, realpath, stat } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { fixtureRefusal, fixtureStartupError } from '../shared/config.ts';
 
 const recheck = 'Repeat the command with the corrected file.';
 
-/** A URL without a server name needs one plain `host` option, such as a socket directory. Other spellings can reach the driver's default server. */
-const hostOption = (url: string, parsed: URL) =>
-  parsed.searchParams.getAll('host').length === 1 && /[?&]host=[^&]/u.test(url) && !/\s/u.test(url);
+/** Whether the driver itself finds a server and a database here. Without a server it would connect to its default one. */
+function namesDatabase(url: string): boolean {
+  if (!/^postgres(?:ql)?:\/\//iu.test(url)) return false;
+  const { parse } = createRequire(createRequire(import.meta.url).resolve('pg'))('pg-connection-string') as
+    { parse(url: string): { host?: string | null; database?: string | null } };
+  try {
+    const { host, database } = parse(url);
+    return Boolean(host?.trim() && database);
+  } catch (error) {
+    // A certificate file that the URL names and the driver cannot read. The connection reports it by its code.
+    return /^E[A-Z]+$/u.test(String((error as { code?: unknown }).code));
+  }
+}
 
 /** Read a runtime connection string from a private file. The host also refuses a file that it would serve. */
 export async function readDatabaseUrl(file: string, served: (path: string) => boolean = () => false): Promise<string> {
@@ -23,8 +34,7 @@ export async function readDatabaseUrl(file: string, served: (path: string) => bo
       'The database URL file is missing, unreadable or empty.', 'The command needs a connection string from the supplied file.',
       'Pass a readable private file containing the runtime connection string to --database-url-file.', recheck));
   }
-  const parsed = URL.parse(url);
-  if (!parsed || !/^postgres(?:ql)?:\/\//iu.test(url) || !(parsed.hostname || hostOption(url, parsed)) || parsed.pathname.length < 2) {
+  if (!namesDatabase(url)) {
     throw fixtureStartupError(fixtureRefusal('starter_runtime_connection_required',
       'The database URL file does not contain a PostgreSQL URL with a server and a database.', 'The command needs a PostgreSQL runtime connection.',
       'Correct the runtime connection string in the private file.', recheck));

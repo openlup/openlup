@@ -82,7 +82,8 @@ test('a missing or wrong database URL file is refused by name', { timeout: 60_00
   refused(join(folder, 'missing'), 'starter_database_url_file_unreadable');
   for (const [index, value] of ['', `mysql://starter_runtime:${password}@127.0.0.1/neutral_store`, 'postgresql://', 'postgresql:typo', 'postgresql:///neutral_store?host=db.example.test&host=',
     'postgresql:neutral_store?host=db.example.test', 'postgresql:///neutral_store?h%6fst=db.example.test&application_name=two words',
-    'postgresql:///neutral_store?host=',
+    'postgresql:///neutral_store?host=', 'postgresql:///neutral_store?host=#label',
+    'postgresql:///neutral_store?h%6fst=db.example.test&application_name=percent%zz#?host=fake',
     `postgresql://starter_runtime:${password}@127.0.0.1`].entries()) {
     const file = join(folder, String(index));
     writeFileSync(file, value);
@@ -92,9 +93,12 @@ test('a missing or wrong database URL file is refused by name', { timeout: 60_00
 
 test('a socket directory in the URL file names a server, and two connection options are refused', async t => {
   const { readDatabaseUrl } = await import('../host/database-url.ts');
-  const file = join(directory(t), 'database-url'), socket = 'postgresql:///neutral_store?user=starter_runtime&host=/var/run/postgresql';
-  writeFileSync(file, socket);
-  assert.equal(await readDatabaseUrl(file), socket);
+  const file = join(directory(t), 'database-url');
+  for (const url of ['postgresql:///neutral_store?user=starter_runtime&host=/var/run/postgresql', 'postgresql://starter_runtime@/neutral_store?host=/var/run/postgresql',
+    'postgresql:///neutral_store?host=db.example.test&application_name=two words', 'postgresql://db.example.test/neutral_store?sslmode=verify-full&sslrootcert=/missing/ca.pem']) {
+    writeFileSync(file, url);
+    assert.equal(await readDatabaseUrl(file), url);
+  }
   const run = spawnSync(process.execPath, ['--experimental-strip-types', 'lifecycle.mjs', 'renewal', '--configuration', 'coffee',
     '--database-url', 'postgresql://starter_runtime@127.0.0.1:1/neutral_store', '--database-url-file', file], { cwd: root, env: environment(), encoding: 'utf8' });
   assert.notEqual(run.status, 0);
@@ -137,6 +141,22 @@ test('another server beside the mounted credential is an address refusal, not a 
   assert.equal(result.code, 'starter_runtime_database_address_unsupported');
   assert.match(result.message, /^starter_runtime_database_address_unsupported\nObserved: .+\nCause: .+\nFix: .+--database-url-file\.\nRecheck: .+$/u);
   assert.doesNotMatch(result.message, /db\.example\.test/u);
+});
+
+test('a scheduled command names another server beside the mounted credential', () => {
+  const run = spawnSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
+    import { registerHooks } from 'node:module';
+    registerHooks({ load(url, context, next) {
+      const loaded = next(url, context);
+      return url.endsWith('/host/runtime-database.ts')
+        ? { ...loaded, source: String(loaded.source).replace('return readCredential(runtimeTarget).line;', "return 'a'.repeat(64) + '\\\\n';") } : loaded;
+    } });
+    process.argv = [process.execPath, 'lifecycle.mjs', 'renewal', '--configuration', 'coffee', '--database-url', 'postgresql://starter_runtime@db.example.test/neutral_store'];
+    await import('./lifecycle.mjs');
+  `], { cwd: root, env: environment({ OPENLUP_STARTER_RUNTIME_CREDENTIAL: '1' }), encoding: 'utf8' });
+  assert.notEqual(run.status, 0);
+  assert.match(run.stderr, /starter_runtime_database_address_unsupported/u);
+  assert.doesNotMatch(run.stderr, /db\.example\.test/u);
 });
 
 test('the sign-in hint names the recorded Compose project in every language', () => {

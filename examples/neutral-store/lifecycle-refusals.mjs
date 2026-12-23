@@ -271,7 +271,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     recheck: 'Repeat the command with the corrected file.',
   },
   starter_database_url_options_conflict: {
-    cause: 'The host accepts only one source for the database URL.',
+    cause: 'A command accepts only one source for the database URL.',
     fix: 'Use either --database-url with a password-free runtime URL or --database-url-file with a private file.',
     recheck: 'Repeat the command with one of them.',
   },
