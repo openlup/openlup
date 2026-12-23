@@ -109,11 +109,6 @@ export interface StorefrontReadinessObservation {
   };
   readonly checkoutInventoryComplete?: boolean;
   readonly configurations: readonly string[];
-  /**
-   * The purchase modes each configuration sells. Only a configuration that sells nothing but subscriptions proves its
-   * usable quote as `consent_required`. An absent entry keeps the requirements of a store with one-time sales.
-   */
-  readonly purchaseModes?: Readonly<Record<string, readonly string[]>>;
   /** Declared host operation names mapped to their composition file pointers. */
   readonly declaredOperations: Readonly<Record<string, string>>;
   readonly boundOperations: readonly string[];

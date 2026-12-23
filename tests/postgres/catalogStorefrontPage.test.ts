@@ -229,27 +229,6 @@ it("price_only_change_appears_on_next_read", async () => {
   } finally { baseEntry = await setBasePrice(skuId, 1000, { entryId: updated, unitPriceMinor: 1500 }); }
 });
 
-it("a planned price stays hidden until its own microsecond", async () => {
-  const planned = randomUUID();
-  const { rows: [at] } = await admin.query(`SELECT (ms+interval '100 microseconds')::text AS before,(ms+interval '900 microseconds')::text AS start
-    FROM (SELECT date_trunc('milliseconds',valid_from)+interval '1 millisecond' AS ms FROM public.price_entries WHERE id=$1) t`, [baseEntry]);
-  const readAt = async (instant: string) => {
-    const page = await governed(readPostgresCatalogStorefrontPage({ run: work => transaction(runtime, client => work({
-      query: (sql, values) => client.query(sql.replace("clock_timestamp()", `'${instant}'::timestamptz`), values) })) }, input));
-    return page.products[0]!.skus.find(sku => sku.skuId === skuId)!.price.oneTime;
-  };
-  await admin.query("UPDATE public.price_entries SET valid_to=$2 WHERE id=$1", [baseEntry, at!.start]);
-  try {
-    await admin.query(`INSERT INTO public.price_entries(id,price_list_id,variant_id,mode,min_qty,amount_kind,unit_price_minor,valid_from)
-      VALUES($1,$2,$3,'one_time',1,'gross',2000,$4)`, [planned, list, skuId, at!.start]);
-    expect(await readAt(at!.before)).toEqual(price(1000));
-    expect(await readAt(at!.start)).toEqual(price(2000));
-  } finally {
-    await admin.query("DELETE FROM public.price_entries WHERE id=$1", [planned]);
-    await admin.query("UPDATE public.price_entries SET valid_to=NULL WHERE id=$1", [baseEntry]);
-  }
-});
-
 it("mode_without_price_is_null_not_refusal", async () => {
   const page = await governed(read({ ...input, channel: "WEB" }));
   expect(page.products[0]!.skus.find(sku => sku.skuId === skuId)).toMatchObject({

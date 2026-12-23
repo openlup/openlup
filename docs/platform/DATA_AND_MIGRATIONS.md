@@ -2642,14 +2642,6 @@ history, dunning and existing successor artifacts keep manual review. Admission
 now reads a settled case back when the order has no parcel. The service role can
 execute `subscription_delivery_alignment_resolve_case`.
 
-`20261219231825_renewal_order_first_parcel.sql` replaces
-`fulfillment_operator_create_order` with the same definer rights, search path and
-ACL. A renewal order has no order draft, so its mode comes from the renewal
-operation that its order and its cycle both record. The charge of a renewal
-consumes its stock, so the consumed reservation of that operation covers the
-parcel when it holds every line. No stock is used twice. The cycle must still
-be paid. An order that has neither a draft nor that link is still refused.
-
 ## Native offer-policy inputs
 
 The native `20261122170000_offer_policy_readiness_inputs` unit supplies unbound

@@ -89,13 +89,6 @@ export async function assertRecurringRevisions(db: PgQueryExecutor, config: Stor
   }
 }
 
-/** Alignment holds a renewal until its order has a delivered parcel, so a store must also be able to prepare parcels. */
-export async function automaticAlignmentAvailable(db: { query(sql: string): Promise<{ rows: Record<string, unknown>[] }> }) {
-  const { rows } = await db.query(`SELECT public.subscription_delivery_alignment_get_mode() AS mode,
-    EXISTS (SELECT FROM public.fulfillment_ports WHERE routable) AS parcels`);
-  return rows[0]?.mode === 'auto_align' && rows[0]?.parcels === true;
-}
-
 type Transactions = Pick<PostgresRoleFreeTransactionLane<PgQueryExecutor>, 'run'>;
 export function composeCatalogueStorefront(defaultTransactions: Transactions, readPage = readPostgresCatalogStorefrontPage,
   readCatalogue = starterCatalogue) {
@@ -173,7 +166,9 @@ export function composeCatalogueStorefront(defaultTransactions: Transactions, re
     const result = await resolveCatalogue(config);
     if (!result.ok || !config.purchase.deliveryAlignment) return result;
     try {
-      if (await defaultTransactions.run(automaticAlignmentAvailable)) return result;
+      const { rows } = await defaultTransactions.run(db =>
+        db.query('SELECT public.subscription_delivery_alignment_get_mode() AS mode'));
+      if (rows[0]?.mode === 'auto_align') return result;
       const products = result.value.products.flatMap(product => {
         if (!product.permittedPurchaseModes.includes('one_time')) return [];
         const single = { ...product, permittedPurchaseModes: ['one_time' as const] };

@@ -48,10 +48,6 @@ const unavailable: AcquisitionPredecessors = {
   eligibility() { throw new Error('eligibility must not run'); }, checkout() { throw new Error('draft must not run'); },
 };
 
-// These databases keep the same time as the test clock unless a test sets another one.
-const databaseClock = (sql: string, at = new Date().toISOString()) =>
-  sql.includes('AS as_of') ? { rows: [{ as_of: at }] } : undefined;
-
 test('quote failures preserve exact public reasons without exposing arbitrary details', () => {
   for (const reason of ['base_price_not_found', 'subscription_price_policy_not_effective', 'active_price_list_ambiguous']) {
     assert.equal(quoteFailure(new CommerceQuoteError('PRICE_NOT_CONFIGURED', 'private query', { reason, sql: 'private SQL' })), reason);
@@ -200,7 +196,7 @@ test('damaged quote projections withhold amounts rather than displaying zero or 
 test('configured native shipping reaches the installed graph rather than an interim refusal', async () => {
   const changed = structuredClone(config); changed.offer.shippingMinor = 640;
   let reads = 0;
-  const db = { query: async (sql: string) => { reads++; return databaseClock(sql) ?? assert.fail('synthetic_database_boundary'); } } as unknown as Pool;
+  const db = { query: async () => { reads++; throw new Error('synthetic_database_boundary'); } } as unknown as Pool;
   const quotes = createNativeQuoteService(db,unavailable);
   await assert.rejects(quotes.quote({ cart: { ...cart,mode: 'one_time',cadenceDays: null } },{ ...context,config: changed }),/catalog_authority_unavailable/);
   assert.ok(reads > 0);
@@ -210,7 +206,7 @@ test('forged fresh cadence/SKU/quantity refuse quote and checkout with zero writ
   let writes = 0;
   const query = async (sql: string) => {
     if (!sql.trimStart().startsWith('SELECT')) writes++;
-    return databaseClock(sql) ?? { rows: [] };
+    return { rows: [] };
   };
   const db = { query, async connect() { return { query, release() {} }; } } as unknown as Pool;
   const quotes = createNativeQuoteService(db,unavailable);
@@ -341,8 +337,6 @@ test(`authenticated completed order read and receipt replay survive ${narrowing}
   let activationPending = false;
   const query = async (sql: string) => {
     if (!sql.trimStart().startsWith('SELECT')) writes++;
-    const clock = databaseClock(sql);
-    if (clock) return clock;
     if (sql.includes('SELECT email')) return { rows: [{ email: payload.email }] };
     if (sql.includes('public.subscription_activations')) return { rows: activationPending ? [{ id: 'pending' }] : [] };
     if (sql.includes('commerce_order_draft_receipts')) return { rows: receiptAvailable ? [storedOrder] : [] };
@@ -430,8 +424,6 @@ test('expired stamped checkout replays the saved pending and completed purchase'
   let receiptExpired = false;
   let savedQuoteChecks = 0;
   const query = async (sql: string, args: unknown[] = []) => {
-    const clock = databaseClock(sql);
-    if (clock) return clock;
     if (sql.includes('SELECT email')) return { rows: [{ email: payload.email }] };
     if (sql.includes('pg_advisory')) return { rows: [] };
     if (sql.includes('commerce_order_draft_receipts')) return { rows: [stored] };
@@ -609,10 +601,8 @@ function freshQuoteFixture(
   const listId = '00000000-0000-4000-8000-000000000004', priceId = '00000000-0000-4000-8000-000000000005';
   const actor = { ...context.actor, customerRef: clientId, principalRef: '00000000-0000-4000-8000-000000000001', requesterKey: 'b'.repeat(64) };
   const validFrom = '2000-01-01T00:00:00Z';
-  let price = 1000, active: PromotionRow | undefined, databaseAt: string | undefined, paidSubscriptions = 0, catalogueReads = 0, policies: Record<string, unknown>[] = [];
+  let price = 1000, active: PromotionRow | undefined, paidSubscriptions = 0, catalogueReads = 0, policies: Record<string, unknown>[] = [];
   const query = async (sql: string, values: unknown[] = []) => {
-    const clock = databaseClock(sql, databaseAt);
-    if (clock) return clock;
     if (sql.includes('SELECT email')) return { rows: [{ email: payload.email }] };
     if (/pg_advisory|commerce_order_draft_receipts/u.test(sql)) return { rows: [] };
     if (sql.includes('AS derived,') || sql.includes('s.sellable_standalone AS once') || sql.includes('JOIN public.catalog_bundle_components')) return onQuery(sql, values);
@@ -651,7 +641,6 @@ function freshQuoteFixture(
   };
   const db = { query, async connect() { return { query, release() {} }; } } as unknown as Pool;
   return { db, actor, clientId, orderId, validFrom, listId, reads: () => catalogueReads,
-    setDatabaseTime(at?: string) { databaseAt = at; },
     setPolicies(rows: Record<string, unknown>[]) { policies = rows; },
     reprice(amount: number) { price = amount; }, enableSignedTerms(paid = 0) { active = row(); paidSubscriptions = paid; },
     setCoupon(promotion: PromotionRow) { active = promotion; } };
@@ -813,35 +802,6 @@ test('published renewal review keeps the quoted edit deadline and distinguishes 
   assert.equal(once.expectedTotal.amountMinor, 6000 + once.shippingMinor);
 });
 
-test('a quote uses the database time and keeps an explicit time', async () => {
-  const future = '2040-01-01T00:00:00.000123Z', past = '1999-01-01T00:00:00.000Z';
-  const { db, actor, setDatabaseTime, listId, setPolicies } = freshQuoteFixture();
-  setPolicies([await tenPercentPolicy(listId)]);
-  const quotes = createNativeQuoteService(db, unavailable);
-  const input = { ...payload, cart: { ...cart, mode: 'one_time', cadenceDays: null } }, scope = { ...context, actor };
-  const editor = () => editorQuotePorts(db, config).quotePort.createServerAuthoritativeQuote({
-    mode: 'subscription', cadenceDays: cart.cadenceDays, promoCodes: [], lines: cart.lines,
-  });
-  const time = (quoted: { quote: { lines: { catalogFacts?: { atTime: string } | undefined }[] } }) => quoted.quote.lines[0]!.catalogFacts?.atTime;
-  setDatabaseTime(future);
-  const quoted = await quotes.quote(input, scope);
-  assert.deepEqual([quoted.atTime, time(quoted.snapshot), time(await editor())], [future, future, future]);
-  // The fixture price starts in 2000, so an earlier database time refuses it.
-  setDatabaseTime(past);
-  await assert.rejects(quotes.quote(input, scope), { code: 'PRICE_NOT_CONFIGURED' });
-  await assert.rejects(editor(), { code: 'PRICE_NOT_CONFIGURED' });
-  const explicit = await quotes.quote(input, scope, undefined, '2035-01-01T00:00:00.000Z');
-  assert.equal(time(explicit.snapshot), '2035-01-01T00:00:00.000Z');
-
-  // Without a database time there is no quote and no answer from the application clock.
-  const broken = freshQuoteFixture();
-  const query = async (sql: string, values?: unknown[]) => sql.includes('AS as_of') ? { rows: [] } : broken.db.query(sql, values);
-  await assert.rejects(createNativeQuoteService({ query } as never, unavailable).quote(input, { ...context, actor: broken.actor }), (error: unknown) => {
-    assert.equal(quoteFailure(error), 'starter_quote_unavailable');
-    return true;
-  });
-});
-
 test('editor quote retains the digest of a policy originally signed with an open end', async () => {
   const { db, listId, setPolicies } = freshQuoteFixture();
   const policy = await tenPercentPolicy(listId);
@@ -867,7 +827,6 @@ test('native bundle acceptance binds the revision and the physical allocations a
   owned.quote.acquisition.enabled = false;
   assertConfig(owned);
   let revision = '1', stock = 4;
-  const stockTimes: string[] = [];
   const bundleId = '00000000-0000-4000-8000-000000000006';
   const physical = owned.offer.products[0]!.physical.primaryUnitIdentifier!;
   const { db, reprice } = freshQuoteFixture((sql, values) => {
@@ -883,7 +842,6 @@ test('native bundle acceptance binds the revision and the physical allocations a
       reference_price_count: 1, reference_unit_price_minor: 3900, identifiers: [{ issuer: physical.issuer,
         kind: 'gtin', normalizedValue: physical.value, packKind: 'unit', packQuantity: 1, isPrimary: true }],
     }] };
-    if (sql.includes('inventory_new_purchase_stock_read')) stockTimes.push(String(values[2]));
     if (sql.includes('inventory_new_purchase_stock_read')) return { rows: [{ response: [{ sku, stale: false,
       activeHolds: 0, safetyStock: 0, available: stock, renewalDemand: 0, source: 'provider', excludedOrderHolds: 0,
       availableForNewPurchases: stock }] }] };
@@ -930,14 +888,6 @@ test('native bundle acceptance binds the revision and the physical allocations a
   assert.equal(offerCapabilities(owned, { ...coupon, payment: 'sandbox' }).purchase.reason, 'starter_promotion_codes_unsupported');
   await assert.rejects(quotes.quote(coupon, actor), /starter_promotion_codes_unsupported/);
 
-  // Stock freshness follows the application clock, also when the database is years ahead.
-  const ahead = createNativeQuoteService({ query: async (sql: string, values?: unknown[]) =>
-    databaseClock(sql, '2060-01-01T00:00:00.000000Z') ?? await db.query(sql, values) } as typeof db, unavailable, keyring);
-  stockTimes.length = 0;
-  await ahead.quote(input, actor);
-  assert.ok(stockTimes.length > 0);
-  for (const time of stockTimes) assert.ok(Math.abs(Date.parse(time) - Date.now()) < 60_000, time);
-
   const first = await quote();
   assert.ok(checkQuoteResponseParity(quotes.public(first), selection).ok);
   assert.deepEqual(first.projection.lines.map(line => line.unitMinor), [3900,3899,3900,3899]);
@@ -949,10 +899,7 @@ test('native bundle acceptance binds the revision and the physical allocations a
   stock = 3;
   await assert.rejects(quote(), /bundle_stock_unavailable/);
   delete owned.offer.bundleOffers;
-  // A stored quote needs no clock.
-  const timeless = createNativeQuoteService({ query: async (sql: string, values?: unknown[]) =>
-    sql.includes('AS as_of') ? { rows: [] } : await db.query(sql, values) } as typeof db, unavailable, keyring);
-  const replay = await timeless.quote(input, actor, first.snapshot);
+  const replay = await quotes.quote(input, actor, first.snapshot);
   quotes.verify(replay, accepted);
   assert.deepEqual(replay.projection, first.projection);
 });
@@ -1494,8 +1441,6 @@ test('editBundle overrides servicing v2/acquisition flags and uses quoteProducts
   };
   const db = {
     async query(sql: string) {
-      const clock = databaseClock(sql);
-      if (clock) return clock;
       if (sql.includes('FROM public.subscription_renewal_terms')) {
         return {
           rows: [{
@@ -1546,8 +1491,6 @@ test('guest one_time quotes resolve canonical eligibility and promotion limit ex
   const seenEmails: string[] = [];
   const db = {
     query: async (sql: string) => {
-      const clock = databaseClock(sql);
-      if (clock) return clock;
       if (sql.includes('commerce_promotion_active_definitions')) return { rows: [{ result: [] }] };
       if (sql.includes('commerce_promotion_paid_order_counts')) return { rows: [{ result: { oneTime: 0, subscription: 0 } }] };
       if (sql.includes('commerce_promotion_redemption_counts')) return { rows: [] };
@@ -1633,7 +1576,7 @@ test('native version cards admit one active code, preserve each eligible mode an
   let override = false, ambiguous = '', priceId = target.id, amount = target.target_price_minor;
   let revision = '1', expandedId = bundleId;
   let fallback = false, active = ['PICK-B'], recurring = true, reads = 0, currentCode = 'PICK-B';
-  const { db, reprice, setDatabaseTime, actor: customer } = freshQuoteFixture((sql, values) => {
+  const { db, reprice, actor: customer } = freshQuoteFixture((sql, values) => {
     if (sql.includes('AS derived,')) return { rows: [{ id: 'list', region_code: owned.market.country,
       effective: true, amount_basis: 'tax_inclusive', derived: false }] };
     if (sql.includes('s.sellable_standalone AS once')) return { rows: [{ sku, ready: true, once: true, recurring: true,
@@ -1672,19 +1615,6 @@ test('native version cards admit one active code, preserve each eligible mode an
   assertConfig(projected);
   assert.deepEqual(bundleCards(projected).map(card => card.code), ['PAIR', 'PICK-B']);
   assert.deepEqual(bundleCards(projected)[1]?.permittedPurchaseModes, family.permittedPurchaseModes);
-  // Offered boxes use the database time unless the caller gives one.
-  const databaseAt = '2040-01-01T00:00:00.000123Z', explicit = '2035-01-01T00:00:00.000Z', times: unknown[] = [];
-  const observed = { query(sql: string, values: unknown[] = []) {
-    if (sql.includes('FROM public.catalog_bundle_prices')) times.push(...values.filter(value => typeof value === 'string' && /^\d{4}-/.test(value)));
-    return db.query(sql, values);
-  } };
-  setDatabaseTime(databaseAt);
-  await resolveBundleCards(observed, owned);
-  await resolveBundleCards(observed, owned, explicit);
-  assert.deepEqual(times, [databaseAt, explicit]);
-  const untimed = { async query(sql: string, values?: unknown[]) { return sql.includes('AS as_of') ? { rows: [] } : db.query(sql, values); } };
-  assert.deepEqual(bundleCards(await resolveBundleCards(untimed, owned)), [fixed]);
-  setDatabaseTime();
   override = true;
   assert.deepEqual(bundleCards(await resolveBundleCards(db, owned)), [fixed]);
   override = false;

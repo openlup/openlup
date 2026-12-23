@@ -52,18 +52,14 @@ function compatibleObservers(tier: string): readonly string[] | undefined {
   if (tier === "postgres_sandbox") return ["package", "store"];
 }
 
-function controlRequirement(verdict: StorefrontVerdict, result: "passed" | "safety_only", purchaseModes?: readonly string[]): string | undefined {
+function controlRequirement(verdict: StorefrontVerdict, result: "passed" | "safety_only"): string | undefined {
   const { control, scenario, harness } = verdict;
   if (result === "safety_only") return control.kind === "none" && !control.applied ? undefined : "no control run";
   const target = Object.hasOwn(storefrontRegistry.scenarioControls, scenario) ? storefrontRegistry.scenarioControls[scenario] : undefined;
   if (!target) return "a catalogue-defined control";
   // A format-1 verdict records the effective control but does not name its changed-payload policy.
   const auto = target.autoProgress;
-  const installed = auto && harness.autoProgress.includes(auto.action) ? [auto.expected] : target.expected;
-  // Without one-time sales a usable quote always asks for recurring consent, so the same control negates that state.
-  const subscriptionOnly = Array.isArray(purchaseModes) && purchaseModes.length > 0 && purchaseModes.every(mode => mode === "subscription");
-  const expected = subscriptionOnly
-    ? installed.map(item => item.negates === "quote_ready" ? { ...item, negates: "consent_required" } : item) : installed;
+  const expected = auto && harness.autoProgress.includes(auto.action) ? [auto.expected] : target.expected;
   if (control.applied && expected.some(item => control.kind === item.kind && control.action === item.action && control.negates === item.negates)) {
     return undefined;
   }
@@ -196,8 +192,7 @@ export function evaluateObservedStorefrontFlow(
         refusal = refuse(`${place}: the control run reached the progress it was meant to prevent.`,
           "Proof requires the scenario to catch its planted defect.", currentFix);
       } else if (expected) {
-        const requiredControl = controlRequirement(verdict, expected.result,
-          input.purchaseModes && Object.hasOwn(input.purchaseModes, profile) ? input.purchaseModes[profile] : undefined);
+        const requiredControl = controlRequirement(verdict, expected.result);
         const reason = checkVerdict?.(verdict);
         if (result !== expected.result || requiredControl) {
           const observedControl = `${control.kind}${control.action ? ` for ${control.action}` : ""}${control.negates ? ` negating ${control.negates}` : ""}`;

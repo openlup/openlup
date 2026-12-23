@@ -8,7 +8,7 @@ import { errors, type Browser } from '@playwright/test';
 import { fixtureStateList } from '../host/fixture-mode.ts';
 import { isInstallationRefusal, refusal } from '../shared/refusals.ts';
 import { fixtureScenarioSession, readStorefrontProof, startFixtureHost, summaryClientDigest, starterStorefrontCommands, starterStorefrontKeyHeader, storefrontBuildIdentity,
-  storefrontProofReadiness, storeScenario } from './storefront-proof-kit.ts';
+  storefrontProofReadiness } from './storefront-proof-kit.ts';
 
 const directory = '.context/storefront-states';
 const tier = 'fixture_preview';
@@ -103,9 +103,7 @@ function readQuoteAmounts({ waitForVisible, taxSelector, payableSelector }: {
 }
 
 export async function captureState(browser: Browser, origin: string, proof: Awaited<ReturnType<typeof readStorefrontProof>>,
-  identity: Awaited<ReturnType<typeof storefrontBuildIdentity>>, state: State, width: number, catalogued?: StorefrontScenario): Promise<Capture> {
-  const scenario = catalogued && storeScenario(catalogued, proof.configurations?.[proof.configuration]);
-  if (catalogued && !scenario) return { screenshot: null, anchors: [], warning: `${proof.configuration} sells no ${catalogued.purchaseMode} purchases.` };
+  identity: Awaited<ReturnType<typeof storefrontBuildIdentity>>, state: State, width: number, scenario?: StorefrontScenario): Promise<Capture> {
   const context = await browser.newContext({ baseURL: origin, viewport: { width, height: 900 } });
   try {
     const page = await context.newPage();

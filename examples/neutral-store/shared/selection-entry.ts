@@ -10,7 +10,6 @@ import { emptyCart, isRecord, isPurchaseSelection, parseCheckoutCart, validateCh
 import { selectionCadence, selectionMode, withPlan } from './cart-draft.ts';
 import type { StarterCatalogueItem } from './catalogue-products.ts';
 import { routes } from './route-table.ts';
-import { minimumCart } from './subscription-offer.ts';
 import { actWithNewKey } from './transport.ts';
 
 /**
@@ -203,14 +202,17 @@ export function emptySelection(config: StoreConfig): Cart {
   return emptyCart(config);
 }
 
-/** The smallest cart checkout accepts, in the requested purchase mode where the store sells it. */
 export function defaultSellableCart(config: StoreConfig, mode: Cart['mode'], cadenceDays: number | null): Cart {
-  const offer = { ...config.offer, defaultCadenceDays: cadenceDays ?? config.offer.defaultCadenceDays };
-  for (const candidate of [mode, mode === 'one_time' ? 'subscription' : 'one_time'] as const) {
-    const cart = minimumCart(offer, config.subscriptionOffers.classic, candidate);
-    if (cart) return { schemaVersion: 1, configuration: config.id, mode: candidate, cadenceDays: cart.cadence, lines: [...cart.lines] };
-  }
-  return emptyCart(config);
+  const product = config.offer.products.find(item => item.permittedPurchaseModes.includes(mode)) ?? config.offer.products[0];
+  if (!product) return emptyCart(config);
+  const nextMode = product.permittedPurchaseModes.includes(mode) ? mode : product.permittedPurchaseModes[0]!;
+  return {
+    schemaVersion: 1,
+    configuration: config.id,
+    mode: nextMode,
+    cadenceDays: nextMode === 'subscription' ? (cadenceDays ?? config.offer.defaultCadenceDays) : null,
+    lines: [{ sku: product.sku, quantity: config.offer.minUnits }],
+  };
 }
 
 export async function resolveFixtureQuoteAction(actionName: string): Promise<void> {

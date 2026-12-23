@@ -115,8 +115,6 @@ operator.order | Read details for an order
 operator.orders | List orders in the operator console
 operator.partnerTransition | Move a partner application to another state
 operator.partners | List partner applications
-operator.prepareShipment | Prepare the first parcel of a paid order
-operator.releaseRenewalHold | Release a renewal held by an order that will never be sent
 operator.paymentLink | Copy or queue a checkout payment link
 operator.privacyApproveExport | Approve a pending personal data export request | Host privacy export approval handler
 operator.privacyExecuteErasure | Execute an eligible personal data erasure request | Host privacy erasure execution handler

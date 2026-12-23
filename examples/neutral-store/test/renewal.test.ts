@@ -4,17 +4,13 @@ import assert from 'node:assert/strict';
 import { assertConfig } from '../shared/config.ts';
 import { configurations } from '../owned/store.config.ts';
 import { choice } from '../shared/policy.ts';
-import { demoConfigurations } from './fixtures/demo-store.ts';
 import { composeSubscriptionCare } from '../host/native-composition.ts';
 import { admitCareCommand, assertRenewalConfig, assertSubscriptionCare, careActions, careAvailability, nativePauseChoices, saveOfferKind, saveRescheduleTarget, type CareAction, type PortalSubscription } from '../shared/renewal-config.ts';
-
-test('the demo store keeps renewals off until its owner turns them on', () => {
-  for (const { renewal } of Object.values(demoConfigurations)) assert.equal(renewal.enabled, false);
-});
 
 for (const config of Object.values(configurations)) {
   test(`${config.id}: renewal values are shared and explicit opt-in`, () => {
     assertRenewalConfig(config.renewal);
+    assert.equal(config.renewal.enabled, false);
     const changed = structuredClone(config.renewal);
     changed.enabled = true; changed.batchLimit = 3; changed.cadenceSeconds = 120;
     changed.leaseSeconds = 240; changed.recovery.activeGraceSeconds = 600;

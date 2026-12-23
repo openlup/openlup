@@ -23,17 +23,8 @@ export function matchesAdmittedBox(card: BundleCard, line: { lineKey: string; qu
   return totals.every(total => total === expected.targetPriceMinor);
 }
 
-/** One PostgreSQL instant for a whole quote. Price writers and purchase admission use this clock.
- * Microseconds keep a price that started within the same millisecond. */
-export async function databaseTime(db: PgQueryExecutor): Promise<string> {
-  const { rows: [instant] } = await db.query(
-    `SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS as_of`);
-  if (typeof instant?.as_of !== 'string') throw new Error('database_time_unavailable');
-  return instant.as_of;
-}
-
 /** Select the version independently of eligibility. Losing a price must never expose an older box. */
-export async function resolveBundleCards(db: PgQueryExecutor, config: StoreConfig, explicitTime?: string,
+export async function resolveBundleCards(db: PgQueryExecutor, config: StoreConfig, atTime = new Date().toISOString(),
   subscriptionOffers?: CheckoutBundleOffer[], reviewedTarget?: BoxTarget,
   saleProducts?: StoreConfig['offer']['products']): Promise<StoreConfig> {
   const { offer, market } = config;
@@ -42,7 +33,6 @@ export async function resolveBundleCards(db: PgQueryExecutor, config: StoreConfi
   if (!codes.length) return config;
   const project = (bundleOffers: readonly BundleCard[]) => ({ ...config, offer: { ...offer, bundleOffers } });
   try {
-    const atTime = explicitTime ?? await databaseTime(db);
     const { rows } = await db.query(`SELECT code, id, (extract(epoch from updated_at)*1000000)::bigint::text AS revision
       FROM public.catalog_bundles WHERE status='active' AND code=ANY($1::text[])`, [codes]);
     const modes = new Set(cards.flatMap(card => card.nativeVersions ? card.permittedPurchaseModes : []));

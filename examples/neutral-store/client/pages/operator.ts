@@ -364,25 +364,6 @@ function operatorOrderPortal(context: PageContext): HTMLElement {
     }
     const shipment = await actWithNewKey('operator.shipment', { orderRef: orderId });
     if (current !== generation) return;
-    const sendable = ['paid', 'fulfillment_pending'].includes(String(order.status));
-    if (!shipment.ok && shipment.code === 'starter_shipment_not_found' && (sendable || order.status === 'refunded')) {
-      const pl = isPolish(context.locale);
-      append(controls, el('h3', {}, pl ? 'Pierwsza przesyłka' : 'First parcel'),
-        el('p', {}, pl ? 'To zamówienie nie ma przesyłki. Odnowienie subskrypcji może na nią czekać.'
-          : 'This order has no parcel. A subscription renewal can wait for it.'));
-      if (sendable) append(controls,
-        el('p', {}, pl ? 'Przygotowanie przesyłki nie kontaktuje przewoźnika i nie obciąża karty.' : 'Preparing a parcel contacts no carrier and charges nothing.'),
-        actionForm(context, { operation: 'operator.prepareShipment', submit: { label: pl ? 'Przygotuj przesyłkę' : 'Prepare parcel' },
-          fields: [{ name: 'confirmed', type: 'checkbox', label: { label: pl ? 'Potwierdzam przesyłkę na adres zamówienia' : 'I confirm a parcel to the order destination' } }],
-          input: () => ({ orderRef: orderId }), onSuccess: mutationCompleted }));
-      append(controls,
-        el('p', {}, pl ? 'Jeśli tego zamówienia nigdy nie wyślesz, zwolnij odnowienie, gdy zacznie na nie czekać. Następne odnowienie obciąży klienta.'
-          : 'If this order will never be sent, release the renewal once it is due and waits. The next renewal then charges the customer.'),
-        actionForm(context, { operation: 'operator.releaseRenewalHold', submit: { label: pl ? 'Zwolnij odnowienie' : 'Release renewal' },
-          fields: [{ name: 'note', label: 'reason', maxLength: 240 }, { name: 'confirmed', type: 'checkbox',
-            label: { label: pl ? 'Potwierdzam, że zamówienie nie zostanie wysłane' : 'I confirm that this order will not be sent' } }],
-          input: () => ({ orderRef: orderId }), onSuccess: mutationCompleted }));
-    }
     if (!shipment.ok || !isRecord(shipment.value) || !isRecord(shipment.value.order)) return;
     const parcel = shipment.value.order;
     append(controls, renderValue(parcel));

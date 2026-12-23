@@ -335,12 +335,3 @@ it("characterizes all five existing promotion methods without manufacturing devi
   expect(await port.deviceFirstOrderRedeemed("  ")).toBe(false);
   expect(await snapshot()).toEqual(before);
 });
-
-it("tells windows apart that differ by less than a millisecond", async () => {
-  const change = "2026-05-01T00:00:00.000900Z";
-  await entry({ amount: 1000, to: change });
-  await entry({ amount: 2000, from: change });
-  for (const executor of [runtime, admin]) for (const [time, amount] of [["2026-05-01T00:00:00.000100Z", 1000], [change, 2000]] as const) {
-    await expect(authority(executor).resolvePrice({ ...query(), mode: "one_time", atTime: time })).resolves.toMatchObject({ unitPriceMinor: amount });
-  }
-});

@@ -16,8 +16,7 @@ import type { CreateQuoteResponse } from '@openlup/platform/pricing';
 import { createCustomerAccountMutationSchemas, createPostgresCustomerAccountMutationPort, createPostgresCustomerBillingProfilePort, createCustomerBillingProfilesHandler } from '@openlup/platform/account-support';
 import { createPostgresBillingInvoiceStore } from '@openlup/platform/invoicing';
 import { createAdminCheckoutPaymentLinkHandler, createPostgresOperatorCheckoutLinkStore, type OperatorCheckoutLinkOrder } from '@openlup/platform/commerce/server';
-import { createPostgresFulfillmentCommerceMutationPort, createPostgresFulfillmentOperatorPort } from '@openlup/platform/fulfillment/native';
-import { manualFulfillmentPort } from '../shared/fulfillment-port.ts';
+import { createPostgresFulfillmentOperatorPort } from '@openlup/platform/fulfillment/native';
 import { createAdminCommerceFulfillmentRecordLabelHandler, createAdminCommerceFulfillmentHandOffHandler, createAdminCommerceFulfillmentTrackingEventHandler, CommerceFulfillmentConflictError } from '@openlup/platform/fulfillment';
 import { checkoutLinkPolicy } from '../owned/acquisition-policy.ts';
 import type { Pool, PoolClient } from 'pg';
@@ -31,14 +30,6 @@ import { readOperatorInvoiceSummary } from './e4-invoice-summary.ts';
 
 const refused = (code: string) => ({ ok: false as const, code });
 
-// The starter records no delivery provider for these parcels, so a cancelled one cannot be replaced.
-// Its subscription would then wait for a delivery that can never happen.
-async function preparedForSubscription(db: Pick<PoolClient, 'query'>, shipmentRef: string) {
-  const { rowCount } = await db.query(`SELECT 1 FROM public.fulfillment_shipments s JOIN public.commerce_orders o ON o.id=s.order_id
-    WHERE s.id=$1 AND s.port_key=$2 AND o.subscription_cycle_id IS NOT NULL AND s.status<>'cancelled'`, [shipmentRef, manualFulfillmentPort]);
-  return Boolean(rowCount);
-}
-
 // The operator can review the potential effect. Only the native cancellation
 // command can read private carrier evidence and authorize that effect.
 async function cancellationScope(db: PoolClient, parcel: { id: string; orderId: string; status: string }) {
@@ -49,7 +40,7 @@ async function cancellationScope(db: PoolClient, parcel: { id: string; orderId: 
       AND NOT EXISTS (SELECT FROM public.commerce_order_holds WHERE order_id=o.id AND status='active')`, [parcel.orderId]);
     return rowCount ? 'order' : null;
   }
-  if (!['created', 'packed', 'label_pending'].includes(parcel.status) || await preparedForSubscription(db, parcel.id)) return null;
+  if (!['created', 'packed', 'label_pending'].includes(parcel.status)) return null;
   const { rowCount } = await db.query(`SELECT 1 WHERE
     EXISTS (SELECT FROM public.fulfillment_dispatch_refs WHERE shipment_id=$1 AND status NOT IN ('failed','cancelled'))
     OR EXISTS (SELECT FROM public.shipment_external_refs WHERE shipment_id=$1 AND ref_role='dispatch')
@@ -200,7 +191,6 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
       let committed = false;
       try {
         await db.query('BEGIN ISOLATION LEVEL READ COMMITTED');
-        if ('shipmentRef' in input && await preparedForSubscription(db, input.shipmentRef)) return refused('starter_fulfillment_subscription_parcel');
         const port = createPostgresFulfillmentOperatorPort(db, stock);
         // Compare the recorded effect under the native command's locks. The
         // same evidence survives a lost response and later changes to the order.
@@ -230,73 +220,10 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
       throw error;
     }
   };
-  const firstParcel: ActionBinding = async (payload, context) => {
-    if (!context.actor.operatorRef || !await authorizeOperator(context)) return refused('operator_required');
-    const parsed = operatorSchemas.prepareShipmentInput.safeParse(payload);
-    if (!parsed.success) return refused('starter_input_invalid');
-    // The database copies the type of the port to the parcel, so an operator prepares one only on a manual port.
-    const { rows: [manual] } = await pool.query('SELECT provider_type FROM public.fulfillment_ports WHERE port_key=$1', [manualFulfillmentPort]);
-    if (manual && manual.provider_type !== 'manual') return refused('starter_fulfillment_port_not_routable');
-    const port = createPostgresFulfillmentCommerceMutationPort(pool, { portKey: manualFulfillmentPort,
-      providerRef: context.config.purchase.stock.providerRef, stockSourceKey: `starter-demo:${context.config.id}` });
-    try {
-      // An order that already has a first parcel answers with that parcel.
-      const value = await port.createCommerceFulfillmentOrder({ actorUserId: context.actor.operatorRef,
-        idempotencyKey: context.commandKey, orderId: parsed.data.orderRef });
-      if (!('replayed' in value)) return refused('starter_fulfillment_conflict');
-      return { ok: true, value, replayed: value.replayed };
-    } catch (error) {
-      if (error instanceof CommerceFulfillmentConflictError) {
-        const detail = error.details as { reason?: unknown } | undefined;
-        return refused(typeof detail?.reason === 'string' ? `starter_fulfillment_${detail.reason}` : 'starter_fulfillment_conflict');
-      }
-      if (error instanceof Error && /^fulfillment_port_not_(?:registered|routable)$/u.test(error.message)) return refused(`starter_${error.message}`);
-      throw error;
-    }
-  };
-  const releaseRenewalHold: ActionBinding = async (payload, context) => {
-    if (!context.actor.operatorRef || !await authorizeOperator(context)) return refused('operator_required');
-    const parsed = operatorSchemas.releaseRenewalHoldInput.safeParse(payload);
-    if (!parsed.success) return refused('starter_input_invalid');
-    const { orderRef, note } = parsed.data;
-    const db = await pool.connect();
-    let committed = false;
-    try {
-      await db.query('BEGIN ISOLATION LEVEL READ COMMITTED');
-      const { rows } = await db.query(`SELECT id FROM public.subscription_delivery_alignment_cases
-        WHERE predecessor_order_id=$1 AND shipment_id IS NULL AND state IN ('protected','manual_review') ORDER BY subscription_id`, [orderRef]);
-      let released = 0;
-      for (const { id } of rows) {
-        const result = await db.query("SELECT public.subscription_delivery_alignment_resolve_case($1,'operator_confirmed',$2) AS value",
-          [id, `${note} (operator ${context.actor.operatorRef})`]);
-        if (result.rows[0]?.value?.resolved === true) released++;
-      }
-      const { rows: [order] } = await db.query(`SELECT
-        EXISTS(SELECT 1 FROM public.commerce_orders o JOIN public.fulfillment_shipments s ON s.order_id=o.id
-          WHERE o.id=$1 AND o.subscription_cycle_id IS NOT NULL AND s.delivered_at IS NULL
-            AND NOT EXISTS(SELECT 1 FROM public.fulfillment_shipments r WHERE r.replaces_shipment_id=s.id)) AS undelivered,
-        EXISTS(SELECT 1 FROM public.subscription_delivery_alignment_cases
-          WHERE predecessor_order_id=$1 AND shipment_id IS NULL AND state='released' AND metadata ? 'manualResolution') AS released`, [orderRef]);
-      // A parcel on its way is the reason to wait, also while the subscription is paused. This check comes last,
-      // so it also sees a parcel that another request prepared in the meantime, and the release is taken back.
-      if (order?.undelivered) return refused('starter_renewal_hold_parcel_undelivered');
-      // Only an earlier release by an operator makes this call a repeat. A delivery or a later paid cycle also ends a wait.
-      if (!released && !order?.released) return refused('starter_renewal_hold_not_found');
-      await db.query('COMMIT');
-      committed = true;
-      return { ok: true, value: { orderRef: orderRef.toLowerCase(), released }, replayed: released === 0 };
-    } catch (error) {
-      if (error instanceof Error && error.message === 'subscription_delivery_alignment_release_would_strand') return refused('starter_renewal_hold_parcel_undelivered');
-      throw error;
-    } finally {
-      try { if (!committed) await db.query('ROLLBACK'); } finally { db.release(); }
-    }
-  };
   return {
     'account.support': customerSupport(pool),
     'account.profile': account(false), 'account.invoiceCorrection': account(true),
     'operator.replacement': mutation(true), 'operator.cancelFulfillment': mutation(false),
-    'operator.prepareShipment': firstParcel, 'operator.releaseRenewalHold': releaseRenewalHold,
     'operator.paymentLink': async (payload, context) => {
       if (!context.actor.operatorRef || !await authorizeOperator(context)) return refused('operator_required');
       const parsed = operatorSchemas.paymentLinkInput.safeParse(payload);

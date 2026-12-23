@@ -479,15 +479,3 @@ test('R-23: checkoutQuoteReview enforces bounded 15m TTL when validUntil omitted
   });
   assert.equal(expired, undefined);
 });
-
-test('the time left on an offer comes from the host, so the clock of the buyer does not change it', t => {
-  const quote = (observedAt: string, validUntil: string) => checkoutQuoteReview({ totalMinor: 2500, currency: 'USD',
-    expectedTotal: { amountMinor: 2500, currency: 'USD' }, quoteAcceptance: null, observedAt, validUntil });
-  for (const minutes of [-60, 0, 60]) {
-    const device = Date.parse('2030-01-01T12:00:00.000Z') + minutes * 60_000;
-    t.mock.timers.enable({ apis: ['Date'], now: device });
-    assert.equal(quote('2030-01-01T12:00:00.000Z', '2030-01-01T12:05:00.000Z')?.validUntil, device + 5 * 60_000, String(minutes));
-    assert.equal(quote('2030-01-01T12:00:00.000Z', '2030-01-01T12:00:00.000Z'), undefined, String(minutes));
-    t.mock.timers.reset();
-  }
-});

@@ -31,7 +31,6 @@ import { assertSurfaceClients, inspectClientBuild, inspectClientBuilds, proofCli
 import { fixtureObserverAddress, fixtureScenarioAddress } from '../host/fixture-states.ts';
 import { installationFinding, isLocalOrPrivateTargetHost, parseTargetOriginUrl, refusal } from '../shared/refusals.ts';
 import { statusWire } from '../shared/application-status.ts';
-import { minimumCart, sellsMode, soldModes } from '../shared/subscription-offer.ts';
 import { actionPath } from '../shared/action-path.ts';
 import { buildSelectionEntryPath, isConfigurationId, isRecord, isStoreOperation, purchaseRecordKey, routes, sandboxOutcomeAttribute } from '../shared/route-table.ts';
 import type { Operation } from '../shared/api.ts';
@@ -304,22 +303,34 @@ const minimalShippedProof: StorefrontProofFile = deepFreeze({
   recheck: 'npm run proof:postgres -- --scenario {scenario}',
 });
 
-export async function buildShippedProofFromConfigurations(configurations: Record<string, StoreConfig>): Promise<StorefrontProofFile> {
+async function buildShippedProofFromConfigurations(configurations: Record<string, StoreConfig>): Promise<StorefrontProofFile> {
   const id = Object.keys(configurations)[0]!;
   const config = configurations[id]!;
   const locale = config.market.defaultLocale;
   // The external gate builds these links from the target's configuration, so nothing here may import an owned file.
-  const { products, minUnits } = config.offer;
+  const { admitsLine, contains, MAX_CHECKOUT_LINE_QUANTITY } = await import('../shared/subscription-offer.ts');
+  const { products, minUnits, maxUnits, cadenceDays, defaultCadenceDays } = config.offer;
   // A remote target's plan is not validated; without a readable one the link keeps the first product and minimum.
   const offers: unknown = config.subscriptionOffers;
   const plan = isRecord(offers) && isRecord(offers.classic) && isRecord(offers.classic.days) && isRecord(offers.classic.bySku)
     ? config.subscriptionOffers.classic : undefined;
+  const cadences = plan ? [...new Set([defaultCadenceDays, ...cadenceDays])].filter(days => contains(plan.checkoutDays ?? plan.days, days)) : [];
+  // Each link opens the first one-product cart that checkout accepts in that mode, at the default cadence if possible.
   const entry = (mode: 'one_time' | 'subscription') => {
-    const { cadence, lines: [first, ...others] } = minimumCart(config.offer, plan, mode)
-      ?? { cadence: null, lines: [{ sku: products.find(product => product.permittedPurchaseModes.includes(mode))!.sku, quantity: minUnits }] };
-    return [buildSelectionEntryPath(locale, mode, first!.sku, first!.quantity),
-      ...others.map(({ sku, quantity }) => `line=${encodeURIComponent(`${sku}:${quantity}`)}`),
-      ...(cadence === null || cadence === config.offer.defaultCadenceDays ? [] : [`cadence=${cadence}`])].join('&');
+    const subscription = mode === 'subscription' ? plan : undefined;
+    const least = subscription ? Math.max(minUnits, subscription.checkoutMinimumBaseUnits ?? subscription.minimumBaseUnits) : minUnits;
+    const most = Math.min(maxUnits, MAX_CHECKOUT_LINE_QUANTITY, subscription?.maximumUnits ?? Infinity);
+    for (const cadence of mode === 'one_time' ? [null] : cadences) {
+      for (const { sku, permittedPurchaseModes } of products) {
+        if (!permittedPurchaseModes.includes(mode)) continue;
+        for (let quantity = least; quantity <= most; quantity++) {
+          if (cadence !== null && !admitsLine(subscription!, sku, cadence, quantity)) continue;
+          const path = buildSelectionEntryPath(locale, mode, sku, quantity);
+          return cadence === null || cadence === defaultCadenceDays ? path : `${path}&cadence=${cadence}`;
+        }
+      }
+    }
+    return buildSelectionEntryPath(locale, mode, products[0]!.sku, minUnits);
   };
   return deepFreeze({
     formatVersion: 1 as const,
@@ -327,8 +338,10 @@ export async function buildShippedProofFromConfigurations(configurations: Record
     widths: [1280],
     routes: {
       surfaces: { product: routes.catalog[locale], cart: routes.cart[locale], checkout: routes.checkout[locale], account: routes.account[locale] },
-      selectionEntry: Object.fromEntries((['one_time', 'subscription'] as const)
-        .filter(mode => sellsMode(config, mode)).map(mode => [mode, entry(mode)])),
+      selectionEntry: {
+        one_time: entry('one_time'),
+        subscription: entry('subscription'),
+      },
     },
     changedPayloadPolicy: 'refuse_changed',
     autoProgress: [],
@@ -341,10 +354,7 @@ export async function buildShippedProofFromConfigurations(configurations: Record
 export async function checkoutProofFile(file: StorefrontProofFile, config: StoreConfig): Promise<StorefrontProofFile> {
   if (config.offer.purchaseSelectionVersion !== 2) return file;
   const entries = file.routes?.selectionEntry;
-  // A store that sells one mode has no mixed cart to prove, so its declared links stay.
-  if (!entries?.per_line && soldModes(config).length < 2) return file;
-  const a = config.offer.products.find(product => product.permittedPurchaseModes.includes('one_time') && product.permittedPurchaseModes.includes('subscription'));
-  const b = config.offer.products.find(product => product !== a && product.permittedPurchaseModes.includes('one_time'));
+  const [a, b] = config.offer.products;
   const { selectionEntryPath } = await import('../shared/selection-entry.ts');
   if (!entries?.per_line && (!a || !b)) throw new Error('Declare routes.selectionEntry.per_line for a custom mixed checkout proof.');
   const subscription = entries?.per_line ?? selectionEntryPath(config.market.defaultLocale, {
@@ -359,17 +369,6 @@ export async function checkoutProofFile(file: StorefrontProofFile, config: Store
   return { ...file, routes: { ...file.routes, selectionEntry: { ...entries, subscription } } };
 }
 
-/**
- * The managed checkout starts with an empty state field, and a store that needs a state shows its total and consent
- * only after the buyer enters one. A proof file that declares no state gets the first one where the store collects tax.
- */
-export function proofFileWithState(file: StorefrontProofFile, config: StoreConfig): StorefrontProofFile {
-  // The configuration of a remote target can lack parts.
-  const purchase: Partial<StoreConfig['purchase']> | undefined = config.purchase;
-  if (file.buyer?.address_region !== undefined || (config.market.country !== 'US' && purchase?.taxBasis !== 'tax_exclusive')) return file;
-  return { ...file, buyer: { ...file.buyer, address_region: purchase?.taxExclusive?.registeredSubdivisions[0] ?? 'NY' } };
-}
-
 async function buildLocalShippedProof(): Promise<StorefrontProofFile> {
   return await buildShippedProofFromConfigurations(await readLocalStoreConfigurations());
 }
@@ -382,6 +381,11 @@ export const shippedStorefrontProof: StorefrontProofFile = env.OPENLUP_STOREFRON
   ? minimalShippedProof
   : await buildLocalShippedProof();
 
+async function resolveShippedStorefrontProof(root: string, targetUrl: string | undefined): Promise<StorefrontProofFile> {
+  if (!targetUrl) return shippedStorefrontProof;
+  return await buildShippedProofFromConfigurations(await loadProofConfigurations(root, targetUrl));
+}
+
 /** The proof this run uses: the owned file, or the shipped values when the store has no file. */
 export type StorefrontProof = {
   source: 'file' | 'shipped';
@@ -392,40 +396,7 @@ export type StorefrontProof = {
   /** The configuration of this proof run. */
   configuration: string;
   createCommand?: (request: MatchedRequest) => boolean;
-  /** The store configurations the proof was read with; they decide which scenarios apply. */
-  configurations?: Readonly<Record<string, StoreConfig>>;
 };
-
-/**
- * The scenario as this store can run it. A store without one-time sales runs a one-time scenario on its subscription
- * cart, where a usable quote shows `consent_required` instead of `quote_ready`. A store without subscriptions cannot
- * reach a subscription scenario, so none is returned.
- */
-export function storeScenario(scenario: StorefrontScenario, config: StoreConfig | undefined): StorefrontScenario | undefined {
-  if (!config || (scenario.purchaseMode !== 'one_time' && scenario.purchaseMode !== 'subscription') || sellsMode(config, scenario.purchaseMode)) return scenario;
-  if (scenario.purchaseMode === 'subscription') return;
-  const { control } = scenario;
-  return { ...scenario, purchaseMode: 'subscription',
-    steps: scenario.steps.map(step => step.kind === 'expect' && step.state === 'quote_ready' ? { ...step, state: 'consent_required' } : step),
-    control: control.negates === 'quote_ready' ? { ...control, negates: 'consent_required' } : control };
-}
-
-/** The purchase modes of the configuration under proof, as its store reports them. */
-export const proofPurchaseModes = ({ configurations, configuration }: Pick<StorefrontProof, 'configurations' | 'configuration'>) =>
-  configurations?.[configuration] && soldModes(configurations[configuration]);
-
-/**
- * The flows the publish gate requires at one tier: every registered scenario, or the one the run selected, without
- * the scenarios that the run's report named as not applicable to the store.
- */
-export function publishGateFlows<Scenario extends { readonly id: string }, Tier extends { readonly id: string; readonly scenarios: readonly Scenario[] },
-  Flow extends { readonly tiers: readonly Tier[] }>(flows: readonly Flow[], tier: string, notApplicable: readonly string[], scenarioId?: string) {
-  return flows.flatMap(flow => {
-    const tiers = flow.tiers.filter(entry => entry.id === tier).map(entry => ({ ...entry,
-      scenarios: entry.scenarios.filter(({ id }) => (!scenarioId || id === scenarioId) && !notApplicable.includes(id)) }));
-    return tiers.some(entry => entry.scenarios.length > 0) ? [{ ...flow, tiers }] : [];
-  });
-}
 
 export const fixtureWidths = (widths: readonly number[]) => [...new Set([...widths, 320])];
 export function storefrontProofWidths(tier: ProofTier, widths: readonly number[]) {
@@ -433,9 +404,9 @@ export function storefrontProofWidths(tier: ProofTier, widths: readonly number[]
 }
 
 export async function storefrontProofMatrix(root: string, tier: ProofTier) {
-  const { proofFile, configurations } = await readStorefrontProof(root, tier);
+  const { proofFile } = await readStorefrontProof(root, tier);
   const widths = storefrontProofWidths(tier, proofFile.widths);
-  return proofFile.configurations.flatMap(profile => storefrontScenarios.filter(item => storeScenario(item, configurations?.[profile])).flatMap(({ id: scenario }) =>
+  return proofFile.configurations.flatMap(profile => storefrontScenarios.flatMap(({ id: scenario }) =>
     widths.map(width => ({ scenario, profile, width }))));
 }
 
@@ -531,9 +502,8 @@ export async function readStorefrontProof(
   } catch (error) {
     // Only a path with no entry at all is absent; a dangling link or any other entry that cannot be read refuses.
     if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !await lstat(path).then(() => true, () => false)) {
-      const configurations = await loadProofConfigurations(root, targetUrl);
-      const proofFile = targetUrl ? await buildShippedProofFromConfigurations(configurations) : shippedStorefrontProof;
-      return { source: 'shipped', proofFile, digest: null, configuration: proofFile.configurations[0]!, configurations };
+      const proofFile = await resolveShippedStorefrontProof(root, targetUrl);
+      return { source: 'shipped', proofFile, digest: null, configuration: proofFile.configurations[0]! };
     }
     throw refusal('starter_storefront_proof_file_unreadable', proofPath, `${proofPath} exists but cannot be read as a file (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).`,
       'The storefront proof reads its configuration, widths and routes from this file.',
@@ -572,7 +542,7 @@ export async function readStorefrontProof(
   const command = proofFile.host?.commands;
   const create = isRecord(command) ? command.create : command;
   const createCommand = create === undefined ? undefined : readCreateCommand(create, tier);
-  return { source: 'file', proofFile, digest: await digestStorefrontFiles([{ path: proofPath, bytes }]), configuration, configurations,
+  return { source: 'file', proofFile, digest: await digestStorefrontFiles([{ path: proofPath, bytes }]), configuration,
     ...(client ? { client } : {}), ...(createCommand ? { createCommand } : {}) };
 }
 
@@ -1214,7 +1184,7 @@ async function finalStorefrontBuild(root: string, proof: StorefrontProof, static
 export async function storefrontProofReport(root: string, tag: string, options: {
   proof: StorefrontProof; identity?: BuildIdentity; staticRoot?: string; scenarios: readonly StorefrontScenario[]; playwrightExit: number;
   tier?: ProofTier; widths?: readonly number[]; suppliedClient?: boolean; checkout?: boolean;
-}): Promise<{ exitCode: 0 | 1; text: string; verdictFiles: string[]; notApplicable: string[] }> {
+}): Promise<{ exitCode: 0 | 1; text: string; verdictFiles: string[] }> {
   const { proof, tier = defaultTier, widths = storefrontProofWidths(tier, proof.proofFile.widths) } = options;
   const manifest = await readStorefrontRunManifest(root, tag, tier);
   const declared = tier === 'fixture_preview' ? fixtureOutcomes : postgresProofOutcomes(options.checkout);
@@ -1226,9 +1196,7 @@ export async function storefrontProofReport(root: string, tag: string, options: 
     const { code, observed, cause, fix, recheck } = build.finding;
     problems.push(redact(`${code}: observed ${observed} cause ${cause} fix ${fix} recheck ${recheck}`));
   }
-  const scenarios = options.scenarios.flatMap(item => storeScenario(item, proof.configurations?.[proof.configuration]) ?? []);
-  if (!scenarios.length) problems.push('storefront proof: no requested scenario applies to this store. Choose a scenario for one-time purchases, or permit subscription purchases of a product.');
-  for (const scenario of scenarios) {
+  for (const scenario of options.scenarios) {
     for (const width of widths) {
       const recheck = tier === 'fixture_preview' ? fixtureRecheck(scenario.id, width)
         : options.checkout ? 'Run npm run proof:postgres -- --checkout.' : proofRecheck;
@@ -1273,12 +1241,10 @@ export async function storefrontProofReport(root: string, tag: string, options: 
   if (playwrightExit !== 0 || (tier === 'fixture_preview' && !green))
     problems.unshift(`storefront proof: Playwright exited with status ${playwrightExit}. ${tierRecheck(tier)}`);
   const ownedRoot = build.identity?.ownedClientRoot ?? proof.client?.outputPath;
-  const notApplicable = options.scenarios.filter(({ id }) => !scenarios.some(item => item.id === id)).map(({ id }) => id);
   const summary = formatStorefrontProofSummary(entries, { configuration: proof.configuration,
     clientDigest: build.identity ? summaryClientDigest(build.identity) : 'none',
-    ...(ownedRoot ? { ownedRoot } : {}), tier, suppliedClient: options.suppliedClient ?? false,
-    notApplicable }, problems);
-  return { exitCode: green ? 0 : 1, text: summary, verdictFiles, notApplicable };
+    ...(ownedRoot ? { ownedRoot } : {}), tier, suppliedClient: options.suppliedClient ?? false }, problems);
+  return { exitCode: green ? 0 : 1, text: summary, verdictFiles };
 }
 
 /** A run subject's e-mail, which names the run; summaries print `<subject>` instead. */
@@ -1306,8 +1272,8 @@ export function storefrontProofReadiness(tier: ProofTier): { sellStatus: string;
  * verdict whose judgement is red first gets a line `UNEXPECTED <result>`. Run subjects are replaced by `<subject>`.
  */
 export function formatStorefrontProofSummary(entries: ReadonlyArray<{ verdict: StorefrontVerdict; judgement: StorefrontJudgement }>,
-  { configuration, clientDigest, tier = defaultTier, suppliedClient = false, ownedRoot, notApplicable = [] }:
-    { configuration: string; clientDigest: string; tier?: ProofTier; suppliedClient?: boolean; ownedRoot?: string; notApplicable?: readonly string[] },
+  { configuration, clientDigest, tier = defaultTier, suppliedClient = false, ownedRoot }:
+    { configuration: string; clientDigest: string; tier?: ProofTier; suppliedClient?: boolean; ownedRoot?: string },
   problems: readonly string[] = []): string {
   const counts = { passed: 0, safety_only: 0, not_run: 0, other: 0 };
   const lines: string[] = [];
@@ -1328,6 +1294,5 @@ export function formatStorefrontProofSummary(entries: ReadonlyArray<{ verdict: S
   const head = `storefront proof: tier ${tier}; configuration ${configuration}; client root ${ownedRoot ?? (suppliedClient ? 'supplied' : clientRoot)}; ${digestLabel} ${clientDigest}; `
     + `verdicts ${verdictDirectory}; ${counts.passed} passed, ${counts.safety_only} safety_only, ${counts.not_run} not_run (declared), ${counts.other} other`;
   const { sellStatus, readiness } = storefrontProofReadiness(tier);
-  if (notApplicable.length) lines.unshift(`  not applicable, ${configuration} configures no subscription products: ${notApplicable.join(', ')}`);
   return [redact(head), sellStatus, ...lines, ...problems, readiness].join('\n');
 }

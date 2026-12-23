@@ -101,15 +101,6 @@ test('only the catalogue and remainder selections prepare the template database'
   assert.match(source, /databaseBrowserRecipe\(selection, browserGroupNeedsCatalogueTemplate\(index\)/u);
 });
 
-test('the proof database gets the delivery alignment and the manual parcel port that the installer gives a store', () => {
-  // Without both a store that declares alignment sells no subscription, so a proof would open an empty catalogue.
-  const source = readFileSync(join(root, 'lifecycle.mjs'), 'utf8');
-  const recipe = source.slice(source.indexOf('async function databaseBrowserRecipe('));
-  const seeded = recipe.indexOf('await applyDemoSeed(config'), aligned = recipe.indexOf('await installDemonstrationAlignment(config, true,');
-  const port = recipe.indexOf('await installManualFulfillmentPort(');
-  assert.ok(seeded > 0 && aligned > seeded && port > aligned && port < recipe.indexOf("resolve(moduleDir, 'host/server.ts')"));
-});
-
 // Each title of a database journey in the acquisition spec, as Playwright greps it, with `${locale}` read as both locales.
 async function acquisitionTitles(): Promise<string[]> {
   const source = await readFile(join(root, 'browser/acquisition.spec.ts'), 'utf8');
@@ -143,20 +134,16 @@ test('the pending-attempt journeys run in groups of their own, so subscription c
   const second = / (?:en|pl): pending attempt (?:re-read shows the late settlement |after 60 readings |loop reading without a token |shown twice )/u;
   assert.equal(pending.filter(title => second.test(title)).length, 10);
   for (const title of pending) assert.deepEqual(groupsOf(title), [second.test(title) ? 8 : 7], title);
-  // Only the reschedule and first-parcel journeys, two agreements each, share a pending-attempt group from this spec:
-  // care and portal have no room for their creates.
-  const guests = new Set<string>();
+  // Only the two-agreement reschedule journey shares a pending-attempt group from this spec.
+  const reschedules = new Set<string>();
   for (const locale of ['en', 'pl']) {
-    for (const name of ['reschedule submits the chosen date',
-      'portal operator prepares the first parcel or releases a renewal that waits for one']) {
-      const journey = `browser/acquisition.spec.ts database subscription care ${locale}: ${name}`;
-      const expected = `supplements ${journey}`;
-      assert.equal(titles.filter(title => title === expected).length, 1, expected);
-      guests.add(expected);
-      for (const project of Object.keys(configurations)) assert.deepEqual(groupsOf(`${project} ${journey}`), [8], project);
-    }
+    const journey = `browser/acquisition.spec.ts database subscription care ${locale}: reschedule submits the chosen date`;
+    const expected = `supplements ${journey}`;
+    assert.equal(titles.filter(title => title === expected).length, 1, expected);
+    reschedules.add(expected);
+    for (const project of Object.keys(configurations)) assert.deepEqual(groupsOf(`${project} ${journey}`), [8], project);
   }
-  for (const title of titles.filter(title => !pending.includes(title) && !guests.has(title))) {
+  for (const title of titles.filter(title => !pending.includes(title) && !reschedules.has(title))) {
     assert.ok(groupsOf(title)[0]! < 7 || groupsOf(title)[0] === remainderGroupIndex, title);
   }
   for (const title of pending) assert.ok(!matches(browserJourneyGroups[0]!, title), title);

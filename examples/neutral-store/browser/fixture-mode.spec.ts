@@ -2232,10 +2232,9 @@ for (const [mode, handoff, guestQuote] of [
       const response = await route.fetch();
       const answer = await response.json();
       expect(answer).toMatchObject({ ok: true, replayed: true, value: original });
-      // The host attests the original review with the payment form. Preserve the fixture's order, attempt and frozen amount.
+      // Only the native host can attest the original review. Preserve the fixture's order, attempt and frozen amount.
       expect(answer.value.paymentHandoff).toEqual(original.paymentHandoff);
-      expect(answer.value.originalReviewAccepted).toBe(true);
-      if (handoff !== 'accepted') delete answer.value.originalReviewAccepted;
+      if (handoff === 'accepted') answer.value.originalReviewAccepted = true;
       if (handoff === 'absent') delete answer.value.paymentHandoff;
       await route.fulfill({ response, json: answer });
     });
