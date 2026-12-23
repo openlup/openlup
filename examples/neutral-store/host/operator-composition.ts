@@ -24,7 +24,7 @@ import { additionSource, buildProduct, productDraftSummary, readProductForm, suc
 import { verifyStarterMedia } from './catalogue-media.ts';
 import type { ActionBinding, ActionContext, ApplicationBindings } from './bindings.ts';
 import { missingPackBuild, starterCatalogue, starterCatalogueType } from './editor-catalogue.ts';
-import { demonstrationMarkerQuery, isDemonstrationMarker } from './demonstration-marker.ts';
+import { demonstrationMarkerQuery, storeMarker } from './demonstration-marker.ts';
 import { catalogueFailedJobFilter } from './catalogue-readiness-jobs.ts';
 
 const refused = (code: string) => ({ ok: false as const, code });
@@ -334,7 +334,7 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
       await db.query('SET TRANSACTION READ ONLY');
       await db.query("SET LOCAL statement_timeout = '1s'");
       const { rows: [result] } = await db.query(demonstrationMarkerQuery);
-      return success({ marked: isDemonstrationMarker(result?.marker), configurationId: context.config.id });
+      return success({ marked: result?.marker === storeMarker(context.config), configurationId: context.config.id });
     });
   };
   if (commands && publication && publicationLane) actions['operator.catalogPublication'] = async (payload, context) => {

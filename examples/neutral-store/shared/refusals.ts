@@ -33,6 +33,42 @@ export function refusal(code: string, path: string, observed: string, causeText:
   return error;
 }
 
+const databaseFix = 'Use the database that belongs to this configuration. For a local store, start it under a separate Compose project name, or reset a disposable demonstration with the installed starter guide.';
+/** Shared by the errors and by the refusal catalogue of the lifecycle command. */
+export const storeGuidance = {
+  store_marker_missing: {
+    cause: 'The database does not carry the marker that the local installer writes for this configuration.',
+    fix: databaseFix, recheck: up,
+  },
+  store_mode_mismatch: {
+    cause: 'A demo and each test store use separate databases.',
+    fix: databaseFix, recheck: up,
+  },
+  store_live_not_available: {
+    cause: 'This version can start a demo or a test store only.',
+    fix: "Use the configuration of a demo or a test store. `mode: 'live'` in `owned/store.config.ts` is not available in this version.", recheck: up,
+  },
+  payment_test_key_required: {
+    cause: 'The host cannot see which key a mounted payment adapter holds, so it cannot confirm a test connection.',
+    fix: 'Remove the adapter from `ownedPaymentAdapters` in `owned/payment-rail.ts`, or remove `paymentAdapter` and `paymentRailMode` from `providerBindings` in `owned/host-mount.ts`. Use the payment simulator.',
+    recheck: up,
+  },
+};
+export type StoreRefusalCode = keyof typeof storeGuidance;
+
+/** Carry all parts in the message too, so an uncaught error and the container log show the complete refusal. */
+export function completeRefusal(code: string, path: string, observed: string, causeText: string, fix: string, recheck = up) {
+  const error = Object.assign(new Error(`${code}\nObserved: ${observed}\nCause: ${causeText}\nFix: ${fix}\nRecheck: ${recheck}`),
+    { code, path, observed, causeText, fix, recheck });
+  reports.add(error);
+  return starterDiagnostic(code, error, { path, fix }) as typeof error;
+}
+
+export function storeRefusal(code: StoreRefusalCode, path: string, observed: string) {
+  const { cause, fix, recheck } = storeGuidance[code];
+  return completeRefusal(code, path, observed, cause, fix, recheck);
+}
+
 export function isInstallationRefusal(error: unknown): error is ReturnType<typeof refusal> {
   return error instanceof Error && reports.has(error);
 }

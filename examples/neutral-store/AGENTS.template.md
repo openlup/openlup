@@ -72,9 +72,24 @@ monorepo instead, and this file does not apply there.
 
 ## This application
 
+Read `mode` in `owned/store.config.ts` first. It sets the limits below. It gives
+no permission of its own: deploying still needs the owner's request.
+
+**`mode: 'demo'`, or an earlier configuration with `legal.demoOnly: true`**
+
 This application is an unpublished local demonstration. It has no authority to
 publish, deploy, use credentials or create paid resources. Its fictional data
 must never be connected to a customer environment by changing a URL.
+
+**`mode: 'test_store'`**
+
+The owner may deploy this store. Use only test keys. Send e-mail only to
+approved test recipients. Never change `mode`. Never point the store at another
+database by editing an address. Do not edit the database comment.
+
+**`mode: 'live'`**
+
+This mode is not available in this version.
 
 Prepare the selected artifacts and dependencies as described in `node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md`.
 For the local UI edit loop, run `npm run dev` and refresh the browser after a

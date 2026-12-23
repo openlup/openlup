@@ -759,6 +759,7 @@ test('installed_catalogue_operator_workflow', { skip: !recipeApp, timeout: 600_0
       import { createPostgresRoleFreeTransactionLane } from '@openlup/platform/data';
       import { composeOperatorCapabilities } from './host/operator-composition.ts';
       import { demonstrationMarkerQuery } from './host/demonstration-marker.ts';
+      import { selectConfiguration } from './owned/store.config.ts';
       const url = new URL(runtimeUrl);
       url.username = 'openlup_catalog_publication';
       url.password = readFileSync('.context/catalogue-builds/.publication-password', 'utf8').trim();
@@ -773,7 +774,7 @@ test('installed_catalogue_operator_workflow', { skip: !recipeApp, timeout: 600_0
       } })), close: () => lane.close() };
       const composed = composeOperatorCapabilities({executor: {}, publication, connectionString: runtimeConnectionString()});
       try {
-        const { ok } = await composed.actions['catalogue.demoTarget']({}, {config: {id:'coffee'}});
+        const { ok } = await composed.actions['catalogue.demoTarget']({}, {config: selectConfiguration('coffee')});
         console.log(JSON.stringify({ ok, ...markerSettings }));
       } finally { await Promise.all([composed.close(), lane.close()]); }
     `));
@@ -1254,6 +1255,10 @@ test('installed catalogue jobs isolate requests, fence heartbeat failures and dr
       } finally { await blocked.query('ROLLBACK'); blocked.release(); }
 
       await owner.query('COMMENT ON DATABASE neutral_store IS NULL');
+      // Only a configuration of an earlier release still starts on an unmarked database.
+      const ownedConfig = join(app, 'owned/store.config.ts'), shipped = readFileSync(ownedConfig, 'utf8');
+      if (!shipped.includes('demoOnly: true'))
+        writeFileSync(ownedConfig, shipped.replaceAll(/^\s*mode: 'demo',\n/gmu, '').replaceAll('legal: {', 'legal: { demoOnly: true,'));
       const core = findPackageJSON('@openlup/core/catalog', import.meta.url);
       assert.ok(core);
       const guide = readFileSync(join(dirname(core), 'docs/guide/how-to/build/customize-the-starter.md'), 'utf8');
@@ -1548,8 +1553,17 @@ test('the starter host checks the static root and reads a private database URL f
     assert.equal(exposed.status, 1, exposed.stderr);
     assert.match(exposed.stderr, /Error: starter_database_url_file_exposed/u);
     writeFileSync(join(app, 'runtime-url'), '  postgresql://starter_runtime@database/proof\n', { mode: 0o600 });
+    // The database does not exist, so the marker check is a stub that must receive the address from the file.
+    writeFileSync(join(app, 'host/demonstration-marker.ts'), `
+      import assert from 'node:assert/strict';
+      export async function assertStoreDatabaseUrl(connectionString) {
+        assert.equal(connectionString, 'postgresql://starter_runtime@database/proof');
+        process.stdout.write('marker checked\\n');
+      }
+    `);
     writeFileSync(join(app, 'host/native-composition.ts'), `
       import assert from 'node:assert/strict';
+      export async function assertNoMountedPayment() {}
       export function composeNativeBindings(connectionString) {
         assert.equal(connectionString, 'postgresql://starter_runtime@database/proof');
         process.exit(0);
@@ -1557,6 +1571,7 @@ test('the starter host checks the static root and reads a private database URL f
     `);
     const accepted = await start('--static-root', './client-build', '--database-url-file', 'runtime-url');
     assert.equal(accepted.status, 0, accepted.stderr);
+    assert.match(accepted.stdout, /^marker checked$/mu);
   } finally { rmSync(app, { recursive: true, force: true }); }
 });
 

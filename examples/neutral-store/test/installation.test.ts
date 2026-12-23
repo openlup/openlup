@@ -16,7 +16,7 @@ import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import { demoAcquisitionPromotion } from '../shared/quote-config.ts';
 import { configurations, selectConfiguration } from '../owned/store.config.ts';
 import { readStarterDiagnostic, starterDiagnosticCode } from '../shared/refusals.ts';
-import { assertConfig } from '../shared/config.ts';
+import { assertConfig, storeMode } from '../shared/config.ts';
 import { catalogueConformance } from '../owned/catalogue.ts';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
 import { editorProducts, readStarterCatalogueRules, stagePackBuild, starterCatalogue, starterCataloguePack } from '../host/editor-catalogue.ts';
@@ -81,9 +81,20 @@ test('container demo startup privately creates a key once, reuses it, and refuse
       child.stderr.on('data', bytes => { output += String(bytes); });
       return { code: (await once(child, 'exit'))[0], output };
     }
+    const path = resolve(directory, '.context/quote-acceptance-keyring.json');
+    // The remaining cases cover a configuration of an earlier release, which an upgraded application can still have.
+    if (!storeMode(selectConfiguration()).legacy) {
+      const explicit = await start('customer-database');
+      assert.equal(explicit.code, 2);
+      assert.match(explicit.output, /^store_marker_missing\n/u);
+      await assert.rejects(readFile(path), { code: 'ENOENT' });
+      const ownedConfig = resolve(directory, 'owned/store.config.ts'), shipped = await readFile(ownedConfig, 'utf8');
+      const earlier = shipped.replaceAll(/^\s*mode: 'demo',\n/gmu, '').replaceAll('legal: {', 'legal: { demoOnly: true,');
+      assert.notEqual(earlier, shipped);
+      await writeFile(ownedConfig, earlier);
+    }
     const first = await start(demonstrationMarker);
     assert.equal(first.code, 0);
-    const path = resolve(directory, '.context/quote-acceptance-keyring.json');
     const bytes = await readFile(path, 'utf8');
     const keyring = JSON.parse(bytes);
     assert.deepEqual(Object.keys(keyring), ['current']);

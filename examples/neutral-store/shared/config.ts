@@ -1,4 +1,6 @@
 import { hostPortFix, starterDiagnostic } from './refusals.ts';
+import { configurationRefusal, storeMode } from './store-mode.ts';
+export { storeMode };
 import { isConfigurationId } from './route-table.ts';
 export { isConfigurationId };
 import type { CheckoutRecoveryReminderSchedule } from '@openlup/platform/commerce/contracts';
@@ -114,6 +116,8 @@ export function resolveProp65Warning(
 /** Application-owned data, shared without translation between browser and host. */
 export interface StoreConfig {
   id: string;
+  /** `demo` uses fictional local data; `test_store` is a separate store without real payments. `live` is reserved. Read it through `storeMode`. */
+  mode?: 'demo' | 'test_store' | 'live';
   inventory: { renewalProtection: RenewalStockProtectionPolicy };
   checkoutRecoveryReminders: CheckoutRecoveryReminderSchedule;
   subscriptionCreation: { editWindowHours: number };
@@ -198,7 +202,8 @@ export interface StoreConfig {
   legal: {
     revision: string;
     returnsDays: number;
-    demoOnly: true;
+    /** Earlier 1.x stores only, instead of `mode`. */
+    demoOnly?: true;
   };
   features: {
     reviews: boolean;
@@ -264,9 +269,8 @@ export function assertConfig(config: StoreConfig): void {
   if (!isConfigurationId(config.id)) throw starterDiagnostic('starter_configuration_invalid');
   if (typeof config.legal.revision !== 'string' || config.legal.revision !== config.legal.revision.trim()
     || config.legal.revision.length < 1 || config.legal.revision.length > 64) throw starterDiagnostic('starter_configuration_invalid');
-  if (!config.brand.name.trim() || !config.legal.demoOnly || config.features.risk !== false) {
-    throw starterDiagnostic('starter_configuration_invalid');
-  }
+  if (!config.brand.name.trim() || config.features.risk !== false) throw starterDiagnostic('starter_configuration_invalid');
+  assertStoreMode(config);
   for (const token of Object.values(config.theme)) {
     if (!/^#[0-9a-f]{6}$/i.test(token)) throw starterDiagnostic('starter_theme_invalid');
   }
@@ -374,6 +378,21 @@ export function assertConfig(config: StoreConfig): void {
     cards.add(card.code);
   }
   if (Object.keys(purchase.stock.quantities).some(sku => !seen.has(sku))) throw starterDiagnostic('starter_purchase_configuration_invalid');
+}
+
+function assertStoreMode(config: StoreConfig): void {
+  const { mode, legacy } = storeMode(config);
+  if (!legacy && config.purchase?.taxExclusive && config.purchase.taxExclusive.mode !== 'test') {
+    throw configurationRefusal('purchase.taxExclusive.mode', 'The tax connection is not in test mode.', "Set `purchase.taxExclusive.mode` to 'test'.");
+  }
+  if (mode !== 'test_store') return;
+  if (config.features.acquisition) throw configurationRefusal('features.acquisition',
+    'The acquisition form is on, and a test store has no address list for it.', 'Set `features.acquisition` to false.');
+  if (config.publicOrigin === undefined) return;
+  // A test store never uses the insecure-origin opt-in. The complete origin rules already passed.
+  try { assertPublicOrigin({ publicOrigin: config.publicOrigin }); }
+  catch { throw configurationRefusal('publicOrigin', 'A test store has a non-loopback HTTP `publicOrigin`.',
+    'Use HTTPS in `publicOrigin`. `allowInsecurePublicOrigin` does not apply to a test store.', 'starter_public_origin_tls_required'); }
 }
 
 /** One validator for the optional public contact; no URL or HTML is accepted. */

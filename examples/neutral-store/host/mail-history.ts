@@ -123,7 +123,7 @@ function reconstruct(config: StoreConfig, tools: MailTools, source: Record<strin
       const message: StoreEmailMessage = {
         recipient: source.email, subject, messageKey: copyId(String(source.id)), templateReference: `template:${delivered}:${locale}`,
         body: signedBody(config, [subject, config.renewal.notices.copy[locale].paid.order + ' order_' + source.order_id,
-          (pl ? 'Przesyłka ' : 'Parcel ') + source.shipment_id, ...suffix].join('\n')),
+          (pl ? 'Przesyłka ' : 'Parcel ') + source.shipment_id, ...suffix].join('\n'), locale),
       };
       if (tools.delivery.matchesTestMessage?.(message, String(receipt.command_fingerprint), String(receipt.delivery_reference))) return message;
     }

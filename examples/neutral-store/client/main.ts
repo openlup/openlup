@@ -5,6 +5,7 @@ import { copy, type CopyKey } from '../owned/copy.ts';
 import { fragments } from '../owned/fragments.ts';
 import { watchAccountSession } from '../shared/account-client.ts';
 import { assertConfig } from '../shared/config.ts';
+import { storeSign } from '../shared/store-sign.ts';
 import { matchesOwnedClientPrefix, productPath, resolveRoute, routes, type RouteKey } from '../shared/routes.ts';
 import { configuration, storefrontCatalogue } from './api.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
@@ -123,6 +124,9 @@ async function start(): Promise<void> {
       onDispose: callback => { disposers.push(callback); },
     };
     document.documentElement.lang = locale;
+    // The host puts the sign on the page. Keep its language with the route.
+    const sign = storeSign(config, locale), signElement = document.querySelector('[data-openlup-store-sign]');
+    if (sign && signElement) signElement.textContent = sign;
     let content: HTMLElement;
     try {
       content = required && sale && !catalogueSettled ? el('p', { role: 'status' }, context.t('loading')) : pages[route.key](context);
@@ -137,7 +141,7 @@ async function start(): Promise<void> {
     }
     const main = el('main', { id: 'content', tabindex: '-1' }, content);
     root!.replaceChildren(link(context.t('skip'), location.pathname + location.search + '#content', 'skip-link'),
-      el('div', { class: 'demo-banner' }, context.t('demo')),
+      ...(sign ? [] : [el('div', { class: 'demo-banner' }, context.t('demo'))]),
       shellHeader(context),
       el('div', { class: 'notices', 'aria-live': 'polite' },
         ...[...notices].map(kind => el('p', { class: 'notice' }, context.t(kind)))),

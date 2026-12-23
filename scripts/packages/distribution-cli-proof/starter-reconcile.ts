@@ -262,6 +262,12 @@ export function includeSettingsHost(app: string, target: string, to: ReturnType<
   else to.files[starterSettingsHost] = readFileSync(join(target, starterSettingsHost), "utf8");
 }
 
+/** The documented move of a store that the local installer created. */
+export function nameStarterMode(config: string): string {
+  return config.includes(", demoOnly: true }")
+    ? config.replaceAll(", demoOnly: true }", " }").replaceAll(/^( *)(id: '[a-z0-9-]+',)$/gmu, "$1$2\n$1mode: 'demo',") : config;
+}
+
 /** Packaged pristine-file migrations, before the proof adds its owned customizations. */
 export function migrateStarterOwned(app: string, target: string, from: ReturnType<typeof starterUpgradeSnapshot>, to: ReturnType<typeof starterUpgradeSnapshot>,
   pristine = false, stageOwned?: (path: string, content: string, previous?: string) => void): void {
@@ -327,6 +333,13 @@ export function migrateStarterOwned(app: string, target: string, from: ReturnTyp
     if (!stageOwned) includeSettingsHost(app, target, to);
     else if (!existsSync(join(app, starterSettingsHost)))
       stageOwned(starterSettingsHost, readFileSync(join(target, starterSettingsHost), "utf8"));
+  }
+  // The mode is optional for an earlier store. Only the pristine proof, whose database comes from the installer, opts in.
+  const config = join(app, starterStoreConfig);
+  if (pristine && to.version !== from.version && existsSync(config) && existsSync(join(target, starterStoreConfig))
+    && /^\s*mode: 'demo',$/mu.test(readFileSync(join(target, starterStoreConfig), "utf8"))) {
+    const previous = readFileSync(config, "utf8"), next = nameStarterMode(previous);
+    if (previous !== next) stage(starterStoreConfig, next, previous);
   }
   if (to.version === "1.1.0" && ["0.43.0", "1.0.0"].includes(from.version))
     writeFileSync(join(app, "owned/renewal.config.ts"), readFileSync(join(target, "owned/renewal.config.ts")));
