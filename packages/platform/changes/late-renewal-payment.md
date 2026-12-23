@@ -3,7 +3,7 @@ kind: fix
 audience: npm
 ---
 
-A renewal whose payment was taken, but whose run ended before the provider's reference was saved, now closes by itself. The first signed success that names the payment intent saves the reference and applies the result in one transaction. Before, the store answered 200 and lost the event. The provider, the account, the amount and the currency must match, and the intent must have exactly one payment attempt without a reference. If the purchase fixed a provider account, the event must name it. Every other event keeps its earlier result. No path charges again.
+A renewal whose payment was taken, but whose run ended before the provider's reference was saved, now closes by itself. The first signed success that names the payment intent saves the reference and applies the result in one transaction. Before, the store answered 200 and lost the event. The provider, the account, the amount and the currency must match, and the intent must have exactly one payment attempt without a reference. If the purchase fixed a provider account, the adapter must report that account for the event. Every other event keeps its earlier result. No path charges again.
 
 - An event that an earlier release accepted without effect stays without effect.
 - A refusal of a payment without a saved reference has no effect, as before. The renewal waits.
