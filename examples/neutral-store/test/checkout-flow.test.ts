@@ -77,6 +77,10 @@ function harness(t: TestContext, options: {
   }));
   let ids = 0;
   const timers: Array<{ callback: () => void; ms: number }> = [];
+  const visibility = new Set<(event: { type: string }) => void>();
+  const page = { visibilityState: 'visible',
+    addEventListener(type: string, listener: (event: { type: string }) => void) { if (type === 'visibilitychange') visibility.add(listener); },
+    removeEventListener(_type: string, listener: (event: { type: string }) => void) { visibility.delete(listener); } };
   const replies = new Map(Object.entries(options.replies).map(([operation, queue]) => [operation, [...queue!]]));
   const flow = createCheckoutFlow({
     config: store, locale, money: String, cancelPath: '/account#subscriptions', entry: options.entry,
@@ -93,7 +97,7 @@ function harness(t: TestContext, options: {
     tabStorage: () => tabStorage,
     nextId: () => uuid(++ids),
     timers: { setTimeout: (callback, ms) => timers.push({ callback, ms }), clearTimeout() {}, now: () => Date.now() },
-    events: { document: { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
+    events: { document: page,
       window: { addEventListener() {}, removeEventListener() {} } },
     embeddedBrowser: options.embeddedBrowser ?? false,
     ...options.sandbox ?? { sandboxPayments: true },
@@ -104,7 +108,13 @@ function harness(t: TestContext, options: {
   return { flow, calls, tab, credentialData, credentials, timers,
     ops: () => calls.map(call => call.operation),
     /** Runs the timers due now: the status machine's next loop reading. */
-    async tick() { for (const timer of timers.splice(0)) timer.callback(); await settle(); } };
+    async tick() { for (const timer of timers.splice(0)) timer.callback(); await settle(); },
+    /** Hides and shows the page. Hiding clears the status machine's timer, which `clearTimeout` here does not. */
+    async comeBack() {
+      for (const state of ['hidden', 'visible']) { page.visibilityState = state; for (const listener of [...visibility]) listener({ type: 'visibilitychange' }); }
+      timers.length = 0;
+      await settle();
+    } };
 }
 
 /** Review, present and assent, as the managed form does before its first submit. */
@@ -568,6 +578,150 @@ test('a signed-in customer without a token reads the order, then its payment wit
   const payment = flow.getSnapshot().payment;
   assert.equal(payment.kind === 'attempt' && payment.view, 'customer');
   assert.deepEqual(payment.kind === 'attempt' && payment.actions, []);
+});
+
+test('a signed-in customer without a token whose payment settles during a status read never sees the payment form', async t => {
+  const own = (state: string, paymentBlocked: boolean): Reply => ({ ok: true, value: { orderRef: latest, attemptRef: attempt, state, paymentBlocked, readerAuthority: 'customer' } });
+  const order = (status: string): Reply => ({ ok: true, value: { orderRef: latest, status } });
+  const refused: Reply = { ok: false, code: 'starter_continuation_required' };
+  const open = (st: TestContext, orders: readonly Reply[], payments: readonly Reply[]) => harness(st, { entry: { kind: 'completion' },
+    credential: { orderRef: latest }, replies: { 'checkout.read': orders, 'checkout.payment': payments } });
+  const form = 'awaiting_payment', pending = order('pending_payment'), paid = order('paid');
+  await t.test('a captured payment is being confirmed until its order reads paid, on the first load and in the loop', async st => {
+    for (const first of [[], [own('dispatched', false)]]) {
+      const { flow, tick } = open(st, [...first, own('captured', true)].map(() => pending).concat(paid), [...first, own('captured', true)]);
+      flow.begin();
+      await settle();
+      if (first.length) await tick();
+      const waiting = flow.getSnapshot().payment;
+      assert.deepEqual(waiting.kind === 'attempt' && [waiting.view, waiting.anchor, waiting.actions], ['confirming', 'awaiting_authority', []]);
+      await tick();
+      assert.equal(flow.getSnapshot().payment.kind, 'paid');
+      st.mock.timers.reset();
+    }
+  });
+  await t.test('a payment read refused on the first load reads the order anew', async st => {
+    const { flow, ops } = open(st, [pending, paid], [refused]);
+    flow.begin();
+    await settle();
+    assert.equal(flow.getSnapshot().payment.kind, 'paid');
+    assert.deepEqual(ops(), ['checkout.read', 'checkout.payment', 'checkout.read']);
+  });
+  await t.test('an order still open after a refused payment read keeps the form', async st => {
+    const { flow, ops } = open(st, [pending], [refused]);
+    flow.begin();
+    await settle();
+    assert.equal(flow.getSnapshot().payment.kind, form);
+    assert.deepEqual(ops(), ['checkout.read', 'checkout.payment', 'checkout.read']);
+  });
+});
+
+test('a payment read refused while the action of the shown attempt is in flight does not discard its answer', async t => {
+  const refused: ActionResult = { ok: false, code: 'starter_recovery_unavailable' };
+  let answer: (result: ActionResult) => void = () => {};
+  const { flow, tick } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: original, token: 'token-1' }, replies: {
+    'checkout.recovery': [recovery({ recoverable: true }), recovery({ recoverable: true }), recovery({ recoverable: true }), recovery({ recoverable: false, terminalStatus: 'paid' })],
+    'checkout.payment': [{ ok: true, value: { orderRef: latest, attemptRef: attempt, state: 'dispatched', methodKey: 'primary', paymentBlocked: false, continuationAvailable: true } }, refused],
+    'checkout.paymentSimulate': [() => new Promise<ActionResult>(resolve => { answer = resolve; })],
+  } });
+  flow.begin();
+  await settle();
+  const shown = flow.getSnapshot().payment;
+  assert.ok(shown.kind === 'attempt' && shown.actions[0]?.kind === 'simulate');
+  const sent = flow.performPaymentAction({ id: shown.actions[0]!.id, kind: 'simulate', outcome: 'captured' });
+  await tick();
+  assert.equal(flow.getSnapshot().payment.kind, 'attempt');
+  answer({ ok: true, value: { orderRef: latest, attemptRef: attempt, state: 'captured' } });
+  await sent;
+  await settle();
+  assert.equal(flow.getSnapshot().payment.kind, 'paid');
+
+  // Which read names the order: the recovery, the order read, or the order read after a recovery that does not name it open.
+  const dispatched: ActionResult = { ok: true, value: { orderRef: latest, attemptRef: attempt, state: 'dispatched', methodKey: 'primary', paymentBlocked: false, continuationAvailable: true } };
+  const inspected = (value: Record<string, unknown>) => recovery({ originalOrderRef: latest, ...value });
+  const payable = inspected({ recoverable: true }), paidRecovery = inspected({ recoverable: false, terminalStatus: 'paid' });
+  const unnamed: ActionResult = { ok: true, value: { recoverable: false } }, notOpen = inspected({ recoverable: false });
+  const order = (status: string): ActionResult => ({ ok: true, value: { orderRef: latest, status } });
+  const branches = {
+    'the recovery branch': { first: payable, open: payable, paid: paidRecovery },
+    'an order that can be recreated': { first: payable, open: inspected({ recoverable: true, recoveryKind: 'recreate_expired' }), paid: paidRecovery },
+    'the order branch': { first: unnamed, open: unnamed, paid: unnamed },
+    'an order the recovery does not name open': { first: notOpen, open: notOpen, paid: notOpen },
+  } satisfies Record<string, Record<string, ActionResult>>;
+  t.mock.timers.reset();
+  for (const [branch, answers] of Object.entries(branches)) for (const reading of ['loop', 'return', 'action'] as const) {
+    const inFlight = async (st: TestContext, paidOnRefusal = false, orderRead = order('pending_payment')) => {
+      st.after(() => st.mock.timers.reset());
+      const host: Record<'recovery' | 'order' | 'payment', ActionResult> = { recovery: answers.first, order: order('pending_payment'), payment: dispatched };
+      const paid = () => { host.recovery = answers.paid; host.order = order('paid'); host.payment = refused; };
+      let resolve!: (result: ActionResult) => void, reject!: (error: Error) => void;
+      const run = harness(st, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, replies: {
+        'checkout.recovery': [() => host.recovery],
+        'checkout.read': [() => host.order],
+        'checkout.payment': [() => { const answer = host.payment; if (!answer.ok && paidOnRefusal) paid(); return answer; }],
+        'checkout.paymentSimulate': [() => new Promise<ActionResult>((done, fail) => { resolve = done; reject = fail; })],
+      } });
+      run.flow.begin();
+      await settle();
+      const shown = run.flow.getSnapshot().payment;
+      assert.ok(shown.kind === 'attempt' && shown.actions[0]?.kind === 'simulate');
+      const sent = run.flow.performPaymentAction({ id: shown.actions[0].id, kind: 'simulate', outcome: 'captured' });
+      await settle();
+      host.recovery = answers.open;
+      host.payment = refused;
+      host.order = orderRead;
+      if (reading === 'loop') await run.tick();
+      else if (reading === 'return') await run.comeBack();
+      else { run.timers.length = 0; await run.flow.checkStatus(); await settle(); }
+      return { ...run, host, paid, sent, view: run.flow.getSnapshot().paymentView, resolve, reject };
+    };
+    const output = (flow: CheckoutFlow) => {
+      const view = flow.getSnapshot().payment;
+      assert.ok(view.kind === 'attempt' && view.actions[0]?.kind === 'simulate', `the attempt view stays: ${view.kind}`);
+      return view.actions[0].states.captured;
+    };
+    await t.test(`${branch}, ${reading} reading: a captured answer applies`, async st => {
+      const { flow, sent, paid, resolve } = await inFlight(st);
+      assert.equal(output(flow).busy, true);
+      paid();
+      resolve({ ok: true, value: { orderRef: latest, attemptRef: attempt, state: 'captured' } });
+      await sent;
+      await settle();
+      assert.equal(flow.getSnapshot().payment.kind, 'paid');
+    });
+    if (branch === 'an order the recovery does not name open') await t.test(`${branch}, ${reading} reading: a refused order read keeps the view too`, async st => {
+      const { flow, sent, paid, resolve } = await inFlight(st, false, refused);
+      assert.equal(output(flow).busy, true);
+      paid();
+      resolve({ ok: true, value: { orderRef: latest, attemptRef: attempt, state: 'captured' } });
+      await sent;
+      await settle();
+      assert.equal(flow.getSnapshot().payment.kind, 'paid');
+    });
+    for (const failure of ['refused', 'thrown'] as const) await t.test(`${branch}, ${reading} reading: a ${failure} answer is shown and the page reads on`, async st => {
+      const { flow, ops, sent, host, tick, resolve, reject, paid } = await inFlight(st);
+      const paymentReads = () => ops().filter(operation => operation === 'checkout.payment').length;
+      assert.equal(output(flow).busy, true);
+      await tick();
+      assert.equal(output(flow).busy, true, 'a further reading keeps the view too');
+      if (failure === 'refused') resolve({ ok: false, code: 'starter_checkout_changed' }); else reject(new Error('lost'));
+      await sent;
+      await settle();
+      assert.deepEqual([output(flow).busy, output(flow).output.kind], [false, 'refusal']);
+      host.payment = dispatched;
+      const before = paymentReads();
+      await tick();
+      assert.equal(output(flow).output.kind, 'refusal');
+      assert.equal(paymentReads(), before + 1, 'the refusal from before the answer is not used after it');
+      paid();
+      await tick();
+      assert.equal(flow.getSnapshot().payment.kind, 'paid');
+    });
+    await t.test(`${branch}, ${reading} reading: an order paid by then is shown at once`, async st => {
+      const { flow } = await inFlight(st, true);
+      assert.equal(flow.getSnapshot().payment.kind, 'paid');
+    });
+  }
 });
 
 test('a terminal order ends the order branch before any payment read, with a sparse matching read', async t => {
