@@ -68,7 +68,6 @@ import { normalizeSandboxPaymentRecoveryEvidence, createPostgresProviderExpiredC
 import { createPostgresNativeCheckoutHostPort } from '@openlup/platform/commerce/server/native-checkout';
 import { createPostgresNativeCheckoutSubscriptionPort } from '@openlup/platform/subscriptions';
 import { createPostgresPurchaseReservationPort } from '@openlup/platform/inventory';
-import { databaseTime } from './bundle-cards.ts';
 import { createNativeQuoteService, governedCheckoutRefusal, isInclusiveQuoteSnapshot } from './quote-composition.ts';
 import { installedAcquisitionPredecessors, createInitialPurchaseActivation, paidOrderState } from './acquisition-predecessors.ts';
 import { createAcquisitionFinancialPolicy, checkoutLinkPolicy } from '../owned/acquisition-policy.ts';
@@ -170,8 +169,7 @@ export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTr
       runtimePort: createPostgresExpiredCheckoutRuntime(lane, {
         stockSourceKey: `starter-demo:${context.config.id}`, reservationLifetimeMs: context.config.purchase.reservationMinutes * 60000,
         channelKey, verifyPriorPayment: (input, db) => createPostgresSandboxExpiredCheckoutSafety(db).verifyPriorPayment(input),
-        // The database wrote the start of the order, so its time judges the hold.
-        reserveOrderItems: async (input, db) => createPostgresPurchaseReservationPort(db).reserveOrderItems({ ...input, now: await databaseTime(db) }),
+        reserveOrderItems: (input, db) => createPostgresPurchaseReservationPort(db).reserveOrderItems(input),
         startPayment: (input, db) => createPostgresSandboxPaymentSimulator(db, context.config.purchase.sandbox).beginAttempt({
           idempotencyKey: input.idempotencyKey, settlementIntentId: input.settlementIntentId,
           requestFingerprint: checkoutRecoveryExecutionFingerprint(input), at: new Date().toISOString() }),

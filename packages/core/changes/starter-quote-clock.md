@@ -19,8 +19,10 @@ fresh offer unusable, and a clock that was behind showed an ended offer as valid
 A slow answer does not make an offer live longer. Tax-exclusive offers with a time
 limit now also return `observedAt`, the database time that judges their end.
 
-Accept the managed host, `shared` and client files together. If you own the client,
-follow the `observedAt` rule in "Quote prices". No installed policy change is required.
+Accept the managed host, `shared` and client files together. A client that uses the
+starter's `shared/transport.ts` gets `validUntil` already converted and must not convert
+it again. If your client sends its own requests, follow the `observedAt` rule in
+"Quote prices". No installed policy change is required.
 A quote now fails when PostgreSQL cannot return its time. Subscription changes
 saved while the clocks differed keep their stored price. Review them if a
 planned price or discount changed during that time.

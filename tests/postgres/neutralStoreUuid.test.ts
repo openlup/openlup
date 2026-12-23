@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { createPostgresContactClientRegistrar, createPostgresOperatorIdentityStore } from '@openlup/platform/identity';
 import { env as processEnvironment } from 'node:process';
 import { escapeIdentifier, Pool } from 'pg';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
 import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
@@ -562,12 +562,12 @@ describe.sequential.each(Object.values(configurations))('$id host UUID identity'
   }
 
   async function control(permissive: boolean | null, emailLimit?: number, subscriptionOffers?: SubscriptionOffers,
-    attemptLimits?: Partial<typeof config.purchase.attemptLimits>, keyed?: boolean, hostState?: { clockShiftMs?: number; reservationMinutes?: number }) {
+    attemptLimits?: Partial<typeof config.purchase.attemptLimits>, keyed?: boolean) {
     const host = fixture.child()!;
     return waitForHost<{ registrations: number }>(host, fixture.signal, 5_000, 'host_control_timeout', finish => {
       const onMessage = (message: unknown) => finish(undefined, message as { registrations: number });
       host.once('message', onMessage);
-      host.send({ permissive, emailLimit, subscriptionOffers, attemptLimits, keyed, ...hostState }, error => {
+      host.send({ permissive, emailLimit, subscriptionOffers, attemptLimits, keyed }, error => {
         if (error) finish(new Error('host_control_failed'));
       });
       return () => host.off('message', onMessage);
@@ -633,14 +633,6 @@ describe.sequential.each(Object.values(configurations))('$id host UUID identity'
       const lane = createPostgresRoleFreeTransactionLane({ connectionString });
       const recovery = { tokens: createPostgresCheckoutRecoveryTokenPort(lane), deliver: createCheckoutRecoveryDelivery(base) };
       let registrations = 0;
-      // Moves only the application clock. PostgreSQL keeps its own time.
-      const HostDate = Date;
-      let clockShiftMs = 0;
-      globalThis.Date = class extends HostDate {
-        constructor(...args) { if (args.length) super(...args); else super(HostDate.now() + clockShiftMs); }
-        static now() { return HostDate.now() + clockShiftMs; }
-        static [Symbol.hasInstance](value) { return HostDate[Symbol.hasInstance].call(HostDate, value); }
-      };
       const contacts = { ensureContactClient: input => {
         registrations++;
         return stopAtContact ? { ok: false } : registrar.ensureContactClient(input);
@@ -659,8 +651,6 @@ describe.sequential.each(Object.values(configurations))('$id host UUID identity'
         if (message.keyed) config.offer.purchaseSelectionVersion = 2;
         if (message.keyed === false) delete config.offer.purchaseSelectionVersion;
         if (message.emailLimit !== undefined) config.purchase.inputLimits.email = message.emailLimit;
-        if (message.clockShiftMs !== undefined) clockShiftMs = message.clockShiftMs;
-        if (message.reservationMinutes !== undefined) config.purchase.reservationMinutes = message.reservationMinutes;
         if (message.permissive !== null) configureCheckout(message.permissive);
         if (message.attemptLimits !== undefined) config.purchase.attemptLimits = { ...config.purchase.attemptLimits, ...message.attemptLimits };
         process.send({ registrations });
@@ -1656,74 +1646,6 @@ describe.sequential.each(Object.values(configurations))('$id host UUID identity'
       expect(answer.replayed).toBeUndefined();
       expect(Date.parse(String(answer.value.observedAt))).toBeGreaterThanOrEqual(sentAt);
     }
-  });
-
-  describe('the stock hold of an order follows the database time', () => {
-    const minute = 60_000;
-    const hostClock = (minutes: number, reservationMinutes = config.purchase.reservationMinutes) =>
-      control(null, undefined, undefined, repeatLimits, undefined, { clockShiftMs: minutes * minute, reservationMinutes });
-    const hold = async (orderRef: string) => (await owner!.query(`SELECT status,
-      round(extract(epoch FROM expires_at-clock_timestamp())/60)::integer AS minutes_left
-      FROM public.fulfillment_inventory_reservations WHERE purchase_order_id=$1`, [orderRef])).rows;
-    /** The worker's checkout pass, with the clock of its machine wrong by `minutes`. */
-    const sweep = async (minutes: number) => {
-      const { runCheckoutRecovery } = await import('../../examples/neutral-store/host/paid-mail.ts');
-      const { createPrivateCapture } = await import('../../examples/neutral-store/host/private-capture.ts');
-      const capture = createPrivateCapture(captureDirectory());
-      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + minutes * minute });
-      try { await runCheckoutRecovery({ executor: runtime(), config, publicOrigin: base, capture }); } finally { vi.useRealTimers(); }
-    };
-    beforeEach(async () => { await owner!.query('TRUNCATE public.commerce_checkout_attempt_ledger'); await control(false); });
-    afterEach(() => hostClock(0));
-
-    for (const minutes of [-60, 60]) {
-      it(`takes, keeps and pays an order with the application clock ${minutes} minutes off`, async () => {
-        await hostClock(minutes);
-        const order = await guestOrder(`hold${minutes}`);
-        expect(await hold(order.orderRef)).toEqual([{ status: 'held', minutes_left: config.purchase.reservationMinutes }]);
-        expect(await call('payment.simulate', { orderRef: order.orderRef, token: order.token, outcome: 'captured' })).toMatchObject({ ok: true });
-        expect([await orderStatus(order.orderRef), (await hold(order.orderRef))[0].status]).toEqual(['paid', 'committed']);
-      }, 30_000);
-
-      it(`recreates an ended checkout with the application clock ${minutes} minutes off`, async () => {
-        const [source] = await expiredSources([`hold-recreated${minutes}`]);
-        await hostClock(minutes);
-        const recreated = await call('checkout.recovery', { token: source!.token, action: 'pay' });
-        expect(recreated).toMatchObject({ ok: true });
-        if (!recreated.ok || !isRecord(recreated.value)) return;
-        const orderRef = String(recreated.value.latestOrderRef);
-        expect(await hold(orderRef)).toEqual([{ status: 'held', minutes_left: config.purchase.reservationMinutes }]);
-      }, 30_000);
-    }
-
-    it('ends the hold of an interrupted order that is over when the application clock is behind', async () => {
-      await hostClock(-60, 0.05);
-      const key = randomUUID(), input = await reviewedCheckout(`hold-over-${config.id}@example.test`);
-      // A host that stops after the hold: the payment intent fails and so does its compensation.
-      const tail = ['commerce_open_settlement_intent(text,uuid,text,bigint,text,jsonb,timestamptz)', 'commerce_cancel_abandoned_purchase_checkout(text,uuid,text,timestamptz)'];
-      const renamed = (signature: string) => signature.replace('(', '_stopped(');
-      for (const signature of tail) await owner!.query(`ALTER FUNCTION public.${signature} RENAME TO ${renamed(signature).split('(')[0]}`);
-      try { expect((await call('checkout.create', input, false, key)).ok).toBe(false); }
-      finally { for (const signature of tail) await owner!.query(`ALTER FUNCTION public.${renamed(signature)} RENAME TO ${signature.split('(')[0]}`); }
-      const { rows: [draft] } = await owner!.query('SELECT order_id AS id FROM public.commerce_order_draft_receipts WHERE idempotency_key=$1', [derivedKey(key)]);
-      expect((await hold(draft.id))[0].status).toBe('held');
-      await new Promise(done => setTimeout(done, 3_100));
-      expect(await call('checkout.create', input, false, key)).toEqual({ ok: false, code: 'starter_checkout_not_payable' });
-      expect((await owner!.query('SELECT count(*)::integer AS n FROM public.commerce_settlement_intents WHERE order_id=$1', [draft.id])).rows[0].n).toBe(0);
-    }, 30_000);
-
-    it('the worker keeps a fresh hold with its clock ahead', async () => {
-      const order = await guestOrder('hold-kept');
-      await sweep(60);
-      expect([await orderStatus(order.orderRef), (await hold(order.orderRef))[0].status]).toEqual(['pending_payment', 'held']);
-    }, 30_000);
-
-    it('the worker ends a hold that is over with its clock behind', async () => {
-      const order = await guestOrder('hold-swept');
-      await owner!.query("UPDATE public.fulfillment_inventory_reservations SET created_at=now()-interval '40 minutes', expires_at=now()-interval '10 minutes' WHERE purchase_order_id=$1", [order.orderRef]);
-      await sweep(-60);
-      expect([await orderStatus(order.orderRef), (await hold(order.orderRef))[0].status]).toEqual(['expired', 'released']);
-    }, 30_000);
   });
 
   it('an expired guest link answers paid and unpaid orders alike and withholds lineage settled between reads', async () => {

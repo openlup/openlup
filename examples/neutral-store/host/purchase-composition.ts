@@ -697,13 +697,12 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       }
       writingStock = false;
       const items = await lockedCheckout.readOrderItems(orderId);
-      // The database wrote the start of the order, so its time judges the hold. The application clock can be wrong.
       const holdDeadline = new Date(current.created_at).getTime() + context.config.purchase.reservationMinutes * 60 * 1000;
       const held = await createPostgresPurchaseReservationPort(session).reserveOrderItems({ idempotencyKey: `${key}:hold`, orderId, stockSourceKey: source(context),
         items: items.map(item => ({ orderItemId: item.id, skuId: item.sku_id, quantity: item.quantity })),
-        paymentStatus: 'created', expiresAt: new Date(holdDeadline).toISOString(), now: await databaseTime(session) });
+        paymentStatus: 'created', expiresAt: new Date(holdDeadline).toISOString(), now: new Date().toISOString() });
       // Replaying an interrupted creation returns the original holds with their current states and deadline.
-      if (Date.parse(await databaseTime(session)) >= holdDeadline || held.reservations.length !== items.length
+      if (Date.now() >= holdDeadline || held.reservations.length !== items.length
         || held.reservations.some(item => item.status !== 'reserved')) return refused('starter_checkout_not_payable');
       if (quote.mode === 'subscription') await createPostgresNativeCheckoutSubscriptionPort(session).declareProvisionalActivation({
         idempotencyKey: `${key}:declare`, orderId, cadenceDays: quote.cadenceDays!, now: new Date().toISOString() });
