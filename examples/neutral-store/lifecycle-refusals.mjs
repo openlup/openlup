@@ -9,6 +9,11 @@ const fixtureStartup = fix => ({ fix, recheck: 'Restart the starter host with th
 const fixtureAddress = fix => ({ fix, recheck: 'Open the fixture address again.' });
 const verifySeed = { fix: 'Restore the original demonstration inputs or rebuild a disposable demo using the installed guide.', recheck: up };
 const owner = { fix: "Follow the installation command's case-specific Fix for this owner refusal.", recheck: "Use the installation command's case-specific Recheck." };
+export const reportUnreadable = [
+  'The output did not contain one complete installer report.',
+  'Read the printed output above. Check the Docker Compose version and local changes to lifecycle.mjs.',
+  'Run `./lifecycle up` again. It installs only what is missing.',
+];
 const argumentsForUp = {
   cause: 'This lifecycle command accepts only its documented options and argument values.',
   fix: 'Use the documented options once each and supply a configuration ID when using the configuration option.',
@@ -392,6 +397,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_storefront_create_matcher_invalid: fixtureStartup('Set host.commands.create in owned/storefront-proof.json to POST and a store action path.'),
   starter_installation_binding_required: owner,
   starter_installation_failed: infrastructure,
+  starter_installation_report_unreadable: { cause: reportUnreadable[0], fix: reportUnreadable[1], recheck: reportUnreadable[2] },
   starter_installation_incomplete: { fix: 'Check the qualified package and migration set and resolve pending migrations.', recheck: up },
   starter_installed_policy_drift: { fix: 'Reconcile the owned policies with the installed demonstration policies.', recheck: up },
   starter_installed_upgrade_unavailable: { fix: 'Install the application’s pinned packages.', recheck: 'Repeat `./lifecycle upgrade`.' },

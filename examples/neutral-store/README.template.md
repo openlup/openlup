@@ -26,13 +26,10 @@ project-qualified maintenance commands. Sign-in and order mail default to privat
 See [email delivery and preview](docs/ownership.md#email-delivery-and-preview)
 for provider test settings, replay rules and the producer inventory.
 
-Keep the original directory, project and Compose files together when
-restarting. Both `up` and `down` check stopped containers and retained
-storage. On refusal, check `docker compose ls --all` and retry from the
-original store. For an independent demo choose a fresh directory, a unique
-`COMPOSE_PROJECT_NAME`, separate volumes and a free `OPENLUP_STARTER_PORT`.
-See “Run the local demonstration” in the installed starter guide for
-supported overrides and upgrades from older stores.
+Restart from the same directory with the same project name. For an independent
+demo choose a fresh directory, a unique `COMPOSE_PROJECT_NAME` and a free
+`OPENLUP_STARTER_PORT`: two directories with one project name share containers
+and volumes. See “Keep local stores separate” in the installed starter guide.
 
 With runtime database access, run
 `./lifecycle activation-gaps --configuration supplements` for the selected profile.

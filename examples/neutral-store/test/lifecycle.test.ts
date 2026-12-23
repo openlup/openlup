@@ -11,7 +11,6 @@ import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { env as processEnv } from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
-import { composeFixture } from './compose-fixture.ts';
 import { catalogueUpgradeFixture } from './catalogue-upgrade-fixture.ts';
 import { childScope, childTestTimeoutMs } from './child-signal.ts';
 import { shippedStorefrontProof } from '../browser/storefront-proof-kit.ts';
@@ -22,6 +21,7 @@ const oneLine = (stdout: string) => {
   assert.match(stdout, /^[^\n]+\n$/u);
   return JSON.parse(stdout);
 };
+const marked = (report: unknown) => 'openlup-install-report:' + JSON.stringify(report) + '\n';
 const findingKeys = ['cause', 'code', 'fix', 'observed', 'path', 'recheck'];
 const reportKeys = ['command', 'configuration', 'exitCode', 'findings', 'formatVersion', 'packs', 'state'];
 
@@ -78,18 +78,13 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
         }
         process.exit(0);
       }
-      if (args[0] === 'volume' || (args[0] === 'ps' && args[1] === '-aq')) process.exit(0);
       appendFileSync('calls', JSON.stringify(args) + '\\n');
-      const call = args[3] === '--project-name' ? args[5] : args[3];
-      if (call === 'config') {
-        const fixture = ${JSON.stringify(composeFixture(project, 'workspace'))};
-        for (const volume of Object.values(fixture.volumes)) volume.labels['com.openlup.starter.workspace'] = env.OPENLUP_STARTER_WORKSPACE;
-        process.stdout.write(JSON.stringify(fixture));
-      }
+      const call = args[1] === '--project-name' ? args[3] : args[1];
+      if (call === 'config') process.stdout.write(${JSON.stringify(JSON.stringify({ name: project }))});
       else if (call !== 'run') {
         process.stdout.write('compose progress\\n');
         if (mode === 'missing-installer' && args.at(-1) === 'database') unlinkSync(process.argv[1]);
-        if ((mode === 'before' && call === 'build') || (mode === 'wait' && args.at(-1) === 'database')
+        if ((['before', 'missing-buildx'].includes(mode) && call === 'build') || (mode === 'wait' && args.at(-1) === 'database')
           || (mode === 'after' && args.at(-1) === 'application')) process.exitCode = 1;
       } else if (mode === 'signal') process.kill(process.pid, 'SIGTERM');
       else if (mode.startsWith('fake') || mode === 'after') {
@@ -100,11 +95,12 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
         setImmediate(() => process.stdout.write(bytes.subarray(split)));
         process.exitCode = Number(env.ST1_CARRIER_STATUS);
       } else {
-        const child = spawn(process.execPath, args.slice(args.indexOf('node') + 1), { stdio: 'inherit' });
+        const child = spawn(process.execPath, args.slice(args.indexOf('node') + 1),
+          { stdio: 'inherit', env: { ...env, OPENLUP_STARTER_MARKED_REPORT: args.includes('OPENLUP_STARTER_MARKED_REPORT=1') ? '1' : '' } });
         child.on('close', code => { process.exitCode = code ?? 1; });
       }
     `, { mode: 0o755 });
-    const up = (mode: string, args = ['--json', '--configuration', 'coffee'], bytes: string | Uint8Array = JSON.stringify(accepted) + '\n', status = 0) => {
+    const up = (mode: string, args = ['--json', '--configuration', 'coffee'], bytes: string | Uint8Array = marked(accepted), status = 0) => {
       writeFileSync(join(app, 'child-report'), bytes);
       writeFileSync(join(app, 'calls'), '');
       const noInstaller = mode === 'missing-installer';
@@ -128,38 +124,37 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
       assert.equal(probe.report.findings[0].code, 'starter_installation_failed');
       assert.match(probe.report.findings[0].fix, expected);
       assert.doesNotMatch(probe.run.stderr + probe.run.stdout, /untrusted-engine-output/u);
-      assert.equal(probe.calls.some(args => args.includes('build')), false);
-      assert.equal(existsSync(join(app, '.context/compose-project')), false);
+      // Compose can build without Buildx, so only a failed build reports its absence.
+      const built = mode === 'missing-buildx';
+      assert.equal(probe.calls.some(args => args.includes('build')), built);
+      assert.equal(existsSync(join(app, '.context/compose-project')), built);
+      rmSync(join(app, '.context/compose-project'), { force: true });
     }
     const refusal = up('refusal');
-    assert.deepEqual(refusal.calls[4], ['compose', '-f', 'compose.yaml', '--project-name', project, 'run', '--rm', '--no-deps', '-T', 'installation',
+    assert.deepEqual(refusal.calls[3], ['compose', '--project-name', project, 'run', '--rm', '--no-deps', '-T', '--env', 'OPENLUP_STARTER_MARKED_REPORT=1', 'installation',
       'node', 'lifecycle.mjs', 'install', '--configuration', 'coffee', '--json']);
-    assert.deepEqual(refusal.calls.slice(0, 2), [
-      ['compose', '-f', 'compose.yaml', 'config', '--no-env-resolution', '--format', 'json'],
-      ['compose', '-f', 'compose.yaml', '--project-name', project, 'config', '--no-env-resolution', '--format', 'json'],
-    ]);
     assert.match(refusal.run.stderr, /compose progress/u);
     assert.doesNotMatch(refusal.run.stderr, /installer progress/u);
     assert.equal(refusal.report.configuration, 'coffee');
     assert.deepEqual(refusal.report.packs, []);
     assert.equal(refusal.report.findings[0].observed, observed);
     assert.equal(refusal.report.findings[0].code, 'starter_catalogue_rules_required');
-    assert.equal(refusal.calls.length, 5);
+    assert.equal(refusal.calls.length, 4);
     const { command: _up, ...refusalEnvelope } = refusal.report;
-    assert.equal(up('fake', undefined, JSON.stringify(refusalEnvelope) + '\n', 2).report.findings[0].observed, observed);
+    assert.equal(up('fake', undefined, marked(refusalEnvelope), 2).report.findings[0].observed, observed);
     for (const [code, path, fix] of [
       ['checkout_recovery_schedule_change_blocked_open_episodes', 'checkoutRecoveryReminders', 'Keep the current schedule in effect.'],
       ['fulfillment_stock_current_idempotency_conflict', 'owned/store.config.ts', 'Restore the original stock inputs for this SKU, then rerun the demo installer.'],
     ]) {
       const finding = { ...refusalEnvelope.findings[0], code, path, fix };
-      const result = up('fake', undefined, JSON.stringify({ ...refusalEnvelope, findings: [finding] }) + '\n', 2);
+      const result = up('fake', undefined, marked({ ...refusalEnvelope, findings: [finding] }), 2);
       assert.deepEqual(result.report.findings, [finding]);
-      assert.equal(result.calls.length, 5);
+      assert.equal(result.calls.length, 4);
     }
     const text = up('refusal', ['--configuration', 'coffee']);
     assert.equal(text.run.status, 2);
     assert.match(text.run.stderr, /starter_catalogue_rules_required\nObserved: .*é\\n\\r\\t[^\n]+\nCause: /u);
-    assert.equal(text.calls.length, 5);
+    assert.equal(text.calls.length, 4);
     const successful = up('success', ['--configuration', 'coffee', '--json']);
     assert.deepEqual(successful.report.packs, [summary]);
     assert.match(successful.run.stderr, /preflight[\s\S]*build[\s\S]*database[\s\S]*install[\s\S]*application[\s\S]*runtime probe[\s\S]*ready/u);
@@ -173,7 +168,7 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
       assert.equal(report.findings[0].code, code);
       assert.match(report.findings[0].fix, fix);
       assert.deepEqual(report.packs, []);
-      assert.equal(calls.length, 5);
+      assert.equal(calls.length, 4);
       const privateText = spawnSync(process.execPath, ['lifecycle.mjs', 'install', '--configuration', 'coffee'],
         { cwd: app, encoding: 'utf8', env: { ...env, ST1_CARRIER_CASE: mode } });
       assert.equal(privateText.status, 2);
@@ -202,31 +197,43 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
     assert.ok(!JSON.stringify(importRefusal.report).includes('private-import-detail'));
     writeFileSync(configFile, config);
 
-    const intact = JSON.stringify(accepted) + '\n';
+    const intact = marked(accepted);
+    // Compose adds text on stdout, here without a line break before the report.
+    const noisy = up('fake', undefined, 'Volume "example" exists. Recreate (data will be lost)?' + intact + 'more text\n');
+    assert.equal(noisy.run.status, 0, noisy.run.stderr);
+    assert.deepEqual(noisy.report.packs, [summary]);
+    assert.match(noisy.run.stderr, /Recreate \(data will be lost\)\?more text/u);
+    const digits = '0123456789abcdef'.repeat(4);
+    const secret = up('fake', undefined, 'password ' + digits + ' '.repeat(8172) + '\n');
+    assert.match(secret.run.stderr, /\[redacted\]/u);
+    assert.ok(!secret.run.stderr.includes(digits.slice(-12)));
     const values = [0, 2_147_483_648, 1.5, '1'];
     const invalid = [
-      '', 'noise\n' + intact, intact + intact, '{\n', intact.trimEnd(), Buffer.from([0xc3, 0x0a]),
+      '', 'noise\n', JSON.stringify(accepted) + '\n', intact + intact, '{\n', intact.trimEnd(), Buffer.from([0xc3, 0x0a]),
       ...[{ exitCode: 2 }, { state: 'violated' }, { configuration: 'supplements' }, { formatVersion: 2 }, { extra: true },
         ...values.flatMap(version => [{ packs: [{ ...summary, version }] },
           { packs: [{ ...summary, types: [{ ...summary.types[0], version }] }] }]),
-      ].map(overrides => JSON.stringify({ ...accepted, ...overrides }) + '\n'),
+      ].map(overrides => marked({ ...accepted, ...overrides })),
     ];
     const unknown = { ...accepted, packs: [], exitCode: 2, state: 'violated',
       findings: [{ ...refusal.report.findings[0], code: 'starter_unknown_underscore_name' }] };
     for (const [mode, bytes, status] of [
       ...invalid.map(bytes => ['fake', bytes, 0] as const), ['fake', intact, 2] as const, ['signal', intact, 0] as const,
-      ['fake', JSON.stringify(unknown) + '\n', 2] as const,
+      ['fake', marked(unknown), 2] as const,
       ['before', intact, 0] as const, ['wait', intact, 0] as const, ['after', intact, 0] as const,
     ]) {
-      const { report, calls } = up(mode, undefined, bytes, status);
-      assert.equal(report.findings[0].code, 'starter_installation_failed');
+      const { run, report, calls } = up(mode, undefined, bytes, status);
+      const unreadable = mode === 'fake' && status === 0;
+      assert.equal(report.findings[0].code, unreadable ? 'starter_installation_report_unreadable' : 'starter_installation_failed');
+      if (unreadable) assert.match(report.findings[0].observed, /^The installer finished without an error/u);
+      if (bytes === 'noise\n') assert.match(run.stderr, /noise/u);
       assert.equal(report.findings[0].path, '/installation');
       assert.deepEqual(report.packs, mode === 'after' ? [summary] : []);
       assert.equal(calls.some(args => args.at(-1) === 'application'), mode === 'after');
     }
     const noInstaller = up('missing-installer');
     assert.equal(noInstaller.report.findings[0].code, 'starter_installation_failed');
-    assert.equal(noInstaller.calls.length, 4);
+    assert.equal(noInstaller.calls.length, 3);
     const missing = spawnSync(process.execPath, ['lifecycle.mjs', 'up', '--json'], { cwd: app, encoding: 'utf8', env: { PATH: app } });
     assert.equal(missing.status, 2);
     assert.equal(oneLine(missing.stdout).findings[0].code, 'starter_installation_failed');
