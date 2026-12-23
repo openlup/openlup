@@ -429,6 +429,17 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
       outcomes.push({ id, version, outcome: retained.rows.length ? 'unchanged' : 'installed',
         types: types.map(({ key, version }) => ({ key, version })), taxClasses: taxClasses.map(({ key }) => key) });
     }
+    // An owner may list a product here after publishing it. The publication keeps its own IDs, facts, price and stock.
+    const { rows: published } = await connection.query(`SELECT s.sku FROM public.catalog_skus s
+      JOIN unnest($1::text[],$2::uuid[]) AS seeded(sku,id) ON seeded.sku=s.sku AND seeded.id<>s.id
+      WHERE s.publication_facts IS NOT NULL`, [seed.skus.map(row => row.sku), seed.skus.map(row => row.id)]);
+    const publishedProducts = new Set(seed.skus.filter(row => published.some(({ sku }) => sku === row.sku)).map(row => row.product_id));
+    const seeds = (row: { product_id: string }) => !publishedProducts.has(row.product_id);
+    const catalogue = editorProducts(config).filter((_, index) => seeds(seed.skus[index]!));
+    seed.skus = seed.skus.filter(seeds);
+    seed.prices = seed.prices.filter(row => seed.skus.some(sku => sku.id === row.variant_id));
+    seed.products = seed.products.filter(row => !publishedProducts.has(row.id));
+    seed.documents = seed.documents.filter(row => !publishedProducts.has(row.productId));
     for (const row of seed.products) await connection.query(`INSERT INTO public.catalog_products
       (id, slug, status, name, description) VALUES ($1,$2,$3,$4,$5)
       ON CONFLICT (id) DO UPDATE SET slug=EXCLUDED.slug, status=EXCLUDED.status,
@@ -465,7 +476,6 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
     const stock = installation.stock ?? (await import('@openlup/platform/fulfillment').catch(error => { throw installationFailure(error); }))
       .createPostgresFulfillmentStockSyncPort(installation.connection,
       { sourceKey: `starter-demo:${config.id}`,readLocalInventoryStock: async () => [] });
-    const catalogue = editorProducts(config);
     for (const product of catalogue) {
       try {
         await stock.recordProviderStockCurrent({ requestKey: `starter-stock:${product.sku}`,snapshot: {

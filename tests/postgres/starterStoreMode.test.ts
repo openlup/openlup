@@ -543,6 +543,35 @@ it('catalogue apply publishes a product in a test store', async () => {
     expect((await owner.neutral_store!.query("SELECT status FROM public.catalog_skus WHERE sku='FIELD-NOTEBOOK'")).rows).toEqual([{ status: 'active' }]);
     expect(await readMarker('neutral_store')).toBe(shopMarker);
   } finally { await host.stop(); }
+
+  // The guide then lets the owner add the published product to the store configuration. The next `up` must accept it.
+  const extended = config('shop-a'), first = extended.offer.products[0]!;
+  const listed = { ...structuredClone(first), sku: 'FIELD-NOTEBOOK', slug: 'field-notebook', title: 'Field notebook', unitPrice: { ...first.unitPrice, amountMinor: 1900 },
+    physical: { netContent: grams('100') as typeof first.physical.netContent, primaryUnitIdentifier: { scheme: 'gs1:gtin', issuer: 'starter:internal', value: catalogInternalGtin(204) } as typeof first.physical.primaryUnitIdentifier } };
+  extended.offer.products.push(listed);
+  extended.purchase.stock.quantities['FIELD-NOTEBOOK'] = 25;
+  extended.subscriptionOffers.classic.bySku['FIELD-NOTEBOOK'] = extended.subscriptionOffers.classic.bySku[first.sku]!;
+  extended.subscriptionEditing = (await import('../../examples/neutral-store/owned/subscription-editing.ts')).subscriptionEditing(extended.offer.products, extended.subscriptionOffers);
+  const published = async () => (await owner.neutral_store!.query(`SELECT to_jsonb(s) AS sku, to_jsonb(p) AS product,
+    (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.price_entries e WHERE e.variant_id=s.id) AS prices
+    FROM public.catalog_skus s JOIN public.catalog_products p ON p.id=s.product_id WHERE s.sku LIKE 'FIELD-NOTEBOOK%'`)).rows;
+  // The operator counted the published product, so its stock is no longer the declared quantity.
+  await owner.neutral_store!.query(`INSERT INTO public.fulfillment_stock_current(source_key,sku,total_quantity,for_sale_quantity,reserved_unavailable_quantity,
+    inventory_class,last_synced_at,stale_after,sync_run_id,idempotency_key,operation_fingerprint)
+    VALUES('starter-demo:shop-a','FIELD-NOTEBOOK',3,3,0,'sellable',now(),now()+interval '1 day','operator','count-1','count-1')
+    ON CONFLICT (source_key,sku) DO UPDATE SET total_quantity=3,for_sale_quantity=3`);
+  const before = await published(), others = async () => (await owner.neutral_store!.query("SELECT id,sku FROM public.catalog_skus WHERE sku NOT LIKE 'FIELD-NOTEBOOK%' ORDER BY id")).rows;
+  const seeded = await others();
+  expect(before).toHaveLength(1);
+  for (let run = 0; run < 2; run += 1) {
+    const connection = await owner.neutral_store!.connect();
+    try {
+      await installer.applyDemoSeed(extended, { connection, installRole: 'starter_install', runtimeRole: 'starter_runtime', close: async () => {} });
+    } finally { connection.release(); }
+    expect(await published()).toEqual(before);
+    expect(await others()).toEqual(seeded);
+  }
+  expect((await owner.neutral_store!.query("SELECT for_sale_quantity::int AS quantity FROM public.fulfillment_stock_current WHERE sku='FIELD-NOTEBOOK'")).rows).toEqual([{ quantity: 3 }]);
 }, 240_000);
 
 it('an explicit mode refuses every ready-made payment adapter before mail or a provider call', async () => {
