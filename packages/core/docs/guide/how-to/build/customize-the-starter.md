@@ -1730,6 +1730,11 @@ details out of the report. Ask them to compare the original records privately.
   Leave it intact and recheck after the order is more than 24 hours old.
   If a new purchase still blocks pricing, escalate with the check time and
   reason code. Keep tokens and internal digests private.
+- For `native_order_claim_guard_unverified`, also compare the discount and its
+  redeemed promotion record. For a one-time purchase with a discount code and
+  no purchase selection, check that the quote and draft carry the same
+  `promotionAcceptanceDigest`. An order from before the host upgrade lacks it.
+  Recheck after that order is more than 24 hours old.
 - For `native_order_admission_unverified`, verify the original checkout
   submission and its matching receipt. Missing history and unsupported
   purchase paths can both prevent verification.
