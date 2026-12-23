@@ -16,8 +16,9 @@ current price.
 - An offer is left out when the quote refuses it, for example after an operator
   stops new subscriptions or when an introductory offer is outside its dates.
 - `InStock` means that checkout can reserve the linked quantity.
-- When the stock or the quote cannot be read, the page keeps its price and
-  publishes no offer.
+- When the stock cannot be read, the page keeps its price and publishes no offer.
+  When the quote of one purchase mode cannot be read, only that offer is left out.
+  The host log then says `starter_dependency_unavailable: storefront.catalogue, offers`.
 - The catalogue of a tax-exclusive store keeps its configured prices.
 
 Migration: run `./lifecycle upgrade`. No data changes. Three changes are in the
@@ -36,3 +37,9 @@ page publishes offers, and only those of the product that it shows. Every other
 offer in the page state, such as those on the home and catalogue pages, keeps its
 price and link and has no `availability`, although the type `ProductOfferFacts`
 promises one.
+
+On those other pages the configuration decides which plan an offer shows. A
+product that has only another plan than the one its introductory offer continues
+on has no subscription entry there, also after an operator ended that offer. A
+client that still opens a product without loading its page then shows no
+subscription price; the change to `main.tsx` above avoids that.

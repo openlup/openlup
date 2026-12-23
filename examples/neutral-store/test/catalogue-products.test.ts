@@ -5,7 +5,7 @@ import { market } from '../owned/market.config.ts';
 import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { mapStarterPresentation } from '../shared/catalogue-presentation.ts';
 import { publishedToStarterProducts, readStarterProducts, selectCatalogueProduct } from '../shared/catalogue-products.ts';
-import { validateCart } from '../shared/offer.ts';
+import { smallestCart, validateCart, type Cart } from '../shared/offer.ts';
 import type { Product } from '../shared/config.ts';
 
 type Page = Extract<CatalogStorefrontPageResult, { protocol: 'governed' }>;
@@ -235,6 +235,58 @@ for (const [fixtures, internal] of [[internalCases, true], [globalCases, false]]
       assert.deepEqual(projectedIdentifier(value), { scheme: 'gs1:gtin', issuer: 'fixture', value, internal });
   });
 }
+test('a quote refusal means no offer, and a failure to read is named without hiding the other offer', async context => {
+  const { composeCatalogueStorefront } = await import('../host/catalogue-storefront.ts');
+  const { quoteProduct } = await import('../host/quote-composition.ts');
+  const [product] = config.offer.products, atTime = '2026-01-01T00:00:00.000Z', asked: (number | null)[] = [];
+  assert.ok(product);
+  type Quote = Parameters<typeof quoteProduct>[0]['quote'];
+  const quoting = (code: string, refused = Infinity) => ({ quote: (async ({ cart }: { cart: Cart }) => {
+    asked.push(cart.cadenceDays);
+    if (asked.length <= refused) throw new Error(code);
+    return { projection: { lines: [{ unitMinor: 3700 }] } };
+  }) as unknown as Quote });
+  const offer = (mode: 'one_time' | 'subscription', code: string, refused?: number) => {
+    asked.length = 0;
+    return quoteProduct(quoting(code, refused), { config }, product, mode, atTime);
+  };
+  assert.equal(await offer('subscription', 'purchase_mode_unavailable'), undefined);
+  assert.equal(asked.length, 1);
+  assert.equal(await offer('subscription', 'quantity_invalid'), undefined);
+  assert.equal((await offer('subscription', '', 0))?.unitMinor, 3700);
+  // An unknown error says nothing about the product, so the caller must not take it for a refusal.
+  await assert.rejects(offer('subscription', 'connection lost'), /connection lost/u);
+
+  const warnings: unknown[] = [];
+  context.mock.method(console, 'warn', (message: unknown) => { warnings.push(message); });
+  // A tax-exclusive store keeps its configured prices, so this store needs no price rows.
+  const store = structuredClone(config);
+  delete store.purchase.deliveryAlignment;
+  store.purchase.taxBasis = 'tax_exclusive';
+  let stock = true;
+  const catalogue = composeCatalogueStorefront({ run: work => work({ async query(sql) {
+    if (sql.includes('clock_timestamp()')) return { rows: [{ at: new Date(atTime) }] };
+    if (sql.includes('SELECT id, sku FROM')) return { rows: [{ id: row.skuId, sku: product.sku }] };
+    if (sql.includes('inventory_new_purchase_stock_read')) return stock ? { rows: [{ response: [] }] } : Promise.reject(new Error('connection lost'));
+    return { rows: [{ count: 0 }] };
+  } }) }, async () => ({ outcome: 'refused', issue: 'offer_unpublished', reason: 'unknown_offer', message: '' }) as never);
+  const published = async (fails: 'subscription' | 'nothing') => {
+    warnings.length = 0;
+    const result = await catalogue.resolvePublishedOffers(store, () => product, async (_db, { config: current }, item, mode) => {
+      if (mode === fails) throw new Error('connection lost');
+      const cart = smallestCart(current, item, mode);
+      return cart.ok ? { cart: cart.cart, unitMinor: 3900 } : undefined;
+    });
+    assert.ok(result.ok);
+    return Object.keys(result.offers.get(product.sku)?.published ?? {});
+  };
+  const named = 'starter_dependency_unavailable: storefront.catalogue, offers';
+  assert.deepEqual([await published('nothing'), warnings], [['one_time', 'subscription'], []]);
+  assert.deepEqual([await published('subscription'), warnings], [['one_time'], [named]]);
+  stock = false;
+  assert.deepEqual([await published('nothing'), warnings], [[], [named]]);
+});
+
 test('invalid identifier scheme, length and non-digit values are internal', () => {
   for (const [value, scheme] of [['5901234123457', 'local:ref'], ['5', 'gs1:gtin'], ['590123412345x', 'gs1:gtin']])
     assert.equal(projectedIdentifier(value!, scheme)?.internal, true);

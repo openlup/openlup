@@ -1374,6 +1374,7 @@ test.describe(() => {
     await withOwnedPreview(async base => {
       const store = structuredClone(config), product = store.offer.products[0]!;
       delete store.purchase.deliveryAlignment;
+      product.permittedPurchaseModes = ['one_time']; // The offer below is a one-time offer, also in a store that sells only subscriptions.
       const cart = { schemaVersion: 1 as const, configuration: store.id, mode: 'one_time' as const, cadenceDays: null, lines: [{ sku: product.sku, quantity: 1 }] };
       let inStock = true;
       await page.route('**/api/config', route => route.fulfill({ json: { config: store } }));

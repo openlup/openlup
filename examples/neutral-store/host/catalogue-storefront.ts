@@ -249,21 +249,18 @@ export function composeCatalogueStorefront(defaultTransactions: Transactions, re
   const offerReads = new Map<string, Promise<PublishedOffers>>();
   async function readOffers(context: OfferContext, product: StarterCatalogueItem, atTime: string, quote: ReadOffer): Promise<PublishedOffers> {
     const { config } = context, { sku } = product, offers: PublishedOffers = {};
-    try {
-      const stock = await defaultTransactions.run(db => createPostgresStockAvailability(db, { sourceKey: `starter-demo:${config.id}`,
-        now: () => atTime }).readInstalled([sku]));
-      const units = sellableUnits(config, sku, stock.get(sku), atTime);
-      for (const mode of product.permittedPurchaseModes) {
-        // A refusal can end its transaction, so each mode has its own.
-        const offer = await defaultTransactions.run(db => quote(db, context, product, mode, atTime));
-        if (offer) offers[mode] = { ...offer, inStock: units >= offer.cart.lines[0]!.quantity };
-      }
-      return offers;
-    } catch {
-      // The page and its price still stand. Without its facts it makes no offer to search engines.
-      console.warn('starter_dependency_unavailable: storefront.catalogue, offers');
-      return {};
+    // The page and its price still stand. Without its facts it makes no offer to search engines.
+    const unread = () => { console.warn('starter_dependency_unavailable: storefront.catalogue, offers'); };
+    const stock = await defaultTransactions.run(db => createPostgresStockAvailability(db, { sourceKey: `starter-demo:${config.id}`,
+      now: () => atTime }).readInstalled([sku])).catch(unread);
+    if (!stock) return offers;
+    const units = sellableUnits(config, sku, stock.get(sku), atTime);
+    for (const mode of product.permittedPurchaseModes) {
+      // A refusal can end its transaction, so each mode has its own.
+      const offer = await defaultTransactions.run(db => quote(db, context, product, mode, atTime)).catch(unread);
+      if (offer) offers[mode] = { ...offer, inStock: units >= offer.cart.lines[0]!.quantity };
     }
+    return offers;
   }
   /** What a buyer page publishes: the sale catalogue at its current prices, and the offers of the product that it shows. Checkout
    * uses the same connections, so visitors who open one product at the same moment share its read. */

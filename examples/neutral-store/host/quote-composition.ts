@@ -86,7 +86,7 @@ export function quoteFailure(error: unknown): string {
 const otherCart = new Set(['cadence_unavailable', 'quantity_invalid', 'subscription_cadence_not_permitted']);
 
 /** The first cart of a product that the quote accepts for a new buyer at this instant, with its unit price. Without an address
- * the quote only reads. */
+ * the quote only reads. A refusal means no offer. A failure to read reaches the caller, so that it is not taken for a refusal. */
 export async function quoteProduct({ quote }: Pick<ReturnType<typeof createNativeQuoteService>, 'quote'>,
   context: Pick<ActionContext, 'config' | 'quoteProducts' | 'recurringRevisions'>, product: StarterCatalogueItem, mode: PurchaseMode, atTime: string) {
   for (const { cart } of productCarts(context.config, product, mode)) {
@@ -94,7 +94,11 @@ export async function quoteProduct({ quote }: Pick<ReturnType<typeof createNativ
       const { projection } = await quote({ cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY },
         { ...context, commandKey: '', actor: { customerRef: null, operatorRef: null } }, undefined, atTime);
       return { cart, unitMinor: projection.lines[0]!.unitMinor };
-    } catch (error) { if (!otherCart.has(quoteFailure(error))) return; }
+    } catch (error) {
+      const code = quoteFailure(error);
+      if (code === 'starter_quote_unavailable') throw error;
+      if (!otherCart.has(code)) return;
+    }
   }
 }
 
