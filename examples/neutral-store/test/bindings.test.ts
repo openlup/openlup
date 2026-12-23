@@ -204,7 +204,7 @@ test('mapped action inputs pass the database composition’s request checks', as
       let handoff: unknown = { kind: 'redirect', url: 'https://collect.example.test/start' };
       const receivedAt = '2026-01-01T00:00:00Z';
       const adapter = { accountScope: { mode: 'test', accountRef: 'merchant' },
-        capabilities: { captureFlows: [{ kind: 'card_payment', handoff: 'client-confirmed', methodFamilies: ['card'] }], providerKind: 'fixture', unattended: 'supported', readback: 'supported' },
+        capabilities: { captureFlows: [{ kind: 'card_payment', handoff: 'client-confirmed', methodFamilies: ['card'] }], supportedCurrencies: [requestConfig.market.currency], providerKind: 'fixture', unattended: 'supported', readback: 'supported' },
         methodPort: { setupMethod: async () => ({ kind: 'ready', setupRef: 'setup', handoff, replayed: false }) },
         verifyPort: { verifyAndNormalize: async () => ({
           provider: 'fixture', providerEventId: 'earlier-setup', fingerprint: 'b'.repeat(64), providerOccurredAt: receivedAt,
@@ -236,7 +236,7 @@ test('mapped action inputs pass the database composition’s request checks', as
       const customer = { ...context, actor: { principalRef: reference, customerRef: reference, operatorRef: null } };
       const rail = await composeNativeBindings('postgresql://unused.invalid/none', { secureCookies: false, originFor: () => null },
         requestConfig, undefined, undefined, { paymentRail: { provider: 'offline', mode: 'test',
-          adapter: { capabilities: { captureFlows: [{ kind: 'card_payment', handoff: 'client-confirmed', methodFamilies: ['card'] }], unattended: 'supported' } } } as never });
+          adapter: { capabilities: { captureFlows: [{ kind: 'card_payment', handoff: 'client-confirmed', methodFamilies: ['card'] }], supportedCurrencies: [requestConfig.market.currency], unattended: 'supported' } } } as never });
       try {
         for (const host of [bindings, rail]) {
           statements.length = 0;

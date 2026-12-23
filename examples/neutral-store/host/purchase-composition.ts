@@ -224,7 +224,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     if (!paymentRail || offlineCard) return undefined;
     const { captureFlows, supportedCurrencies, unattended } = paymentRail.adapter.capabilities, { currency } = quoteOptions;
     if (!captureFlows.some(flow => flow.handoff === 'client-confirmed' && flow.methodFamilies.includes('card'))) return 'it declares no card form for the checkout page';
-    if (currency && !supportedCurrencies.includes(currency)) return `it does not support ${currency}`;
+    if (currency && supportedCurrencies.length > 0 && !supportedCurrencies.includes(currency)) return `it does not support ${currency}`;
     return mode === 'subscription' && unattended !== 'supported' ? 'it cannot charge a saved card for a renewal' : undefined;
   };
   // The owner reads the reason here; a buyer only learns that the purchase is not available.
@@ -738,7 +738,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         await releaseDraftSession();
         const priorAttempt = await paymentRail.readAttempt(openedIntent.id);
         if (!priorAttempt) {
-          const { execution, attempt } = await paymentRail.execute({
+          const { execution, attempt, orderExpired } = await paymentRail.execute({
             attemptRef: `${key}:attempt`,
             intentRef: openedIntent.id,
             fingerprint: hash([orderId, openedIntent.id, quote.totalMinor, quote.currency, ...(paymentScope ? [paymentScope] : [])]),
@@ -753,9 +753,9 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
             ...(quote.mode === 'subscription' ? { saveForFutureUse: true } : {}),
             methodSelection: { family: 'card' },
           }, { expireUnsentOrder: true });
-          // The rail has expired this order and freed its stock. This answer lets the page offer a new purchase. A rail that
-          // did not expire it leaves the order open, and the buyer keeps it.
-          if (attempt.status === 'expired') return refused('starter_checkout_not_payable');
+          // The database closed this order and freed its stock. This answer lets the page offer a new purchase. Without the
+          // rail's word for it the order may be open, and the buyer keeps it.
+          if (orderExpired) return refused('starter_checkout_not_payable');
           if (execution.handoff?.kind === 'client-confirmed') {
             paymentHandoff = {
               kind: 'client-confirmed',

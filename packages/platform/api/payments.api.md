@@ -1100,18 +1100,6 @@ export interface ProviderPaymentResultInput {
 }
 /** Explicit lifecycle admission; historical native intents are never backfilled. */
 export declare function createPostgresProviderPaymentControlPort(db: PaymentProviderExecutor, options: PostgresPaymentTruthOptions): {
-    /** The provider certainly received nothing. One statement finalizes the attempt and expires it with its one-time order,
-     * which releases the stock. Nothing is saved when either part is refused, so the attempt then counts as unknown. */
-    expireUnsentAttempt(input: Parameters<PreparedAttemptPersistencePort["finalizeProviderAttempt"]>[0] & {
-        failureClass: string;
-    }): Promise<{
-        paymentAttemptId: string;
-        status: "requires_action" | "blocked_preflight" | "failed" | "cancelled" | "created" | "expired" | "processing" | "succeeded" | "sent_to_provider";
-        replayed: boolean;
-        providerAttemptId: string | null;
-        providerSessionId: string | null;
-        nextActionKind: string | null;
-    }>;
     createIntent(input: ProviderPaymentIntentInput): Promise<{
         id: string;
         paymentId: string;
@@ -1141,6 +1129,22 @@ export declare function createPostgresProviderPaymentControlPort(db: PaymentProv
     prepareProviderAttempt(input: import("./contracts/preparedAttempt.js").PreparedAttemptPrepareInput<string>): Promise<import("./contracts/preparedAttempt.js").PreparedAttemptPersistenceResult<string>>;
     finalizeProviderAttempt(input: import("./contracts/preparedAttempt.js").PreparedAttemptFinalizeInput<string>): Promise<import("./contracts/preparedAttempt.js").PreparedAttemptPersistenceResult<string>>;
 };
+/** The provider certainly received nothing. One statement finalizes the attempt and expires it with its one-time order,
+ * which releases the stock. Nothing is saved when either part is refused, so the attempt then counts as unknown.
+ * `orderExpired` is what the database holds afterwards: an order that closed in the meantime keeps its own end. */
+export declare function expireUnsentAttempt(db: PaymentProviderExecutor, options: PostgresPaymentTruthOptions, input: Parameters<PreparedAttemptPersistencePort["finalizeProviderAttempt"]>[0] & {
+    failureClass: string;
+}): Promise<{
+    attempt: {
+        paymentAttemptId: string;
+        status: "requires_action" | "blocked_preflight" | "failed" | "cancelled" | "created" | "expired" | "processing" | "succeeded" | "sent_to_provider";
+        replayed: boolean;
+        providerAttemptId: string | null;
+        providerSessionId: string | null;
+        nextActionKind: string | null;
+    };
+    orderExpired: boolean;
+}>;
 ```
 ## dist/payments/postgresProviderRail.d.ts
 
@@ -1182,12 +1186,14 @@ export interface PostgresProviderPaymentRail {
     reconciliation: ReturnType<typeof createPostgresPaymentProviderReconciliationPort>;
     readAttempt(intentId: string, attemptId?: string | null): Promise<PostgresProviderAttemptSnapshot | null>;
     /** With `expireUnsentOrder`, a first payment of which the provider certainly received nothing expires its order and frees
-     * the stock. Without it the attempt keeps the status that the adapter reports, or `processing` for a decline, and the host decides. */
+     * the stock. Without it the attempt keeps the status that the adapter reports, or `processing` for a decline, and the host decides.
+     * `orderExpired` is true only after the database closed the order. */
     execute(request: Parameters<PaymentAttemptPort["validateInput"]>[0], options?: {
         readonly expireUnsentOrder?: boolean;
     }): Promise<{
         execution: PaymentExecutionEnvelope;
         attempt: PreparedAttemptPersistenceResult;
+        readonly orderExpired?: boolean;
     }>;
     ingress: PaymentIngressPort;
 }

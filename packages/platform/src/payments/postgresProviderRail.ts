@@ -3,7 +3,7 @@ import type { PaymentAdapter, PaymentAttemptPort, PaymentExecutionEnvelope } fro
 import type { PaymentIngressPort } from "./contracts/evidence.js";
 import type { PreparedAttemptPersistenceResult } from "./contracts/preparedAttempt.js";
 import type { PostgresPaymentTruthOptions } from "./contracts/truth.js";
-import { createPostgresProviderPaymentControlPort } from "./postgresProviderControl.js";
+import { createPostgresProviderPaymentControlPort, expireUnsentAttempt } from "./postgresProviderControl.js";
 import type { PaymentProviderExecutor } from "./postgresPreparedAttempt.js";
 import { createPostgresPaymentProviderReconciliationPort } from "./postgresPaymentProviderReconciliation.js";
 import { createPostgresPaymentWebhookControlPort } from "./postgresProviderWebhook.js";
@@ -24,8 +24,9 @@ export interface PostgresProviderPaymentRail {
   reconciliation: ReturnType<typeof createPostgresPaymentProviderReconciliationPort>;
   readAttempt(intentId: string, attemptId?: string | null): Promise<PostgresProviderAttemptSnapshot | null>;
   /** With `expireUnsentOrder`, a first payment of which the provider certainly received nothing expires its order and frees
-   * the stock. Without it the attempt keeps the status that the adapter reports, or `processing` for a decline, and the host decides. */
-  execute(request: Parameters<PaymentAttemptPort["validateInput"]>[0], options?: { readonly expireUnsentOrder?: boolean }): Promise<{ execution: PaymentExecutionEnvelope; attempt: PreparedAttemptPersistenceResult }>;
+   * the stock. Without it the attempt keeps the status that the adapter reports, or `processing` for a decline, and the host decides.
+   * `orderExpired` is true only after the database closed the order. */
+  execute(request: Parameters<PaymentAttemptPort["validateInput"]>[0], options?: { readonly expireUnsentOrder?: boolean }): Promise<{ execution: PaymentExecutionEnvelope; attempt: PreparedAttemptPersistenceResult; readonly orderExpired?: boolean }>;
   ingress: PaymentIngressPort;
 }
 /** The kinds the attempt row accepts. Finalizing with another one fails after the provider call. */
@@ -132,10 +133,10 @@ export function createPostgresProviderPaymentRail(input: {
         attemptStatus: execution.outcome.kind === "attempt" ? execution.outcome.status : "processing",
         nextActionKind, requestPayload: mergedRequestPayload,
         responsePayload: kindUnknown ? { ...responsePayload, nextActionKindReplaced: true } : responsePayload };
-      const attempt = options?.expireUnsentOrder && request.purpose === "initial" && execution.dispatch.kind === "notDispatched"
-        ? await control.expireUnsentAttempt({ ...finalize, failureClass: execution.dispatch.evidence.reason.code })
-        : await control.finalizeProviderAttempt(finalize);
-      return { execution, attempt };
+      if (options?.expireUnsentOrder && request.purpose === "initial" && execution.dispatch.kind === "notDispatched") {
+        return { execution, ...await expireUnsentAttempt(input.executor, input.truth, { ...finalize, failureClass: execution.dispatch.evidence.reason.code }) };
+      }
+      return { execution, attempt: await control.finalizeProviderAttempt(finalize) };
     },
     ingress: createVerifiedPaymentIngress({ provider, verifyPort: input.adapter.verifyPort, paymentControlPort: webhook,
       operationalEvents: input.operationalEvents,

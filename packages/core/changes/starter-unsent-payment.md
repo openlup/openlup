@@ -3,9 +3,11 @@ kind: fix
 audience: npm
 ---
 If a payment adapter proves that the provider received nothing, the starter now
-expires the order and frees its stock, so the same buyer can order again at once.
-Before, the order stayed open and kept its stock. Another host asks for this with
-`expireUnsentOrder` when it calls `execute` on the PostgreSQL payment rail;
+asks OpenLup's PostgreSQL payment rail to expire the order and free its stock.
+When the rail confirms it with `orderExpired`, the same buyer can order again at
+once. Otherwise the order stays open and keeps its stock, as before: when the
+database refuses the change, or when your own rail does not pass the request on.
+Another host asks for this with `expireUnsentOrder` when it calls `execute`;
 without it nothing changes.
 
 The starter now checks what the mounted payment adapter declares before a quote

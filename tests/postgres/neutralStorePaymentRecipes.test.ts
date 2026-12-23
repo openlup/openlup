@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
-import { createPostgresProviderPaymentRail } from '@openlup/platform/payments';
+import { createPostgresProviderPaymentRail, type PostgresProviderPaymentRail } from '@openlup/platform/payments';
 import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
 import { applyDemoSeed, demonstrationMarker, provisionDemonstrationPublicationPassword } from '../../examples/neutral-store/installation/install.ts';
 import { readStarterCatalogueRules } from '../../examples/neutral-store/host/editor-catalogue.ts';
@@ -187,16 +187,22 @@ describe('a payment recipe with a card form', () => {
     } finally { await store.close(); }
   }, 60_000);
 
-  it('keeps the order open when a host rail does not expire it', async () => {
+  it.each([
+    ['drops the option', (rail: PostgresProviderPaymentRail) => (request => rail.execute(request)) as PostgresProviderPaymentRail['execute'], 'processing'],
+    ['only names its own attempt expired', (rail: PostgresProviderPaymentRail) => (async request => {
+      const result = await rail.execute(request);
+      return { ...result, attempt: { ...result.attempt, status: 'expired' } };
+    }) as PostgresProviderPaymentRail['execute'], 'processing'],
+  ] as const)('keeps the order open when a host rail %s', async (_name, execute, attempt) => {
     const provider = createCardFormProvider(), adapter = createCardFormAdapter(provider, { currency: config.market.currency });
     const rail = createPostgresProviderPaymentRail({ executor: runtime, adapter, mode: 'test', truth: config.purchase.sandbox,
       resolveMethodOwner: async () => null, resolveSavedMethodOwner: async () => null });
-    const store = await host(undefined, config, { paymentRail: { ...rail, execute: request => rail.execute(request) } });
+    const store = await host(undefined, config, { paymentRail: { ...rail, execute: execute(rail) } });
     try {
       const email = `buyer-${randomUUID()}@example.test`;
       provider.state.customerCallFails = true;
       expect(await buy(store, 'subscription', email)).toMatchObject({ ok: true, value: { status: 'pending_payment' } });
-      expect(await facts(await orderOf(email))).toMatchObject({ status: 'pending_payment', attempts: ['processing'], holds: ['held'] });
+      expect(await facts(await orderOf(email))).toMatchObject({ status: 'pending_payment', attempts: [attempt], holds: ['held'] });
     } finally { await store.close(); }
   }, 60_000);
 
@@ -237,11 +243,13 @@ describe('a payment recipe with a card form', () => {
         [undefined, 'supported', 'ZZZ', [], `Payment adapter "card-form" cannot sell in this store: it does not support ${config.market.currency}.`],
         [undefined, 'unsupported', config.market.currency, ['one_time'], renewal],
         [undefined, 'supported', config.market.currency, ['one_time', 'subscription'], undefined],
+        // An adapter that lists no currency is not checked, as before.
+        [undefined, 'supported', undefined, ['one_time', 'subscription'], undefined],
       ] as const) {
         line.mockClear();
         const provider = createCardFormProvider();
-        const adapter = createCardFormAdapter(provider, { currency, ...(captureFlows ? { captureFlows } : {}) });
-        const store = await host({ ...adapter, capabilities: { ...adapter.capabilities, unattended } });
+        const adapter = createCardFormAdapter(provider, { currency: currency ?? config.market.currency, ...(captureFlows ? { captureFlows } : {}) });
+        const store = await host({ ...adapter, capabilities: { ...adapter.capabilities, unattended, ...(currency ? {} : { supportedCurrencies: [] }) } });
         try {
           expect(line.mock.calls.map(([text]) => String(text)).filter(text => text.startsWith('Payment adapter'))).toEqual(message ? [message] : []);
           for (const mode of ['one_time', 'subscription'] as const) {
