@@ -439,8 +439,6 @@ export function createTaxTransactionWebhookProcessor(deps: {
       if (!order || (!includeSubscriptions && isSubscriptionOrder(order)) || !order.tax_calculation_id) {
         return { action: 'skipped_ineligible_order' };
       }
-      // The refund can be recorded after the sale was selected. The refund webhook waits, so nothing else would reverse this sale.
-      if (order.status === 'refunded' && !usesRefundPositions(order)) return { action: 'skipped_refunded_order' };
       // Strict idempotency guard: once committed or reversed, never invoke taxAdapter.commit again.
       const existing = await readTaxTransaction(db, order.id);
       if (existing && (existing.status === 'committed' || existing.status === 'reversed')) {
@@ -498,6 +496,9 @@ export function createTaxTransactionWebhookProcessor(deps: {
         captureEvidenceRef: input.captureEvidenceRef,
         intent: 'apply',
       };
+      // A full refund can be recorded after the sale was selected, also during the wait above. A refund recorded by hand
+      // brings no event that reverses a sale, so read the order again as the last step before the send.
+      if (!usesRefundPositions(order) && (await readOrder(db, order.id))?.status === 'refunded') return { action: 'skipped_refunded_order' };
       taxLifecycle.reserveCommit(
         commitRequest,
         {

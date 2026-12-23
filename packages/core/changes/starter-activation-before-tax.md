@@ -8,8 +8,8 @@ subscription and then posts the sale. A definite tax refusal answers 200. Each
 `./lifecycle renewal` run posts every paid, reportable sale that is still pending, and lists
 the others under `taxPosting.unposted`. If the tax provider is unavailable or its
 reply is lost, the webhook still answers 503, so the payment provider delivers
-the event again. One tax call may take 30 seconds. Fully refunded orders without
-a tax reversal are listed under `taxPosting.unreversed`.
+the event again. One tax call may take 30 seconds. Fully refunded ordinary
+orders without a tax reversal are listed under `taxPosting.unreversed`.
 
 Migration: No database step is required. Schedule
 `./lifecycle renewal --configuration "$CONFIGURATION"` for the configuration that

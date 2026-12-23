@@ -477,12 +477,12 @@ reportable sale that is still unposted, even with renewals turned off. Schedule
 that command with the runtime connection for the configuration that charges tax.
 Without the option it runs the default configuration. Its `taxPosting`
 result gives the number `posted` and lists `unposted` orders with a fixed reason.
-`unreversed` lists fully refunded orders without a tax reversal. If the command itself
-fails, it writes that result to standard error and still exits with an error.
+`unreversed` lists fully refunded ordinary orders without a tax reversal. If the command itself
+fails after it has checked the database, it writes that result to standard error and still exits with an error.
 
 One tax call may take 30 seconds. After that it counts as a lost reply, and a
-repeat sends the same request. A store process makes at most two such calls at a
-time. A further sale or reversal, or one for an order that is being posted,
+repeat sends the same request. A store process waits for at most two such calls at a
+time. A call that never answers can stay open after its 30 seconds. A further sale or reversal, or one for an order that is being posted,
 returns 503 and is done when the event arrives again.
 
 The webhook records a full refund at once and then reverses the sale. If the
@@ -491,7 +491,9 @@ In `unreversed`, `tax_reversal_missing` means that the sale is posted: deliver t
 refund event again, or reverse the sale at the tax provider.
 `tax_sale_unconfirmed` means that OpenLup never received a confirmation of the
 sale: check at the tax provider whether it exists, and reverse it there if it does.
-OpenLup cannot see that work, so the order stays listed. Mixed and grouped orders
+OpenLup cannot see that work, so the order stays listed. A refund that an operator
+records by hand stops a sale that is not sent yet. It reverses no sale that is
+already posted or being sent. Mixed and grouped orders
 keep the refund procedure below.
 
 Four cases need a check at the tax provider: a full refund that an operator

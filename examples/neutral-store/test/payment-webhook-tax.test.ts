@@ -675,8 +675,18 @@ test('a sale keeps one posting time whatever the host clock says, and waits for 
   await waiting;
   // A full refund recorded just before the send leaves nothing to post.
   const refunded = { async query(sql: string) { return { rows: sql.includes('tax_transaction_read') ? [{ row: null }] : [{ ...order, status: 'refunded' }] }; } };
-  assert.deepEqual(await createTaxTransactionWebhookProcessor({ db: refunded, taxLifecycle: createUsTaxLifecycleBridge({ config }) })
+  assert.deepEqual(await createTaxTransactionWebhookProcessor({ db: refunded, taxLifecycle: hanging as never })
     .onPaymentSucceeded({ orderId: order.id, captureEvidenceRef: 'capture:evt', occurredAt: captured }), { action: 'skipped_refunded_order' });
+  // So does one that is recorded while the sale waits for its posting time.
+  t.mock.timers.reset();
+  let status = 'paid', sent = 0;
+  const meanwhile = { async query(sql: string) { return { rows: sql.includes('tax_transaction_read') ? [{ row: null }] : [{ ...order, status }] }; } };
+  const began = Date.now(), waits = { ...hanging, taxAdapter: { ...base.taxAdapter, async commit() { sent += 1; throw new Error('sent'); } } };
+  setTimeout(() => { status = 'refunded'; }, 100);
+  assert.deepEqual(await createTaxTransactionWebhookProcessor({ db: meanwhile, taxLifecycle: waits as never,
+    now: () => new Date(Date.parse('2026-12-01T14:59:59.400Z') + Date.now() - began) })
+    .onPaymentSucceeded({ orderId: order.id, captureEvidenceRef: 'capture:evt', occurredAt: captured }), { action: 'skipped_refunded_order' });
+  assert.equal(sent, 0);
 });
 
 test('mixed card webhooks retain posted IDs and wait for an explicit allocation even at the full charge total', async () => {
