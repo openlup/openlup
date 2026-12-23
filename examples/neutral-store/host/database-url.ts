@@ -4,6 +4,10 @@ import { fixtureRefusal, fixtureStartupError } from '../shared/config.ts';
 
 const recheck = 'Repeat the command with the corrected file.';
 
+/** A URL without a server name needs one plain `host` option, such as a socket directory. Other spellings can reach the driver's default server. */
+const hostOption = (url: string, parsed: URL) =>
+  parsed.searchParams.getAll('host').length === 1 && /[?&]host=[^&]/u.test(url) && !/\s/u.test(url);
+
 /** Read a runtime connection string from a private file. The host also refuses a file that it would serve. */
 export async function readDatabaseUrl(file: string, served: (path: string) => boolean = () => false): Promise<string> {
   const path = await realpath(file).catch(() => undefined);
@@ -20,9 +24,7 @@ export async function readDatabaseUrl(file: string, served: (path: string) => bo
       'Pass a readable private file containing the runtime connection string to --database-url-file.', recheck));
   }
   const parsed = URL.parse(url);
-  // The driver takes the last host option.
-  if (!parsed || !['postgresql:', 'postgres:'].includes(parsed.protocol)
-    || !(parsed.hostname || parsed.searchParams.getAll('host').at(-1)) || parsed.pathname.length < 2) {
+  if (!parsed || !/^postgres(?:ql)?:\/\//iu.test(url) || !(parsed.hostname || hostOption(url, parsed)) || parsed.pathname.length < 2) {
     throw fixtureStartupError(fixtureRefusal('starter_runtime_connection_required',
       'The database URL file does not contain a PostgreSQL URL with a server and a database.', 'The command needs a PostgreSQL runtime connection.',
       'Correct the runtime connection string in the private file.', recheck));

@@ -81,11 +81,24 @@ test('a missing or wrong database URL file is refused by name', { timeout: 60_00
   };
   refused(join(folder, 'missing'), 'starter_database_url_file_unreadable');
   for (const [index, value] of ['', `mysql://starter_runtime:${password}@127.0.0.1/neutral_store`, 'postgresql://', 'postgresql:typo', 'postgresql:///neutral_store?host=db.example.test&host=',
+    'postgresql:neutral_store?host=db.example.test', 'postgresql:///neutral_store?h%6fst=db.example.test&application_name=two words',
+    'postgresql:///neutral_store?host=',
     `postgresql://starter_runtime:${password}@127.0.0.1`].entries()) {
     const file = join(folder, String(index));
     writeFileSync(file, value);
     refused(file, value ? 'starter_runtime_connection_required' : 'starter_database_url_file_unreadable');
   }
+});
+
+test('a socket directory in the URL file names a server, and two connection options are refused', async t => {
+  const { readDatabaseUrl } = await import('../host/database-url.ts');
+  const file = join(directory(t), 'database-url'), socket = 'postgresql:///neutral_store?user=starter_runtime&host=/var/run/postgresql';
+  writeFileSync(file, socket);
+  assert.equal(await readDatabaseUrl(file), socket);
+  const run = spawnSync(process.execPath, ['--experimental-strip-types', 'lifecycle.mjs', 'renewal', '--configuration', 'coffee',
+    '--database-url', 'postgresql://starter_runtime@127.0.0.1:1/neutral_store', '--database-url-file', file], { cwd: root, env: environment(), encoding: 'utf8' });
+  assert.notEqual(run.status, 0);
+  assert.match(run.stderr, /starter_database_url_options_conflict\n(?:.+\n)+Recheck: Repeat the command with one of them\./u);
 });
 
 test('an unreachable server is reported without the connection string', () => {
@@ -112,7 +125,7 @@ test('another server beside the mounted credential is an address refusal, not a 
     } });
     const { runtimeConnectionString } = await import('./host/runtime-database.ts');
     const { starterDiagnosticCode } = await import('./shared/refusals.ts');
-    for (const same of ['database/neutral_store?', 'database/neutral_store#', '%64atabase:5432/neutral_store']) runtimeConnectionString('postgresql://starter_runtime@' + same);
+    for (const same of ['database/neutral_store?', 'database/neutral_store#', '%64atabase:5432/neutral_store', 'DATABASE/neutral_store']) runtimeConnectionString('postgresql://starter_runtime@' + same);
     const accepted = runtimeConnectionString('postgresql://starter_runtime@database/neutral_store');
     let refused;
     try { runtimeConnectionString('postgresql://starter_runtime@db.example.test:5432/neutral_store'); } catch (error) { refused = error; }

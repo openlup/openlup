@@ -44,7 +44,7 @@ export function runtimeConnectionString(explicit?: string) {
   if (explicit) {
     const specified = new URL(explicit);
     // The argument parser has already checked the login and the database name.
-    if (decodeURIComponent(specified.hostname) !== url.hostname || (specified.port || '5432') !== url.port) throw starterDiagnostic(runtimeAddressUnsupported, new Error(`${runtimeAddressUnsupported}
+    if (decodeURIComponent(specified.hostname).toLowerCase() !== url.hostname || (specified.port || '5432') !== url.port) throw starterDiagnostic(runtimeAddressUnsupported, new Error(`${runtimeAddressUnsupported}
 Observed: --database-url names another server than the Compose service database:5432.
 Cause: The mounted runtime credential belongs only to that service. No connection was opened.
 Fix: Remove --database-url to use the Compose database, or put the connection string of the other server in a private file and pass --database-url-file.
