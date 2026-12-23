@@ -646,6 +646,8 @@ in test mode or an unrecognized mode pauses the email workers before claiming wo
 sender address. `provider_settings_invalid` names a setting that the chosen
 sender refuses, `provider_unavailable` means that `testEmailProvider` loads no
 ready sender, and `adapter_unconfigured` means that no sender is chosen.
+`care` and `checkout-recovery` report `emailMode` and `emailIssue` at the top level
+of their result.
 
 Set the mode to `disabled` to pause sign-in and order mail. Restore `capture` for new local
 receipts. Keep the private mailbox and database intact across changes.

@@ -60,10 +60,12 @@ export async function testEmailTransport(owned: OwnedTestEmail | undefined, env:
   return policy => {
     if (typeof create !== 'function') throw new ProviderIssue('provider_unavailable');
     try {
-      const sender = create({ settings: env });
+      const sender = create({ settings: env }) as TestEmailSender | null | undefined;
+      if (typeof sender?.sendTest !== 'function' || !sender.providerKind) throw new ProviderIssue('provider_unavailable');
       return createGuardedEmailTransport({ policy, providerKind: sender.providerKind,
         send: (message, decision) => sender.sendTest(message, decision) });
     } catch (error) {
+      if (error instanceof ProviderIssue) throw error;
       const refusal = error as { code?: unknown; problems?: readonly { setting?: unknown }[] } | null;
       if (refusal?.code !== 'provider_settings_invalid') throw error;
       throw new ProviderIssue('provider_settings_invalid',

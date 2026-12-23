@@ -102,6 +102,14 @@ test('a setting that loads no ready sender refuses and never falls back to anoth
   }
 });
 
+test('a factory that returns no usable sender refuses before a message is claimed', async () => {
+  for (const sender of [null, undefined, {}, { providerKind: 'synthetic' }, { providerKind: '', async sendTest() {} }, { async sendTest() {} }]) {
+    const delivery = await deliver({ testEmailProvider: async () => ({ createTestEmailSender: () => sender as never }) });
+    assert.equal(delivery.mode, 'unavailable');
+    assert.equal(delivery.issue?.code, 'provider_unavailable');
+  }
+});
+
 test('capture and disabled mode never load a sender', async () => {
   for (const mode of [undefined, 'capture', 'disabled']) {
     const { owned, calls } = provider();

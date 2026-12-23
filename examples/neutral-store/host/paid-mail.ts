@@ -516,5 +516,6 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
       ? { allowed: false, reason: 'starter_checkout_mail_' + mode } : { allowed: true },
     knownEventTypes,
     config: { ...readOutboxDispatchConfig({}), batchSize: schedule.batchSize, softBudgetMs: schedule.softBudgetMs }, logger: { warn: () => {}, error: () => {} } });
-  return { enqueued, expired, initial, reconciled, delivered, reminders, ...(mode ? { emailMode: mode } : {}) };
+  return { enqueued, expired, initial, reconciled, delivered, reminders, ...(mode ? { emailMode: mode } : {}),
+    ...(input.delivery?.issue ? { emailIssue: input.delivery.issue } : {}) };
 }
