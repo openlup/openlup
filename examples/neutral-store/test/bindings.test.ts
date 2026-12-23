@@ -34,7 +34,7 @@ import { isRecord } from '../shared/offer.ts';
 import { uncertainAction } from '../shared/transport.ts';
 import { operationLimits } from '../shared/limits.ts';
 import { acquisitionAddresses } from '../owned/acquisition-addresses.ts';
-import { sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
+import { sandboxRecoveryPolicy, savedAddressValidation } from '../owned/acquisition-policy.ts';
 import { managedOperations, operationTypes, purchaseSelectionInputs, type OperationInput, type TypedOperation } from '../shared/operation-types.ts';
 
 const context: ActionContext = {
@@ -342,6 +342,8 @@ test('mapped action inputs pass the database composition’s request checks', as
       const reviewGrant = `review-grant:${reference}`;
       const partner = { company: 'Example', country: 'ZZ', firstName: 'Alex', lastName: 'Example', email: contact };
       const transition = { id: 'case', expectedVersion: 1, status: 'contacted' };
+      const { local } = savedAddressValidation(config.market.country);
+      const postalCode = ['AB1234', '12345', '00-950', 'SW1A 1AA', '1234 AB'].find(value => local.isValidPostalCode(local.normalizePostalCode(value)));
       const rows = {
         'account.read': withExtra(accountSchemas.nativeAccountReadInput, {}),
         'account.orders': { gate: accountSchemas.accountOrdersInput, admitted: {}, body: { orderRef: false }, lane: 'FROM owned_orders' },
@@ -351,7 +353,10 @@ test('mapped action inputs pass the database composition’s request checks', as
           { subscriptionRef: reference, shipmentRef: reference, deliveredConfirmed: true }, 'FROM public.fulfillment_shipments'),
         'account.consent': { gate: accountSchemas.consentInput, admitted: {}, body: { purpose: false }, lane: 'connect', refusal: 'host_binding_required' },
         'account.billing': withExtra(accountSchemas.billingInput, { action: 'delete', profileId: reference }, 'customer_billing_profile_delete'),
-        'account.addresses': withExtra(accountSchemas.addressesInput, { action: 'delete', addressId: reference }, 'customer_saved_address'),
+        // A store whose policy accepts none of these postal codes deletes an address instead.
+        'account.addresses': postalCode === undefined
+          ? withExtra(accountSchemas.addressesInput, { action: 'delete', addressId: reference }, 'customer_saved_address')
+          : withExtra(accountSchemas.addressesInput, { action: 'upsert', kind: 'shipping', line1: 'Example', city: 'Example', postalCode }, 'customer_saved_address_upsert_atomic'),
         'account.defaults': withExtra(accountSchemas.defaultsInput, { checkoutKind: 'one_time' }, 'customer_default_address_hints'),
         'account.paymentPreference': withExtra(accountSchemas.paymentPreferenceInput, { action: 'read' }, 'customer_preferences_read'),
         'account.deliveryPreference': withExtra(accountSchemas.deliveryPreferenceInput, { action: 'read' }, 'customer_preferences_read'),
