@@ -333,6 +333,20 @@ it('a job that failed or was refused as a whole says so with a fixed code, and t
   } finally { await drive('scheduler'); }
 }, 90_000);
 
+it('no job works on the database of another store', async () => {
+  childOptions('off');
+  const before = await captured();
+  await owner.query("COMMENT ON DATABASE neutral_store IS 'openlup-store-v1:test_store:another-store'");
+  try {
+    const worker = work();
+    for (const job of ['renewal', 'care', 'checkout-recovery']) {
+      await waitFor(async () => expect(await lines(job)).toMatchObject([{ state: 'failed', code: 'store_mode_mismatch' }]));
+    }
+    await worker.stop();
+  } finally { await owner.query(`COMMENT ON DATABASE neutral_store IS '${demonstrationMarker}'`); }
+  expect(await captured()).toEqual(before);
+}, 90_000);
+
 /** Start the real host file and stop it after the check. */
 async function host(port: number, extra: string[], check: () => Promise<void>) {
   const address = join(directory, 'database-url');
