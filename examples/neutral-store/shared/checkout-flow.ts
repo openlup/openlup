@@ -1471,6 +1471,8 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     return { id, kind, methods: paymentMethodKeys, ...(anchor ? { anchor } : {}), state: actionState(id) };
   };
 
+  /** An action of the shown view waits for its answer, which applies to that view alone. */
+  const actionInFlight = () => [...slots.values()].some(slot => slot.busy && slot.epoch === viewEpoch);
   const raiseDoubt = (orderRef: unknown, read: ActionResult, loop = false): RereadAnswer => { doubt = { orderRef, read, loop }; return noAnswer; };
   const pendingAttempt = (orderRef: unknown, attemptRef: string, state: unknown): RereadAnswer | null =>
     state === 'dispatched' || state === 'indeterminate' ? { kind: 'pending', attempt: JSON.stringify([orderRef, attemptRef]) } : null;
@@ -1534,7 +1536,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       // while an action of that view is in flight, whose answer applies to that view alone.
       const key = JSON.stringify(['blocked', inspected.orderRef, attemptRef, captured]);
       if (!keep || shownAttempt?.epoch !== viewEpoch
-        || captured && shownAttempt.key !== key && ![...slots.values()].some(slot => slot.busy && slot.epoch === viewEpoch)) {
+        || captured && shownAttempt.key !== key && !actionInFlight()) {
         showState({ kind: 'attempt', anchor: storefrontAnchor.state.awaiting_authority, view: captured ? 'confirming' : 'customer',
           attempt: { orderRef: inspected.orderRef, attemptRef, state, guidance: false },
           details: { orderRef: inspected.orderRef, attemptRef, state }, actions: [] });
@@ -1633,7 +1635,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     const keep = kind === 'loop' || kind === 'return';
     // Every request takes what remains of the read's budget once, as its explicit timeout; null: spent or no longer current.
     const ask = async ({ operation, input }: { operation: Operation; input: ActionInput }): Promise<ActionResult | null> => {
-      if (operation === 'checkout.payment' && doubt && doubts(input.orderRef)) return doubt.read;
+      if (operation === 'checkout.payment' && doubt && doubts(input.orderRef)) return actionInFlight() ? null : doubt.read;
       const timeoutMs = reading.remaining();
       if (timeoutMs === null) return null;
       const result = await actWithNewKey(operation, input, timeoutMs);

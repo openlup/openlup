@@ -606,6 +606,27 @@ test('a signed-in customer without a token whose payment settles during a status
   });
 });
 
+test('a payment read refused while the action of the shown attempt is in flight does not discard its answer', async t => {
+  const refused: Reply = { ok: false, code: 'starter_recovery_unavailable' };
+  let answer: (result: ActionResult) => void = () => {};
+  const { flow, tick } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: original, token: 'token-1' }, replies: {
+    'checkout.recovery': [recovery({ recoverable: true }), recovery({ recoverable: true }), recovery({ recoverable: true }), recovery({ recoverable: false, terminalStatus: 'paid' })],
+    'checkout.payment': [{ ok: true, value: { orderRef: latest, attemptRef: attempt, state: 'dispatched', methodKey: 'primary', paymentBlocked: false, continuationAvailable: true } }, refused],
+    'checkout.paymentSimulate': [() => new Promise<ActionResult>(resolve => { answer = resolve; })],
+  } });
+  flow.begin();
+  await settle();
+  const shown = flow.getSnapshot().payment;
+  assert.ok(shown.kind === 'attempt' && shown.actions[0]?.kind === 'simulate');
+  const sent = flow.performPaymentAction({ id: shown.actions[0]!.id, kind: 'simulate', outcome: 'captured' });
+  await tick();
+  assert.equal(flow.getSnapshot().payment.kind, 'attempt');
+  answer({ ok: true, value: { orderRef: latest, attemptRef: attempt, state: 'captured' } });
+  await sent;
+  await settle();
+  assert.equal(flow.getSnapshot().payment.kind, 'paid');
+});
+
 test('a terminal order ends the order branch before any payment read, with a sparse matching read', async t => {
   const { flow, ops, tab } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' },
     tab: new Map([[checkoutRecordKey(config.id), JSON.stringify({ v: 1, id: uuid(900), ordered: true, orderRef: latest })]]),
