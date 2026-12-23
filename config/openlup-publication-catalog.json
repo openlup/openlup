@@ -3998,6 +3998,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/core/scripts/documentation-managed-sql-refusals.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/core/scripts/documentation-maturity.ts",
       "class": "public-output"
     },

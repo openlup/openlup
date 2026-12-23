@@ -1,0 +1,72 @@
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+
+import { markdownTable } from "./documentation-sql-inventory.ts";
+
+const raised = /RAISE\s+EXCEPTION\s+'customer_self_service_([a-z0-9_]+)'/gi;
+const newQuote = "Request a new quote for the edit and submit that one.";
+const reload = "Reload the subscription and offer only the actions its state allows.";
+
+/** Meaning, then what the caller can do. */
+const texts: Record<string, readonly [meaning: string, remedy: string]> = {
+  below_minimum_order_units: ["The package edit holds fewer units than the minimum order.", "Add units until the package reaches the minimum order."],
+  bundle_total_mismatch: ["The bundle edit changes the number of units but keeps the delivery interval.", "Keep the current number of units, or change the delivery interval in the same edit."],
+  charge_timing_not_confirmed: ["The action restarts or moves billing and the customer did not confirm when the charge happens.", "Show the charge date, then send `confirmedChargeTiming: true`."],
+  conflict: ["The idempotency key already belongs to a different request, or another request changed the pause first.", "Repeat the original request unchanged, or send a new request with a new key."],
+  conflict_duplicate_line: ["The subscription already contains the item that the swap would add.", "Change the quantity of the existing item instead."],
+  edit_window_closed: ["The subscription is not active, or the next cycle is too close to change.", "Make the edit after the next cycle, or resume the subscription first."],
+  forbidden: ["The subscription does not belong to the signed-in customer.", "Use a subscription from the customer's own account."],
+  invalid_action: ["The action name is unknown, or the action does not accept a quote.", "Send a supported action name."],
+  invalid_addon_qty: ["The add-on quantity is missing or below one.", "Send a whole quantity of at least one, or remove the add-on."],
+  invalid_address: ["No address was sent, the address cannot receive deliveries, or the subscription has ended.", "Choose a delivery address of this customer for an active or paused subscription."],
+  invalid_bundle: ["The bundle edit has no items, or its item lists are malformed.", "Send at least one item, and send add-ons as a list."],
+  invalid_bundle_line: ["A bundle item has no quantity or a quantity below one.", "Send a whole quantity of at least one for every item."],
+  invalid_composition_constraint: ["The bundle edit has no composition constraint, or sends it in a versioned wrapper.", "Send the constraint as a plain object without `version` or `data`."],
+  invalid_idempotency_key: ["The idempotency key is missing or shorter than eight characters.", "Send a unique key of at least eight characters."],
+  invalid_order_now: ["The subscription is not active or has no next cycle to bring forward.", reload],
+  invalid_pause_request_clock: ["The request time is not usable, or a newer pause change already exists.", "Reload the subscription and send the change again with the current time."],
+  invalid_pause_resume_mode: ["The pause date edit does not say whether to set or extend the date.", "Send the mode `set` or `extend`."],
+  invalid_pause_resume_preset: ["Setting a date needs a pause length, and extending a date does not accept one.", "Send `pausePreset` only when you set the date."],
+  invalid_pause_resume_requires_dated: ["Only a pause that already has an end date can be extended.", "Set an end date for this pause instead."],
+  invalid_pause_resume_requires_indefinite: ["An end date can be set only on a pause without one.", "Extend the existing end date instead."],
+  invalid_pause_resume_status: ["The subscription is not paused.", reload],
+  invalid_pause_resume_window: ["The subscription has no current pause, or a newer pause replaced it.", "Reload the subscription and edit its current pause."],
+  invalid_portion_mode: ["The portion mode is unknown.", "Send `full` or `topper`."],
+  invalid_quote_preview_prune_limit: ["The clean-up limit for old quotes is out of range.", "Set a limit from 1 to 10000."],
+  invalid_quote_preview_retention: ["The retention period for old quotes is missing or negative.", "Set a retention period of zero or more."],
+  invalid_recipe_qty: ["An item has no quantity or a quantity below one.", "Send a whole quantity of at least one for every item."],
+  invalid_recipe_set: ["The edit has no items, its item lists are malformed, or its plan length is not positive.", "Send at least one item and, for a package edit, a positive number of plan days."],
+  invalid_skip: ["The subscription is not active or has no next cycle to skip.", reload],
+  invalid_slide: ["The new date is missing or outside the allowed range, or the subscription is not active.", "Choose a date from 3 to 60 days after the request."],
+  invalid_transition: ["The subscription's state does not allow the action, or the pause length is unknown.", reload],
+  not_found: ["The signed-in user has no customer record.", "Link the sign-in to a customer before offering subscription actions."],
+  not_found_addon: ["The add-on is not in the subscription.", "Reload the subscription and choose an add-on that it contains."],
+  not_found_line: ["The item to replace is not in the subscription.", "Reload the subscription and choose an item that it contains."],
+  payment_blocked: ["An overdue payment or a charge in progress blocks the action.", "Settle the overdue payment or wait for the charge to finish, then try again."],
+  payment_blocked_attempt_in_flight: ["A charge for this subscription is in progress.", "Wait for the charge to finish, then try again."],
+  payment_method_not_chargeable: ["The subscription has no payment method that can be charged for renewals.", "Ask the customer to add or replace the payment method, then resume."],
+  quote_already_used: ["Another request already used this quote.", newQuote],
+  quote_drift: ["The edit differs from what the accepted quote covers.", newQuote],
+  quote_expired: ["The quote expired.", newQuote],
+  quote_not_accepted: ["The edit has no valid accepted quote.", "Request a quote, let the customer accept it, and send its hash as `acceptedQuoteHash`."],
+  recipe_total_mismatch: ["The new mix changes the total number of units.", "Keep the current total, or use an action that changes the package size."],
+  stale_edit: ["The subscription changed after the customer opened it, or the edit names no version.", "Reload the subscription, send its current version as `expectedTemplateVersion`, and request a new quote."],
+  unsupported_action: ["The managed SQL no longer accepts this action name.", "Use `update_plan_length` or `update_package_template`."],
+};
+
+/** Every code that the managed migrations raise, without the shared prefix. */
+export function readManagedSqlRefusals(repositoryRoot: string): string[] {
+  const directory = join(repositoryRoot, "supabase/migrations");
+  return [...new Set(readdirSync(directory).filter((file) => file.endsWith(".sql"))
+    .flatMap((file) => [...readFileSync(join(directory, file), "utf8").matchAll(raised)].map((match) => match[1]!)))].sort();
+}
+
+/** The migrations own the list. A code without a text, or a text without a code, stops the generator. */
+export function renderManagedSqlRefusals(codes: readonly string[]): string {
+  const missing = codes.filter((code) => !Object.hasOwn(texts, code));
+  const unused = Object.keys(texts).filter((code) => !codes.includes(code));
+  if (missing.length || unused.length) {
+    throw new Error(`managed SQL refusal texts differ from the migrations: missing [${missing.join(", ")}], unused [${unused.join(", ")}]`);
+  }
+  return markdownTable(["Code", "Meaning", "What to do"], codes.map((code) => [`\`customer_self_service_${code}\``, ...texts[code]!]));
+}

@@ -241,7 +241,9 @@ in `scripts/ci-test-scope.mjs`: unlisted tests always run. The contract refuses:
   `cli:openlup-context` from their static help constants, `versioning` from release
   gates, `configuration-keys` from `config/environment-variables.json`, and
   `refusal-codes` and `refusal-codes-open` from exported API report aliases and
-  the lifecycle command's CLI codes;
+  the lifecycle command's CLI codes, and `refusal-codes-managed-sql` from the
+  `customer_self_service_*` codes that the managed migrations raise, with the
+  texts in `packages/core/scripts/documentation-managed-sql-refusals.ts`;
 - in the guide, a relative link that leaves the guide, any GitHub link that
   is not `https://github.com/openlup/openlup/blob/openlup-core-v<version>/<path>`
   at the core version or whose path is missing, and repository-internal
