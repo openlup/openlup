@@ -360,6 +360,8 @@ describe("createPostgresLifecycleMessages dispatch policy and error visibility",
   it("skipSubscription leaves the messages of a subscription untouched", async () => {
     const texts: string[] = [];
     const candidate = { idempotency_key: "winback-1", fingerprint: "f", subscription_id: "sub-other", client_id: "cli-1", email: "buyer@example.test", status: "queued" };
+    let scans = 0;
+    const warning = { subscription_id: "sub-other", client_id: "cli-1", health_state: "method_missing", renewal_at: "2999-12-26T00:00:00.000000Z", next_cycle_at: "2999-12-26" };
     const notice = { id: "evt-1", source: "event", subscription_id: "sub-other", client_id: "cli-1", kind: "subscription.activated", payload: {}, outbox: false };
     const db: SubscriptionQueryExecutor = {
       async query(text) {
@@ -367,6 +369,7 @@ describe("createPostgresLifecycleMessages dispatch policy and error visibility",
         if (text.includes("pg_try_advisory_lock")) return { rows: [{ locked: true }] };
         if (text.includes("WITH sources AS")) return { rows: [notice] };
         if (text.includes("subscriber_retention_plan_due")) return { rows: [{ plan: {} }] };
+        if (text.includes("dunning_lifecycle_scan_at_risk_page_service")) return { rows: scans++ ? [] : [warning] };
         if (text.includes("SELECT i.idempotency_key,i.fingerprint")) return { rows: [candidate] };
         return { rows: [] };
       },
@@ -374,9 +377,9 @@ describe("createPostgresLifecycleMessages dispatch policy and error visibility",
     const skipSubscription = vi.fn(async (id: string) => id === "sub-other");
     const delivery = { readReceipt: vi.fn().mockResolvedValue(null), send: vi.fn() }, bind = vi.fn();
     const options = { withSession: <T>(work: (session: SubscriptionQueryExecutor) => Promise<T>) => work(db), skipSubscription, delivery, bind };
-    expect(await createPostgresLifecycleMessages(options).run(10)).toMatchObject({ sent: 0, failed: 0, skipped: 1 });
+    expect(await createPostgresLifecycleMessages(options).run(10)).toMatchObject({ sent: 0, failed: 0, skipped: 2 });
     expect(await createPostgresSubscriptionWinback(options).run(10)).toMatchObject({ sent: 0, failed: 0, refused: 1 });
-    expect(skipSubscription).toHaveBeenCalledTimes(2);
+    expect(skipSubscription).toHaveBeenCalledTimes(3);
     expect([delivery.readReceipt, delivery.send, bind].map((call) => call.mock.calls.length)).toEqual([0, 0, 0]);
     expect(texts.filter((text) => text.includes("pg_try_advisory_lock"))).toEqual([]);
   });

@@ -100,7 +100,7 @@ export interface NativeLifecycleMessagesOptions {
   reconcileChanges?: boolean;
   /** Return true to leave the customer messages of a subscription for another worker. No text, receipt or refusal is written.
    * A payment message keeps its claim until the lease ends, and that claim counts as an attempt.
-   * It does not apply to the operator messages and the warnings before a renewal. */
+   * It does not apply to the messages for operators. */
   skipSubscription?(subscriptionId: string): Promise<boolean>;
   /** With reconcileChanges, report the current later schedule after all active parcels arrive. */
   reconcileDeliverySchedule?: boolean;

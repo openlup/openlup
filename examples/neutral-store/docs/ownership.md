@@ -539,9 +539,13 @@ the subscriptions of one demo, with the host started for it, or leave this datab
 and start in a fresh directory. Keep the other configuration in `owned/store.config.ts`. Without it,
 its orders count as those of the running store. A finished history does not stop
 the jobs. Order mail and tax posting of the other demo wait for its own worker.
-Three limits stay: the checkout recovery can close an unpaid order of the other
-demo, a payment notice of its cancelled subscription can use up its attempts, and
-a message to your staff about it can come from the running store.
+Some limits stay when the other demo has no active or paused subscription. The
+checkout recovery of the running store can close its unpaid orders, and plans
+their reminders with its own schedule and mail profile. A payment notice of a
+cancelled subscription can use up its attempts. A skipped notice counts against
+the size of a pass. The win-back plan is made by whichever store runs first, with
+the consent known then. Support cases and messages to your staff can come from
+the running store.
 
 Each job repeats by itself, so a slow job delays no other job. The time counts
 from start to start. A job that takes longer than its interval starts again when

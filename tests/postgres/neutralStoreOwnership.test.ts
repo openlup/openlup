@@ -10,7 +10,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
 import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
 import { createPostgresOutboxStore } from '@openlup/outbox/postgres';
-import { applyDemoSeed, bootstrapDemonstration, demonstrationMarker } from '../../examples/neutral-store/installation/install.ts';
+import { admitInstallation, applyDemoSeed, bootstrapDemonstration, demonstrationMarker } from '../../examples/neutral-store/installation/install.ts';
 import { dispatchAction, type ApplicationBindings } from '../../examples/neutral-store/host/bindings.ts';
 import { catalogueWatchdogPrincipalId, startCatalogueReadinessJobs } from '../../examples/neutral-store/host/catalogue-readiness-jobs.ts';
 import { admitStoreJobs, orderOwner, otherInstalledStore, otherStores, otherStoreSubscriptions, ownOrderMail } from '../../examples/neutral-store/host/job-admission.ts';
@@ -184,16 +184,49 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
       expect(String(orderMail(orderRef)[0]!.body)).toContain(own[seller].brand.name);
     }
   }), 120_000);
-  it('one that falls due between the lock and the claim goes back unsent with its attempt', cancelled(async () => {
+  const paid = { eventTypes: ['commerce.order.paid.email'], knownEventTypes, batchSize: 100, visibilitySeconds: 60, maxAttempts: 6 };
+  it('one at its last attempt that falls due during the claim is not discarded', cancelled(async () => {
     const { orderRef } = orders[0]!, store = createPostgresOutboxStore(runtime);
-    await owner.query(`UPDATE public.outbox_events SET status='pending',processed_at=NULL,attempts=0,available_at=now()+interval '1 hour'
+    await owner.query(`UPDATE public.outbox_events SET status='pending',processed_at=NULL,attempts=6,available_at=now()+interval '300 milliseconds'
       WHERE aggregate_id=$1 AND event_type='commerce.order.paid.email'`, [orderRef]);
     const theirs = ownOrderMail(runtime, { ...store, async claimBatch(input) {
-      await owner.query("UPDATE public.outbox_events SET available_at=now()-interval '1 second' WHERE aggregate_id=$1 AND event_type='commerce.order.paid.email'", [orderRef]);
+      await new Promise(next => setTimeout(next, 400));
       return store.claimBatch(input);
     } }, own[other]);
-    expect(await theirs.claimBatch({ eventTypes: ['commerce.order.paid.email'], knownEventTypes, batchSize: 100, visibilitySeconds: 60, maxAttempts: 6 })).toEqual([]);
+    expect(await theirs.claimBatch(paid)).toEqual([]);
+    expect(await event(orderRef)).toEqual({ status: 'pending', attempts: 6 });
+  }));
+  it('one that is written during the claim goes back unsent with its attempt', cancelled(async () => {
+    const { orderRef } = orders[0]!, store = createPostgresOutboxStore(runtime);
+    const { rows: [row] } = await owner.query("DELETE FROM public.outbox_events WHERE aggregate_id=$1 AND event_type='commerce.order.paid.email' RETURNING *", [orderRef]);
+    const write = async (input: Parameters<typeof store.claimBatch>[0]) => {
+      await owner.query(`INSERT INTO public.outbox_events (id,aggregate_type,aggregate_id,event_type,idempotency_key,payload,metadata,created_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [row.id, row.aggregate_type, row.aggregate_id, row.event_type, row.idempotency_key, row.payload, row.metadata, row.created_at]);
+      return store.claimBatch(input);
+    };
+    expect(await ownOrderMail(runtime, { ...store, claimBatch: write }, own[other]).claimBatch(paid)).toEqual([]);
     expect(await event(orderRef)).toEqual({ status: 'pending', attempts: 0 });
+  }));
+  it('its own mail keeps the attempt when the last owner check fails', cancelled(async () => {
+    const { orderRef } = orders[0]!, store = createPostgresOutboxStore(runtime);
+    await owner.query("UPDATE public.outbox_events SET status='pending',attempts=5,available_at=now()-interval '1 second' WHERE aggregate_id=$1 AND event_type='commerce.order.paid.email'", [orderRef]);
+    const failing = new Proxy(runtime, { get: (pool, key) => key === 'query'
+      ? (text: string, values: unknown[]) => text.includes('e.id=ANY') ? Promise.reject(new Error('fixture_check_failed')) : pool.query(text, values)
+      : Reflect.get(pool, key).bind?.(pool) ?? Reflect.get(pool, key) });
+    await expect(ownOrderMail(failing, store, own[seller]).claimBatch(paid)).rejects.toThrow('fixture_check_failed');
+    expect(await event(orderRef)).toEqual({ status: 'pending', attempts: 5 });
+    await expect(ownOrderMail(new Proxy(runtime, { get: (pool, key) => key === 'options' ? { max: 1 } : key === 'query' ? pool.query.bind(pool) : Reflect.get(pool, key) }),
+      store, own[seller]).claimBatch(paid)).rejects.toThrow('starter_mail_pool_too_small');
+  }));
+  it('the mail about its return is not claimed either', cancelled(async () => {
+    const { orderRef } = orders[1]!, returned = randomUUID(), types = ['commerce.return.received'];
+    await owner.query(`INSERT INTO public.commerce_return_requests (id,order_id,requested_by,reason_code)
+      SELECT $1::uuid,id,client_id,'changed_mind' FROM public.commerce_orders WHERE id=$2`, [returned, orderRef]);
+    await owner.query(`INSERT INTO public.outbox_events (aggregate_type,aggregate_id,event_type,idempotency_key,payload)
+      VALUES ('commerce_return',$1::uuid,'commerce.return.received','fixture',jsonb_build_object('orderUuid',$2::text,'returnRequestId',$1::uuid))`, [returned, orderRef]);
+    const claim = { ...paid, eventTypes: types, knownEventTypes: types }, store = createPostgresOutboxStore(runtime);
+    expect(await ownOrderMail(runtime, store, own[other]).claimBatch(claim)).toEqual([]);
+    expect(await ownOrderMail(runtime, store, own[seller]).claimBatch(claim)).toMatchObject([{ aggregate_id: returned, attempts: 1 }]);
   }));
   it('no job of the other store starts while a subscription is active, and nothing changes', async () => {
     const before = await facts(), written = mail.size, later = new Date(Date.now() + 40 * 86_400_000).toISOString();
@@ -204,8 +237,40 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
     expect(await recovery(other, later)).toMatchObject(refused);
     expect(await admitStoreJobs(runtime, own[other], 'operator_repair')).toMatchObject({ admitted: false, code: refusedCode });
     expect(await facts()).toEqual(before); expect(mail.size).toBe(written);
+    // The installed reminder schedule belongs to the seller. The answer is still the other store, not a changed schedule.
+    const drifted = structuredClone(own[other]); drifted.checkoutRecoveryReminders.revision = 'fixture-2';
+    expect(await runCheckoutRecovery({ executor: runtime, config: drifted, publicOrigin, capture })).toMatchObject(refused);
     // The store that sold is not refused by the empty installation of the other one.
     expect(await admitStoreJobs(runtime, own[seller], 'recurring')).toEqual({ admitted: true });
+  });
+  it('its sales still count when its stock is gone', async () => {
+    const db = await owner.connect();
+    try {
+      await db.query('BEGIN; SET LOCAL session_replication_role=replica');
+      await db.query('DELETE FROM public.fulfillment_stock_current WHERE source_key=$1', [`starter-demo:${seller}`]);
+      expect(await admitStoreJobs(db, own[other], 'recurring')).toMatchObject({ admitted: false, code: refusedCode });
+      await db.query('DELETE FROM public.subscription_renewal_terms');
+      expect(await admitStoreJobs(db, own[other], 'recurring')).toMatchObject({ admitted: false, code: refusedCode });
+    } finally { await db.query('ROLLBACK'); db.release(); }
+  });
+  it('two installers work one after the other, and the second one sees the first', async () => {
+    const [first, second, empty] = await Promise.all([owner.connect(), owner.connect(), owner.connect()]);
+    try {
+      await admitInstallation(first, own[other]);
+      let entered = false;
+      const waiting = admitInstallation(second, own[other]).then(() => { entered = true; });
+      await new Promise(next => setTimeout(next, 200));
+      expect(entered).toBe(false);
+      await first.query('SELECT pg_advisory_unlock_all()');
+      await waiting;
+      await second.query('SELECT pg_advisory_unlock_all()');
+      await empty.query('BEGIN; SET LOCAL session_replication_role=replica');
+      await empty.query('DELETE FROM public.fulfillment_stock_current WHERE source_key=$1', [`starter-demo:${other}`]);
+      await expect(admitInstallation(empty, own[other])).rejects.toMatchObject({ code: 'starter_other_store_installed' });
+    } finally {
+      await empty.query('ROLLBACK');
+      for (const db of [first, second, empty]) { await db.query('SELECT pg_advisory_unlock_all()'); db.release(); }
+    }
   });
   it('active subscriptions of both demos stop both, and cancelling those of one starts the other again', async () => {
     const db = await owner.connect();

@@ -1651,6 +1651,10 @@ export interface NativeLifecycleMessagesOptions {
     requireUpcomingCharge?: boolean;
     /** Native care worker owns stock outbox messages, reactivations and current-state reconciliation. */
     reconcileChanges?: boolean;
+    /** Return true to leave the customer messages of a subscription for another worker. No text, receipt or refusal is written.
+     * A payment message keeps its claim until the lease ends, and that claim counts as an attempt.
+     * It does not apply to the messages for operators. */
+    skipSubscription?(subscriptionId: string): Promise<boolean>;
     /** With reconcileChanges, report the current later schedule after all active parcels arrive. */
     reconcileDeliverySchedule?: boolean;
     /** Stop dispatch only for a proven stale capture or changed frozen recipient. Preserve prior attempts for reconciliation. */
@@ -2268,6 +2272,8 @@ export interface SubscriberWinbackPolicy {
     excludedCancelReasonCodes?: readonly string[];
 }
 export interface NativeWinbackOptions {
+    /** Return true to leave the message of a subscription for another worker. The planner still records which subscriptions are due. */
+    skipSubscription?(subscriptionId: string): Promise<boolean>;
     /** An exclusive autocommit session, never a transaction spanning transport. */
     withSession<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T>;
     /** The existing durable delivery rail owns ambiguous acceptance and retries. */

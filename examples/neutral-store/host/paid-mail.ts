@@ -350,6 +350,10 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
   if (mode === 'test' && !input.delivery?.testProfile) throw new Error('starter_checkout_mail_profile_required');
   const policy = { ...checkoutWavePolicy, profile: input.delivery?.testProfile ?? checkoutWavePolicy.profile };
   const enabled = input.enabled ?? schedule.enabled;
+  const emailState = { ...(mode ? { emailMode: mode } : {}), ...(input.delivery?.issue ? { emailIssue: input.delivery.issue } : {}) };
+  // A disabled pass asks nothing and does nothing. The installed schedule can belong to the other store, so ask first.
+  const admission = enabled ? await admitStoreJobs(executor, config, 'recurring') : { admitted: true as const };
+  if (!admission.admitted) return { ...refusedJob(admission), enqueued: { ok: false as const, reason: admission.code }, ...emailState };
   const reminders = enabled ? await reminderCapabilities(executor, config, policy) : undefined;
   const waves = createPostgresCheckoutRecoveryWaves(executor, policy);
   const capture = input.capture ?? createPrivateCapture();
@@ -359,10 +363,6 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
       releaseCorrelation: () => ({ artifact: 'local-candidate' }), defaultFailureReason: 'checkout_recovery_failed' }),
       enqueue: mode === 'disabled' || mode === 'unavailable'
         ? async () => ({ enqueued_1h: 0, enqueued_20h: 0 }) : waves.enqueue }; } });
-  const emailState = { ...(mode ? { emailMode: mode } : {}), ...(input.delivery?.issue ? { emailIssue: input.delivery.issue } : {}) };
-  // A disabled pass asks nothing and does nothing.
-  const admission = enabled ? await admitStoreJobs(executor, config, 'recurring') : { admitted: true as const };
-  if (!admission.admitted) return { ...refusedJob(admission), enqueued: { ok: false as const, reason: admission.code }, ...emailState };
   const enqueued = await job({ triggerKind: 'scheduler', invocationSource: 'local-demonstration' }, at);
   if ('skipped' in enqueued && enqueued.skipped || !enqueued.ok) return { enqueued, ...emailState };
   const expired = await waves.expire(schedule.batchSize, at);

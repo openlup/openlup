@@ -20,10 +20,12 @@ export function otherStores(config: StoreConfig): string[] {
     ? Object.keys(configurations).filter(id => id !== config.id).map(stockSource) : [];
 }
 
-/** One short question. A database that another demo never used needs no other. */
+/** One short question. A database that another demo never used needs no other. Its stock can be gone while its sales stay. */
 async function usedBy(db: Reader, others: readonly string[]): Promise<boolean> {
   return others.length > 0 && (await db.query(
-    'SELECT EXISTS (SELECT 1 FROM public.fulfillment_stock_current WHERE source_key=ANY($1::text[])) AS used', [others])).rows[0]?.used === true;
+    `SELECT EXISTS (SELECT 1 FROM public.fulfillment_stock_current WHERE source_key=ANY($1::text[]))
+      OR EXISTS (SELECT 1 FROM public.subscription_renewal_terms WHERE stock_source_key=ANY($1::text[]))
+      OR EXISTS (SELECT 1 FROM public.fulfillment_inventory_reservations WHERE source_key=ANY($1::text[])) AS used`, [others])).rows[0]?.used === true;
 }
 
 /** Another demo that was installed in this database, when this one never was. */
@@ -82,32 +84,47 @@ export async function otherStoreSubscriptions(db: Reader, config: StoreConfig) {
     `SELECT ${subscriptionOwner('$1::uuid')}=ANY($2::text[]) AS other`, [subscriptionId, others])).rows[0]?.other === true;
 }
 
+/** The order mail of another demo. The mail about a return names the return, so its order comes from there. */
+const foreignMail = `FROM public.outbox_events e
+  LEFT JOIN public.commerce_return_requests r ON e.aggregate_type='commerce_return' AND r.id=e.aggregate_id
+  JOIN public.commerce_orders o ON o.id=CASE e.aggregate_type WHEN 'commerce_order' THEN e.aggregate_id ELSE r.order_id END
+  WHERE ${orderOwner('o')}=ANY($2::text[])`;
+
 /**
- * Leave the order mail of another demo out of the claim. The claim skips locked rows, so they are locked while it runs.
- * Their state, their attempts and their time stay as they are, and their own store can claim them right after.
+ * Leave the order mail of another demo out of the claim. The claim skips locked rows, so they are locked while it runs,
+ * also those that are not due yet. Their state, their attempts and their time stay as they are, and their own store can
+ * claim them right after.
  */
 export function ownOrderMail(pool: Pool, store: OutboxStore, config: StoreConfig): OutboxStore {
   const others = otherStores(config);
   if (!others.length) return store;
   return { ...store, async claimBatch(input) {
     if (!await usedBy(pool, others)) return store.claimBatch(input);
+    // The claim needs a second connection while this one holds the locks.
+    if (pool.options.max === 1) throw new Error('starter_mail_pool_too_small');
     const db = await pool.connect();
     let broken: Error | undefined, rows: Awaited<ReturnType<OutboxStore['claimBatch']>>;
     try {
       await db.query('BEGIN');
-      await db.query(`SELECT e.id FROM public.outbox_events e JOIN public.commerce_orders o ON o.id=e.aggregate_id
-        WHERE e.aggregate_type='commerce_order' AND e.event_type=ANY($1::text[]) AND e.status IN ('pending','failed','processing')
-          AND e.available_at<=now() AND ${orderOwner('o')}=ANY($2::text[]) FOR UPDATE OF e SKIP LOCKED`, [input.eventTypes, others]);
+      await db.query(`SELECT e.id ${foreignMail} AND e.event_type=ANY($1::text[]) AND e.status IN ('pending','failed','processing')
+        FOR UPDATE OF e SKIP LOCKED`, [input.eventTypes, others]);
       rows = await store.claimBatch(input);
     } finally {
       await db.query('ROLLBACK').catch((error: Error) => { broken = error; });
       db.release(broken);
     }
-    // One can fall due between the lock and the claim. Give it back unsent, with its attempt.
-    const late = new Set((await pool.query(`SELECT o.id FROM public.commerce_orders o WHERE o.id::text=ANY($1::text[])
-      AND ${orderOwner('o')}=ANY($2::text[])`, [rows.map(row => row.aggregate_id), others])).rows.map(row => String(row.id)));
-    if (late.size) await store.releaseUnprocessed(rows.filter(row => late.has(row.aggregate_id))
-      .map(row => ({ eventId: row.id, claimToken: String(row.metadata.claimToken) })), 0);
-    return rows.filter(row => !late.has(row.aggregate_id));
+    if (!rows.length) return rows;
+    // Give rows back unsent, with their attempt.
+    const giveBack = (back: typeof rows) => store.releaseUnprocessed(back.map(row => ({ eventId: row.id, claimToken: String(row.metadata.claimToken) })), 0);
+    // One can be written between the lock and the claim.
+    let late: Set<string>;
+    try {
+      late = new Set((await pool.query(`SELECT e.id ${foreignMail} AND e.id=ANY($1::uuid[])`, [rows.map(row => row.id), others])).rows.map(row => String(row.id)));
+    } catch (error) {
+      await giveBack(rows);
+      throw error;
+    }
+    if (late.size) await giveBack(rows.filter(row => late.has(row.id)));
+    return rows.filter(row => !late.has(row.id));
   } };
 }

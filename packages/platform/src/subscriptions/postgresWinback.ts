@@ -13,7 +13,7 @@ export interface SubscriberWinbackPolicy {
 }
 
 export interface NativeWinbackOptions {
-  /** Return true to leave the message of a subscription for another worker. */
+  /** Return true to leave the message of a subscription for another worker. The planner still records which subscriptions are due. */
   skipSubscription?(subscriptionId: string): Promise<boolean>;
   /** An exclusive autocommit session, never a transaction spanning transport. */
   withSession<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T>;
