@@ -94,13 +94,21 @@ payments and captured email. It is not ready to sell. A live store needs your ow
 hosting, database, payment, email and legal setup. Read the
 [current limits](packages/core/docs/guide/reference/limits.md) and the
 [production checklist](packages/core/docs/guide/how-to/operate/production-checklist.md) first.
-Start with the [independent starter](packages/core/docs/guide/how-to/build/customize-the-starter.md#create-an-independent-store-from-a-current-release).
-Use the matching source archive, manifest and lock. The extractor creates
-your Git repository. Run `npm ci` and `./lifecycle up` there for local purchases.
-The demo below has a separate lock and release schedule.
+Do not assemble the store from the packages. In a release after 1.17.1, one
+command creates it:
+
+```sh
+npx @openlup/platform create my-store
+```
+
+It prints how to start the store and the addresses of the shop, the customer
+panel and the operator panel. Then
+[make it yours](packages/core/docs/guide/how-to/build/customize-the-starter.md).
+Up to 1.17.1, use the script below. The demo store has its own lock and release
+schedule.
 
 <details>
-<summary>Create a store from the current release</summary>
+<summary>Create a store without the command</summary>
 
 You need Git, curl and tar. Check Docker Compose and Buildx before starting the database.
 

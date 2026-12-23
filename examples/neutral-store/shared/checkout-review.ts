@@ -75,6 +75,10 @@ export function matchesPurchaseSelection(cart: unknown, quote: QuoteView): boole
     && quote.cadenceDays === (cart.subscription?.cadenceDays ?? null);
 }
 
+/** Separate tax without an amount: the host calculates it after the buyer enters an address. */
+export const taxPendingAddress = (quote: Pick<OfferQuote, 'taxIncluded' | 'taxMinor'>) =>
+  quote.taxIncluded === false && quote.taxMinor === undefined;
+
 function observe(quote: QuoteView, binding: string) {
   const review = checkoutQuoteReview(quote);
   if (!review || (quote.mode === 'subscription' && (!Number.isSafeInteger(quote.cadenceDays) || quote.cadenceDays! <= 0))) return;
@@ -209,9 +213,11 @@ export function createCheckoutReview(options: ReviewOptions) {
       options.render({ kind: 'unavailable', code: 'starter_promotion_codes_unsupported' });
       return false;
     }
-    if (!next) {
-      const preview = quote.mode === 'one_time' && quote.expectedTotal === undefined
-        && quote.quoteAcceptance === undefined && quote.acquisitionTerms === undefined;
+    const waitsForTax = taxPendingAddress(quote);
+    if (!next || waitsForTax) {
+      // Neither can be ordered: a price without an installed host, and a total whose tax is not known yet.
+      const preview = waitsForTax || (quote.mode === 'one_time' && quote.expectedTotal === undefined
+        && quote.quoteAcceptance === undefined && quote.acquisitionTerms === undefined);
       if (!estimate || !preview) clear();
       estimate = preview;
       options.render(preview ? { kind: 'estimate', quote } : { kind: 'unavailable' });

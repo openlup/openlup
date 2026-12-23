@@ -7,6 +7,7 @@ import type { OrderStatus } from '@openlup/platform/commerce/contracts';
 import type { ReturnStatus } from '@openlup/platform/fulfillment/contracts';
 import type { SubscriptionRecordStatus } from '@openlup/core/subscription';
 import { safeOrder, type OrderAmount, type SimulatedOutcome } from '../shared/checkout-flow.ts';
+import type { OperationValue } from '../shared/operation-types.ts';
 import { isRecord, purchaseLabel } from '../shared/offer.ts';
 import { el, renderValue } from './dom.ts';
 
@@ -37,6 +38,17 @@ export const buyerCopy = Object.freeze({
   ordered: { en: 'Ordered', pl: 'Data zamówienia' }, tax: { en: 'Tax', pl: 'Podatek' }, total: { en: 'Total', pl: 'Razem' },
 } satisfies Record<string, Localized>);
 export type BuyerText = keyof typeof buyerCopy;
+type InvoiceDocument = Extract<OperationValue<'account.invoice'>, { kind: 'found' }>['documents'][number];
+
+/** Labels of an invoice document that the shared copy does not have. */
+const documentLabels = {
+  role: { en: 'Document type', pl: 'Rodzaj dokumentu' },
+  correction: { en: 'Correction', pl: 'Korekta' },
+  replacement: { en: 'Replacement', pl: 'Dokument zastępczy' },
+  number: { en: 'Document number', pl: 'Numer dokumentu' },
+  issuedAt: { en: 'Issued on', pl: 'Data wystawienia' },
+  createdAt: { en: 'Created on', pl: 'Data utworzenia' },
+} satisfies Record<string, Localized>;
 
 /** The fields of a saved record. A field that a form asks for has the form's label. */
 const labels = {
@@ -167,6 +179,18 @@ export function orderView(context: PageContext, value: unknown): HTMLElement | n
     [context.t('purchaseMode'), mode && purchaseLabel(mode, context.locale, order.cadenceDays)],
     [buyerCopy.tax[context.locale], order.tax && price(context, order.tax)],
     [buyerCopy.total[context.locale], order.total && price(context, order.total)],
+  ]);
+}
+
+/** What tells one invoice document from another: its type, number, date and total. */
+export function invoiceView(context: PageContext, document: InvoiceDocument): HTMLElement | null {
+  const { role, invoiceRef, issuedAt, createdAt, totalGrossMinor, currency } = document;
+  const number = document.providerDocumentNumber?.trim();
+  return fields([
+    [documentLabels.role[context.locale], role === 'correction' || role === 'replacement' ? documentLabels[role][context.locale] : undefined],
+    [documentLabels.number[context.locale], number && number !== invoiceRef.trim() ? number : undefined],
+    [documentLabels[issuedAt ? 'issuedAt' : 'createdAt'][context.locale], dateText(context, issuedAt ?? createdAt)],
+    [buyerCopy.total[context.locale], totalGrossMinor === null ? undefined : price(context, { amountMinor: totalGrossMinor, currency })],
   ]);
 }
 
