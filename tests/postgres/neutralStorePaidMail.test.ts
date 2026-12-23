@@ -385,9 +385,9 @@ it('the scheduled pass sends one message through the sender that the owned file 
         WHERE aggregate_id=$1 AND event_type='commerce.order.paid.email'`, [orderId])).rows).toEqual([{ attempts: 0, status: 'pending' }]);
       // The web host and the checkout recovery command compose their mail here.
       const { composeStoreEmail } = await import('../../examples/neutral-store/host/native-composition.ts');
-      expect(await composeStoreEmail(runtimeUrl, runtime, { env: testProfile })).toMatchObject({ mode: 'test' });
+      expect(await composeStoreEmail(runtimeUrl, runtime, config(), { env: testProfile })).toMatchObject({ mode: 'test' });
       const { runCheckoutRecovery } = await import('../../examples/neutral-store/host/paid-mail.ts');
-      const delivery = await composeStoreEmail(runtimeUrl, runtime, { env: { ...testProfile, OPENLUP_EMAIL_API_KEY: '' } });
+      const delivery = await composeStoreEmail(runtimeUrl, runtime, config(), { env: { ...testProfile, OPENLUP_EMAIL_API_KEY: '' } });
       expect(await runCheckoutRecovery({ executor: runtime, config: config(), publicOrigin: 'http://127.0.0.1:4319',
         capture: createPrivateCapture(directory), delivery })).toMatchObject({ emailMode: 'unavailable', emailIssue: { code: 'missing_credential' } });
       expect(await runCheckoutRecovery({ executor: runtime, config: config(), publicOrigin: 'http://127.0.0.1:4319', enabled: false,

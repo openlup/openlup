@@ -36,7 +36,11 @@ import { careTransaction, checkCareRevision, CareRefusal, readAccountRenewal } f
 import { composeOperatorRecovery } from './operator-recovery.ts';
 import { composeAuthenticatedRecovery, composeSandboxDunningRetry } from './authenticated-recovery.ts';
 import pg from 'pg';
-import type { StoreConfig } from '../shared/config.ts';
+import { storeMode, type StoreConfig } from '../shared/config.ts';
+import { storeRefusal } from '../shared/refusals.ts';
+import { storeMailSigns } from '../shared/store-sign.ts';
+import { warnLegacyStore } from './demonstration-marker.ts';
+import type { StoreProviderBindings } from './store-operations.ts';
 import type { OwnedPaymentElement } from '../shared/payment-element.ts';
 import { assertReminderSchedule } from './checkout-reminders.ts';
 import { readCheckoutRecoveryReminderSchedule } from '@openlup/platform/commerce/server';
@@ -289,6 +293,25 @@ export async function loadOwnedPaymentRailModule(): Promise<OwnedPaymentRailModu
     : undefined;
 }
 
+/** The host cannot see the key of a ready-made adapter, so a store with an explicit mode uses the simulator only. */
+export async function assertNoMountedPayment(config: StoreConfig, loadSlot: () => Promise<StoreProviderBindings | undefined>): Promise<void> {
+  const { legacy } = storeMode(config);
+  const mounted: string[] = [];
+  try {
+    const slot = await loadSlot();
+    if ((await loadOwnedPaymentRailModule())?.ownedPaymentAdapters?.length) mounted.push('ownedPaymentAdapters');
+    if (slot?.paymentAdapter) mounted.push('providerBindings.paymentAdapter');
+    if (slot?.paymentRailMode === 'live') mounted.push('providerBindings.paymentRailMode');
+  } catch (error) {
+    // A legacy store meets the same load failure later, exactly where it did before this check.
+    if (!legacy) throw error;
+  }
+  if (!mounted.length) return;
+  const observed = `The store configures ${mounted.map(name => '`' + name + '`').join(' and ')}.`;
+  if (!legacy) throw storeRefusal('payment_test_key_required', mounted[0]!, observed);
+  warnLegacyStore('payment_test_key_required', observed);
+}
+
 /** Loads optional `owned/tax-adapter.ts` without static import coupling when absent in upgraded stores. */
 export async function loadOwnedTaxQuoteAdapter(): Promise<TaxCalculationPortV1 | undefined> {
   const ownedTax = new URL('../owned/tax-adapter.ts', import.meta.url);
@@ -327,11 +350,12 @@ export async function loadOwnedEmailModule() {
   } : undefined;
 }
 
-export async function composeStoreEmail(connectionString: string, pool: pg.Pool, options: StoreEmailOptions) {
+export async function composeStoreEmail(connectionString: string, pool: pg.Pool, config: StoreConfig, options: StoreEmailOptions) {
   const createTransport = options.createTransport ?? (options.env.OPENLUP_EMAIL_MODE === 'test'
     ? await testEmailTransport(await loadOwnedEmailModule(), options.env) : undefined);
   const receipts = createPostgresTransactionalDeliveryStore({ connectionString }, { pool });
-  return createStoreEmailDelivery({ env: options.env, receipts, ...(createTransport ? { createTransport } : {}) });
+  return createStoreEmailDelivery({ env: options.env, receipts, signs: storeMailSigns(config),
+    ...(createTransport ? { createTransport } : {}) });
 }
 
 /** Local demonstration only. Publication uses a private credential on the same database. */
@@ -469,7 +493,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   const configuredCaptureDirectory = options?.captureDirectory?.trim();
   const captureDirectory = resolve(configuredCaptureDirectory || '.context/captured-messages');
   const privateCapture = configuredCaptureDirectory ? createPrivateCapture(captureDirectory) : undefined;
-  const delivery = await composeStoreEmail(connectionString, pool, options?.email ?? { env });
+  const delivery = await composeStoreEmail(connectionString, pool, config, options?.email ?? { env });
   const identity = identityMail(config, delivery, captureDirectory);
   const challenges = (actor: 'customer' | 'operator') => createCapturedCustomerChallengeDelivery(async message => {
     await identity.send(actor, message);
@@ -507,7 +531,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
           locale: input.locale, origin: admittedOrigin, channelKey };
         // Re-quote needs the original contact even when no email is sent. Never persist a test bearer.
         if (delivery.mode !== 'capture') await capture.writeOnce(messageKey, contact);
-        const body = signedBody(config, message.body);
+        const body = signedBody(config, message.body, input.locale);
         const result = await delivery.send({ messageKey, recipient: message.email, subject: message.subject,
           body, templateReference: 'template:checkout-recovery:' + input.locale },
         () => capture.writeOnce(messageKey, { ...message, ...contact, body }));

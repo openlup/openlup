@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { addFixtureBanner } from '../shared/fixture-banner.ts';
+import { addStoreSign, storeSign } from '../shared/store-sign.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { existsSync, realpathSync } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
@@ -16,7 +17,9 @@ import { applicationRoot, clientRefusal, isWithin, matchesClientPrefix, readClie
 import { fixtureBuildInputDigest, clientAssetCandidate, clientBuildHeader, clientForPath, inspectClientBuilds } from './client-builds.ts';
 import { addHostPolicy, readHostPolicy } from './content-policy.ts';
 import { readQuoteAcceptanceKeyring } from './quote-secret.ts';
+import { isInstallationRefusal } from '../shared/refusals.ts';
 import { runtimeConnectionString, runtimeMounted, runtimeTarget } from './runtime-database.ts';
+import { assertStoreDatabaseUrl } from './demonstration-marker.ts';
 import { checkoutScopeHeader, isOperation, isStoreOperation, operations } from '../shared/api.ts';
 import type { ActionResult } from '../shared/api.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
@@ -442,6 +445,17 @@ async function renderOwnedSsrDocument(url: URL, path: string, html: string, orig
   return { status: rendered.status, html: doc };
 }
 
+/** Label a page of a test store and of the fixture preview. Undefined when a required label has no safe place. */
+function labelPage(html: string, config: StoreConfig, path: string, owned: boolean, fixture: boolean): string | undefined {
+  const declared = owned ? /<html\b[^>]*\slang\s*=\s*["']?([a-z-]+)/iu.exec(html)?.[1] : undefined;
+  const sign = storeSign(config, declared ?? resolveRoute(path, config.market).locale);
+  const signed = sign === undefined ? html : addStoreSign(html, sign);
+  if (signed === undefined) process.stderr.write(`${hostOptionRefusal('starter_fixture_banner_unplaceable',
+    'A page of this test store has no safe place for the test store sign.', 'The host never sends a test store page without the sign.',
+    'Build the HTML with an explicit opening body tag.', 'Reload the page.').message}\n`);
+  return signed !== undefined && fixture ? addFixtureBanner(signed) : signed;
+}
+
 async function readWebhookBuffer(request: IncomingMessage, response: ServerResponse): Promise<Buffer | undefined> {
   if (request.method !== 'POST') {
     sendJson(response, 405, { ok: false, code: 'method_not_allowed' });
@@ -471,10 +485,9 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   response.setHeader('Referrer-Policy', 'no-referrer');
   if (mode.dataMode !== 'fixture' || !mode.fixture.frameAncestor) response.setHeader('X-Frame-Options', 'DENY');
   response.setHeader('Content-Security-Policy', activeCsp);
-  if (mode.dataMode === 'fixture') {
-    response.setHeader('X-OpenLup-Data-Mode', 'fixture');
-    response.setHeader('X-Robots-Tag', 'noindex, nofollow');
-  }
+  const testStore = storeSign(activeConfig, 'en') !== undefined;
+  if (mode.dataMode === 'fixture') response.setHeader('X-OpenLup-Data-Mode', 'fixture');
+  if (mode.dataMode === 'fixture' || testStore) response.setHeader('X-Robots-Tag', 'noindex, nofollow');
   const hostAdmission = admitHost(activeOriginPolicy, request.rawHeaders);
   if (!hostAdmission.ok) {
     sendJson(response, 403, hostAdmission);
@@ -734,7 +747,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     const transformed = await viteDev.transformIndexHtml(`${url.pathname}${url.search}`, rawHtml);
     const ssr = name === 'owned' ? await renderOwnedSsrDocument(url, path, transformed, hostOrigin, activeConfig, bindings, viteDev) : undefined;
     const htmlSource = ssr?.html ?? transformed;
-    const bytes = mode.dataMode === 'fixture' ? addFixtureBanner(htmlSource) : htmlSource;
+    const bytes = labelPage(htmlSource, activeConfig, path, name === 'owned', mode.dataMode === 'fixture');
     if (bytes === undefined) {
       sendJson(response, 500, { ok: false, code: 'starter_fixture_banner_unplaceable' });
       return;
@@ -771,7 +784,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   try {
     let statusCode = 200;
     let bytes: string | Buffer | undefined;
-    if (extname(target) === '.html') {
+    if (extname(target) === '.html' || (testStore && extname(target).toLowerCase() === '.html')) {
       const rawHtml = await readFile(resolvedAsset, 'utf8');
       const ssr = name === 'owned' && !isFixtureAsset ? await renderOwnedSsrDocument(url, path, rawHtml, hostOrigin, activeConfig, bindings) : undefined;
       if (ssr) statusCode = ssr.status;
@@ -779,7 +792,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
         && resolveRoute(path, activeConfig.market).key === 'notFound'
         && !isKnownNonSsrRoute) statusCode = 404;
       const htmlSource = ssr?.html ?? rawHtml;
-      bytes = mode.dataMode === 'fixture' ? addFixtureBanner(htmlSource) : htmlSource;
+      bytes = labelPage(htmlSource, activeConfig, path, name === 'owned', mode.dataMode === 'fixture');
     } else {
       bytes = await readFile(resolvedAsset);
     }
@@ -871,8 +884,14 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       ? runtimeConnectionString(options.databaseUrl) : await readDatabaseUrl(options.databaseUrlFile);
     if (cutover && !connectionString) throw new Error('starter_cutover_database_required');
     if (connectionString) {
-      const { composeNativeBindings, loadOwnedTaxQuoteAdapter } = await import('./native-composition.ts');
+      await assertStoreDatabaseUrl(connectionString, config).catch((error: unknown) => {
+        // Keep the publication login as the first reported failure of an unreachable database.
+        if (publicationPassword === undefined || isInstallationRefusal(error)) throw error;
+        throw new Error('starter_catalogue_publication_login_invalid');
+      });
+      const { assertNoMountedPayment, composeNativeBindings, loadOwnedTaxQuoteAdapter } = await import('./native-composition.ts');
       const slot = ownedStoreMount.providerBindings;
+      await assertNoMountedPayment(config, async () => slot);
       const configuredTaxAdapter = (slot?.taxAdapter as Awaited<ReturnType<typeof loadOwnedTaxQuoteAdapter>>)
         ?? (typeof loadOwnedTaxQuoteAdapter === 'function' ? await loadOwnedTaxQuoteAdapter() : undefined);
       const taxBindingOption = configuredTaxAdapter

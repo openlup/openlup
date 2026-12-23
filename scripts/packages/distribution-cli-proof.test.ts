@@ -17,7 +17,8 @@ import { migrateStarterOwned, reconcileClientBoundaryCustomization, starterFixtu
 import { assertCompleteStarter, assertUpgradeConflict, includeSettingsHost, managedPauseSettingsTarget, starterSettingsHost, reconcileLifecycleCustomization, reconcileStarterLocalPort,
   proveStarterPortRefusals, proveStarterFixtureCommands, proveStarterFixtureRefusals, proveStarterDisposableProofOptions,
   reconcileReminderInstallationTest, proveStarterCatalogueWrappers, retiresStarterCatalogue, proveStarterCatalogue130,
-  reminderInstallationTest, starterLifecycle, starterOptionalOwnedFiles, starterUpgradeSnapshot,
+  reminderInstallationTest, starterLifecycle, starterBriefFiles,
+  starterOptionalOwnedFiles, starterUpgradeSnapshot,
   starterDisplayFiles, reconcileDisplayCustomization, reconcileStarterAgentGuide,
   starterSubscriptionOffer, reconcileSubscriptionOfferCustomization, starterEditorPorts, starterDocumentFiles,
   reconcileDocumentCustomization, proveDistributionCliConsumer, starterCheckoutFiles,
@@ -705,6 +706,45 @@ it.each([true, false])("opts into starter catalogue sizes after 1.16.0, pristine
       join(target, path)], { encoding: "utf8" });
     expect(merged).toBe(next.replace("title_required", "adopter_title_required"));
   }
+});
+
+it.each([true, false])("names the starter mode after 1.16.0 and keeps a customized earlier configuration, pristine=%s", pristine => {
+  const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
+  const path = "owned/store.config.ts", managed = ["host/demonstration-marker.ts", "shared/fixture-banner.ts"];
+  const released = (file: string) => execFileSync("git", ["show", `openlup-core-v1.16.0:examples/neutral-store/${file}`], { encoding: "utf8" });
+  const current = (file: string) => readFileSync(resolve("examples/neutral-store", file), "utf8");
+  const previous = released(path);
+  expect(previous.match(/demoOnly: true/gu)).toHaveLength(2);
+  for (const save of [write, candidate]) {
+    save("ownership.json", { managed, owned: [path, "owned/fragments.ts", "package.json"], generated: [] });
+    save("package.json", { type: "module", dependencies: {} });
+    save("owned/fragments.ts", "offer-intro");
+  }
+  for (const file of managed) {
+    write(file, released(file));
+    candidate(file, current(file));
+  }
+  write(path, previous);
+  candidate(path, current(path));
+  mkdirSync(join(target, "node_modules/.bin"));
+  symlinkSync(resolve("packages/platform/src/lifecycle/openlup.mjs"), join(target, "node_modules/.bin/openlup"));
+  const evidence = { phases: [] as { name: string; result: string }[] };
+  proveDistributionCliConsumer(target, { from: app, to: target, fromVersion: "1.16.0", toVersion: "999999.0.0", evidence, pristine })?.();
+  expect(evidence.phases).toContainEqual({ name: "installed-application-and-owned-bytes", result: "PASS" });
+  const upgraded = readFileSync(join(app, path), "utf8");
+  expect(upgraded.match(/^ +mode: 'demo',$/gmu) ?? []).toHaveLength(pristine ? 2 : 0);
+  expect(upgraded.match(/demoOnly: true/gu) ?? []).toHaveLength(pristine ? 0 : 2);
+  // The current managed code accepts both results: the first is strict, the second is an earlier store.
+  cpSync(resolve("examples/neutral-store"), join(app, "application"), { recursive: true,
+    filter: file => !/(?:\/\.context|\/release-inputs|\/dist|\/node_modules)(?:\/|$)/u.test(file) });
+  symlinkSync(realpathSync(resolve("node_modules")), join(app, "application/node_modules"), "dir");
+  writeFileSync(join(app, "application", path), upgraded);
+  const modes = execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", `
+    import { configurations } from './owned/store.config.ts';
+    import { assertConfig, storeMode } from './shared/config.ts';
+    console.log(JSON.stringify(Object.values(configurations).map(config => { assertConfig(config); return storeMode(config); })));
+  `], { cwd: join(app, "application"), encoding: "utf8" });
+  expect(JSON.parse(modes)).toEqual(Array(2).fill({ mode: "demo", legacy: !pristine }));
 });
 
 it("migrates the pristine catalogue after the 1.2.0 starter release", () => {
@@ -1470,6 +1510,8 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
       if (path === shipping) continue;
       execFileSync("git", ["merge-file", join(app, path), previousFile(path), join(target, path)], { stdio: "pipe", timeout: 5_000 });
     }
+    // The merged store configuration imports these files.
+    for (const path of starterBriefFiles) writeFileSync(join(app, path), readFileSync(join(target, path)), { flag: "wx" });
     to.files[marketPath] = readFileSync(join(target, marketPath), "utf8");
     includeSettingsHost(app, target, to);
   } else {
