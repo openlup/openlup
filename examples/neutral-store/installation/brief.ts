@@ -35,8 +35,9 @@ export const briefText = (findings: ReturnType<typeof briefReport>['findings'], 
   'The brief was refused. Nothing was written.\n\n' + findings.map(({ code, path, observed, cause, fix, recheck }) => `Where: ${path}\n`
     + installationReport(refusal(code, path, observed, cause, fix, recheck))).join('\n') + (omitted ? `\n${omitted} more findings are not shown.\n` : '');
 
-/** The check accepts these four by their content, and the server sets the media type from the extension. */
-const imageType = (bytes: Buffer) => bytes[0] === 0xff ? 'jpg' : bytes[0] === 0x89 ? 'png' : bytes.toString('latin1', 0, 4) === 'RIFF' ? 'webp' : 'avif';
+/** One checked image and the file that it came from. Only one image is in memory at a time. */
+type Media = { name: string; file: string; sha256: string; bytes: number };
+const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
 /** What the generated store runs without a provider. */
 const builtIn = { payments: 'simulator', email: 'capture', tax: 'none', shipping: 'manual' } as const;
@@ -56,17 +57,19 @@ export async function prepareBrief(root: string, briefPath: string) {
   const { brief: current } = await stat(resolve(root, briefFile)).then(() => owned<{ brief?: StoreBrief | null }>(root, 'brief.ts'), () => ({ brief: undefined }));
   if (typeof configurationFromBrief !== 'function' || current === undefined)
     throw refused('starter_brief_owned_files_missing', 'owned/store.config.ts', 'The owned configuration does not read a brief.');
-  const images = new Map<string, Buffer>();
-  async function image(name: string, file: string | undefined) {
-    if (!file) return undefined;
-    const bytes = await readFile(resolve(dirname(path), file));
-    const media = `/media/${name}-${createHash('sha256').update(bytes).digest('hex').slice(0, 12)}.${imageType(bytes)}`;
-    images.set(media, bytes);
+  const images = new Map<string, Media>();
+  // The check read each file once. Its digest names the image, so equal images are one file.
+  const image = (name: string | undefined) => {
+    if (!name) return undefined;
+    const { sha256, bytes, format } = report.images[name]!;
+    // The server sets the media type from the extension.
+    const media = `/media/brief-${sha256.slice(0, 16)}.${format === 'jpeg' ? 'jpg' : format}`;
+    images.set(media, { name, file: resolve(dirname(path), name), sha256, bytes });
     return media;
-  }
+  };
   const brief: StoreBrief = structuredClone(report.brief);
-  brief.brand.hero.image = await image('hero', brief.brand.hero.image);
-  for (const product of brief.products) product.image = await image(`product-${product.slug}`, product.image);
+  brief.brand.hero.image = image(brief.brand.hero.image);
+  for (const product of brief.products) product.image = image(product.image);
   // A product without a GS1 number gets one that is valid only inside this store.
   const { catalogInternalGtin } = await import('@openlup/platform/catalog');
   brief.products.forEach((product, index) => { product.gtin ??= catalogInternalGtin(index + 1); });
@@ -85,7 +88,7 @@ function kept({ store, market, plans, products }: StoreBrief): Record<string, un
   return facts;
 }
 
-async function applyBrief(root: string, brief: StoreBrief, key: string, current: StoreBrief | null, images: ReadonlyMap<string, Buffer>, volume?: string) {
+async function applyBrief(root: string, brief: StoreBrief, key: string, current: StoreBrief | null, images: ReadonlyMap<string, Media>, volume?: string) {
   if (volume && !current) throw refused('starter_brief_store_exists', 'database', `The database volume ${volume} already exists, and this directory has no store from a brief.`);
   if (volume && current) {
     const before = kept(current), after = kept(brief);
@@ -111,7 +114,7 @@ export const briefKey: string = '${key}';
     await rename(`${target}.new`, target);
   }
   // The images come first, so an interrupted run never leaves a store that names a missing image.
-  for (const [name, bytes] of images) await write(media(name), bytes);
+  if (await copyImages(images, media)) changed = true;
   await write(file, source);
   // The browser proof opens the store by its ID and one product, so it follows the brief until the database exists.
   const proofFile = resolve(root, 'owned/storefront-proof.json'), proofText = await readFile(proofFile, 'utf8').catch(() => undefined);
@@ -126,4 +129,25 @@ export const briefKey: string = '${key}';
   const old = current ? [current.brand.hero.image, ...current.products.map(({ image }) => image)] : [];
   for (const name of old) if (name && !images.has(name)) { changed = true; await rm(media(name), { force: true }); }
   return changed;
+}
+
+/** Copies the images that the store does not have yet. It moves them into place only when each one still has the checked bytes. */
+async function copyImages(images: ReadonlyMap<string, Media>, place: (name: string) => string) {
+  const staged: string[] = [];
+  try {
+    for (const [media, { name, file, sha256, bytes }] of images) {
+      const target = place(media);
+      if (await readFile(target).then(old => digest(old) === sha256, () => false)) continue;
+      const content = await stat(file).then(({ size }) => size === bytes ? readFile(file) : undefined, () => undefined);
+      if (!content || digest(content) !== sha256) throw refused('starter_brief_image_changed', name, `The image ${name} is not the file that was checked.`);
+      await mkdir(dirname(target), { recursive: true });
+      staged.push(target);
+      await writeFile(`${target}.new`, content);
+    }
+    for (const target of staged) await rename(`${target}.new`, target);
+  } catch (error) {
+    for (const target of staged) await rm(`${target}.new`, { force: true });
+    throw error;
+  }
+  return staged.length > 0;
 }

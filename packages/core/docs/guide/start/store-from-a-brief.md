@@ -60,12 +60,14 @@ days, so every two weeks is 14.
 
 ## Start the store
 
-Give each store on one computer its own directory, project name and port:
-
 ```sh
-export COMPOSE_PROJECT_NAME=northleaf OPENLUP_STARTER_PORT=4320
 ./lifecycle up --brief brief.json
 ```
+
+`create` gave the store its own Docker Compose project name in `.env`, so several
+stores on one computer keep separate containers and data. Keep that file. Stores
+that run at the same time also need different ports. Set the port for each start,
+for example `OPENLUP_STARTER_PORT=4320 ./lifecycle up --brief brief.json`.
 
 The `ready:` line gives the address of the store. The next line names the command
 for the operator panel. Add `--json` for a report on stdout.
@@ -82,6 +84,8 @@ for the operator panel. Add `--json` for a report on stdout.
 - **A database of another store** is refused with `starter_brief_store_exists` or
   `store_mode_mismatch`, also when both stores have the same ID. The database
   carries a digest of the fields that it keeps, and each start compares it.
+- **An image that changes while the command runs** is refused with
+  `starter_brief_image_changed`. The store gets exactly the checked images.
 - **Providers** in the brief are names. This command connects none of them. It says
   so when a name differs from the four in the example, and the store uses those.
   To finish a test order in the shop, select "Complete payment", "Pay" and "Simulate successful payment".

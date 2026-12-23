@@ -54,7 +54,7 @@ export const storeGuidance = {
     recheck: up,
   },
 };
-const separateStore = 'start it as a new store: extract another starter directory, set COMPOSE_PROJECT_NAME to a new name and OPENLUP_STARTER_PORT to a free port, and run the same command there.';
+const separateStore = 'start it as a new store: create another starter directory. If it has no `.env` with COMPOSE_PROJECT_NAME, set that name to a new one. Set OPENLUP_STARTER_PORT to a free port, and run the same command there.';
 const briefUp = 'Run `./lifecycle up --brief <file>`.';
 /** Refusals of `up --brief` after the brief itself passed its check. */
 export const briefGuidance = {
@@ -65,6 +65,10 @@ export const briefGuidance = {
   starter_brief_change_refused: {
     cause: 'The installed database keeps the products, prices, stock, plans and market of the first brief. Orders and subscriptions depend on them.',
     fix: `Restore the named fields. You can still change texts, images, colors, delivery prices, warnings and the target. For the changed brief, ${separateStore} To replace a disposable local store instead, first follow “Reset an interrupted first install” in the installed starter guide.`, recheck: briefUp,
+  },
+  starter_brief_image_changed: {
+    cause: 'Another program replaced or removed the image after its check. No file of the store was changed.',
+    fix: 'Finish the edit of the image, then repeat the command.', recheck: briefUp,
   },
   starter_brief_configuration_conflict: {
     cause: 'A brief defines the only configuration of its store.', fix: 'Remove `--configuration`.', recheck: briefUp,

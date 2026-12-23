@@ -62,7 +62,7 @@ export function profileCapabilities(config: StoreConfig, versions: Versions, tim
         next: slide ? 'Sign in and read the agreement, payment blocker and edit cutoff before requesting a new date.'
           : 'Check renewal.subscriptionCare.actions.active for this profile before offering a date change.' },
       supportContact: { binding: 'supportEmail', configuration: config.supportEmail ? 'declared' : 'missing',
-        file: 'owned/store.config.ts', next: config.supportEmail ? 'Verify the displayed contact and external handling.'
+        file: config.soleStore ? 'your store brief: brand.supportEmail' : 'owned/store.config.ts', next: config.supportEmail ? 'Verify the displayed contact and external handling.'
           : 'Set supportEmail on the selected profile to display a contact. This does not create an inbox.' },
       runtime: 'unknown',
       recheck: 'Repeat this command on the installation, then reload the signed-in account on each route.',

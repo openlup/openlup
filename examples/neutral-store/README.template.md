@@ -41,7 +41,8 @@ See [email delivery and preview](docs/ownership.md#email-delivery-and-preview)
 for provider test settings, replay rules and the producer inventory.
 
 Restart from the same directory with the same project name. For an independent
-demo choose a fresh directory, a unique `COMPOSE_PROJECT_NAME` and a free
+demo choose a fresh directory, a unique `COMPOSE_PROJECT_NAME` (`create` writes
+one to `.env`) and a free
 `OPENLUP_STARTER_PORT`: two directories with one project name share containers
 and volumes. See “Keep local stores separate” in the installed starter guide.
 
@@ -227,7 +228,9 @@ Never combine a database edit with this branch operation.
 Commit the initial application files before previewing a change.
 Run `node host/shipping-change.ts supplements 6500 default` with your profile
 and target minor units. The last argument confirms your inspection. The tool
-only supports literal thresholds in the starter's `inputs` object.
+only supports literal thresholds in the starter's `inputs` object. It refuses a
+store from a brief: change `shipping.freeFrom` in the brief, which takes an
+amount as text such as `"50.00"`, and run `./lifecycle up --brief <file>` again.
 Each sample shows the discounted product subtotal, old shipping and proposed
 shipping in minor units. These estimates exclude any additional promotions,
 carrier adjustments and tax. Verify the profile, currency, policy date, base

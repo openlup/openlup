@@ -7,6 +7,10 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { env as processEnv, pid } from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { createGuardedEmailTransport, createInMemoryEmailTransport } from '@openlup/platform/communications';
+import { createCheckoutRecoveryDelivery } from '../host/checkout-recovery.ts';
+import { createStoreEmailDelivery } from '../host/email-delivery.ts';
+import { identityMail } from '../host/order-mail.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { childScope, childTestTimeoutMs } from './child-signal.ts';
 
@@ -24,7 +28,7 @@ function draft() {
     details: 'Details.', contents: '60 capsules', price, subscribable, stock: 25, netWeightG: 90 });
   return {
     format: 'openlup.brief/v1', store: { id: 'northleaf', mode: 'test_store' },
-    brand: { name: "North & Leaf's", strapline: 'Daily supplements', description: 'A small team.', supportEmail: 'help@northleaf.example',
+    brand: { name: "North &\nLeaf's", strapline: 'Daily supplements', description: 'A small team.', supportEmail: 'help@northleaf.example',
       colors: { ink: '#14231b', paper: '#fbfaf6', accent: '#1f6b45', accentInk: '#ffffff', border: '#d9ddd3' },
       hero: { image: 'hero.png', alt: 'Bottles', title: 'Feel steady', body: 'Pick a routine.' } as { image?: string; alt: string; title: string; body: string } },
     market: { country: 'US', currency: 'USD', locale: 'en', timezone: 'America/New_York' },
@@ -58,17 +62,19 @@ test('one command writes the store of a brief, repeats without a change and refu
       process.stdout.write('openlup-install-report:' + JSON.stringify({ formatVersion: 1, configuration: selectConfiguration().id, exitCode: 0, state: 'satisfied', packs: [], findings: [] }) + '\\n');
     }
   `, { mode: 0o755 });
+  cpSync(join(app, 'docker'), join(app, 'docker-stub.mjs'));
   writeFileSync(join(app, 'hero.png'), png(4));
   writeFileSync(join(app, 'other.html'), png(5));
   const io = () => existsSync(join(app, 'io')) ? readFileSync(join(app, 'io'), 'utf8') : '';
   const owned = () => Object.fromEntries(['owned', 'public/media'].flatMap(folder => readdirSync(join(app, folder), { recursive: true, withFileTypes: true })
     .filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name))).map(path => [path, createHash('sha256').update(readFileSync(path)).digest('hex')]));
-  /** What `settings show` prints of each application setting. */
-  const settings = async (cwd: string) => JSON.parse((await children.run(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e',
-    `const { createSettingsBindings } = await import('./owned/settings-host.ts'); const { entries } = createSettingsBindings({}).file;
-    process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(entries).filter(([, { descriptor }]) => descriptor).map(([key, { value, location, descriptor }]) =>
-      [key, { value, change: location.file + ' ' + location.symbol, goal: descriptor.goal, schema: descriptor.schema?.description ?? '' }]))));`],
-  { cwd })).stdout) as Record<string, { value: unknown; change: string; goal: string; schema: string }>;
+  /** Runs the real settings command of the installed platform package. */
+  const cli = [root, join(root, '../..')].map(folder => join(folder, 'node_modules/@openlup/platform/src/lifecycle/openlup.mjs')).find(file => existsSync(file))!;
+  const settings = async (cwd: string, ...args: string[]) => {
+    const { stdout, stderr } = await children.run(process.execPath, [cli, 'settings', ...args, '--app', './owned/settings-host.ts'], { cwd });
+    assert.ok(stdout, stderr);
+    return stdout;
+  };
   async function up(value: unknown, ...extra: string[]) { return upFrom('brief.json', value, ...extra); }
   async function upFrom(file: string, value: unknown, ...extra: string[]) {
     writeFileSync(join(app, file), typeof value === 'string' ? value : JSON.stringify(value));
@@ -126,7 +132,28 @@ test('one command writes the store of a brief, repeats without a change and refu
   const { ids, config, copy } = await selected();
   assert.deepEqual(ids, ['northleaf']);
   assert.equal(config.mode, 'test_store');
-  assert.equal(config.brand.name, "North & Leaf's");
+  // The shop shows both lines. A mail subject has one, or the test sender refuses the mail.
+  assert.equal(config.brand.name, "North &\nLeaf's");
+  assert.equal(config.purchase.recoveryMessage.subject.en, "Complete your North & Leaf's order");
+  for (const [mode, state] of [['test', 'accepted'], ['capture', 'captured']] as const) {
+    const sent: string[] = [], inbox = createInMemoryEmailTransport();
+    const delivery = createStoreEmailDelivery({
+      env: { OPENLUP_EMAIL_MODE: mode, OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_TEST_RECIPIENT: 'buyer@example.test', OPENLUP_EMAIL_API_KEY: 'synthetic-key' },
+      receipts: { async readReceipt() { return null; }, async recordFailed(input) { return { ...input, state: 'failed', attemptCount: 1, deliveryReference: null }; },
+        async recordAccepted(input) { return { ...input, state: 'accepted', attemptCount: 1, errorCode: null }; } },
+      createTransport: policy => createGuardedEmailTransport({ policy, providerKind: 'synthetic', send: async message => { sent.push(message.subject); return inbox.send(message); } }),
+    });
+    await createCheckoutRecoveryDelivery('http://127.0.0.1:4319', async ({ email, subject, body, orderRef }) => {
+      const result = await delivery.send({ messageKey: orderRef, templateReference: 'recovery', recipient: email, subject, body }, async () => { sent.push(subject); });
+      assert.equal(result.state, state);
+    })({ email: 'buyer@example.test', rawToken: 'synthetic', orderRef: 'order', expiresAt: '2030-01-01T00:00:00.000Z', locale: 'en',
+      context: { config, actor: { customerRef: null, operatorRef: null }, commandKey: 'test' } });
+    // Other mails name the brand only in the body.
+    const signIn = identityMail(config, delivery, join(home, mode));
+    for (const actor of ['customer', 'operator'] as const)
+      assert.equal(await signIn.send(actor, { email: 'buyer@example.test', expiresAt: '2030-01-01T00:00:00.000Z', token: 'synthetic' }), true);
+    assert.deepEqual(sent, ["Complete your North & Leaf's order", ...(mode === 'test' ? ['Sign-in code', 'Operator sign-in code'] : [])]);
+  }
   assert.deepEqual(config.market.locales, ['en']);
   assert.deepEqual(config.offer.products.map(({ sku, unitPrice, permittedPurchaseModes }) => [sku, unitPrice, permittedPurchaseModes]), [
     ['MAGNESIUM', { amountMinor: 2900, currency: 'USD' }, ['one_time', 'subscription']], ['SHAKER', { amountMinor: 1200, currency: 'USD' }, ['one_time']]]);
@@ -135,31 +162,30 @@ test('one command writes the store of a brief, repeats without a change and refu
   assert.deepEqual(readFileSync(join(app, 'public', config.media.hero)), png(4));
   assert.doesNotMatch(JSON.stringify(config), /Aster|fictional/iu);
   assert.doesNotMatch(String(copy.en.termsBody), /fictional/iu);
-  // The settings report shows stored values. In a store from a brief its guidance must give the text that the brief takes.
+  // The settings commands show stored values. In a store from a brief their guidance must give the text that the brief takes.
   // An upgrade keeps the store's own settings file, which may be older than this guidance.
   if (reads('owned/settings-host.ts', 'soleStore')) {
-    const shown = await settings(app), offer = (key: string) => shown[`offer.${key}`]!;
-    for (const [key, field, written, stored] of [['shippingMinor', 'shipping.flat', '5.00', 500], ['freeShippingFromMinor', 'shipping.freeFrom', '50.00', 5000],
-      ['subscriptionDiscountBps', 'plans.discountPercent', '10', 1000]] as const) {
-      const [group, name] = field.split('.') as [string, string];
-      assert.equal((draft() as unknown as Record<string, Record<string, unknown>>)[group]![name], written, field);
-      assert.deepEqual([offer(key).value, offer(key).change], [stored, `your store brief ${field}`]);
-      assert.ok(offer(key).goal.includes(`"${written}" is stored as ${stored}`), offer(key).goal);
-      assert.match(offer(key).schema, /^The stored value, not the text in the brief\./u);
+    for (const [key, group, name, written, stored] of [['offer.shippingMinor', 'shipping', 'flat', '5.00', 500], ['offer.freeShippingFromMinor', 'shipping', 'freeFrom', '50.00', 5000],
+      ['offer.subscriptionDiscountBps', 'plans', 'discountPercent', '10', 1000]] as const) {
+      assert.equal((draft()[group] as Record<string, unknown>)[name], written);
+      const shown = await settings(app, 'show', key);
+      assert.ok(shown.includes(`Change: your store brief ${group}.${name}\n`) && shown.includes(`"${written}" is stored as ${stored}`) && shown.includes(`"value":${stored}}`), shown);
+      assert.match(shown, /The stored value, not the text in the brief\./u);
+      // Delivery prices may change with the next `up`. The discount may not.
+      assert.equal(shown.includes('./lifecycle up --brief <file>'), group === 'shipping', shown);
+      assert.equal(shown.includes('a later change is refused'), group === 'plans', shown);
     }
-    // Delivery prices may change with the next `up`. The discount and the market may not.
-    for (const key of ['offer.shippingMinor', 'offer.freeShippingFromMinor']) assert.match(shown[key]!.goal, /\.\/lifecycle up --brief <file>/u);
-    for (const key of ['offer.subscriptionDiscountBps', 'market']) assert.match(shown[key]!.goal, /a later change is refused/u);
-    assert.deepEqual(['market', 'offer.maxUnits', 'legal.returnsDays'].map(key => shown[key]!.change),
-      ['your store brief market', 'owned/brief-store.ts offer.maxUnits', 'owned/store.config.ts legal.returnsDays']);
-    // The command takes any file name.
-    assert.doesNotMatch(JSON.stringify(shown), /brief\.json/u);
-    // A store without a brief keeps its places and texts.
-    const plain = await settings(root);
-    if (!reads('owned/brief.ts', 'hasBrief: boolean = true')) {
-      assert.equal(plain['offer.shippingMinor']!.change, 'owned/store.config.ts offer.shippingMinor');
-      assert.doesNotMatch(JSON.stringify(plain), /store brief|brief-store/u);
-    }
+    // A setting with another value than in the example store must not name a file that the store does not read for it.
+    interface Row { key: string; file: { value?: unknown; location?: { file: string; symbol: string } } }
+    const rows = async (cwd: string) => (JSON.parse(await settings(cwd, 'check', '--json')) as { rows: Row[] }).rows;
+    const example = new Map((await rows(root)).map(({ key, file }) => [key, JSON.stringify(file.value)]));
+    const misplaced = (await rows(app)).filter(({ key, file }) => file.location && JSON.stringify(file.value) !== example.get(key)
+      && !['your store brief', 'owned/brief-store.ts'].includes(file.location.file));
+    assert.deepEqual(misplaced.map(({ key, file }) => `${key}: ${file.location!.file}`), []);
+    // The command takes any file name. A store without a brief keeps its places and texts.
+    assert.doesNotMatch(await settings(app, 'list', '--json'), /brief\.json/u);
+    assert.doesNotMatch(await settings(root, 'list', '--json'), /store brief|brief-store/u);
+    assert.match(await settings(root, 'show', 'offer.shippingMinor'), /Change: owned\/store\.config\.ts offer\.shippingMinor\n/u);
   }
 
   const written = owned(), stable = draft();
@@ -185,6 +211,30 @@ test('one command writes the store of a brief, repeats without a change and refu
     assert.match(refused.stderr, new RegExp(`starter_brief_change_refused\\nObserved: The brief changes .*${field}`, 'u'), field);
     assert.deepEqual(owned(), written, field);
   }
+
+  // Equal images are one file. An image that changes after the check leaves the store as it was.
+  const shared = structuredClone(stable);
+  writeFileSync(join(app, 'same.png'), png(4));
+  writeFileSync(join(app, 'late.png'), png(6));
+  Object.assign(shared.products[0]!, { image: 'hero.png', imageAlt: 'Bottles' });
+  Object.assign(shared.products[1]!, { image: 'same.png', imageAlt: 'Bottles' });
+  assert.equal((await up(shared)).status, 0);
+  const pictures = (await selected()).config;
+  assert.deepEqual([...new Set([pictures.media.hero, ...pictures.offer.products.map(({ media }) => media)])], [config.media.hero]);
+  assert.deepEqual(readdirSync(join(app, 'public/media')).filter(name => name.startsWith('brief-')), [config.media.hero.slice('/media/'.length)]);
+  shared.products[1]!.image = 'late.png';
+  const before = owned();
+  writeFileSync(join(app, 'docker'), `#!${process.execPath}
+    import { writeFileSync } from 'node:fs';
+    import { argv } from 'node:process';
+    if (argv.includes('config')) writeFileSync('late.png', Buffer.from('${png(7).toString('base64')}', 'base64'));
+    await import('./docker-stub.mjs');`, { mode: 0o755 });
+  const swapped = await up(shared);
+  assert.equal(swapped.status, 2, swapped.stderr);
+  assert.match(swapped.stderr, /^starter_brief_image_changed\nObserved: The image late\.png is not the file that was checked\./mu);
+  assert.deepEqual(owned(), before);
+  cpSync(join(app, 'docker-stub.mjs'), join(app, 'docker'));
+  assert.equal((await up(stable)).status, 0);
 
   const next = structuredClone(stable);
   next.brand.hero = { ...next.brand.hero, image: 'other.html', title: 'A calmer day' };

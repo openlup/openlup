@@ -305,11 +305,18 @@ export type StoreBrief = {
         publicOrigin?: string | undefined;
     };
 };
-/** The result of one check, ready for `JSON.stringify`. At most 100 findings are listed; `omittedFindings` counts the rest. @experimental */
+/** One image file as the check read it. Compare the digest before you use the file, because it can change after the check. @experimental */
+export type StoreBriefImage = {
+    sha256: string;
+    bytes: number;
+    format: "jpeg" | "png" | "webp" | "avif";
+};
+/** The result of one check, ready for `JSON.stringify`. `images` has each image file once, by its path in the brief. At most 100 findings are listed; `omittedFindings` counts the rest. @experimental */
 export type StoreBriefReport = {
     formatVersion: 1;
     status: "valid";
     brief: StoreBrief;
+    images: Record<string, StoreBriefImage>;
     findings: [];
     omittedFindings: 0;
 } | {
@@ -406,7 +413,7 @@ export { evaluateBackgroundWorkPublishGate, parseBackgroundWorkVerdict, type Bac
 export { createStorefrontEslintConfig, type StorefrontEslintConfigOptions, type StorefrontEslintFlatConfigEntry, type StorefrontEslintRule, } from "./storefrontGuardrails.js";
 export { checkStoreBrief } from "./brief/check.js";
 export { storeBriefJsonSchema } from "./brief/jsonSchema.js";
-export type { StoreBrief, StoreBriefFinding, StoreBriefLocation, StoreBriefProduct, StoreBriefReport } from "./brief/contracts.js";
+export type { StoreBrief, StoreBriefFinding, StoreBriefImage, StoreBriefLocation, StoreBriefProduct, StoreBriefReport } from "./brief/contracts.js";
 ```
 ## dist/lifecycle/postgresInstallQualification.d.ts
 

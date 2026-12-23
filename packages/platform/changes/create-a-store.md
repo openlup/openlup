@@ -8,7 +8,9 @@ the packages and prints how to start the store. It ends with the panel addresses
 and, when the created release has them, the commands that create the first
 operator and show a sign-in code. When the created release can start from a
 brief, the output names that start before the example store. With `--json`,
-`recommendedStart` names the field to use, and `start` stays the start of the
-example store. `--release X.Y.Z` selects another release. If a release has no starter inputs yet, the command names the newest
+`recommendedStart` is the command to run first, and `start` stays the start of
+the example store. Each created store has its own Docker Compose project name in
+`.env`, so stores on one computer share no containers or data. `composeProject` in
+the JSON report has that name. `--release X.Y.Z` selects another release. If a release has no starter inputs yet, the command names the newest
 earlier release that has them. The package READMEs and agent guides now begin
 with this command.

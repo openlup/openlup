@@ -798,27 +798,37 @@ export function createSettingsBindings({ db, configuration }: {
       symbol: 'returns.reasons',
     },
   }, { file });
-  // A store from a brief takes these values from the brief, in the units of the brief, or from the file that builds the store.
+  // A store from a brief takes these values from the brief, in the units of the brief, or from `owned/brief-store.ts`.
   // The shown value and its schema stay those of the running store.
   if (config.soleStore) {
-    const again = 'Then run `./lifecycle up --brief <file>` again.', fixed = 'The first start fixes it, so a later change is refused.';
-    const fromBrief: Record<string, readonly [symbol: string, guidance: string]> = {
-      'offer.shippingMinor': ['shipping.flat', `In the brief, write an amount in ${config.market.currency} as text: "5.00" is stored as 500, and "500" would charge 500.00. ${again}`],
-      'offer.freeShippingFromMinor': ['shipping.freeFrom', `In the brief, write an amount in ${config.market.currency} as text: "50.00" is stored as 5000. Without this field no order has free delivery, and the value is 2147483647. ${again}`],
-      'offer.subscriptionDiscountBps': ['plans.discountPercent', `In the brief, write a percentage as text: "10" is stored as 1000. ${fixed}`],
-      market: ['market', `The brief has it. ${fixed}`],
+    const brief = 'your store brief', store = 'owned/brief-store.ts', { currency } = config.market;
+    const again = 'Then run `./lifecycle up --brief <file>` again.', fixed = 'The first start fixes it, and a later change is refused.';
+    const places: Record<string, readonly [file: string, symbol: string, guidance?: string]> = {
+      'offer.shippingMinor': [brief, 'shipping.flat', `In the brief, write an amount in ${currency} as text: "5.00" is stored as 500, and "500" would charge 500.00. ${again}`],
+      'offer.freeShippingFromMinor': [brief, 'shipping.freeFrom', `In the brief, write an amount in ${currency} as text: "50.00" is stored as 5000. Leave the field out when delivery is never free. ${again}`],
+      'offer.subscriptionDiscountBps': [brief, 'plans.discountPercent', `In the brief, write a percentage as text: "10" is stored as 1000. ${fixed}`],
+      'subscriptionOffers.deliveryCycles': [brief, 'plans', `In the brief, \`cadencesDays\` and \`defaultCadenceDays\` are numbers of days. ${fixed} The unit and line limits are in ${store}.`],
+      'quote.acquisition.graduationCadenceDays': [brief, 'plans.defaultCadenceDays', `In the brief, it is a number of days. ${fixed}`],
+      market: [brief, 'market', fixed],
+      'market.localePolicy': [brief, 'market.locale', 'A store from a brief has English only.'],
+      'subscriptions.rescheduleTimeZone': [brief, 'market.timezone'],
+      'offer.minUnits': [store, 'offer.minUnits'],
+      'offer.maxUnits': [store, 'offer.maxUnits'],
+      'offer.subscriptionRoundingQuantumMinor': [store, 'offer.subscriptionRoundingQuantumMinor'],
+      'purchase.contact': [store, 'purchase.contact'],
+      'subscriptionEditing.sizedPreferences': [store, 'subscriptionEditing.sized'],
+      subscription_minimum_base_units: [store, 'minimumBaseUnits'],
+      subscription_sized_intro_phase: [store, 'subscriptionEditing.sized'],
     };
-    for (const [key, [symbol, guidance]] of Object.entries(fromBrief)) {
-      const { value, descriptor } = entries[key]!;
-      entries[key] = { value, location: { file: 'your store brief', symbol }, descriptor: { ...descriptor!, goal: `${descriptor!.goal} ${guidance}`,
-        schema: descriptor!.schema!.describe(`The stored value, not the text in the brief. ${descriptor!.schema!.description}`) } };
+    for (const [key, [file, symbol, guidance]] of Object.entries(places)) {
+      const entry = entries[key] ?? installed.entries[key];
+      if (!entry) continue;
+      entry.location = { file, symbol };
+      if (!guidance || !entry.descriptor) continue;
+      const { goal, schema } = entry.descriptor;
+      entry.descriptor = { ...entry.descriptor, goal: `${goal} ${guidance}`,
+        ...(schema ? { schema: schema.describe(`The stored value, not the text in the brief. ${schema.description}`) } : {}) };
     }
-    for (const [key, symbol] of Object.entries({ 'offer.minUnits': 'offer.minUnits', 'offer.maxUnits': 'offer.maxUnits',
-      'offer.subscriptionRoundingQuantumMinor': 'offer.subscriptionRoundingQuantumMinor', 'subscriptionOffers.deliveryCycles': 'subscriptionOffers',
-      'purchase.contact': 'purchase.contact', 'subscriptionEditing.sizedPreferences': 'subscriptionEditing.sized',
-      'quote.acquisition.graduationCadenceDays': 'quote.acquisition' })) entries[key]!.location = { file: 'owned/brief-store.ts', symbol };
-    const timeZone = installed.entries['subscriptions.rescheduleTimeZone'];
-    if (timeZone) timeZone.location = { file: 'your store brief', symbol: 'market.timezone' };
   }
   return {
     stockSourceKey: `starter-demo:${config.id}`,

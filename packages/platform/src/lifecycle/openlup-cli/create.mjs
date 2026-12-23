@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -89,6 +90,8 @@ export async function runCreate(args, { emit, refuse, renderFinding, cliFinding,
     return fail(`${target} is not an empty directory.`, "create never writes over existing files.", "Name a new or empty directory.");
   }
 
+  // The random part keeps a store apart from another directory of this name and from the data of a removed store.
+  const composeProject = [...(basename(target).toLowerCase().slice(0, 30).match(/[a-z0-9]+/gu) ?? ["store"]), randomBytes(4).toString("hex")].join("-");
   const progress = text => process.stderr.write(`${text}\n`);
   const work = await fs.mkdtemp(join(tmpdir(), "openlup-create-"));
   try {
@@ -111,6 +114,8 @@ export async function runCreate(args, { emit, refuse, renderFinding, cliFinding,
     await run(process.execPath, [join(work, `openlup-${commit}`, "examples/neutral-store/extract.mjs"), target,
       "--mode", "released", "--set-version", release, "--source-revision", commit,
       "--manifest", manifest, "--lockfile", lockfile], work);
+    // Compose and every lifecycle command read this file, so the store keeps its own containers and data after each stop.
+    await fs.writeFile(join(target, ".env"), `COMPOSE_PROJECT_NAME=${composeProject}\n`);
     progress("Installing the packages from the release lockfile.");
     await run("npm", ["ci"], target);
   } catch (error) {
@@ -121,18 +126,19 @@ export async function runCreate(args, { emit, refuse, renderFinding, cliFinding,
     await fs.rm(work, { recursive: true, force: true });
   }
 
-  const start = `cd ${shellWord(directory)} && ./lifecycle up`;
+  // The command names the project too, because a name that the shell exports for another store wins over the file.
+  const start = `cd ${shellWord(directory)} && COMPOSE_PROJECT_NAME=${composeProject} ./lifecycle up`;
   const origin = "http://127.0.0.1:4319";
   // An older release creates its administrator through the guide, not through a lifecycle command.
   const operatorCommands = await fs.access(join(target, "installation/operator-roster.ts")).then(() => true, () => false);
   const operator = operatorCommands
     ? { create: "./lifecycle operator <e-mail>", signInCode: "./lifecycle sign-in-code <e-mail>" } : undefined;
-  // An older release has no start from a brief. `start` keeps its meaning for existing callers, so the report names the recommended field.
+  // An older release has no start from a brief. `start` keeps its meaning for existing callers, so `recommendedStart` has the command to run.
   const fromBrief = await fs.access(join(target, "installation/brief.ts")).then(() => true, () => false);
   const brief = fromBrief ? { start: `${start} --brief brief.json`,
     guide: "node_modules/@openlup/core/docs/guide/start/store-from-a-brief.md" } : undefined;
   const addresses = { shop: `${origin}/`, customer: `${origin}/account`, operator: `${origin}/admin` };
-  emit({ command: "create", state: "complete", exitCode: 0, release, directory: target, ...(brief && { recommendedStart: "brief", brief }), start, addresses, ...(operator && { operator }) }, [
+  emit({ command: "create", state: "complete", exitCode: 0, release, directory: target, recommendedStart: brief?.start ?? start, ...(brief && { brief }), start, composeProject, addresses, ...(operator && { operator }) }, [
     `Created an OpenLup ${release} store in ${target}.`,
     ...brief ? [
       "Start it with one of these commands (needs Docker):",
@@ -145,7 +151,8 @@ export async function runCreate(args, { emit, refuse, renderFinding, cliFinding,
     `Shop: ${addresses.shop}`,
     `Customer panel: ${addresses.customer}`,
     `Operator panel: ${addresses.operator}`,
-    "If port 4319 is taken, set OPENLUP_STARTER_PORT to a free port before you start.",
+    `Its containers and data belong to the Docker Compose project ${composeProject}. The file .env in its directory keeps that name.`,
+    "If port 4319 is taken, for example by another store, set OPENLUP_STARTER_PORT to a free port before each start.",
     ...operator ? [
       "While the store runs, in its directory:",
       `  ${operator.create} creates the first operator.`,
