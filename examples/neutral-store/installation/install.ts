@@ -637,6 +637,20 @@ export async function installDemonstrationAlignment(config: StoreConfig, created
 }
 
 /** Local demo only. Socket access is the install capability; the application never mounts it. */
+type CreateRunner = typeof import('@openlup/platform/migrations').createPlatformPostgresMigrationRunner;
+const demonstrationRunner = (createRunner: CreateRunner, database: string) => createRunner({
+  connectionString: `postgresql://starter_install@localhost/${database}?host=/var/run/postgresql`,
+}, { installation: { generation: 'qualified-v2', roleMode: 'installer-managed', migrationLogin: 'starter_install',
+  bootstrapLogin: 'postgres', runtimeLogin: 'starter_runtime', restoreLogin: 'starter_restore' } });
+
+/** Upgrade and check a loaded backup before the store uses it. */
+export async function checkRestoredDatabase(): Promise<void> {
+  const { createPlatformPostgresMigrationRunner } = await import('@openlup/platform/migrations');
+  const runner = demonstrationRunner(createPlatformPostgresMigrationRunner, 'neutral_store_incoming');
+  await runner.apply();
+  if ((await runner.status()).pending.length) throw new Error('starter_installation_incomplete');
+}
+
 export async function bootstrapDemonstration(config: StoreConfig, progress: NodeJS.WritableStream = process.stdout): Promise<DemonstrationInstallation> {
   const runtimePassword = runtimeMounted() ? mountedRuntimeLine().slice(0, -1) : undefined;
   const migrations = await import('@openlup/platform/migrations');
@@ -672,11 +686,7 @@ export async function bootstrapDemonstration(config: StoreConfig, progress: Node
       // This branch is reachable only after THIS invocation successfully created the database.
       await bootstrap.query("COMMENT ON DATABASE neutral_store IS 'openlup-neutral-store-demo-v1'");
     }
-    const runner = createRunner({
-      connectionString: 'postgresql://starter_install@localhost/neutral_store?host=/var/run/postgresql',
-    }, { installation: { generation: 'qualified-v2', roleMode: 'installer-managed',
-      migrationLogin: installRole, bootstrapLogin: 'postgres', runtimeLogin: runtimeRole,
-      restoreLogin: 'starter_restore' } });
+    const runner = demonstrationRunner(createRunner, database);
     const applied = await runner.apply();
     const status = await runner.status();
     if (status.pending.length) throw new Error('starter_installation_incomplete');

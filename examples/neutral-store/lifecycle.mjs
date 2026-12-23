@@ -715,6 +715,37 @@ if (command === 'refusals') {
     process.stderr.write(`${code}\nFix: ${fix}\n`);
     process.exitCode = 2;
   } finally { await unlock?.(); }
+} else if (command === 'backup' || command === 'restore') {
+  // Loaded on demand, so that every other command starts without it.
+  const commands = await import('./lifecycle-backup.mjs');
+  try {
+    await commands[command](args, { root, admitProjectState, lockProjectOperation, recordedProject, recordProject, composeOutput,
+      async assertConfiguration(id) {
+        const owner = await import('./owned/store.config.ts');
+        if (owner.configurations && !Object.hasOwn(owner.configurations, id)) throw starterDiagnostic('starter_configuration_unknown');
+        owner.selectConfiguration(id);
+      } });
+  } catch (error) {
+    const finding = commandRefusal(error, '/' + command);
+    process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
+    process.exitCode = 2;
+  }
+} else if (command === 'restore-prepare' || command === 'restore-check') {
+  // Internal one-shot Compose entries of `restore`.
+  Reflect.set(globalThis, Symbol.for('openlup.neutral-store.install-entry'), true);
+  try {
+    const installation = await import('./installation/install.ts');
+    if (command === 'restore-check') await installation.checkRestoredDatabase();
+    else {
+      const { selectConfiguration } = await import('./owned/store.config.ts');
+      await (await installation.bootstrapDemonstration(selectConfiguration(lifecycleOptions(args)), process.stderr)).close();
+    }
+  } catch (error) {
+    process.stderr.write(installationReport(installationFailure(error)));
+    if (!installationFinding(error) && error instanceof Error) process.stderr.write(error.message.slice(0, installationHintLimit) + '\n');
+    process.exitCode = 2;
+  }
+  process.exit(process.exitCode ?? 0);
 } else if (command === 'verify') {
   const binary = resolve(root, 'node_modules/.bin/openlup');
   try { await access(binary); }
@@ -754,7 +785,7 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else {
-  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
+  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | backup [--stop] | restore <file> [--from <store>] | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
   process.exitCode = 2;
 }
 

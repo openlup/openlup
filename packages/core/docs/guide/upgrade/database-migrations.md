@@ -739,10 +739,51 @@ Use this table to choose the logins:
 | `qualified-v2` | `migrationLogin` | `migrationLogin`, which is a superuser, or another superuser |
 | `qualified-admin` | `migrationLogin` | A superuser. `migrationLogin` cannot restore objects of other owners |
 
-The local starter has no ready backup and restore commands yet. Its database
-admits `starter_install` only to `neutral_store` and `postgres` only to the
-`postgres` database, so one login cannot run every step. It also refuses a
-`neutral_store` without the database comment `openlup-neutral-store-demo-v1`.
+For the local starter, use its own commands below instead of these steps.
+
+### Back up and restore the starter
+
+Run both commands in the store's directory. They work only on the store that
+`./lifecycle up` started there, and name it before they do anything.
+
+```sh
+./lifecycle backup
+```
+
+The shop keeps running. The command writes one new file to `.context/backups`,
+reads it back and prints its path. It never replaces an earlier file. The file
+holds the database and the catalogue builds, with the store name, configuration,
+OpenLup version and time. **It contains customer data.** Only your user account
+can read it. Copy it to a safe place outside this computer. Nothing is uploaded.
+
+```sh
+./lifecycle restore <file>
+```
+
+The command loads the backup beside the current database and checks it. Only
+then does it stop the shop, exchange the databases and start the store again
+with the backup's own configuration. If anything fails before the exchange, the
+store keeps its current database. Restore only files that you made yourself.
+
+A restore takes the store back to the time of the backup. Later orders are no
+longer in the shop. The previous database stays on the server under a dated
+name, such as `neutral_store_before_20270110_091500`. It also contains customer
+data and takes disk space, and the starter has no command that puts it back or
+removes it. To be able to return, run `./lifecycle backup` before the restore.
+Compare later payments and messages with your providers before you accept sales.
+
+To move a store to another server:
+
+1. Run `./lifecycle backup --stop`. The shop stops, so no later order is missed.
+2. Copy the store directory without `.context` to the new server. Copy the
+   backup file too, but keep it outside the store directory.
+3. There, run `./lifecycle restore <file>`. If you use another
+   `COMPOSE_PROJECT_NAME`, set it and add `--from <store>` with the old name.
+   Set `OPENLUP_STARTER_PORT` for a port other than 4319.
+
+The restore refuses a backup of another store unless `--from` names it. It also
+refuses a backup from a newer OpenLup version. The commands do not support your
+own external database. Follow the general steps above for that.
 
 ### Restore with 1.17.1 or earlier
 

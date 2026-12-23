@@ -2478,6 +2478,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/lifecycle-backup.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/lifecycle-refusals.mjs",
       "class": "public-output"
     },

@@ -1380,6 +1380,7 @@ async function witnessFreshDatabase(app: string, scratch: string, env: NodeJS.Pr
     assert.deepEqual(rules.split('\n'), [
       'local|{postgres}|{postgres}|||trust||',
       'local|{neutral_store}|{starter_install}|||trust||',
+      'local|{neutral_store_incoming}|{starter_install}|||trust||',
       'local|{all}|{all}|||reject||',
       'host|{neutral_store}|{openlup_catalog_publication}|all||scram-sha-256||',
       'host|{neutral_store}|{starter_runtime}|all||scram-sha-256||',
