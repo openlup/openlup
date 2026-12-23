@@ -20,12 +20,15 @@ export function otherStores(config: StoreConfig): string[] {
     ? Object.keys(configurations).filter(id => id !== config.id).map(stockSource) : [];
 }
 
-/** One short question. A database that another demo never used needs no other. Its stock can be gone while its sales stay. */
+const admittedBy = (order: string) => `${order}.metadata#>>'{catalogAdmissionSubmit,ownerNamespace}'`;
+
+/** One question. A database that another demo never used needs no other. Its stock can be gone while its sales stay. */
 async function usedBy(db: Reader, others: readonly string[]): Promise<boolean> {
   return others.length > 0 && (await db.query(
     `SELECT EXISTS (SELECT 1 FROM public.fulfillment_stock_current WHERE source_key=ANY($1::text[]))
       OR EXISTS (SELECT 1 FROM public.subscription_renewal_terms WHERE stock_source_key=ANY($1::text[]))
-      OR EXISTS (SELECT 1 FROM public.fulfillment_inventory_reservations WHERE source_key=ANY($1::text[])) AS used`, [others])).rows[0]?.used === true;
+      OR EXISTS (SELECT 1 FROM public.fulfillment_inventory_reservations WHERE source_key=ANY($1::text[]))
+      OR EXISTS (SELECT 1 FROM public.commerce_orders WHERE ${admittedBy('commerce_orders')}=ANY($1::text[])) AS used`, [others])).rows[0]?.used === true;
 }
 
 /** Another demo that was installed in this database, when this one never was. */
@@ -38,7 +41,7 @@ export async function otherInstalledStore(db: Reader, config: StoreConfig): Prom
   return found.length && !found.includes(stockSource(config.id)) ? found[0]!.slice(stockSource('').length) : undefined;
 }
 
-const purchaseOwner = (order: string) => `coalesce(${order}.metadata#>>'{catalogAdmissionSubmit,ownerNamespace}',
+const purchaseOwner = (order: string) => `coalesce(${admittedBy(order)},
   (SELECT min(f.source_key) FROM public.fulfillment_inventory_reservations f WHERE f.purchase_order_id=${order}.id))`;
 /** SQL for the stock source of the store that sold a subscription. Before its renewal terms exist, its first order names the store. */
 const subscriptionOwner = (id: string) => `coalesce(
@@ -106,8 +109,10 @@ export function ownOrderMail(pool: Pool, store: OutboxStore, config: StoreConfig
     let broken: Error | undefined, rows: Awaited<ReturnType<OutboxStore['claimBatch']>>;
     try {
       await db.query('BEGIN');
+      // One such claim at a time. A row that another one still held could be free again before the claim below.
+      await db.query("SELECT pg_advisory_xact_lock(hashtextextended('starter-order-mail',0))");
       await db.query(`SELECT e.id ${foreignMail} AND e.event_type=ANY($1::text[]) AND e.status IN ('pending','failed','processing')
-        FOR UPDATE OF e SKIP LOCKED`, [input.eventTypes, others]);
+        ORDER BY e.id FOR UPDATE OF e`, [input.eventTypes, others]);
       rows = await store.claimBatch(input);
     } finally {
       await db.query('ROLLBACK').catch((error: Error) => { broken = error; });

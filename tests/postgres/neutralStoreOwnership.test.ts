@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { PassThrough } from 'node:stream';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { env } from 'node:process';
@@ -19,7 +20,7 @@ import { runCheckoutRecovery } from '../../examples/neutral-store/host/paid-mail
 import type { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
 import { runScheduledCare, runScheduledRenewal } from '../../examples/neutral-store/host/scheduled-renewal.ts';
 import { postPendingSales } from '../../examples/neutral-store/host/tax-transactions.ts';
-import { storeWorkerJobs } from '../../examples/neutral-store/host/worker.ts';
+import { runWorker, storeWorkerJobs } from '../../examples/neutral-store/host/worker.ts';
 import { installationFinding } from '../../examples/neutral-store/installation/refusals.ts';
 import { createOriginPolicy } from '../../examples/neutral-store/host/origin-policy.ts';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
@@ -28,7 +29,7 @@ import { closePostgres, postgresTeardownTimeoutMs, runPostgresContainer, waitFor
   type PostgresContainer } from '../helpers/postgresContainer.js';
 
 // The installer reaches its database through a fixed local socket. Send that to the container, and stop it at the migrations.
-const socket = vi.hoisted(() => ({ url: '', stop: false }));
+const socket = vi.hoisted(() => ({ url: '', stop: false, migrated: null as null | (() => Promise<unknown>) }));
 vi.mock('pg', async original => {
   const pg = await original<typeof import('pg')>();
   class Client extends pg.default.Client {
@@ -41,7 +42,8 @@ vi.mock('pg', async original => {
 vi.mock('@openlup/platform/migrations', async original => {
   const real = await original<typeof import('@openlup/platform/migrations')>();
   return { ...real, createPlatformPostgresMigrationRunner: (...input: Parameters<typeof real.createPlatformPostgresMigrationRunner>) => socket.stop
-    ? { apply: async () => { throw new Error('reached_the_migrations'); } } as never : real.createPlatformPostgresMigrationRunner(...input) };
+    ? { apply: async () => { if (!socket.migrated) throw new Error('reached_the_migrations'); await socket.migrated(); return { applied: [] }; },
+      status: async () => ({ pending: [], applied: [] }) } as never : real.createPlatformPostgresMigrationRunner(...input) };
 });
 
 type Id = 'supplements' | 'coffee';
@@ -91,12 +93,12 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
     return { orderRef: String(created.orderRef), subscriptionId: String(subscription?.id) };
   }
   /** `./lifecycle up` for one demo, until it would change the database. */
-  async function up(id: Id): Promise<{ code?: string; message: string; fix?: string }> {
-    socket.stop = true;
-    try { await bootstrapDemonstration(own[id]); } catch (error) {
+  async function up(id: Id, migrated: typeof socket.migrated = null, progress = new PassThrough()): Promise<{ code?: string; message: string; fix?: string }> {
+    socket.stop = true; socket.migrated = migrated;
+    try { await bootstrapDemonstration(own[id], progress); } catch (error) {
       const { code, fix } = installationFinding(error) ?? {};
       return { ...(code ? { code, fix } : {}), message: (error as Error).message };
-    } finally { socket.stop = false; }
+    } finally { socket.stop = false; socket.migrated = null; }
     throw new Error('installer_must_stop');
   }
   const renewal = (id: Id, options = {}) => runScheduledRenewal(runtimeUrl, own[id], { publicOrigin, capture, ...options });
@@ -196,6 +198,21 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
     expect(await theirs.claimBatch(paid)).toEqual([]);
     expect(await event(orderRef)).toEqual({ status: 'pending', attempts: 6 });
   }));
+  it('one at its last attempt that another claim lets go of is not discarded', cancelled(async () => {
+    const { orderRef } = orders[0]!, store = createPostgresOutboxStore(runtime), rival = await owner.connect();
+    await owner.query("UPDATE public.outbox_events SET status='pending',processed_at=NULL,attempts=6,available_at=now()-interval '1 second' WHERE aggregate_id=$1 AND event_type='commerce.order.paid.email'", [orderRef]);
+    let held = true;
+    const release = async () => { if (held) { held = false; await rival.query('ROLLBACK'); } };
+    try {
+      await rival.query('BEGIN');
+      await rival.query("SELECT id FROM public.outbox_events WHERE aggregate_id=$1 FOR UPDATE", [orderRef]);
+      setTimeout(() => void release(), 300);
+      // The other claim ends between the lock and the claim of this one.
+      const theirs = ownOrderMail(runtime, { ...store, async claimBatch(input) { await release(); return store.claimBatch(input); } }, own[other]);
+      expect(await theirs.claimBatch(paid)).toEqual([]);
+      expect(await event(orderRef)).toEqual({ status: 'pending', attempts: 6 });
+    } finally { await release(); rival.release(); }
+  }));
   it('one that is written during the claim goes back unsent with its attempt', cancelled(async () => {
     const { orderRef } = orders[0]!, store = createPostgresOutboxStore(runtime);
     const { rows: [row] } = await owner.query("DELETE FROM public.outbox_events WHERE aggregate_id=$1 AND event_type='commerce.order.paid.email' RETURNING *", [orderRef]);
@@ -251,6 +268,11 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
       expect(await admitStoreJobs(db, own[other], 'recurring')).toMatchObject({ admitted: false, code: refusedCode });
       await db.query('DELETE FROM public.subscription_renewal_terms');
       expect(await admitStoreJobs(db, own[other], 'recurring')).toMatchObject({ admitted: false, code: refusedCode });
+      // A first order names its store also without a reservation.
+      await db.query("UPDATE public.commerce_orders SET metadata=jsonb_set(metadata,'{catalogAdmissionSubmit,ownerNamespace}',to_jsonb($2::text)) WHERE id=$1",
+        [unattached.orderRef, `starter-demo:${seller}`]);
+      await db.query('DELETE FROM public.fulfillment_inventory_reservations');
+      expect(await admitStoreJobs(db, own[other], 'recurring')).toMatchObject({ admitted: false, code: refusedCode });
     } finally { await db.query('ROLLBACK'); db.release(); }
   });
   it('two installers work one after the other, and the second one sees the first', async () => {
@@ -272,6 +294,17 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
       for (const db of [first, second, empty]) { await db.query('SELECT pg_advisory_unlock_all()'); db.release(); }
     }
   });
+  it('an installer that finds the products of the first one after the migrations sets nothing up', async () => {
+    const stock = async (from: string, to: string) => owner.query('UPDATE public.fulfillment_stock_current SET source_key=$2 WHERE source_key=$1', [from, to]);
+    const all = `starter-demo:${other}`, away = 'fixture:away', progress = new PassThrough();
+    const password = async () => (await owner.query("SELECT rolname,rolpassword FROM pg_authid ORDER BY 1")).rows, before = await password();
+    try {
+      await stock(all, away); await stock(`starter-demo:${seller}`, 'fixture:later');
+      expect(await up(other, () => stock('fixture:later', `starter-demo:${seller}`), progress)).toMatchObject({ code: 'starter_other_store_installed' });
+      expect(progress.read()).toBeNull();
+      expect(await password()).toEqual(before);
+    } finally { await stock('fixture:later', `starter-demo:${seller}`); await stock(away, all); }
+  });
   it('active subscriptions of both demos stop both, and cancelling those of one starts the other again', async () => {
     const db = await owner.connect();
     try {
@@ -291,7 +324,11 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
   });
   it('each job of the other worker ends as refused, not as failed', async () => {
     const before = await facts();
-    for (const job of storeWorkerJobs(runtimeUrl, own[other], publicOrigin)) expect(await job.run()).toMatchObject({ kind: 'refused', code: refusedCode });
+    const jobs = storeWorkerJobs(runtimeUrl, own[other], publicOrigin), stop = new AbortController(), said: string[] = [];
+    await runWorker({ connectionString: runtimeUrl, configuration: other, jobs, signal: stop.signal, ready() {}, lost() { throw new Error('fixture_lock_lost'); },
+      print(line) { if (said.push(line) === jobs.length) stop.abort(); } });
+    expect(said.map(line => JSON.parse(line)).sort((a, b) => a.job.localeCompare(b.job))).toEqual(['care', 'checkout-recovery', 'renewal'].map(job => ({ job, state: 'ended',
+      code: refusedCode, observed: expect.stringContaining(`\`${seller}\` (2)`), fix: expect.stringContaining(`--configuration ${seller}`) })));
     expect(await facts()).toEqual(before);
   });
   it('a grouped purchase names its store through its group, and a sale without evidence counts as own', async () => {

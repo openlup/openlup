@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { getSystemErrorMap } from 'node:util';
 import pg from 'pg';
 import type { StoreConfig } from '../shared/config.ts';
-import { starterDiagnosticCode } from '../shared/refusals.ts';
+import { otherStoreCode, starterDiagnosticCode } from '../shared/refusals.ts';
 import { workerLock, type WorkerStart } from './background-work.ts';
 
 /** `run` is one pass of an existing command. It returns the result of that command. */
@@ -20,9 +20,11 @@ export interface WorkerJob {
  * the configuration text that can follow it. */
 async function pass({ name: job, run }: WorkerJob): Promise<string> {
   try {
-    const result: { kind?: unknown; code?: unknown; enqueued?: { reason?: unknown } } = await run();
+    const result: { kind?: unknown; code?: unknown; observed?: unknown; fix?: unknown; enqueued?: { reason?: unknown } } = await run();
     const code = result.kind === 'refused' ? result.code : result.enqueued?.reason;
-    return JSON.stringify({ job, state: 'ended', code });
+    // The starter wrote this text itself: the name of the other demo, a count and the way out.
+    const { observed, fix } = code === otherStoreCode ? result : {};
+    return JSON.stringify({ job, state: 'ended', code, observed, fix });
   } catch (error) {
     return JSON.stringify({ job, state: 'failed', code: starterDiagnosticCode(error)?.split(':')[0] ?? 'starter_worker_job_failed' });
   }

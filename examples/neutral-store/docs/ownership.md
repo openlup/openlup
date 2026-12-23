@@ -539,9 +539,12 @@ the subscriptions of one demo, with the host started for it, or leave this datab
 and start in a fresh directory. Keep the other configuration in `owned/store.config.ts`. Without it,
 its orders count as those of the running store. A finished history does not stop
 the jobs. Order mail and tax posting of the other demo wait for its own worker.
+In such a database the mail claim needs a pool of at least two connections, and
+stops with `starter_mail_pool_too_small` otherwise. The starter's pools have more.
 Some limits stay when the other demo has no active or paused subscription. The
-checkout recovery of the running store can close its unpaid orders, and plans
-their reminders with its own schedule and mail profile. A payment notice of a
+checkout recovery, the host's timer or the panel of the running store can close
+its unpaid orders. The recovery plans their reminders with the running store's
+schedule and mail profile. A payment notice of a
 cancelled subscription can use up its attempts. A skipped notice counts against
 the size of a pass. The win-back plan is made by whichever store runs first, with
 the consent known then. Support cases and messages to your staff can come from
@@ -589,7 +592,8 @@ background work: {"job":"checkout-recovery","state":"failed","code":"starter_wor
 
 - `ended` says only that the pass ended. It does not mean that all mail was sent or
   every renewal was paid. The code is the command's own reason for doing less, for
-  example `disabled`, `busy`, `lease_active` or `inactive_driver`.
+  example `disabled`, `busy`, `lease_active` or `inactive_driver`. With
+  `starter_other_store_active` the line also names the other demo and the way out.
 - `failed` means that the pass stopped on an error or that the command reported a
   failure as a whole. The code is a diagnostic code of
   the starter, or `starter_worker_job_failed` for every other error.

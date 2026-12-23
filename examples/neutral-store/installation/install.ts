@@ -720,7 +720,8 @@ export async function bootstrapDemonstration(config: StoreConfig, progress: Node
   const installRole = 'starter_install';
   const runtimeRole = 'starter_runtime';
   const bootstrap = new pg.Client({ host: socket, database: 'postgres', user: 'postgres' });
-  await withInstallationCleanup(async () => {
+  const connection = new pg.Client({ host: socket, database, user: installRole });
+  const prepare = () => withInstallationCleanup(async () => {
     await bootstrap.connect();
     // Serialize database creation and marker admission across concurrent startup invocations.
     await bootstrap.query("SELECT pg_advisory_lock(hashtext('neutral-store-bootstrap'))");
@@ -754,6 +755,9 @@ export async function bootstrapDemonstration(config: StoreConfig, progress: Node
     const applied = await runner.apply();
     const status = await runner.status();
     if (status.pending.length) throw new Error('starter_installation_incomplete');
+    // From here to the end of the seed, so that the next installer finds the products of this one.
+    await connection.connect();
+    await admitInstallation(connection, config);
     await installDemonstrationAlignment(config, existing.rows.length === 0,
       () => new pg.Client({ host: socket, database, user: installRole }), progress);
     await installManualFulfillmentPort(config, () => new pg.Client({ host: socket, database, user: installRole }), progress);
@@ -764,11 +768,8 @@ export async function bootstrapDemonstration(config: StoreConfig, progress: Node
       resolve(appDir, '.context/catalogue-builds/.publication-password'));
     progress.write(JSON.stringify({ migrations: status.applied.length, newlyApplied: applied.applied.length }) + '\n');
   }, () => bootstrap.end());
-  const connection = new pg.Client({ host: socket, database, user: installRole });
   try {
-    await connection.connect();
-    // Another installer can have stored its products since the first check.
-    await admitInstallation(connection, config);
+    await prepare();
     const { createPostgresFulfillmentStockSyncPort } = await import('@openlup/platform/fulfillment');
     const stock = createPostgresFulfillmentStockSyncPort(connection, { sourceKey: `starter-demo:${config.id}`, readLocalInventoryStock: async () => [] });
     return { connection, stock, installRole, runtimeRole, close: () => connection.end() };
