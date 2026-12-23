@@ -13,6 +13,7 @@ happens.
 Migration: Apply `20261219231824_alignment_missing_parcel_exit.sql`. It replaces
 two functions, lets the service role call
 `subscription_delivery_alignment_resolve_case` and changes no stored row. The
-modes `off` and `shadow` are not affected. A release counts for the unsent order
+modes `off` and `shadow` open no new hold. An open hold keeps the mode it was
+opened in. A release counts for the unsent order
 until a later order is paid, so it also admits a renewal whose date moved. A hold
 whose parcel was delivered before this migration needs an operator's release.

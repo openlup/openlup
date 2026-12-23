@@ -593,9 +593,10 @@ arrival plus the cadence, never earlier, and `protect` keeps the date. Open
 dunning or an existing later cycle still needs an operator. When the order can
 never be sent, an operator calls `subscription_delivery_alignment_resolve_case`
 with the case, a resolution and a note as the service role. The release admits
-renewals until a later order is paid or a parcel is created for this one. It
-does not move the date, also when the order is sent after all. It refuses while
-an active subscription has an undelivered parcel.
+renewals until a later order is paid or a parcel is created for this one. The
+release itself does not move the date. If a due renewal waits for that parcel
+again, its arrival can. A release is refused while an active subscription has an
+undelivered parcel.
 
 ## Native payment truth and review
 
