@@ -60,13 +60,14 @@ export function createPageInteraction(input: {
     record({ kind: "offers", step, state: state.observed, stateVisible: proof?.stateVisible ?? null, offers });
   };
 
-  const perform = async (name: string, step: number): Promise<boolean> => {
+  const perform = async (name: string, step: number, before?: () => Promise<boolean>): Promise<boolean> => {
     const { observed, target } = resolve("action", name);
     const found = await lookup(step, observed, target, timeoutMs);
     if (found?.visible !== true) {
       if (found === null && checksAnchors(step)) await sampleAnchors(step, "diagnostic");
       return false;
     }
+    if (before !== undefined && !await before()) return false;
     const event = { kind: "perform", step, target: observed, repeat: false } as const;
     record({ ...event, status: "pending", value: null });
     let value: boolean;
@@ -172,11 +173,16 @@ export function createPageInteraction(input: {
     pageOperation("navigate");
     await page.navigate(entryPath);
     if (scenario.budget.creates === 0) return true;
+    let beforeCheckout: (() => Promise<boolean>) | undefined;
     if (typeof buyer.terms_accepted === "boolean") {
-      const preConsent = await fillField(step, "terms_accepted", buyer.terms_accepted, "best_effort");
-      if (preConsent !== "filled" && preConsent !== "skipped") return false;
+      const accepted = buyer.terms_accepted;
+      const consent = () => fillField(step, "terms_accepted", accepted, "best_effort");
+      const first = await consent();
+      if (first !== "filled" && first !== "skipped") return false;
+      // A late quote can bring the consent and the checkout action together, after the short wait for the consent.
+      if (first === "skipped") beforeCheckout = async () => ["filled", "skipped"].includes(await consent());
     }
-    return await perform("proceed_to_checkout", step) && await fillDetails(step, edit);
+    return await perform("proceed_to_checkout", step, beforeCheckout) && await fillDetails(step, edit);
   };
 
   return { checkOffers, perform, performTwice, fillDetails, defaultArrange, expectedState, sampleAnchors };

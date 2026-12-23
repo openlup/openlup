@@ -2,7 +2,9 @@ import type { PackageEditMoney } from '@openlup/platform/subscriptions/contracts
 import type { PageContext } from '../context.ts';
 import { act, uncertainAction, browserIdentifierUnavailable, createBrowserIdentifier } from '../api.ts';
 import { el, button } from '../dom.ts';
+import { dateText, price } from '../buyer-view.ts';
 import { isRecord } from '../../shared/offer.ts';
+import { localTime } from '../../shared/locales.ts';
 import type { EditorSubscription } from '../../shared/subscription-edit.ts';
 import type { readAccountData } from '../../shared/account-client.ts';
 import { isPolish } from '../../shared/routes.ts';
@@ -70,7 +72,7 @@ export function control(label: string,run: () => void | Promise<void>,disabled =
   const node = button(label,run); node.disabled = disabled; return node;
 }
 export function date(context: PageContext,value: string | null): string {
-  return value && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat(context.locale,{ timeZone: context.config.market.timezone,dateStyle: 'long' }).format(new Date(value)) : '—';
+  return value?.trim() ? localTime(value,context.locale,{ timeZone: context.config.market.timezone,dateStyle: 'long' }) : '—';
 }
 export function appendBundleTaxNotice(context: Pick<PageContext, 'config' | 'locale'>, parent: HTMLElement) {
   if (context.config.purchase.taxBasis === 'tax_exclusive') {
@@ -87,15 +89,14 @@ export function currentPackage(context: PageContext, subscription: EditorSubscri
       : 'You are changing future renewals of this subscription. Paid orders stay unchanged.'),
     cutoff && el('p', { 'data-edit-cutoff': '' },
       isPolish(context.locale) ? 'Termin zmiany bieżącego cyklu ' : 'Current cycle edit deadline ',
-      el('time', { datetime: cutoff }, cutoff)),
+      el('time', { datetime: cutoff }, dateText(context, cutoff, true))),
     el('ul', {}, ...subscription.lines.map(line => el('li', {}, `${line.qty} × ${line.title ?? line.sku ?? line.variantId}`))),
     el('p', {}, text(context, 'everyDays', { days: subscription.cadenceDays })));
 }
 
 export function quoteRows(context: PageContext,current: PackageEditMoney,next: PackageEditMoney,delta: PackageEditMoney,
   shipping?: { currentMinor: number; proposedMinor: number }, taxMinor?: number | null): HTMLElement {
-  const money = (value: PackageEditMoney,signed = false) => new Intl.NumberFormat(context.locale,{ style: 'currency',currency: value.currency,
-    ...(signed ? { signDisplay: 'always' as const } : {}) }).format(value.amountMinor/100);
+  const money = (value: PackageEditMoney,signed = false) => (signed && value.amountMinor >= 0 ? '+' : '') + price(context, value);
   const pl = isPolish(context.locale);
   const rows = el('dl',{ class: 'response-fields','data-testid': 'price-review' },
     el('dt',{},text(context,'currentPrice')),el('dd',{},money(current)),

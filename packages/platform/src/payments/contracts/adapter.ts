@@ -50,6 +50,8 @@ export interface PaymentExecutionEnvelope {
   /** Redacted execution facts for the prepared-attempt owner; handoffs stay transient. */
   persistence?: {
     providerSessionId: string | null;
+    /** One of `redirect`, `3ds_challenge`, `qr_code`, `blik_code_prompt` or `sca_required`.
+     * Null, and any other value, is derived from the handoff. */
     nextActionKind: string | null;
     requestPayload: Record<string, unknown>;
     responsePayload: Record<string, unknown>;
@@ -88,7 +90,11 @@ export interface PaymentAttemptPort {
     /** Client-entered, server-submitted authorization; never persisted or echoed. */
     customerAuthorization?: TransientSecret;
   }): void;
-  execute(input: Parameters<PaymentAttemptPort["validateInput"]>[0]): Promise<PaymentExecutionEnvelope>;
+  execute(input: Parameters<PaymentAttemptPort["validateInput"]>[0] & {
+    /** Prepared attempt row, set by the payment rail and new for every attempt. Copy it to
+     * provider metadata under `PAYMENT_ATTEMPT_METADATA_KEY`. It never proves a payment. */
+    attemptId?: string;
+  }): Promise<PaymentExecutionEnvelope>;
 }
 
 /** Platform overlay; the shared core descriptor remains unchanged. */

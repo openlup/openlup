@@ -1607,7 +1607,8 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
   ];
   if (localTest) contracts.push(localTest.path);
   // Reuse compilation across the contract suite's child processes only within this disposable upgrade.
-  const check = spawnSync(process.execPath, ["--experimental-strip-types", "--test", ...contracts], {
+  // The demo journeys use the fixed demo store, not these owned files; the install-starter job runs them in a created store.
+  const check = spawnSync(process.execPath, ["--experimental-strip-types", "--test", "--test-skip-pattern=^demo journey: ", ...contracts], {
     cwd: app, encoding: "utf8", timeout: 60_000, env: { ...env, NODE_COMPILE_CACHE: join(directory, "compile-cache") },
   });
   expect(check.status, check.error?.message ?? check.stdout + check.stderr).toBe(0);

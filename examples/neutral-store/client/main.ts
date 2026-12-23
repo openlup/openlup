@@ -12,6 +12,7 @@ import { settleCatalogueRequest } from '../shared/selection-entry.ts';
 import { bindAccountCart, isSplitShoppingClient } from './account-cart.ts';
 import { createBrowserCart } from './cart.ts';
 import { append, button, el, link } from './dom.ts';
+import { price } from './buyer-view.ts';
 import type { PageContext } from './context.ts';
 import { homePage, catalogPage, productPage, builderPage, cartPage } from './pages/storefront.ts';
 import { checkoutPage, completionPage, repairPage } from './pages/checkout.ts';
@@ -113,9 +114,7 @@ async function start(): Promise<void> {
       catalogueProducts: required && !sale ? config.offer.products
         : products ?? (catalogueError || required ? [] : config.offer.products), ...(catalogueError ? { catalogueError } : {}), catalogueSettled,
       t: key => copy[locale][key],
-      money: amount => new Intl.NumberFormat(locale, {
-        style: 'currency', currency: config.market.currency,
-      }).format(amount / 100),
+      money: amountMinor => price({ locale }, { amountMinor, currency: config.market.currency }),
       ...(accountCart ? { accountCart } : {}),
       getCart: accountCart?.get ?? cart.get,
       setCart: accountCart ? value => { if (active) accountCart.set(value); } : cart.set,

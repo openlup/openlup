@@ -32,6 +32,18 @@ export declare function createCheckoutActivePaymentActionResolver(deps: {
     railHandoffKinds(rail: string): readonly ("redirect" | "client-confirmed")[];
 }): CheckoutActivePaymentActionResolver;
 ```
+## dist/payments/checkoutMethodFamily.d.ts
+
+```ts
+import type { PaymentAdapterCapabilities, PaymentMethodFamily } from "./contracts/adapter.js";
+/**
+ * Method family that a checkout page can show for this adapter, or null when it has none.
+ * Only a redirect or a client confirmation can be shown without further buyer input. A bank
+ * redirect saves no method, so it cannot start a subscription. The result does not promise
+ * that the adapter's other input is complete.
+ */
+export declare function selectCheckoutMethodFamily(capabilities: Pick<PaymentAdapterCapabilities, "captureFlows">, orderMode: "one_time" | "subscription_cycle"): Extract<PaymentMethodFamily, "card" | "wallet" | "bank-redirect"> | null;
+```
 ## dist/payments/checkoutRecoveryPaymentResolver.d.ts
 
 ```ts
@@ -452,6 +464,8 @@ export { paymentSourceFingerprint, paymentPayloadFingerprint, paymentTruthFinger
 export { createVerifiedPaymentIngress } from "./verifiedIngress.js";
 export type { ProviderPaymentWebhookKind, NormalizedProviderPaymentWebhook, PaymentWebhookControlPort, PaymentWebhookMethodRefPort, PaymentWebhookAfterProcessed, PaymentWebhookProcessingPorts, } from "./verifiedIngress.js";
 export { brandTransientSecret } from "./transientSecret.js";
+export { PAYMENT_ATTEMPT_METADATA_KEY } from "./paymentAttemptMetadata.js";
+export { selectCheckoutMethodFamily } from "./checkoutMethodFamily.js";
 export { METHOD_SCHEME_SNAPSHOT_KEY, METHOD_LAST_DIGITS_SNAPSHOT_KEY, METHOD_EXPIRES_AT_SNAPSHOT_KEY, methodFactSnapshotKeys, expiryForMethodRefWrite, readMethodLifecycleEvent, } from "./paymentMethodLifecycle.js";
 export type { ProviderWebhookWithMethodLifecycle } from "./paymentMethodLifecycle.js";
 export { evidenceToken, evidenceRecord, serializeFailureEvidence, failureEvidencePayload, } from "./paymentFailureEvidence.js";
@@ -525,6 +539,15 @@ export declare function readPaymentMethodExpiryWarningDaysOverride(db: Executor)
 /** @experimental Read the installed `payment_method_expiry_warning_days` policy or the 30-day absence fallback. */
 export declare function readPaymentMethodExpiryWarningDaysPolicy(db: Executor): Promise<PaymentMethodExpiryWarningDaysPolicy>;
 export {};
+```
+## dist/payments/paymentAttemptMetadata.d.ts
+
+```ts
+/**
+ * Provider metadata key for the prepared attempt's identifier, one name for all adapters.
+ * It helps an operator or a provider search find the payment after a lost reply.
+ */
+export declare const PAYMENT_ATTEMPT_METADATA_KEY = "openlup_attempt_id";
 ```
 ## dist/payments/paymentAttemptSilenceWindow.d.ts
 
@@ -1144,7 +1167,7 @@ export interface PostgresProviderPaymentRail {
     controlFor(executor: PaymentProviderExecutor): ReturnType<typeof createPostgresProviderPaymentControlPort>;
     reconciliation: ReturnType<typeof createPostgresPaymentProviderReconciliationPort>;
     readAttempt(intentId: string, attemptId?: string | null): Promise<PostgresProviderAttemptSnapshot | null>;
-    execute(request: Parameters<PaymentAttemptPort["execute"]>[0]): Promise<{
+    execute(request: Parameters<PaymentAttemptPort["validateInput"]>[0]): Promise<{
         execution: PaymentExecutionEnvelope;
         attempt: PreparedAttemptPersistenceResult;
     }>;

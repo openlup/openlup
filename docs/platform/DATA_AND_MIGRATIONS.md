@@ -2634,6 +2634,14 @@ function has its own before/after pin; no table or capture/restore membership is
 added. The [fulfillment recipe](../../packages/core/docs/guide/how-to/build/fulfillment.md#bind-replacement-and-customer-alignment)
 owns host composition.
 
+`20261219231824_alignment_missing_parcel_exit.sql` replaces the delivery trigger
+function and renewal admission, with the same invoker rights and search path. A
+case without a shipment and with a known cycle number becomes `protected` when
+a parcel of its order arrives, inside the existing subscription lock. Unknown
+history, dunning and existing successor artifacts keep manual review. Admission
+now reads a settled case back when the order has no parcel. The service role can
+execute `subscription_delivery_alignment_resolve_case`.
+
 ## Native offer-policy inputs
 
 The native `20261122170000_offer_policy_readiness_inputs` unit supplies unbound
@@ -2712,8 +2720,18 @@ The price guard recomputes the digest and checks the frozen selection against
 the draft, receipt, creation event and order lines without reading current
 prices. An empty event payload requires a processed or discarded event with
 matching terminal compaction metadata and a finite ISO timestamp.
-A one-time order without a V2 selection still requires a null acceptance
-digest. Earlier unbound V2 orders stay unverified through the same window.
+Earlier unbound V2 orders stay unverified through the same window.
+
+A tax-inclusive one-time order without a selection can carry one reviewed
+discount code. The starter then freezes `promotionAcceptanceDigest`, using the
+same encoding with `["promotion-acceptance.v1", submit, context]` before adding
+the digest to the quote context. The
+[discount code guard](../../db/platform/migrations/20261219231823_promotion_review_guard.sql)
+recomputes it. The order must have one `order_total` discount with the reviewed
+code. The creation event and compaction checks above apply, and the claim must
+be redeemed for the same definition and amount. Without this digest, a one-time
+order without a selection still requires a null acceptance digest. A code order
+that was created before the host upgrade stays unverified for the same window.
 
 For subscription acquisition, the quote must carry the acquisition capability
 and standalone V2 terms. The submit has a non-null 64-hex

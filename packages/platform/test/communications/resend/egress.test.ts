@@ -103,8 +103,8 @@ it.each([["E10", "abort"], ["E11", "network"]] as const)("%s W1 %s has no retry 
   expect(result).toMatchObject({ outcome: { ok: false, resendId: null, httpStatus: 0, providerError: kind === "abort" ? "cancelled" : "failed [email]", aborted: kind === "abort" }, providerResponse: { exception: true, aborted: kind === "abort" } });
 });
 
-it("E12 exports exactly the three approved functions", () => {
-  expect(Object.keys(resend).sort()).toEqual(["createResendTransport", "createResendWebhookHandler", "runResendDeliveryReconciliation"]);
+it("E12 exports exactly the four approved functions", () => {
+  expect(Object.keys(resend).sort()).toEqual(["createResendTransport", "createResendWebhookHandler", "createTestEmailSender", "runResendDeliveryReconciliation"]);
   for (const value of Object.values(resend)) expect(typeof value).toBe("function");
 });
 

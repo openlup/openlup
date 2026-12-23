@@ -36,7 +36,8 @@ export function shipmentTopics(pl: boolean) {
   return pl ? { item: 'Produkt', quantity: 'Liczba sztuk', cadence: 'Częstotliwość', date: 'Termin', address: 'Adres' }
     : { item: 'Item', quantity: 'Quantity', cadence: 'Frequency', date: 'Date', address: 'Address' };
 }
-export function describeRequest(r: SupportRequest, pl: boolean) {
+/** `when` shows a timestamp to a buyer. The operator reads the original. */
+export function describeRequest(r: SupportRequest, pl: boolean, when = (value: string) => value) {
   if (r.kind === 'shipment') {
     const status = pl ? {
       pending: 'Zgłoszenie czeka na ocenę sklepu.',
@@ -48,9 +49,9 @@ export function describeRequest(r: SupportRequest, pl: boolean) {
       declined: 'Staff declined the request.',
     };
     return [pl ? 'Jedna przesyłka' : 'One shipment', shipmentTopics(pl)[r.topic],
-      (pl ? 'Odnowienie ' : 'Renewal ') + r.nextCycleAt, (pl ? 'Subskrypcja ' : 'Subscription ') + r.entityId,
-      (pl ? 'Zgłoszenie ' : 'Request ') + r.requestId, r.requestedAt, status[r.status],
-      r.suggestedAt && (pl ? 'Proponowany termin ' : 'Suggested date ') + r.suggestedAt].filter(Boolean).join(' · ');
+      (pl ? 'Odnowienie ' : 'Renewal ') + when(r.nextCycleAt), (pl ? 'Subskrypcja ' : 'Subscription ') + r.entityId,
+      (pl ? 'Zgłoszenie ' : 'Request ') + r.requestId, when(r.requestedAt), status[r.status],
+      r.suggestedAt && (pl ? 'Proponowany termin ' : 'Suggested date ') + when(r.suggestedAt)].filter(Boolean).join(' · ');
   }
   const name = pl ? { invoice: 'Korekta faktury', address: 'Zmiana adresu', export: 'Eksport', erasure: 'Usunięcie danych' }[r.kind]
     : { invoice: 'Invoice correction', address: 'Address correction', export: 'Export', erasure: 'Erasure' }[r.kind];
@@ -63,5 +64,5 @@ export function describeRequest(r: SupportRequest, pl: boolean) {
     forwarded: 'Staff forwarded. Wait for confirmation of completion.',
     declined: 'Staff declined. Contact the store.',
   };
-  return [name, r.requestId, r.entityId, r.requestedAt, status[r.status]].filter(Boolean).join(' · ');
+  return [name, r.requestId, r.entityId, when(r.requestedAt), status[r.status]].filter(Boolean).join(' · ');
 }

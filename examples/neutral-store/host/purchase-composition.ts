@@ -610,6 +610,14 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       const reviewed = { ...quoteSnapshot.quote.context, selectionAcceptanceDigest };
       quoteSnapshot.quote.context = reviewed;
     }
+    // A reviewed discount code without a purchase selection needs its own record of that review.
+    if (!priorOrder && expectedTotal && !offer.selection && offer.cart.mode === 'one_time'
+      && 'expectedOneTimePromotion' in observed && observed.expectedOneTimePromotion && observed.request.promoCodes.length === 1
+      && isInclusiveQuoteSnapshot(quoteSnapshot) && quoteSnapshot.quote.context && submit.acceptanceTokenDigest) {
+      const promotionAcceptanceDigest = checkoutDigest(['promotion-acceptance.v1', submit, quoteSnapshot.quote.context]);
+      const reviewed = { ...quoteSnapshot.quote.context, promotionAcceptanceDigest };
+      quoteSnapshot.quote.context = reviewed;
+    }
     // A plain subscription has no promotion token. Bind its reviewed agreement
     // to the original request, leaving previously frozen orders untouched.
     if (!priorOrder && expectedTotal && validatedDisclosure && !offer.selection && !observed.terms
@@ -670,7 +678,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       const taxCalcId = typeof quoteContext?.taxCalculationId === 'string' && uuid(quoteContext.taxCalculationId)
         ? quoteContext.taxCalculationId
         : null;
-      if (taxCalcId && quote.mode !== 'subscription') {
+      if (taxCalcId) {
         await recordPendingTaxTransaction(session, orderId, taxCalcId);
       }
       // Replayed registration compares the original immutable address before returning it.
