@@ -94,7 +94,8 @@ export function createPostgresProviderPaymentRail(input: {
         : input.executionFlows?.oneTime ?? "one_time_payment";
       // Explicit allowlist: payer, customer authorization and returned handoffs
       // never become request identity, persisted payloads or diagnostics.
-      const requestPayload = { ...(scope ? { paymentScope: scope } : {}), orderRef: request.orderRef ?? request.intentRef, clientId: request.clientId ?? null,
+      const accountRef = input.adapter.accountScope?.accountRef;
+      const requestPayload = { ...(scope ? { paymentScope: scope } : accountRef ? { accountRef } : {}), orderRef: request.orderRef ?? request.intentRef, clientId: request.clientId ?? null,
         customerRef: request.customerRef ?? null, saveForFutureUse: request.saveForFutureUse ?? false,
         purpose: request.purpose, mode: request.mode, amountMinor: request.money.amountMinor, currency: request.money.currency,
         orderMode: request.purpose === "renewal-unattended" ? "subscription_cycle" : request.orderMode ?? "one_time",

@@ -136,6 +136,10 @@ function buyerHandoff(handoff: PaymentMethodHandoff | undefined, attemptRef: str
   return undefined;
 }
 
+/** The platform's own answer to "would a capture on this intent be held instead of paying the order". */
+const captureHeld = async (db: Pick<Pool, 'query'>, intentId: string) => (await db.query<{ review: boolean }>(
+  'SELECT public.payment_provider_capture_requires_review($1::uuid) AS review', [intentId])).rows[0]?.review !== false;
+
 const liveIntentStatuses = ['created', 'requires_action', 'processing'];
 // `created`: the call to the provider began and its answer was lost.
 const liveAttemptStatuses = ['created', 'sent_to_provider', 'requires_action', 'processing'];
@@ -188,14 +192,15 @@ async function readOpenPayment(
     ) {
       return undefined;
     }
-    // The platform's own answer to "would a capture on this intent be held instead of paying the order".
-    const held = async () => (await db.query<{ review: boolean }>(
-      'SELECT public.payment_provider_capture_requires_review($1::uuid) AS review', [intentId])).rows[0]?.review !== false;
-    if (await held()) return undefined;
+    if (await captureHeld(db, intentId)) return undefined;
     open = { attemptRef: priorAttempt.paymentAttempt.id };
     const { accountScope, capabilities, readbackPort } = paymentRail.adapter, { providerAttemptId } = priorAttempt.paymentAttempt;
     // Without the provider's payment id, or a way to read it, only the signed result can tell what became of this attempt.
     if (!providerAttemptId || capabilities.readback !== 'supported' || !readbackPort) return open;
+    // Another account can have a payment with the same id.
+    const { accountRef, paymentScope } = priorAttempt.requestPayload;
+    const openedBy = isRecord(paymentScope) ? paymentScope.accountRef : accountRef;
+    if (openedBy !== undefined && openedBy !== accountScope?.accountRef) return open;
     const identity = { provider: paymentRail.provider, providerPaymentRef: providerAttemptId, intentRef: intentId, attemptRef: priorAttempt.paymentAttempt.id };
     const observed = await readbackPort.readPayment({
       identity: { ...identity },
@@ -214,7 +219,7 @@ async function readOpenPayment(
     ) {
       const handoff = buyerHandoff(observed.handoff, open.attemptRef);
       // The order can be cancelled while the provider answers.
-      if (handoff && await held()) return undefined;
+      if (handoff && await captureHeld(db, intentId)) return undefined;
       if (handoff) open.handoff = handoff;
       else if (declined && observed.kind === 'failed' && !observed.handoff) open.refused = true;
     }
@@ -248,7 +253,9 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     const { captureFlows, readback } = paymentRail.adapter.capabilities;
     // The provider's address is never stored. Without a readback a buyer who reloads could not get back to the payment.
     if (readback !== 'supported' && captureFlows.some(flow => flow.handoff === 'redirect')) return null;
-    return selectCheckoutMethodFamily(paymentRail.adapter.capabilities, mode === 'subscription' ? 'subscription_cycle' : 'one_time');
+    const family = selectCheckoutMethodFamily(paymentRail.adapter.capabilities, mode === 'subscription' ? 'subscription_cycle' : 'one_time');
+    // Without its own recurring consent only a saved card can be charged for a renewal.
+    return mode === 'subscription' && family !== 'card' ? null : family;
   };
   const receiptRail = (order: Receipt, config: ActionContext['config']) =>
     order.selection_channel === 'sandbox' || !matchesReceipt(order, config) ? undefined : paymentRail;
@@ -738,7 +745,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         || held.reservations.some(item => item.status !== 'reserved')) return refused('starter_checkout_not_payable');
       if (quote.mode === 'subscription') await createPostgresNativeCheckoutSubscriptionPort(session).declareProvisionalActivation({
         idempotencyKey: `${key}:declare`, orderId, cadenceDays: quote.cadenceDays!, now: new Date().toISOString() });
-      let paymentHandoff: BuyerHandoff | undefined;
+      let paymentHandoff: BuyerHandoff | undefined, paidIntent: string | undefined;
       if (paymentRail && current.status === 'pending_payment') {
         const scoped = quoteContext?.paymentChannel === referenceCardProvider && quoteContext.purchaseSelection;
         if (scoped && !stripeReady(context.config, quoteContext)) return refused('purchase_mode_unavailable');
@@ -756,6 +763,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           at: new Date().toISOString(),
         });
         await releaseDraftSession();
+        paidIntent = openedIntent.id;
         const priorAttempt = await paymentRail.readAttempt(openedIntent.id);
         if (!priorAttempt) {
           const { execution, attempt } = await paymentRail.execute({
@@ -776,9 +784,8 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           // The rail has already expired this order and freed its stock. This answer lets the page offer a new purchase.
           if (execution.dispatch.kind === 'notDispatched') return refused('starter_checkout_not_payable');
           // Without the provider's payment id a payment made on its page could not find this order.
-          if (execution.handoff?.kind !== 'redirect' || (execution.dispatch.kind === 'dispatched' && execution.dispatch.providerPaymentRef)) {
-            paymentHandoff = buyerHandoff(execution.handoff, attempt.paymentAttemptId);
-          }
+          const handoff = buyerHandoff(execution.handoff, attempt.paymentAttemptId);
+          if (handoff?.kind !== 'redirect' || (execution.dispatch.kind === 'dispatched' && execution.dispatch.providerPaymentRef)) paymentHandoff = handoff;
         } else {
           paymentHandoff = await readActiveCardHandoff(
             db,
@@ -813,6 +820,8 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         if (issued.refusal) return issued.refusal;
         recoveryToken = issued.token;
       }
+      // The order can be cancelled while the payment starts or the mail is sent.
+      if (paymentHandoff && paidIntent && await captureHeld(db, paidIntent)) paymentHandoff = undefined;
       return { ...success({
         ...present(current),
         ...(recoveryToken ? { token: recoveryToken } : {}),

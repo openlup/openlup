@@ -124,7 +124,9 @@ stored response, without the value.
 `selectCheckoutMethodFamily(capabilities, orderMode)` names the method family
 that a checkout page can show for your declared `captureFlows`: `card`, then
 `wallet`, then `bank-redirect` for one-time orders. It returns null if no flow
-hands over a redirect or a client confirmation.
+hands over a redirect or a client confirmation. The starter sells a subscription
+only with `card`: a renewal with a saved wallet needs a recurring consent of its
+own.
 
 A first subscription payment, also from a guest, arrives with `saveForFutureUse`
 and `clientId` but without `customerRef`. Do not refuse it. If your saved methods

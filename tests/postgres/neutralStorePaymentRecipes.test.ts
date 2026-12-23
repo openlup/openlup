@@ -247,6 +247,7 @@ describe('a provider with its own payment page', () => {
   it('links no page of another provider account, of a cancelled order or without a payment id', async () => {
     const provider = createHostedPageProvider(), adapter = createHostedPageAdapter(provider, { currency: config.market.currency });
     let account: string | undefined = 'account-two', unnamed = false, during = async () => {};
+    const cancel = async (orderRef: string) => { await owner.query("UPDATE public.commerce_orders SET status='cancelled' WHERE id=$1", [orderRef]); };
     const store = await host({ ...adapter,
       attemptPort: { ...adapter.attemptPort, execute: async input => {
         const made = await adapter.attemptPort.execute(input);
@@ -265,9 +266,25 @@ describe('a provider with its own payment page', () => {
       expect((await read()).paymentHandoff).toEqual(paymentHandoff);
       account = undefined;
       expect((await read()).paymentHandoff).toEqual(paymentHandoff);
-      during = async () => { await owner.query("UPDATE public.commerce_orders SET status='cancelled' WHERE id=$1", [orderRef]); };
+      // The store moved to another account, whose adapter names no account in its answer.
+      const moved = await host({ ...adapter, accountScope: { accountRef: 'account-two', mode: 'test' } });
+      try {
+        const answer = (await moved.act('checkout.read', { orderRef, token })).value;
+        expect(answer).toMatchObject({ status: 'pending_payment', paymentPending: { attemptRef: paymentHandoff.attemptRef } });
+        expect(answer).not.toHaveProperty('paymentHandoff');
+      } finally { await moved.close(); }
+      during = () => cancel(orderRef);
       expect(await read()).not.toHaveProperty('paymentHandoff');
       during = async () => {};
+      // Cancelled between the payment start and the order mail.
+      await owner.query(`CREATE FUNCTION public.test_cancel_order() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
+        BEGIN UPDATE public.commerce_orders SET status='cancelled' WHERE id=NEW.order_id; RETURN NEW; END $$;
+        CREATE TRIGGER test_cancel_order AFTER INSERT ON public.commerce_checkout_recovery_tokens FOR EACH ROW EXECUTE FUNCTION public.test_cancel_order()`);
+      try {
+        const late = await buy(store, 'one_time');
+        expect(late).toMatchObject({ ok: true });
+        expect(late.value).not.toHaveProperty('paymentHandoff');
+      } finally { await owner.query('DROP FUNCTION public.test_cancel_order() CASCADE'); }
       unnamed = true;
       const created = await buy(store, 'one_time');
       expect(created).toMatchObject({ ok: true, value: { status: 'pending_payment' } });
@@ -341,7 +358,7 @@ describe('a provider with its own payment page', () => {
     const count = async () => Number((await owner.query('SELECT count(*) FROM public.commerce_orders')).rows[0].count);
     for (const [families, mode, expected, readback = 'supported'] of [
       [['wallet'], 'one_time', 'wallet'], [['bank-redirect'], 'one_time', 'bank-redirect'],
-      [['bank-redirect'], 'subscription', null], [['ach'], 'one_time', null],
+      [['bank-redirect'], 'subscription', null], [['wallet'], 'subscription', null], [['ach'], 'one_time', null],
       // Without a readback the store could not give the address again.
       [['card'], 'one_time', null, 'unsupported'],
     ] as const) {

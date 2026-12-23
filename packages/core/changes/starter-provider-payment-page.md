@@ -10,7 +10,8 @@ extra step, subscriptions included. Only `https:` addresses without user
 information are linked.
 
 The checkout asks the adapter for a payment method it declares: `card`, then
-`wallet`, then `bank-redirect` for one-time orders. An adapter without one of
+`wallet` or `bank-redirect` for one-time orders. A subscription needs `card`. An
+adapter without one of
 these, or with a redirect but no readback, is refused with
 `purchase_mode_unavailable` before an order exists.
 
