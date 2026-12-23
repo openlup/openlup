@@ -14,12 +14,12 @@ Migration: Apply `20261219231811_support_assignments.sql` before the updated
 host and care worker, including when you keep an external ticket system. Both
 call functions from this migration. Without it:
 
-- **Exceptions** shows up to 25 cases with unknown ownership. With more cases
-  the list does not open and returns `support_queue_unavailable`.
+- **Exceptions** opens and pages, but every case has unknown ownership.
+  **Overdue only** returns `support_queue_unavailable`.
 - The care pass ends with `support_assignment_unavailable`, even when
   `subscriptionCare.enabled` is `false`.
 
-The list has the same limit in a store with assignment enabled when the duty
+The list behaves the same way in a store with assignment enabled when the duty
 lead or the escalation contact is no longer an active administrator. Without an
 active escalation contact the care pass fails too. Without an active duty lead
 it leaves new cases unassigned. Before you remove either administrator, ask the

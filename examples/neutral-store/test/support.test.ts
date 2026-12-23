@@ -34,6 +34,9 @@ test('a failed ownership read cannot silently continue or filter by a different 
   const dueAt = due.toISOString();
   await assert.rejects(readExceptions(db, { after: { dueAt, reference: source.reference } }, 'shop', id), /support_queue_unavailable/);
   await assert.rejects(readExceptions(db, { dueThrough: dueAt }, 'shop', id), /support_queue_unavailable/);
+  const after = { dueAt, reference: source.reference, order: 'source' as const };
+  assert.deepEqual((await readExceptions(db, { after }, 'shop', id))?.items[0]?.assignment, { status: 'unknown', reason: 'unavailable' });
+  await assert.rejects(readExceptions(db, { after, dueThrough: dueAt }, 'shop', id), /support_queue_unavailable/);
 });
 
 test('shipment support accepts a topic and exact cycle, never an agreement edit or a staff instruction', async () => {
