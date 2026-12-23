@@ -8,5 +8,5 @@ waits for the renewal terms without using an attempt or a place in the batch, an
 `run()` reports `waitingForTerms`. The payload gains `enrollmentCharge`, the next
 charge from the estimate that serves the reminder, or `null`. The reminder's
 charge gains `regularCadenceDays` beside `regularAmountMinor`. Without the option
-nothing else changes. The Resend status reader now removes the API key from a
+nothing else changes. The e-mail status reader now removes the API key from a
 provider's error text.
