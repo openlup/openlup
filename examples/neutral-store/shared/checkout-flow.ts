@@ -1734,9 +1734,14 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       shownAttempt = { key, epoch: viewEpoch };
       return answer;
     }
+    // The provider can still open the refused payment for another try, so the page keeps reading.
     if (result.value.paymentDeclined === true) {
+      const key = JSON.stringify(['declined', inspected.orderRef]);
+      const answer: RereadAnswer = { kind: 'pending', attempt: key };
+      if (keep && shownAttempt?.key === key && shownAttempt.epoch === viewEpoch) return answer;
       showState({ kind: 'refused', anchor: null, copy: 'recoveryUnavailable', details: { orderRef: inspected.orderRef }, next: 'builder' });
-      return finalAnswer;
+      shownAttempt = { key, epoch: viewEpoch };
+      return answer;
     }
     const execution = await ask({ operation: 'checkout.payment', input: { action: 'inspect', ...inspected } });
     if (execution === null) return noAnswer;

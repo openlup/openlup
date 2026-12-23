@@ -119,7 +119,7 @@ function legacyReviewEvidence(snapshot: QuoteSnapshot) {
 }
 
 type BuyerHandoff = { kind: 'client-confirmed'; clientSecret: string; attemptRef: string } | { kind: 'redirect'; url: string; attemptRef: string };
-/** `refused`: the signed decline is stored, and the provider now confirms it and names no other try. */
+/** `refused`: the signed decline is stored, and the provider now confirms it and names no other try now. */
 interface OpenPayment { attemptRef: string; refused?: true; handoff?: BuyerHandoff }
 
 /** The provider's next payment step as the buyer's page may receive it. A provider address passes only over `https:` and

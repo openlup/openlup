@@ -143,8 +143,9 @@ offers no purchase.
 Return the redirect from `execute`. If the provider's page is ready only later, the
 buyer finds its link on the payment status page.
 
-The signed event must name the payment id that `execute` returned, the store's
-`intentRef` and the provider's time, and for a capture also `capturedAmountBasis`. The starter does not
+The signed event must name the payment id that `execute` returned and the
+provider's time. A capture also needs `capturedAmountBasis`, and an event with a
+saved method needs the store's `intentRef`. The starter does not
 support a provider that names a different payment id after the buyer paid.
 `readPayment` must return the `identity` it was asked for; the starter does not
 link a page read for another payment.

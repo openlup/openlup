@@ -135,7 +135,7 @@ const handoff = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('redirect'), url: z.string().refine(value => buyerPaymentAddress(value) !== null), attemptRef: id }),
 ]);
 /** An open payment whose provider names no step now: the buyer waits for its result.
- * `paymentDeclined`: the provider refused it and takes no other try. */
+ * `paymentDeclined`: the provider refused it and offers no other try now. */
 const paymentPending = z.object({ attemptRef: id });
 const checkoutCreate = z.union([
   order.extend({ total: money, token: id.optional(), paymentHandoff: handoff.optional() }),

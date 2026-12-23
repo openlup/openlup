@@ -1005,16 +1005,20 @@ test('an order whose payment was never sent offers a new purchase at once', asyn
   assert.equal(flow.getSnapshot().continuation.separate, true);
 });
 
-test('a payment that the provider refused for good offers no payment form', async t => {
-  const { flow } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, replies: {
+test('a payment that the provider refused offers no payment form, and its retry page is linked when it appears', async t => {
+  const { flow, tick } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, replies: {
     'checkout.recovery': [{ ok: true, value: { originalOrderRef: latest, latestOrderRef: latest, recoverable: true, recoveryKind: 'retry_existing' } }],
     'checkout.payment': [{ ok: true, value: { orderRef: latest, attemptRef: null, state: null, paymentBlocked: false, canTokenPay: true, methodKey: null } }],
-    'checkout.read': [{ ok: true, value: { ...pending(latest), total: quote.expectedTotal, paymentDeclined: true } }],
+    'checkout.read': [{ ok: true, value: { ...pending(latest), total: quote.expectedTotal, paymentDeclined: true } },
+      { ok: true, value: { ...pending(latest), total: quote.expectedTotal, paymentHandoff: providerHandoff } }],
   } });
   flow.begin();
   await settle();
   const { payment } = flow.getSnapshot();
   assert.deepEqual(payment.kind === 'refused' && [payment.copy, payment.next], ['recoveryUnavailable', 'builder']);
+  await tick();
+  const linked = flow.getSnapshot().payment;
+  assert.deepEqual(linked.kind === 'awaiting_payment' && linked.destination, providerPage);
 });
 
 test('a provider address that is not https, or that carries user info, never reaches the buyer', async t => {
