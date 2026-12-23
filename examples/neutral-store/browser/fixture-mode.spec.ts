@@ -2527,6 +2527,23 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   const refundAmount = (await refundForm.getByTestId('refund-amount').locator('strong').innerText()).trim();
   const sendRefund = refundForm.getByRole('button', { name: 'Refund', exact: true });
   await expect(sendRefund).toBeDisabled();
+  // An ordinary order with sales tax is refunded only as a whole. A part names the reviewed procedure before any confirmation.
+  await stubFirst(page, '**/api/actions/operator.refundPreview', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.value.wholeOnly = true;
+    await route.fulfill({ response, json });
+  });
+  const scope = (name: string) => refundForm.getByRole('radio', { name });
+  await scope('Selected items').check();
+  await scope('Everything that is left').check();
+  await expect(refundForm.getByTestId('refund-amount')).toBeVisible();
+  await scope('Selected items').check();
+  await expect(refundForm).toContainText('A part needs the reviewed procedure');
+  await expect(refundForm.getByRole('combobox')).toHaveCount(0);
+  await expect(sendRefund).toBeDisabled();
+  await scope('Everything that is left').check();
+  await expect(refundForm.getByTestId('refund-amount')).toBeVisible();
   await refundForm.getByRole('textbox', { name: 'Reason' }).fill('Damaged in transit');
   await refundForm.getByRole('checkbox', { name: 'I confirm the refund of ' + refundAmount }).check();
   const refundKeys: (string | undefined)[] = [];
@@ -2536,18 +2553,30 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
     const { orderRef, amountMinor } = route.request().postDataJSON() as { orderRef: string; amountMinor: number };
     await route.fulfill({ json: { ok: true, value: { orderId: orderRef, status: 'settled', amountMinor, currency: 'EUR' } } });
   });
-  // After the refund the store reports an order whose tax needs the reviewed procedure.
+  // After the refund the store first reports a waiting tax correction, then an order that needs the reviewed procedure.
   await sendRefund.click();
   await expect(refundForm.getByTestId('refund-status')).toContainText('will not be sent twice');
+  await stubFirst(page, '**/api/actions/operator.refundPreview', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    Object.assign(json.value, { blocked: 'tax_correction', offer: null });
+    await route.fulfill({ response, json });
+  });
+  await refundForm.getByRole('button', { name: 'Repeat the same request' }).click();
+  await expect(refundForm).toHaveAttribute('data-refund-blocked', 'tax_correction');
+  await expect(refundForm.getByTestId('refund-status')).toContainText('Refund completed');
+  await expect(refundForm).toContainText('Do not refund the amount again');
   await stubFirst(page, '**/api/actions/operator.refundPreview', async route => {
     const response = await route.fetch();
     const json = await response.json();
     Object.assign(json.value, { blocked: 'tax_items', offer: null });
     await route.fulfill({ response, json });
   });
-  await refundForm.getByRole('button', { name: 'Repeat the same request' }).click();
+  await stubFirst(page, '**/api/actions/operator.refundCheck', route => route.fulfill({ json: { ok: true,
+    value: { orderId: route.request().postDataJSON().orderRef, status: null, tax: 'pending' } } }));
+  await refundForm.getByRole('button', { name: 'Check the outcome' }).click();
   await expect(refundForm).toHaveAttribute('data-refund-blocked', 'tax_items');
-  await expect(refundForm.getByTestId('refund-status')).toContainText('Refund completed');
+  await expect(refundForm.getByTestId('refund-status')).toContainText('The tax is still waiting. No money was sent');
   await expect(refundForm).toContainText('reconcileStripeOrderRefund');
   await expect(refundForm.getByRole('button')).toHaveCount(0);
   expect(refundKeys).toHaveLength(2);

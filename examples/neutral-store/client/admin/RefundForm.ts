@@ -45,6 +45,14 @@ function nextSteps(blocked: Block, pl: boolean): readonly string[] {
       '1. Cały zwrot: zwróć pełną kwotę w panelu dostawcy płatności. Po podpisanym potwierdzeniu sklep oznaczy zamówienie i wyśle korektę podatku.',
       '2. Część kwoty: zwróć ją w panelu dostawcy i przekaż numer zamówienia i kwotę osobie, która rozlicza podatek. Sklep nie koryguje tu podatku od części.',
       '3. Otwórz zamówienie ponownie i sprawdź jego stan.', byHand],
+    tax_sale: ['Podatek od tej sprzedaży nie jest jeszcze zapisany u dostawcy podatku. Sklep zwraca kwotę dopiero wtedy, gdy może ją skorygować razem z podatkiem. Nic nie wysłano.',
+      'Wybierz „Sprawdź wynik”. Sklep zapisze sprzedaż i pokaże kwotę zwrotu.',
+      'Jeśli to się powtarza, podaj numer zamówienia osobie, która utrzymuje sklep.'],
+    tax_correction: ['Pieniądze zostały zwrócone. Korekta podatku jeszcze czeka. Nie zwracaj kwoty drugi raz.',
+      'Wybierz „Sprawdź wynik”. Sklep ponowi samą korektę podatku i nie wyśle pieniędzy. Zadanie w tle też ją ponawia.',
+      'Jeśli to się powtarza, podaj numer zamówienia osobie, która utrzymuje sklep.'],
+    tax_part: ['To zamówienie ma osobno naliczony podatek od sprzedaży. Sklep zwraca je tylko w całości.',
+      'Część kwoty wymaga sprawdzanej procedury: zwróć ją w panelu dostawcy płatności i przekaż numer zamówienia i kwotę osobie, która rozlicza podatek. Sklep nie koryguje tu podatku od części.', byHand],
     provider: ['Połączenie z tym dostawcą płatności nie wysyła zwrotów ze sklepu.', 'Zwróć kwotę w panelu dostawcy.', match, byHand],
     group: ['Część subskrypcji z tego zamówienia czeka na aktywację albo na własny zwrot.', 'Zakończ najpierw „Aktywacja subskrypcji” w tym zamówieniu.'],
     review: ['Zapisy płatności i zwrotów tego zamówienia nie zgadzają się.', 'Porównaj je z panelem dostawcy płatności. Nie wysyłaj zwrotu, dopóki ich nie wyjaśnisz.'],
@@ -79,6 +87,14 @@ function nextSteps(blocked: Block, pl: boolean): readonly string[] {
       '1. Full refund: refund the whole amount in the payment provider’s dashboard. After the signed confirmation the store marks the order and sends the tax correction.',
       '2. Part of the amount: refund it in the provider’s dashboard and give the order number and the amount to the person who files your tax. The store corrects no tax for a part here.',
       '3. Reopen the order and check its status.', byHand],
+    tax_sale: ['The sales tax of this order is not recorded at the tax provider yet. The store refunds the money only when it can correct the tax with it. Nothing was sent.',
+      'Choose “Check the outcome”. The store records the sale and then shows the refund amount.',
+      'If this happens again, give the order number to the person who runs the store.'],
+    tax_correction: ['The money was refunded. The tax correction is still waiting. Do not refund the amount again.',
+      'Choose “Check the outcome”. The store repeats only the tax correction and sends no money. The background task repeats it too.',
+      'If this happens again, give the order number to the person who runs the store.'],
+    tax_part: ['Sales tax was added to this order separately. The store refunds such an order only as a whole.',
+      'A part needs the reviewed procedure: refund it in the payment provider’s dashboard and give the order number and the amount to the person who files your tax. The store corrects no tax for a part here.', byHand],
     provider: ['The connection to this payment provider sends no refunds from the store.', 'Refund the amount in the provider’s dashboard.', match, byHand],
     group: ['Part of the subscription in this order waits for activation or for its own refund.', 'Finish “Subscription activation” in this order first.'],
     review: ['The payment and refund records of this order do not match.', 'Compare them with the payment provider’s dashboard. Do not send a refund until they are explained.'],
@@ -187,8 +203,11 @@ export function RefundForm({ orderId, returnId, locale, disabled = false, onDone
     const result = await callAdminOp('operator.refundCheck', { orderRef: orderId, locale });
     if (!mounted.current) return;
     setBusy(false);
-    const answer = result.ok && isOperationValue('operator.refundCheck', result.value) ? result.value.status : undefined;
-    setStatus(answer === undefined ? (pl ? 'Nie udało się sprawdzić wyniku. Spróbuj ponownie.' : 'Could not check the outcome. Try again.')
+    const checked = result.ok && isOperationValue('operator.refundCheck', result.value) ? result.value : null;
+    const answer = checked?.status;
+    setStatus(checked?.tax === 'pending' ? (pl ? 'Podatek nadal czeka. Nie wysłano pieniędzy. Spróbuj ponownie później.' : 'The tax is still waiting. No money was sent. Try again later.')
+      : checked?.tax === 'done' ? (pl ? 'Podatek zapisany.' : 'The tax is recorded.')
+      : answer === undefined ? (pl ? 'Nie udało się sprawdzić wyniku. Spróbuj ponownie.' : 'Could not check the outcome. Try again.')
       : answer === 'refused' ? (pl ? 'Zwrot nie doszedł do skutku. Kwota jest znów wolna i możesz zacząć od nowa.' : 'That refund did not go through. The amount is free again and you can start over.')
       : answer ? outcomes[answer] : (pl ? 'Nie ma otwartego zwrotu.' : 'No refund is open.'));
     await onDone();
@@ -200,7 +219,7 @@ export function RefundForm({ orderId, returnId, locale, disabled = false, onDone
   if (!preview) return h('section', { 'data-testid': 'refund-form' }, title, answer);
   if (preview.blocked && !unanswered) return h('section', { 'data-testid': 'refund-form', 'data-refund-blocked': preview.blocked }, title, answer,
     nextSteps(preview.blocked, pl).map((step, index) => h('p', { key: index }, step)),
-    ['pending', 'unknown'].includes(preview.blocked) && h('button', { type: 'button', disabled: busy || disabled, onClick: () => void check() },
+    ['pending', 'unknown', 'tax_sale', 'tax_correction'].includes(preview.blocked) && h('button', { type: 'button', disabled: busy || disabled, onClick: () => void check() },
       pl ? 'Sprawdź wynik' : 'Check the outcome'));
   const { offer } = preview;
   return h('form', { onSubmit: submit, 'data-testid': 'refund-form' }, title,
@@ -216,7 +235,8 @@ export function RefundForm({ orderId, returnId, locale, disabled = false, onDone
             if (value) { read.current++; setConfirmed(false); setPreview({ ...preview, offer: null }); } else void load();
           } }), value ? (pl ? 'Wybrane pozycje' : 'Selected items')
           : (pl ? 'Wszystko, co pozostało, z dostawą' : 'Everything that is left, with delivery'))),
-        partial && preview.lines.map(line => h('label', { key: line.sourceOrdinal }, `${line.title ?? line.sku ?? '#' + line.sourceOrdinal} `,
+        partial && preview.wholeOnly ? h('div', { 'data-refund-part': 'reviewed' }, nextSteps('tax_part', pl).map((step, index) => h('p', { key: index }, step)))
+        : partial && preview.lines.map(line => h('label', { key: line.sourceOrdinal }, `${line.title ?? line.sku ?? '#' + line.sourceOrdinal} `,
           h('select', { value: units[line.sourceOrdinal] ?? 0, disabled: !line.refundableQuantity, 'data-refund-line': line.sourceOrdinal,
             onChange: (event: ChangeEvent<HTMLSelectElement>) => choose(line.sourceOrdinal, Number(event.currentTarget.value)) },
           Array.from({ length: line.refundableQuantity + 1 }, (_, quantity) => h('option', { key: quantity, value: quantity }, quantity))),

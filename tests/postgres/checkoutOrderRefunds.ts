@@ -5,7 +5,7 @@ import { createPostgresInvoiceStore } from "@openlup/platform/invoicing";
 import { createPostgresCustomerOrderHistoryReadStore, readCustomerOrderDetail, toOrderMoneyHeader, toOrderMoneyItem } from "@openlup/platform/account-support";
 import { createPostgresCommerceReconciliationReadPort } from "@openlup/platform/commerce/server/postgres";
 import { deriveOrderMoney } from "@openlup/platform/commerce";
-import { createPostgresOrderRefunds, createPostgresPaymentWebhookControlPort, createVerifiedPaymentIngress,
+import { createPostgresOrderRefunds, createPostgresPaymentWebhookControlPort, type createPostgresProviderPaymentRail, createVerifiedPaymentIngress,
   type OrderRefundCommand } from "@openlup/platform/payments";
 import type { PaymentRefundCreateRequest } from "@openlup/platform/payments/contracts";
 import { taxReverseRequestV1Schema, type TaxReverseRequestV1 } from "@openlup/platform/tax/contracts";
@@ -13,10 +13,10 @@ import { composeAdminPortalActions } from "../../examples/neutral-store/host/adm
 import { confirmedRefund } from "../../examples/neutral-store/host/post-purchase-mail.ts";
 import { createSessions } from "../../examples/neutral-store/host/sessions.ts";
 import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
-import { composeOrderRefunds } from "../../examples/neutral-store/host/order-refund.ts";
+import { composeOrderRefunds, settleRefundWebhook } from "../../examples/neutral-store/host/order-refund.ts";
 import { composeReturnRefunds } from "../../examples/neutral-store/host/return-refund.ts";
 import { paidOrderState } from "../../examples/neutral-store/host/acquisition-predecessors.ts";
-import { reconcileStripeOrderRefund } from "../../examples/neutral-store/host/tax-transactions.ts";
+import { composeWebhookWithTaxLifecycle, createTaxPosting, reconcileStripeOrderRefund } from "../../examples/neutral-store/host/tax-transactions.ts";
 import { orderRefunds } from "../../examples/neutral-store/shared/account-operation-schemas.ts";
 import { createStripeWebhookVerifyPort, stripePaymentCapabilities, referenceSignatureHeader, makeUsMixedOrder, type UsMixedInstallation } from "./checkoutUsMixedFixture.js";
 import { bundleFixture, makeBundleOrder } from "./checkoutBundleFixture.js";
@@ -113,9 +113,10 @@ async function refundBalance(env: LifecycleInstallation, orderId: string) {
   return (await env.runtime.query("SELECT public.payment_order_refund_balance($1) AS balance", [orderId])).rows[0].balance;
 }
 
-async function scopedRefundFixture(env: UsMixedInstallation) {
+type Compose = NonNullable<Parameters<typeof createPostgresProviderPaymentRail>[0]["composeWebhook"]>;
+async function scopedRefundFixture(env: UsMixedInstallation, options: { plain?: boolean } = {}, compose?: Compose) {
   const { orderId, clientId, total, paymentScope, taxPostingSnapshot: posted } =
-    await makeUsMixedOrder(env, { scopedCard: true, paidShipping: true, quantity: 2 });
+    await makeUsMixedOrder(env, { scopedCard: true, paidShipping: true, quantity: 2, ...options });
   const created = Math.floor(Date.now() / 1000), at = new Date(created * 1000).toISOString();
   const request = { mode: "test", purpose: "initial", paymentScope, clientId, orderRef: orderId,
     amountMinor: total, currency: "USD", methodSelection: { family: "card" } };
@@ -123,7 +124,7 @@ async function scopedRefundFixture(env: UsMixedInstallation) {
   const { paymentIntent } = await call(env.runtime, "payment_provider_intent_create", [
     `intent:${orderId}`, "one_time_order", orderId, null, null, total, "USD", {}, provider, at,
   ]);
-  for (const mismatch of [{ paymentScope: { ...paymentScope, installationRef: randomUUID() } },
+  for (const mismatch of options.plain ? [] : [{ paymentScope: { ...paymentScope, installationRef: randomUUID() } },
     { amountMinor: total + 1 }, { amountMinor: undefined }, { currency: "EUR" }, { methodSelection: { family: "wallet" } }]) {
     await expect(call(env.runtime, "payment_provider_attempt_prepare", [
       `swapped:${orderId}`, paymentIntent.id, provider, key, hash, "one_time_payment", null, { ...request, ...mismatch },
@@ -136,10 +137,11 @@ async function scopedRefundFixture(env: UsMixedInstallation) {
   await call(env.runtime, "payment_provider_attempt_finalize", [
     `finalize:${orderId}`, paymentIntent.id, paymentAttempt.id, key, hash, payment, null, "processing", null, request, {},
   ]);
+  const control = createPostgresPaymentWebhookControlPort(env.runtime,
+    { dunningTemplateSlug: "dunning", recoveryUrlPath: "/recover", recoveryTemplateSlug: "recovered" });
   const ingress = createVerifiedPaymentIngress({ provider,
     verifyPort: createStripeWebhookVerifyPort({ webhookSigningSecrets: ["fixture"], clock: () => created }),
-    paymentControlPort: createPostgresPaymentWebhookControlPort(env.runtime,
-      { dunningTemplateSlug: "dunning", recoveryUrlPath: "/recover", recoveryTemplateSlug: "recovered" }),
+    paymentControlPort: control, ...(compose && { createPorts: event => ({ paymentControlPort: compose(event, control) }) }),
   });
   const receive = (id: string, type: string, object: Record<string, unknown>, scope: Record<string, unknown> = {}) => {
     const rawBody = Buffer.from(JSON.stringify({ id, type, created, livemode: false, account: paymentScope.accountRef,
@@ -151,7 +153,7 @@ async function scopedRefundFixture(env: UsMixedInstallation) {
     { id: payment, amount_received: total, latest_charge: charge, payment_method_types: ["card"] })).toMatchObject({ status: 200 });
   const { command } = harness(env, orderId);
   const link = (...positions: number[]) => ({ ...command(...positions), providerEventId: randomUUID() });
-  return { orderId, total, posted, link,
+  return { orderId, total, posted, link, payment, charge,
     external: () => createPostgresOrderRefunds({ db: env.runtime, adapter: { capabilities: stripePaymentCapabilities } }),
     dispute: (amount = total) => receive(randomUUID(), "charge.dispute.created", { id: randomUUID(), payment_intent: payment, amount }),
     refund: (input: { providerEventId: string }, amount: number, scope = {}, id = charge) =>
@@ -221,7 +223,11 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     expect(calls).toHaveLength(0);
     const admin = returnActions(env, actor, composeReturnRefunds(env.runtime, rail, reporting));
     const competing = scenario === "competing key";
-    const original = { ...command(), ...(competing ? {} : { idempotencyKey: "return:" + returnRef }) };
+    // A refusal moved no money. The same button then sends a new request instead of repeating the old answer.
+    const refusing = composeReturnRefunds(env.runtime, { ...rail, adapter: { ...adapter,
+      createRefund: async () => ({ kind: "refused", refusal: { code: "hard_do_not_retry", hints: [] } }) } }, reporting);
+    if (!competing) expect(await refusing.issueReturnRefund?.({ returnRef })).toMatchObject({ ok: true, status: "refused", replayed: false });
+    const original = { ...command(), ...(competing ? {} : { idempotencyKey: "return:" + returnRef + ":2" }) };
     if (competing) expect(await port.request(original)).toMatchObject({ status: "pending" });
     else expect(await admin.issue(returnRef)).toEqual({ ok: true, value: {
       returnRequestId: returnRef, status: "pending", refundedAmountMinor: null } });
@@ -294,6 +300,90 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     expect(await refunds.refund({ orderId, target: { kind: "remaining" }, confirmed: { amountMinor: total, refundedMinor: 0 },
       commandKey: randomUUID() })).toEqual({ ok: false, code: "order_refund_review_required" });
     expect(calls).toEqual([]);
+  });
+
+  it("refunds mixed items with their tax, and repeats only a tax reversal that failed", async () => {
+    await taxedPurchase(getEnv(), {}, async ({ orderId, total, refunds, sends, tax, deliver, posting, record, sale }) => {
+      const units = { kind: "lines", lines: [{ sourceOrdinal: 2, quantity: 1 }] } as const;
+      const part = { orderId, target: units, confirmed: { amountMinor: 537, refundedMinor: 0 }, commandKey: randomUUID() };
+      expect(await refunds.preview({ orderId })).toMatchObject({ value: { blocked: "tax_sale", offer: null } });
+      expect(await refunds.refund(part)).toEqual({ ok: false, code: "order_refund_review_required" });
+      await record();
+      expect(await refunds.preview({ orderId, target: units })).toMatchObject({ value: { blocked: null, wholeOnly: false, offer: part.confirmed } });
+      const clicks = await Promise.all([refunds.refund(part), refunds.refund(part), refunds.refund({ ...part, commandKey: randomUUID() })]);
+      expect(clicks.some(click => click.ok)).toBe(true);
+      expect(sends).toHaveLength(1);
+      // The money is settled while the tax provider refuses. A refused reversal had no effect, so it may be sent again.
+      tax.reply = "refused";
+      expect(await deliver()).toMatchObject({ status: 503 });
+      expect(await refunds.preview({ orderId })).toMatchObject({ value: { blocked: "tax_correction", refundedMinor: 537, offer: null } });
+      expect(await posting.postUnposted()).toMatchObject({ corrected: 0, uncorrected: [{ orderRef: orderId, reason: "tax_correction_pending" }] });
+      expect(await refunds.refund({ ...part, confirmed: { amountMinor: 536, refundedMinor: 537 }, commandKey: randomUUID() }))
+        .toEqual({ ok: false, code: "order_refund_review_required" });
+      expect(await refunds.refund(part)).toMatchObject({ ok: true, replayed: true, value: { status: "settled" } });
+      expect(await refunds.check(orderId)).toMatchObject({ value: { tax: "pending" } });
+      expect(sends).toHaveLength(1);
+      tax.reply = "ok";
+      expect(await refunds.check(orderId)).toMatchObject({ value: { tax: "done" } });
+      expect(new Set(tax.calls.map(request => JSON.stringify(request))).size).toBe(1);
+      expect(await refundBalance(getEnv(), orderId)).toMatchObject({ status: "confirmed", remainingMinor: total - 537, taxCorrectionMinor: 37 });
+      // A lost reply is only looked up. The last cent of each line belongs to the last refund.
+      tax.reply = "lost";
+      const rest = { orderId, target: { kind: "remaining" }, confirmed: { amountMinor: total - 537, refundedMinor: 537 }, commandKey: randomUUID() } as const;
+      expect(await refunds.refund(rest)).toMatchObject({ ok: true, value: { status: "pending" } });
+      expect(await deliver()).toMatchObject({ status: 503 });
+      expect(await refunds.preview({ orderId })).toMatchObject({ value: { blocked: "tax_correction", refundedMinor: total } });
+      tax.reply = "ok";
+      expect(await posting.postUnposted()).toMatchObject({ corrected: 1, uncorrected: [] });
+      expect(tax.calls.slice(-2).map(request => [request.intent, request.fromMinor, request.toMinor]))
+        .toEqual([["apply", 537, total], ["recover", 537, total]]);
+      expect(await deliver()).toMatchObject({ status: 200 });
+      expect(await posting.postUnposted()).toMatchObject({ corrected: 0, uncorrected: [] });
+      expect(tax.reversed.size).toBe(2);
+      expect(sends).toHaveLength(2);
+      expect(await sale()).toMatchObject({ status: "reversed" });
+      expect(await refundBalance(getEnv(), orderId)).toMatchObject({ status: "confirmed", remainingMinor: 0, taxCorrectionMinor: total - 6500 });
+      expect(await refunds.preview({ orderId })).toMatchObject({ value: { blocked: "refunded" } });
+    });
+  });
+
+  it("corrects the tax when the signed event comes before the provider reply", async () => {
+    await taxedPurchase(getEnv(), {}, async ({ orderId, total, refunds, sends, tax, provider, record, sale }) => {
+      await record();
+      provider.early = true;
+      expect(await refunds.refund({ orderId, target: { kind: "remaining" }, confirmed: { amountMinor: total, refundedMinor: 0 },
+        commandKey: randomUUID() })).toMatchObject({ ok: true, value: { status: "settled" } });
+      expect(tax.reversed.size).toBe(1);
+      expect(sends).toHaveLength(1);
+      expect(await sale()).toMatchObject({ status: "reversed" });
+    });
+  });
+
+  it("refunds a plain taxed order only as a whole and reverses its tax once", async () => {
+    await taxedPurchase(getEnv(), { plain: true }, async ({ orderId, total, refunds, sends, tax, deliver, posting, record, sale }) => {
+      await record();
+      const line = { kind: "lines", lines: [{ sourceOrdinal: 1, quantity: 1 }] } as const;
+      expect(await refunds.preview({ orderId, target: line })).toMatchObject({ value: { blocked: "tax_part", offer: null } });
+      expect(await refunds.refund({ orderId, target: line, confirmed: { amountMinor: 5363, refundedMinor: 0 }, commandKey: randomUUID() }))
+        .toEqual({ ok: false, code: "order_refund_review_required" });
+      expect(await refunds.preview({ orderId })).toMatchObject({ value: { blocked: null, wholeOnly: true, offer: { amountMinor: total } } });
+      const all = { orderId, target: { kind: "remaining" }, confirmed: { amountMinor: total, refundedMinor: 0 }, commandKey: randomUUID() } as const;
+      await Promise.all([refunds.refund(all), refunds.refund(all), refunds.refund({ ...all, commandKey: randomUUID() })]);
+      expect(sends).toHaveLength(1);
+      tax.reply = "lost";
+      expect(await deliver()).toMatchObject({ status: 503 });
+      expect(await refunds.preview({ orderId })).toMatchObject({ value: { blocked: "tax_correction", refundedMinor: total } });
+      expect(await refundBalance(getEnv(), orderId)).toMatchObject({ status: "tax_review" });
+      expect(await posting.postUnposted()).toMatchObject({ corrected: 0, uncorrected: [{ orderRef: orderId }] });
+      tax.reply = "ok";
+      expect(await deliver()).toMatchObject({ status: 200 });
+      expect(await refunds.check(orderId)).toMatchObject({ value: { status: null, tax: null } });
+      expect(new Set(tax.calls.map(request => JSON.stringify(request))).size).toBe(1);
+      expect(tax.reversed.size).toBe(1);
+      expect(sends).toHaveLength(1);
+      expect(await sale()).toMatchObject({ status: "reversed" });
+      expect(await refundBalance(getEnv(), orderId)).toMatchObject({ status: "confirmed", remainingMinor: 0, taxCorrectionMinor: total - 6500 });
+    });
   });
 
   it("rechecks a signed dispute arriving after allocation but before the tax send", async () => {
@@ -812,6 +902,59 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
   });
 }
 
+/** A paid US order over an in-memory card and tax provider. The tax reference decides whether a repeat has a second effect. */
+async function taxedPurchase(env: UsMixedInstallation, options: { plain?: boolean }, work: (shop: {
+  orderId: string; total: number; sends: string[]; provider: { early: boolean };
+  tax: { reply: "ok" | "lost" | "refused"; calls: TaxReverseRequestV1[]; reversed: Map<string, string> };
+  refunds: ReturnType<typeof composeOrderRefunds>; posting: ReturnType<typeof createTaxPosting>;
+  deliver: () => Promise<{ status: number }>; record: () => Promise<unknown>; sale: () => Promise<unknown>;
+}) => Promise<void>) {
+  const provider = stripePaymentCapabilities.providerKind;
+  const sends: string[] = [], state = { early: false }, tax: Parameters<typeof work>[0]["tax"] = { reply: "ok", calls: [], reversed: new Map() };
+  let refunded = 0, event = randomUUID();
+  const adapter = {
+    capabilities: { ...stripePaymentCapabilities, supportedCurrencies: ["USD"], refundCreate: "supported" as const },
+    async createRefund({ providerIdempotencyKey, money }: PaymentRefundCreateRequest) {
+      sends.push(providerIdempotencyKey);
+      refunded += money.amountMinor;
+      event = randomUUID();
+      if (state.early) expect(await deliver()).toMatchObject({ status: 200 });
+      return { kind: "accepted", status: "succeeded", providerRefundRef: "re_" + providerIdempotencyKey, money } as const;
+    },
+  };
+  let posting: ReturnType<typeof createTaxPosting> | undefined;
+  const order = await scopedRefundFixture(env, options, (received, control) => composeWebhookWithTaxLifecycle(env.runtime,
+    { refund: input => posting!.refund(input), correct: id => posting!.correct(id) },
+    (inner, port) => settleRefundWebhook(env.runtime, adapter, inner, port))(received, control));
+  const { orderId, total, posted } = order;
+  const deliver = () => order.refund({ providerEventId: event }, refunded);
+  const taxLifecycle = {
+    offline: false, marketPack: { taxCodes: { standard: "txcd_99999999" } },
+    getCommitted: () => undefined, getPostingSnapshot: () => undefined, hydratePostingSnapshot() {}, hydrateCommittedOriginal() {}, reserveReverse() {},
+    taxAdapter: {
+      capabilities: () => ({ scope: posted.scope, posting: "provider", reversals: ["full", "lines"], recovery: ["commit", "reverse"] }),
+      async reverse(request: TaxReverseRequestV1) {
+        tax.calls.push(taxReverseRequestV1Schema.parse(request));
+        if (tax.reply === "refused") return { kind: "refused", code: "tax_invalid_input", field: "/", remedy: "fixture" };
+        if (!tax.reversed.has(request.reversalRef)) {
+          expect(request.intent).toBe("apply");
+          tax.reversed.set(request.reversalRef, "rev_" + tax.reversed.size);
+        }
+        if (tax.reply === "lost") throw new Error("lost_provider_reply");
+        return { kind: "reversed", providerReversalRef: tax.reversed.get(request.reversalRef)!, positions: request.positions };
+      },
+    },
+  } as unknown as Parameters<typeof createTaxPosting>[0]["taxLifecycle"];
+  posting = createTaxPosting({ pool: env.runtime as Parameters<typeof createTaxPosting>[0]["pool"], taxLifecycle, includeSubscriptions: true });
+  await work({ orderId, total, sends, provider: state, tax, deliver, posting,
+    refunds: composeOrderRefunds(env.runtime as Parameters<typeof composeOrderRefunds>[0], { provider, mode: "test", adapter }, posting),
+    sale: async () => (await env.runtime.query("SELECT public.tax_transaction_read($1) AS sale", [orderId])).rows[0].sale,
+    async record() {
+      if (!options.plain) return recordPostedPositions(env, orderId);
+      return env.runtime.query("SELECT public.tax_transaction_commit(id,'sale_'||id,now(),tax_calculation_id) FROM public.commerce_orders WHERE id=$1", [orderId]);
+    } });
+}
+
 async function recordPostedPositions(env: UsMixedInstallation, orderId: string) {
   const { rows: [order] } = await env.runtime.query(
     "SELECT tax_calculation_id,metadata#>'{quoteSnapshot,quote,context,taxPostingSnapshot}' AS posting FROM public.commerce_orders WHERE id=$1",
@@ -819,7 +962,7 @@ async function recordPostedPositions(env: UsMixedInstallation, orderId: string) 
   const { lines, shipping, scope } = order.posting;
   const positions = [...lines, shipping].map(({ originalPositionRef }, i) => ({ originalPositionRef, postedPositionRef: "posted_" + i }));
   const commit = (mapping: unknown) => env.runtime.query(
-    "SELECT public.tax_transaction_commit_positions($1,$2,now(),$3,$4)", [orderId, "sale", order.tax_calculation_id, JSON.stringify(mapping)]);
+    "SELECT public.tax_transaction_commit_positions($1,$2,now(),$3,$4)", [orderId, "sale_" + orderId, order.tax_calculation_id, JSON.stringify(mapping)]);
   await commit(positions);
   return { lines, shipping, scope, positions, commit };
 }

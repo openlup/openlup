@@ -2798,6 +2798,11 @@ when it matches the reference of a refund that the store requested itself.
 The same migration keeps each simulator refund in `payment_simulator_refunds`.
 A refunded simulator order qualifies when these rows add up to its total and
 name its original positions. An order marked as refunded by hand never does.
+The [tax refund migration](../../db/platform/migrations/20261219231828_us_tax_order_refunds.sql)
+reserves a refund of a tax-exclusive order only when its sale is recorded at the
+tax provider and no earlier reversal is missing. `payment_order_refund_corrections`
+lists settled store refunds until their reversal is recorded. The price guard is unchanged and
+still refuses every recent tax-exclusive order.
 Trace each refund from its request through the signed
 event and transition to its item or shipping position and the remaining
 balance. A signed `full-reversal` qualifies only when its reason is `refund`
