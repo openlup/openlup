@@ -179,7 +179,8 @@ owns their defaults. Stop with Ctrl-C before reusing the port. Use the
 Give each store its own directory, `COMPOSE_PROJECT_NAME` and free port.
 `npx @openlup/platform create` writes a separate name to `.env`. In another store,
 add the line yourself before the first start, and keep it. A name that the shell
-exports wins over the file. Do not add a new name to a store that has data: it
+exports wins over the file, and the command then works on the containers and data
+of that project. Unset it before you work in another store. Do not add a new name to a store that has data: it
 would start with an empty database. Two
 directories with one project name share containers and volumes, and the starter
 does not refuse this. If you copy a store's directory for a second store, then in the

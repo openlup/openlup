@@ -79,7 +79,7 @@ export function profileCapabilities(config: StoreConfig, versions: Versions, tim
         pricing: 'groups' in card.contents ? card.contents.pricing : 'fixed',
       })),
       runtime: 'unknown',
-      recheck: 'Check offer.bundleOffers and offer.bundleSales in owned/store.config.ts. Verify component stock in Settings and request a fresh quote for each mode.',
+      recheck: `Check offer.bundleOffers and offer.bundleSales in ${config.soleStore ? 'the function storeFromBrief' : 'owned/store.config.ts'}. Verify component stock in Settings and request a fresh quote for each mode.`,
     },
     selection: {
       version: config.offer.purchaseSelectionVersion ?? 1,

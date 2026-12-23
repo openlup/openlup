@@ -1906,6 +1906,7 @@ for (const locale of store.market.locales) test(`${locale}: a review without the
   const row = (nodes: FakeNode[], name: string) => nodes.filter(node => node.getAttribute(name) !== null);
   const pending = shown({});
   assert.equal(row(pending, 'data-quote-tax').length, 0, 'no tax amount is invented');
+  assert.ok(pending.every(node => node.textContent !== copy[locale].discount), 'an order without a discount has no discount line');
   assert.ok(pending.some(node => node.tagName === 'DIV' && node.children[0]?.tagName === 'DT' && node.children[0].textContent === copy[locale].total
     && node.children[1]?.textContent === new Intl.NumberFormat(locale, { style: 'currency', currency }).format(15)), 'the estimated total is shown');
   assert.match(row(pending, 'data-tax-pending-address')[0]?.textContent ?? '', (locale as string) === 'pl' ? /Podatek obliczymy/u : /Tax is calculated after/u);

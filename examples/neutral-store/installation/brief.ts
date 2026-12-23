@@ -138,7 +138,7 @@ async function copyImages(images: ReadonlyMap<string, Media>, place: (name: stri
     for (const [media, { name, file, sha256, bytes }] of images) {
       const target = place(media);
       if (await readFile(target).then(old => digest(old) === sha256, () => false)) continue;
-      const content = await stat(file).then(({ size }) => size === bytes ? readFile(file) : undefined, () => undefined);
+      const content = await stat(file).then(({ size }) => size === bytes ? readFile(file) : undefined).catch(() => undefined);
       if (!content || digest(content) !== sha256) throw refused('starter_brief_image_changed', name, `The image ${name} is not the file that was checked.`);
       await mkdir(dirname(target), { recursive: true });
       staged.push(target);

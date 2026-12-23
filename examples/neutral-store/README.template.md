@@ -42,7 +42,7 @@ for provider test settings, replay rules and the producer inventory.
 
 Restart from the same directory with the same project name. For an independent
 demo choose a fresh directory, a unique `COMPOSE_PROJECT_NAME` (`create` writes
-one to `.env`) and a free
+one to `.env`; unset a name that the shell exports, because it wins) and a free
 `OPENLUP_STARTER_PORT`: two directories with one project name share containers
 and volumes. See “Keep local stores separate” in the installed starter guide.
 
@@ -80,8 +80,8 @@ application container with the original order ID and configuration. See
 To use another free local port, export `OPENLUP_STARTER_PORT=4320` in the shell
 that runs `./lifecycle up` and `npm run catalogue:apply`. Use a decimal port
 from 1024 to 65535. With the default origin, exclude [ports blocked by Fetch](https://fetch.spec.whatwg.org/#port-blocking).
-An unset or empty value uses 4319. A Compose-only `.env`
-value does not configure either lifecycle command. Use a separate application
+An unset or empty value uses 4319. A port in
+`.env` does not configure either lifecycle command. Use a separate application
 directory, `COMPOSE_PROJECT_NAME`, and port for each concurrent demo.
 A configured `publicOrigin` still governs request authority.
 

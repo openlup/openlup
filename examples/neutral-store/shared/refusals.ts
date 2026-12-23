@@ -54,7 +54,7 @@ export const storeGuidance = {
     recheck: up,
   },
 };
-const separateStore = 'start it as a new store: create another starter directory. If it has no `.env` with COMPOSE_PROJECT_NAME, set that name to a new one. Set OPENLUP_STARTER_PORT to a free port, and run the same command there.';
+const separateStore = 'start it as a new store: create another starter directory. If the shell exports COMPOSE_PROJECT_NAME, unset it. If the directory has no `.env` with that name, set it to a new one. Set OPENLUP_STARTER_PORT to a free port, and run the same command there.';
 const briefUp = 'Run `./lifecycle up --brief <file>`.';
 /** Refusals of `up --brief` after the brief itself passed its check. */
 export const briefGuidance = {

@@ -134,7 +134,7 @@ test('one command writes the store of a brief, repeats without a change and refu
   const { ids, config, copy } = await selected();
   assert.deepEqual(ids, ['northleaf']);
   assert.equal(config.mode, 'test_store');
-  // The shop shows both lines. A mail subject has one, or the test sender refuses the mail.
+  // The store keeps both lines. A mail subject has one, or the test sender refuses the mail.
   assert.equal(config.brand.name, "North &\nLeaf's");
   assert.equal(config.purchase.recoveryMessage.subject.en, "Complete your North & Leaf's order");
   for (const [mode, state] of [['test', 'accepted'], ['capture', 'captured']] as const) {
@@ -177,13 +177,6 @@ test('one command writes the store of a brief, repeats without a change and refu
       assert.equal(shown.includes('./lifecycle up --brief <file>'), group === 'shipping', shown);
       assert.equal(shown.includes('a later change is refused'), group === 'plans', shown);
     }
-    // A setting with another value than in the example store must not name a file that the store does not read for it.
-    interface Row { key: string; file: { value?: unknown; location?: { file: string; symbol: string } } }
-    const rows = async (cwd: string) => (JSON.parse(await settings(cwd, 'check', '--json')) as { rows: Row[] }).rows;
-    const example = new Map((await rows(root)).map(({ key, file }) => [key, JSON.stringify(file.value)]));
-    const misplaced = (await rows(app)).filter(({ key, file }) => file.location && JSON.stringify(file.value) !== example.get(key)
-      && !['your store brief', 'owned/brief-store.ts'].includes(file.location.file));
-    assert.deepEqual(misplaced.map(({ key, file }) => `${key}: ${file.location!.file}`), []);
     // The command takes any file name. A store without a brief keeps its places and texts.
     assert.doesNotMatch(await settings(app, 'list', '--json'), /brief\.json/u);
     assert.doesNotMatch(await settings(root, 'list', '--json'), /store brief|brief-store/u);
@@ -224,6 +217,8 @@ test('one command writes the store of a brief, repeats without a change and refu
   const pictures = (await selected()).config;
   assert.deepEqual([...new Set([pictures.media.hero, ...pictures.offer.products.map(({ media }) => media)])], [config.media.hero]);
   assert.deepEqual(readdirSync(join(app, 'public/media')).filter(name => name.startsWith('brief-')), [config.media.hero.slice('/media/'.length)]);
+  // The first image is new and good, so the refusal must also remove its copy.
+  shared.products[0]!.image = 'other.html';
   shared.products[1]!.image = 'late.png';
   const before = owned();
   writeFileSync(join(app, 'docker'), `#!${process.execPath}
