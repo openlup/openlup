@@ -891,7 +891,31 @@ for (const locale of store.market.locales) {
       [pl ? 'Rodzaj dokumentu' : 'Document type', pl ? 'Korekta' : 'Correction', pl ? 'Numer dokumentu' : 'Document number', 'P-7', issued, day(known.issuedAt), total, money]);
     assert.deepEqual(rows({ ...known, role: 'replacement', providerDocumentNumber: 'INV-1' })[1], pl ? 'Dokument zastępczy' : 'Replacement');
     // A draft has no issue date and no total yet, and a number that repeats the reference is not shown twice.
-    assert.deepEqual(rows({ ...known, role: base.role, providerDocumentNumber: 'INV-1', issuedAt: null, totalGrossMinor: null }), [created, day(known.createdAt)]);
+    for (const providerDocumentNumber of ['INV-1', '   ', null])
+      assert.deepEqual(rows({ ...known, role: base.role, providerDocumentNumber, issuedAt: null, totalGrossMinor: null }), [created, day(known.createdAt)]);
+    // Zero is a known total, and a date that the browser cannot hold stays as received.
+    assert.deepEqual(rows({ ...known, role: base.role, providerDocumentNumber: null, issuedAt: '275760-09-13 00:00:00-01', totalGrossMinor: 0 })
+      .map(text => text.replace(/\s/gu, ' ')), [issued, '275760-09-13 00:00:00-01', total, pl ? '0 JPY' : '¥0']);
+  });
+
+  test(`${locale}: each invoice document on the page shows its own details`, async t => {
+    const documents = [['original', 'INV-1', null, 100], ['correction', 'INV-2', 'P-2', 200], ['replacement', 'INV-3', 'P-3', 300]].map(([role, invoiceRef, providerDocumentNumber, major], index) =>
+      ({ ...invoiceHistory.documents[0], role, invoiceRef, providerDocumentNumber, documentRef: `document-${index}`, totalGrossMinor: Number(major) * 100, currency: 'USD' }));
+    install(t, { 'account.read': accountWith([]), 'account.invoice': { ...invoiceHistory, documents } });
+    const { invoicesPage } = await import('../client/pages/account.ts');
+    const page = show(invoicesPage(pageContext({ config: store, locale, key: 'invoices' })));
+    await settle();
+    formOf(page, copy[locale].read).fire('submit');
+    await settle();
+    const panels = page.all().filter(node => node.tagName === 'DIV' && node.children[0]?.tagName === 'H3' && node.children[0].textContent.startsWith('INV-'));
+    const expected = [['INV-1', undefined, undefined, '100'], ['INV-2', pl ? 'Korekta' : 'Correction', 'P-2', '200'], ['INV-3', pl ? 'Dokument zastępczy' : 'Replacement', 'P-3', '300']];
+    assert.equal(panels.length, expected.length);
+    for (const [index, [reference, type, number, total]] of expected.entries()) {
+      const values = panels[index]!.all().filter(node => node.tagName === 'DD').map(node => node.textContent);
+      assert.ok(panels[index]!.children[0]!.textContent.startsWith(reference!));
+      assert.deepEqual(values.slice(0, -2), [type, number].filter(value => value !== undefined), reference);
+      assert.match(values.at(-1)!, new RegExp(`${total}[.,]00`, 'u'), reference);
+    }
   });
 
   test(`${locale}: an invoice keeps an ambiguous database date, and a correction shows its reference at once`, async t => {

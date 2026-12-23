@@ -184,7 +184,8 @@ export function orderView(context: PageContext, value: unknown): HTMLElement | n
 
 /** What tells one invoice document from another: its type, number, date and total. */
 export function invoiceView(context: PageContext, document: InvoiceDocument): HTMLElement | null {
-  const { role, invoiceRef, providerDocumentNumber: number, issuedAt, createdAt, totalGrossMinor, currency } = document;
+  const { role, invoiceRef, issuedAt, createdAt, totalGrossMinor, currency } = document;
+  const number = document.providerDocumentNumber?.trim();
   return fields([
     [documentLabels.role[context.locale], role === 'correction' || role === 'replacement' ? documentLabels[role][context.locale] : undefined],
     [documentLabels.number[context.locale], number && number !== invoiceRef ? number : undefined],

@@ -72,7 +72,8 @@ export function readDate(text: string | null): Date | undefined {
   const [hours = 0, minutes = 0, seconds = 0] = offset.map(part => Number(part ?? 0));
   // A day that the calendar does not have would move to the next month.
   if (!Number.isFinite(local.getTime()) || !local.toISOString().startsWith(day)) return undefined;
-  return new Date(local.getTime() - Number(`${sign}1000`) * ((hours * 60 + minutes) * 60 + seconds));
+  const read = new Date(local.getTime() - Number(`${sign}1000`) * ((hours * 60 + minutes) * 60 + seconds));
+  return Number.isFinite(read.getTime()) ? read : undefined;
 }
 /** Text that `readDate` cannot read stays as it is. */
 export const localTime = (value: string, locale: Locale, options: Intl.DateTimeFormatOptions = { timeZoneName: 'short' }) =>
