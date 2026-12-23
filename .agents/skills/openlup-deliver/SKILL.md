@@ -40,7 +40,7 @@ description: Use when writing, checking, or handing off a repository contributio
    [Contribution checks](../../../CONTRIBUTING.md#contribution-checks)
 5. Run `git commit --signoff`, then run `npm run preflight -- --affected` once
    on the final committed HEAD as the budget-capped blocking gate before push
-   and prepare. Require exit zero or the host-limit proof, act on `FAIL <check>`
+   and prepare. Require exit zero or use the host-limit proof, act on `FAIL <check>`
    and its indented diagnostics, and explain each `WARN` in the task record:
    - **Budget-cap `WARN hosted tests`** is expected and passing (exit 0): copy
      the narrowed/deferred summary into the task record and push so hosted
@@ -78,8 +78,8 @@ description: Use when writing, checking, or handing off a repository contributio
      promote it when review starts, or immediately for
      CI-only changes (reviewer floor zero), using:
      `npm run pr:open -- ready "$PR" --require-receipt`. Investigate a miss
-     before rerunning. Use `--skip-preflight --reason` only for the host-limit
-     proof, or where receipts are unavailable (e.g. stacks) with verified exit 0
+     before rerunning. Use `--skip-preflight --reason` only for a host-limit
+     proof's hosted run, or without receipts (e.g. stacks) with verified exit 0
      for the exact HEAD and base. Never override stale or changed inputs.
    [Delivery sequence](../../../CONTRIBUTING.md#deliver-a-change) · [Run and inspect](../../../docs/platform/contributing/testing.md#run-and-inspect) · [PR commands](../../../docs/platform/contributing/delivery.md#agent-coordination-harness) · [Ready options](../../../scripts/harness/pr-open.mjs)
 6. Use the native review commands with the approved intent and confirmed reports.

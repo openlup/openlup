@@ -23,9 +23,10 @@ for multi-lane contributor and agent workflows:
   before retrying. Without the flag, ready may run preflight on a cache miss.
   Only where receipts are unavailable (such as a stack) use `--skip-preflight
   --reason "<command, exact head, base and result>"` with verified exit 0
-  on the same inputs, or for the [host-limit proof](../../../CONTRIBUTING.md#deliver-a-change).
-  Never override stale or mismatched evidence. Separate mandatory PostgreSQL
-  and Core smoke proofs still apply.
+  on the same inputs, or to start the hosted run of a
+  [host-limit proof](../../../CONTRIBUTING.md#deliver-a-change). Never override
+  stale or mismatched evidence. Separate mandatory PostgreSQL and Core smoke
+  proofs still apply.
 - `npm run pr:watch -- [--repo owner/name] [--ack <pr>:<sha>] ...`: single-shot
   GitHub GraphQL PR and stale-inbox monitor (exit `0` clean, `2` alerts, `1`
   error) with SHA-scoped acknowledgements and local-worker self-exclusion.
