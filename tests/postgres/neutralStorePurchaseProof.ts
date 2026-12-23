@@ -460,6 +460,9 @@ async function alignmentAdmission() {
     const initial = await effects();
     const key = randomUUID();
     await set('auto_align');
+    // Renewals would wait for a delivery that no port can record.
+    assert.deepEqual(await catalogue(), singles);
+    await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type) VALUES('starter-manual','manual')");
     assert.deepEqual(await catalogue(), original);
     attempt = () => set('protect');
     const raced = await reply('checkout.create', accepted, key);

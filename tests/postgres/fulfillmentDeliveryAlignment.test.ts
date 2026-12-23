@@ -147,6 +147,15 @@ it('a held order with a split or lost first parcel waits for the last unsupersed
  const lost=await unsent();const substitute=await replacement(h.pool,lost,await open(lost.order));
  expect(await arrival(substitute)).toMatchObject({disposition:'aligned',nextCycleAt:'2026-10-02T12:00:00.000Z'});
 });
+it('a hold that an exception opened before any parcel existed settles on the first arrival',async()=>{
+ const f=await fixture(h.pool);await h.pool.query('DELETE FROM public.fulfillment_shipments WHERE id=$1',[f.shipment]);
+ await h.pool.query("SELECT public.subscription_delivery_alignment_set_mode('auto_align')");
+ await h.pool.query("INSERT INTO public.commerce_order_holds(order_id,reason,status,idempotency_key) VALUES($1,'fulfillment_exception','active',$2)",[f.order,`exception-${f.order}`]);
+ expect(await cases(f.order)).toMatchObject([{shipment_id:null,state:'manual_review',manual_review_reason:'fulfillment_exception_without_fulfillment'}]);
+ expect(await admit(f.subscription)).toMatchObject({allowed:false});
+ expect(await arrival(await open(f.order))).toMatchObject({disposition:'aligned',nextCycleAt:'2026-10-02T12:00:00.000Z'});
+ expect(await cases(f.order)).toMatchObject([{shipment_id:null,state:'aligned'}]);
+});
 it('an exception on the parcel of a held order settles together with the earlier hold',async()=>{
  const f=await unsent();const parcel=await open(f.order);
  await h.pool.query("INSERT INTO public.commerce_order_holds(order_id,reason,status,idempotency_key) VALUES($1,'fulfillment_exception','active',$2)",[f.order,`exception-${f.order}`]);

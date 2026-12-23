@@ -2881,6 +2881,32 @@ for (const locale of market.locales) {
     expect((await call(page, 'operator.paymentLink', { orderRef: f.orderRef, delivery: 'copy' })).code).toBe('starter_checkout_order_changed');
   });
 
+  test(`${locale}: portal operator prepares the first parcel or releases a renewal that waits for one`, async ({ page }) => {
+    await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type) VALUES('starter-manual','manual') ON CONFLICT DO NOTHING");
+    const f = await purchase(page);
+    await portalOperator(page, locale);
+    const pl = String(locale) === 'pl';
+    const form = (panel: Locator, name: string) => panel.locator('form').filter({ has: page.getByRole('button', { name, exact: true }) });
+    const panel = await operatorDetail(page, f.orderRef, locale);
+    const release = form(panel, pl ? 'Zwolnij odnowienie' : 'Release renewal');
+    await expect(release).toBeVisible(); await accessible(release);
+    await release.locator('[name=note]').fill('Nothing waits yet'); await release.locator('[name=confirmed]').check();
+    const refused = page.waitForResponse('**/api/actions/operator.releaseRenewalHold');
+    await release.locator('button[type=submit]').click();
+    expect(await (await refused).json()).toMatchObject({ ok: false, code: 'starter_renewal_hold_not_found' });
+    const prepare = form(panel, pl ? 'Przygotuj przesyłkę' : 'Prepare parcel');
+    await accessible(prepare); await prepare.locator('[name=confirmed]').check();
+    const response = page.waitForResponse('**/api/actions/operator.prepareShipment');
+    await prepare.locator('button[type=submit]').click();
+    const result = await (await response).json(); expect(result.ok, result.code).toBe(true);
+    // The refreshed order shows the parcel instead of the two forms, and offers no cancellation that would hold the renewal.
+    await expect(panel).toContainText(result.value.fulfillmentOrderId);
+    await expect(prepare).toHaveCount(0); await expect(release).toHaveCount(0);
+    await expect(form(panel, copy[locale].cancelFulfillment)).toHaveCount(0);
+    expect((await runtime.query('SELECT status,port_key FROM public.fulfillment_shipments WHERE order_id=$1', [f.orderRef])).rows)
+      .toEqual([{ status: 'created', port_key: 'starter-manual' }]);
+  });
+
   test(`${locale}: portal operator replacement requires confirmation and retains in-flight alignment`, async ({ page }) => {
     const f = await purchase(page), original = await parcel(f.orderRef), before = await state(f);
     const actor = await portalOperator(page, locale);
