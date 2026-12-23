@@ -1,4 +1,4 @@
-import { assertRecurringRevisions } from './catalogue-storefront.ts';
+import { assertRecurringRevisions, automaticAlignmentAvailable } from './catalogue-storefront.ts';
 import { checkCareRevision, CareRefusal } from './account-renewal.ts';
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { operationTypes } from '../shared/operation-types.ts';
@@ -55,11 +55,6 @@ const present = (order: { id: string; status: string; total_amount_minor: number
   total: { amountMinor: Number(order.total_amount_minor), currency: order.currency_code } });
 
 class DeliveryAlignmentUnavailable extends Error {}
-
-async function automaticAlignmentEnabled(db: Pick<PoolClient, 'query'>) {
-  const { rows } = await db.query('SELECT public.subscription_delivery_alignment_get_mode() AS mode');
-  return rows[0]?.mode === 'auto_align';
-}
 
 const checkoutLane = 'starter-checkout';
 const paidStatuses: readonly unknown[] = ['paid', 'fulfillment_pending', 'fulfilled'];
@@ -316,7 +311,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     try {
       const parsed = parseCheckoutCart(context.config.id, payload.cart);
       if (parsed.ok && parsed.cart.mode === 'subscription' && context.config.purchase.deliveryAlignment === 'auto_align'
-        && !await automaticAlignmentEnabled(db)) return refused('purchase_mode_unavailable');
+        && !await automaticAlignmentAvailable(db)) return refused('purchase_mode_unavailable');
       if (parsed.ok && parsed.selection && context.config.purchase.taxExclusive?.channelKey === referenceCardProvider
         && (!stripeReady(context.config) || !quoteOptions.keyring || !quoteOptions.exclusiveTax || !await stripeInstalled(db))) {
         return refused('purchase_mode_unavailable');
@@ -413,7 +408,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         // A retained receipt survives a host change. Only its original channel may finish opening payment.
         if (!priorOrder.completed && !matchesReceipt(priorOrder, context.config)) return refused('purchase_mode_unavailable');
       } else {
-        if (requireAlignment && !await automaticAlignmentEnabled(draftSession)) return refused('purchase_mode_unavailable');
+        if (requireAlignment && !await automaticAlignmentAvailable(draftSession)) return refused('purchase_mode_unavailable');
         if (offer.selection) {
           if (selectionPaymentRestriction(context.config, quoteOptions.sandboxWrites)) return refused('purchase_mode_unavailable');
           if (context.config.purchase.taxBasis === 'tax_exclusive') {
@@ -639,7 +634,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           if (requireAlignment) {
             // Share the row with other checkouts, but serialize the operator's UPDATE through this draft's COMMIT.
             const { rows } = await session.query('SELECT mode FROM public.subscription_delivery_alignment_control WHERE singleton FOR SHARE');
-            if (rows[0]?.mode !== 'auto_align') throw new DeliveryAlignmentUnavailable('purchase_mode_unavailable');
+            if (rows[0]?.mode !== 'auto_align' || !await automaticAlignmentAvailable(session)) throw new DeliveryAlignmentUnavailable('purchase_mode_unavailable');
           }
         }
         return session.query(statement, values);

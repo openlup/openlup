@@ -449,6 +449,8 @@ const declarations = [
   ['operator.paymentLink', checkedAtBinding('operator', { input: operatorSchemas.paymentLinkInput, result: operatorSchemas.paymentLinkResult, select: operatorSchemas.paymentLinkWire })],
   ['operator.replacement', checkedAtBinding('operator', { input: operatorSchemas.replacementInput, result: operatorSchemas.replacementResult, select: operatorSchemas.replacementWire })],
   ['operator.cancelFulfillment', checkedAtBinding('operator', { input: operatorSchemas.cancelFulfillmentInput, result: operatorSchemas.fulfillmentMutation, select: operatorSchemas.cancelFulfillmentWire })],
+  ['operator.prepareShipment', checkedAtBinding('operator', { input: operatorSchemas.prepareShipmentInput, result: operatorSchemas.fulfillmentMutation, select: operatorSchemas.prepareShipmentWire })],
+  ['operator.releaseRenewalHold', checkedAtBinding('operator', { input: operatorSchemas.releaseRenewalHoldInput, result: operatorSchemas.releaseRenewalHoldResult, select: operatorSchemas.releaseRenewalHoldWire })],
   ['account.read', checkedAtBinding('customer', {
     input: z.strictObject({ saveOfferFor: z.union([uuid, z.templateLiteral([id, '-subscription'])]).optional() }),
     result: account,

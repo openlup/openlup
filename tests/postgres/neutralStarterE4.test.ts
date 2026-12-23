@@ -624,6 +624,105 @@ it('handles a held delivery case, replay, private escalation and actual replacem
   expect((await action('operator.omsGetOrderDetail', { orderId: orderRef }, cookie)).body.code).toBe('operator_required');
 }, 60000);
 
+it('gives an operator both ways out of a renewal held by an order without a parcel', async () => {
+  const port = async () => {
+    const lines: string[] = [];
+    const { installManualFulfillmentPort } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'installation/install.ts')).href);
+    const { default: pg } = await import('pg');
+    const url = new URL(container!.connectionString); url.username = 'starter_install';
+    await installManualFulfillmentPort(() => new pg.Client({ connectionString: url.toString() }), { write: (line: string) => lines.push(line) });
+    return JSON.parse(lines.at(-1)!);
+  };
+  const { rows: [{ mode }] } = await installer.query('SELECT public.subscription_delivery_alignment_get_mode() AS mode');
+  await installer.query("SELECT public.subscription_delivery_alignment_set_mode('auto_align')");
+  try {
+    const paid = async () => {
+      const orderRef = await purchase(true, parcelCookie, parcelEmail);
+      const { rows: [subscription] } = await installer.query(`SELECT s.id, s.next_cycle_at::text AS due FROM public.subscriptions s
+        JOIN public.subscription_cycles c ON c.subscription_id=s.id JOIN public.commerce_orders o ON o.subscription_cycle_id=c.id WHERE o.id=$1`, [orderRef]);
+      return { orderRef, id: subscription.id as string, due: subscription.due as string };
+    };
+    const admit = async (id: string, due: string) => (await installer.query(
+      'SELECT public.subscription_delivery_alignment_admit_renewal($1,$2,$2) AS value', [id, due])).rows[0].value;
+    const sent = await paid(), unsent = await paid();
+    for (const { id, due } of [sent, unsent]) expect(await admit(id, due)).toMatchObject({ allowed: false });
+
+    // Without a port the operator gets a named reason. The installer adds the port once and never enables one that was turned off.
+    const prepare = { orderRef: sent.orderRef, confirmed: true };
+    expect((await action('operator.prepareShipment', prepare)).body).toMatchObject({ ok: false, code: 'starter_fulfillment_port_not_registered' });
+    expect(await port()).toMatchObject({ manualFulfillmentPort: 'routable' });
+    await installer.query("UPDATE public.fulfillment_ports SET routable=false, unavailable_reason='closed' WHERE port_key='starter-manual'");
+    expect(await port()).toMatchObject({ manualFulfillmentPort: 'unavailable' });
+    expect((await action('operator.prepareShipment', prepare)).body).toMatchObject({ ok: false, code: 'starter_fulfillment_port_not_routable' });
+    await installer.query("UPDATE public.fulfillment_ports SET routable=true, unavailable_reason=NULL WHERE port_key='starter-manual'");
+
+    expect((await action('operator.prepareShipment', prepare, parcelCookie)).body).toMatchObject({ ok: false, code: 'operator_required' });
+    const prepared = (await action('operator.prepareShipment', prepare)).body;
+    expect(prepared).toMatchObject({ ok: true, replayed: false, value: { orderId: sent.orderRef, status: 'created' } });
+    const shipmentRef = prepared.value.fulfillmentOrderId;
+    expect((await action('operator.prepareShipment', prepare)).body).toMatchObject({ ok: true, replayed: true, value: { fulfillmentOrderId: shipmentRef } });
+    const parcel = { shipmentRef, confirmed: true };
+    // Nothing can replace this parcel, so cancelling it would hold the renewal for good.
+    expect((await action('operator.shipment', { orderRef: sent.orderRef })).body.value.order).toMatchObject({ id: shipmentRef, cancellationScope: null });
+    expect((await action('operator.cancelFulfillment', { ...parcel, reason: 'changed plans' })).body.code).toBe('starter_fulfillment_subscription_parcel');
+    expect((await action('operator.releaseRenewalHold', { orderRef: sent.orderRef, note: 'too early', confirmed: true })).body.code)
+      .toBe('starter_renewal_hold_parcel_undelivered');
+    expect((await action('operator.label', { ...parcel, providerKind: 'carrier', providerTrackingId: randomUUID() })).body.ok).toBe(true);
+    expect((await action('operator.handoff', parcel)).body.ok).toBe(true);
+    expect((await action('operator.delivery', { ...parcel, status: 'delivered' })).body.ok).toBe(true);
+    const { rows: [moved] } = await installer.query('SELECT next_cycle_at::text AS due, next_cycle_at >= $2::timestamptz AS later FROM public.subscriptions WHERE id=$1', [sent.id, sent.due]);
+    expect(moved.later).toBe(true);
+    expect(await admit(sent.id, moved.due)).toMatchObject({ allowed: true });
+
+    const release = { orderRef: unsent.orderRef, note: 'The goods are gone', confirmed: true };
+    expect((await action('operator.releaseRenewalHold', release, parcelCookie)).body.code).toBe('operator_required');
+    expect((await action('operator.releaseRenewalHold', release)).body).toMatchObject({ ok: true, replayed: false, value: { orderRef: unsent.orderRef, released: 1 } });
+    expect((await action('operator.releaseRenewalHold', release)).body).toMatchObject({ ok: true, replayed: true, value: { released: 0 } });
+    expect(await admit(unsent.id, unsent.due)).toMatchObject({ allowed: true });
+    const early = (await paid()).orderRef;
+    for (const orderRef of [early, await purchase(true)]) {
+      expect((await action('operator.releaseRenewalHold', { ...release, orderRef })).body.code).toBe('starter_renewal_hold_not_found');
+    }
+    // A delivered order holds nothing, and a parcel on its way is the reason to wait, whatever happened before it.
+    expect((await action('operator.releaseRenewalHold', { ...release, orderRef: sent.orderRef })).body.code).toBe('starter_renewal_hold_not_found');
+    for (const orderRef of [unsent.orderRef, early]) {
+      expect((await action('operator.prepareShipment', { orderRef, confirmed: true })).body.ok).toBe(true);
+      expect((await action('operator.releaseRenewalHold', { ...release, orderRef })).body.code).toBe('starter_renewal_hold_parcel_undelivered');
+    }
+
+    // The order of a real renewal takes the same way out, and its delivery lets the next one charge.
+    const { runScheduledRenewal } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/scheduled-renewal.ts')).href);
+    const config = structuredClone(configurations.supplements!);
+    Object.assign(config.renewal, { enabled: true });
+    config.renewal.sandbox.initial = 'succeeded';
+    await installer.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '900 days' WHERE id<>$1", [sent.id]);
+    const nextCycle = async () => (await installer.query('SELECT next_cycle_at AS due FROM public.subscriptions WHERE id=$1', [sent.id])).rows[0].due as Date;
+    let passes = 0;
+    const renew = async () => {
+      const due = await nextCycle();
+      // A held renewal is tried again later, so every pass runs a day after the one before.
+      await runScheduledRenewal(runtimeConnection, config, { now: () => new Date(due.getTime() + ++passes * 86_400_000).toISOString() });
+      return (await installer.query(`SELECT o.id FROM public.commerce_orders o JOIN public.subscription_cycles c ON c.id=o.subscription_cycle_id
+        WHERE c.subscription_id=$1 AND o.id<>$2 AND o.status='paid' AND c.status='paid'`, [sent.id, sent.orderRef])).rows.map(({ id }) => id as string);
+    };
+    const [renewed, ...others] = await renew();
+    expect(others).toEqual([]);
+    expect(renewed).toBeTruthy();
+    const waiting = await nextCycle();
+    expect(await renew(), 'the unsent renewal order holds the next one').toEqual([renewed]);
+    const next = (await action('operator.prepareShipment', { orderRef: renewed!, confirmed: true })).body;
+    expect(next, next.code).toMatchObject({ ok: true, replayed: false, value: { orderId: renewed } });
+    const second = { shipmentRef: next.value.fulfillmentOrderId, confirmed: true };
+    expect((await action('operator.label', { ...second, providerKind: 'carrier', providerTrackingId: randomUUID() })).body.ok).toBe(true);
+    expect((await action('operator.handoff', second)).body.ok).toBe(true);
+    expect((await action('operator.delivery', { ...second, status: 'delivered' })).body.ok).toBe(true);
+    expect((await nextCycle()).getTime()).toBeGreaterThanOrEqual(waiting.getTime());
+    expect(await renew()).toHaveLength(2);
+  } finally {
+    await installer.query('SELECT public.subscription_delivery_alignment_set_mode($1)', [mode]);
+  }
+}, 100000);
+
 it('binds cancellation to the reviewed scope and replays the original outcome', async () => {
   const orderRef = await purchase(true, parcelCookie);
   await installer.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES('cancel-port','simulator',true)");
