@@ -37,6 +37,7 @@ import { storeMailSigns } from '../shared/store-sign.ts';
 import { composePortablePaymentRail } from './portable-rail-composition.ts';
 import { referenceCardProvider, createUsRenewalDynamicTaxPort, createUsTaxLifecycleBridge, matchesMixedPaymentScope, mixedPaymentScope, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 import { postPendingSales } from './tax-transactions.ts';
+import { admitStoreJobs, otherStores, otherStoreSubscriptions, refusedJob, refusedMail } from './job-admission.ts';
 
 /** Structural contract satisfied by composePortablePaymentRail and direct provider bindings. */
 export interface ScheduledRenewalProviderRail {
@@ -110,6 +111,9 @@ export async function runScheduledRenewal(
       FROM pg_roles WHERE rolname=current_user`)).rows[0];
     if (role?.login !== 'starter_runtime' || role.role !== 'starter_runtime'
       || role.rolsuper !== false || role.rolbypassrls !== false) throw new Error('starter_runtime_connection_required');
+    const admission = await admitStoreJobs(pool, config, 'recurring');
+    if (!admission.admitted) return { ...refusedJob(admission), paidMail: refusedMail(admission.code), taxPosting: undefined,
+      ...(options.diagnostics ? { diagnostics: { state: 'refused' as const } } : {}) };
     const now = options.now ?? (() => new Date().toISOString());
     const publicOrigin = options.publicOrigin ?? config.publicOrigin;
     const composeTax = async () => {
@@ -124,12 +128,13 @@ export async function runScheduledRenewal(
     let tax: ReturnType<typeof composeTax> | undefined;
     // Paid sales that are not posted yet need no renewal switch. Without such a sale the store's mount stays unloaded.
     const postTax = async () => config.purchase.taxBasis === 'tax_exclusive'
-      ? postPendingSales(pool, async () => (await (tax ??= composeTax())).effectiveTaxLifecycle) : undefined;
+      ? postPendingSales(pool, async () => (await (tax ??= composeTax())).effectiveTaxLifecycle, otherStores(config)) : undefined;
     postTaxAfterFailure = postTax;
     const delivery = await scheduledEmail(receipts, config, options.email);
     const dispatch = await createPaidMailHost({
       delivery,
       executor: pool,
+      pool,
       config,
       ...(options.capture ? { capture: options.capture } : {}),
       ...(publicOrigin ? { publicOrigin } : {}),
@@ -457,6 +462,8 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
     const role = (await pool.query(`SELECT session_user AS login,current_user AS role,rolsuper,rolbypassrls
       FROM pg_roles WHERE rolname=current_user`)).rows[0];
     if (role?.login !== 'starter_runtime' || role.role !== 'starter_runtime' || role.rolsuper !== false || role.rolbypassrls !== false) throw new Error('starter_runtime_connection_required');
+    const admission = await admitStoreJobs(pool, config, 'recurring');
+    if (!admission.admitted) return refusedJob(admission);
     // A broken handoff roster must not stop scheduled buyer notices.
     const supportIssue = await reconcileSupportAssignments(pool, config.id, options.now?.())
       .then(() => null, () => 'support_assignment_unavailable');
@@ -476,7 +483,9 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
     const publicOrigin = config.publicOrigin ?? options.publicOrigin ?? 'http://127.0.0.1:4319';
     const local = createLifecycleNoticeHost({ config, publicOrigin, withTransaction, capture, receipts, email });
     const extra = createCareCapture({ config, publicOrigin, capture, receipts, email });
-    const notices = createPostgresLifecycleMessages({ ...local, requireUpcomingCharge: true, bindOperator: extra.bindOperator,
+    // The cancelled subscriptions of another demo can still have a message. Its own store sends it.
+    const other = await otherStoreSubscriptions(pool, config), skip = other ? { skipSubscription: other } : {};
+    const notices = createPostgresLifecycleMessages({ ...local, ...skip, requireUpcomingCharge: true, bindOperator: extra.bindOperator,
       delivery: {
         send: command => command.recipientReference.startsWith('operator:') ? extra.delivery.send(command) : local.delivery.send(command),
         async readReceipt(key) {
@@ -485,7 +494,7 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
             ? extra.delivery.readReceipt(key) : local.delivery.readReceipt(key);
         },
       }, withSession, reconcileChanges: true, reconcileDeliverySchedule: true, dispatch: config.renewal.subscriptionCare.dispatch, recovered: config.renewal.subscriptionCare.recovered, notices: config.renewal.subscriptionCare.notices });
-    const winback = createPostgresSubscriptionWinback({ withSession, bind: extra.bindWinback, delivery: extra.delivery });
+    const winback = createPostgresSubscriptionWinback({ ...skip, withSession, bind: extra.bindWinback, delivery: extra.delivery });
     const outcome = await withSession(async db => {
       const name = `subscription-care:${config.id}`;
       if ((await db.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS acquired', [name])).rows[0]?.acquired !== true) return refused('busy');

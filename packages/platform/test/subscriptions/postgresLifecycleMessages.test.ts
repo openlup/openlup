@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createPostgresLifecycleMessages } from "../../src/subscriptions/postgresLifecycleMessages.js";
+import { createPostgresSubscriptionWinback } from "../../src/subscriptions/postgresWinback.js";
 import { runAtRiskNotices } from "../../src/subscriptions/postgresNoticeExtensions.js";
 import type { SubscriptionQueryExecutor } from "../../src/subscriptions/postgresRenewalStore.js";
 
@@ -354,5 +355,29 @@ describe("createPostgresLifecycleMessages dispatch policy and error visibility",
     expect(queries.filter((q) => q.text.includes("dunning_lifecycle_recipient"))).toHaveLength(1);
     expect(queries.filter((q) => q.text.includes("communications_notification_control_enabled"))).toHaveLength(1);
     expect(queries.filter((q) => q.text.includes("communications_recipient_consent_state"))).toHaveLength(0);
+  });
+
+  it("skipSubscription leaves the messages of a subscription untouched", async () => {
+    const texts: string[] = [];
+    const candidate = { idempotency_key: "winback-1", fingerprint: "f", subscription_id: "sub-other", client_id: "cli-1", email: "buyer@example.test", status: "queued" };
+    const notice = { id: "evt-1", source: "event", subscription_id: "sub-other", client_id: "cli-1", kind: "subscription.activated", payload: {}, outbox: false };
+    const db: SubscriptionQueryExecutor = {
+      async query(text) {
+        texts.push(text);
+        if (text.includes("pg_try_advisory_lock")) return { rows: [{ locked: true }] };
+        if (text.includes("WITH sources AS")) return { rows: [notice] };
+        if (text.includes("subscriber_retention_plan_due")) return { rows: [{ plan: {} }] };
+        if (text.includes("SELECT i.idempotency_key,i.fingerprint")) return { rows: [candidate] };
+        return { rows: [] };
+      },
+    };
+    const skipSubscription = vi.fn(async (id: string) => id === "sub-other");
+    const delivery = { readReceipt: vi.fn().mockResolvedValue(null), send: vi.fn() }, bind = vi.fn();
+    const options = { withSession: <T>(work: (session: SubscriptionQueryExecutor) => Promise<T>) => work(db), skipSubscription, delivery, bind };
+    expect(await createPostgresLifecycleMessages(options).run(10)).toMatchObject({ sent: 0, failed: 0, skipped: 1 });
+    expect(await createPostgresSubscriptionWinback(options).run(10)).toMatchObject({ sent: 0, failed: 0, refused: 1 });
+    expect(skipSubscription).toHaveBeenCalledTimes(2);
+    expect([delivery.readReceipt, delivery.send, bind].map((call) => call.mock.calls.length)).toEqual([0, 0, 0]);
+    expect(texts.filter((text) => text.includes("pg_try_advisory_lock"))).toEqual([]);
   });
 });

@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { env } from 'node:process';
 import { stripVTControlCharacters } from 'node:util';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { parseTargetOriginUrl, readStarterDiagnostic, starterDiagnostic, storeGuidance, unusedSeamCodes } from './shared/refusals.ts';
+import { completeRefusal, otherStoreCode, parseTargetOriginUrl, readStarterDiagnostic, starterDiagnostic, storeGuidance, unusedSeamCodes } from './shared/refusals.ts';
 import { seedPhysicalGuidance } from './shared/seed-physical.ts';
 import { actionPath } from './shared/action-path.ts';
 import { assertRuntimeIdentity, connectRuntime, mountedRuntimeLine, prepareRuntimeHandoff,
@@ -704,6 +704,10 @@ if (command === 'refusals') {
       if (!connectionString) throw new Error('starter_runtime_connection_required');
       const publicOrigin = config.publicOrigin ?? `http://127.0.0.1:${options.port}`;
       const { assertStoreDatabase, assertStoreDatabaseUrl } = await import('./host/demonstration-marker.ts');
+      const printJob = result => {
+        process.stdout.write(JSON.stringify(result) + '\n');
+        if (result.code === otherStoreCode) process.exitCode = 1;
+      };
       if (command === 'mail-status' || command === 'mail-reconcile') {
         const { reconcileStoreEmail } = await import('./host/email-status.ts');
         const inspect = command === 'mail-status';
@@ -734,6 +738,10 @@ if (command === 'refusals') {
             const { listPaidActivationGaps } = await import('./host/acquisition-predecessors.ts');
             process.stdout.write(JSON.stringify(await listPaidActivationGaps(pool, config, cursor)) + '\n');
           } else if (repair) {
+            const { admitStoreJobs } = await import('./host/job-admission.ts');
+            const admission = await admitStoreJobs(pool, config, 'operator_repair');
+            if (!admission.admitted) throw completeRefusal(admission.code, '--configuration', admission.observed,
+              'A repair works for the store that serves this database.', admission.fix);
             const { repairPaidActivation } = await import('./host/acquisition-predecessors.ts');
             const result = await repairPaidActivation(pool, config, orderRef);
             if (!result) throw starterDiagnostic('starter_activation_repair_refused');
@@ -743,7 +751,7 @@ if (command === 'refusals') {
             const { runCheckoutRecovery } = await import('./host/paid-mail.ts');
             const { composeStoreEmail } = await import('./host/native-composition.ts');
             const delivery = await composeStoreEmail(connectionString, pool, config, { env });
-            process.stdout.write(JSON.stringify(await runCheckoutRecovery({ executor: pool, config, publicOrigin, delivery })) + '\n');
+            printJob(await runCheckoutRecovery({ executor: pool, config, publicOrigin, delivery }));
           }
         } finally { await pool.end(); }
       } else {
@@ -754,7 +762,7 @@ if (command === 'refusals') {
         } else {
           result = await runScheduledCare(connectionString, config, { publicOrigin, email: { env } });
         }
-        process.stdout.write(JSON.stringify(result) + '\n');
+        printJob(result);
       }
     }
   } catch (error) {

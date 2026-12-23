@@ -111,6 +111,7 @@
     "host/account-card.ts",
     "host/account-renewal.ts",
     "host/admin-composition.ts",
+    "host/job-admission.ts",
     "host/lifecycle-notices.ts",
     "host/notice-artifact.ts",
     "host/portable-rail-composition.ts",

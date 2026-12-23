@@ -15,6 +15,7 @@ import { PLATFORM_EVENT_VOCABULARY } from '@openlup/core/outbox';
 import type { SqlExecutor } from '@openlup/core/readiness';
 import { readOutboxDispatchConfig, runOutboxDispatchWorker, uniqueRegistry } from '@openlup/outbox';
 import { createPostgresOutboxStore } from '@openlup/outbox/postgres';
+import { admitStoreJobs, ownOrderMail, refusedJob } from './job-admission.ts';
 import { createOutboxDispatchRegistry, createOutboxOrderPaidEmailHandler } from '@openlup/platform/commerce/server';
 import { OUTBOX_ORDER_PAID_TEMPLATE_SLUG, uuidFromOrderRef } from '@openlup/platform/commerce';
 import type { OrderPaidLinesPort,
@@ -113,7 +114,9 @@ const isRenewalOrder = (metadata: Record<string, unknown>) =>
 const receiptKind = (metadata: Record<string, unknown>) => isRenewalOrder(metadata) ? 'renewal_receipt' : 'order_paid';
 
 /** The receipt port handles only paid events. Each post-purchase notice has its own binding. */
-export function createPaidMailHost(input: { executor: SqlExecutor; config: StoreConfig; capture?: PrivateCapture; publicOrigin?: string; delivery?: StoreEmailDelivery }) {
+export function createPaidMailHost(input: { executor: SqlExecutor;
+  /** Leaves the mail of another demo in the same database alone. */
+  pool?: import('pg').Pool; config: StoreConfig; capture?: PrivateCapture; publicOrigin?: string; delivery?: StoreEmailDelivery }) {
   const { executor, config } = input;
   assertRenewalConfig(config.renewal, config.market.locales);
   const capture = input.capture ?? createPrivateCapture();
@@ -324,7 +327,8 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
     extraHandlers: [paid, ...postPurchase] });
   return { emailPort, registry, async run() {
     const mode = input.delivery?.mode;
-    return runOutboxDispatchWorker({ store: createPostgresOutboxStore(executor), registry,
+    const store = createPostgresOutboxStore(executor);
+    return runOutboxDispatchWorker({ store: input.pool ? ownOrderMail(input.pool, store, config) : store, registry,
       beforeBatch: async () => mode === 'disabled' || mode === 'unavailable'
         ? { allowed: false, reason: 'starter_paid_mail_' + mode } : { allowed: true },
       knownEventTypes,
@@ -356,6 +360,9 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
       enqueue: mode === 'disabled' || mode === 'unavailable'
         ? async () => ({ enqueued_1h: 0, enqueued_20h: 0 }) : waves.enqueue }; } });
   const emailState = { ...(mode ? { emailMode: mode } : {}), ...(input.delivery?.issue ? { emailIssue: input.delivery.issue } : {}) };
+  // A disabled pass asks nothing and does nothing.
+  const admission = enabled ? await admitStoreJobs(executor, config, 'recurring') : { admitted: true as const };
+  if (!admission.admitted) return { ...refusedJob(admission), enqueued: { ok: false as const, reason: admission.code }, ...emailState };
   const enqueued = await job({ triggerKind: 'scheduler', invocationSource: 'local-demonstration' }, at);
   if ('skipped' in enqueued && enqueued.skipped || !enqueued.ok) return { enqueued, ...emailState };
   const expired = await waves.expire(schedule.batchSize, at);
@@ -514,7 +521,7 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
         outboxEventId: row.id, signal, locale: locale(recipient.country) }, 'order_cancelled'));
     } },
   ]);
-  const delivered = await runOutboxDispatchWorker({ store: createPostgresOutboxStore(executor), registry,
+  const delivered = await runOutboxDispatchWorker({ store: ownOrderMail(executor, createPostgresOutboxStore(executor), config), registry,
     beforeBatch: async () => mode === 'disabled' || mode === 'unavailable'
       ? { allowed: false, reason: 'starter_checkout_mail_' + mode } : { allowed: true },
     knownEventTypes,

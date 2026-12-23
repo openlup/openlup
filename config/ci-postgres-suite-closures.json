@@ -778,6 +778,9 @@
     "tests/postgres/neutralStoreOwnedAdapters.test.ts": [
       "@starter"
     ],
+    "tests/postgres/neutralStoreOwnership.test.ts": [
+      "@starter"
+    ],
     "tests/postgres/neutralStorePaidMail.test.ts": [
       "@src",
       "@starter",

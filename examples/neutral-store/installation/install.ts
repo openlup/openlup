@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { readQuoteAcceptanceKeyring } from '../host/quote-secret.ts';
 import { mountedRuntimeLine, runtimeMounted } from '../host/runtime-database.ts';
 import { demonstrationMarker, demonstrationMarkerQuery, isDemonstrationMarker, storeMarker, storeMarkerRefusal } from '../host/demonstration-marker.ts';
+import { otherInstalledStore } from '../host/job-admission.ts';
 import type { buildDemoSeed } from '../owned/demo-seed.ts';
 import { buildRefusal, installationFailure, isInstallationRefusal, packBuildFilename, refusal, rulesRecheck, up } from './refusals.ts';
 
@@ -714,7 +715,20 @@ export async function bootstrapDemonstration(config: StoreConfig, progress: Node
     await bootstrap.query("SELECT pg_advisory_lock(hashtext('neutral-store-bootstrap'))");
     const existing = await bootstrap.query(`SELECT pg_catalog.shobj_description(oid, 'pg_database') AS marker
       FROM pg_catalog.pg_database WHERE datname = $1`, [database]);
-    if (existing.rows.length) assertInstallTarget(existing.rows[0]?.marker, config);
+    if (existing.rows.length) {
+      assertInstallTarget(existing.rows[0]?.marker, config);
+      // Before the migrations, so a refusal leaves the database as it is.
+      const target = new pg.Client({ host: socket, database, user: installRole });
+      await withInstallationCleanup(async () => {
+        await target.connect();
+        const installed = await otherInstalledStore(target, config);
+        if (installed) throw refusal('starter_other_store_installed', '--configuration',
+          `The configuration is \`${config.id}\`. This database already has the store \`${installed}\`. Nothing was changed.`,
+          'One database serves one demo. The jobs of a second one would act on the orders of the first.',
+          `Run \`./lifecycle up --configuration ${installed}\` to continue with the installed store. To add \`${config.id}\`, use a separate application directory with its own COMPOSE_PROJECT_NAME and OPENLUP_STARTER_PORT.`
+            + ' If you did not expect that store, check COMPOSE_PROJECT_NAME: a value exported in the shell wins over `.env`.');
+      }, () => target.end());
+    }
     if (!existing.rows.length) {
       await bootstrap.query(`CREATE ROLE starter_install LOGIN INHERIT SUPERUSER NOCREATEROLE
         NOCREATEDB NOREPLICATION NOBYPASSRLS`);

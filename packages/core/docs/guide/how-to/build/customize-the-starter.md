@@ -125,13 +125,14 @@ the prepared application directory:
 
 This builds the image, starts PostgreSQL, applies the packaged migration history
 and fictional seed, then serves the application at `http://127.0.0.1:4319`.
-Pass `--configuration <id>` to select another owned configuration.
+To use another owned configuration, pass `--configuration <id>` at the first
+install and at each later start. One database serves one demo.
 To use another free local port, export `OPENLUP_STARTER_PORT=4320` in the shell
 that runs `./lifecycle up` and `npm run catalogue:apply`. Use a decimal port
 from 1024 to 65535. With the default origin, exclude [ports blocked by Fetch](https://fetch.spec.whatwg.org/#port-blocking).
 An unset or empty value uses 4319. A Compose-only `.env`
 value does not configure either lifecycle command. Use a separate application
-directory, `COMPOSE_PROJECT_NAME`, and port for each concurrent demo.
+directory, `COMPOSE_PROJECT_NAME`, and port for each demo.
 A configured `publicOrigin` still governs request authority.
 
 The runtime credential file must stay in owner-only configuration. The starter
@@ -2152,7 +2153,7 @@ While the store runs, its background worker repeats these passes for the served
 configuration. It stands by when another worker holds the lock, and it restarts
 after a crash. The output of the host shows one line when the result of a job changes, when the worker stops and when a pass does not end. Give the host
 a direct database connection or a pooler in session mode, because these jobs hold
-session locks. Use a command below for one pass at once, for another configuration, or when the host
+session locks. Use a command below for one pass at once, or when the host
 runs without `--worker`.
 
 From the application directory, load the recorded project name and set

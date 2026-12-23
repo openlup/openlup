@@ -13,6 +13,8 @@ export interface SubscriberWinbackPolicy {
 }
 
 export interface NativeWinbackOptions {
+  /** Return true to leave the message of a subscription for another worker. */
+  skipSubscription?(subscriptionId: string): Promise<boolean>;
   /** An exclusive autocommit session, never a transaction spanning transport. */
   withSession<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T>;
   /** The existing durable delivery rail owns ambiguous acceptance and retries. */
@@ -43,6 +45,7 @@ export function createPostgresSubscriptionWinback(options: NativeWinbackOptions)
           result.scanned++;
           // Database UUID spelling, rather than caller text, owns subscription identity.
           const subscriptionId = String(candidate.subscription_id), key = `winback:${subscriptionId}`;
+          if (await options.skipSubscription?.(subscriptionId)) { result.refused++; continue; }
           const locked = (await db.query("SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked", [key])).rows[0]?.locked;
           if (locked !== true) { result.busy++; continue; }
           try {

@@ -2290,6 +2290,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/job-admission.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/lifecycle-notices.ts",
       "class": "public-output"
     },
@@ -33667,6 +33671,10 @@
     },
     {
       "path": "tests/postgres/neutralStoreOwnedAdapters.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreOwnership.test.ts",
       "class": "public-output"
     },
     {

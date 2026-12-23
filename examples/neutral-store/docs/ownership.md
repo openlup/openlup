@@ -529,6 +529,20 @@ charged again.
 Order mail and tax posting do not wait for this setting. After you set it, the
 next start of the store charges due subscriptions without a further command.
 
+`./lifecycle up` refuses to add a second demo to a database. An older database can
+still have both. When it has active or
+paused subscriptions of another demo, no job starts and the result names
+`starter_other_store_active` and that configuration. Run the job with
+`--configuration` set to it, or give each demo its own directory, project name
+and port. If both demos have such subscriptions, no job runs for either. Then cancel
+the subscriptions of one demo, with the host started for it, or leave this database
+and start in a fresh directory. Keep the other configuration in `owned/store.config.ts`. Without it,
+its orders count as those of the running store. A finished history does not stop
+the jobs. Order mail and tax posting of the other demo wait for its own worker.
+Three limits stay: the checkout recovery can close an unpaid order of the other
+demo, a payment notice of its cancelled subscription can use up its attempts, and
+a message to your staff about it can come from the running store.
+
 Each job repeats by itself, so a slow job delays no other job. The time counts
 from start to start. A job that takes longer than its interval starts again when
 it ends, and missed starts are not made up.

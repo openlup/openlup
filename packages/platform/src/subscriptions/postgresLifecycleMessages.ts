@@ -98,6 +98,10 @@ export interface NativeLifecycleMessagesOptions {
   requireUpcomingCharge?: boolean;
   /** Native care worker owns stock outbox messages, reactivations and current-state reconciliation. */
   reconcileChanges?: boolean;
+  /** Return true to leave the customer messages of a subscription for another worker. No text, receipt or refusal is written.
+   * A payment message keeps its claim until the lease ends, and that claim counts as an attempt.
+   * It does not apply to the operator messages and the warnings before a renewal. */
+  skipSubscription?(subscriptionId: string): Promise<boolean>;
   /** With reconcileChanges, report the current later schedule after all active parcels arrive. */
   reconcileDeliverySchedule?: boolean;
   /** Stop dispatch only for a proven stale capture or changed frozen recipient. Preserve prior attempts for reconciliation. */
@@ -241,6 +245,7 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
         const rows: Record<string, unknown>[] = [...dunning.map(row => ({ ...row, source: "dunning", client_id: row.recipient_ref, kind: row.notification_kind })), ...sources];
         if (options.reconcileChanges) rows.push(...await stockNotices(db, limit, dispatch.maxAttempts));
         for (const row of rows) {
+          if (await options.skipSubscription?.(String(row.subscription_id))) { result.skipped++; continue; }
           const source = row.source as NativeLifecycleNotice["source"];
           const key = typeof row.stock_key === "string" ? row.stock_key : `subscription-notice:${source}:${row.id}`;
           const locked = (await db.query("SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked", [key])).rows[0]?.locked;
