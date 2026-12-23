@@ -34,9 +34,22 @@ describe('merge queue churn', () => {
       ],
     } });
     expect(report.timeline).toMatchObject({ entries: 1, actors: { app: 1 }, removals: { merged: 1, deliberate: 1 } });
-    expect(report.latency.unknown.entryToMerge).toEqual({ samples: 1, missing: 0, medianSeconds: 10, p95Seconds: 10 });
+    expect(report.latency.unknown.entryToMerge).toEqual({ samples: 1, missing: 0, medianSeconds: 10, p90Seconds: 10, p95Seconds: 10 });
     expect(report.latency.unknown.intentToEntry.medianSeconds).toBe(4);
     expect(report.timeline.removals).not.toHaveProperty('conflict');
+  });
+
+  it('distinguishes the ninth and tenth ranked queue latencies at p90 and p95', () => {
+    const events = Array.from({ length: 10 }, (_, index) => ({
+      id: `entry-${index}`, pr: index + 1, kind: 'added', createdAt: time(index + 1),
+    }));
+    const head = 'a'.repeat(40);
+    const entries = events.map(({ id, pr }) => ({
+      eventId: id, pr, head, intent: { id: `command-${pr}`, kind: 'request', head, authorizedAt: time(0) },
+    }));
+    const report = buildQueueChurnReport({ since, until, coverage, events, attempts: [],
+      attestations: { ...attestation, entries } });
+    expect(report.latency.unknown.intentToEntry).toMatchObject({ samples: 10, p90Seconds: 9, p95Seconds: 10 });
   });
 
   it('charges successful siblings to the failed attempt and identifies the underlying shard', () => {
@@ -61,7 +74,13 @@ describe('merge queue churn', () => {
     expect(report.groups.failures).toEqual([{ attemptId: '11:1', jobId: '42', jobName: 'test-full-shard (3/8)',
       groupSha: null, sourceHead: null, completedAt: time(17), jobCompletedAt: time(15), url: 'https://github.com/openlup/openlup/actions/runs/11/job/42' }]);
     expect(report.groups.jobSeconds).toEqual({ failed: 27, cancelled: 5, superseded: 0, other: 0, unknown: 0 });
-    expect(report.groups).toMatchObject({ observedJobSeconds: 32, wastedJobSeconds: 32 });
+    expect(report.groups).toMatchObject({ observedJobSeconds: 32, wastedJobSeconds: 32, retryJobSeconds: 0 });
+    const retry = { id: '12:2', conclusion: 'success', completedAt: time(20), jobs: [
+      job('48', 'test', 'success', time(-5), time(20)),
+      job('49', 'typecheck', 'skipped', time(0), time(20)),
+    ] };
+    const repeated = buildQueueChurnReport({ since, until, coverage, events: [], attempts: [...attempts, retry] });
+    expect(repeated.groups).toMatchObject({ observedJobSeconds: 52, wastedJobSeconds: 32, retryJobSeconds: 20 });
   });
 
   it('recognizes exactly the historical and current full-root shard names', () => {
@@ -138,7 +157,7 @@ describe('merge queue churn', () => {
           steps: [{ name: ordinal === 1 ? 'Require all eight full-root shards and pgTAP to succeed'
             : 'Require all full-root shards and pgTAP to succeed', conclusion: 'failure' }] },
       ] }] : { ...run, workflow_id: mismatched && ordinal === 2 ? 99 : run.workflow_id, run_attempt: ordinal, status: 'completed', conclusion: 'failure',
-        updated_at: time(ordinal === 1 ? -15 : 5) };
+        run_started_at: time(ordinal === 1 ? -40 : 0), updated_at: time(ordinal === 1 ? -15 : 5) };
     };
     const evidence = await collectQueueChurn({ since, until }, read);
     const report = buildQueueChurnReport(evidence);
@@ -147,7 +166,7 @@ describe('merge queue churn', () => {
     expect(requested.filter(request => request.includes('/attempts/'))).toHaveLength(4);
     expect(report.partial).toEqual(['events', 'attempts', 'migrations', 'latency']);
     expect(report.latency.unknown.entryToMerge).toMatchObject({ medianSeconds: null, missing: 1 });
-    expect(report.groups.observedJobSeconds).toBe(4);
+    expect(report.groups).toMatchObject({ observedJobSeconds: 4, retryJobSeconds: 4 });
     expect(report.missing.events).not.toContain('PR #5 timeline incomplete page 1');
     mismatched = true;
     const invalid = buildQueueChurnReport(await collectQueueChurn({ since, until }, read));
@@ -157,6 +176,38 @@ describe('merge queue churn', () => {
       'run 19 attempt 2 metadata identity unavailable', 'run 19 attempt 2 job identity mismatch',
     ]));
   });
+});
+
+it('distinguishes fresh job IDs from fresh executions on a partial rerun', async () => {
+  const run = { repository: { full_name: 'openlup/openlup', id: 1376035358 }, id: 20, event: 'merge_group',
+    workflow_id: 361484090, path: '.github/workflows/published-tree-ci.yml', run_attempt: 2, head_sha: 'a'.repeat(40) };
+  const collect = (retryStart?: string) => collectQueueChurn({ since, until }, async (args: string[]) => {
+    const path = args.find(arg => arg.startsWith('repos/'));
+    if (path?.includes('/workflows/')) return [{ workflow_runs: [run], total_count: 1 }];
+    const ordinal = Number(/\/attempts\/(\d)/u.exec(path ?? '')?.[1]);
+    if (!ordinal) throw new Error('unrelated read');
+    if (!path?.includes('/jobs')) return { ...run, run_attempt: ordinal, status: 'completed', conclusion: 'failure',
+      updated_at: time(ordinal === 1 ? 8 : 20), run_started_at: ordinal === 2 ? retryStart : undefined };
+    const job = (id: number, start: number, finish: number | null, conclusion = 'failure') => ({
+      run_id: run.id, run_attempt: ordinal, head_sha: run.head_sha, id, name: 'dco', conclusion,
+      started_at: time(start), completed_at: finish === null ? null : time(finish),
+    });
+    const jobs = ordinal === 1 ? [job(1, 1, 5, 'success'), job(2, 5, 8)] : [
+      job(3, 1, 5, 'success'), job(4, 5, 8), job(5, 10, 15), job(6, 16, 20, 'success'),
+      job(7, 9, 10), job(8, 9, 11), job(9, 10, null), job(10, 12, 11), job(11, 10, null, 'skipped'),
+    ];
+    return [{ jobs, total_count: jobs.length }];
+  });
+  const evidence = await collect(time(10));
+  expect(evidence.attempts[1].jobs).toMatchObject([{ reused: true }, { reused: true }, { id: '5' }, { id: '6' }, { id: '11' }]);
+  const report = buildQueueChurnReport(evidence);
+  expect(report.missing.attempts).toContain('run 20 attempt 2 job timing ambiguous');
+  expect(report.groups).toMatchObject({ observedJobSeconds: 16, retryJobSeconds: 9, failures: [{ jobId: '2' }, { jobId: '5' }] });
+  for (const start of [undefined, 'invalid']) {
+    const incomplete = buildQueueChurnReport(await collect(start));
+    expect(incomplete.missing.attempts).toContain('run 20 attempt 2 start unavailable');
+    expect(incomplete.groups).toMatchObject({ observedJobSeconds: 7, retryJobSeconds: 0, failedAttemptsWithoutProducer: 1 });
+  }
 });
 
 it('preserves independent review failures when another required job also failed', () => {
@@ -372,7 +423,7 @@ it('joins live timeline rows to an offline attestation by exact IDs and refuses 
     queue: [{ pr: 7, id: 'q-7' }], activeRunIds: [],
   } }, read);
   const report = buildQueueChurnReport(evidence);
-  expect(report.latency.unknown.entryToMerge).toEqual({ medianSeconds: 6, p95Seconds: 6, samples: 1, missing: 2 });
+  expect(report.latency.unknown.entryToMerge).toEqual({ medianSeconds: 6, p90Seconds: 6, p95Seconds: 6, samples: 1, missing: 2 });
   expect(report.linkage).toMatchObject({ attestedSource: 'independent-fixture', missing: { conflictingAttestations: 1, mergeAttempt: 2 } });
   expect(report.linkage.matchedEntries).toEqual([{ eventId: 'add-5', pr: 5, head, scope: 'unknown', intent: null, mergeEventId: 'merge-5' }]);
   invalidOrder = true;
@@ -399,7 +450,7 @@ it.each(['untimed producer', 'unclassified aggregate'])('marks first failure unk
   expect(report.groups.failures[0]?.jobId).toBeNull();
   expect(report.groups.failedAttemptsWithoutProducer).toBe(1);
   expect(report.missing.attempts).toContain('first failure evidence incomplete for 1 attempts');
-  expect(renderQueueChurnSummary(report)).toContain('ordinary intent to entry seconds, median unknown, p95 unknown');
+  expect(renderQueueChurnSummary(report)).toContain('ordinary intent to entry seconds, median unknown, p90 unknown, p95 unknown');
   expect(renderQueueChurnSummary(report)).toContain('Invalid proposed migration versions 0, invalid landed versions 0');
 });
 

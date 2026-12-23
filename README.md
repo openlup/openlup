@@ -230,8 +230,8 @@ Install every package you use at the same exact version, and upgrade them togeth
 
 ## Status: stable 1.x
 
-OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.16.0
-([upgrade notes](packages/core/docs/guide/upgrade/v1-16-0.md),
+OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.17.1
+([upgrade notes](packages/core/docs/guide/upgrade/v1-17-1.md),
 [all releases](https://github.com/openlup/openlup/releases)). Earlier notes are in the
 [upgrade index](packages/core/docs/guide/upgrade/README.md).
 
