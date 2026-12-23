@@ -61,7 +61,7 @@ export async function runPaymentStarterScenario(subject: PaymentAdapterTestSubje
     if (evidence?.kind !== "money" || evidence.provider !== adapter.capabilities.providerKind || evidence.outcome !== "succeeded" || evidence.money?.amountMinor !== money.amountMinor
       || evidence.money.currency !== money.currency || evidence.capturedAmountBasis !== "provider_capture_v1"
       || !Number.isFinite(Date.parse(evidence.providerOccurredAt ?? "")) || !/^[0-9a-f]{64}$/u.test(evidence.fingerprint)
-      || !/\S/u.test(evidence.providerEventId ?? "")) {
+      || typeof evidence.providerEventId !== "string" || !evidence.providerEventId.trim()) {
       failures.add("PAYMENT_NOT_VERIFIED");
     }
     if (evidence?.kind !== "money") return null;

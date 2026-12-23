@@ -95,6 +95,7 @@ describe("the starter scenario of the payment conformance runner", () => {
     ["PAYMENT_NOT_VERIFIED", { evidence: evidence => ({ ...evidence, providerOccurredAt: null }) }],
     ["PAYMENT_NOT_VERIFIED", { evidence: evidence => ({ ...evidence, fingerprint: "bad-fingerprint" }) }],
     ["PAYMENT_NOT_VERIFIED", { evidence: evidence => ({ ...evidence, providerEventId: "" }) }],
+    ["PAYMENT_NOT_VERIFIED", { evidence: evidence => ({ ...evidence, providerEventId: false as unknown as string }) }],
     ["READBACK_UNAVAILABLE", { readback: async (input, read) => {
       const { handoff: _handoff, ...open } = await read(input) as { handoff?: unknown } & Awaited<ReturnType<typeof read>>;
       return open as Awaited<ReturnType<typeof read>>;
