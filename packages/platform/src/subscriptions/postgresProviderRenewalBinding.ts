@@ -6,7 +6,7 @@ import { subscriptionRecord, type NativeRenewalCodec, type SubscriptionQueryExec
 import type { RenewalExecutionRequest, RenewalPaymentEvidence, RenewalPaymentRail, RenewalSettlementPort } from "./contracts/renewal.js";
 import type { RenewalFailureHandoffPort } from "./contracts/dunning.js";
 import type { NativeRetryDriverOptions } from "./nativeRetryDriver.js";
-import { acceptsRenewalReference, readRenewalPayment, referenceRefused, saveRenewalReference, type RenewalPaymentRow } from "./renewalPaymentReference.js";
+import { acceptsRenewalReference, readRenewalPayment, referenceInUse, saveRenewalReference, type RenewalPaymentRow } from "./renewalPaymentReference.js";
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 
@@ -22,7 +22,7 @@ type ProviderRenewalWebhookIngest = (input: ProviderRenewalWebhook & {
   paymentIntentId?: string | null; paymentAttemptId?: string | null; amountMinor?: number | null; currency?: string | null;
   eventType: "payment.succeeded" | "payment.failed" | "payment.refunded" | "payment.requires_action" | "payment.disputed"
     | "setup.succeeded" | "setup.failed" | "setup.requires_action";
-}) => Promise<{ paymentEventId: string; paymentIntentId: string | null; paymentAttemptId: string | null; occurredAt?: string }>;
+}) => Promise<{ paymentEventId: string; paymentIntentId: string | null; paymentAttemptId: string | null; occurredAt?: string | null }>;
 type ProviderRenewalWebhookControl = {
   ingestPaymentEvent?: ProviderRenewalWebhookIngest;
   applyPaymentResult?(input: ProviderRenewalResultInput): Promise<{ replayed: boolean; kind?: string }>;
@@ -53,7 +53,7 @@ export interface ProviderRenewalPaymentPorts {
     }>;
   adapter: {
     /** The store's own provider account. Without it, an event that names an account saves no lost reference. */
-    accountScope?: { accountRef: string };
+    readonly accountScope?: Readonly<{ accountRef: string; mode: "test" | "live" }>;
     readbackPort: { readPayment(input: { identity: { provider: string; intentRef: string; attemptRef: string; providerPaymentRef: string };
     expectedMoney: { amountMinor: number; currency: string }; purpose: "recovery"; includeDiagnostic?: true }): Promise<
       { kind: "succeeded" | "failed" | "pending"; observedMoney: { amountMinor: number; currency: string }; providerOccurredAt: string | null; capturedAmountBasis?: "provider_capture_v1"; providerAccountRef?: string }
@@ -456,13 +456,14 @@ export function createPostgresProviderRenewalBinding(input: {
     return { replayed: applied.replayed };
   }
   /**
-   * A run can end after the charge and before it saves the provider's reference. The signed event names the store's
-   * payment intent and the payment. Its reference is saved in the transaction that admits the event and, for a success,
-   * applies it. An event that the database refuses or cannot use leaves nothing. Null: the event passes unchanged.
+   * A run can end after the charge and before it saves the provider's reference. The signed success names the store's
+   * payment intent and the payment. One transaction saves its reference, admits it and applies it, or leaves nothing.
+   * Null: the event passes unchanged, because it can never close this renewal. A fault throws, and the provider sends
+   * the event again. A refusal always passes unchanged: only the run and the operator know enough to end the renewal.
    */
   async function ingestLateEvent(event: Parameters<ProviderRenewalWebhookIngest>[0]): Promise<Awaited<ReturnType<ProviderRenewalWebhookIngest>> | null> {
-    if ((event.eventType !== "payment.succeeded" && event.eventType !== "payment.failed") || !event.paymentIntentId
-      || event.provider !== payments.provider || !event.providerPaymentId) return null;
+    if (event.eventType !== "payment.succeeded" || !event.paymentIntentId || event.provider !== payments.provider || !event.providerPaymentId
+      || (event as { capturedAmountBasis?: unknown }).capturedAmountBasis !== "provider_capture_v1") return null;
     const intent = event.paymentIntentId, reference = event.providerPaymentId;
     const unusable = new Error("The database cannot use this event");
     const late = (row: RenewalPaymentRow | null) => {
@@ -483,23 +484,18 @@ export function createPostgresProviderRenewalBinding(input: {
         await tx.query("SELECT public.payment_provider_lock_aggregate($1::uuid)", [intent]);
         const row = late(await readRenewalPayment(tx, intent));
         if (!row) return null;
-        // The live run knows why the provider refused and the event does not. The provider sends the event again.
-        if (row.running && event.eventType === "payment.failed") throw new Error("subscription_renewal_run_active");
         await saveRenewalReference(tx, row, { reference, at: nativeInstant(input.now()), acknowledge: ack => input.settlement(tx).acknowledgeExternalAttempt(ack) });
         const ingested = await control.ingestPaymentEvent(event);
         // An earlier release stored this event without an attempt, or the provider gave no time. It can give no result.
         if (ingested.paymentAttemptId !== row.attemptId || !ingested.occurredAt) throw unusable;
-        if (event.eventType === "payment.succeeded") {
-          // The key of the ingress. Its own call after this transaction repeats this result.
-          const applied = await applySuccess(tx, row.operationId, { idempotencyKey: `provider-webhook:${event.provider}:${event.providerEventId}:apply`,
-            paymentIntentId: intent, paymentEventId: ingested.paymentEventId, resultStatus: "succeeded",
-            occurredAt: ingested.occurredAt, failureReason: null }, reference);
-          if (applied.kind) throw unusable;
-        }
+        // The key of the ingress. Its own call after this transaction repeats this result.
+        await applySuccess(tx, row.operationId, { idempotencyKey: `provider-webhook:${event.provider}:${event.providerEventId}:apply`,
+          paymentIntentId: intent, paymentEventId: ingested.paymentEventId, resultStatus: "succeeded",
+          occurredAt: ingested.occurredAt, failureReason: null }, reference);
         return ingested;
       });
     } catch (error) {
-      if (error === unusable || referenceRefused(error)) return null;
+      if (error === unusable || referenceInUse(error)) return null;
       throw error;
     }
   }

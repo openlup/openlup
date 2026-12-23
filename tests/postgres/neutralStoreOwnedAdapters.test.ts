@@ -3088,7 +3088,6 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
   const review = ['net_review'];
   const closed = (remote: string) => ({ order: 'paid', intent: 'settled', renewal: 'succeeded', reference: remote, attempt: 'succeeded', remote,
     moved: true, orders: 1, cases: [], charges: 1 });
-  const refusedState = (remote: string) => ({ ...lost, intent: 'failed', renewal: 'refused', attempt: 'failed', reference: remote, remote, cases: review });
   const unlinked = (remote: string) => [{ attempt: null, status: 'received', remote }];
   type Lost = Awaited<ReturnType<typeof renewalOf>>;
   const send = async (renewal: Lost, id: string, change: Record<string, unknown> = {}) => {
@@ -3131,19 +3130,18 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
       expect(await send(retaken, 'evt_second' + suffix)).toBe(200);
       expect(await retaken.read()).toEqual({ ...closed(retaken.charge.remote), runs: 2 });
 
-      // The provider refused the payment. A run that still works knows the reason and the event does not, so the event comes again.
+      // The provider refused the payment. The event has no effect, as before, and the renewal is an open case.
       const refused = await lostRenewal();
       const failure = { type: 'payment.failed', createdAt: at };
-      expect(await send(refused, 'evt_refused' + suffix, failure)).toBe(503);
-      expect(await refused.read()).toEqual({ ...lost, runs: 1, cases: review });
       await refused.leaseEnds();
       for (let repeat = 0; repeat < 2; repeat += 1) expect(await send(refused, 'evt_refused' + suffix, failure)).toBe(200);
-      expect(await refused.read()).toEqual({ ...refusedState(refused.charge.remote), runs: 1 });
+      expect(await refused.read()).toEqual({ ...lost, runs: 1 });
+      expect(await refused.event('evt_refused' + suffix)).toEqual(unlinked(refused.charge.remote));
 
       // No later run changes a result or charges again. The event alone was enough, without a status check.
       worker();
       for (const renewal of [live, ended, retaken]) expect(await renewal.read()).toMatchObject(closed(renewal.charge.remote));
-      expect(await refused.read()).toEqual({ ...refusedState(refused.charge.remote), runs: 1 });
+      expect(await refused.read()).toEqual({ ...lost, runs: 2 });
       for (const renewal of [live, ended, retaken, refused]) expect(readbacks(renewal.intent)).toBe(0);
     } finally { paidReadback(false); }
   }, 240_000);
@@ -3174,21 +3172,11 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     });
     expect(await paid.renewal.read()).toEqual({ ...closed(paid.renewal.charge.remote), runs: 1 });
     expect(paid.output).toContain('awaiting_provider');
-    // The run saves first. The provider sends the refusal again and it finds the reference.
-    const refused = await during(async renewal => {
-      expect(await send(renewal, 'evt_healthy_refused', { type: 'payment.failed' })).toBe(503);
-      expect((await renewal.read()).cases).toEqual(review);
-    });
-    expect(await refused.renewal.read()).toMatchObject({ renewal: 'attempt_prepared', reference: refused.renewal.charge.remote, remote: refused.renewal.charge.remote, cases: review, charges: 1 });
-    // The case opens when the five minutes of the run end.
-    await refused.renewal.leaseEnds();
-    expect((await refused.renewal.read()).cases).toEqual(['net_review', 'renewal_unconfirmed']);
-    expect(await send(refused.renewal, 'evt_healthy_refused', { type: 'payment.failed' })).toBe(200);
-    expect(await refused.renewal.read()).toEqual({ ...refusedState(refused.renewal.charge.remote), runs: 1 });
-    // Both at the same moment.
+    // Both at the same moment. The run can still post the tax of the order: 503, and the provider sends the same event again.
     let answer: Promise<number> | undefined;
-    const race = await during(async renewal => { answer = send(renewal, 'evt_healthy_race'); });
-    if (await answer !== 200) expect(await send(race.renewal, 'evt_healthy_race')).toBe(200);
+    const same = { createdAt: new Date().toISOString() };
+    const race = await during(async renewal => { answer = send(renewal, 'evt_healthy_race', same); });
+    if (await answer !== 200) expect(await send(race.renewal, 'evt_healthy_race', same)).toBe(200);
     expect(await race.renewal.read()).toEqual({ ...closed(race.renewal.charge.remote), runs: 1 });
   }, 240_000);
 
@@ -3215,7 +3203,7 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     await runtime!.query('SELECT public.payment_provider_attempt_finalize($1,$2,$3,$4,$5,$6,$6,$7,NULL,$8,$8)',
       [`half:${half.attempt}:finalize`, half.intent, half.attempt, half.request.providerIdempotencyKey,
         half.request.providerRequestFingerprint, half.charge.remote, 'processing', '{}']);
-    // A refusal waits for the run that may still work. A success is final and does not wait.
+    // A refusal gets 503, as before: the operation has no reference yet. A success is final and completes both.
     expect(await send(half, 'evt_half_refused', { type: 'payment.failed' })).toBe(503);
     expect(await send(half, 'evt_half', { createdAt: at })).toBe(200);
     expect(await half.read()).toEqual({ ...closed(half.charge.remote), runs: 1 });

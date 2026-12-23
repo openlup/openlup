@@ -3,8 +3,6 @@ import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 /** One renewal operation with its active payment attempt, as the database holds it. */
 export interface RenewalPaymentRow {
   operationId: string; fingerprint: string; state: string; operationRef: string | null;
-  /** The run that asked for the payment still holds its lease. */
-  running: boolean;
   /** A payment retry of this renewal exists. */
   retried: boolean;
   attempts: number;
@@ -20,9 +18,7 @@ const record = (value: unknown): Record<string, unknown> => value && typeof valu
 
 /** The runtime role cannot read the attempt tables, so the attempt comes from the functions that the rail uses. */
 export async function readRenewalPayment(db: SubscriptionQueryExecutor, intentId: string): Promise<RenewalPaymentRow | null> {
-  // A later run takes a new lease on an old attempt. It never charges, so only the lease of the asking run counts.
   const row = (await db.query(`SELECT op.id,op.operation_fingerprint,op.state,op.external_attempt_ref,
-      coalesce(op.lease_expires_at>now() AND op.attempt_prepared_at>=op.claimed_at,false) AS running,
       EXISTS(SELECT 1 FROM public.subscription_retry_obligations retry WHERE retry.renewal_operation_id=op.id) AS retried,
       i.id AS intent_id,i.status AS intent_status,i.amount_minor,i.currency_code,
       public.payment_provider_attempt_read(i.id,NULL) AS attempt,
@@ -33,7 +29,7 @@ export async function readRenewalPayment(db: SubscriptionQueryExecutor, intentId
   const read = record(row.attempt), history = record(row.history);
   const attempt = record(read.paymentAttempt), request = record(read.requestPayload);
   return { operationId: String(row.id), fingerprint: String(row.operation_fingerprint), state: String(row.state),
-    operationRef: text(row.external_attempt_ref), running: row.running === true, retried: row.retried === true,
+    operationRef: text(row.external_attempt_ref), retried: row.retried === true,
     attempts: Array.isArray(history.attempts) ? history.attempts.length : 0,
     intentId: String(row.intent_id), intentStatus: String(row.intent_status), amountMinor: Number(row.amount_minor), currency: String(row.currency_code),
     attemptId: text(attempt.id), provider: text(attempt.provider), attemptStatus: text(attempt.status), attemptRef: text(attempt.providerAttemptId),
@@ -65,8 +61,8 @@ export async function saveRenewalReference(tx: SubscriptionQueryExecutor, row: R
   }
 }
 
-/** The payment belongs to another attempt, or a payment function refused the event. The failed transaction saved nothing. */
-export function referenceRefused(error: unknown): boolean {
+/** The database allows one attempt per provider payment. The failed transaction saved nothing. */
+export function referenceInUse(error: unknown): boolean {
   const { code, constraint } = record(error);
-  return code === "22023" || (code === "23505" && constraint === "payment_provider_attempts_provider_attempt_key");
+  return code === "23505" && constraint === "payment_provider_attempts_provider_attempt_key";
 }

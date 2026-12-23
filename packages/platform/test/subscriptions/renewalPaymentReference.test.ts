@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { acceptsRenewalReference, type RenewalPaymentRow } from "../../src/subscriptions/renewalPaymentReference.js";
 
 const row: RenewalPaymentRow = { operationId: "operation", fingerprint: "fingerprint", state: "attempt_prepared",
-  operationRef: null, running: false, retried: false, attempts: 1, intentId: "intent", intentStatus: "created",
+  operationRef: null, retried: false, attempts: 1, intentId: "intent", intentStatus: "created",
   amountMinor: 200, currency: "XXX", attemptId: "attempt", provider: "gateway", attemptStatus: "created", attemptRef: null,
   providerKey: "key", providerFingerprint: "print", accountRef: null };
 const saved = { attemptStatus: "processing", attemptRef: "pi_1", operationRef: "pi_1" };
@@ -14,7 +14,6 @@ describe("acceptsRenewalReference", () => {
     [{ ...saved, operationRef: null }, true],
     [saved, true],
     [{ ...saved, intentStatus: "settled" }, true],
-    [{ running: true }, true],
     [{ state: "succeeded" }, false],
     [{ state: "refused" }, false],
     [{ state: "claimed" }, false],

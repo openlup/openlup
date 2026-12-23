@@ -44,7 +44,7 @@ const REASONS = new Set([
   "commerce_renewal_outcome_fingerprint_conflict", "commerce_renewal_outcome_idempotency_conflict", "settlement_channel_not_configured",
   "subscription_renewal_cycle_correlation_required", "subscription_renewal_prepared_artifacts_missing",
   "subscription_renewal_provider_attempt_conflict", "subscription_renewal_provider_money_mismatch",
-  "subscription_renewal_provider_readback_mismatch", "subscription_renewal_provider_result_required", "subscription_renewal_run_active",
+  "subscription_renewal_provider_readback_mismatch", "subscription_renewal_provider_result_required",
   "subscription_dunning_case_not_found", "subscription_dunning_case_unattributed", "subscription_dunning_failed_attempt_ambiguous",
   "subscription_dunning_failed_attempt_rung_mismatch", "subscription_dunning_failed_attempt_unattributed",
   "subscription_dunning_idempotency_conflict", "subscription_dunning_subscription_cancelled", "subscription_retry_cadence_invalid",

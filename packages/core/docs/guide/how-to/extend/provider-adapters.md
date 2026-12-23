@@ -168,22 +168,22 @@ attempt-specific recovery bookkeeping. Route by the evidence's committed attempt
 link; a matching handle finalized later cannot resolve an event whose link was
 recorded as null. A renewal run can end after the charge and before it saves the
 provider's reference. The renewal binding then takes the reference from the first
-signed success or failure that names the local intent, if the intent has exactly one
+signed success that names the local intent, if the intent has exactly one
 attempt without a reference and the provider, account, amount and currency match. The
 account is the one that the purchase fixed, else `accountScope` of your adapter. An event
 that names no account is signed for your endpoint and counts as your own, unless the
 purchase fixed an account: then the event must name it. An event that
 names an account saves nothing when the store does not know its own, so declare
 `accountScope` and pass it on in the binding's `paymentRail.adapter`. The binding saves
-the reference, ingests the event and applies a success in one transaction, so an event
-that the database refuses, or a success that it cannot apply, leaves no reference. An event that was recorded with a null link stays
-without effect when it arrives again. A failure that arrives while the renewal run
-still holds its lease gets 503, because the run knows the reason of the refusal;
-the provider must send it again.
+the reference, ingests the event and applies it in one transaction, so a fault leaves no
+reference: the answer is 503, and the provider must send the event again. A success
+needs its captured amount and a provider time. An event that was recorded with a null link stays
+without effect when it arrives again. A failure without a saved reference has
+no effect: it gets 200, and the renewal waits.
 
 This needs `ingestPaymentEvent` on the control that the rail's `controlFor(executor)`
 returns. `createPostgresProviderPaymentRail` supplies it. A rail that you write without
-it keeps the earlier behaviour: a late event without a saved reference gets 200 and has
+it keeps the earlier behaviour: a late success without a saved reference gets 200 and has
 no effect, and the renewal waits.
 
 Pass ingestion through the composed control before applying

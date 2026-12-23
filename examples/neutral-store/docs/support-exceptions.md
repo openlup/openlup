@@ -136,17 +136,20 @@ the provider still processes appears here too, after five minutes and until its 
 arrives. The store does not charge this renewal
 again by itself, and the case stays until the renewal has a final result.
 
-The case normally closes without you. The provider's signed event names the
-payment, so the store saves the reference from that event and applies the result:
-a payment that succeeded pays the order and moves the next delivery date once, and
-a refused payment is handled as any other refused renewal. If the event does not
-arrive, the case stays open: this list shows the renewal, and nobody can close it from
-the panel yet. An event that an earlier release accepted without effect stays without
-effect, also when the provider sends it again.
+If the payment succeeded, the case normally closes without you. The provider's signed
+event names the payment, so the store saves the reference from that event, pays the
+order and moves the next delivery date once. If the event does not arrive, the case
+stays open: this list shows the renewal, and nobody can close it from the panel yet.
+An event that an earlier release accepted without effect stays without effect, also
+when the provider sends it again.
+
+If the provider refused the payment and the store has no reference, its event closes
+nothing. The case stays open. The store starts no retry and sends the customer no
+notice by itself. Nobody was charged.
 
 1. Open the linked order. Note its amount, its currency and the subscription ID.
 2. Look for that payment at the payment provider before you do anything else.
-3. If the payment exists, do not collect again. Ask the provider to send the
+3. If the payment succeeded, do not collect again. Ask the provider to send the
    event of that payment again, if the store never received it.
 4. In every other case, give the case reference and the provider's answer to the
    person who operates the store. Do not create a new order for the same delivery.

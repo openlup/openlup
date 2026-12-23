@@ -1791,7 +1791,7 @@ type ProviderRenewalWebhookIngest = (input: ProviderRenewalWebhook & {
     paymentEventId: string;
     paymentIntentId: string | null;
     paymentAttemptId: string | null;
-    occurredAt?: string;
+    occurredAt?: string | null;
 }>;
 type ProviderRenewalWebhookControl = {
     ingestPaymentEvent?: ProviderRenewalWebhookIngest;
@@ -1897,9 +1897,10 @@ export interface ProviderRenewalPaymentPorts {
     }>;
     adapter: {
         /** The store's own provider account. Without it, an event that names an account saves no lost reference. */
-        accountScope?: {
+        readonly accountScope?: Readonly<{
             accountRef: string;
-        };
+            mode: "test" | "live";
+        }>;
         readbackPort: {
             readPayment(input: {
                 identity: {

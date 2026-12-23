@@ -1161,12 +1161,33 @@ describe("reviewed native execution boundaries", () => {
       expect(await local.ingress.receive(event)).toMatchObject({ status: 200 });
       expect(await state()).toEqual(settled); expect(requests).toHaveLength(calls); expect(namedRefusals).toEqual([]);
     });
-    it("opens the normal dunning from the signed refusal of a payment whose reference was lost", async () => {
+    it.each([true, false])("takes nothing from a late refusal, and a later success still settles (asking run ended: %s)", async ended => {
+      await (ended ? leaseEnds : leaseLives)();
+      const before = await state();
+      for (let repeat = 0; repeat < 2; repeat += 1) expect(await local.ingress.receive(refusal())).toMatchObject({ status: 200, data: { skipped: "result_attempt_mismatch" } });
+      expect(await state()).toEqual(before);
+      expect(await createPostgresRetryStore(env.runtime).read(f.operation)).toBeNull();
+      expect((await env.owner.query("SELECT count(*)::int n FROM public.subscription_dunning_cases WHERE subscription_id=$1", [f.subscription])).rows[0].n).toBe(0);
+      expect(await local.ingress.receive(event)).toMatchObject({ status: 200 });
+      const settled = await state();
+      expect({ intent: settled[0].status, operation: settled[1].state, retries: settled[4] }).toEqual({ intent: "settled", operation: "succeeded", retries: null });
+    });
+    it("answers 503 for a fault in the store's settings, saves nothing, and the same event works after the repair", async () => {
       await leaseEnds();
-      const refused = refusal();
-      for (let repeat = 0; repeat < 2; repeat += 1) expect(await local.ingress.receive(refused)).toMatchObject({ status: 200 });
-      expect(await createPostgresRetryStore(env.runtime).read(f.operation)).toMatchObject({ retryAttempt: 1, state: "waiting", caseId: expect.any(String) });
-      expect((await env.owner.query("SELECT count(*)::int n FROM public.subscription_dunning_cases WHERE subscription_id=$1", [f.subscription])).rows[0].n).toBe(1);
+      const before = await state();
+      let broken = true;
+      // A retry schedule with one step. The database refuses it with the code that it also uses for an event it cannot use.
+      selected = compose({ ...local, controlFor: executor => local.controlFor({ query: (sql, values) => broken && sql.includes("public.payment_provider_result_apply(")
+        ? executor.query(sql.replace("$11)", "$11,$12::jsonb)"), [...values!, JSON.stringify({ backoffHours: [24] })]) : executor.query(sql, values) }) });
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      const answer = await local.ingress.receive(event), logged = log.mock.calls.flat().join(" ");
+      log.mockRestore();
+      expect(answer.status).toBe(503); expect(logged).toContain("subscription_retry_cadence_invalid");
+      expect(await state()).toEqual(before);
+      expect((await env.owner.query("SELECT count(*)::int n FROM public.payment_provider_attempt_evidence WHERE provider_event_id=$1", [`evt_early_${f.operation}`])).rows[0].n).toBe(0);
+      broken = false;
+      expect(await local.ingress.receive(event)).toMatchObject({ status: 200 });
+      expect((await state())[0]).toMatchObject({ status: "settled" });
     });
     it("applies the success with its reference, so a refusal right after it changes nothing", async () => {
       await leaseEnds();
@@ -1186,14 +1207,6 @@ describe("reviewed native execution boundaries", () => {
       const settled = await state();
       expect({ intent: settled[0].status, operation: settled[1].state, attempt: settled[2][0].status, retries: settled[4] })
         .toEqual({ intent: "settled", operation: "succeeded", attempt: "succeeded", retries: null });
-    });
-    it("recovers the open retry once when the success comes after the refusal", async () => {
-      await leaseEnds();
-      expect(await local.ingress.receive(refusal())).toMatchObject({ status: 200 });
-      for (let repeat = 0; repeat < 2; repeat += 1) expect(await local.ingress.receive(event)).toMatchObject({ status: 200 });
-      expect((await state())[0]).toMatchObject({ status: "settled" });
-      expect(await createPostgresRetryStore(env.runtime).read(f.operation)).toMatchObject({ state: "recovered", retryAttempt: 1 });
-      expect((await env.owner.query("SELECT count(*)::int n FROM public.payment_truth_events WHERE settlement_intent_id=$1 AND outcome='captured'", [prepared.settlementIntentId])).rows[0].n).toBe(1);
     });
     it.each([true, false])("keeps an earlier unlinked event without effect (asking run ended: %s)", async ended => {
       await (ended ? leaseEnds : leaseLives)();
@@ -1243,19 +1256,6 @@ describe("reviewed native execution boundaries", () => {
       expect(await local.ingress.receive(event)).toMatchObject({ status: 200, data: { skipped: "result_attempt_mismatch" } });
       expect(await state()).toEqual(before);
     });
-    it("lets a refusal between the two saves of a live run wait for that run", async () => {
-      await leaseLives();
-      await local.control.finalizeProviderAttempt({ idempotencyKey: `half:${f.operation}`, paymentIntentId: prepared.settlementIntentId, paymentAttemptId: attemptId,
-        providerIdempotencyKey: `early-provider:${f.operation}`, providerRequestFingerprint: f.fingerprint, providerAttemptId: `pi_early_${f.operation}`,
-        providerSessionId: null, attemptStatus: "processing", nextActionKind: null, requestPayload: {}, responsePayload: {} });
-      const refused = refusal();
-      const log = vi.spyOn(console, "error").mockImplementation(() => {});
-      const answer = await local.ingress.receive(refused), logged = log.mock.calls.flat().join(" ");
-      log.mockRestore();
-      expect(logged).toContain("subscription_renewal_run_active");
-      expect({ status: answer.status, reachedTheResult: namedRefusals, operation: (await state())[1].state, attempt: (await state())[2][0].status })
-        .toEqual({ status: 503, reachedTheResult: [], operation: "attempt_prepared", attempt: "processing" });
-    });
     it("does not choose between several attempts", async () => {
       await leaseEnds();
       await local.control.recordAttempt({ idempotencyKey: `blocked:${f.operation}`, paymentIntentId: prepared.settlementIntentId, provider: rail.provider,
@@ -1269,7 +1269,7 @@ describe("reviewed native execution boundaries", () => {
   });
 });
 
-it.each(["succeeded", "failed"] as const)("closes a bank renewal without a saved reference by its signed event: %s", async outcome => {
+it.each(["succeeded", "failed"] as const)("saves a lost bank reference from a signed success only: %s", async outcome => {
   const remoteRef = randomUUID();
   const adapter = createTpayPaymentAdapter({
     mode: "test", modelOActivationEnabled: true,
@@ -1298,7 +1298,7 @@ it.each(["succeeded", "failed"] as const)("closes a bank renewal without a saved
     withTransaction: transaction, paymentRail, codec: fixtureCodec, truth, now: () => AT,
     settlement: db => createPostgresRenewalSettlementPort(db, fixtureCodec, transaction), search: async () => [] });
 
-  // An event without an amount, a time or (for a success) the captured amount proves too little and saves nothing.
+  // An event without an amount, a time or the captured amount proves too little and saves nothing.
   const deliver = async (id: string, currency: string | null, evidence: { reference?: string; captured?: false; rawPayload?: Record<string, unknown> } = {}) => {
     const event = { provider: paymentRail.provider, providerEventId: id, eventType: `payment.${outcome}` as const, providerPaymentId: evidence.reference ?? `TR-${remoteRef}`,
       paymentIntentId: settlementIntentId, amountMinor: currency ? 200 : null, currency, occurredAt: AT, rawPayload: evidence.rawPayload ?? {},
@@ -1314,8 +1314,8 @@ it.each(["succeeded", "failed"] as const)("closes a bank renewal without a saved
   expect(await deliver(`TR-none-${remoteRef}`, null)).toEqual(waiting);
   expect(await deliver(`TR-untimed-${remoteRef}`, "XXX", { reference: `TR-other-${remoteRef}`, rawPayload: { openlupEvidence: { providerOccurredAt: null } } })).toEqual(waiting);
   if (outcome === "succeeded") expect(await deliver(`TR-uncaptured-${remoteRef}`, "XXX", { reference: `TR-other-${remoteRef}`, captured: false })).toEqual(waiting);
-  expect(await deliver(`TR-paid-${remoteRef}`, "XXX")).toEqual({ intent: outcome === "failed" ? "failed" : "settled",
-    state: outcome === "failed" ? "refused" : "succeeded", reference: `TR-${remoteRef}` });
+  expect(await deliver(`TR-paid-${remoteRef}`, "XXX")).toEqual(outcome === "failed" ? waiting
+    : { intent: "settled", state: "succeeded", reference: `TR-${remoteRef}` });
 });
 
 it("verifies signed webhooks through the adapter verify port and recovers active_checkout client_secret handoff on readback", async () => {
