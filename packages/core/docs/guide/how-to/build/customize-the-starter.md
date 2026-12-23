@@ -2098,15 +2098,15 @@ From the application directory, find the owned switch with
 `npm run settings -- list --goal 'enable scheduled sandbox subscription renewal' --json`.
 Use `npm run settings -- show renewal.enabled --json` to check the selected
 configuration. Set `enabled: true` in the selected configuration's
-`owned/renewal.config.ts` and start the store again.
+`owned/renewal.config.ts`, or in `owned/store.config.ts` in the skeleton layout, and
+start the store again.
 
 After that start, the background worker charges due subscriptions without a further
 command, in the sandbox or with the connected payment provider. If you start the
 host without `--worker`, only the renewal command above does this. If the process
-ends after the provider took a charge and before the store saved the payment
-reference, that renewal waits. It is not charged again. The output of the host and
-`./lifecycle up` say how many renewal payments are not confirmed, and a person must
-check them at the provider. A purchase must
+ends before the store saved the payment reference, that renewal waits. It is not
+charged again. The renewal command reports it as `prepared_attempt_ack_missing`, and a
+person must check it at the provider. A purchase must
 complete payment and reach its scheduled cycle before it is eligible.
 Use an isolated demonstration and a successful sandbox outcome to read back
 one paid renewal and its later cycle date. Running the pass again before that

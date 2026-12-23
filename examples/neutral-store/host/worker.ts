@@ -4,15 +4,13 @@ import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import type { StoreConfig } from '../shared/config.ts';
 import { starterDiagnosticCode } from '../shared/refusals.ts';
-import { countUnconfirmedRenewals, unconfirmedRenewals, workerLock, type WorkerStart } from './background-work.ts';
+import { workerLock, type WorkerStart } from './background-work.ts';
 
 /** `run` is one pass of an existing command. It returns the result of that command. */
 export interface WorkerJob {
   name: string; everySeconds: number; run(): Promise<object>;
   /** A pass that runs longer than this is named once. Nothing stops it. */
   stuckAfterSeconds: number;
-  /** Counts, after each pass, the renewals that a person must check. */
-  countUnconfirmed?(): Promise<number>;
 }
 
 /** The line of one pass. `ended` says only that the pass ended, `failed` that it threw or that the command reported
@@ -70,7 +68,7 @@ export async function runWorker(input: {
   }
   /** The next start is one interval after the previous one. A run that takes longer delays it, and missed starts are not made up. */
   async function repeat(job: WorkerJob) {
-    let shown = '', unconfirmed: number | undefined = 0;
+    let shown = '';
     while (!signal.aborted) {
       const next = performance.now() + job.everySeconds * 1000;
       const since = new Date().toISOString(), ended = new AbortController();
@@ -83,12 +81,6 @@ export async function runWorker(input: {
       ended.abort();
       if (line !== shown) input.print(line);
       shown = line;
-      if (job.countUnconfirmed) {
-        const count = await job.countUnconfirmed().catch(() => undefined);
-        if (count !== unconfirmed) input.print(count === undefined ? 'could not check for renewal payments without a confirmation.'
-          : count ? unconfirmedRenewals(count) : 'no renewal payment waits for a confirmation now.');
-        unconfirmed = count;
-      }
       await waitUntil(next, signal);
     }
   }
@@ -116,10 +108,6 @@ export function storeWorkerJobs(connectionString: string, config: StoreConfig, p
     { name: 'renewal', everySeconds: config.renewal.cadenceSeconds, async run() {
       const { runScheduledRenewal } = await import('./scheduled-renewal.ts');
       return runScheduledRenewal(connectionString, config, { publicOrigin, email: { env } });
-    }, async countUnconfirmed() {
-      const db = new pg.Client({ connectionString, connectionTimeoutMillis: 10_000, query_timeout: 10_000 });
-      db.on('error', () => {}); // The query reports a lost connection itself.
-      try { await db.connect(); return await countUnconfirmedRenewals(db); } finally { await db.end(); }
     } },
     { name: 'care', everySeconds: 300, async run() {
       const { runScheduledCare } = await import('./scheduled-renewal.ts');

@@ -9,24 +9,15 @@ export interface WorkerStart { connectionString: string; configuration: string; 
 /** The name of the session lock that the working worker of a configuration holds. */
 export const workerLock = (configuration: string) => `neutral-store-worker:${configuration}`;
 
-/** Renewals of this database that were prepared for a charge, have no saved provider reference and whose run no longer
- * holds its lease. A later run takes a new lease and cannot read the result, so the time of the attempt decides too. */
-export async function countUnconfirmedRenewals(db: Pick<pg.ClientBase, 'query'>): Promise<number> {
-  return (await db.query(`SELECT count(*)::int AS n FROM public.subscription_renewal_operations
-    WHERE state='attempt_prepared' AND external_attempt_ref IS NULL AND (lease_expires_at<=now() OR attempt_prepared_at<claimed_at)`)).rows[0].n;
-}
-export const unconfirmedRenewals = (count: number) => (count === 1 ? '1 renewal payment is not confirmed. Check it'
-  : `${count} renewal payments are not confirmed. Check them`) + ' at the payment provider. Nothing is charged again by itself.';
-
-/** What `./lifecycle up` says about a started store. The worker starts beside the host, so its lock can come a little later. */
-export async function readBackgroundWork(db: Pick<pg.ClientBase, 'query'>, configuration: string, waitMs = 5000) {
+/** Whether a worker holds the lock of this configuration, for `./lifecycle up`. The worker starts beside the host, so its lock can come a little later. */
+export async function workerConnected(db: Pick<pg.ClientBase, 'query'>, configuration: string, waitMs = 5000): Promise<boolean> {
   const end = performance.now() + waitMs;
   const connected = async () => (await db.query(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid
     WHERE a.datname=current_database() AND a.application_name='starter-worker' AND l.locktype='advisory' AND l.granted AND l.objsubid=1
       AND ((l.classid::bigint<<32)|l.objid::bigint)=hashtextextended($1,0)) AS yes`, [workerLock(configuration)])).rows[0].yes === true;
   let worker = await connected();
   while (!worker && performance.now() < end) { await wait(250); worker = await connected(); }
-  return { worker, unconfirmed: await countUnconfirmedRenewals(db) };
+  return worker;
 }
 
 /** Keep one worker process alive beside the host. It ends with the host and starts again when it fails. */

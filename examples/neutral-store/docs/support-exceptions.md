@@ -23,7 +23,8 @@ under **Provision operator rosters** in
 Verify both active administrators in [Diagnostics](customization.md#check-operator-access-and-stock).
 The [background worker](ownership.md#background-worker) runs the care job every
 five minutes. Refresh the case after the next run. If ownership is still unknown,
-check in the output of the host that `care` ended and did not fail before assigning.
+read the last line for `care` in the output of the host before assigning. It must say
+`ended`, not `failed`.
 
 1. Check the responsible operator and UTC deadline. The lead is responsible
    until an active administrator selects **Claim**.

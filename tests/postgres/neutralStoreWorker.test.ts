@@ -13,7 +13,7 @@ import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions 
 import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
 import { applyDemoSeed, demonstrationMarker } from '../../examples/neutral-store/installation/install.ts';
 import { dispatchAction, type ApplicationBindings } from '../../examples/neutral-store/host/bindings.ts';
-import { readBackgroundWork, superviseWorker } from '../../examples/neutral-store/host/background-work.ts';
+import { superviseWorker, workerConnected } from '../../examples/neutral-store/host/background-work.ts';
 import { composeNativeBindings } from '../../examples/neutral-store/host/native-composition.ts';
 import { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
 import { runScheduledCare } from '../../examples/neutral-store/host/scheduled-renewal.ts';
@@ -161,9 +161,6 @@ async function lines(job: string) {
   return [...text.matchAll(/^(\d+) background work: (\{.*\})$/gmu)].map(([, pid, line]) => ({ pid: Number(pid), ...JSON.parse(line!) as { job?: string } }))
     .filter(line => line.job === job);
 }
-/** The plain messages about unconfirmed renewal payments, in order. */
-const payments = async () => [...(await readFile(join(directory, 'printed'), 'utf8').catch(() => '')).matchAll(/^\d+ background work: (.*(?:not confirmed|confirmation).*)$/gmu)]
-  .map(([, line]) => line);
 /** The database sessions of the workers. One that stands by has a session and no lock. */
 const lockSession = async () => (await owner.query(`SELECT a.pid, a.state, a.backend_xmin, EXISTS (SELECT 1 FROM pg_locks l
     WHERE l.pid=a.pid AND l.locktype='advisory' AND l.granted) AS holds
@@ -220,44 +217,35 @@ it('a worker that is killed right after the charge starts again and finishes tha
   expect(await chargeCalls()).toBe(1);
 }, 120_000);
 
-it('a renewal whose payment reference was lost is named in the output and for `up`, and is not charged again', async () => {
+it('a renewal whose payment reference was not saved waits and is not charged again', async () => {
   const { subscriptionId } = await buySubscription();
   const crashed = join(directory, 'crashed');
   childOptions(crashed, undefined, true);
   work();
   await waitFor(() => expect(existsSync(crashed)).toBe(true));
-  // The killed run still holds the renewal, so nothing is unconfirmed yet.
   await waitFor(async () => expect(await lines('renewal')).toMatchObject([{ state: 'ended' }]));
   const operation = async () => (await owner.query(`SELECT id, state, external_attempt_ref, claim_generation::int AS generation,
     operation_fingerprint FROM public.subscription_renewal_operations WHERE subscription_id=$1`, [subscriptionId])).rows[0]!;
   const lost = await operation();
   expect(lost).toMatchObject({ state: 'attempt_prepared', external_attempt_ref: null, generation: 1 });
-  expect(await readBackgroundWork(runtime, config.id)).toEqual({ worker: true, unconfirmed: 0 });
-  expect(await payments()).toEqual([]);
 
-  const named = '1 renewal payment is not confirmed. Check it at the payment provider. Nothing is charged again by itself.';
   await owner.query(`UPDATE public.subscription_renewal_operations SET claimed_at=now()-interval '10 minutes',
     attempt_prepared_at=now()-interval '10 minutes', lease_expires_at=now()-interval '5 minutes' WHERE id=$1`, [lost.id]);
-  await waitFor(async () => expect(await payments()).toEqual([named]));
-  expect(await readBackgroundWork(runtime, config.id)).toEqual({ worker: true, unconfirmed: 1 });
 
-  // The next run takes a new lease and cannot find the payment. It charges nothing, and the payment stays unconfirmed.
+  // The next run takes a new lease and cannot find the payment. It charges nothing.
   await owner.query("UPDATE public.platform_job_controls SET lease_until=now()-interval '1 second' WHERE job_name=$1",
     [`subscription-renewal:${config.renewal.population}`]);
   await waitFor(async () => expect((await operation()).generation).toBe(2));
   await settle();
   expect(await operation()).toMatchObject({ state: 'attempt_prepared', external_attempt_ref: null });
-  expect(await readBackgroundWork(runtime, config.id)).toEqual({ worker: true, unconfirmed: 1 });
-  expect(await payments()).toEqual([named]);
   expect(existsSync(join(directory, 'charge-calls'))).toBe(false);
 
-  // The provider's answer arrives. The next run finishes the renewal, and the worker says so once.
+  // The provider's answer arrives. The next run finishes the renewal.
   const reference = `sandbox-renewal:${lost.id}:succeeded:${new Date().toISOString()}`;
   await owner.query('SELECT public.commerce_acknowledge_subscription_renewal_attempt($1,$2,$3,now())', [lost.id, lost.operation_fingerprint, reference]);
   await owner.query("SELECT public.subscription_record_sandbox_renewal_observation($1,$2,$3,'succeeded',now())", [lost.id, lost.operation_fingerprint, reference]);
   await owner.query("UPDATE public.subscription_renewal_operations SET lease_expires_at=claimed_at+interval '1 millisecond' WHERE id=$1", [lost.id]);
   await waitFor(async () => expect(await charges(subscriptionId)).toEqual(once));
-  await waitFor(async () => expect(await payments()).toEqual([named, 'no renewal payment waits for a confirmation now.']));
 }, 120_000);
 
 it('with renewals off the worker still writes order mail, charges nothing and says so', async () => {
@@ -386,14 +374,14 @@ it('the real host does the work with --worker, and none without it', async () =>
   expect(await captured()).toEqual(bought);
   expect(await lockSession()).toEqual([]);
   // `up` says so only for the configuration whose worker holds the lock, and waits for a worker that is still starting.
-  expect(await readBackgroundWork(runtime, base.id, 500)).toMatchObject({ worker: false });
-  const starting = readBackgroundWork(runtime, base.id, 40_000);
+  expect(await workerConnected(runtime, base.id, 500)).toBe(false);
+  const starting = workerConnected(runtime, base.id, 40_000);
 
   const working = await host(4873, ['--worker'], async () => {
     await waitFor(async () => expect(await paidMails()).toContain(`order_${orderRef}`));
     expect(await lockSession()).toHaveLength(1);
-    expect(await starting).toMatchObject({ worker: true });
-    expect(await readBackgroundWork(runtime, 'another-store', 0)).toMatchObject({ worker: false });
+    expect(await starting).toBe(true);
+    expect(await workerConnected(runtime, 'another-store', 0)).toBe(false);
   });
   expect(working).toContain('background work: {"job":"renewal","state":"ended","code":"disabled"}');
   await waitFor(async () => expect(await lockSession()).toEqual([]));

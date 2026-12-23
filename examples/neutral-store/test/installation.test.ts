@@ -951,7 +951,7 @@ test('lifecycle up, serve-demo, checkout-recovery and CLI delegation preserve na
     assert.deepEqual(await invoke(['background-status', '--configuration', 'example'], true), { code: 2, stdout: '', stderr: '' });
     await writeFile(resolve(directory, 'absent-password'), 'a'.repeat(64) + '\n', { mode: 0o444 });
     assert.deepEqual(await invoke(['background-status', '--configuration', 'example'], true),
-      { code: 0, stdout: '{"worker":true,"unconfirmed":2}\n', stderr: '' });
+      { code: 0, stdout: '{"worker":true}\n', stderr: '' });
     await rm(resolve(directory, 'absent-password'));
 
     const usage = await invoke(['unknown-command']);

@@ -133,14 +133,13 @@ if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_ru
       assert.deepEqual(application.healthcheck, applicationHealthcheck(publicOrigin, port));
       if (publicOrigin) assert.match(application.healthcheck.test[3], /port:6000,.*Host:"store\.example\.test:4443"/u);
     }
-    // After a successful start, one line each says what is true about the worker and the renewal payments.
+    // After a successful start, one line each says what is true about the worker and about renewals.
     const log = 'Read the output of the host: docker compose --project-name healthcheck logs application\n';
     const runs = `A background worker runs for the configuration ${config.id}.\n`;
     for (const [status, lines] of [
-      ['{"worker":true,"unconfirmed":0}', runs],
-      ['{"worker":true,"unconfirmed":2}', `${runs}In the database of this store: 2 renewal payments are not confirmed. Check them at the payment provider. Nothing is charged again by itself.\n`],
-      ['{"worker":false,"unconfirmed":0}', `No background worker is connected for the configuration ${config.id}. ${log}`],
-      ...['', 'no json', '{}'].map(status => [status, `The background worker and the renewal payments could not be checked. ${log}`]),
+      ['{"worker":true}', runs],
+      ['{"worker":false}', `No background worker is connected for the configuration ${config.id}. ${log}`],
+      ...['', 'no json', '{}'].map(status => [status, `The background worker could not be checked. ${log}`]),
     ] as [string, string][]) for (const file of ['owned/store.config.ts', 'owned/renewal.config.ts']) {
       // Only the full layout has a file of its own for renewals.
       if (file === 'owned/renewal.config.ts') await writeFile(resolve(directory, file), '');

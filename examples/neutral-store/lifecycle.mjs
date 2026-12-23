@@ -423,17 +423,15 @@ if (command === 'refusals') {
       if (!json) process.stderr.write('Operator panel: run `./lifecycle operator <your e-mail>` once to create the operator.\n');
       final = installReport(configuration, packs);
       if (!json) {
-        const { unconfirmedRenewals } = await import('./host/background-work.ts');
         const say = text => process.stdout.write(text + '\n');
         const log = `Read the output of the host: docker compose --project-name ${project} logs application`;
         try {
-          const { worker, unconfirmed } = JSON.parse(composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs',
+          const { worker } = JSON.parse(composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs',
             'background-status', '--configuration', configuration]).stdout);
-          if (typeof worker !== 'boolean' || !Number.isInteger(unconfirmed)) throw new Error('invalid background status');
+          if (typeof worker !== 'boolean') throw new Error('invalid background status');
           say(worker ? `A background worker runs for the configuration ${configuration}.`
             : `No background worker is connected for the configuration ${configuration}. ${log}`);
-          if (unconfirmed) say('In the database of this store: ' + unconfirmedRenewals(unconfirmed));
-        } catch { say(`The background worker and the renewal payments could not be checked. ${log}`); }
+        } catch { say(`The background worker could not be checked. ${log}`); }
         if (!config.renewal.enabled) {
           // The skeleton keeps the renewal settings inside owned/store.config.ts.
           const file = ['owned/renewal.config.ts', 'owned/store.config.ts'].find(name => existsSync(resolve(root, name)));
@@ -466,9 +464,10 @@ if (command === 'refusals') {
 } else if (command === 'background-status') {
   // Internal container entry for `up`. A failed read says nothing here, because its error can hold private text.
   try {
-    const { readBackgroundWork } = await import('./host/background-work.ts');
+    const { workerConnected } = await import('./host/background-work.ts');
     const configuration = lifecycleOptions(args);
-    process.stdout.write(JSON.stringify(await freshRuntimeRead(runtimeConnectionString(), db => readBackgroundWork(db, configuration))) + '\n');
+    const worker = await freshRuntimeRead(runtimeConnectionString(), db => workerConnected(db, configuration));
+    process.stdout.write(JSON.stringify({ worker }) + '\n');
   } catch { process.exitCode = 2; }
 } else if (command === 'serve-demo') {
   // Internal container entry: private runtime state never enters the image or Compose values.

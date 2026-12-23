@@ -545,19 +545,21 @@ A crash can interrupt a renewal. The worker continues it when the leases of the
 interrupted run end, and makes no second charge. That takes about five minutes
 with the supplied settings, and longer with a larger `renewal.leaseSeconds`:
 
-- If the provider's reference for the payment was saved, the worker reads the
-  result at the provider and finishes the renewal.
+- If the store saved the provider's reference for the payment, the worker reads
+  the result at the provider. It finishes the renewal when the provider has a
+  result, and asks again later when it has none.
 - If the reference was not saved, the worker cannot know whether the provider took
   the payment. The renewal waits, and the store
-  does not charge it again. The output of the host and `./lifecycle up` say how many
-  renewal payments are not confirmed. A person must check them at the payment provider.
-  `./lifecycle renewal` reports such a renewal with the reason
-  `prepared_attempt_ack_missing`, or as `lease_active` while the worker's lease runs.
+  does not charge it again. The worker's lines do not name such a renewal, so
+  a person must look for it with the next command and check it at the payment provider.
+  `./lifecycle renewal` reports it with the reason
+  `prepared_attempt_ack_missing`, or as `lease_active` while a run still holds it.
 
 To see that the worker runs, read the output of the host. For the supplied
 container, use `docker logs` with the container's name, or
 `docker compose --project-name "$(cat .context/compose-project)" logs application`.
-The worker prints one line for a job when its result changes:
+The worker prints one line for a job when its result changes, and again after a
+message that a pass still runs:
 
 ```text
 background work: {"job":"renewal","state":"ended","code":"disabled"}
@@ -573,26 +575,21 @@ background work: {"job":"checkout-recovery","state":"failed","code":"starter_wor
   the starter, or `starter_worker_job_failed` for every other error.
 
 A worker that stands by prints no job line. A worker that cannot go on prints one
-line without a job, with a code, and starts again. Four messages are in plain words:
+line without a job, with a code, and starts again. Two messages are in plain words:
 
 - `stopped (exit code 1). It starts again in 1 seconds.` The worker ended. The host
   prints this line, also when the system killed the worker.
 - `the job care still runs since …` One pass runs longer than 15 minutes, or longer
   than two of its intervals if that is more. Nothing stops it. If it does not end,
   start the store again.
-- `2 renewal payments are not confirmed. …` These renewals were prepared for a charge
-  and have no saved provider reference, and no run holds them. The number covers the
-  whole database. The worker counts after each renewal pass and prints a changed
-  number, and one line when none is left.
-- `could not check for renewal payments without a confirmation.` That count failed.
 
-`./lifecycle up` says after a start whether a worker runs for the configuration, and
-how many renewal payments are not confirmed if there are any. With `--json` it does not.
+`./lifecycle up` says after a start whether a worker runs for the configuration.
+With `--json` it does not.
 
-None of these lines holds the text of an error, an order or a customer. A command's own diagnostics can also appear in the
-output, as when you run it by hand, and they can name an order. For example, a
-failed renewal pass lists the tax sales that are not posted. For the full result of
-one pass, run its command by hand.
+None of these lines holds the text of an error, an order or a customer. Some
+jobs also write diagnostics of their own to the output, and those can name an order.
+For example, a failed renewal pass can list the tax sales that are not posted. For the
+full result or error of one pass, run its command by hand.
 
 The care command leaves a private summary of each pass in
 `.context/captured-messages`. The worker leaves none.

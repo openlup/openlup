@@ -220,21 +220,6 @@ test('a pass that runs too long is named once, is not stopped and then ends with
   assert.deepEqual(worker.lines.slice(2), ['{"job":"care","state":"ended"}']);
 });
 
-test('the count of unconfirmed renewal payments is printed when it changes, also after a failed pass', async t => {
-  lockSession(t);
-  const counts = [0, 1, 1, 2, new Error('private text'), 2, 0, 0];
-  let passes = 0;
-  const worker = running(t, [{ name: 'renewal', everySeconds: 0.02, async run() { passes += 1; throw new Error('private text'); },
-    async countUnconfirmed() { const next = counts.shift() ?? 0; if (next instanceof Error) throw next; return next; } }]);
-  await until(() => passes > 8);
-  worker.stop();
-  await worker.done;
-  const two = '2 renewal payments are not confirmed. Check them at the payment provider. Nothing is charged again by itself.';
-  assert.deepEqual(worker.lines, ['{"job":"renewal","state":"failed","code":"starter_worker_job_failed"}',
-    '1 renewal payment is not confirmed. Check it at the payment provider. Nothing is charged again by itself.', two,
-    'could not check for renewal payments without a confirmation.', two, 'no renewal payment waits for a confirmation now.']);
-});
-
 test('the host names a worker that ended and the next start, and says nothing when it stops the worker itself', async t => {
   const printed: string[] = [], write = process.stdout.write.bind(process.stdout);
   t.mock.method(process.stdout, 'write', ((text: string, ...rest: []) => {

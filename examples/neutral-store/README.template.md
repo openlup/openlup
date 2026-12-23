@@ -31,7 +31,7 @@ Sign-in and order mail default to private capture.
 renewal charges a customer who is not present. While they are off, no
 subscription is charged again, and `./lifecycle up` says so.
 To switch them on, set `enabled: true` in the file that it names and run
-`./lifecycle up` again. A demonstration store charges only its payment simulator.
+`./lifecycle up` again. The supplied demonstration charges only its payment simulator.
 
 See [email delivery and preview](docs/ownership.md#email-delivery-and-preview)
 for provider test settings, replay rules and the producer inventory.
