@@ -2844,7 +2844,11 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     const posted = commits(), reversed = reversals();
     const posting = direct({ renewal: false });
     await commitStarted(posted);
-    expect(await refund(during.charge, 'evt_during_refund')).toBe(200);
+    // It is recorded only after the sale is settled, so no sale is sent for an order that is already refunded.
+    const arriving = refund(during.charge, 'evt_during_refund');
+    await new Promise(resolve => setTimeout(resolve, 700));
+    expect(await state(during.orderId)).toMatchObject({ order: 'paid', tax: 'pending' });
+    expect(await arriving).toBe(200);
     expect((await posting).taxPosting).toEqual({ posted: 1, unposted: [] });
     expect([commits(), reversals()]).toEqual([posted + 1, reversed + 1]);
     expect(await state(during.orderId)).toMatchObject({ order: 'refunded', tax: 'reversed' });

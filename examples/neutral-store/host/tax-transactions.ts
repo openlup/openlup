@@ -621,6 +621,7 @@ function refundOperationId(event: NormalizedProviderPaymentWebhook): string {
 
 type UnpostedSale = { id: string; source_event_id: string | null; occurred_at: Date | null };
 type RefundInput = Parameters<TaxTransactionWebhookProcessor['onPaymentRefunded']>[0];
+type ApplyPaymentResult = () => ReturnType<NonNullable<PaymentWebhookControlPort['applyPaymentResult']>>;
 
 /** Paid orders whose sale is not posted yet: one order, or all of them. A fully refunded order needs no posting.
  * A mixed or grouped order does, because the operator refund procedure corrects its posted sale position by position.
@@ -664,20 +665,24 @@ function postingReason(error: unknown): string {
 export function createTaxPosting({ pool, taxLifecycle, includeSubscriptions }: {
   pool: Pool; taxLifecycle: UsTaxLifecycleBridge; includeSubscriptions: boolean;
 }) {
-  // The holder runs its statements on the locked connection, so it never waits for a second one.
+  // A holder keeps one connection while the tax provider answers. Two at most leave the rest of the pool to the store.
+  let free = 2;
   async function withOrder<T>(orderId: string, waitMs: number, work: (db: PoolClient, processor: TaxTransactionWebhookProcessor) => Promise<T>) {
     const key = ['starter-tax-sale:' + orderId], deadline = Date.now() + waitMs;
     for (;;) {
-      const db = await pool.connect();
-      let broken: Error | undefined;
-      try {
-        if ((await db.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS held', key)).rows[0]?.held === true) {
-          try { return await work(db, createTaxTransactionWebhookProcessor({ db, taxLifecycle, includeSubscriptions })); }
-          finally {
-            await db.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', key).catch((error: Error) => { broken = error; });
+      if (free > 0) {
+        free -= 1;
+        let broken: Error | undefined, db: PoolClient | undefined;
+        try {
+          db = await pool.connect();
+          if ((await db.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS held', key)).rows[0]?.held === true) {
+            try { return await work(db, createTaxTransactionWebhookProcessor({ db, taxLifecycle, includeSubscriptions })); }
+            finally {
+              await db.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', key).catch((error: Error) => { broken = error; });
+            }
           }
-        }
-      } finally { db.release(broken); }
+        } finally { free += 1; db?.release(broken); }
+      }
       if (Date.now() >= deadline) throw new Error('tax_posting_in_progress');
       await new Promise(resolve => setTimeout(resolve, 100));
     }
@@ -720,10 +725,21 @@ export function createTaxPosting({ pool, taxLifecycle, includeSubscriptions }: {
       return { posted, unposted };
     },
 
-    /** A full refund waits for a posting that is under way, and then reverses it. */
-    async refund(input: RefundInput) {
-      if (input.refundKind !== 'full') return { action: 'skipped_partial_refund' };
-      return withOrder(input.orderId, 10_000, (_db, processor) => processor.onPaymentRefunded(input));
+    /** A full refund waits for a posting that is under way, is then recorded, and reverses the sale. No sale starts in between.
+     * If the posting takes too long, the refund is recorded without the lock and the event must come again for the tax. */
+    async refund(input: RefundInput, record: ApplyPaymentResult): Promise<Awaited<ReturnType<ApplyPaymentResult>>> {
+      let entered = false;
+      try {
+        return await withOrder(input.orderId, 10_000, async (_db, processor) => {
+          entered = true;
+          const applied = await record();
+          if (applied.kind !== CAPTURE_REVIEW_RESULT_KIND && applied.kind !== PROTECTED_FAILURE_RESULT_KIND) await processor.onPaymentRefunded(input);
+          return applied;
+        });
+      } catch (error) {
+        if (!entered && postingReason(error) === 'tax_posting_in_progress') await record();
+        throw error;
+      }
     },
   };
 }
@@ -749,27 +765,24 @@ export function composeWebhookWithTaxLifecycle(
     return {
       ...target,
       async applyPaymentResult(applyInput) {
-        const applied = await target.applyPaymentResult!(applyInput);
-        if (applied.kind === CAPTURE_REVIEW_RESULT_KIND || applied.kind === PROTECTED_FAILURE_RESULT_KIND) {
-          return applied;
-        }
-        if (applyInput.resultStatus !== 'refunded' && applyInput.resultStatus !== 'partially_refunded') return applied;
+        const record: ApplyPaymentResult = () => target.applyPaymentResult!(applyInput);
+        // A partial refund changes no posted sale here.
+        if (applyInput.resultStatus !== 'refunded') return record();
         const { rows } = await db.query(
           'SELECT order_id FROM public.commerce_settlement_intents WHERE id = $1::uuid',
           [applyInput.paymentIntentId],
         );
         const orderId = typeof rows[0]?.order_id === 'string' ? rows[0].order_id : null;
-        if (!orderId) return applied;
+        if (!orderId) return record();
 
         const opId = refundOperationId(event);
-        await taxPosting.refund({
+        return taxPosting.refund({
           orderId,
-          refundKind: applyInput.resultStatus === 'refunded' ? 'full' : 'partial',
+          refundKind: 'full',
           operationId: opId,
           refundEvidenceRef: `refund:${opId}`,
           occurredAt: applyInput.occurredAt,
-        });
-        return applied;
+        }, record);
       },
     };
   };

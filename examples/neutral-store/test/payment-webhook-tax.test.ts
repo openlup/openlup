@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { connect, createServer } from 'node:net';
 import { test } from 'node:test';
 import { MAX_WEBHOOK_BODY_BYTES } from '@openlup/platform/http';
+import { PROTECTED_FAILURE_RESULT_KIND } from '@openlup/platform/payments';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { makeTaxQuoteRequest } from '@openlup/platform/tax';
 import { buildContentSecurityPolicy, createApplication } from '../host/server.ts';
@@ -12,6 +13,7 @@ import { admitHost, createOriginPolicy } from '../host/origin-policy.ts';
 import { composePurchaseCapabilities } from '../host/purchase-composition.ts';
 import { buildTaxPostingSnapshot, createUsTaxLifecycleBridge, referenceCardProvider } from '../host/us-exclusive-tax.ts';
 import {
+  createTaxPosting,
   createTaxTransactionWebhookProcessor,
   reconcileStripeOrderRefund,
   recordPendingTaxTransaction,
@@ -1152,4 +1154,25 @@ test('createUsTaxLifecycleBridge evicts least-recently-used entries at maxCacheE
   }
   const inclusiveLimited = await actions['offer.validate']!({ cart: null }, inclusiveCtx);
   assert.deepEqual(inclusiveLimited, { ok: false, code: 'starter_attempt_limited' });
+});
+
+test('slow tax calls hold at most two connections and record every waiting refund once', async () => {
+  let open = 0, most = 0, resume = () => {};
+  const settled = new Promise<void>(resolve => { resume = resolve; }), recorded: string[] = [];
+  const pool = { async connect() {
+    most = Math.max(most, open += 1);
+    return { query: async () => ({ rows: [{ held: true }] }), release: () => { open -= 1; } };
+  } };
+  const posting = createTaxPosting({ pool: pool as never, taxLifecycle: {} as never, includeSubscriptions: true });
+  const refunds = ['a', 'b', 'c', 'd'].map(orderId => posting.refund({ orderId, refundKind: 'full', operationId: orderId,
+    refundEvidenceRef: `refund:${orderId}`, occurredAt: '2031-01-01T00:00:00.000Z' }, async () => {
+    recorded.push(orderId);
+    await settled;
+    return { kind: PROTECTED_FAILURE_RESULT_KIND } as never;
+  }));
+  await new Promise(resolve => setTimeout(resolve, 250));
+  assert.deepEqual([open, recorded], [2, ['a', 'b']]);
+  resume();
+  await Promise.all(refunds);
+  assert.deepEqual([open, most, recorded.sort()], [0, 2, ['a', 'b', 'c', 'd']]);
 });
