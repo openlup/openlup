@@ -534,6 +534,7 @@ for (const generation of lifecycleProfiles) describe(`operator parcel journeys o
     if (refusal) await expect(creation(f)).rejects.toThrow(refusal);
     else {
       const created = await creation(f);
+      if (!('fulfillmentOrderId' in created)) throw new Error('Expected native creation');
       expect(created).toMatchObject({ orderId: f.order, replayed: false });
       expect(await creation(f)).toMatchObject({ orderId: f.order, replayed: true });
       const status = async () => (await h.owner.query('SELECT status FROM public.fulfillment_inventory_reservations WHERE id=$1', [reservation])).rows[0].status;
