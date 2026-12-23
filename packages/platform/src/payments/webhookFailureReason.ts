@@ -244,8 +244,13 @@ function databaseReason(code: unknown): string {
 
 /** One guarded read, so that an unusual thrown value cannot disturb the response. */
 function read(error: unknown, key: "message" | "code" | "cause"): unknown {
-  try { return (typeof error === "object" && error !== null) || typeof error === "function" ? (error as Record<string, unknown>)[key] : undefined; }
-  catch { return undefined; }
+  try {
+    if (error === null || (typeof error !== "object" && typeof error !== "function")) return undefined;
+    const value = (error as Record<string, unknown>)[key];
+    // Reading a lazy field can start a lookup. Its later rejection must not reach the process.
+    if (value instanceof Promise) value.catch(() => {});
+    return value;
+  } catch { return undefined; }
 }
 
 /** A raised `code: detail` without a known database cause is reported by its listed code alone. */

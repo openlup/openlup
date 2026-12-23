@@ -316,6 +316,25 @@ describe("a verified webhook that ends in the generic 503", () => {
     } finally { spy.mockRestore(); }
   });
 
+  it("leaves no rejected promise behind and adds nothing to the default log line", async () => {
+    const rejected: unknown[] = [], onRejection = (error: unknown) => { rejected.push(error); };
+    process.on("unhandledRejection", onRejection);
+    const written = vi.spyOn(console, "error").mockImplementation((() => Promise.reject(new Error("transport"))) as never);
+    Object.defineProperty(Object.prototype, "toJSON", { configurable: true, value() { return { leaked: "buyer@example.test" }; } });
+    try {
+      const error = Object.defineProperty(new Error("x"), "cause", { get: () => Promise.reject(new Error("lookup")) });
+      expect(await fixture({ operationalEvents: undefined, control: { applyPaymentResult: async () => { throw error; } } }).receive()).toEqual(FAILED);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(written.mock.calls).toEqual([["provider_payment_webhook_failed",
+        '{"eventType":"payment.succeeded","stage":"result_apply","reason":"unclassified"}']]);
+      expect(rejected).toEqual([]);
+    } finally {
+      delete (Object.prototype as { toJSON?: unknown }).toJSON;
+      written.mockRestore();
+      process.off("unhandledRejection", onRejection);
+    }
+  });
+
   it("answers and records from one read of the error message", async () => {
     let reads = 0;
     const error = Object.defineProperty(new Error(), "message", { get() { if (reads++) throw new Error("second read"); return "tax_transaction_not_found"; } });
