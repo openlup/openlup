@@ -62,7 +62,8 @@ export async function keepStartedCard(db: Pool, config: StoreConfig, orderRef: s
     await locked.query('SELECT 1 FROM public.subscriptions WHERE id=$1::uuid FOR UPDATE', [started.subscriptionId]);
     if (await hasCard(locked, started.subscriptionId)) return;
     const saved = await createPostgresPaymentMethodStore(locked).read(event.provider, card.providerMethodRef);
-    if (!saved?.active || saved.status !== 'active' || saved.client_id !== card.clientId || saved.subscription_id) return;
+    // While it was detached, another purchase can have taken its place as the default card. A removed card has another status.
+    if (saved?.status !== 'active' || saved.client_id !== card.clientId || saved.subscription_id) return;
     await createPostgresPaymentWebhookMethodRefPort(locked).upsertFromWebhook({ ...event, providerEventId: `${event.providerEventId}:started`,
       reusableMethod: { ...card, subscriptionId: started.subscriptionId } });
   });
@@ -105,11 +106,13 @@ export async function recoverPaidActivation(db: Pool, config: StoreConfig, order
   // The order owns the method, as on the webhook. The original event key makes a later redelivery a replay.
   // The locked order must still be paid: after a refund, this card must not replace the buyer's current one.
   // It must also not have started meanwhile: this write would detach the card from its subscription.
-  const saveCard = await createPostgresTransactionRunner(db).withTransaction(async locked => {
+  const written = await createPostgresTransactionRunner(db).withTransaction(async locked => {
     if (!(await locked.query(`SELECT 1 FROM public.commerce_orders
       WHERE id=$1::uuid AND status IN ('paid','fulfillment_pending','fulfilled') FOR UPDATE`, [orderRef])).rows.length) return false;
     if ((await locked.query(`SELECT 1 FROM public.subscription_activations a
       JOIN public.subscription_renewal_terms t ON t.subscription_id=a.subscription_id WHERE a.order_id=$1::uuid`, [orderRef])).rows.length) return false;
+    // One card row serves one subscription. Never take the card from another subscription of the buyer.
+    if ((await createPostgresPaymentMethodStore(locked).read(intent.channel_key, reusableMethod.providerMethodRef))?.subscription_id) return 'operator_review_required';
     await createPostgresPaymentWebhookMethodRefPort(locked).upsertFromWebhook({
       provider: intent.channel_key, providerEventId: eventId, eventType: 'payment.succeeded', providerPaymentId: capture.paymentRef,
       paymentIntentId: intent.id, paymentAttemptId: capture.attemptRef, ...expectedMoney, occurredAt, rawPayload: payload,
@@ -117,7 +120,8 @@ export async function recoverPaidActivation(db: Pool, config: StoreConfig, order
     });
     return true;
   });
-  if (!saveCard) {
+  if (written === 'operator_review_required') return { reason: written as Pending };
+  if (!written) {
     const meanwhile = await startedPurchase(db, config, orderRef);
     return meanwhile ? { result: meanwhile } : { reason: 'activation_refused' as Pending };
   }

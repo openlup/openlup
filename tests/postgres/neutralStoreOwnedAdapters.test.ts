@@ -470,8 +470,8 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
           return { identity: input.identity, expectedMoney: input.expectedMoney, purpose: input.purpose, kind: 'succeeded' as const,
             observedMoney: input.expectedMoney, providerOccurredAt: new Date().toISOString(), capturedAmountBasis: 'provider_capture_v1' as const,
             providerAccountRef: foreign ? 'acct_other' : ${JSON.stringify(ownAccountRef)},
-            ...(input.includeReusableMethod ? { reusableMethod: { providerCustomerRef: 'cus_owned', providerMethodRef: 'pm_owned_saved',
-              providerMandateRef: 'mandate_pm_owned_saved', methodKind: 'card', status: 'active' as const,
+            ...(input.includeReusableMethod ? { reusableMethod: { providerCustomerRef: 'cus_owned', providerMethodRef: 'pm_owned_' + input.identity.providerPaymentRef,
+              providerMandateRef: 'mandate_pm_owned_' + input.identity.providerPaymentRef, methodKind: 'card', status: 'active' as const,
               consentSnapshot: { setupFutureUsage: 'off_session', cardExpMonth: 12, cardExpYear: 2030 } } } : {}) };
         }
         return {
@@ -2772,7 +2772,7 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
   type Charge = { intent: string; amount: number; remote: string };
   const deliver = async (charge: Charge, id: string, createdAt = new Date().toISOString(), type = 'payment.succeeded', card = true) => {
     const webhook = signGatewayWebhook({ id, type, createdAt, providerPaymentRef: charge.remote, intentRef: charge.intent, amountMinor: charge.amount, currency: 'USD',
-      ...(card ? { customerRef: 'cus_owned', paymentMethodRef: 'pm_owned_saved', setupFutureUsage: 'off_session' } : {}) });
+      ...(card ? { customerRef: 'cus_owned', paymentMethodRef: 'pm_owned_' + charge.remote, setupFutureUsage: 'off_session' } : {}) });
     return (await fetch(`${baseURL}/api/webhooks/${providerKind}`, { method: 'POST', headers: { Host: new URL(baseURL).host,
       'Content-Type': 'application/json', 'x-card-gateway-signature': webhook.signature }, body: webhook.rawBody })).status;
   };
@@ -2904,11 +2904,11 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     expect(await attached(crossed.orderId)).toBe(1);
     // An event looks up its owner before the repair starts the purchase, and saves its card after it.
     const overlapped = await harmed('evt_harmed_overlapped', 1);
-    const evidence = await installer!.connect();
+    const evidence = await installer!.connect(), again = new Date().toISOString();
     let event: ReturnType<typeof deliver>;
     try {
       await evidence.query('BEGIN; LOCK TABLE public.payment_provider_attempt_evidence IN SHARE MODE');
-      event = deliver(overlapped.charge, 'evt_harmed_overlapped_again');
+      event = deliver(overlapped.charge, 'evt_harmed_overlapped_again', again);
       for (let i = 0, waiting = false; !waiting; i += 1) {
         expect(i).toBeLessThan(200);
         await new Promise(resolve => setTimeout(resolve, 50));
@@ -2920,6 +2920,21 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     } finally { await evidence.query('COMMIT'); evidence.release(); }
     expect(await event).toBe(200);
     expect(await attached(overlapped.orderId)).toBe(1);
+    // The event stopped before it attached the card again, and another purchase became the buyer's default. Its redelivery finishes.
+    const cardOf = (purchase: { charge: Charge }) => 'pm_owned_' + purchase.charge.remote;
+    await installer!.query("DELETE FROM public.payment_method_ref_receipts WHERE idempotency_key LIKE '%:evt_harmed_overlapped_again:started:method-ref'");
+    await installer!.query('UPDATE public.payment_method_refs SET subscription_id=NULL, active=false WHERE provider_method_ref=$1', [cardOf(overlapped)]);
+    expect(await deliver(overlapped.charge, 'evt_harmed_overlapped_again', again)).toBe(200);
+    expect(await attached(overlapped.orderId)).toBe(1);
+    // A card that serves another subscription of the buyer stays there.
+    const shared = await harmed('evt_harmed_shared', 1);
+    const holder = async () => (await installer!.query('SELECT subscription_id AS id FROM public.payment_method_refs WHERE provider_method_ref=$1', [cardOf(shared)])).rows;
+    await installer!.query('UPDATE public.payment_method_refs SET provider_method_ref=$2 WHERE provider_method_ref=$1', [cardOf(crossed), cardOf(shared)]);
+    const held = await holder();
+    expect(held).toEqual([{ id: expect.any(String) }]);
+    expect(await recoverPaidActivation(runtime, config, shared.orderId, loadConfiguredPaymentAdapter)).toEqual({ reason: 'operator_review_required' });
+    expect(await holder()).toEqual(held);
+    expect(await deliver(shared.charge, 'evt_harmed_shared_refund', undefined, 'payment.refunded')).toBe(200);
     const repaired = repair();
     expect(JSON.parse(repaired.stdout), repaired.stderr).toMatchObject({ renewalAttachment: 'complete' });
     paidReadback(false);
@@ -2938,8 +2953,8 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
       expect(await deliver(purchase.charge, id, purchase.at)).toBe(200);
     }
     expect(await nextCycle(late.orderId)).toBe(lateDue);
-    // Only the three later purchases made a charge, one each. No repair did.
-    expect(executes()).toBe(charged + 3);
+    // Only the four later purchases made a charge, one each. No repair did.
+    expect(executes()).toBe(charged + 4);
   }, 180_000);
 
   it('finishes an interrupted start, dates its first renewal from the finished repair, and only then posts the sale', async () => {
