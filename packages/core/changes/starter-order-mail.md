@@ -10,12 +10,14 @@ for the buyer. An interrupted payment reminder is dropped once an operator has
 sent a newer recovery link for the same payment.
 
 Payment problem, recovery and recovered-payment messages were only captured
-locally in 1.16.0. With `OPENLUP_EMAIL_MODE=test` the care pass now sends them to
-the approved test mailbox. In that mode, a recovery link without its original
+locally in 1.16.0. With `OPENLUP_EMAIL_MODE=test` the care pass now sends them
+if the buyer's address is the approved test mailbox. Messages to other addresses
+are refused, not redirected. In that mode, a recovery link without its original
 captured message is not sent, and the care pass reports a failure. The default
 `capture` mode still sends nothing.
 
 Migration: No database step is required. Before you use test mode, review the
-open payment cases, because their messages now reach the test mailbox. If you
-customized `host/order-mail.ts`, `host/paid-mail.ts`, `host/post-purchase-mail.ts`
-or `host/lifecycle-notices.ts`, reconcile them with the updated starter.
+open payment cases, because the care pass now tries to send their messages. If
+you customized `host/order-mail.ts`, `host/paid-mail.ts`,
+`host/post-purchase-mail.ts` or `host/lifecycle-notices.ts`, reconcile them with
+the updated starter.

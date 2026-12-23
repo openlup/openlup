@@ -16,19 +16,22 @@ Three optional host connections add actions. All are off by default:
 - `returnRefunds: { pool, scope }` in `composeNativeBindings` lets staff request
   the refund for an approved full return. The return must be received, cover
   every item of the order, and the order must have no earlier refund. It does
-  not cover renewals. The payment adapter must support creating and observing
-  refunds.
+  not cover renewals. The order must use purchase selection version 2 and have a
+  verified provider payment without a dispute. The payment adapter must support
+  creating and observing refunds. `scope` must match its provider, account and
+  mode, otherwise the action stays off.
 - `extensions.retrieveLabel` in `mountAdminWorkspace` retrieves existing
   shipping labels. It must not create labels or dispatch parcels.
 
 Migration: No change is required to keep these actions off. If you already
 supply your own `issueReturnRefund`, the starter now calls it only under the
 same conditions: an approved, received full return of the whole order, no
-earlier refund and no renewal. Other requests, including any with an explicit
-amount, are refused with `return_refund_review_required`. Handle those refunds
-through your payment provider and finance process.
+earlier refund and no renewal. Other requests for an approved return, including
+any with an explicit amount, are refused with `return_refund_review_required`.
+Handle those refunds through your payment provider and finance process.
 
-A repeated request after a lost reply is refused with the same code, unless your
-binding also sets `supportsReturnRefundReplay: true`. Set it only if your
-`issueReturnRefund` recognises the original return and answers a repeat with
-`replayed: true` without a second payment.
+Your binding must never pay twice for the same return. If a reply is lost before
+OpenLup has recorded the refund, the starter can call it again. After that, a
+repeated request is refused with the same code, unless your binding also sets
+`supportsReturnRefundReplay: true`. Set it only if your `issueReturnRefund`
+recognises the original return and answers a repeat with `replayed: true`.
