@@ -1581,19 +1581,24 @@ it('posts the tax of a paid subscription through the real tax adapter when the a
         createdAt: new Date(started).toISOString(), providerPaymentRef: attempt.provider_attempt_id, intentRef: attempt.id,
         amountMinor: expectedTotal.amountMinor, currency: 'USD', customerRef: `cus_clock_${clock}`,
         paymentMethodRef: `pm_clock_${clock}`, setupFutureUsage: 'off_session' });
-      const paid = await bindings.paymentWebhook.receive({ rawBody, receivedAt: new Date().toISOString(),
-        headers: { 'x-card-gateway-signature': signature } });
-      const { rows: [order] } = await installer!.query(`SELECT o.status, t.status AS tax,
-        EXISTS (SELECT 1 FROM public.subscription_activations a WHERE a.order_id=o.id) AS active
-        FROM public.commerce_orders o LEFT JOIN public.tax_transactions t ON t.order_id=o.id WHERE o.id=$1`, [made.value.orderRef]);
-      observed.push([clock, paid.status, order]);
+      const deliver = async () => {
+        const paid = await bindings.paymentWebhook.receive({ rawBody, receivedAt: new Date().toISOString(),
+          headers: { 'x-card-gateway-signature': signature } });
+        const { rows: [order] } = await installer!.query(`SELECT o.status, t.status AS tax,
+          EXISTS (SELECT 1 FROM public.subscription_activations a WHERE a.order_id=o.id) AS active
+          FROM public.commerce_orders o LEFT JOIN public.tax_transactions t ON t.order_id=o.id WHERE o.id=$1`, [made.value.orderRef]);
+        observed.push([clock, paid.status, order]);
+      };
+      await deliver();
+      // A clock behind the capture asks for the event again. The repeat posts the sale once that clock has passed the capture.
+      if (clock === 'behind') { vi.setSystemTime(started + 5_000); await deliver(); }
     } finally {
       await bindings.close();
       vi.useRealTimers();
     }
   }
   const posted = { status: 'paid', tax: 'committed', active: true };
-  expect(observed).toEqual([['behind', 200, posted], ['ahead', 200, posted]]);
+  expect(observed).toEqual([['behind', 503, { ...posted, tax: 'pending' }], ['behind', 200, posted], ['ahead', 200, posted]]);
 }, 120_000);
 
 async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {

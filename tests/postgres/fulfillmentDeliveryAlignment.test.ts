@@ -185,6 +185,20 @@ it('protect releases a held order on arrival without a date change, and open dun
  await h.pool.query("UPDATE public.subscription_dunning_cases SET status='recovered',recovered_at=now() WHERE subscription_id=$1",[dunning.subscription]);
  await release((await cases(dunning.order))[0].id);expect(await admit(dunning.subscription)).toMatchObject({allowed:true});
 });
+it('a wait for an unsent order never ends by itself: later attempts, a pause, a new date, a mode change and an undelivered parcel all leave it',async()=>{
+ const f=await unsent();const [held]=await cases(f.order);let at='2026-08-29T12:00:00.000Z';
+ const waits=async(state:string)=>{
+  expect(await admit(f.subscription,at)).toMatchObject({allowed:false,state});
+  expect((await cases(f.order)).find(row=>row.id===held.id)).toMatchObject({state:'manual_review',manual_review_reason:'missing_fulfillment'});
+  expect((await cases(f.order)).filter(row=>['released','aligned'].includes(row.state))).toEqual([]);
+ };
+ for(let attempt=0;attempt<3;attempt++) await waits('manual_review');
+ await h.pool.query("UPDATE public.subscriptions SET status='paused' WHERE id=$1",[f.subscription]);await waits('not_active');
+ await h.pool.query("UPDATE public.subscriptions SET status='active' WHERE id=$1",[f.subscription]);await waits('manual_review');
+ at='2026-09-26T12:00:00.000Z';await h.pool.query('UPDATE public.subscriptions SET next_cycle_at=$2 WHERE id=$1',[f.subscription,at]);await waits('manual_review');
+ for(const mode of ['off','shadow','protect','auto_align']){await h.pool.query('SELECT public.subscription_delivery_alignment_set_mode($1)',[mode]);await waits('manual_review');}
+ await open(f.order);await waits('manual_review');
+});
 it('an operator release admits one renewal for an order that was never sent, and the next unsent order holds again',async()=>{
  const f=await unsent();const [held]=await cases(f.order);const at='2026-08-29T12:00:00.000Z';
  expect(await release(held.id)).toMatchObject({state:'released',resolved:true});
