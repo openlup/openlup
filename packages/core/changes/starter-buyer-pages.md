@@ -14,6 +14,10 @@ messages, their codes and the sandbox payment notice are unchanged, except that 
 failed account read after a saved subscription change no longer says that nothing
 was recorded.
 
+Amounts follow the decimals of their currency on the buyer pages and in the
+operator's price, box and discount previews. Before, every amount was divided by
+100, which was wrong for currencies such as JPY and KWD.
+
 Migration: Existing stores need no change to `owned/` files. A store that relied
 on the raw output, for example in a demo or a browser test, can set
 `demoDiagnostics: true` in `owned/store.config.ts` and restart the host. Remove

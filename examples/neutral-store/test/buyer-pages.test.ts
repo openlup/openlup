@@ -9,7 +9,7 @@ import { purchaseLabel } from '../shared/offer.ts';
 import { price } from '../client/buyer-view.ts';
 import { managedOperations } from '../shared/operation-types.ts';
 import { createRequire } from 'node:module';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { ORDER_STATUSES } from '@openlup/platform/commerce';
 import { CANONICAL_LOCAL_FULFILLMENT_STATUSES } from '@openlup/core/fulfillment';
 import { SUBSCRIPTION_RECORD_STATUSES } from '@openlup/core/subscription';
@@ -364,6 +364,9 @@ test('an amount follows the decimals of its currency on every buyer page', async
   const entries = show(subscriptionEditorEntries(pageContext({ config: inCurrency('JPY'), locale: 'en' as Locale, key: 'account' }), Promise.resolve({ ok: true, value: { subscriptionEditors: [editor] } }) as never));
   await settle();
   assert.ok(entries.textContent.includes('¥12,345'), entries.textContent);
+  // No page of this client divides an amount itself. The operator console in `client/admin` is another client.
+  for (const file of readdirSync(new URL('../client/', import.meta.url), { recursive: true }) as string[]) if (file.endsWith('.ts') && !file.startsWith('admin'))
+    assert.doesNotMatch(readFileSync(new URL(`../client/${file}`, import.meta.url), 'utf8'), /(?:minor|amount|price|total)\)?\s*\/\s*100\b/iu, file);
   // The page context of the store formats with the same function.
   assert.match(readFileSync(new URL('../client/main.ts', import.meta.url), 'utf8'), /money: amountMinor => price\(/u);
 });
