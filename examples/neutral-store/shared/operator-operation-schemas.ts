@@ -511,7 +511,8 @@ const refundTarget = z.union([
 ]);
 const refundConfirmation = { target: refundTarget, amountMinor: count, refundedMinor: minor };
 /** Why the store does not send this refund itself. The panel turns each reason into the next step. */
-export const refundBlocks = ['pending', 'unknown', 'refunded', 'recorded', 'unpaid', 'renewal', 'tax_simulator', 'tax_items', 'tax_provider',
+export const refundBlocks = ['pending', 'unknown', 'refunded', 'recorded', 'unpaid', 'renewal', 'renewal_simulator',
+  'tax_simulator', 'tax_items', 'tax_provider', 'observed', 'tax_items_observed', 'tax_provider_observed',
   'provider', 'group', 'review', 'return_open', 'return_waiting', 'return_items', 'return_amount'] as const;
 export const refundPreviewInput = z.strictObject({ orderRef: guid, returnRef: guid.optional(), target: refundTarget.optional(), locale });
 export const refundPreviewResult = z.strictObject({

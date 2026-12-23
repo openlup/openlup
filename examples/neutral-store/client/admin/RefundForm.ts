@@ -13,6 +13,12 @@ function nextSteps(blocked: Block, pl: boolean): readonly string[] {
     : 'Reopen the order. The refund is complete when it shows “Refunded” and a balance without a warning.';
   const byHand = pl ? 'Nie używaj „Zapisz wykonany zwrot zewnętrzny”. Taki wpis nie dowodzi zwrotu i na dobę od zamówienia wstrzymuje zmiany cen.'
     : 'Do not use “Record completed external refund”. That entry proves no refund and stops price changes until the order is 24 hours old.';
+  const match = pl ? 'Zamówienie pokaże potem „Płatność wymaga weryfikacji”. Podaj osobie, która utrzymuje sklep, numer zamówienia i numer zdarzenia (evt_…) tego zwrotu, żeby uzgodniła zapisy. Nie zwracaj kwoty drugi raz.'
+    : 'The order then shows “Payment requires review”. Give the person who runs the store the order number and the event number (evt_…) of the refund, so that they match the records. Do not refund the amount again.';
+  const confirmed = pl ? 'Dostawca płatności potwierdził zwrot, którego nie wysłał sklep. Nie zwracaj kwoty drugi raz.'
+    : 'The payment provider confirmed a refund that the store did not send. Do not refund the amount again.';
+  const simulated = pl ? 'Płatność była testowa, więc nie ma pieniędzy do oddania. Opłacone zamówienie możesz oznaczyć przez „Zapisz wykonany zwrot zewnętrzny” z powodem „płatność testowa”. Zmiany cen ruszą wtedy, gdy zamówienie będzie miało 24 godziny. Jeśli wysyłka już trwa, dodaj tylko notatkę.'
+    : 'The payment was a test, so there is no money to return. You can mark a paid order with “Record completed external refund” and the reason “test payment”. Price changes then work again when the order is 24 hours old. If shipping has started, only add a note.';
   const steps: Record<Block, readonly string[]> = pl ? {
     pending: ['Zwrot wysłany. Czeka na podpisane potwierdzenie dostawcy płatności.', 'Wybierz „Sprawdź wynik”. Nie wysyłaj drugiego zwrotu.'],
     unknown: ['Dostawca nie odpowiedział, więc wynik zwrotu jest nieznany.', 'Wybierz „Sprawdź wynik”. Sklep odszuka ten zwrot u dostawcy i nie wyśle drugiego.',
@@ -20,10 +26,16 @@ function nextSteps(blocked: Block, pl: boolean): readonly string[] {
     refunded: ['Całość została już zwrócona.'],
     recorded: ['To zamówienie oznaczono ręcznie jako zwrócone poza sklepem.', 'Sprawdź zwrot tam, gdzie go wykonano. Sklep nie wyśle drugiego.'],
     unpaid: ['Do tego zamówienia nie ma zaksięgowanej płatności, którą można zwrócić.'],
-    renewal: ['Sklep nie wysyła zwrotów za odnowienia subskrypcji.', 'Zwróć kwotę w panelu dostawcy płatności.', reopen],
+    renewal: ['Sklep nie wysyła zwrotów za odnowienia subskrypcji.', 'Zwróć kwotę w panelu dostawcy płatności.', match],
+    renewal_simulator: ['Sklep nie wysyła zwrotów za odnowienia subskrypcji.', simulated],
     tax_simulator: ['To zamówienie ma osobno naliczony podatek od sprzedaży. Sklep nie zwraca takich zamówień sam, bo podatek trzeba skorygować razem z kwotą.',
-      'Płatność była testowa, więc nie ma pieniędzy do oddania. Wybierz „Zapisz wykonany zwrot zewnętrzny” i wpisz „płatność testowa”.',
-      'Zmiany cen ruszą, gdy zamówienie będzie miało 24 godziny.'],
+      simulated],
+    observed: [confirmed, match],
+    tax_items_observed: [confirmed, 'To zamówienie ma osobno naliczony podatek od sprzedaży. Trzeba jeszcze zapisać korektę podatku.',
+      '1. Przekaż osobie, która utrzymuje sklep: numer zamówienia, numer zdarzenia (evt_…) z panelu dostawcy, zwrócone pozycje i ilości. Uruchomi reconcileStripeOrderRefund według docs/customization.md.',
+      '2. ' + reopen],
+    tax_provider_observed: [confirmed, 'Po pełnym zwrocie sklep wysyła korektę podatku. Po zwrocie części przekaż numer zamówienia i kwotę osobie, która rozlicza podatek.',
+      'Zamówienie dalej pokazuje „Płatność wymaga weryfikacji”, bo zwrotu nie wysłał sklep.'],
     tax_items: ['To zamówienie ma osobno naliczony podatek od sprzedaży. Kwotę i podatek trzeba skorygować razem, w sprawdzanej procedurze.',
       '1. Zwróć kwotę w panelu dostawcy płatności. Zapisz, których pozycji i ilu sztuk dotyczy.',
       '2. Zapisz numer zdarzenia (evt_…) tego zwrotu z panelu dostawcy.',
@@ -33,7 +45,7 @@ function nextSteps(blocked: Block, pl: boolean): readonly string[] {
       '1. Cały zwrot: zwróć pełną kwotę w panelu dostawcy płatności. Po podpisanym potwierdzeniu sklep oznaczy zamówienie i wyśle korektę podatku.',
       '2. Część kwoty: zwróć ją w panelu dostawcy i przekaż numer zamówienia i kwotę osobie, która rozlicza podatek. Sklep nie koryguje tu podatku od części.',
       '3. Otwórz zamówienie ponownie i sprawdź jego stan.', byHand],
-    provider: ['Połączenie z tym dostawcą płatności nie wysyła zwrotów ze sklepu.', 'Zwróć kwotę w panelu dostawcy.', reopen, byHand],
+    provider: ['Połączenie z tym dostawcą płatności nie wysyła zwrotów ze sklepu.', 'Zwróć kwotę w panelu dostawcy.', match, byHand],
     group: ['Część subskrypcji z tego zamówienia czeka na aktywację albo na własny zwrot.', 'Zakończ najpierw „Aktywacja subskrypcji” w tym zamówieniu.'],
     review: ['Zapisy płatności i zwrotów tego zamówienia nie zgadzają się.', 'Porównaj je z panelem dostawcy płatności. Nie wysyłaj zwrotu, dopóki ich nie wyjaśnisz.'],
     return_open: ['Ten zwrot towaru nie jest zatwierdzony do wypłaty.', 'Zatwierdź go z pełną refundacją.'],
@@ -48,10 +60,16 @@ function nextSteps(blocked: Block, pl: boolean): readonly string[] {
     refunded: ['The whole amount has already been refunded.'],
     recorded: ['This order was recorded by hand as refunded outside the store.', 'Check the refund where it was made. The store will not send another.'],
     unpaid: ['This order has no settled payment to refund.'],
-    renewal: ['The store does not send refunds for subscription renewals.', 'Refund the amount in the payment provider’s dashboard.', reopen],
+    renewal: ['The store does not send refunds for subscription renewals.', 'Refund the amount in the payment provider’s dashboard.', match],
+    renewal_simulator: ['The store does not send refunds for subscription renewals.', simulated],
     tax_simulator: ['Sales tax was added to this order separately. The store does not refund such orders itself, because the tax must be corrected together with the money.',
-      'The payment was a test, so there is no money to return. Choose “Record completed external refund” and enter “test payment”.',
-      'Price changes work again when the order is 24 hours old.'],
+      simulated],
+    observed: [confirmed, match],
+    tax_items_observed: [confirmed, 'Sales tax was added to this order separately. The tax correction still has to be recorded.',
+      '1. Give the person who runs the store the order number, the event number (evt_…) from the provider’s dashboard, the refunded items and the quantities. They run reconcileStripeOrderRefund as docs/customization.md describes.',
+      '2. ' + reopen],
+    tax_provider_observed: [confirmed, 'After a full refund the store sends the tax correction. After a refund of a part, give the order number and the amount to the person who files your tax.',
+      'The order keeps showing “Payment requires review”, because the store did not send the refund.'],
     tax_items: ['Sales tax was added to this order separately. The money and the tax must be corrected together, in a reviewed procedure.',
       '1. Refund the amount in the payment provider’s dashboard. Write down which items and how many it covers.',
       '2. Write down the event number (evt_…) of that refund from the provider’s dashboard.',
@@ -61,7 +79,7 @@ function nextSteps(blocked: Block, pl: boolean): readonly string[] {
       '1. Full refund: refund the whole amount in the payment provider’s dashboard. After the signed confirmation the store marks the order and sends the tax correction.',
       '2. Part of the amount: refund it in the provider’s dashboard and give the order number and the amount to the person who files your tax. The store corrects no tax for a part here.',
       '3. Reopen the order and check its status.', byHand],
-    provider: ['The connection to this payment provider sends no refunds from the store.', 'Refund the amount in the provider’s dashboard.', reopen, byHand],
+    provider: ['The connection to this payment provider sends no refunds from the store.', 'Refund the amount in the provider’s dashboard.', match, byHand],
     group: ['Part of the subscription in this order waits for activation or for its own refund.', 'Finish “Subscription activation” in this order first.'],
     review: ['The payment and refund records of this order do not match.', 'Compare them with the payment provider’s dashboard. Do not send a refund until they are explained.'],
     return_open: ['This return is not approved for a refund.', 'Approve it for a full refund.'],

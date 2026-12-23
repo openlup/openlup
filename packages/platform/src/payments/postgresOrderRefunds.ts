@@ -204,9 +204,10 @@ export function createPostgresOrderRefunds({ db, adapter }: {
       if (result?.kind !== "accepted" || result.money?.amountMinor !== held.amountMinor
         || result.money.currency !== held.currency || typeof result.providerRefundRef !== "string"
         || !result.providerRefundRef.trim()) return receipt(held);
-      const accepted = await apply(key, "accept", undefined, undefined, result.providerRefundRef);
-      // The signed event can arrive before the provider's reply. The provider has accepted the refund,
-      // so an event that does not match leaves it pending for review instead of failing this request.
+      // The provider has accepted the refund. A dispute or an event that does not match must not
+      // turn this request into a failure, so it stays open for review.
+      const accepted = await apply(key, "accept", undefined, undefined, result.providerRefundRef).catch(() => held);
+      // The signed event can arrive before the provider's reply.
       const settled = accepted.status === "pending" ? await settle(input.orderId).catch(() => null) : null;
       return receipt({ ...accepted, ...settled, replayed: accepted.replayed });
     },

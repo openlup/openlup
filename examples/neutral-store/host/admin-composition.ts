@@ -776,8 +776,8 @@ export function composeAdminPortalActions(input: {
       if (!result.ok) return refused(result.code);
       const { value, replayed, receiptId } = result;
       // The refund stands without its note. A repeat writes a missing note once.
-      await oms.addNote({ orderId: value.orderId, actorUserId: actor.commerceOperatorId, idempotencyKey: 'refund-note:' + receiptId,
-        note: `Refund ${value.amountMinor} ${value.currency} minor units · ${reason}`,
+      if (value.status !== 'refused') await oms.addNote({ orderId: value.orderId, actorUserId: actor.commerceOperatorId, idempotencyKey: 'refund-note:' + receiptId,
+        note: `Refund requested ${value.amountMinor} ${value.currency} minor units · ${reason}`,
         metadata: { visibility: 'internal', source: 'order_refund' } }).catch(() => undefined);
       return success(value, replayed);
     },

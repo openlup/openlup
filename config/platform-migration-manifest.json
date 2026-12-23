@@ -1235,10 +1235,10 @@
     },
     {
       "file": "db/platform/migrations/20261219231826_operator_order_refunds.sql",
-      "sha256": "410bd5949f87d30ad089f5741bbf3a8fe6b8d46fa6b9e576f85d1890fe565e64"
+      "sha256": "b251f088bc587551fb7abbe5aff392d4928f32754b1b34092899a4bc806f6eec"
     }
   ],
-  "objectInventorySha256": "c62d1fe20abc71490eda86996fa6c26f2d5195b8f9dc2190234acd32bc1edf13",
+  "objectInventorySha256": "9cdd68f1b706dc131c26c5f5c758d9b659bc212ad82cc50092f91560841d716d",
   "qualified": {
     "baseline": {
       "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2499,15 +2499,15 @@
       },
       {
         "file": "db/platform/migrations/20261219231826_operator_order_refunds.sql",
-        "sha256": "410bd5949f87d30ad089f5741bbf3a8fe6b8d46fa6b9e576f85d1890fe565e64"
+        "sha256": "b251f088bc587551fb7abbe5aff392d4928f32754b1b34092899a4bc806f6eec"
       }
     ],
     "objectInventorySha256": {
       "bootstrapMigrator": {
-        "withRestore": "f9c8be404e961469db1473ae6da9957faff8611a1ad0980d4f0b6cab6c76320f"
+        "withRestore": "d7f9d81f76f3e358356c99050f9850460a341ba7a140e9c18b5d14f348ce1f06"
       },
       "separateMigrator": {
-        "withRestore": "ee80370bf003d0aab02ec8534a49d93b23c29509e4591bcddbcdfbdc8d7b00bf"
+        "withRestore": "c3b964a12f08817615c5ff8b2e286fb82ff8f2e588c81dc3fe1c9c300cdc5b72"
       }
     }
   },
@@ -3763,12 +3763,12 @@
       },
       {
         "file": "db/platform/migrations/20261219231826_operator_order_refunds.sql",
-        "sha256": "410bd5949f87d30ad089f5741bbf3a8fe6b8d46fa6b9e576f85d1890fe565e64"
+        "sha256": "b251f088bc587551fb7abbe5aff392d4928f32754b1b34092899a4bc806f6eec"
       }
     ],
     "objectInventorySha256": {
-      "installerManaged": "aa2c751269de68091f937dd6607643dddb0fcc730dd246447f671161877f7214",
-      "operatorProvisioned": "89f5afcc8ee04423858c56a59696ca0a1aeb0d239ea8e5caa8289865315a106f"
+      "installerManaged": "beb433638a54e5868337b7a77485f279f8c5fe5ba06fe07fb5bae5b0ed95cc32",
+      "operatorProvisioned": "10225495a91ba5a933a75bc5479fbdb09a89e14bf07c143fe1867ca164d0c0e8"
     }
   }
 }

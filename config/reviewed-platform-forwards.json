@@ -18802,7 +18802,7 @@
     },
     {
       "path": "db/platform/migrations/20261219231826_operator_order_refunds.sql",
-      "sha256": "410bd5949f87d30ad089f5741bbf3a8fe6b8d46fa6b9e576f85d1890fe565e64",
+      "sha256": "b251f088bc587551fb7abbe5aff392d4928f32754b1b34092899a4bc806f6eec",
       "functions": [
         {
           "signature": "public.payment_order_refund_positions(uuid,jsonb)",
@@ -18832,7 +18832,7 @@
         {
           "signature": "public.catalog_price_setup_provider_capture_verified(uuid)",
           "beforeSha256": "61ea1f712954b0efe50e750e560e6bef82a5de677d691bf13b4500a035b71a2f",
-          "afterSha256": "7ccd6df51d38fbaa7fae37bfb087cdcdd6e2faf469f84cd7027ca665fa12e5ba"
+          "afterSha256": "596c403a2d00342af7ecbf12fce986b4f3a748cf77c2294735620cb102238864"
         },
         {
           "signature": "public.catalog_price_setup_order_protection_verified(uuid,jsonb,jsonb,jsonb)",

@@ -757,7 +757,6 @@ BEGIN
     OR quote->'taxIncluded' IS DISTINCT FROM 'true'::jsonb
     OR (quote->'context' ? 'purchaseSelection' AND quote#>'{context,purchaseSelection,schemaVersion}' IS DISTINCT FROM '2'::jsonb)
     OR quote->'context' ?| ARRAY['bundleSelection','bundleAllocations','taxPostingSnapshot']
-    OR quote->'discounts' IS DISTINCT FROM '[]'::jsonb
   THEN RETURN false; END IF;
 
   -- A settled request uniquely owns its refund evidence, which in turn
