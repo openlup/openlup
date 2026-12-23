@@ -1055,8 +1055,11 @@ waits for that delivery. If the order will never be sent, choose **Release
 renewal** once the renewal is due and waits, and record the reason. `operator.releaseRenewalHold` ends the wait
 for this order only, and the next renewal charges the customer. It is refused
 with `starter_renewal_hold_parcel_undelivered` while a prepared parcel is not delivered, and
-with `starter_renewal_hold_not_found` when no renewal waits for the order. A
-refunded order without a parcel still holds the renewal, so its order tools
+with `starter_renewal_hold_not_found` when no renewal waits for the order.
+A repeated request with the same command key returns its first successful
+answer, even while a parcel is not delivered, and releases nothing more. A
+renewal of the same order that starts to wait later needs a new key.
+A refunded order without a parcel still holds the renewal, so its order tools
 show **Release renewal** too.
 A prepared parcel of a subscription order cannot be cancelled, because the
 starter cannot replace it. Deliver it, or end the subscription.
