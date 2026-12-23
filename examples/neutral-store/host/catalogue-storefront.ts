@@ -2,7 +2,10 @@ import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { projectPublishedCatalogOfferPage, readPostgresCatalogMembershipPage, readPostgresCatalogStorefrontPage,
   type CatalogMembershipCursor, type CatalogMembershipItem, type CatalogSkuRevisionRef } from '@openlup/platform/catalog';
 import type { PgQueryExecutor, PostgresRoleFreeTransactionLane } from '@openlup/platform/data';
-import type { StoreConfig } from '../shared/config.ts';
+import { createPostgresCommercePriceAuthorityReadPort } from '@openlup/platform/commerce/server/postgres';
+import { createPostgresStockAvailability } from '@openlup/platform/inventory';
+import { CommercePriceAuthorityError, createCommercePriceAuthorityPort } from '@openlup/platform/pricing';
+import type { PurchaseMode, StoreConfig } from '../shared/config.ts';
 import { readStarterProducts, type StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import { checkoutSubscriptionOfferVersion, starterQuoteCatalogMaxItems } from '../shared/offer.ts';
 import { mapStarterPresentation } from '../shared/catalogue-presentation.ts';
@@ -97,6 +100,45 @@ export async function automaticAlignmentAvailable(db: { query(sql: string): Prom
 }
 
 type Transactions = Pick<PostgresRoleFreeTransactionLane<PgQueryExecutor>, 'run'>;
+interface CurrentOffer { unitMinor?: Partial<Record<PurchaseMode, number>>; sellable?: number }
+/** What a new buyer can buy now, by SKU. A mode without an effective price is absent. `sellable` is absent when the stock
+ * cannot be read. `unitMinor` is absent in a tax-exclusive store, whose configured prices the price command cannot change. */
+export type CurrentOffers = ReadonlyMap<string, CurrentOffer>;
+
+/** One PostgreSQL instant. Price writers use this clock. */
+async function databaseTime(db: PgQueryExecutor): Promise<string> {
+  const { rows: [now] } = await db.query('SELECT clock_timestamp() AS at');
+  if (!(now?.at instanceof Date)) throw new Error('database_time_unavailable');
+  return now.at.toISOString();
+}
+
+/** The sale catalogue at the prices of a new quote, read through the quote's own price reader. */
+async function readCurrentPrices(db: PgQueryExecutor, config: StoreConfig, products: readonly StarterCatalogueItem[]) {
+  const offers = new Map<string, CurrentOffer>(), { country: regionCode, currency } = config.market;
+  const { rows } = await db.query('SELECT id, sku FROM public.catalog_skus WHERE sku=ANY($1::text[])', [products.map(item => item.sku)]);
+  const ids = new Map(rows.map(row => [String(row.sku), String(row.id)]));
+  if (!products.some(item => ids.has(item.sku))) return { value: { products: [...products] }, offers, atTime: null };
+  const atTime = await databaseTime(db);
+  const authority = createCommercePriceAuthorityPort(createPostgresCommercePriceAuthorityReadPort(db));
+  const read = (variantId: string, mode: PurchaseMode) => authority.resolvePrice({ variantId, regionCode, currency, channel: 'D2C', mode, atTime })
+    .then(price => price.unitPriceMinor, (error: unknown) => {
+      // The quote refuses this mode for the same reason.
+      if (error instanceof CommercePriceAuthorityError) return undefined;
+      throw error;
+    });
+  const current = await Promise.all(products.map(async product => {
+    const id = ids.get(product.sku);
+    if (!id) return product;
+    offers.set(product.sku, {});
+    if (config.purchase.taxBasis === 'tax_exclusive') return product;
+    const { permittedPurchaseModes: modes, unitPrice } = product;
+    const [once, recurring] = await Promise.all([read(id, 'one_time'), modes.includes('subscription') ? read(id, 'subscription') : undefined]);
+    offers.set(product.sku, { unitMinor: { ...(once !== undefined && { one_time: once }), ...(recurring !== undefined && { subscription: recurring }) } });
+    return once === undefined ? product : { ...product, unitPrice: { ...unitPrice, amountMinor: once } };
+  }));
+  return { value: { products: current }, offers, atTime };
+}
+
 export function composeCatalogueStorefront(defaultTransactions: Transactions, readPage = readPostgresCatalogStorefrontPage,
   readCatalogue = starterCatalogue) {
   async function resolveCatalogue(config: StoreConfig, transactions = defaultTransactions) {
@@ -183,10 +225,45 @@ export function composeCatalogueStorefront(defaultTransactions: Transactions, re
       return { ok: true as const, value: { products } };
     } catch (cause) { return failure('starter_catalogue_read_unavailable', readFix, cause); }
   }
+  async function resolveCurrentPrices(config: StoreConfig) {
+    const result = await resolveSaleCatalogue(config);
+    if (!result.ok) return result;
+    try { return { ok: true as const, ...await defaultTransactions.run(db => readCurrentPrices(db, config, result.value.products)) }; }
+    catch (cause) { return failure('starter_catalogue_read_unavailable', readFix, cause); }
+  }
+  type Stock = Awaited<ReturnType<ReturnType<typeof createPostgresStockAvailability>['readInstalled']>>;
+  const stockReads = new Map<string, Promise<Stock | undefined>>();
+  /** Applies the stock rule of the checkout's reservation. The read takes longer with each product and checkout uses the same
+   * connections, so pages requested at the same moment share it. */
+  function readStock(config: StoreConfig, skus: readonly string[], atTime: string) {
+    const key = JSON.stringify([config.id, skus]);
+    const read = stockReads.get(key) ?? defaultTransactions.run(async db => createPostgresStockAvailability(db, {
+      sourceKey: `starter-demo:${config.id}`, now: () => atTime }).readInstalled(skus)).catch(() => {
+      // Prices still stand. Without a stock fact the page makes no offer to search engines.
+      console.warn('starter_dependency_unavailable: storefront.catalogue, stock');
+      return undefined;
+    }).finally(() => stockReads.delete(key));
+    stockReads.set(key, read);
+    return read;
+  }
+  /** What the buyer pages publish: the sale catalogue at its current prices, and the facts of each offer. */
+  async function resolvePublishedOffers(config: StoreConfig) {
+    const result = await resolveCurrentPrices(config);
+    if (!result.ok) return result;
+    const { value, atTime } = result, offers = new Map(result.offers), { quantities, staleAfter } = config.purchase.stock;
+    // The first checkout of a product without a stock record writes this quantity and reserves from it.
+    const unrecorded = (sku: string) => atTime !== null && Date.parse(staleAfter) > Date.parse(atTime) ? quantities[sku] ?? 0 : 0;
+    const stock = atTime === null ? undefined : await readStock(config, [...offers.keys()], atTime);
+    for (const [sku, offer] of offers) {
+      const row = stock?.get(sku);
+      if (row) offers.set(sku, { ...offer, sellable: row.source === 'missing' ? unrecorded(sku) : row.availableForNewPurchases ?? 0 });
+    }
+    return { ok: true as const, value, offers: offers as CurrentOffers };
+  }
   const action: ActionBinding = async (input, context) => {
     if (!accountSchemas.storefrontCatalogueInput.safeParse(input).success) return { ok: false, code: 'starter_input_invalid' };
-    const result = await resolveSaleCatalogue(context.config);
+    const result = await resolveCurrentPrices(context.config);
     return result.ok ? { ok: true, value: result.value } : result;
   };
-  return { resolveCatalogue, resolveSaleCatalogue, action };
+  return { resolveCatalogue, resolveSaleCatalogue, resolvePublishedOffers, action };
 }

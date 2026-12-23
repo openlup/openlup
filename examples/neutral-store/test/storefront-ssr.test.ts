@@ -344,7 +344,7 @@ test('SSR JSON-LD reports OutOfStock when product stock quantity is 0 (R-21)', (
   for (const offer of skuOffers) assert.equal(offer.availability, 'OutOfStock');
 });
 
-test('SSR offer lookup preserves the first matching SKU and falls back when that SKU rejects the requested mode', () => {
+test('SSR offer lookup preserves the first matching SKU and publishes no offer when that SKU rejects the requested mode', () => {
   const config = configurations[defaultConfigurationId]!;
   const [product] = config.offer.products;
   assert.ok(product);
@@ -356,8 +356,8 @@ test('SSR offer lookup preserves the first matching SKU and falls back when that
   const price = (amount: number) => formatDecimalAmount(toDisplayAmount(amount, first.unitPrice.currency));
   assert.equal(offers[first.sku]?.[0]?.price, price(first.unitPrice.amountMinor));
   const unavailable: StarterCatalogueItem = { ...first, permittedPurchaseModes: ['subscription'] };
-  const fallback = buildSsrOffersBySku(config, origin, path, [unavailable, later]);
-  assert.equal(fallback[first.sku]?.[0]?.price, price(later.unitPrice.amountMinor));
+  const refused = buildSsrOffersBySku(config, origin, path, [unavailable, later]);
+  assert.deepEqual(refused[first.sku], []);
 });
 
 test('React CheckoutView SSR respects catalogueUnavailable, refusal rendering, and continuation-only mount (UI-P2-15 & UI-P2-18)', async () => {

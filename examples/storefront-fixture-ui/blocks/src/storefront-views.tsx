@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { requestLiveQuote } from '@starter/shared/transport';
 import type { ProductOfferFacts } from '@openlup/platform/marketing';
 import { formatAmount, storefrontAnchor, toDisplayAmount } from '@openlup/platform/storefront';
-import { addBundle, addProduct, saleBundleCards, bundleSlots, purchaseLabel, createBrowserCart, lineProductLabel, selectCatalogueProduct } from '@starter/shared/cart-draft';
+import { addBundle, addProduct, saleBundleCards, bundleSlots, purchaseHref, purchaseLabel, createBrowserCart, lineProductLabel, selectCatalogueProduct } from '@starter/shared/cart-draft';
 import type { StoreConfig } from '@starter/shared/config';
 import { validateCheckoutCart } from '@starter/shared/offer';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
@@ -18,10 +18,7 @@ const uiCopy = {
 
 function defaultSelectionHref(config: StoreConfig, locale: Locale, products: readonly StarterCatalogueItem[]): string {
   const first = products[0];
-  if (!first) return routes.cart[locale];
-  const mode = first.permittedPurchaseModes[0] ?? 'one_time';
-  const cadence = mode === 'subscription' ? `&cadence=${config.offer.defaultCadenceDays}` : '';
-  return `${routes.cart[locale]}?mode=${mode}${cadence}&line=${encodeURIComponent(`${first.sku}:${first.minQuantity ?? 1}`)}`;
+  return first ? purchaseHref(config, first, locale) : routes.cart[locale];
 }
 
 const itemHref = (p: StarterCatalogueItem, locale: Locale) =>
@@ -187,6 +184,7 @@ export function ProductView({ config, locale, products, slug, selections, catalo
   const minimum = product.minQuantity ?? 1;
   const siblings = products.filter(item => item.slug === slug && item.sku !== product.sku);
   const subOffer = offers?.find(o => o.mode === 'subscription');
+  const soldOut = Boolean(offers?.length) && offers!.every(o => o.availability === 'OutOfStock');
   const recurring = product.recurring?.unitPrice;
   const subscriptionPrice = subOffer
     ? new Intl.NumberFormat(locale, { style: 'currency', currency: subOffer.priceCurrency }).format(Number(subOffer.recurringPrice ?? subOffer.price))
@@ -232,7 +230,7 @@ export function ProductView({ config, locale, products, slug, selections, catalo
           </p>
         )}
         <div className="field"><label htmlFor="product-quantity">{t.quantity}</label><input id="product-quantity" type="number" min={minimum} max={config.offer.maxUnits} value={qtyText} onChange={e => setQtyText(e.target.value)} /></div>
-        <div className="actions"><button type="button" onClick={add}>{t.addToCart}</button><a className="button-link secondary" href={routes.cart[locale]} {...{ [attribute.action]: action.proceed_to_checkout }}>{t.cart}</a></div>
+        <div className="actions"><button type="button" onClick={add} disabled={soldOut}>{soldOut ? (isPolish(locale) ? 'Brak w magazynie' : 'Out of stock') : t.addToCart}</button><a className="button-link secondary" href={routes.cart[locale]} {...{ [attribute.action]: action.proceed_to_checkout }}>{t.cart}</a></div>
         <div aria-live="polite">{feedback === 'added' ? <p className="notice">{t.added} <a href={routes.cart[locale]}>{t.cart}</a></p> : feedback === 'qty_invalid' ? <p className="refusal">{t.qtyInvalid}</p> : feedback === 'max_units' ? <p className="refusal">{t.maxUnits}</p> : feedback === 'unavailable' ? <p className="refusal">{t.unavailable}</p> : null}</div>
       </div>
     </article></main>

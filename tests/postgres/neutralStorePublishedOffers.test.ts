@@ -1,0 +1,455 @@
+/** What a created store publishes about an offer must agree with the price, the stock and the minimum that it sells by.
+ * Each store is a real copy with its own built client. Its host answers over HTTP on real PostgreSQL. */
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { Pool } from 'pg';
+import { build } from 'vite';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
+import { applyChangedStore } from '../../examples/neutral-store/test/fixtures/changed-store.ts';
+import { demonstrationMarker } from '../../examples/neutral-store/installation/install.ts';
+import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer,
+  waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
+
+const starter = resolve('examples/neutral-store'), password = 'synthetic-conformance';
+const operator = 'aaaaaaaa-0000-4000-8000-000000000001';
+interface Offer { mode: 'one_time' | 'subscription'; price: string; availability: string; path: string }
+interface Page { status: number; state: number; offers: Offer[]; visible: string; soldOut: boolean; products: { sku: string; unitPrice: { amountMinor: number } }[] }
+type Quote = { ok: true; unitMinor: number; line?: string } | { ok: false; code: string };
+interface Purchase { ok: boolean; code: string | null; orders: { status: string; total: number }[] }
+interface Link { path: string; decision: string; quote: Quote }
+interface Price { page: Page; listed: number; oneTime: Quote; subscription: Quote }
+
+let container: PostgresContainer | undefined, admin: Pool, work: string;
+const url = (database: string, user = 'postgres') => {
+  const value = new URL(container!.connectionString);
+  Object.assign(value, { username: user, password, pathname: `/${database}` });
+  return value.toString();
+};
+
+/** The files that a created store has, its scaffolded client and that client's builds. */
+async function createStore(name: string, change?: (store: string) => void) {
+  const store = join(work, name);
+  const { owned, managed, sourceMappings } = JSON.parse(readFileSync(join(starter, 'ownership.json'), 'utf8')) as
+    { owned: string[]; managed: string[]; sourceMappings: Record<string, string> };
+  for (const file of [...owned.filter(path => !path.startsWith('owned/')), ...managed]) {
+    const source = [file, sourceMappings[file]].find(path => path && existsSync(join(starter, path)));
+    if (!source) continue;
+    mkdirSync(dirname(join(store, file)), { recursive: true });
+    copyFileSync(join(starter, source), join(store, file));
+  }
+  cpSync(join(starter, 'owned'), join(store, 'owned'), { recursive: true, filter: path => path !== join(starter, 'owned/client') });
+  change?.(store);
+  rmSync(join(store, 'owned/storefront-proof.json'), { force: true });
+  execFileSync(process.execPath, ['lifecycle.mjs', 'scaffold', 'client'], { cwd: store, stdio: 'pipe' });
+  const client = join(store, 'owned/client'), shared = { alias: { '@starter/shared': join(store, 'shared') } };
+  await build({ root: store, logLevel: 'silent' });
+  await build({ root: client, base: '/_owned-client/', resolve: shared, logLevel: 'silent' });
+  await build({ root: client, resolve: shared, build: { ssr: 'src/entry-server.tsx', outDir: 'dist-server' }, logLevel: 'silent' });
+  return store;
+}
+
+/** Installs one store in its own database and returns what `scenario` saw. */
+async function observe<Seen>(store: string, database: string, scenario: string): Promise<Seen> {
+  await admin.query(`CREATE DATABASE ${database} TEMPLATE neutral_store`);
+  await admin.query(`COMMENT ON DATABASE ${database} IS '${demonstrationMarker}'`);
+  const script = join(store, `${database}.mjs`);
+  writeFileSync(script, `const fixture = ${JSON.stringify({ ownerUrl: url(database), runtimeUrl: url(database, 'starter_runtime'), operator })};\n${host}${scenario}
+} finally { await close(); }
+process.stdout.write('\\n@@' + JSON.stringify(seen));`);
+  const output = execFileSync(process.execPath, [script], { cwd: store, stdio: ['ignore', 'pipe', 'inherit'], timeout: 90_000, encoding: 'utf8', maxBuffer: 1 << 26 });
+  return JSON.parse(output.slice(output.indexOf('\n@@') + 3)) as Seen;
+}
+
+beforeAll(async () => {
+  if (!await dockerAvailable()) throw new Error('Published offer proof requires Docker PostgreSQL');
+  mkdirSync(join(starter, '.context'), { recursive: true });
+  work = realpathSync(mkdtempSync(join(starter, '.context/published-offers-')));
+  container = await runPostgresContainer({ name: `starter-offers-${process.pid}`, database: 'neutral_store', password });
+  if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error('Published offer PostgreSQL unavailable');
+  const template = new Pool({ connectionString: container.connectionString, max: 1 });
+  for (const role of ['starter_runtime', 'starter_restore']) await template.query(`CREATE ROLE ${role} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+  const installation = { generation: 'qualified-v2', roleMode: 'installer-managed', bootstrapLogin: 'postgres',
+    migrationLogin: 'postgres', runtimeLogin: 'starter_runtime', restoreLogin: 'starter_restore' } as const;
+  const migration = new Pool({ connectionString: container.connectionString, options: qualifiedPostgresStartupOptions(installation) });
+  await createPlatformPostgresMigrationRunner({ connectionString: container.connectionString }, { installation, poolFactory: () => migration }).apply();
+  await template.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES ($1,'operator@example.test')", [operator]);
+  await template.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+    VALUES ($1,'admin','active','legacy',now())`, [operator]);
+  await Promise.all([template.end(), migration.end().catch(() => {})]);
+  admin = new Pool({ connectionString: url('postgres') });
+}, postgresSetupTimeoutMs);
+afterAll(async () => {
+  await closePostgres(container, [admin].filter(Boolean));
+  if (work) rmSync(work, { recursive: true, force: true });
+}, postgresTeardownTimeoutMs);
+
+const host = String.raw`
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import pg from 'pg';
+import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
+import { createPostgresPurchaseReservationPort } from '@openlup/platform/inventory';
+import { createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore } from '@openlup/platform/pricing';
+import { selectConfiguration } from './owned/store.config.ts';
+import { composeNativeBindings } from './host/native-composition.ts';
+import { createOriginPolicy } from './host/origin-policy.ts';
+import { applyDemoSeed } from './installation/install.ts';
+import { createPostgresSessionStore } from './host/sessions.ts';
+import { decideSelectionEntry, parseSelectionEntry } from './shared/selection-entry.ts';
+import { emptyCart } from './shared/offer.ts';
+import { range, set } from './shared/policy.ts';
+const owner = new pg.Pool({ connectionString: fixture.ownerUrl }), runtime = new pg.Pool({ connectionString: fixture.runtimeUrl });
+const server = createServer().listen(0, '127.0.0.1');
+await once(server, 'listening');
+const port = server.address().port, base = 'http://127.0.0.1:' + port, seen = {};
+process.argv.push('--port', String(port));
+const { createApplication } = await import('./host/server.ts');
+let bindings, config;
+async function mount(next) {
+  server.removeAllListeners('request');
+  await bindings?.close();
+  config = next;
+  bindings = await composeNativeBindings(fixture.runtimeUrl, createOriginPolicy(config, port), config, { current: 'fixture-only-acceptance-key-00000000000000' });
+  server.on('request', createApplication(bindings, config, port).listeners('request')[0]);
+}
+async function close() {
+  await new Promise(done => { server.close(done); server.closeAllConnections(); });
+  await bindings?.close(); await owner.end(); await runtime.end();
+}
+/** A demonstration as its installer leaves it, then its running host. Another setup records no stock: the first checkout does. */
+async function install(next, records = true) {
+  const db = await owner.connect();
+  try {
+    await applyDemoSeed(next, { connection: db, installRole: 'postgres', runtimeRole: 'starter_runtime', close: async () => {},
+      stock: records ? createPostgresFulfillmentStockSyncPort(runtime, { sourceKey: 'starter-demo:' + next.id, readLocalInventoryStock: async () => [] })
+        : { recordProviderStockCurrent: async () => {} } });
+    if (next.quote.acquisition.enabled) await db.query('SELECT public.commerce_capture_offer_policy_v2_legacy_baseline()');
+  } finally { db.release(); }
+  await mount(next);
+}
+async function act(operation, payload) {
+  return (await fetch(base + '/api/actions/' + operation, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json',
+    'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() }, body: JSON.stringify(payload) })).json();
+}
+const linksOf = html => [...new Set([...html.matchAll(/href="(\/cart\?[^"]+)"/gu)].map(match => match[1].replaceAll('&amp;', '&')))];
+/** The page as a search engine or an agent without scripts reads it. */
+async function page(slug) {
+  const response = await fetch(base + '/products/' + slug), html = await response.text(), offers = [];
+  const structured = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/u.exec(html)?.[1];
+  if (structured) JSON.parse(structured, (key, value) => { if (key === 'offers') offers.push(...[value].flat()); return value; });
+  const state = JSON.parse(/<script type="application\/json" data-openlup-ssr>([\s\S]*?)<\/script>/u.exec(html)[1]);
+  return { status: response.status, products: state.catalogueProducts, state: Object.values(state.offersBySku).flat().length, soldOut: /<button type="button" disabled="">Out of stock<\/button>/u.test(html),
+    offers: offers.map(offer => { const to = new URL(offer.url); return { mode: to.searchParams.get('mode'), price: offer.price,
+      availability: offer.availability.split('/').at(-1), path: to.pathname + to.search }; }),
+    visible: html.replace(/<script[\s\S]*?<\/script>/gu, ' ').replace(/<[^>]+>/gu, ' ').replace(/(?:&nbsp;|\s)+/gu, ' ') };
+}
+const buyer = (cart, email = 'reader@example.test') => ({ configuration: config.id, locale: 'en', country: config.market.country, termsAccepted: true,
+  termsRevision: config.legal.revision, email, firstName: 'Example', lastName: 'Buyer', phone: '00000', line1: '1 Example Lane', city: 'Example', postalCode: '00000',
+  acquisitionCapability: 'subscription-acquisition.v1', cart });
+const cartOf = (sku, quantity, mode, cadenceDays = mode === 'subscription' ? config.offer.defaultCadenceDays : null) =>
+  ({ schemaVersion: 1, configuration: config.id, mode, cadenceDays, lines: [{ sku, quantity }] });
+async function quoted(cart) {
+  const answer = await act('offer.validate', buyer(cart));
+  return answer.ok ? { ok: true, unitMinor: answer.value.lines[0].unitMinor } : { ok: false, code: answer.code };
+}
+async function buy(sku) {
+  const email = 'buyer-' + randomUUID() + '@example.test', input = buyer(cartOf(sku, 1, 'one_time'), email), reviewed = await act('offer.validate', input);
+  if (!reviewed.ok) throw new Error('review ' + reviewed.code);
+  const done = await act('checkout.create', { ...input, ...reviewed.value.renewalNotice, quoteAcceptance: reviewed.value.quoteAcceptance, expectedTotal: reviewed.value.expectedTotal });
+  const { rows } = await owner.query('SELECT o.status,o.total_amount_minor::int AS total FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id WHERE c.email=$1', [email]);
+  return { ok: done.ok, code: done.code ?? null, orders: rows };
+}
+/** What the cart page decides for a published link, and the quote of the cart it opens. */
+async function follow(path) {
+  const query = new URL(path, base).searchParams, { value: { products } } = await act('storefront.catalogue', {}), read = parseSelectionEntry(config, query);
+  const decide = cart => decideSelectionEntry(config, { query, cart, products, catalogue: 'ready' }).kind;
+  const other = config.offer.products.find(item => !path.includes(item.sku)).sku;
+  return { path, decision: decide(emptyCart(config)), besideOtherCart: decide(cartOf(other, 3, 'one_time')),
+    quote: read.kind === 'read' ? await quoted(read.candidate) : { ok: false, code: read.kind } };
+}
+async function changePrice(sku, unitPriceMinor) {
+  const db = await owner.connect();
+  try {
+    await db.query('BEGIN');
+    const { rows: [entry] } = await db.query("SELECT e.id, e.variant_id, e.price_list_id, e.unit_price_minor FROM public.price_entries e JOIN public.catalog_skus s ON s.id=e.variant_id WHERE s.sku=$1 AND e.mode='one_time' AND e.active AND e.valid_to IS NULL", [sku]);
+    await db.query('SET LOCAL ROLE authenticated');
+    await db.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: fixture.operator, role: 'authenticated' })]);
+    const answer = await createCatalogPriceSetupHandler({ store: createPostgresCatalogPriceSetupStore(db), authorizeOperator: async () => ({ actorId: fixture.operator }) })
+      .apply({ schemaVersion: 1, commandKey: randomUUID(), variantId: entry.variant_id, priceListId: entry.price_list_id, mode: 'one_time', minQty: 1, amountKind: 'gross',
+        unitPriceMinor, expected: { entryId: entry.id, unitPriceMinor: entry.unit_price_minor } }, undefined);
+    if (answer.outcome !== 'committed') throw new Error(JSON.stringify(answer));
+    await db.query('COMMIT');
+  } catch (error) { await db.query('ROLLBACK'); throw error; } finally { db.release(); }
+}
+async function count(sku, quantity) {
+  const { accessToken } = await createPostgresSessionStore(owner, false).issuer('operator').issue({ principalId: fixture.operator, email: 'operator@example.test', role: 'admin' });
+  const answer = await bindings.actions['operator.stockCount']({ sku, quantity }, { config, commandKey: randomUUID(), actor: { operatorRef: fixture.operator, customerRef: null, sessionToken: accessToken } });
+  if (!answer.ok) throw new Error('stock count ' + answer.code);
+}
+/** The smallest quantity that the quote accepts, searched without the page's own rule. */
+async function smallestQuote(sku, mode) {
+  let answer;
+  for (const days of mode === 'subscription' ? [config.offer.defaultCadenceDays, ...config.offer.cadenceDays] : [null]) {
+    for (let quantity = 1; quantity <= 6; quantity++) {
+      answer = await quoted(cartOf(sku, quantity, mode, days));
+      if (answer.ok) return { ...answer, line: sku + ':' + quantity };
+      if (!['minimum_units', 'quantity_invalid'].includes(answer.code)) break;
+    }
+  }
+  return answer;
+}
+/** Every product in both modes: the quote of its smallest cart beside its published offer. */
+async function parity() {
+  const rows = [];
+  for (const { sku, slug } of config.offer.products) {
+    const { offers, status } = await page(slug);
+    for (const mode of ['one_time', 'subscription']) {
+      const offer = offers.find(item => item.mode === mode);
+      rows.push({ sku, mode, status, offer: offer ?? null, quote: await smallestQuote(sku, mode), link: offer ? await follow(offer.path) : null });
+    }
+  }
+  return rows;
+}
+try {
+`;
+const decimal = (minor: number) => (minor / 100).toFixed(2);
+const of = (page: Page, mode: Offer['mode']) => page.offers.find(offer => offer.mode === mode);
+
+describe('a created store', () => {
+  let seen: { price: Record<'before' | 'raised' | 'restarted' | 'lowered', Price>; purchase: Purchase; aheadClock: Price;
+    boundary: { from: number; to: number; price: string }[]; start: number;
+    stock: Record<'none' | 'last' | 'taken' | 'released' | 'stale' | 'unrecorded' | 'counted' | 'unread', { page: Page; purchase?: Purchase }>;
+    unpriced: { page: Page; catalogue: unknown }; busy: { quote: Quote; pages: Page[] };
+    links: Record<string, { offers: Offer[]; links: (Link & { besideOtherCart: string })[]; button: Link[] }> };
+  beforeAll(async () => {
+    seen = await observe(await createStore('demo'), 'offers_demo', String.raw`
+  const base0 = structuredClone(selectConfiguration()), [dawn, noon, dusk] = base0.offer.products;
+  base0.purchase.stock.quantities[dusk.sku] = 0; // Its goods arrive after the installation.
+  await install(base0);
+  const now = async () => ({ page: await page(dawn.slug), listed: (await act('storefront.catalogue', {})).value.products.find(item => item.sku === dawn.sku).unitPrice.amountMinor,
+    oneTime: await quoted(cartOf(dawn.sku, 1, 'one_time')), subscription: await quoted(cartOf(dawn.sku, 1, 'subscription')) });
+  seen.price = { before: await now() };
+  await changePrice(dawn.sku, 4000);
+  seen.price.raised = await now();
+  seen.purchase = await buy(dawn.sku);
+  await mount(base0);
+  seen.price.restarted = await now();
+  await changePrice(dawn.sku, 3500);
+  seen.price.lowered = await now();
+
+  // A price that starts at one exact database instant.
+  const clock = async () => Number((await owner.query('SELECT (extract(epoch FROM clock_timestamp())*1000)::float8 AS ms')).rows[0].ms);
+  async function schedule(sku, price, delay) {
+    const { rows: [{ at }] } = await owner.query("SELECT date_trunc('milliseconds', clock_timestamp()) + $1 * interval '1 millisecond' AS at", [delay]);
+    const { rows: [entry] } = await owner.query("UPDATE public.price_entries e SET valid_to=$2 FROM public.catalog_skus s WHERE s.id=e.variant_id AND s.sku=$1 AND e.mode='one_time' AND e.active AND e.valid_to IS NULL RETURNING e.*", [sku, at]);
+    await owner.query("INSERT INTO public.price_entries(id,price_list_id,variant_id,mode,min_qty,unit_price_minor,amount_kind,active,valid_from) VALUES($1,$2,$3,'one_time',1,$4,'gross',true,$5)", [randomUUID(), entry.price_list_id, entry.variant_id, price, at]);
+    return at.getTime();
+  }
+  seen.start = await schedule(noon.sku, 5100, 1200);
+  seen.boundary = [];
+  for (let from = await clock(); from < seen.start + 300;) {
+    const { offers } = await page(noon.slug), to = await clock();
+    seen.boundary.push({ from, to, price: offers.find(offer => offer.mode === 'one_time')?.price ?? 'none' });
+    from = to;
+  }
+  // The application clock runs an hour ahead, and a price starts in half an hour.
+  await schedule(dawn.sku, 9900, 1_800_000);
+  const Real = Date;
+  globalThis.Date = class extends Real { constructor(...input) { if (input.length) super(...input); else super(Real.now() + 3_600_000); } static now() { return Real.now() + 3_600_000; } };
+  try { seen.aheadClock = { page: await page(dawn.slug) }; } finally { globalThis.Date = Real; }
+
+  await count(noon.sku, 0);
+  seen.stock = { none: { page: await page(noon.slug), purchase: await buy(noon.sku) } };
+  await count(noon.sku, 1);
+  seen.stock.last = { page: await page(noon.slug), purchase: await buy(noon.sku) };
+  seen.stock.taken = { page: await page(noon.slug), purchase: await buy(noon.sku) };
+  await createPostgresPurchaseReservationPort(runtime).expireReservations({ now: new Date(Date.now() + 7_200_000).toISOString() });
+  seen.stock.released = { page: await page(noon.slug), purchase: await buy(noon.sku) };
+  await count(dusk.sku, 50);
+  seen.stock.counted = { page: await page(dusk.slug), purchase: await buy(dusk.sku) };
+  await owner.query('UPDATE public.fulfillment_stock_current SET stale_after=clock_timestamp() WHERE sku=$1', [dusk.sku]);
+  seen.stock.stale = { page: await page(dusk.slug), purchase: await buy(dusk.sku) };
+  await owner.query('DELETE FROM public.fulfillment_stock_current WHERE sku=$1', [dusk.sku]);
+  seen.stock.unrecorded = { page: await page(dusk.slug), purchase: await buy(dusk.sku) };
+  // Many pages wait for a slow stock read while one buyer asks for a quote.
+  const slow = await owner.connect();
+  await slow.query('BEGIN; LOCK TABLE public.fulfillment_stock_current');
+  const waiting = Array.from({ length: 20 }, () => page(dawn.slug));
+  await new Promise(done => setTimeout(done, 500));
+  const answered = await Promise.race([quoted(cartOf(dawn.sku, 1, 'one_time')), new Promise(done => setTimeout(done, 5000, { ok: false, code: 'waited' }))]);
+  await slow.query('ROLLBACK');
+  slow.release();
+  seen.busy = { quote: answered, pages: await Promise.all(waiting) };
+
+  await owner.query('ALTER FUNCTION public.inventory_new_purchase_stock_read(text,jsonb,timestamptz) RENAME TO inventory_stock_read_away');
+  seen.stock.unread = { page: await page(dawn.slug) };
+  await owner.query('ALTER FUNCTION public.inventory_stock_read_away(text,jsonb,timestamptz) RENAME TO inventory_new_purchase_stock_read');
+  await owner.query('ALTER TABLE public.price_lists RENAME TO price_lists_away');
+  seen.unpriced = { page: await page(dawn.slug), catalogue: await act('storefront.catalogue', {}) };
+  await owner.query('ALTER TABLE public.price_lists_away RENAME TO price_lists');
+
+  const plan = [{ days: set(28, 56), quantities: range(1, 99, 1) }];
+  const variants = { defaults: () => {}, order_minimum_2: store => { store.offer.minUnits = 2; },
+    subscription_minimum_6: store => { store.subscriptionOffers.classic.checkoutMinimumBaseUnits = 6; },
+    // The introductory offer continues on 28 days, which this product does not have, so a new buyer cannot subscribe to it.
+    other_plan_after_an_intro: store => { store.subscriptionOffers.classic.bySku = { ...store.subscriptionOffers.classic.bySku, [dawn.sku]: [{ ...plan[0], days: set(56) }] }; },
+    packs_of_3_or_6: store => { store.subscriptionOffers.classic.bySku = { ...store.subscriptionOffers.classic.bySku, [dawn.sku]: [{ ...plan[0], quantities: set(3, 6) }] }; },
+    plan_without_a_quantity: store => { store.subscriptionOffers.classic.bySku = { ...store.subscriptionOffers.classic.bySku, [dawn.sku]: [{ ...plan[0], quantities: set(40) }] }; } };
+  seen.links = {};
+  for (const [name, change] of Object.entries(variants)) {
+    const store = structuredClone(base0);
+    change(store);
+    await mount(store);
+    const { offers } = await page(dawn.slug), links = [], button = [];
+    for (const offer of offers) links.push(await follow(offer.path));
+    for (const at of ['/', '/products']) for (const path of linksOf(await (await fetch(base + at)).text())) button.push(await follow(path));
+    seen.links[name] = { offers, links, button };
+  }
+`);
+  }, postgresSetupTimeoutMs);
+
+  it.each(['before', 'raised', 'restarted', 'lowered'] as const)('publishes the price that a new buyer pays: %s', state => {
+    const { page, listed, oneTime, subscription } = seen.price[state];
+    if (!oneTime.ok || !subscription.ok) throw new Error('The quote must answer');
+    expect(oneTime.unitMinor).toBe({ before: 3900, raised: 4000, restarted: 4000, lowered: 3500 }[state]);
+    expect.soft(of(page, 'one_time')?.price, 'one-time offer').toBe(decimal(oneTime.unitMinor));
+    expect.soft(of(page, 'subscription')?.price, 'subscription offer').toBe(decimal(subscription.unitMinor));
+    expect.soft(page.visible, 'visible one-time price').toContain(`XTS ${decimal(oneTime.unitMinor)}`);
+    expect.soft(page.visible, 'visible subscription price').toContain(`XTS ${decimal(subscription.unitMinor)}`);
+    // The page keeps its server offers after its scripts reread the catalogue only while both prices agree.
+    expect.soft(listed, 'public catalogue').toBe(oneTime.unitMinor);
+    expect.soft(page.products.find(item => item.sku === 'ASTER-DAWN-60')?.unitPrice.amountMinor, 'page state').toBe(listed);
+  });
+  it('charges the published price', () => expect(seen.purchase).toEqual({ ok: true, code: null, orders: [{ status: 'pending_payment', total: 4000 }] }));
+  it('changes a scheduled price at its database instant', () => {
+    const before = seen.boundary.filter(read => read.to < seen.start), after = seen.boundary.filter(read => read.from >= seen.start);
+    expect(before.length).toBeGreaterThan(0);
+    expect(after.length).toBeGreaterThan(0);
+    expect(new Set(before.map(read => read.price))).toEqual(new Set(['45.00']));
+    expect(new Set(after.map(read => read.price))).toEqual(new Set(['51.00']));
+    expect(of(seen.aheadClock.page, 'one_time')?.price, 'the application clock does not start a price').toBe('35.00');
+  });
+
+  it.each([['none', false], ['last', true], ['taken', false], ['released', true], ['counted', true], ['stale', false], ['unrecorded', false]] as const)(
+    'publishes the stock that checkout can reserve: %s', (state, sells) => {
+      const { page, purchase } = seen.stock[state];
+      expect(purchase?.ok).toBe(sells);
+      expect(page.offers.map(offer => offer.availability)).toEqual(Array(2).fill(sells ? 'InStock' : 'OutOfStock'));
+      expect(page.soldOut, 'visible button').toBe(!sells);
+    });
+  it('keeps the page and its price, and makes no offer, when the stock cannot be read', () => {
+    const { page } = seen.stock.unread;
+    expect(page).toMatchObject({ status: 200, offers: [], soldOut: false });
+    expect(page.visible).toContain('XTS 35.00');
+  });
+
+  it('leaves a connection for a buyer while many pages wait for the stock', () => {
+    expect(seen.busy.quote).toMatchObject({ ok: true });
+    expect(seen.busy.pages.map(page => page.offers.map(offer => offer.availability))).toEqual(Array(20).fill(['InStock', 'InStock']));
+  });
+  it('makes no offer when the prices cannot be read', () => {
+    const { page, catalogue } = seen.unpriced;
+    expect([page.offers, page.state, page.products, catalogue]).toMatchObject([[], 0, [], { ok: false, code: 'starter_catalogue_read_unavailable' }]);
+  });
+
+  it.each([['defaults', 2], ['order_minimum_2', 2], ['subscription_minimum_6', 2], ['other_plan_after_an_intro', 1], ['packs_of_3_or_6', 2], ['plan_without_a_quantity', 1]] as const)(
+    'publishes only links that open a sellable cart: %s', (state, offers) => {
+      const { links, button } = seen.links[state]!;
+      expect(links).toHaveLength(offers);
+      expect(button.length).toBeGreaterThan(0);
+      for (const link of links) expect.soft(link, JSON.stringify(link)).toMatchObject({ decision: 'apply', besideOtherCart: 'ask', quote: { ok: true } });
+      for (const link of button) expect.soft(link, `button ${link.path}`).toMatchObject({ decision: 'apply', quote: { ok: true } });
+    });
+});
+
+describe('every offer that the quote accepts stays published, at its price', () => {
+  type Row = { sku: string; mode: Offer['mode']; status: number; offer: Offer | null; quote: Quote; link: Link | null };
+  /** `accepted` keeps the proof from passing on a store that sells nothing. */
+  function agree(rows: Row[], accepted: number) {
+    expect(rows.filter(row => row.quote.ok), JSON.stringify(rows.map(row => [row.sku, row.mode, row.quote]))).toHaveLength(accepted);
+    for (const { sku, mode, status, offer, quote, link } of rows) {
+      expect.soft(status, sku).toBe(200);
+      expect.soft(offer?.price ?? null, `${sku} ${mode}`).toBe(quote.ok ? decimal(quote.unitMinor) : null);
+      if (offer && quote.ok) expect.soft([offer.availability, new URLSearchParams(offer.path.split('?')[1]).get('line'), link?.quote], `${sku} ${mode}`)
+        .toEqual(['InStock', quote.line, { ok: true, unitMinor: quote.unitMinor }]);
+    }
+  }
+  it('one-time-only and subscription-only products', async () => {
+    const seen = await observe<{ installed: Row[]; repriced: Row[] }>(join(work, 'demo'), 'offers_modes', String.raw`
+  const store = structuredClone(selectConfiguration()), [once, recurring] = store.offer.products;
+  once.permittedPurchaseModes = ['one_time']; recurring.permittedPurchaseModes = ['subscription'];
+  for (const item of store.subscriptionEditing.catalogue) for (const only of [once, recurring]) if (item.sku === only.sku) item.permittedPurchaseModes = [...only.permittedPurchaseModes];
+  await install(store);
+  seen.installed = await parity();
+  for (const { sku, unitPrice } of store.offer.products) await changePrice(sku, unitPrice.amountMinor + 100);
+  seen.repriced = await parity();
+`);
+    agree(seen.installed, 4);
+    agree(seen.repriced, 4);
+    expect(seen.repriced.filter(row => row.offer).map(row => row.offer!.price)).not.toEqual(seen.installed.filter(row => row.offer).map(row => row.offer!.price));
+  }, 95_000);
+  it('a store whose stock is recorded by its first checkout', async () => {
+    const seen = await observe<{ rows: Row[]; records: number; empty: Page; refused: Purchase; bought: Purchase; after: Page; outdated: Page; late: Purchase }>(
+      join(work, 'demo'), 'offers_new', String.raw`
+  const store = structuredClone(selectConfiguration()), [dawn, noon, dusk] = store.offer.products, { quantities } = store.purchase.stock;
+  quantities[dawn.sku] = 1; quantities[dusk.sku] = 0;
+  await install(store, false);
+  seen.records = Number((await owner.query('SELECT count(*) FROM public.fulfillment_stock_current')).rows[0].count);
+  seen.rows = (await parity()).filter(row => row.sku !== dusk.sku);
+  seen.empty = await page(dusk.slug); seen.refused = await buy(dusk.sku);
+  seen.bought = await buy(dawn.sku); seen.after = await page(dawn.slug);
+  const late = structuredClone(store);
+  late.purchase.stock.staleAfter = '2001-01-01T00:00:00.000Z';
+  await mount(late);
+  seen.outdated = await page(noon.slug); seen.late = await buy(noon.sku);
+`);
+    expect(seen.records).toBe(0);
+    agree(seen.rows, 4);
+    expect([seen.refused.ok, seen.empty.soldOut]).toEqual([false, true]);
+    expect([seen.bought.ok, seen.after.soldOut]).toEqual([true, true]);
+    expect([seen.late.ok, seen.outdated.soldOut]).toEqual([false, true]);
+  }, 95_000);
+  it('a store with explicit box prices', async () => {
+    const seen = await observe<{ installed: Row[]; policies: number }>(join(work, 'demo'), 'offers_boxes', String.raw`
+  const { selectableBoxProfile } = await import('./templates/selectable-box.ts');
+  await install(selectableBoxProfile(selectConfiguration()));
+  seen.policies = Number((await owner.query('SELECT count(*) FROM public.subscription_price_policy_revisions')).rows[0].count);
+  seen.installed = await parity();
+`);
+    expect(seen.policies).toBe(0);
+    agree(seen.installed, 6);
+  }, 95_000);
+  it('an old store without a subscription price policy', async () => {
+    const seen = await observe<{ rows: Row[]; missing: Row[] }>(join(work, 'demo'), 'offers_old', String.raw`
+  const store = structuredClone(selectConfiguration());
+  store.quote.acquisition.enabled = false;
+  const { bySku } = store.subscriptionOffers.classic, [, noon] = store.offer.products; // This product has only the longer plan.
+  store.subscriptionOffers.classic.bySku = { ...bySku, [noon.sku]: [{ days: set(56), quantities: range(1, 99, 1) }] };
+  await install(store);
+  const db = await owner.connect();
+  await db.query('SET session_replication_role=replica');
+  await db.query('DELETE FROM public.subscription_price_policy_revisions');
+  seen.missing = await parity();
+  await db.query("INSERT INTO public.price_entries(id,price_list_id,variant_id,mode,min_qty,unit_price_minor,amount_kind,active,valid_from) SELECT gen_random_uuid(),price_list_id,variant_id,'subscription',1,unit_price_minor-333,'gross',true,valid_from FROM public.price_entries WHERE mode='one_time'");
+  db.release(true);
+  seen.rows = await parity();
+`);
+    agree(seen.rows, 6);
+    expect(seen.rows.find(row => row.mode === 'subscription')?.offer?.price).toBe('35.67');
+    agree(seen.missing, 3);
+  }, 95_000);
+  it('a tax-exclusive store', async () => {
+    const store = await createStore('harbor', target => { applyChangedStore(target); });
+    const seen = await observe<{ rows: Row[]; sold: Page }>(store, 'offers_harbor', String.raw`
+  await install(structuredClone(selectConfiguration()));
+  seen.rows = await parity();
+  await count(config.offer.products[1].sku, 0);
+  seen.sold = await page(config.offer.products[1].slug);
+`);
+    agree(seen.rows, 7);
+    expect(seen.sold.offers.map(offer => offer.availability)).toEqual(['OutOfStock', 'OutOfStock']);
+  }, 95_000);
+});

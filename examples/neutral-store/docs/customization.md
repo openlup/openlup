@@ -10,8 +10,11 @@ Run `./lifecycle scaffold client` to copy the React storefront views (`main.tsx`
 `payment-repair.tsx`, `terms.tsx`) plus default `src/style.css` into `owned/client/` after
 running `npm ci` at the application root. `host/server.ts` serves server-rendered
 HTML on `/`, `/products`, `/products/:slug`, `/terms`, and `404` with JSON-LD `Offer`
-structured data evaluated via `evaluateOffer`, while keeping interactive cart,
+structured data, while keeping interactive cart,
 builder, checkout, account, auth, recovery, and managed `/admin` routes isolated.
+Each offer has the price that a new quote charges, the stock that checkout can
+reserve, and a link to the smallest cart that checkout accepts. An offer is left
+out when one of them is unknown or when checkout would refuse it.
 The command adds `host` to an absent or byte-pristine `owned/storefront-proof.json`.
 If you edited the proof file, merge the printed `host` entries before building or
 running proof. Use `./lifecycle scaffold client --list --json` to inspect the

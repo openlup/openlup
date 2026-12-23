@@ -10,7 +10,8 @@ import type { ProductOfferFacts } from '@openlup/platform/marketing';
 import { formatDecimalAmount, toDisplayAmount } from '@openlup/platform/storefront';
 import { assertConfig, fixtureRefusal, fixtureStartupError, hostArgumentFlags, parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
-import { evaluateOffer, isRecord } from '../shared/offer.ts';
+import type { CurrentOffers } from './catalogue-storefront.ts';
+import { isRecord, smallestCart } from '../shared/offer.ts';
 import { nonSsrOwnedPaths, resolveRoute } from '../shared/routes.ts';
 import { selectionEntryPath } from '../shared/selection-entry.ts';
 import { applicationRoot, clientRefusal, isWithin, matchesClientPrefix, readClientUnit } from '../client-unit.mjs';
@@ -356,46 +357,32 @@ const matchesSubtreePrefix = (path: string, prefix: string) => {
 type SsrRenderFn = (input: { url: string; origin: string; config: StoreConfig; catalogueProducts: readonly StarterCatalogueItem[]; catalogueError: string | null; offersBySku: Readonly<Record<string, readonly ProductOfferFacts[]>> }) =>
   { status: 200 | 404; lang: string; title: string; canonicalUrl: string | null; appHtml: string; jsonLd: string | null; stateJson: string };
 
-export function buildSsrOffersBySku(activeConfig: StoreConfig, origin: string, path: string, products: readonly StarterCatalogueItem[]) {
+/** Leaves out an offer that checkout would refuse, and one whose current price or stock is unknown. Without `current` the
+ * configured prices and quantities stand, as in a preview without a database. */
+export function buildSsrOffersBySku(activeConfig: StoreConfig, origin: string, path: string, products: readonly StarterCatalogueItem[],
+  current?: CurrentOffers) {
   const locale = resolveRoute(path, activeConfig.market).locale;
   const offersBySku: Record<string, readonly ProductOfferFacts[]> = {};
   const firstProductBySku = new Map<string, StarterCatalogueItem>();
   for (const product of products) {
     if (!firstProductBySku.has(product.sku)) firstProductBySku.set(product.sku, product);
   }
-  const subMin = Math.max(
-    activeConfig.offer.minUnits,
-    activeConfig.subscriptionOffers.classic.checkoutMinimumBaseUnits ?? activeConfig.subscriptionOffers.classic.minimumBaseUnits,
-  );
   for (const product of products) {
-    // A single-SKU estimate can only resolve this product by its first catalogue match.
-    const matchingProducts = [firstProductBySku.get(product.sku)!];
-    offersBySku[product.sku] = product.permittedPurchaseModes.map((mode): ProductOfferFacts => {
-      const minOrderQty = mode === 'subscription' ? subMin : activeConfig.offer.minUnits;
-      const quantity = Math.max(product.minQuantity ?? 1, minOrderQty);
-      const evaluated = evaluateOffer(activeConfig, {
-        schemaVersion: 1,
-        configuration: activeConfig.id,
-        mode,
-        cadenceDays: mode === 'subscription' ? activeConfig.offer.defaultCadenceDays : null,
-        lines: [{ sku: product.sku, quantity }],
-      }, matchingProducts);
-      const unitMinor = evaluated.ok
-        ? (evaluated.quote.lines[0]?.unitMinor ?? product.unitPrice.amountMinor)
-        : product.unitPrice.amountMinor;
+    offersBySku[product.sku] = product.permittedPurchaseModes.flatMap((mode): ProductOfferFacts[] => {
+      // A single-SKU estimate can only resolve this product by its first catalogue match.
+      const evaluated = smallestCart(activeConfig, firstProductBySku.get(product.sku)!, mode);
+      if (!evaluated.ok) return [];
+      const { cart, quote } = evaluated, facts = current?.get(product.sku);
+      const unitMinor = facts?.unitMinor ? facts.unitMinor[mode] : quote.lines[0]!.unitMinor;
+      const sellable = current ? facts?.sellable : activeConfig.purchase.stock.quantities[product.sku] ?? Infinity;
+      if (unitMinor === undefined || sellable === undefined) return [];
       const price = formatDecimalAmount(toDisplayAmount(unitMinor, product.unitPrice.currency));
-      const entryQty = product.minQuantity ?? 1;
-      const configuredStock = activeConfig.purchase.stock.quantities[product.sku];
-      const availability = configuredStock !== undefined && configuredStock <= 0 ? 'OutOfStock' : 'InStock';
-      return {
-        mode, price, priceCurrency: product.unitPrice.currency, availability,
-        url: new URL(selectionEntryPath(locale, {
-          mode,
-          ...(mode === 'subscription' ? { cadenceDays: activeConfig.offer.defaultCadenceDays } : {}),
-          lines: [{ sku: product.sku, quantity: entryQty }],
-        }), origin).href,
-        ...(mode === 'subscription' ? { recurringPrice: price, billingDurationDays: activeConfig.offer.defaultCadenceDays } : {}),
-      };
+      return [{
+        mode, price, priceCurrency: product.unitPrice.currency,
+        availability: sellable >= cart.lines[0]!.quantity ? 'InStock' : 'OutOfStock',
+        url: new URL(selectionEntryPath(locale, cart), origin).href,
+        ...(cart.cadenceDays !== null ? { recurringPrice: price, billingDurationDays: cart.cadenceDays } : {}),
+      }];
     });
   }
   return offersBySku;
@@ -422,19 +409,23 @@ async function renderOwnedSsrDocument(url: URL, path: string, html: string, orig
   const required = activeConfig.purchase.deliveryAlignment;
   if (!required && bindings.resolveBundleCards) activeConfig = await bindings.resolveBundleCards(activeConfig);
   let catalogueProducts: readonly StarterCatalogueItem[] = activeConfig.offer.products, catalogueError: string | null = null;
-  const read = required ? bindings.resolveSaleCatalogue : bindings.resolveCatalogue;
+  let current: CurrentOffers | undefined;
+  const read = bindings.resolvePublishedOffers ?? (required ? bindings.resolveSaleCatalogue : bindings.resolveCatalogue);
   if (read || required) {
     const resolved = await read?.(activeConfig);
-    if (resolved?.ok) catalogueProducts = resolved.value.products;
-    else {
+    if (resolved?.ok) {
+      catalogueProducts = resolved.value.products;
+      if ('offers' in resolved) current = resolved.offers;
+    } else {
       catalogueError = 'applicationUnavailable';
+      current = new Map();
       if (required) catalogueProducts = [];
     }
   }
   // Restrict the native candidates before the selected card receives its server evidence.
   if (required && bindings.resolveBundleCards) activeConfig = await bindings.resolveBundleCards(activeConfig, catalogueProducts);
   const offersBySku = route.key === 'home' || route.key === 'catalog' || route.key === 'product' || route.key === 'returns' || route.key === 'terms'
-    ? buildSsrOffersBySku(activeConfig, origin, path, catalogueProducts) : {};
+    ? buildSsrOffersBySku(activeConfig, origin, path, catalogueProducts, current) : {};
   const rendered = renderer({ url: `${url.pathname}${url.search}`, origin, config: activeConfig, catalogueProducts, catalogueError, offersBySku });
   const headTags = `${rendered.canonicalUrl ? `<link rel="canonical" href="${escapeHtmlAttr(rendered.canonicalUrl)}">` : ''}${rendered.jsonLd ? `<script type="application/ld+json">${rendered.jsonLd}</script>` : ''}<script type="application/json" data-openlup-ssr>${rendered.stateJson}</script>`;
   const doc = html
