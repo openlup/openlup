@@ -895,15 +895,22 @@ for (const locale of store.market.locales) {
       assert.deepEqual(rows({ ...known, role: base.role, providerDocumentNumber, issuedAt: null, totalGrossMinor: null }), [created, day(known.createdAt)]);
     assert.deepEqual(rows({ ...known, invoiceRef: ' INV-1 ', role: base.role, providerDocumentNumber: ' INV-1 ', issuedAt: null, totalGrossMinor: null }), [created, day(known.createdAt)]);
     // Zero is a known total. A date that the browser cannot hold, or whose era the text would lose, stays as received.
-    for (const issuedAt of ['275760-09-13 00:00:00-01', '0000-01-03T12:00:00Z', '0001-01-01T00:00:00Z'])
+    for (const issuedAt of ['275760-09-13 00:00:00-01', '0000-01-03T12:00:00Z'])
       assert.deepEqual(rows({ ...known, role: base.role, providerDocumentNumber: null, issuedAt, totalGrossMinor: 0 })
         .map(text => text.replace(/\s/gu, ' ')), [issued, issuedAt, total, pl ? '0 JPY' : '¥0']);
+    // The first day of our era depends on the time zone of the store.
+    for (const [timezone, issuedAt, text] of [['UTC', '0001-01-01T00:00:00Z', pl ? '1 stycznia 1' : 'January 1, 1'],
+      ['America/New_York', '0001-01-01T00:00:00Z', '0001-01-01T00:00:00Z'], ['America/New_York', '0001-01-01T12:00:00Z', pl ? '1 stycznia 1' : 'January 1, 1']] as const) {
+      const zoned = pageContext({ config: { ...store, market: { ...store.market, timezone } } as typeof store, locale, key: 'invoices' });
+      const shown = (invoiceView(zoned, { ...base, ...known, role: base.role, providerDocumentNumber: null, issuedAt }) as unknown as FakeNode).all().filter(node => node.tagName === 'DD');
+      assert.equal(shown[0]!.textContent, text, `${timezone} ${issuedAt}`);
+    }
   });
 
   for (const entry of ['', `orderRef=${orderRef}`]) test(`${locale}: each invoice document shows its own details ${entry ? 'in the tasks of an order' : 'after a search'}`, async t => {
     const documents = [
       { role: 'original', invoiceRef: 'INV-1', providerDocumentNumber: null, issuedAt: '2030-01-03T12:00:00Z', totalGrossMinor: 10000, currency: 'USD' },
-      { role: 'correction', invoiceRef: 'INV-2', providerDocumentNumber: 'P-2', issuedAt: '2030-02-04T12:00:00Z', totalGrossMinor: 20000, currency: 'EUR' },
+      { role: 'correction', invoiceRef: 'INV-2', providerDocumentNumber: 'P-2', issuedAt: '2030-02-04T12:00:00Z', totalGrossMinor: -20000, currency: 'EUR' },
       { role: 'replacement', invoiceRef: 'INV-3', providerDocumentNumber: 'P-3', issuedAt: null, createdAt: '2030-03-05T12:00:00Z', totalGrossMinor: 300, currency: 'JPY' },
     ].map((document, index) => ({ ...invoiceHistory.documents[0]!, ...document, documentRef: `document-${index}` }));
     install(t, { 'account.read': accountWith([]), 'account.invoice': { ...invoiceHistory, documents }, ...entry && { 'account.orders':
@@ -918,7 +925,7 @@ for (const locale of store.market.locales) {
     const panels = page.all().filter(node => node.tagName === 'DIV' && node.children[0]?.tagName === 'H3' && node.children[0].textContent.startsWith('INV-'));
     assert.deepEqual(panels.map(panel => [panel.children[0]!.textContent.slice(0, 5), ...panel.all().filter(node => node.tagName === 'DD').map(node => node.textContent)]), [
       ['INV-1', day('2030-01-03T12:00:00Z'), money(100, 'USD')],
-      ['INV-2', pl ? 'Korekta' : 'Correction', 'P-2', day('2030-02-04T12:00:00Z'), money(200, 'EUR')],
+      ['INV-2', pl ? 'Korekta' : 'Correction', 'P-2', day('2030-02-04T12:00:00Z'), money(-200, 'EUR')],
       ['INV-3', pl ? 'Dokument zastępczy' : 'Replacement', 'P-3', day('2030-03-05T12:00:00Z'), money(300, 'JPY')],
     ]);
   });

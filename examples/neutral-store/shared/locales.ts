@@ -73,9 +73,11 @@ export function readDate(text: string | null): Date | undefined {
   // A day that the calendar does not have would move to the next month.
   if (!Number.isFinite(local.getTime()) || !local.toISOString().startsWith(day)) return undefined;
   const read = new Date(local.getTime() - Number(`${sign}1000`) * ((hours * 60 + minutes) * 60 + seconds));
-  // The locale text has no era, so an earlier day would look like one of our era in some time zone. NaN fails too.
-  return read.getTime() >= Date.parse('0001-01-02T00:00:00Z') ? read : undefined;
+  return Number.isFinite(read.getTime()) ? read : undefined;
 }
-/** Text that `readDate` cannot read stays as it is. */
-export const localTime = (value: string, locale: Locale, options: Intl.DateTimeFormatOptions = { timeZoneName: 'short' }) =>
-  readDate(value)?.toLocaleString(locale, options) ?? value;
+/** Text that `readDate` cannot read stays as it is, and so does a day before our era: the locale text would not name the era. */
+export function localTime(value: string, locale: Locale, options: Intl.DateTimeFormatOptions = { timeZoneName: 'short' }): string {
+  const date = readDate(value);
+  const era = date?.toLocaleString('en', { timeZone: options.timeZone, year: 'numeric', era: 'short' });
+  return !date || era?.endsWith('BC') ? value : date.toLocaleString(locale, options);
+}
