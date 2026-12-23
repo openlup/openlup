@@ -43,7 +43,7 @@ function sale(locale: "en" | "pl", state: "draft" | "active" | "activate", ...an
     stage: state === "activate" ? "activate" : "release", sourceRevision: 1, fields,
     skus: [{ variantId: "size", fields }] } satisfies Parameters<typeof productSale>[1];
   const money = (minor: number) => new Intl.NumberFormat(locale, { style: "currency", currency: "USD" }).format(minor / 100);
-  const area = productSale({ locale, money, config: { market: { currency: "USD" } } } as PageContext, saved, vi.fn(), vi.fn());
+  const area = productSale({ locale, money, t: key => key, config: { market: { currency: "USD" } } } as PageContext, saved, vi.fn(), vi.fn());
   document.body.append(area);
   const responses = [...publication(state), ...answers];
   const actions: string[] = [];
@@ -84,7 +84,7 @@ it.each([
 it("keeps the initial price refusal after confirmation in Polish", async () => {
   const { area, actions, click } = sale("pl", "draft", preview(null), preview(null, true), denied(admission));
   await click("Sprawdź publikację");
-  area.querySelector("input")!.value = "120";
+  area.querySelector<HTMLInputElement>("[name=unitPriceMinor]")!.value = "120";
   await click("Sprawdź pierwszą cenę");
   await click("Zatwierdź pierwszą cenę");
   expect(area.textContent).toContain(admission);
@@ -98,7 +98,7 @@ it("keeps the initial receipt distinct from a blocked check of the recorded pric
   const { area, actions, click } = sale("en", "draft", preview(null), preview(null, true),
     success({ currency: "USD", receipt: { previous: null, current: updated } }), ...publication("draft"), denied(guard));
   await click("Check publication");
-  area.querySelector("input")!.value = "120";
+  area.querySelector<HTMLInputElement>("[name=unitPriceMinor]")!.value = "120";
   await click("Preview initial price");
   expect(area.textContent).toContain("$1.20");
   await click("Confirm initial price");
@@ -155,7 +155,7 @@ it.each([
     preview(current, false, oneTimeOnly), preview(current, true, oneTimeOnly), ...responses);
   await click("Check publication");
   await click("Change price · SKU");
-  area.querySelector("input")!.value = "120";
+  area.querySelector<HTMLInputElement>("[name=unitPriceMinor]")!.value = "120";
   await click("Preview price change");
   expect(area.textContent).toContain("Current price 100");
   expect(area.textContent).toContain("New one-time purchases only");

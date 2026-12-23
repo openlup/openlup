@@ -636,6 +636,9 @@ export const catalogStockListResult = z.strictObject({
     updatedAt: date.nullable(),
   })),
 });
+export const stockCountInput = z.strictObject({ sku: text.trim().min(1).max(160).regex(/^[A-Za-z0-9._:-]+$/u),
+  quantity: minor.max(1_000_000), locale });
+export const stockCountResult = z.strictObject({ sku: text, quantity: minor });
 export const systemDiagnosticsInput = z.strictObject({ locale, expectedPrincipalId: uuid.optional() });
 export const systemDiagnosticsResult = z.strictObject({
   checkedAt: date,

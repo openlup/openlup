@@ -17,7 +17,9 @@ npm ci
 
 Use Node 24, npm 11.19.0 and Docker with Compose and Buildx. The lifecycle installs the
 packaged PostgreSQL history and fictional catalogue, then serves
-`http://127.0.0.1:4319`. `./lifecycle down` stops the project while preserving data.
+`http://127.0.0.1:4319`. Run `./lifecycle operator <e-mail>` once to create the
+operator for `/admin`. `./lifecycle sign-in-code <e-mail>` shows the code that
+the operator or a customer requested. `./lifecycle down` stops the project while preserving data.
 The runtime credential file must stay in owner-only configuration. The starter
 validates it at start. The project in `.context/compose-project` is assigned
 to this directory until `./lifecycle down` stops it and clears the record.

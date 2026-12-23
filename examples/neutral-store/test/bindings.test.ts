@@ -627,6 +627,40 @@ test('a requester key replacement that is not a function refuses at composition 
     { requesterKey: 'peer' as never }), /OPENLUP_E_STARTER_REQUESTER_KEY_INVALID[\s\S]*Fix: /);
 });
 
+test('an unexpected failure names its operation and code in the log, without the text that can quote a buyer', async t => {
+  const written: string[] = [];
+  t.mock.method(process.stderr, 'write', (chunk: unknown) => { written.push(String(chunk)); return true; });
+  const bindings = pendingBindings();
+  const failures = [Object.assign(new Error('duplicate key: (email)=(buyer@example.test)\n    at buyer@example.test (x.ts:1:1)'), { code: '23505' }),
+    new Error('native_fulfillment_state_invalid'),
+    Object.assign(new Error('changed'), { name: 'X\nforged line buyer@example.test', message: 'private\n    at buyer.ts:1:1' }),
+    new Error('stock_backend_down')];
+  bindings.authenticate = () => Promise.reject(failures.shift()!);
+  const added = 'store.back_in-stock2.join';
+  const server = createApplication(bindings, config, undefined, { dataMode: 'preview' }, [{ name: added, admission: 'public',
+    parseInput: (value: unknown) => value, handler: () => ({ ok: true, value: null }) }]).listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    for (const operation of ['checkout.read', 'checkout.read', 'checkout.read', added]) await new Promise<void>((resolve, reject) => {
+      const outgoing = httpRequest({ host: '127.0.0.1', port: address.port, path: `/api/actions/${operation}?token=private`, method: 'POST',
+        headers: { Host: '127.0.0.1:4319', Origin: 'http://127.0.0.1:4319', 'X-Starter-Request': '1', 'Content-Type': 'application/json',
+          'Idempotency-Key': 'x'.repeat(24) } }, incoming => { incoming.resume(); incoming.on('end', () => {
+          try { assert.equal(incoming.statusCode, 503); resolve(); } catch (error) { reject(error as Error); } }); });
+      outgoing.on('error', reject);
+      outgoing.end('{}');
+    });
+  } finally { server.close(); }
+  const log = written.filter(line => line.startsWith('starter_dependency_unavailable'));
+  assert.equal(log.length, 4);
+  assert.match(log[3]!, /^starter_dependency_unavailable: store\.back_in-stock2\.join, Error, stock_backend_down, at bindings\.test\.ts:\d+\n$/u);
+  assert.match(log[0]!, /^starter_dependency_unavailable: checkout\.read, Error, code 23505, at bindings\.test\.ts:\d+\n$/u);
+  assert.match(log[2]!, /^starter_dependency_unavailable: checkout\.read, Error, at bindings\.test\.ts:\d+\n$/u);
+  assert.match(log[1]!, /^starter_dependency_unavailable: checkout\.read, Error, native_fulfillment_state_invalid, at bindings\.test\.ts:\d+\n$/u);
+  assert.doesNotMatch(written.join(''), /buyer|private/u);
+});
+
 test('a requester key replacement that returns a non-digest answers 503 and logs its code', async t => {
   const written: string[] = [];
   const write = process.stderr.write.bind(process.stderr);
@@ -694,7 +728,7 @@ test('managed dispatch retains the original ordered names and admission', async 
   'operator.refundPreview', 'operator.refundOrder', 'operator.refundCheck', 'operator.returnIssueRefund',
   'operator.commsHistory', 'operator.commsCopy', 'operator.commsPreview', 'operator.commsOutboxList', 'operator.commsOutboxReplay',
   'operator.privacyListRequests', 'operator.privacyApproveExport', 'operator.privacyExecuteErasure',
-  'operator.settingsRead', 'operator.catalogStockList', 'operator.systemDiagnostics',
+  'operator.settingsRead', 'operator.catalogStockList', 'operator.stockCount', 'operator.systemDiagnostics',
   'review.read', 'review.submit', 'unsubscribe.apply',
   'tracking.read', 'acquisition.submit', 'research.submit', 'partners.submit',
   'ingest.submit', 'application.status', 'offer.validate', 'storefront.catalogue', 'catalogue.demoTarget', 'account.cart',
@@ -1142,11 +1176,12 @@ test('all declared managed wire contracts are enforced', async t => {
     'operator.privacyExecuteErasure': { requestId: reference },
     'operator.settingsRead': {},
     'operator.catalogStockList': {},
+    'operator.stockCount': { sku: 'ONE', quantity: 0 },
     'operator.systemDiagnostics': {},
   };
   const atBinding = operations.filter(name => managedOperations[name].request === null);
   const limits = Object.keys(operationLimits);
-  assert.equal(operations.length, 125);
+  assert.equal(operations.length, 126);
   assert.deepEqual([...Object.keys(samples), ...limits, ...atBinding].sort(), [...operations].sort());
   t.mock.method(console, 'error', () => {});
   for (const operation of operations) {

@@ -1,9 +1,10 @@
 import { type FormEvent, createElement as h, useCallback, useEffect, useRef, useState } from 'react';
-import { isOperationValue, type OperationValue } from '../api.ts';
+import { act, createBrowserIdentifier, isOperationValue, uncertainAction, type OperationValue } from '../api.ts';
 import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions, StoreAdminActionDescriptor } from './admin-extensions.ts';
 import { refundFacts } from '../../shared/account-client.ts';
 import { RefundForm } from './RefundForm.ts';
+import { stockCountAdvice } from '../forms.ts';
 import { SupportRequests } from './SupportRequests.ts';
 import { adminTarget, callAdminOp, isAbortedResult } from './api.ts';
 
@@ -399,6 +400,41 @@ export function PrivacyDsarView({ locale, onUnauthorized, canApprove, canErase }
   );
 }
 
+/** One count for one SKU. The key stays with the input, so a retry after a lost answer records nothing twice. */
+function StockCount({ locale, skus, onUnauthorized, onRecorded }: { readonly locale: Locale; readonly skus: readonly string[];
+  readonly onUnauthorized: () => void; readonly onRecorded: () => void }) {
+  const pl = (locale as string) === 'pl';
+  const [sku, setSku] = useState(''), [quantity, setQuantity] = useState('');
+  const [status, setStatus] = useState<string | null>(null), [busy, setBusy] = useState(false);
+  const attempt = useRef<{ input: string; key: string } | null>(null);
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const input = { sku: sku.trim(), quantity: Number(quantity), locale }, body = JSON.stringify(input);
+    if (attempt.current?.input !== body) {
+      const key = createBrowserIdentifier();
+      if (!key) { setStatus('starter_identifier_unavailable'); return; }
+      attempt.current = { input: body, key };
+    }
+    setBusy(true);
+    const result = await act('operator.stockCount', input, attempt.current.key);
+    setBusy(false);
+    if (!uncertainAction(result)) attempt.current = null;
+    if (result.ok) { setQuantity(''); setStatus(pl ? `Zapisano stan ${input.sku}: ${input.quantity}` : `Recorded ${input.sku}: ${input.quantity}`); onRecorded(); }
+    else if (result.code === 'operator_required') onUnauthorized();
+    else setStatus(result.code);
+  }
+  return h('form', { onSubmit: submit, 'data-testid': 'stock-count' },
+    h('h3', null, pl ? 'Zapisz policzony stan' : 'Record a stock count'),
+    h('p', null, stockCountAdvice(pl)),
+    h('label', null, 'SKU', h('input', { name: 'sku', list: 'stock-skus', required: true, maxLength: 160, value: sku,
+      onChange: (event: { target: { value: string } }) => setSku(event.target.value) })),
+    h('datalist', { id: 'stock-skus' }, skus.map(value => h('option', { key: value, value }))),
+    h('label', null, pl ? 'Sztuki' : 'Units', h('input', { name: 'quantity', type: 'number', min: 0, max: 1_000_000, step: 1, required: true, value: quantity,
+      onChange: (event: { target: { value: string } }) => setQuantity(event.target.value) })),
+    h('button', { type: 'submit', disabled: busy }, pl ? 'Zapisz stan' : 'Record stock'),
+    status ? h('p', { role: 'status' }, status) : null);
+}
+
 export function SettingsAndStockView({ locale, onUnauthorized }: { readonly locale: Locale; readonly onUnauthorized: () => void }) {
   const [settings, setSettings] = useState<{ configurationId: string; marketCountry: string; currency: string; defaultCadenceDays: number } | null>(null);
   const pl = (locale as string) === 'pl';
@@ -435,6 +471,7 @@ export function SettingsAndStockView({ locale, onUnauthorized }: { readonly loca
     failure ? h('p', { role: 'alert' }, failure, pl ? ' · Sprawdź dostęp do katalogu i magazynu.' : ' · Check catalogue and inventory access.') : null,
     waiting ? h('p', null, pl ? 'Ochrona odnowień (dni) · ' : 'Renewal protection (days) · ', waiting.protectionDays)
       : report && h('p', null, pl ? 'Brak danych o oczekujących odnowieniach.' : 'Waiting renewal data unavailable.'),
+    h(StockCount, { locale, skus: stock.map(s => s.sku), onUnauthorized, onRecorded: () => refresh(i => i + 1) }),
     h('ul', null, stock.map(s => h('li', { key: s.sku, id: 'stock-' + s.sku },
       h('strong', null, s.sku),
       s.allocation && h('p', null,
@@ -445,7 +482,7 @@ export function SettingsAndStockView({ locale, onUnauthorized }: { readonly loca
       `${s.availableQuantity ?? unknown} · ${pl ? 'Źródło' : 'Source'}: ${s.source ?? unknown} · ${pl ? 'Synchronizacja' : 'Last sync'}: ${s.updatedAt ?? unknown}`,
       s.stale ? h('strong', null, ` · ${pl ? 'Nieaktualne' : 'Stale'} (${s.ageSeconds == null ? unknown : s.ageSeconds + ' s'})`) : null))),
     stock.some(s => s.stale || s.availableQuantity == null) ? h('p', null,
-      pl ? 'Sprawdź synchronizację danego SKU i odśwież widok.' : 'Check the stock sync for the affected SKU and refresh.') : null,
+      pl ? 'Zapisz stan danego SKU albo sprawdź jego synchronizację z magazynem i odśwież widok.' : 'Record a count for the affected SKU, or check its warehouse sync and refresh.') : null,
     waiting && h('section', null,
       h('h3', null, pl ? 'Odnowienia oczekujące na towar · ' : 'Renewals waiting for stock · ', waiting.totalCount),
       waiting.cases.map(row => h('article', { key: row.id },

@@ -874,6 +874,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
         stale: false, updatedAt: null, ageSeconds: null };
     }),
   });
+  actions['operator.stockCount'] = async ({ sku, quantity }) => success({ sku, quantity });
   actions['operator.systemDiagnostics'] = async () => success({
     access: { mode: 'fixture', omsAddNote: true, customerCorrectEmail: true, notificationOperator: false },
     checkedAt: fxIso(0),

@@ -8,7 +8,7 @@ import { routes } from '../shared/routes.ts';
 import {
   cardReplacement, savedMethodUsage, type CardChange, addressRemedy, careEffect, chargeTimingDate, createCareWriteTracker, evaluateStarterSubscriptionAction, friendlyAccountError, needsUSAddressRegion,
   normalizeOptionalFields, requiresChargeTimingConfirmation, resolveOrderRecoveryRoute, resolvePostAuthDestination, safeAccountReturn,
-  orderFacts, recoverSubscriptionPayment, refundFacts, renewalFacts, shouldInvalidateSaveOffer, startOrderRecovery, submitCareCommand, timelineEventLabel,
+  orderFacts, recoverSubscriptionPayment, refundFacts, renewalFacts, rescheduleDays, shouldInvalidateSaveOffer, startOrderRecovery, submitCareCommand, timelineEventLabel,
 } from '../shared/account-client.ts';
 import { operationTypes } from '../shared/operation-types.ts';
 import type { PortalSubscription } from '../shared/renewal-config.ts';
@@ -796,4 +796,17 @@ for (const locale of configuredLocales) test(`${locale}: hosted setup stays tran
   assert.notEqual(calls[0]!.requestId, calls[1]!.requestId);
   assert.equal(calls[1]!.requestId, calls[2]!.requestId);
   assert.doesNotMatch(JSON.stringify(calls), /collect.example/);
+});
+
+test('the reschedule range names only days whose noon the store accepts', () => {
+  const terms = { slideMinDays: 3, slideMaxDays: 60 };
+  for (const now of [new Date(2026, 11, 23, 9, 30), new Date(2026, 11, 23, 11, 59), new Date(2026, 11, 23, 18), new Date(2026, 2, 27, 23, 50)]) {
+    const { min, max } = rescheduleDays(terms, now.getTime());
+    for (const day of [min, max]) {
+      const [year, month, date] = day.split('-').map(Number), noon = new Date(year!, month! - 1, date, 12).getTime();
+      assert.ok(noon >= now.getTime() + 3 * 86400000 && noon <= now.getTime() + 60 * 86400000, day);
+    }
+    assert.match(min, /^\d{4}-\d{2}-\d{2}$/);
+  }
+  assert.deepEqual(rescheduleDays(terms, new Date(2026, 11, 23, 9, 30).getTime()), { min: '2026-12-26', max: '2027-02-20' });
 });

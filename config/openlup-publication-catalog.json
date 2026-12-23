@@ -2478,6 +2478,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/installation/operator-roster.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/installation/quote-seed.ts",
       "class": "public-output"
     },
@@ -32246,6 +32250,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/helpers/recipeShapedPaymentAdapter.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/helpers/riskControlFixture.ts",
       "class": "public-output"
     },
@@ -33587,6 +33595,10 @@
     },
     {
       "path": "tests/postgres/neutralStorePaidMail.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStorePaymentRecipes.test.ts",
       "class": "public-output"
     },
     {
