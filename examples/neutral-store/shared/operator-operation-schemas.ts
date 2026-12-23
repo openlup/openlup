@@ -92,6 +92,9 @@ export const labelInput = handoffInput.extend({ providerKind: text.trim().min(1)
 export const deliveryInput = handoffInput.extend({ status: z.enum(['in_transit', 'delivered', 'exception']),
   providerTrackingId: text.trim().min(1).optional(), rawEvent: record.optional() });
 export const cancelFulfillmentInput = z.strictObject({ ...confirmation, scope: cancellationScope.default('parcel'), reason: text.trim().min(1).max(240) });
+export const prepareShipmentInput = z.strictObject({ orderRef: guid, confirmed: z.literal(true), locale });
+export const releaseRenewalHoldInput = prepareShipmentInput.extend({ note: text.trim().min(1).max(240) });
+export const releaseRenewalHoldResult = z.object({ orderRef: guid, released: minor });
 const replacementReason = z.enum(['damaged', 'lost', 'returned_undelivered', 'other']);
 export const replacementInput = z.strictObject({ orderRef: guid, expectedShipmentRef: guid.optional(), confirmed: z.literal(true), locale, reason: replacementReason });
 export const fulfillmentMutation = z.object({ contractVersion: fulfillment, fulfillmentOrderId: guid, orderId: guid,
@@ -143,6 +146,16 @@ export function replacementWire(input: Record<string, unknown>) {
     && value.replacement.reason === request.data.reason
     && (!request.data.expectedShipmentRef || value.replacement.replacesFulfillmentOrderId === request.data.expectedShipmentRef.toLowerCase()))
     .refine(value => value.replacement.status === 'created', { path: ['replacement', 'status'] }) : z.never();
+}
+
+export function prepareShipmentWire(input: Record<string, unknown>) {
+  const request = prepareShipmentInput.safeParse(input);
+  return request.success ? fulfillmentMutation.refine(value => value.orderId === request.data.orderRef.toLowerCase()) : z.never();
+}
+
+export function releaseRenewalHoldWire(input: Record<string, unknown>) {
+  const request = releaseRenewalHoldInput.safeParse(input);
+  return request.success ? releaseRenewalHoldResult.refine(value => value.orderRef === request.data.orderRef.toLowerCase()) : z.never();
 }
 
 export function cancelFulfillmentWire(input: Record<string, unknown>) {

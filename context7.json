@@ -1,7 +1,7 @@
 {
   "$schema": "https://context7.com/schema/context7.json",
   "projectTitle": "OpenLup",
-  "description": "Subscription-first, open-source commerce for physical products: TypeScript npm packages for Node.js and PostgreSQL covering renewals, dunning and payment recovery, checkout, fulfilment, invoicing and customer self-service.",
+  "description": "The commerce engine agents build on: TypeScript npm packages for Node.js and PostgreSQL covering checkout, subscriptions, renewals, dunning and payment recovery, fulfilment, invoicing and customer self-service.",
   "folders": [
     "packages/core",
     "packages/platform",

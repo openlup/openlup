@@ -272,6 +272,9 @@ it('the local bootstrap marks a new test store once and never changes a marker',
   await owner.postgres!.query('CREATE DATABASE brief TEMPLATE neutral_store OWNER starter_install');
   owner.neutral_store = pool('neutral_store', 'starter_install');
   expect(await readMarker('neutral_store')).toBe(shopMarker);
+  // Every installed store can send a parcel by hand, not only a demo.
+  expect((await owner.neutral_store.query("SELECT provider_type, routable FROM public.fulfillment_ports WHERE port_key='starter-manual'")).rows)
+    .toEqual([{ provider_type: 'manual', routable: true }]);
   const repeated = await bootstrap('shop-a');
   expect(repeated.code, repeated.stderr).toBe(0);
   expect(repeated.stderr).not.toContain('wrote ');

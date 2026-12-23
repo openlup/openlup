@@ -88,6 +88,23 @@ it('names unavailable facts and refuses an unrepresentable latest operation', as
     await expect(h.port.getCommerceFulfillmentOrderDetail({ orderId: id(2) })).rejects.toThrow(`native_fulfillment_${name}`);
   }
 });
+it('names the products of a renewal order, which records no checkout draft, from the catalogue', async () => {
+  const renewal = () => {
+    const h = harness();
+    Object.assign(h.f.facts.order_context, { renewal_operation_id: id(10), metadata: {} });
+    Object.assign(h.f.facts.lines[0], { catalog_sku: 'CATALOGUE', catalog_title: 'Catalogue unit' });
+    return h;
+  };
+  expect(await renewal().port.getCommerceFulfillmentOrderDetail({ orderId: id(2) })).toMatchObject({
+    order: { lines: [{ skuId: id(6), sku: 'CATALOGUE', title: 'Catalogue unit', quantity: 2 }] } });
+  // Neither a purchase without its draft nor a renewal with a damaged one is named from the catalogue.
+  const purchase = renewal(); Object.assign(purchase.f.facts.order_context, { renewal_operation_id: null });
+  const damaged = renewal(); Object.assign(damaged.f.facts.order_context.metadata, { orderDraftSnapshot: { lines: [] } });
+  const unknown = renewal(); Object.assign(unknown.f.facts.lines[0], { catalog_sku: null });
+  for (const h of [purchase, damaged, unknown]) {
+    await expect(h.port.getCommerceFulfillmentOrderDetail({ orderId: id(2) })).rejects.toThrow('native_fulfillment_line_snapshot_unavailable');
+  }
+});
 it('maps the supported native status-operation vocabulary and preserves payload', async () => {
   for (const [native, payload, expected] of [
     ['shipment_cancelled', { reason: 'operator' }, 'cancelled'],

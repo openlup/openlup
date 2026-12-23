@@ -50,7 +50,8 @@ export function createPostgresFulfillmentCommerceReadPort(input: {
       (SELECT to_jsonb(i) FROM public.commerce_settlement_intents i WHERE i.order_id=o.id) AS payment,
       (SELECT to_jsonb(c) FROM public.subscription_cycles c WHERE c.id=o.subscription_cycle_id) AS cycle,
       (SELECT count(*) FROM public.commerce_order_holds h WHERE h.order_id=o.id AND h.status='active') AS holds,
-      (SELECT jsonb_agg(to_jsonb(i) ORDER BY i.created_at ASC) FROM public.commerce_order_items i WHERE i.order_id=o.id) AS lines,
+      (SELECT jsonb_agg(to_jsonb(i)||jsonb_build_object('catalog_sku',k.sku,'catalog_title',k.title) ORDER BY i.created_at ASC)
+        FROM public.commerce_order_items i LEFT JOIN public.catalog_skus k ON k.id=i.sku_id WHERE i.order_id=o.id) AS lines,
       (SELECT to_jsonb(op) FROM public.fulfillment_shipment_operations op WHERE shipment_id=$2::uuid
         ORDER BY occurred_at DESC LIMIT 1) AS operation,
       (SELECT jsonb_build_object('externalId',r.external_id,'providerKind',r.provider_kind)
@@ -79,7 +80,9 @@ export function createPostgresFulfillmentCommerceReadPort(input: {
     const metadata = record(order.metadata), draft = record(metadata.orderDraftSnapshot);
     const snapshots = array(draft.lines);
     const lines = array(facts.lines).map(row => {
-      const snapshot = snapshots[Number(row.source_line_ordinal ?? row.line_ordinal) - 1];
+      // A renewal order records no checkout draft. As when its parcel was opened, the catalogue names its products.
+      const snapshot = order.renewal_operation_id && !('orderDraftSnapshot' in metadata) ? { sku: row.catalog_sku, title: row.catalog_title }
+        : snapshots[Number(row.source_line_ordinal ?? row.line_ordinal) - 1];
       if (!row.sku_id || !snapshot || typeof snapshot.sku !== 'string' || !snapshot.sku.trim()) return limit('line_snapshot_unavailable');
       return { id: null, fulfillment_order_id: String(shipment.id), order_item_id: String(row.id),
         sku_id: String(row.sku_id), sku: snapshot.sku, title: typeof snapshot.title === 'string' ? snapshot.title : null,

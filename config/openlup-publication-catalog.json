@@ -2970,6 +2970,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/fulfillment-port.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/intake-operation-schemas.ts",
       "class": "public-output"
     },
@@ -4083,6 +4087,10 @@
     },
     {
       "path": "packages/core/scripts/documentation-hygiene.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/scripts/documentation-managed-sql-refusals.ts",
       "class": "public-output"
     },
     {
@@ -32467,6 +32475,10 @@
     },
     {
       "path": "tests/platform/mailEgressCallers.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/platform/managedSqlRefusalCodes.test.ts",
       "class": "public-output"
     },
     {

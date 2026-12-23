@@ -122,7 +122,7 @@ for (const { failure, beforeRollback } of [
   });
 }
 
-for (const operation of ['operator.paymentLink', 'operator.replacement', 'operator.cancelFulfillment'] as const) {
+for (const operation of ['operator.paymentLink', 'operator.replacement', 'operator.cancelFulfillment', 'operator.prepareShipment', 'operator.releaseRenewalHold'] as const) {
   test(`${operation} rechecks human admin admission before validation and storage on every replay`, async () => {
     let checks = 0;
     const pool = { query() { throw new Error('unauthorized_store_touched'); } } as unknown as Pool;
@@ -153,6 +153,11 @@ test('parcel mutations require the explicit confirmation before a native call', 
     assert.deepEqual(await actions[operation]!({ orderRef: 'abcdefab-cdef-4abc-8def-abcdefabcdef',
       shipmentRef: 'abcdefab-cdef-4abc-8def-abcdefabcdef', reason: 'lost', confirmed: false }, context),
     { ok: false, code: 'starter_input_invalid' });
+  }
+  const orderRef = 'abcdefab-cdef-4abc-8def-abcdefabcdef';
+  for (const [operation, payload] of [['operator.prepareShipment', { orderRef }], ['operator.prepareShipment', { orderRef, confirmed: false }],
+    ['operator.releaseRenewalHold', { orderRef, note: 'never sent' }], ['operator.releaseRenewalHold', { orderRef, confirmed: true, note: ' ' }]] as const) {
+    assert.deepEqual(await actions[operation]!(payload, context), { ok: false, code: 'starter_input_invalid' });
   }
 });
 

@@ -460,7 +460,18 @@ async function alignmentAdmission() {
     const initial = await effects();
     const key = randomUUID();
     await set('auto_align');
+    // Renewals would wait for a delivery that no port can record.
+    assert.deepEqual(await catalogue(), singles);
+    assert.equal((await reply('offer.validate', input)).code, 'purchase_mode_unavailable');
+    assert.equal((await reply('checkout.create', accepted, key)).code, 'purchase_mode_unavailable');
+    await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type) VALUES('starter-manual','manual')");
     assert.deepEqual(await catalogue(), original);
+    attempt = () => owner.query("UPDATE public.fulfillment_ports SET routable=false,unavailable_reason='closed' WHERE port_key='starter-manual'");
+    assert.equal((await reply('checkout.create', accepted, key)).code, 'purchase_mode_unavailable');
+    assert.equal(attempt, undefined, 'the port closed after the early check');
+    assert.deepEqual(await effects(), initial);
+    draft = undefined;
+    await owner.query("UPDATE public.fulfillment_ports SET routable=true,unavailable_reason=NULL WHERE port_key='starter-manual'");
     attempt = () => set('protect');
     const raced = await reply('checkout.create', accepted, key);
     assert.equal(attempt, undefined);
