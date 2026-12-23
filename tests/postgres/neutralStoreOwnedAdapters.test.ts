@@ -169,6 +169,10 @@ async function freePort(): Promise<number> {
   return address.port;
 }
 
+// A test blocks while it runs a command. The server closes an idle connection after some seconds, and a request that
+// reuses it at that moment is lost with ECONNRESET.
+const ownConnection = { Connection: 'close' };
+
 async function callAction(
   operation: string,
   data: Record<string, unknown>,
@@ -181,7 +185,7 @@ async function callAction(
     headers: {
       Origin: origin,
       'X-Starter-Request': '1',
-      'Content-Type': 'application/json',
+      ...ownConnection, 'Content-Type': 'application/json',
       'Idempotency-Key': key,
       ...(cookie ? { Cookie: cookie } : {}),
     },
@@ -749,7 +753,7 @@ it('wires owned tax and payment adapters automatically in host startup and lifec
     const webhook = signGatewayWebhook(payload);
     return fetch(`${baseURL}/api/webhooks/${providerKind}`, {
       method: 'POST',
-      headers: { Host: new URL(baseURL).host, 'Content-Type': 'application/json', 'x-card-gateway-signature': webhook.signature },
+      headers: { Host: new URL(baseURL).host, ...ownConnection, 'Content-Type': 'application/json', 'x-card-gateway-signature': webhook.signature },
       body: webhook.rawBody,
     });
   };
@@ -867,7 +871,7 @@ it('wires owned tax and payment adapters automatically in host startup and lifec
       method: 'POST',
       headers: {
         Host: new URL(baseURL).host,
-        'Content-Type': 'application/json',
+        ...ownConnection, 'Content-Type': 'application/json',
         'x-card-gateway-signature': renewalWebhook.signature,
       },
       body: renewalWebhook.rawBody,
@@ -1022,7 +1026,7 @@ export const providerBindings = {
   });
   const initWebhookResp = await fetch(`${slotOrigin}/api/webhooks/${providerKind}`, {
     method: 'POST',
-    headers: { Host: new URL(slotOrigin).host, 'Content-Type': 'application/json', 'x-card-gateway-signature': initWebhook.signature },
+    headers: { Host: new URL(slotOrigin).host, ...ownConnection, 'Content-Type': 'application/json', 'x-card-gateway-signature': initWebhook.signature },
     body: initWebhook.rawBody,
   });
   expect(initWebhookResp.status).toBe(200);
@@ -1316,7 +1320,7 @@ it('retains the verified channel and one consent through a promotional purchase,
   const deliver = async (host: string, event: Capture = captured) => {
     const webhook = signGatewayWebhook(event);
     const response = await fetch(`${host}/api/webhooks/${providerKind}`, { method: 'POST',
-      headers: { Host: new URL(host).host, 'Content-Type': 'application/json', 'x-card-gateway-signature': webhook.signature },
+      headers: { Host: new URL(host).host, ...ownConnection, 'Content-Type': 'application/json', 'x-card-gateway-signature': webhook.signature },
       body: webhook.rawBody, signal: AbortSignal.timeout(10_000) });
     return response.status;
   };
@@ -2760,7 +2764,7 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     const webhook = signGatewayWebhook({ id, type, createdAt, providerPaymentRef: charge.remote, intentRef: charge.intent, amountMinor: charge.amount, currency: 'USD',
       ...(card ? { customerRef: 'cus_owned', paymentMethodRef: 'pm_owned_' + charge.remote, setupFutureUsage: 'off_session' } : {}) });
     return (await fetch(`${baseURL}/api/webhooks/${providerKind}`, { method: 'POST', headers: { Host: new URL(baseURL).host,
-      'Content-Type': 'application/json', 'x-card-gateway-signature': webhook.signature }, body: webhook.rawBody })).status;
+      ...ownConnection, 'Content-Type': 'application/json', 'x-card-gateway-signature': webhook.signature }, body: webhook.rawBody })).status;
   };
   const state = async (order: string) => (await installer!.query(`SELECT to_jsonb(q) AS row FROM (SELECT o.status AS "order", i.status AS intent, a.state AS activation,
       s.status AS subscription, t.subscription_id IS NOT NULL AS terms, op.state AS renewal, public.tax_transaction_read(o.id)->>'status' AS tax
@@ -3103,7 +3107,7 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     const webhook = signGatewayWebhook({ id, type: 'payment.succeeded', createdAt: new Date().toISOString(), providerPaymentRef: renewal.charge.remote,
       intentRef: renewal.intent, amountMinor: renewal.amount, currency: 'USD', ...change });
     return (await fetch(`${baseURL}/api/webhooks/${providerKind}`, { method: 'POST', headers: { Host: new URL(baseURL).host,
-      'Content-Type': 'application/json', 'x-card-gateway-signature': webhook.signature }, body: webhook.rawBody })).status;
+      ...ownConnection, 'Content-Type': 'application/json', 'x-card-gateway-signature': webhook.signature }, body: webhook.rawBody })).status;
   };
 
   it.each([false, true])('closes a renewal by the late event when its run died after the charge (status check finds payments: %s)', async found => {
