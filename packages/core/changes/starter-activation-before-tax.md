@@ -19,14 +19,28 @@ stops and names it. Reconcile that file before you apply.
 
 Starters from 1.5.0 to 1.16.0 could leave a paid order without its subscription.
 After the upgrade, run `./lifecycle activation-gaps --configuration
-"$CONFIGURATION"`. An affected order has the operation `activation`. While its
-first renewal date, the payment date plus the delivery interval, is still ahead
-and its payment method has not expired,
-deliver the original successful payment event again from your payment provider.
-The subscription then starts without a new charge, and the order leaves the
-list. If either date has passed, do not deliver the event again, because the first
-renewal would be due at once. Contact the buyer instead. In both cases the next
-`./lifecycle renewal` run posts the missing sale while its tax calculation is
-valid. An expired calculation cannot be posted. Reconcile that sale
-at the tax provider. It stays under `taxPosting.unposted`, because OpenLup cannot
-see that work.
+"$CONFIGURATION"`. An affected order has the operation `activation`. Its first
+renewal date is the payment date plus the delivery interval. If that date has
+passed or the payment method has expired or was removed, do not repair the order and do not
+deliver its event again, because the first renewal would be due at once or could
+not be charged. Contact the buyer instead. Otherwise:
+
+- If the row has `groups`, open the order in `/admin` and use **Retry pending
+  groups** when it is offered.
+- If `nextAction` is `repair-activation`, run `./lifecycle repair-activation
+  "$ORDER_REF" --configuration "$CONFIGURATION"`. After a tax refusal it usually
+  ends with `starter_activation_repair_refused`, because the earlier release
+  stopped before it saved the card. Then deliver the event again.
+- If `nextAction` is `escalate` and the row has no `groups`, or the repair was
+  refused, deliver the original successful payment event again from your payment
+  provider. It saves the card and starts the subscription without a new charge.
+
+Run `activation-gaps` again. Only an order that has left the list is finished.
+An event without a reusable payment method answers 200 and starts nothing.
+Contact the buyer if the order stays listed or the provider can no longer
+deliver the event.
+
+The next `./lifecycle renewal` run posts the missing sale while its tax
+calculation is valid, also when the subscription has not started. An expired
+calculation cannot be posted. Reconcile that sale at the tax provider. It stays
+under `taxPosting.unposted`, because OpenLup cannot see that work.
