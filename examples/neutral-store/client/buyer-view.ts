@@ -43,9 +43,7 @@ export const buyerCopy = Object.freeze({
   otherChoice: { en: 'Another option', pl: 'Inna opcja' },
   statusUnknown: { en: 'Status unknown', pl: 'Status nieznany' },
   savedAddress: { en: 'This subscription uses one of your saved addresses.', pl: 'Ta subskrypcja używa zapisanego adresu.' },
-  ordered: { en: 'Ordered', pl: 'Data zamówienia' },
-  tax: { en: 'Tax', pl: 'Podatek' },
-  total: { en: 'Total', pl: 'Razem' },
+  ordered: { en: 'Ordered', pl: 'Data zamówienia' }, tax: { en: 'Tax', pl: 'Podatek' }, total: { en: 'Total', pl: 'Razem' },
 } satisfies Record<string, Localized>);
 export type BuyerText = keyof typeof buyerCopy;
 

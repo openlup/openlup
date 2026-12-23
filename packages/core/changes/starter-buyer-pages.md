@@ -10,7 +10,9 @@ buyer's language. A database with a nondefault `DateStyle` keeps its own date te
 shows its charge date apart from its next cycle or pause. The named limit panels
 and their inert buttons stay on the limits page. An order's invoice history now
 offers the download, so a buyer no longer types a document reference. Refusal
-messages, their codes and the sandbox payment notice are unchanged.
+messages, their codes and the sandbox payment notice are unchanged, except that a
+failed account read after a saved subscription change no longer says that nothing
+was recorded.
 
 Migration: Existing stores need no change to `owned/` files. A store that relied
 on the raw output, for example in a demo or a browser test, can set

@@ -724,6 +724,30 @@ for (const locale of store.market.locales) {
     assert.ok(!page.textContent.includes(thanks));
   });
 
+  test(`${locale}: a download is confirmed only when it starts`, async t => {
+    const pdf = held(), changed: Record<string, unknown> = {}, clicked: string[] = [];
+    install(t, changed);
+    t.mock.method(FakeNode.prototype, 'click', function (this: FakeNode) { clicked.push((this as unknown as { download: string }).download); });
+    const { invoicesPage } = await import('../client/pages/account.ts'), { buyerCopy } = await import('../client/buyer-view.ts');
+    const page = show(invoicesPage(pageContext({ config: store, locale, key: 'invoices' })));
+    const lookup = formOf(page, copy[locale].read);
+    lookup.all().find(node => node.getAttribute('name') === 'orderRef')!.value = orderRef;
+    lookup.fire('submit');
+    await settle();
+    changed['account.invoice'] = pdf.send;
+    const form = formOf(within(page, 'data-invoice-corrections'), copy[locale].download);
+    for (const [contentType, starts] of [['application/pdf', true], ['Application/PDF; charset=binary', true], ['text/html', false]] as const) {
+      clicked.length = 0;
+      form.fire('submit');
+      await settle();
+      pdf.calls.at(-1)!.answer({ contentType, fileName: 'INV-1.pdf', base64: 'JVBERi0=' });
+      await settle();
+      assert.deepEqual(clicked, starts ? ['INV-1.pdf'] : [], contentType);
+      assert.equal(form.textContent.includes(buyerCopy.downloaded[locale]), starts, contentType);
+      assert.equal(form.all().some(node => node.tagName === 'CODE'), !starts, contentType);
+    }
+  });
+
   test(`${locale}: an invoice lookup leaves nothing of the earlier order`, async t => {
     const lookup = held(), changed: Record<string, unknown> = {}, other = '00000000-0000-4000-8000-0000000000bb';
     install(t, changed);
@@ -1305,9 +1329,11 @@ for (const locale of store.market.locales) {
       assert.ok(announced(section).includes(copy[locale].addressNextParcel), next);
       assert.ok(!section.textContent.includes(copy[locale].notSubmitted), next);
       if (next === 'gone') continue;
+      const { buyerCopy } = await import('../client/buyer-view.ts');
       const refused = section.all().find(node => node.className === 'refusal')!;
       assert.ok(refused.all().some(node => node.tagName === 'CODE' && node.textContent === 'customer_session_required'), 'the failed read keeps its code');
       assert.ok(refused.textContent.includes(pl ? 'Zaloguj się i wybierz' : 'Sign in and choose'), 'the failed read keeps its remedy');
+      assert.ok(refused.textContent.includes(buyerCopy.notRefreshed[locale]), 'the failed read says what it could not load');
     }
   });
 
@@ -1441,7 +1467,7 @@ test('an operator form stays editable while its request runs, and an edit drops 
   assert.ok(!reload.off && panel.textContent.includes(addressId) && dom.activeElement === dom.body);
 });
 
-test('a buyer read leaves the focus alone when it is refused or lost', async t => {
+test('a buyer read gives the focus back when it is refused or lost', async t => {
   const locale = store.market.defaultLocale, sent = held();
   install(t, { 'review.read': sent.send });
   const { readPanel } = await import('../client/forms.ts');
@@ -1455,7 +1481,7 @@ test('a buyer read leaves the focus alone when it is refused or lost', async t =
     sent.calls.at(-1)![end]();
     await settle();
     assert.ok(!reload.off && panel.all().some(node => node.tagName === 'CODE'), end);
-    assert.equal(dom.activeElement, dom.body, end);
+    assert.equal(dom.activeElement, reload, end);
   }
 });
 

@@ -41,7 +41,7 @@ export function invoicesPage(context: PageContext): HTMLElement {
     showsDiagnostics(context) && actionForm(context, {
       operation: 'account.invoice', title: 'invoices', submit: 'download',
       fields: [{ name: 'orderRef', label: 'orderRef' }, { name: 'documentRef', label: 'documentRef' }],
-      onSuccess: downloadInvoice,
+      onSuccess: value => { if (isRecord(value) && value.base64 !== undefined) downloadInvoice(value); },
       display: value => isRecord(value) ? { contentType: value.contentType, fileName: value.fileName } : value,
     }),
     link(context.t('account'), routes.account[context.locale]));
