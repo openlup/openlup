@@ -379,8 +379,8 @@ test('up reports the refusal of the application and not the warning of an earlie
   const project = 'store-mode-proof', accepted = { formatVersion: 1, configuration: 'coffee', exitCode: 0, state: 'satisfied', packs: [], findings: [] };
   stub('docker', `#!${process.execPath}
     import { readFileSync } from 'node:fs';
-    import { env } from 'node:process';
-    const args = process.argv.slice(2), call = args[3] === '--project-name' ? args[5] : args[3];
+    import { argv, env } from 'node:process';
+    const args = argv.slice(2), call = args[3] === '--project-name' ? args[5] : args[3];
     if (args[0] !== 'compose') process.exit(0);
     if (args.includes('logs')) process.stdout.write(readFileSync('application-log'));
     else if (call === 'config') {
