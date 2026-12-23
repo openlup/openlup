@@ -3,8 +3,8 @@ kind: fix
 audience: npm
 ---
 Subscription terms, renewal estimates, subscription changes and the confirmation
-email in a tax-inclusive store say
-"including any tax", so the text is also true in a store that adds none.
+email in a tax-inclusive store say "including any tax", so the text is also true
+in a store that adds none.
 Checkout says that the order is saved instead of "Done." while it still waits
 for payment, and the order summary has no discount line without a discount. In a
 store from a brief, the settings search names the brief for delivery prices and
