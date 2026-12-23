@@ -550,7 +550,7 @@ function fixtureArgumentError(...args: Parameters<typeof fixtureRefusal>): never
 }
 
 /** Host arguments; the owned registry supplies the absent configuration. */
-export function parseHostArguments(args: readonly string[], allowHostOnlyOptions = true, mountedDatabaseTarget = false): {
+export function parseHostArguments(args: readonly string[], allowHostOnlyOptions: boolean | '--database-url-file' = true, mountedDatabaseTarget = false): {
   configuration: string | undefined; port: number; listen: '127.0.0.1' | '0.0.0.0'; databaseUrl?: string; quoteAcceptanceKeyFile?: string;
   databaseUrlFile?: string; staticRoot?: string; managedCutoverFile?: string;
   cataloguePublicationPasswordFile?: string; dataMode?: 'fixture'; fixtureDefaultState?: string;
@@ -571,7 +571,7 @@ export function parseHostArguments(args: readonly string[], allowHostOnlyOptions
   let fixtureFrameAncestor: string | undefined;
   const publicOrigins: string[] = [];
   const seen = new Set<string>();
-  const allowed = [...hostArgumentFlags].filter(flag => allowHostOnlyOptions || !hostOnlyFlags.includes(flag));
+  const allowed = [...hostArgumentFlags].filter(flag => allowHostOnlyOptions === true || flag === allowHostOnlyOptions || !hostOnlyFlags.includes(flag));
   const portError = () => fixtureArgumentError('starter_port_invalid', 'The requested listener port is unavailable for these options.',
     'The host needs a port from 1024 to 65535. Port 0 is available for a database-less loopback listener.',
     hostPortFix);
@@ -606,7 +606,7 @@ export function parseHostArguments(args: readonly string[], allowHostOnlyOptions
     else if (flag === '--public-origin') publicOrigins.push(value);
     else if (flag === '--configuration') configuration = value;
     else if (flag === '--port') {
-      if (value === '0' && allowHostOnlyOptions) port = 0;
+      if (value === '0' && allowHostOnlyOptions === true) port = 0;
       else try { port = parseStarterPort(value); } catch { portError(); }
     }
     else {
@@ -633,7 +633,7 @@ export function parseHostArguments(args: readonly string[], allowHostOnlyOptions
     'Fixture mode was requested with --listen 0.0.0.0.', 'A non-loopback listener exposes synthetic checkout to other machines.',
     'Use --listen 127.0.0.1, or pass --allow-fixture-non-loopback to expose the preview explicitly.');
   if (databaseUrl !== undefined && databaseUrlFile !== undefined) fixtureArgumentError('starter_database_url_options_conflict',
-    'Both database URL options were supplied.', 'A host connects to one runtime database.', 'Use --database-url or --database-url-file.');
+    'Both database URL options were supplied.', 'A command connects to one runtime database.', 'Use --database-url or --database-url-file.', 'Repeat the command with one of them.');
   if (devOrigin !== undefined) {
     const url = URL.parse(devOrigin);
     if (listen !== '127.0.0.1' || url?.origin !== devOrigin || url.protocol !== 'http:'

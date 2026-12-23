@@ -197,6 +197,7 @@
     "host/fixture-quote.ts",
     "host/group-activation.ts",
     "host/healthcheck.ts",
+    "host/database-url.ts",
     "host/runtime-database.ts",
     "host/native-composition.ts",
     "host/operator-composition.ts",

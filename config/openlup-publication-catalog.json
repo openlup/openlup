@@ -2214,6 +2214,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/database-url.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/demonstration-marker.ts",
       "class": "public-output"
     },
@@ -3227,6 +3231,14 @@
     },
     {
       "path": "examples/neutral-store/test/child-signal.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/compose-fixture.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/database-url.test.ts",
       "class": "public-output"
     },
     {

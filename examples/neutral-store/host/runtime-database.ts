@@ -10,6 +10,7 @@ export const runtimeUrl = 'postgresql://starter_runtime@database:5432/neutral_st
 export const runtimeTarget = '/run/secrets/starter_runtime_password';
 export const runtimeReadFailed = 'starter_runtime_credential_read_failed';
 export const runtimeAuthFailed = 'starter_runtime_database_auth_failed';
+export const runtimeAddressUnsupported = 'starter_runtime_database_address_unsupported';
 export const runtimeMounted = () => env.OPENLUP_STARTER_RUNTIME_CREDENTIAL === '1';
 
 function readCredential(path: string, uid?: number) {
@@ -42,17 +43,23 @@ export function runtimeConnectionString(explicit?: string) {
   url.password = mountedRuntimeLine().slice(0, -1);
   if (explicit) {
     const specified = new URL(explicit);
-    specified.protocol = 'postgresql:';
-    specified.port ||= '5432';
-    if (specified.href !== runtimeUrl) throw starterDiagnostic(runtimeAuthFailed);
+    // The argument parser has already checked the login and the database name.
+    if (decodeURIComponent(specified.hostname).toLowerCase() !== url.hostname || (specified.port || '5432') !== url.port) throw starterDiagnostic(runtimeAddressUnsupported, new Error(`${runtimeAddressUnsupported}
+Observed: --database-url names another server than the Compose service database:5432.
+Cause: The mounted runtime credential belongs only to that service. No connection was opened.
+Fix: Remove --database-url to use the Compose database, or put the connection string of the other server in a private file and pass --database-url-file.
+Recheck: Repeat the command with the corrected option.`));
   }
   return url.href;
 }
 
+/** A wrong password, or a login that the server does not admit. */
+export const runtimeLoginRefused = (error: unknown) => ['28P01', '28000'].includes((error as { code?: string } | undefined)?.code ?? '');
+
 export async function connectRuntime(client: Pick<import('pg').Client, 'connect'>) {
   try { await client.connect(); }
   catch (error) {
-    if (runtimeMounted() && (error as { code?: string }).code === '28P01') throw starterDiagnostic(runtimeAuthFailed);
+    if (runtimeMounted() && runtimeLoginRefused(error)) throw starterDiagnostic(runtimeAuthFailed);
     throw error;
   }
 }

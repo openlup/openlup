@@ -10,7 +10,7 @@ import { parseTargetOriginUrl, readStarterDiagnostic, starterDiagnostic, unusedS
 import { seedPhysicalGuidance } from './shared/seed-physical.ts';
 import { actionPath } from './shared/action-path.ts';
 import { assertRuntimeIdentity, connectRuntime, mountedRuntimeLine, prepareRuntimeHandoff,
-  runtimeAuthFailed, runtimeConnectionString, runtimeMounted, runtimeReadFailed, runtimeUrl } from './host/runtime-database.ts';
+  runtimeAuthFailed, runtimeConnectionString, runtimeLoginRefused, runtimeMounted, runtimeReadFailed, runtimeUrl } from './host/runtime-database.ts';
 import { applicationHealthcheck } from './host/healthcheck.ts';
 import { browserGroupConfigurations, browserGroupNeedsCatalogueTemplate, browserJourneyGroups, storefrontProofGroupIndex, storefrontProofFiles, storefrontProofPlaywrightArguments } from './browser-groups.mjs';
 import { catalogueApplyFix, catalogueApplyRefusal, isSkuLocalPriceRefusal, localPortFix, operatorChallengeGuidance, repriceRecovery, reportUnreadable, starterGuidance, starterRefusals } from './lifecycle-refusals.mjs';
@@ -291,7 +291,7 @@ async function freshRuntimeRead(connectionString, prepare) {
   } finally { await client.end(); }
 }
 function runtimeFinding(error) {
-  const code = readStarterDiagnostic(error)?.code ?? (error?.code === '28P01' ? runtimeAuthFailed : undefined);
+  const code = readStarterDiagnostic(error)?.code ?? (runtimeLoginRefused(error) ? runtimeAuthFailed : undefined);
   return code === runtimeReadFailed || code === runtimeAuthFailed ? code : undefined;
 }
 
@@ -599,6 +599,7 @@ if (command === 'refusals') {
   const evidence = command === 'order-evidence';
   const repair = command === 'repair-activation';
   const gaps = command === 'activation-gaps';
+  let privateFile = false;
   try {
     if (command === 'settings') {
       if (!runtimeMounted() || !['show', 'preview'].includes(args[0])) throw starterDiagnostic('starter_argument_unknown');
@@ -631,13 +632,16 @@ if (command === 'refusals') {
       if (diagnostics && args.indexOf('--diagnostics') !== args.lastIndexOf('--diagnostics'))
         throw starterDiagnostic('starter_argument_duplicate');
       const hostArgs = diagnostics ? args.filter(arg => arg !== '--diagnostics') : args;
-      const options = parseHostArguments(hostArgs, false);
+      const options = parseHostArguments(hostArgs, '--database-url-file');
+      privateFile = options.databaseUrlFile !== undefined;
       if (evidence && !options.configuration) throw starterDiagnostic('starter_order_evidence_unavailable');
       if ((repair || gaps) && !options.configuration) throw starterDiagnostic('starter_activation_repair_refused');
       const config = selectConfiguration(options.configuration);
       assertConfig(config);
-      const connectionString = runtimeConnectionString(options.databaseUrl);
-      if (!connectionString) throw new Error('starter_runtime_connection_required');
+      const connectionString = options.databaseUrlFile
+        ? await (await import('./host/database-url.ts')).readDatabaseUrl(options.databaseUrlFile)
+        : runtimeConnectionString(options.databaseUrl);
+      if (!connectionString) throw starterDiagnostic('starter_runtime_connection_required');
       const publicOrigin = config.publicOrigin ?? `http://127.0.0.1:${options.port}`;
       if (command === 'mail-status' || command === 'mail-reconcile') {
         const { reconcileStoreEmail } = await import('./host/email-status.ts');
@@ -648,7 +652,7 @@ if (command === 'refusals') {
           read = (await loadOwnedEmailModule().catch(() => undefined))?.readOwnedTestEmailStatus;
         }
         const result = await reconcileStoreEmail(connectionString, env, { inspect, read })
-          .catch(() => ({ kind: 'refused', code: 'email_status_unavailable' }));
+          .catch(error => ({ kind: 'refused', code: runtimeFinding(error) ?? 'email_status_unavailable' }));
         process.stdout.write(JSON.stringify(result) + '\n');
         if (result.kind === 'refused' || result.result?.failures) process.exitCode = 1;
       } else if (command === 'checkout-recovery' || repair || gaps || evidence) {
@@ -688,11 +692,18 @@ if (command === 'refusals') {
       }
     }
   } catch (error) {
-    if (!runtimeMounted() && !repair && !gaps && !evidence) throw error;
-    const fallback = evidence ? 'starter_order_evidence_unavailable' : repair || gaps ? 'starter_activation_repair_failed' : 'starter_installation_failed';
+    if (!runtimeMounted() && !privateFile && !repair && !gaps && !evidence) throw error;
+    // The list of gaps names no order, so the advice for one order does not fit it.
+    const fallback = privateFile ? 'starter_database_command_failed' : evidence ? 'starter_order_evidence_unavailable'
+      : repair || gaps ? 'starter_activation_repair_failed' : 'starter_installation_failed';
     const code = runtimeFinding(error) ?? readStarterDiagnostic(error)?.code
       ?? (repair && starterGuidance(error?.message) ? error.message : fallback);
-    const finding = commandRefusal(starterDiagnostic(code), evidence ? '/order' : repair || gaps ? '/activation' : '/installation');
+    // The original error can hold the connection string, so only its bounded code is reported.
+    const reason = /^[A-Z0-9_]{5,40}$/u.test(error?.code) ? error.code : 'an unexpected error';
+    const finding = (privateFile ? installationFinding(error) : undefined) ?? (code === 'starter_database_command_failed'
+      ? installationFinding(refusal(code, '/database', `The ${command} command stopped with ${reason}.`,
+        starterGuidance(code).cause, starterGuidance(code).fix, starterGuidance(code).recheck))
+      : commandRefusal(starterDiagnostic(code), evidence ? '/order' : repair || gaps ? '/activation' : '/installation'));
     if (json) await emit({ command, ...installReport('', [], finding) });
     else {
       process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
@@ -754,7 +765,7 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else {
-  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
+  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\nEvery command that accepts --database-url <runtime-url> without a password also accepts --database-url-file <private-file> for a URL with one, except proof and mark-disposable.\n`);
   process.exitCode = 2;
 }
 
