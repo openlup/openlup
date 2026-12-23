@@ -470,12 +470,13 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     return { atTime, hostTime, request: accepted, snapshot, token, terms, recurringPins: pins, ...(coupon ? { expectedOneTimePromotion: coupon } : {}), projection: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor),
       termsRevision: config.legal.revision, locale };
   }
-  return { quote, verify(observed: Awaited<ReturnType<typeof quote>>, payload: Record<string, unknown>) {
+  /** Returns true only when this quote requires an acceptance and the presented one is valid. */
+  return { quote, verify(observed: Awaited<ReturnType<typeof quote>>, payload: Record<string, unknown>): boolean {
     const v2 = observed.request.purchaseSelection !== undefined;
     if (!isInclusiveQuoteSnapshot(observed.snapshot)) {
       if (!v2 && !observed.snapshot.quote.discounts.length) {
         if (payload.quoteAcceptance != null) throw new Error('starter_quote_refresh_required');
-        return;
+        return false;
       }
       const keys = requireKeyring(keyring);
       const expiry = v2 && typeof payload.quoteAcceptance === 'string'
@@ -491,10 +492,10 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       if (!matchesCurrent && !matchesPrevious) {
         throw new Error('starter_quote_refresh_required');
       }
-      return;
+      return true;
     }
     const review = v2 || observed.request.promoCodes.length > 0 || !!observed.request.checkout.recurringBindings;
-    if (!observed.terms && !review) return;
+    if (!observed.terms && !review) return false;
     const signer = review ? selectionReview : acceptance;
     const shippingTerms = (observed.snapshot.quote.context as { shippingTerms?: import('@openlup/platform/shipping').ShippingTerms } | undefined)?.shippingTerms;
     if (typeof payload.quoteAcceptance !== 'string' || !isRecord(payload.expectedTotal)
@@ -505,6 +506,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         expectedTotal: { amountMinor: payload.expectedTotal.amountMinor, currency: payload.expectedTotal.currency }, keyring: requireKeyring(keyring) })) {
       throw new Error('starter_quote_refresh_required');
     }
+    return true;
   }, public(observed: Awaited<ReturnType<typeof quote>>) {
     const snap = observed.snapshot;
     const exclusiveContext = snap.quote.context as {

@@ -664,6 +664,11 @@ it('wires owned tax and payment adapters automatically in host startup and lifec
   expect(created.body).toMatchObject({ ok: true });
   const orderId = String(created.body.value!.orderRef);
   expect(created.body.value!.paymentHandoff).toMatchObject({ kind: 'client-confirmed' });
+  // A plain tax-exclusive purchase takes no acceptance, so a repeat that adds one is another request.
+  expect(quoteValue.quoteAcceptance).toBeNull();
+  expect((await callAction('checkout.create', { ...basePayload, quoteAcceptance: 'not needed', expectedTotal: quoteValue.expectedTotal,
+    disclosureVersion: disclosure.disclosureVersion, renderedDisclosure: disclosure.renderedDisclosure }, '', checkoutKey)).body)
+    .toMatchObject({ ok: false, code: 'starter_checkout_changed' });
   // Resume from the original tab key alone after losing the create response and cart.
   const executions = () => readAdapterLog().filter(entry => entry.op === 'execute').length;
   const beforeResume = executions();
