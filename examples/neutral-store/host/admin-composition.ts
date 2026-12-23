@@ -955,6 +955,9 @@ export function composeAdminPortalActions(input: {
         const sync = await db.query<{ sku: string; last_synced_at: Date }>(
           'SELECT sku, last_synced_at FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=ANY($2::text[])',
           [sourceKey, skus]);
+        const active = await db.query<{ sku: string; id: string }>(
+          "SELECT sku, id FROM public.catalog_skus WHERE status='active' AND sku=ANY($1::text[])", [skus]);
+        const variants = new Map(active.rows.map(row => [row.sku, row.id]));
         const times = new Map(sync.rows.map(row => [row.sku, row.last_synced_at]));
         return success({ waiting: {
           protectionDays: policy.renewalProtectionDays, page: waiting.page, pageSize: waiting.pageSize, totalCount: waiting.totalCount,
@@ -967,10 +970,11 @@ export function composeAdminPortalActions(input: {
           const row = stock.get(sku);
           if (!row) throw new Error('operator_stock_unavailable');
           const allocation = { observed: row.providerForSale, held: row.activeHolds, renewalDemand: row.renewalDemand };
-          if (row.source === 'missing') return { sku, allocation, source: null, availableQuantity: null,
+          const variantId = variants.get(sku), known = { sku, ...(variantId && { variantId }), allocation };
+          if (row.source === 'missing') return { ...known, source: null, availableQuantity: null,
             updatedAt: null, ageSeconds: null, stale: false };
           const synced = times.get(sku);
-          return { sku, allocation, source: sourceKey, availableQuantity: row.availableForNewPurchases, stale: row.stale,
+          return { ...known, source: sourceKey, availableQuantity: row.availableForNewPurchases, stale: row.stale,
             updatedAt: synced?.toISOString() ?? null,
             ageSeconds: synced ? Math.max(0, Math.floor((now.getTime() - synced.getTime()) / 1000)) : null };
         }) });

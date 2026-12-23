@@ -383,11 +383,18 @@ it("merchant price impact counts each retained agreement once and detects unchan
   const empty = { included: 0, excluded: 0, unresolved: 0, active: 0, paused: 0, edited: 0, locked: 0, pending: 0, failed: 0 };
   const before = await priceSnapshot(db);
   const edited = await impact();
-  expect(edited).toEqual({ ...empty, recurringMinimum: null, edited: 1, excluded: 1, digest: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  expect(edited).toEqual({ ...empty, recurringMinimum: 1, edited: 1, excluded: 1, digest: expect.stringMatching(/^[a-f0-9]{64}$/) });
   expect(await impact()).toEqual(edited);
   expect(await readPriceImpact(db, randomUUID(), "XXX")).toMatchObject(empty);
   expect(await readPriceImpact(db, genuine.sku, "YYY")).toMatchObject({ ...empty, unresolved: 1 });
   expect(await priceSnapshot(db)).toEqual(before);
+  // Without a publication record the SKU's own flag admits it. A record that admits no recurring offer, or a cleared flag, does not.
+  for (const change of [`publication_facts='{"memberships":[]}'`, 'sellable_in_subscription=false']) {
+    await db.query("SAVEPOINT audience");
+    await db.query(`UPDATE public.catalog_skus SET ${change} WHERE id=$1`, [genuine.sku]);
+    expect(await impact(), change).toMatchObject({ recurringMinimum: null });
+    await db.query("ROLLBACK TO SAVEPOINT audience");
+  }
 
   // A second agreement for the same customer, without the original's accepted edit.
   const id = randomUUID();

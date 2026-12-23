@@ -432,7 +432,11 @@ fi
 An inactive principal or a human identity collision stops the recipe. Ask the
 control-plane owner to reconcile that identity before rechecking. For
 `starter_price_seed_conflict`, restore the original owned price, discount and
-rounding inputs if you changed them after seeding. Ask the pricing owner to
+rounding inputs if you changed them after seeding. A price that an operator
+changed in the panel never causes this refusal. Editing an
+installed price, or a price that replaced it, directly in the database does. The
+exception is a store with explicit package prices, which checks its installed
+prices only at the first installation. Ask the pricing owner to
 reconcile divergent retained rows, close other active or open explicit rows,
 or withdraw pending rows while preserving price history. You can also rebuild
 a disposable demo. Use `./lifecycle up --json` or `./lifecycle refusals` for
@@ -1831,7 +1835,9 @@ sized boxes or change their contents.
 
 ### Change a price for new sales
 
-In the product panel choose **Change price** beside the active size.
+In the product panel choose **Change price** beside the active size. **Prices**
+lists the products in the storefront, including those that the store was installed with.
+A later `./lifecycle up` or upgrade keeps the new price.
 Check the gross price in minor currency units, the price list, entry,
 effective time, recurring discount and rounding rule. A pending price
 blocks a replacement. Review again when it takes effect.
