@@ -298,6 +298,8 @@ test('lost response: corrected details are refused and completing payment pays t
   await expect.poll(() => record(page)).toBeNull();
   // The paid order left the cart, so the checkout has nothing to place and nothing to resume.
   await page.goto(routes.checkout[locale]);
+  // Wait for the rendered empty checkout first: absences also hold on a page that has not drawn yet.
+  await expect(page.locator(`main a[href="${routes.builder[locale]}"]`)).toBeVisible();
   await expect(placeOrder(page)).toHaveCount(0);
   await expect(panel(page)).toHaveCount(0);
   expect(await orders(email)).toEqual([{ id: orderRef, status: 'paid' }]);
