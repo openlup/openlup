@@ -462,6 +462,12 @@ for (const locale of store.market.locales) {
       await settle();
       assert.equal(form.isConnected, false, `${operation}: the answer replaced the form`);
       assert.deepEqual(announced(section), [done], operation);
+      // An edit of the new form is not saved, so the confirmation goes. The next save brings it back.
+      edit().fire('input');
+      assert.ok(!announced(section).includes(done), `${operation}: an edit is not confirmed`);
+      edit().fire('submit');
+      await settle();
+      assert.deepEqual(announced(section), [done], operation);
       // A refusal stays in the form it belongs to, and the earlier confirmation is gone.
       const answer = changed[operation];
       changed[operation] = null;

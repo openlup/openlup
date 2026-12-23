@@ -116,9 +116,8 @@ export const lockGroup = (...children: HTMLElement[]) => el('fieldset', { class:
 
 /**
  * Runs one request at a time in the group around `at`, or in `at` alone. The controls are off until the answer is on the
- * page, so an answer always belongs to what the buyer sees. Then the focus returns. When its control is gone or stays
- * off, the focus goes to `answer`, or to the element around the group when a refresh removed that too. `null` leaves the
- * focus alone. Every action has a time limit, so the group always opens again. Links in it keep working.
+ * page, so an answer always belongs to what the buyer sees. Then the focus returns, or goes to `answer` or the element
+ * around the group when its control is gone or off. `null` leaves it alone. A time limit always opens the group again.
  */
 export async function oneAtATime<T>(at: HTMLFieldSetElement | HTMLButtonElement, run: () => Promise<T>, answer?: HTMLElement | null): Promise<T | undefined> {
   const lock = at.parentElement?.closest<HTMLFieldSetElement>('fieldset.lock') ?? at;
@@ -154,7 +153,7 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
   let priorInput: string | null = null;
   let uncertain: { input: string; prepared: ActionInput; key: string | undefined } | undefined;
   let generation = 0;
-  form.addEventListener('input', () => { ++generation; });
+  form.addEventListener('input', () => { ++generation; options.receipt?.replaceChildren(); });
   form.addEventListener('change', () => { ++generation; });
   const send = options.send;
   const reset = send ? undefined : button(context.t('newAction'), () => {
