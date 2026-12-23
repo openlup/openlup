@@ -572,6 +572,7 @@ const fullBrief = () => ({ ...brief(),
 
 /** Each field with a value of the wrong type, and each object with an unknown field. New fields arrive here by themselves. */
 function fieldMistakes(node: Node, at = ""): [string, Mistake][] {
+  if (!node.description && !node.properties) throw new Error(`${at} has no rule in schema.ts, so a wrong value cannot be explained.`);
   const own: [string, Mistake][] = node.description
     ? [[`${at} wrong`, mistake([`${describeField(briefSchema, at.split("/").slice(1)).rule!.code} ${at}`], [at, at === "/products" ? 3 : {}])]] : [];
   if (node.properties) {
@@ -627,6 +628,7 @@ const dependent: [reason: string, one: string, others: string[]][] = [
   ["Nothing repeats a refused value.", "/products/0/gtin wrong", ["repeated GTIN"]],
   ["A value that is not text names no image.", "/products/0/image wrong", ["image without text"]],
   ["It is not known whether this product has subscriptions.", "/products/0/subscribable wrong", ["no plans", "price below a cent"]],
+  ["A value that is not text is no origin.", "/target/publicOrigin wrong", ["local with origin"]],
   ["Only a server needs an origin.", "server without origin", ["/target/kind wrong", "local with origin"]],
   ["Without plans or subscriptions there is no discount.", "price below a cent", ["no plans", "no subscriptions"]],
   ["A brief without plans and subscriptions is good.", "no plans", ["no subscriptions"]],
@@ -649,6 +651,8 @@ describe("one mistake in a brief does not hide another", () => {
     const rules = source.slice(source.indexOf("async function checkImage"), source.indexOf("const refused ="));
     const causes = [...rules.matchAll(/cause: (?:"([^"]+)"|`([^`]+)`)/gu)].map(match => match[1] ?? match[2]!);
     expect(causes).toHaveLength([...rules.matchAll(/code: "/gu)].length);
+    // Each rule has its own cause, so one mistake cannot stand in for two rules.
+    expect(new Set(causes).size).toBe(causes.length);
     const known = new Set<string>();
     for (const one of mistakes.values()) { const input = fullBrief(); one.change(input); for (const { cause } of (await check(input)).findings) known.add(cause); }
     const without = causes.filter(cause => {
@@ -678,7 +682,7 @@ describe("one mistake in a brief does not hide another", () => {
     const other: string[] = [];
     for (const [index, [first, a]] of all.entries()) for (const [second, b] of all.slice(index + 1)) {
       if (!apart(a, b)) continue;
-      const both = [...new Set([...a.gives, ...b.gives])].sort();
+      const both = [...a.gives, ...b.gives].sort();
       if (JSON.stringify(await found(a, b)) !== JSON.stringify(both)) other.push([first, second].sort().join(" + "));
     }
     expect(other.sort()).toEqual(dependent.flatMap(([, one, others]) => others.filter(name => apart(mistakes.get(one)!, mistakes.get(name)!)).map(name => [one, name].sort().join(" + "))).sort());
