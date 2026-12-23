@@ -359,6 +359,17 @@ export async function checkoutProofFile(file: StorefrontProofFile, config: Store
   return { ...file, routes: { ...file.routes, selectionEntry: { ...entries, subscription } } };
 }
 
+/**
+ * The managed checkout starts with an empty state field, and a store that needs a state shows its total and consent
+ * only after the buyer enters one. A proof file that declares no state gets the first one where the store collects tax.
+ */
+export function proofFileWithState(file: StorefrontProofFile, config: StoreConfig): StorefrontProofFile {
+  // The configuration of a remote target can lack parts.
+  const purchase: Partial<StoreConfig['purchase']> | undefined = config.purchase;
+  if (file.buyer?.address_region !== undefined || (config.market.country !== 'US' && purchase?.taxBasis !== 'tax_exclusive')) return file;
+  return { ...file, buyer: { ...file.buyer, address_region: purchase?.taxExclusive?.registeredSubdivisions[0] ?? 'NY' } };
+}
+
 async function buildLocalShippedProof(): Promise<StorefrontProofFile> {
   return await buildShippedProofFromConfigurations(await readLocalStoreConfigurations());
 }

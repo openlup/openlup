@@ -19,7 +19,7 @@ import {
   assertRunnerIsolates, requireCommerceStep, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, fixtureOutcomes, fixtureWidths, formatStorefrontProofSummary,
   judgeStorefrontVerdict, needsPurchaseProbe, postgresProofOutcomes, readStorefrontProof, readStorefrontRunManifest, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
   starterStorefrontCommands, starterStorefrontKeyHeader, storefrontBuildIdentity, storefrontProofReadiness, storefrontProofReport, storefrontRunnerOptions, storefrontTestTimeoutMs, writeStorefrontVerdict, type StorefrontProof,
-  buildShippedProofFromConfigurations, checkoutProofFile, publishGateFlows, storeScenario,
+  buildShippedProofFromConfigurations, checkoutProofFile, proofFileWithState, publishGateFlows, storeScenario,
 } from '../browser/storefront-proof-kit.ts';
 import { assertFixtureMarker, writeStatesSheet } from '../browser/states-sheet.ts';
 import { operations, type Operation } from '../shared/api.ts';
@@ -2254,4 +2254,15 @@ test('commerce proof distinguishes missing payable totals from refused writes af
   assert.throws(() => requireCommerceStep('ca', 'checkout.create', { ok: false, code: 'starter_quote_price_changed' }),
     /ca: admission_mismatch checkout.create starter_quote_price_changed/u);
   requireCommerceStep('ca', 'checkout.create', { ok: true, value: { orderRef: 'accepted' } });
+});
+
+test('a database proof enters a state only where the managed checkout asks for one', () => {
+  const [config] = Object.values(configurations), file: Parameters<typeof proofFileWithState>[0] = { formatVersion: 1, configurations: [config!.id], widths: [1280] };
+  const store = (country: string, taxBasis: 'tax_inclusive' | 'tax_exclusive', states?: string[]) => ({ ...config!, market: { ...config!.market, country },
+    purchase: { ...config!.purchase, taxBasis, taxExclusive: states && { ...config!.purchase.taxExclusive, registeredSubdivisions: states } } }) as typeof config & object;
+  assert.equal(proofFileWithState(file, store('DE', 'tax_inclusive')), file);
+  assert.deepEqual(proofFileWithState(file, store('US', 'tax_exclusive', ['CA', 'NY'])).buyer, { address_region: 'CA' });
+  assert.deepEqual(proofFileWithState({ ...file, buyer: { city: 'Example' } }, store('US', 'tax_inclusive')).buyer, { city: 'Example', address_region: 'NY' });
+  const declared = { ...file, buyer: { address_region: 'TX' } };
+  assert.equal(proofFileWithState(declared, store('US', 'tax_exclusive', ['CA'])), declared);
 });

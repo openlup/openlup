@@ -14,7 +14,7 @@ import { createPageHandle, readPostgresStorefrontPurchase, readPostgresStorefron
 import { ACQUISITION_TERMS_CAPABILITY, commerceQuoteV2Schema } from '@openlup/platform/pricing';
 import { installExternalGateImportGuard } from './external-gate-guard.ts';
 import {
-  assertRunnerIsolates, checkoutProofFile, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict,
+  assertRunnerIsolates, checkoutProofFile, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict, proofFileWithState,
   failedStorefrontVerdict, fixtureOutcomes, fixtureRecheck, fixtureScenarioSession, loadProofConfigurations, openStorefrontObserver, positiveStorefrontVerdict, proofOwnsCheckout, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, needsPurchaseProbe, postgresProofOutcomes, storefrontProofWidths,
   starterStorefrontCommands, starterStorefrontKeyHeader, startFixtureHost, storefrontBuildIdentity, storefrontRunnerOptions, storefrontTestTimeoutMs, summaryClientDigest, writeStorefrontVerdict,
   storeScenario, type CheckoutCreate, type StorefrontProof,
@@ -654,6 +654,8 @@ for (const catalogued of storefrontScenarios) {
         if (path !== null) documentBuilds.push({ path, build: documentBuild });
         return path;
       } };
+      // An owned checkout names its own fields, so only its own proof file can declare a state.
+      const buyerFile = proof.client ? proof.proofFile : proofFileWithState(proof.proofFile, configurations[proof.configuration]!);
       const read = scenario.budget.creates === 0
         ? (request: Parameters<typeof starterStorefrontCommands.read>[0]) =>
           starterStorefrontCommands.read(request) || (request.method === 'POST' && request.path === actionPath('offer.validate'))
@@ -663,7 +665,7 @@ for (const catalogued of storefrontScenarios) {
         scenario, profile: proof.configuration, width, page: measuredPage, observer: session.observer, tier,
         commands: { ...starterStorefrontCommands, create, read }, keyHeader: starterStorefrontKeyHeader,
         proofFile: fixture ? { ...proof.proofFile, recheck: fixtureRecheck(scenario.id, width) }
-          : probe ? await checkoutProofFile(proof.proofFile, configurations[proof.configuration]!) : proof.proofFile,
+          : probe ? await checkoutProofFile(buyerFile, configurations[proof.configuration]!) : buyerFile,
         build: identity.build, harness: identity.harness,
         runId, clock: { now: () => Date.now() },
         outcomes: session.outcomes,
