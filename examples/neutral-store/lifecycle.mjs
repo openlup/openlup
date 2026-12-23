@@ -1424,19 +1424,12 @@ function parseFixtureProofArgs(argv) {
   return { scenario, width, targetUrl, allowLocalTarget };
 }
 
-async function runPublishGate({ targetUrl, proofFile, verdictDirectory, verdictFiles, identity, configuration, tier, scenarioId, widths }) {
+async function runPublishGate({ targetUrl, proofFile, verdictDirectory, verdictFiles, identity, configuration, tier, scenarioId, widths, notApplicable, purchaseModes }) {
   const { evaluateStorefrontPublishGate, storefrontFlows, storefrontScenarioResult } = await import('@openlup/platform/lifecycle');
   const verdicts = await Promise.all(verdictFiles.map(async file =>
     JSON.parse(await readFile(resolve(root, verdictDirectory, file), 'utf8'))));
-  const flows = storefrontFlows.flatMap(flow => {
-    const filtered = flow.tiers
-      .filter(entry => entry.id === tier)
-      .map(entry => !scenarioId ? entry : {
-        ...entry,
-        scenarios: entry.scenarios.filter(item => item.id === scenarioId),
-      });
-    return filtered.some(entry => entry.scenarios.length > 0) ? [{ ...flow, tiers: filtered }] : [];
-  });
+  const { publishGateFlows } = await import('./browser/storefront-proof-kit.ts');
+  const flows = publishGateFlows(storefrontFlows, tier, notApplicable, scenarioId);
   if (flows.length === 0 && scenarioId) {
     const result = storefrontScenarioResult(scenarioId, tier);
     if (!result) throw refusal('starter_publish_gate_refused', scenarioId, 'The installed registry has no expectation for this scenario.',
@@ -1454,6 +1447,7 @@ async function runPublishGate({ targetUrl, proofFile, verdictDirectory, verdictF
     verdicts,
     expectedBuild: identity.build,
     configuration,
+    ...(purchaseModes ? { purchaseModes } : {}),
     tiers: [tier],
     flows,
     ...(widths?.length ? { widths: { [tier]: widths } } : {}),
@@ -1580,6 +1574,8 @@ async function storefrontProofFixture(argv) {
         targetUrl, proofFile: proof.proofFile,
         verdictDirectory: kit.verdictDirectory,
         verdictFiles: reports.flatMap(report => report.verdictFiles),
+        notApplicable: reports.flatMap(report => report.notApplicable),
+        purchaseModes: kit.proofPurchaseModes(proof),
         identity,
         configuration: proof.configuration,
         tier,
@@ -1797,6 +1793,8 @@ async function storefrontProofPostgres(argv) {
         targetUrl, proofFile: proof.proofFile,
         verdictDirectory: kit.verdictDirectory,
         verdictFiles: reports.flatMap(report => report.verdictFiles),
+        notApplicable: reports.flatMap(report => report.notApplicable),
+        purchaseModes: kit.proofPurchaseModes(proof),
         identity,
         configuration: proof.configuration,
         tier: 'postgres_sandbox',
@@ -1864,7 +1862,7 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
   const { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } = await import('@openlup/platform/migrations');
   const { configurations } = await import('./owned/store.config.ts');
   const { market } = await import('./owned/market.config.ts');
-  const { applyDemoSeed, provisionDemonstrationPublicationPassword, scramVerifier } = await import('./installation/install.ts');
+  const { applyDemoSeed, installDemonstrationAlignment, installManualFulfillmentPort, provisionDemonstrationPublicationPassword, scramVerifier } = await import('./installation/install.ts');
   const { demonstrationMarkerQuery, storeMarker } = await import('./host/demonstration-marker.ts');
   const { readStarterCatalogueRules } = await import('./host/editor-catalogue.ts');
   const application = root;
@@ -1994,6 +1992,10 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
       if (!externalOwner) await owner.query(`COMMENT ON DATABASE neutral_store IS ${pg.escapeLiteral(storeMarker(config))}`);
       await applyDemoSeed(config, { connection: owner, installRole, runtimeRole: 'starter_runtime',
         catalogueRules: readStarterCatalogueRules(), close: async () => { } });
+      // The installer turns on the alignment a store declares; without it the host offers no subscription.
+      await installDemonstrationAlignment(config, true, () => new pg.Client({ connectionString: ownerUrl }), process.stderr);
+      // An aligned store also needs a way to send a parcel before it sells a subscription.
+      await installManualFulfillmentPort(config, () => new pg.Client({ connectionString: ownerUrl }), process.stderr);
       if (externalOwner) externalState = await mkdtemp(resolve(directory, 'proof-'));
       const state = externalState ?? resolve(directory, config.id);
       await mkdir(state, { recursive: true, mode: 0o700 });

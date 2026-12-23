@@ -423,11 +423,11 @@ export function renewalFacts(sub: Pick<PortalSubscription, 'status' | 'editCutof
   }
   rows.push(charge ? [claimed ? t('Fixed renewal amount', 'Ustalona kwota odnowienia')
     : frozen ? t('Pending payment', 'Oczekująca płatność')
-    : charge.taxStatus === 'included' ? t('Estimate including tax', 'Szacunkowo z podatkiem')
+    : charge.taxStatus === 'included' ? t('Estimate including any tax', 'Szacunkowo z ewentualnym podatkiem')
     : t('Estimate before any additional tax', 'Szacunkowo przed dodatkowym podatkiem'), price(charge, locale)].join(' — ')
     : t('Next amount unknown', 'Kwota jeszcze nieznana'));
   if (!frozen && charge?.regularAmountMinor !== undefined) rows.push([
-    charge.taxStatus === 'included' ? t('Regular estimate including tax', 'Szacunkowa regularna kwota z podatkiem')
+    charge.taxStatus === 'included' ? t('Regular estimate including any tax', 'Szacunkowa regularna kwota z ewentualnym podatkiem')
       : t('Regular estimate before additional tax', 'Szacunkowa regularna kwota przed dodatkowym podatkiem'),
     price({ currency: charge.currency, amountMinor: charge.regularAmountMinor }, locale),
   ].join(' — '));

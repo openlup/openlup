@@ -283,6 +283,20 @@ function windowTime(value: unknown): string {
   throw new Error("Invalid PostgreSQL timestamp");
 }
 
+/** A finite instant with the microseconds that the driver's dates drop. An infinite one is null here. */
+const exactInstant = (value: string) =>
+  `CASE WHEN isfinite(${value}) THEN to_char(${value} AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') END`;
+const exactWindow = (from: string, to: string) => `${exactInstant(from)} AS window_from,${exactInstant(to)} AS window_to`;
+
+/** Whole milliseconds and infinite bounds stay in the driver's form. */
+function exactBound(exact: unknown, driver: string): string {
+  return typeof exact === "string" && !exact.endsWith("000Z") ? exact : driver;
+}
+
+function windowEnd(exact: unknown, driver: unknown): string | null {
+  return driver === null ? null : exactBound(exact, windowTime(driver));
+}
+
 // This adapter is scoped to the page's one price context and set of SKU IDs.
 // The authority selects the same effective list for every call, using one atTime.
 function storefrontPriceReads(db: PgQueryExecutor, context: Pick<CommercePriceAuthorityQuery, "regionCode" | "currency" | "channel">,
@@ -295,7 +309,7 @@ function storefrontPriceReads(db: PgQueryExecutor, context: Pick<CommercePriceAu
 
   async function entries(priceListId: string, mode: CommercePriceAuthorityQuery["mode"]): Promise<Entries> {
     const ids = skus.filter(sku => mode === "one_time" || sku.sell.subscription).map(sku => sku.skuId);
-    const { rows } = await db.query(`SELECT id,variant_id,unit_price_minor,amount_kind,valid_from,valid_to
+    const { rows } = await db.query(`SELECT id,variant_id,unit_price_minor,amount_kind,valid_from,valid_to,${exactWindow("valid_from", "valid_to")}
       FROM public.price_entries
       WHERE price_list_id=$1 AND variant_id=ANY($2::uuid[]) AND mode=$3 AND min_qty=1 AND active=true
       ORDER BY id`, [priceListId, ids, mode]);
@@ -307,7 +321,7 @@ function storefrontPriceReads(db: PgQueryExecutor, context: Pick<CommercePriceAu
       group.push({
         value: { priceEntryId: row.id as string, variantId, priceListId, mode, matchedMinQty: 1,
           unitPriceMinor: row.unit_price_minor as number, amountKind: row.amount_kind as ResolvedPrice["amountKind"], resolvedAt: validFrom },
-        validFrom, validTo: row.valid_to === null ? null : windowTime(row.valid_to),
+        validFrom: exactBound(row.window_from, validFrom), validTo: windowEnd(row.window_to, row.valid_to),
       });
       bySku.set(variantId, group);
     }
@@ -315,25 +329,25 @@ function storefrontPriceReads(db: PgQueryExecutor, context: Pick<CommercePriceAu
   }
 
   return {
-    listPriceLists: () => lists ??= db.query(`SELECT id,valid_from,valid_to FROM public.price_lists
+    listPriceLists: () => lists ??= db.query(`SELECT id,valid_from,valid_to,${exactWindow("valid_from", "valid_to")} FROM public.price_lists
       WHERE region_code=$1 AND currency=$2 AND status='active' ORDER BY id`, [context.regionCode, context.currency])
-      .then(({ rows }) => rows.map(row => ({ value: row.id as string, validFrom: windowTime(row.valid_from),
-        validTo: row.valid_to === null ? null : windowTime(row.valid_to) }))),
+      .then(({ rows }) => rows.map(row => ({ value: row.id as string, validFrom: exactBound(row.window_from, windowTime(row.valid_from)),
+        validTo: windowEnd(row.window_to, row.valid_to) }))),
     listExactBaseEntries: async ({ priceListId, variantId }) =>
       (await (base ??= entries(priceListId, "one_time"))).get(variantId) ?? [],
     listExactLegacySubscriptionEntries: async ({ priceListId, variantId }) =>
       (await (legacy ??= entries(priceListId, "subscription"))).get(variantId) ?? [],
-    listSubscriptionPolicyHistory: ({ priceListId }) => policy ??= db.query(`SELECT id,digest,closed_from_open,effective_from,effective_to,
+    listSubscriptionPolicyHistory: ({ priceListId }) => policy ??= db.query(`SELECT id,digest,closed_from_open,effective_from,effective_to,${exactWindow("effective_from", "effective_to")},
       revision_no AS "revisionNo",discount_bps AS "discountBps",rounding_quantum_minor AS "roundingQuantumMinor",
       rounding_rule AS "roundingRule", to_char(effective_from AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "effectiveFrom",
       to_char(effective_to AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "effectiveTo"
       FROM public.subscription_price_policy_revisions
       WHERE price_list_id=$1 AND region_code=$2 AND currency=$3 AND channel=$4 ORDER BY revision_no,id`,
     [priceListId, context.regionCode, context.currency, context.channel]).then(({ rows }) =>
-      rows.map(({ closed_from_open, effective_from, effective_to, ...row }) => {
+      rows.map(({ closed_from_open, effective_from, effective_to, window_from, window_to, ...row }) => {
         // Window selection uses the driver values. The sealed tuple uses the SQL UTC rendering.
         return { value: { ...row, ...context, priceListId, ...(closed_from_open ? { closedFromOpen: true } : {}) },
-          validFrom: windowTime(effective_from), validTo: effective_to === null ? null : windowTime(effective_to) };
+          validFrom: exactBound(window_from, windowTime(effective_from)), validTo: windowEnd(window_to, effective_to) };
       })),
   };
 }
@@ -377,8 +391,8 @@ export async function readPostgresCatalogStorefrontPage(
         }
       } };
       await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
-      const { rows } = await db.query("SELECT clock_timestamp() AS at_time");
-      const atTime = windowTime(rows[0]?.at_time);
+      const { rows } = await db.query(`SELECT at_time, ${exactInstant("at_time")} AS exact FROM (SELECT clock_timestamp() AS at_time) clock`);
+      const atTime = exactBound(rows[0]?.exact, windowTime(rows[0]?.at_time));
       if (!Number.isFinite(Date.parse(atTime))) throw new Error("Invalid PostgreSQL clock");
 
       let offerUnpublished = false;

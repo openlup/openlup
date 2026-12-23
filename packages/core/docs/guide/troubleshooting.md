@@ -68,8 +68,8 @@ starter. If you use an older starter, including 1.5.1, upgrade the starter first
 
 | Code | Cause | Fix |
 | --- | --- | --- |
-| `store_marker_missing` | The database has no marker of a known store. | Use the database that belongs to this configuration, or reset a disposable local store. See [store modes](how-to/build/customize-the-starter.md#choose-the-store-mode). |
-| `store_mode_mismatch` | The database belongs to another mode or another store, or a demo tool was started for a test store. | Use the database that belongs to this configuration. For a local store, use a separate Compose project name. |
+| `store_marker_missing` | The database has no marker of a known store. | Use the database that belongs to this configuration, or reset a disposable local store. See [store modes](how-to/build/customize-the-starter.md#choose-the-store-mode). If you did not expect that database, check COMPOSE_PROJECT_NAME: a value exported in the shell wins over `.env`. |
+| `store_mode_mismatch` | The database belongs to another mode or another store, or a demo tool was started for a test store. | Use the database that belongs to this configuration. For a local store, use a separate Compose project name. If you did not expect that database, check COMPOSE_PROJECT_NAME: a value exported in the shell wins over `.env`. |
 | `store_live_not_available` | The configuration selects `mode: 'live'`. | Use the configuration of a demo or a test store. |
 | `payment_test_key_required` | A store with `mode` mounts a payment adapter or a live payment mode. | Remove the adapter and use the payment simulator. |
 | `starter_client_declaration_invalid` | The declared unit or its commands are invalid. | Correct `host.client` in the proof file. In application mode use `vite build` and an optional `vite` development command. |
@@ -92,8 +92,9 @@ starter. If you use an older starter, including 1.5.1, upgrade the starter first
 | `starter_storefront_scenario_unknown` | `--scenario` names an id the installed scenario catalogue does not have. | Name one of the ids it lists, or leave `--scenario` out. |
 | `starter_storefront_proof_file_unreadable` | The proof file exists but cannot be read as a file. | Make it a readable regular file. For PostgreSQL proof, you can remove it to use the shipped defaults. |
 | `starter_fixture_proof_unreadable` | Fixture startup could not read the owned proof file. | Create or repair the owned proof file described above and rerun the fixture proof. |
-| `starter_fixture_proof_routes_required` | The file omits the active configuration, a required surface route or the one-time selection entry. | Add the configuration, product, cart and checkout routes, and the one-time entry. Rerun the fixture proof. |
-| `starter_fixture_selection_entry_required` | The opened fixture state or scenario needs a missing purchase-mode selection entry. | Set `routes.selectionEntry` for that mode and reopen the fixture address or rerun the scenario. |
+| `starter_fixture_minimum_unreachable` | No cart of the configured products reaches the minimum order in any purchase mode. Stores with `purchaseSelectionVersion: 2` or bundles are not checked. | Lower `offer.minUnits` or the subscription minimum, raise `offer.maxUnits`, or permit more products or quantities. Restart the preview. |
+| `starter_fixture_proof_routes_required` | The file omits the active configuration, a required surface route or the selection entry for one-time purchases. A store that sells only subscriptions needs the subscription entry instead. | Add the configuration, product, cart and checkout routes, and that entry. Rerun the fixture proof. |
+| `starter_fixture_selection_entry_required` | The opened fixture state or scenario needs a missing purchase-mode selection entry, or a subscription that the store does not sell. | Set `routes.selectionEntry` for a mode the store sells and reopen the fixture address, or choose an address for one-time purchases. |
 | `storefront_proof_file_invalid` | The proof file is not a JSON object, or does not match format version 1 at the path it names. | Write it as format version 1 and correct that path. |
 | `storefront_proof_file_version_unsupported` | The installed parser does not know the file's `formatVersion`. | Install an `@openlup/platform` version that supports it, or write the file as format version 1. |
 | `starter_storefront_adapter_unsupported` | The proof file names `adapterModule`. | Remove `adapterModule`. |

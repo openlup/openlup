@@ -669,9 +669,11 @@ and historical scans. The worker checks the source again before sending.
 The host reads the email mode at startup. The `renewal`, `care` and
 `checkout-recovery` commands read it on each invocation. Keep them aligned.
 Set `supportEmail` in the selected store profile to include a contact.
-The guest link uses the admitted checkout origin. Keep the private mailbox
-on a shared, persistent volume. In test mode it preserves the checkout
-address, locale, origin and payment channel without storing the link.
+The guest link uses the admitted checkout origin. Each order keeps its original
+contact in the database, under `starterContact` in the order's metadata: the
+language, the origin and a digest of the address. A new container therefore still
+sends reminders and offers a new price. The key holds no address, link or message.
+The `starter-checkout-contacts` contributor removes it when a customer is erased.
 A replacement uses the same customer's original checkout contact and language.
 The worker checks the live token and settlement channel against the order
 named in the link. Use the same public origin for the host and worker.
@@ -679,12 +681,25 @@ Each order message kind declares in `orderMailAccess` whether it carries a
 link or token. After a buyer corrects the address, a message without one goes
 to the new address in the original checkout language. These are the one-time
 receipt, cancellation, shipment, return, refund and document notices.
-Checkout recovery, checkout expiry, payment failure and the renewal receipt
-carry a link and stay held. Every kind stays held for an erased customer.
-If the origin, channel or address changes, inspect the held notice before
-retrying. Test delivery holds links for older contacts missing the original
-origin or channel. Restore the original binding from the private volume if
-available. Otherwise start a fresh checkout.
+Every kind stays held for an erased customer.
+Checkout recovery, checkout expiry and payment failure can carry a payment link.
+That link goes only to the address of the original checkout. If the address is a
+different one now, the message is not sent and its reason is
+`starter_checkout_mail_contact_changed`. If the original contact is unknown, the
+reason is `starter_checkout_mail_contact_missing`. The checkout worker does not
+try such a message again. A link that the buyer or an operator asks to have mailed
+is refused with the same code before it replaces the earlier links. While the order
+is unpaid and not expired, an operator can still copy a link and give it to a buyer
+whose identity is confirmed. An expired order gets no new price in both cases. The
+buyer sees `starter_recovery_order_changed`, a copied link is refused too, and the
+buyer places a new order. If the expired order already has an open replacement order,
+copy the link of the replacement.
+
+An order that was placed before this key existed uses its private checkout record,
+as long as that private folder still exists. Such an order's link stays held after a
+changed address. A changed origin in `test` mode or a changed channel holds the link
+of every order. Links in subscription notices follow the
+customer's present address, because that customer manages the subscription there.
 
 Only the paid event produces a receipt. The checkout worker handles
 `commerce.order.cancelled` from the installed order trigger. Unpaid

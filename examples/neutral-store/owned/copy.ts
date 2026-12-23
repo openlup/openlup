@@ -461,6 +461,7 @@ const en = {
 /** A store from a brief sells its own products, so these texts do not call them fictional. Replace the terms before you use the store with customers. */
 const briefCopy: Partial<Record<CopyKey, string>> = {
   demo: 'Demo store · no real money', preview: 'Test payments only', sandboxOnly: 'This store takes test payments only. No real payment is taken.',
+  authoritative: 'Checkout confirms the final amount.', idempotency: 'If no answer arrives, press the same button again. It does not repeat the action.', otp: 'Sign-in code',
   shipping: 'Delivery', freeShipping: 'Free delivery from', placeOrder: 'Place test order',
   demoContact: 'This is a test order. Use a test address, not the details of a customer.',
   termsAccept: 'I have read the terms and understand that this is a test order.',
