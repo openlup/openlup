@@ -327,7 +327,8 @@ export async function groupPaymentReconciled(db: SubscriptionQueryExecutor, orde
 // The first renewal date counts from the payment. A subscription that starts after that date would be charged again at
 // once, so it counts from the start instead. It starts when it gets its renewal terms, which make it chargeable, and this
 // runs in the transaction that writes them. A date less than an hour ahead moves too: it could pass before the commit, and
-// a renewal would then see the terms with a date that has passed. A running subscription has older terms: a repeated payment event must not skip its due renewal.
+// a renewal would then see the terms with a date that has passed. A running subscription has older terms: a repeated
+// payment event must not skip its due renewal.
 const firstRenewalFromStart = `UPDATE public.subscriptions s
   SET next_cycle_at = clock_timestamp() + s.cadence_days * interval '1 day', updated_at = now()
   WHERE s.status = 'active' AND s.next_cycle_at <= clock_timestamp() + interval '1 hour'
