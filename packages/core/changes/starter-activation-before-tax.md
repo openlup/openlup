@@ -20,12 +20,12 @@ stops and names it. Reconcile that file before you apply.
 Starters from 1.5.0 to 1.16.0 could leave a paid order without its subscription.
 After the upgrade, run `./lifecycle activation-gaps --configuration
 "$CONFIGURATION"`. An affected order has the operation `activation`. While its
-first renewal date, the payment date plus the delivery interval, is still ahead
-and its payment method has not expired,
+payment method has not expired,
 deliver the original successful payment event again from your payment provider.
 The subscription then starts without a new charge, and the order leaves the
-list. If either date has passed, do not deliver the event again, because the first
-renewal would be due at once. Contact the buyer instead. In both cases the next
+list. If its first renewal date has passed, the first renewal counts from the day
+the subscription starts. If the payment method has expired, contact the buyer
+instead. In both cases the next
 `./lifecycle renewal` run posts the missing sale while its tax calculation is
 valid. An expired calculation cannot be posted. Reconcile that sale
 at the tax provider. It stays under `taxPosting.unposted`, because OpenLup cannot

@@ -134,6 +134,16 @@ that a checkout page can show for your declared `captureFlows`: `card`, then
 `wallet`, then `bank-redirect` for one-time orders. It returns null if no flow
 hands over a redirect or a client confirmation.
 
+A first subscription payment, also from a guest, arrives with `saveForFutureUse`
+and `clientId` but without `customerRef`. Create the provider's customer then; do
+not refuse. Use `openlup:<provider>:customer:<clientId>` as the idempotency key,
+so that a repeated checkout finds the same customer. Use a supplied `customerRef`
+unchanged. Report the customer in `persistence.customerProviderRef`, and name it
+with the saved method in the verified payment evidence, because a renewal needs
+both. If the customer call fails, return `notDispatched` with a listed
+`diagnosticCode`. The starter then cancels the order, and the buyer can order
+again.
+
 ### Card and wallet payment template
 
 Construct `createStripePaymentAdapter` from the card/wallet protocol entry listed

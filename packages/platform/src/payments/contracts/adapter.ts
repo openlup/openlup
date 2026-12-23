@@ -80,8 +80,12 @@ export interface PaymentAttemptPort {
     /** Selected by the host from the accepted purchase, never from browser input. */
     paymentScope?: { installationRef: string; accountRef: string; providerKey: string; channelKey: string;
       methodKey: string; mode: "test" | "live"; currency: string };
+    /** The store's client, also for a guest. Key the provider's customer on it. */
     clientId?: string;
+    /** The provider's customer; pass it unchanged. A first subscription payment has none: with
+     * `saveForFutureUse` and `clientId`, create the customer and report `persistence.customerProviderRef`. */
     customerRef?: string;
+    /** The payment method must be chargeable later without the buyer. */
     saveForFutureUse?: boolean;
     methodSelection?: { family: PaymentMethodFamily; channelRef?: string };
     /** Transient dispatch input only; never persist, audit, log or diagnose. */

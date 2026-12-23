@@ -14,11 +14,11 @@ export function createHostedPageProvider() {
   const state = { customerCallFails: false, address: (id: string) => `https://pay.example.test/${id}` };
   return {
     calls, payments, state,
-    /** The buyer pays on the provider's page, or the provider settles an unattended charge. */
-    settle(id: string, status: "paid" | "failed" = "paid") {
+    /** The buyer pays on the provider's page, or the provider settles an unattended charge. `at` is the provider's time. */
+    settle(id: string, status: "paid" | "failed" = "paid", at = new Date()) {
       const payment = payments.get(id)!;
       payment.status = status;
-      payment.paidAt = new Date().toISOString();
+      payment.paidAt = at.toISOString();
       if (status === "paid" && payment.saveMethod) payment.mandate = `mandate_${id}`;
       return { body: `id=${id}`, headers: { "content-type": "application/x-www-form-urlencoded" } };
     },

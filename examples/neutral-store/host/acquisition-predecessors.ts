@@ -324,9 +324,23 @@ export async function groupPaymentReconciled(db: SubscriptionQueryExecutor, orde
   return rows[0]?.reconciled === true;
 }
 
+// The first renewal date counts from the payment. A subscription that starts after that date would be charged again at
+// once, so it counts from the start instead. Only a subscription that starts now moves: `starting` must exclude a running
+// one, because a repeated payment event would otherwise skip its due renewal.
+const countFirstRenewalFromStart = (starting: string) => `UPDATE public.subscriptions s
+  SET next_cycle_at = now() + s.cadence_days * interval '24 hours', updated_at = now()
+  WHERE s.status = 'active' AND s.next_cycle_at <= now() AND ${starting}`;
+// Without renewal terms a subscription cannot be charged yet.
+const firstRenewalOfSubscription = countFirstRenewalFromStart(`s.id = $1
+  AND NOT EXISTS (SELECT FROM public.subscription_renewal_terms t WHERE t.subscription_id = s.id)`);
+// A group gets its terms in the statement that creates it. Its creation time is then the time of this transaction.
+const firstRenewalOfNewGroups = countFirstRenewalFromStart(`s.created_at = now()
+  AND s.id IN (SELECT subscription_id FROM public.subscription_purchase_group_links($1,NULL))`);
+
 // Keep the native registration and resume commits independent. Serialize each
 // with provider results and allocations, including on a redelivered capture.
-export function groupActivationExecutor(pool: Pool, orderId: string, intentId: string): SubscriptionQueryExecutor {
+// A sandbox payment has no provider result to wait for: its intent is null.
+export function groupActivationExecutor(pool: Pool, orderId: string, intentId: string | null): SubscriptionQueryExecutor {
   const runner = createPostgresTransactionRunner(pool);
   return {
     query: (sql, values) => {
@@ -334,9 +348,13 @@ export function groupActivationExecutor(pool: Pool, orderId: string, intentId: s
       // pool has none. Let PostgreSQL answer the probe on the pool itself.
       if (sql.startsWith('SAVEPOINT ')) return pool.query(sql, values);
       return runner.withTransaction(async db => {
-        await db.query('SELECT public.payment_provider_lock_aggregate($1)', [intentId]);
-        if (!await groupPaymentReconciled(db, orderId, intentId)) throw new Error('refund_reconciliation_required');
-        return db.query(sql, values);
+        if (intentId !== null) {
+          await db.query('SELECT public.payment_provider_lock_aggregate($1)', [intentId]);
+          if (!await groupPaymentReconciled(db, orderId, intentId)) throw new Error('refund_reconciliation_required');
+        }
+        const result = await db.query(sql, values);
+        await db.query(firstRenewalOfNewGroups, [orderId]);
+        return result;
       });
     },
   };
@@ -604,6 +622,7 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
     // Replaying the same order retries the immutable record, including after an acknowledgement loss.
     const beforeRenewalCompletion = async (id: string | null) => {
       subscriptionId = id;
+      if (id !== null) await db.query(firstRenewalOfSubscription, [id]);
       const context = quote.context as Record<string, unknown> | undefined;
       const disclosure = readStoredTermsDisclosure(context?.termsDisclosure);
       const issue = disclosureIssue(disclosure, explicitPricingMode ?? 'gross_fixed',
@@ -646,7 +665,7 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
     };
     if ((quote.context as { renewalGroups?: unknown } | undefined)?.renewalGroups) {
       await beforeRenewalCompletion(null);
-      const executor = payment.channel_key === 'sandbox' ? db : groupActivationExecutor(db, input.orderId, payment.id);
+      const executor = groupActivationExecutor(db, input.orderId, payment.channel_key === 'sandbox' ? null : payment.id);
       const result = await activateNativePurchaseGroups(executor, {
         orderId: input.orderId, idempotencyKey: `activate:${input.orderId}`, capturedReference: input.capturedReference, facts,
         ...editWindow,

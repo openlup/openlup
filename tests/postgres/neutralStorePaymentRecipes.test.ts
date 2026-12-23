@@ -10,6 +10,7 @@ import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions 
 import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
 import { applyDemoSeed, demonstrationMarker, provisionDemonstrationPublicationPassword } from '../../examples/neutral-store/installation/install.ts';
 import { readStarterCatalogueRules } from '../../examples/neutral-store/host/editor-catalogue.ts';
+import { repairPaidActivation } from '../../examples/neutral-store/host/acquisition-predecessors.ts';
 import { composeNativeBindings } from '../../examples/neutral-store/host/native-composition.ts';
 import { createOriginPolicy } from '../../examples/neutral-store/host/origin-policy.ts';
 import { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
@@ -23,7 +24,7 @@ import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardow
   type PostgresContainer } from '../helpers/postgresContainer.js';
 
 let container: PostgresContainer | undefined;
-let owner: Pool, migration: Pool;
+let owner: Pool, migration: Pool, runtime: Pool;
 let runtimeUrl = '', directory = '', publicationPassword = '', keyring: Awaited<ReturnType<typeof readQuoteAcceptanceKeyring>>;
 const config: StoreConfig = structuredClone(Object.values(configurations)[0]!);
 config.renewal.enabled = true;
@@ -51,23 +52,25 @@ beforeAll(async () => {
   const url = new URL(container.connectionString);
   url.username = 'starter_runtime';
   runtimeUrl = url.toString();
+  runtime = new Pool({ connectionString: runtimeUrl });
 }, postgresSetupTimeoutMs);
 afterAll(async () => {
   if (directory) await rm(directory, { recursive: true, force: true });
-  await closePostgres(container, [owner, migration].filter(Boolean));
+  await closePostgres(container, [owner, migration, runtime].filter(Boolean));
 }, postgresTeardownTimeoutMs);
 
-type Value = Record<string, any>;
+interface Handoff { kind: string; url: string; attemptRef: string }
+interface Value { orderRef: string; token: string; status: string; paymentHandoff: Handoff; quoteAcceptance: string; expectedTotal: unknown; renewalNotice?: object }
 type Answer = { ok: boolean; code?: string; value: Value };
 
-/** The real starter host over HTTP with one mounted adapter. */
-async function host(paymentAdapter: PaymentAdapter) {
+/** The real starter host over HTTP with one mounted adapter, or with the sandbox payment. */
+async function host(paymentAdapter?: PaymentAdapter, store = config) {
   const server: Server = createServer().listen(0, '127.0.0.1');
   await once(server, 'listening');
   const { port } = server.address() as { port: number };
-  const bindings = await composeNativeBindings(runtimeUrl, createOriginPolicy(config, port), config, keyring, publicationPassword,
-    { captureDirectory: join(directory, `mail-${port}`), paymentAdapter, paymentRailMode: 'test' });
-  server.on('request', createApplication(bindings, config, port).listeners('request')[0] as Parameters<Server['on']>[1]);
+  const bindings = await composeNativeBindings(runtimeUrl, createOriginPolicy(store, port), store, keyring, publicationPassword,
+    { captureDirectory: join(directory, `mail-${port}`), ...(paymentAdapter ? { paymentAdapter, paymentRailMode: 'test' as const } : {}) });
+  server.on('request', createApplication(bindings, store, port).listeners('request')[0] as Parameters<Server['on']>[1]);
   const base = `http://127.0.0.1:${port}`;
   const act = async (operation: string, data: unknown, key: string = randomUUID()): Promise<Answer> => (await fetch(`${base}/api/actions/${operation}`, {
     method: 'POST', body: JSON.stringify(data),
@@ -75,7 +78,7 @@ async function host(paymentAdapter: PaymentAdapter) {
   return {
     act,
     webhook: async (event: { body: string; headers: Record<string, string> }) =>
-      (await fetch(`${base}/api/webhooks/${paymentAdapter.capabilities.providerKind}`, { method: 'POST', ...event })).status,
+      (await fetch(`${base}/api/webhooks/${paymentAdapter!.capabilities.providerKind}`, { method: 'POST', ...event })).status,
     async close() { server.closeAllConnections(); await new Promise(done => server.close(done)); await bindings.close(); },
   };
 }
@@ -87,8 +90,8 @@ function purchase(mode: 'one_time' | 'subscription', email = `buyer-${randomUUID
     cart: { schemaVersion: 1, configuration: config.id, mode, ...(mode === 'subscription' ? { cadenceDays: config.offer.defaultCadenceDays } : {}),
       lines: [{ sku: config.offer.products[0]!.sku, quantity: Math.max(1, config.offer.minUnits) }] } };
 }
-async function buy(store: Awaited<ReturnType<typeof host>>, mode: 'one_time' | 'subscription', email?: string) {
-  const details = purchase(mode, email);
+async function buy(store: Awaited<ReturnType<typeof host>>, mode: 'one_time' | 'subscription', email?: string, cart?: object) {
+  const details = { ...purchase(mode, email), ...(cart ? { cart } : {}) };
   const quote = await store.act('offer.validate', details);
   expect(quote, JSON.stringify(quote)).toMatchObject({ ok: true });
   return store.act('checkout.create', { ...details, ...quote.value.renewalNotice, quoteAcceptance: quote.value.quoteAcceptance, expectedTotal: quote.value.expectedTotal });
@@ -201,5 +204,102 @@ describe('a provider with its own payment page', () => {
         }
       } finally { await store.close(); }
     }
+  }, 60_000);
+});
+
+/** Prepares a state that the store's own guards would refuse. */
+async function asOwner(sql: string, values: unknown[] = []) {
+  const db = await owner.connect();
+  try { await db.query('SET session_replication_role = replica'); return await db.query(sql, values); } finally { db.release(true); }
+}
+const day = 86_400_000;
+const dates = async (orderRef: string) => (await owner.query<{ id: string; cadence_days: number; next_cycle_at: Date }>(`SELECT s.id, s.cadence_days, s.next_cycle_at
+  FROM public.subscriptions s WHERE s.status='active' AND s.id IN (SELECT subscription_id FROM public.subscription_activations WHERE order_id=$1
+    UNION SELECT subscription_id FROM public.subscription_purchase_group_links($1,NULL)) ORDER BY s.cadence_days`, [orderRef])).rows;
+/** The payment is accepted, but its subscription cannot start because the buyer's agreement cannot be saved. */
+async function interrupted<T>(work: () => Promise<T>): Promise<T> {
+  await owner.query('ALTER TABLE public.subscription_terms_acceptances ADD CONSTRAINT fixture_acceptance_fault CHECK (false) NOT VALID');
+  try { return await work(); }
+  finally { await owner.query('ALTER TABLE public.subscription_terms_acceptances DROP CONSTRAINT fixture_acceptance_fault'); }
+}
+
+describe('a paid subscription that starts late', () => {
+  const cadence = config.offer.defaultCadenceDays!;
+  it('counts the first renewal from the start when the signed result arrives after the renewal date', async () => {
+    const provider = createHostedPageProvider(), adapter = createHostedPageAdapter(provider, { currency: config.market.currency });
+    const store = await host(adapter);
+    try {
+      const { value } = await buy(store, 'subscription');
+      const event = provider.settle(paymentOf(value.paymentHandoff.url), 'paid', new Date(Date.now() - (cadence + 5) * day));
+      const before = Date.now();
+      expect(await store.webhook(event)).toBe(200);
+      const [started] = await dates(value.orderRef);
+      expect(started!.next_cycle_at.getTime()).toBeGreaterThanOrEqual(before + cadence * day);
+      expect(started!.next_cycle_at.getTime()).toBeLessThanOrEqual(Date.now() + cadence * day);
+      await runScheduledRenewal(runtimeUrl, config, { paymentAdapter: adapter, paymentRailMode: 'test', capture: createPrivateCapture(join(directory, 'late')) });
+      expect(provider.payments.size).toBe(1);
+
+      // The same event for a running subscription must not skip the renewal that is due now.
+      await owner.query("UPDATE public.subscriptions SET next_cycle_at=now()-interval '1 minute' WHERE id=$1", [started!.id]);
+      const [due] = await dates(value.orderRef);
+      expect(await store.webhook(event)).toBe(200);
+      expect(await dates(value.orderRef)).toEqual([due]);
+    } finally { await store.close(); }
+  }, 60_000);
+
+  it('keeps the date that counts from the payment while that date is ahead', async () => {
+    const provider = createHostedPageProvider(), store = await host(createHostedPageAdapter(provider, { currency: config.market.currency }));
+    try {
+      const { value } = await buy(store, 'subscription');
+      const paidAt = new Date(Date.now() - cadence * day + 3_600_000);
+      expect(await store.webhook(provider.settle(paymentOf(value.paymentHandoff.url), 'paid', paidAt))).toBe(200);
+      expect((await dates(value.orderRef)).map(row => row.next_cycle_at.getTime())).toEqual([paidAt.getTime() + cadence * day]);
+    } finally { await store.close(); }
+  }, 60_000);
+
+  it('counts from the repair when an interrupted start is completed after the renewal date', async () => {
+    const store = await host();
+    try {
+      const { value } = await buy(store, 'subscription');
+      await interrupted(() => store.act('payment.simulate', { orderRef: value.orderRef, token: value.token, outcome: 'captured' }));
+      const [created] = await dates(value.orderRef);
+      await owner.query("UPDATE public.subscriptions SET next_cycle_at=now()-interval '2 days' WHERE id=$1", [created!.id]);
+      const before = Date.now();
+      expect(await repairPaidActivation(runtime, config, value.orderRef)).toEqual({ renewalAttachment: 'complete', subscriptionId: created!.id });
+      const [started, ...others] = await dates(value.orderRef);
+      expect(others).toEqual([]);
+      expect(started!.next_cycle_at.getTime()).toBeGreaterThanOrEqual(before + cadence * day);
+    } finally { await store.close(); }
+  }, 60_000);
+
+  it('moves only the groups whose own date has passed, and never one that runs already', async () => {
+    const grouped = structuredClone(config);
+    Object.assign(grouped.offer, { purchaseSelectionVersion: 2, independentRenewals: true });
+    // Groups cannot carry the demonstration's first-order promotion.
+    grouped.quote.acquisition.enabled = false;
+    await asOwner('DELETE FROM public.commerce_promotion_definitions');
+    await owner.query("SELECT public.subscription_delivery_alignment_set_mode('auto_align')");
+    const store = await host(undefined, grouped);
+    try {
+      const [short, long] = [28, 56], quantity = Math.max(1, config.offer.minUnits);
+      const { value } = await buy(store, 'subscription', undefined, { schemaVersion: 2, configuration: config.id,
+        subscription: { offerVersion: 'classic', cadenceDays: short, groups: [{ cadenceDays: short, lineKeys: ['short'] }, { cadenceDays: long, lineKeys: ['long'] }] },
+        lines: ['short', 'long'].map((lineKey, index) => ({ sku: config.offer.products[index]!.sku, quantity, lineKey, mode: 'subscription' })) });
+      await interrupted(() => store.act('payment.simulate', { orderRef: value.orderRef, token: value.token, outcome: 'captured' }));
+      expect(await dates(value.orderRef)).toEqual([]);
+      const paidAt: Date = (await asOwner("UPDATE public.commerce_settlement_intents SET settled_at=now()-interval '30 days' WHERE order_id=$1 RETURNING settled_at",
+        [value.orderRef])).rows[0].settled_at;
+      const before = Date.now();
+      expect(await repairPaidActivation(runtime, grouped, value.orderRef)).toMatchObject({ renewalAttachment: 'complete' });
+      const started = await dates(value.orderRef);
+      expect(started.map(row => row.cadence_days)).toEqual([short, long]);
+      expect(started[0]!.next_cycle_at.getTime()).toBeGreaterThanOrEqual(before + short * day);
+      expect(started[1]!.next_cycle_at.getTime()).toBe(paidAt.getTime() + long * day);
+
+      await owner.query("UPDATE public.subscriptions SET next_cycle_at=now()-interval '1 minute' WHERE id=$1", [started[0]!.id]);
+      const running = await dates(value.orderRef);
+      expect(await repairPaidActivation(runtime, grouped, value.orderRef)).toMatchObject({ renewalAttachment: 'complete' });
+      expect(await dates(value.orderRef)).toEqual(running);
+    } finally { await store.close(); }
   }, 60_000);
 });
