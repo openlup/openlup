@@ -89,7 +89,7 @@ test('lifecycle passes the resolved port to Compose and configures the probe aut
     await writeFile(resolve(bin, 'docker'), `#!/bin/sh
 if [ "$1" = version ] || [ "$2" = version ]; then exit 0; fi
 printf '%s\\n' "$OPENLUP_STARTER_PORT" >> calls
-if [ "$2" = config ] || [ "$4" = config ] || [ "$6" = config ]; then
+if [ "$2" = config ]; then
   printf '{"name":"healthcheck","services":{"application":{"ports":[%s]}}}' "$PORTS"; exit 0
 fi
 if [ "$4" = port ]; then
@@ -129,7 +129,7 @@ if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_ru
       const result = up(value);
       assert.equal(result.status, 0, result.stderr);
       const port = value ? Number(value) : 4319;
-      assert.deepEqual((await readFile(resolve(directory, 'calls'), 'utf8')).trim().split('\n'), Array(8).fill(String(port)));
+      assert.deepEqual((await readFile(resolve(directory, 'calls'), 'utf8')).trim().split('\n'), Array(6).fill(String(port)));
       assert.equal(await readFile(resolve(directory, '.context/compose-project'), 'utf8'), 'healthcheck\n');
       const { services: { application } } = JSON.parse(await readFile(resolve(directory, 'override.json'), 'utf8'));
       assert.deepEqual(application.command.slice(0, 4), ['node', '--experimental-strip-types', 'lifecycle.mjs', 'serve-demo']);

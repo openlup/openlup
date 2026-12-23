@@ -79,7 +79,7 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
         process.exit(0);
       }
       appendFileSync('calls', JSON.stringify(args) + '\\n');
-      const call = args.includes('config') ? 'config' : args[1] === '--project-name' ? args[3] : args[1];
+      const call = args[1] === '--project-name' ? args[3] : args[1];
       if (call === 'config') process.stdout.write(${JSON.stringify(JSON.stringify({ name: project }))});
       else if (call !== 'run') {
         process.stdout.write('compose progress\\n');

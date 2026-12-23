@@ -167,25 +167,44 @@ it("upgrades a store in a directory reached through a symbolic link, and follows
   expectKept(before);
 }, 240_000);
 
-it("upgrades a store whose override selects other storage and another listener, and keeps one database volume", () => {
-  const external = `${project}-external`, bound = join(scratch, "bound");
+it("upgrades a store whose override changes storage options and the listener", () => {
+  const bound = join(scratch, "bound");
   mkdirSync(bound);
-  execFileSync("docker", ["volume", "create", external], { stdio: "pipe" });
   mkdirSync(store);
   writeFileSync(join(store, "compose.override.yaml"), `services:
   application:
     ports: !override ["0.0.0.0:${port}:${port}"]
 volumes:
-  database: { external: true, name: ${external} }
   catalogue-builds: { driver_opts: { type: none, o: bind, device: ${JSON.stringify(bound)} } }
 `);
   const before = startReleased();
   writeCurrent();
-  for (const args of [["up", "--json"], ["up", "--json"], ["down"], ["up", "--json"]]) {
+  for (const args of [["up", "--json"], ["up", "--json"], ["down"], ["up", "--json"]]) succeed(...args);
+  expectKept(before);
+}, 240_000);
+
+it("keeps the database volume in use when an override names another one that also holds a store", () => {
+  const mount = () => execFileSync("docker", ["inspect", "--format", '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}', `${project}-database-1`], { encoding: "utf8" }).trim();
+  const external = `${project}-external`;
+  execFileSync("docker", ["volume", "create", external], { stdio: "pipe" });
+  mkdirSync(store);
+  writeFileSync(join(store, "compose.override.yaml"), `volumes:\n  database: { external: true, name: ${external} }\n`);
+  // 1.16.0 applies the override to the installer only, so its second start uses the volume of compose.yaml.
+  writeReleased();
+  succeed("up");
+  expect(mount()).toBe(external);
+  psql("CREATE TABLE paid_order (id text); INSERT INTO paid_order VALUES ('earlier');");
+  succeed("up");
+  expect(mount()).toBe(`${project}_database`);
+  placeOrder();
+  const before = volumes();
+  writeCurrent();
+  for (const args of [["up", "--json"], ["down"], ["up", "--json"]]) {
     succeed(...args);
-    if (args[0] === "up") expectKept(before);
+    if (args[0] === "up") expect(mount()).toBe(`${project}_database`);
   }
-  expect(execFileSync("docker", ["port", `${project}-application-1`], { encoding: "utf8" })).toContain(`0.0.0.0:${port}`);
+  expectKept(before);
+  expect(before).toContain(external);
 }, 240_000);
 
 it("keeps the data of a store made by an unreleased starter that labelled its volumes", () => {

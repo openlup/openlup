@@ -318,19 +318,6 @@ function composeRun(compose, argv, input, finding) {
   throw starterDiagnostic(known ?? 'starter_installation_failed');
 }
 
-// Compose reads an adopter's override only without `-f`. Starting the application from
-// compose.yaml alone would then move the database to another volume.
-function applicationStart(compose, override) {
-  const resolved = (...files) => composeRun(compose, [...files, 'config', '--no-env-resolution', '--format', 'json']).stdout;
-  const selected = resolved();
-  if (selected === resolved('-f', 'compose.yaml')) return [['-f', 'compose.yaml', '-f', '-'], override];
-  const model = JSON.parse(selected), { command, healthcheck } = override.services.application;
-  const { application } = model.services;
-  application.command = command;
-  if (healthcheck) application.healthcheck = { ...application.healthcheck, ...healthcheck };
-  return [['-f', '-'], model];
-}
-
 const databaseLockHeld = 'starter_runtime_database_lock_held';
 function serviceFinding(compose, service, since, codes) {
   const { stdout } = spawnSync('docker', [...compose.args, 'logs', '--no-color', '--since', since, '--tail', '25', service],
@@ -472,8 +459,7 @@ if (command === 'refusals') {
       const healthcheck = applicationHealthcheck(config.publicOrigin, port);
       if (healthcheck) override.services.application.healthcheck = healthcheck;
       const appSince = new Date().toISOString();
-      const [files, input] = applicationStart(compose, override);
-      composeRun(compose, [...files, 'up', '--wait', 'application'], JSON.stringify(input),
+      composeRun(compose, ['-f', 'compose.yaml', '-f', '-', 'up', '--wait', 'application'], JSON.stringify(override),
         () => serviceFinding(compose, 'application', appSince, [runtimeReadFailed, runtimeAuthFailed, ...Object.values(unusedSeamCodes)]));
       progress('runtime probe');
       composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs', 'runtime-probe'], undefined,

@@ -176,6 +176,10 @@ Keep the `volumes` entries in `compose.yaml` unchanged. If the settings of an
 existing volume differ, Compose asks `Recreate (data will be lost)?`. Answer no
 and restore the earlier entries.
 
+Do not name another database volume in a Compose override. The installer would
+use that volume, but the application starts from `compose.yaml` and would use
+the original one.
+
 ## Database login
 
 Before stopping the application, save its existing Compose project name,
