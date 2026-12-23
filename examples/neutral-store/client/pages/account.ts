@@ -76,7 +76,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
   const raw = showsDiagnostics(context);
   const cards = new Map<string, ReturnType<typeof makeCard>>();
   const notice = el('div', { role: 'status' }), sentHelp = el('div');
-  let readSequence = 0;
+  let readSequence = 0, unread = false;
   type Row = PortalSubscription & { shippingSavedAddressId?: string };
   type Offer = SubscriptionSaveOfferPresentation;
   type Write = CareWriteOp;
@@ -120,11 +120,12 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     card.help = undefined;
   }
   async function refresh(account = readAccountData(), saved = false) {
-    const sequence = ++readSequence;
+    const sequence = ++readSequence; unread ||= saved;
     const result = await account;
     if (sequence !== readSequence || !output.isConnected) return;
-    // The change is recorded, so the refusal of a read after it does not say that nothing was.
-    if (!result.ok) { const refused = careRefusal(result.code); if (saved) refused.lastElementChild!.textContent = buyerCopy.notRefreshed[context.locale]; notice.replaceChildren(refused); return; }
+    // Until a read shows a recorded change, the refusal of a read does not say that nothing was recorded.
+    if (!result.ok) { const refused = careRefusal(result.code); if (unread) refused.lastElementChild!.textContent = buyerCopy.notRefreshed[context.locale]; notice.replaceChildren(refused); return; }
+    unread = false;
     const data = isRecord(result.value) && isRecord(result.value.renewal) ? result.value.renewal.subscriptions : null;
     const unseen = new Set(cards.keys());
     for (const value of Array.isArray(data) ? data : []) {

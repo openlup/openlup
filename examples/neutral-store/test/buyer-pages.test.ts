@@ -1329,11 +1329,21 @@ for (const locale of store.market.locales) {
       assert.ok(announced(section).includes(copy[locale].addressNextParcel), next);
       assert.ok(!section.textContent.includes(copy[locale].notSubmitted), next);
       if (next === 'gone') continue;
-      const { buyerCopy } = await import('../client/buyer-view.ts');
       const refused = section.all().find(node => node.className === 'refusal')!;
       assert.ok(refused.all().some(node => node.tagName === 'CODE' && node.textContent === 'customer_session_required'), 'the failed read keeps its code');
       assert.ok(refused.textContent.includes(pl ? 'Zaloguj się i wybierz' : 'Sign in and choose'), 'the failed read keeps its remedy');
-      assert.ok(refused.textContent.includes(buyerCopy.notRefreshed[locale]), 'the failed read says what it could not load');
+      assert.ok(refused.textContent.includes(pl ? 'Nie udało się wczytać aktualnych danych.' : 'The page could not load the current details.'), 'the failed read says what it could not load');
+      // A refresh that the buyer starts takes over from the automatic one.
+      const press = async () => { section.all().find(node => node.tagName === 'BUTTON' && node.textContent === copy[locale].careRead)!.fire('click'); await settle(); };
+      await press();
+      read.calls.at(-1)!.refuse('customer_session_required');
+      await settle();
+      assert.ok(!section.textContent.includes(copy[locale].notSubmitted), 'the change is still recorded');
+      changed['account.read'] = accountWith([liveRow]);
+      await press();
+      changed['account.read'] = null;
+      await press();
+      assert.ok(section.textContent.includes(copy[locale].notSubmitted), 'a later read has no recorded change to report');
     }
   });
 

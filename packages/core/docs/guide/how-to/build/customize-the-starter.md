@@ -1145,6 +1145,8 @@ label saved details, and show the order, return or case reference a customer
 needs. A database with a nondefault `DateStyle` keeps its own date text, because
 its day and month order is ambiguous. Buyer pages leave out field names, minor
 units and internal identifiers. A refused action keeps its message and codes.
+Only a failed account read after a saved subscription change has another text,
+because the change is recorded.
 
 To inspect answers in a demo store, set optional `demoDiagnostics: true` in the
 owned configuration and restart the host. Buyer pages then show each answer
