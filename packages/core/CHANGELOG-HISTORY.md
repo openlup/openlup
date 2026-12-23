@@ -4,6 +4,15 @@ Status: historical record, 2026-11-11.
 
 Releases moved verbatim out of the packed `CHANGELOG.md`, which keeps the current release and the two previous ones.
 
+## [1.15.0]
+
+- Publishable on the npm `latest` dist-tag as `1.15.0`, from tag
+  `openlup-core-v1.15.0`.
+
+Installed context search recognizes more English and Polish terms for
+renewal intervals, payment retries, late deliveries, acquisition offers,
+sandbox activation recovery and refund reconciliation.
+
 ## [1.14.0]
 
 - Publishable on the npm `latest` dist-tag as `1.14.0`, from tag
