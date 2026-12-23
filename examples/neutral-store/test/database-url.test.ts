@@ -6,6 +6,7 @@ import { createServer, type Socket } from 'node:net';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { env } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { copy } from '../owned/copy.ts';
 
@@ -16,7 +17,7 @@ const commands = [['renewal'], ['care'], ['checkout-recovery'], ['mail-status'],
   ['order-evidence', order], ['activation-gaps'], ['repair-activation', order]];
 
 function environment(extra: Record<string, string> = {}) {
-  return { PATH: process.env.PATH ?? '', ...extra };
+  return { PATH: env.PATH ?? '', ...extra };
 }
 
 function directory(t: { after(callback: () => void): void }) {
