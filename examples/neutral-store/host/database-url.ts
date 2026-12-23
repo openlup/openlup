@@ -20,8 +20,9 @@ export async function readDatabaseUrl(file: string, served: (path: string) => bo
       'Pass a readable private file containing the runtime connection string to --database-url-file.', recheck));
   }
   const parsed = URL.parse(url);
+  // The driver takes the last host option.
   if (!parsed || !['postgresql:', 'postgres:'].includes(parsed.protocol)
-    || !(parsed.hostname || parsed.searchParams.get('host')) || parsed.pathname.length < 2) {
+    || !(parsed.hostname || parsed.searchParams.getAll('host').at(-1)) || parsed.pathname.length < 2) {
     throw fixtureStartupError(fixtureRefusal('starter_runtime_connection_required',
       'The database URL file does not contain a PostgreSQL URL with a server and a database.', 'The command needs a PostgreSQL runtime connection.',
       'Correct the runtime connection string in the private file.', recheck));

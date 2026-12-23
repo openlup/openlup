@@ -10,7 +10,7 @@ import { parseTargetOriginUrl, readStarterDiagnostic, starterDiagnostic, unusedS
 import { seedPhysicalGuidance } from './shared/seed-physical.ts';
 import { actionPath } from './shared/action-path.ts';
 import { assertRuntimeIdentity, connectRuntime, mountedRuntimeLine, prepareRuntimeHandoff,
-  runtimeAuthFailed, runtimeConnectionString, runtimeMounted, runtimeReadFailed, runtimeUrl } from './host/runtime-database.ts';
+  runtimeAuthFailed, runtimeConnectionString, runtimeLoginRefused, runtimeMounted, runtimeReadFailed, runtimeUrl } from './host/runtime-database.ts';
 import { applicationHealthcheck } from './host/healthcheck.ts';
 import { browserGroupConfigurations, browserGroupNeedsCatalogueTemplate, browserJourneyGroups, storefrontProofGroupIndex, storefrontProofFiles, storefrontProofPlaywrightArguments } from './browser-groups.mjs';
 import { catalogueApplyFix, catalogueApplyRefusal, isSkuLocalPriceRefusal, localPortFix, operatorChallengeGuidance, repriceRecovery, starterGuidance, starterRefusals } from './lifecycle-refusals.mjs';
@@ -478,7 +478,7 @@ async function freshRuntimeRead(connectionString, prepare) {
   } finally { await client.end(); }
 }
 function runtimeFinding(error) {
-  const code = readStarterDiagnostic(error)?.code ?? (error?.code === '28P01' ? runtimeAuthFailed : undefined);
+  const code = readStarterDiagnostic(error)?.code ?? (runtimeLoginRefused(error) ? runtimeAuthFailed : undefined);
   return code === runtimeReadFailed || code === runtimeAuthFailed ? code : undefined;
 }
 

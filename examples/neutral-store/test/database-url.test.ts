@@ -27,7 +27,7 @@ function directory(t: { after(callback: () => void): void }) {
 }
 
 /** Ask for the password in clear text, record it, then refuse the login with a detail that repeats the secret. */
-function refusingDatabase(passwords: string[]) {
+function refusingDatabase(passwords: string[], code = '28P01') {
   const message = (type: string, body: Buffer) => {
     const head = Buffer.alloc(5);
     head.write(type); head.writeInt32BE(body.length + 4, 1);
@@ -39,15 +39,15 @@ function refusingDatabase(passwords: string[]) {
       socket.write(message('R', Buffer.from([0, 0, 0, 3])));
       socket.once('data', bytes => {
         passwords.push(bytes.subarray(5, -1).toString());
-        socket.end(message('E', Buffer.from(`SFATAL\0C28P01\0Mrefused\0Dpostgresql://starter_runtime:${password}@host/db\0\0`)));
+        socket.end(message('E', Buffer.from(`SFATAL\0C${code}\0Mrefused\0Dpostgresql://starter_runtime:${password}@host/db\0\0`)));
       });
     });
   }).listen(0, '127.0.0.1');
 }
 
-test('scheduled and recovery commands sign in with the password from a private file and name a refused login', { timeout: 120_000 }, async t => {
+for (const code of ['28P01', '28000']) test(`scheduled and recovery commands sign in with the password from a private file and name the refusal ${code}`, { timeout: 120_000 }, async t => {
   const passwords: string[] = [];
-  const server = refusingDatabase(passwords);
+  const server = refusingDatabase(passwords, code);
   t.after(() => server.close());
   await once(server, 'listening');
   const address = server.address();
@@ -80,7 +80,7 @@ test('a missing or wrong database URL file is refused by name', { timeout: 60_00
     assert.ok(!run.stderr.includes(password));
   };
   refused(join(folder, 'missing'), 'starter_database_url_file_unreadable');
-  for (const [index, value] of ['', `mysql://starter_runtime:${password}@127.0.0.1/neutral_store`, 'postgresql://', 'postgresql:typo',
+  for (const [index, value] of ['', `mysql://starter_runtime:${password}@127.0.0.1/neutral_store`, 'postgresql://', 'postgresql:typo', 'postgresql:///neutral_store?host=db.example.test&host=',
     `postgresql://starter_runtime:${password}@127.0.0.1`].entries()) {
     const file = join(folder, String(index));
     writeFileSync(file, value);
@@ -112,7 +112,7 @@ test('another server beside the mounted credential is an address refusal, not a 
     } });
     const { runtimeConnectionString } = await import('./host/runtime-database.ts');
     const { starterDiagnosticCode } = await import('./shared/refusals.ts');
-    runtimeConnectionString('postgresql://starter_runtime@database/neutral_store?');
+    for (const same of ['database/neutral_store?', 'database/neutral_store#', '%64atabase:5432/neutral_store']) runtimeConnectionString('postgresql://starter_runtime@' + same);
     const accepted = runtimeConnectionString('postgresql://starter_runtime@database/neutral_store');
     let refused;
     try { runtimeConnectionString('postgresql://starter_runtime@db.example.test:5432/neutral_store'); } catch (error) { refused = error; }
