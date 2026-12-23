@@ -1,5 +1,7 @@
 import { createPostgresStockAvailability } from '@openlup/platform/inventory';
 import { supportsDiscountCode } from '../shared/cart-draft.ts';
+import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
+import type { PurchaseMode } from '../shared/config.ts';
 import { operationTypes } from '../shared/operation-types.ts';
 import { resolveThresholdShipping } from '@openlup/platform/shipping';
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
@@ -19,7 +21,7 @@ import { verifyProductDocument, type MixedProductRead } from './editor-catalogue
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
 import { createQuoteShipping } from '../owned/quote-shipping.ts';
 import { isQuoteRefusalCode } from '../owned/quote-copy.ts';
-import { bundleContents, checkoutOfferContext, isPurchaseSelection, isStoredPurchaseSelection, isRecord, parseCheckoutCart, starterQuoteCatalogMaxItems, validateCart, validateCheckoutCart, type OfferQuote, type PurchaseSelection, type RenewalGroupPrice } from '../shared/offer.ts';
+import { bundleContents, checkoutOfferContext, isPurchaseSelection, isStoredPurchaseSelection, isRecord, parseCheckoutCart, starterQuoteCatalogMaxItems, productCarts, validateCart, validateCheckoutCart, type OfferQuote, type PurchaseSelection, type RenewalGroupPrice } from '../shared/offer.ts';
 import type { ActionContext } from './bindings.ts';
 import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { resolveLocale, type Locale } from '../shared/locales.ts';
@@ -78,6 +80,22 @@ export function quoteFailure(error: unknown): string {
     && isQuoteRefusalCode(error.details.reason)) return error.details.reason;
   if (error instanceof Error && (isQuoteRefusalCode(error.message) || quoteErrorCodes.has(error.message))) return error.message;
   return 'starter_quote_unavailable';
+}
+
+// Another plan or quantity of the same product can avoid these refusals.
+const otherCart = new Set(['cadence_unavailable', 'quantity_invalid', 'subscription_cadence_not_permitted']);
+
+/** The first cart of a product that the quote accepts for a new buyer at this instant, with its unit price. Without an address
+ * the quote only reads. */
+export async function quoteProduct({ quote }: Pick<ReturnType<typeof createNativeQuoteService>, 'quote'>,
+  context: Pick<ActionContext, 'config' | 'quoteProducts' | 'recurringRevisions'>, product: StarterCatalogueItem, mode: PurchaseMode, atTime: string) {
+  for (const { cart } of productCarts(context.config, product, mode)) {
+    try {
+      const { projection } = await quote({ cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY },
+        { ...context, commandKey: '', actor: { customerRef: null, operatorRef: null } }, undefined, atTime);
+      return { cart, unitMinor: projection.lines[0]!.unitMinor };
+    } catch (error) { if (!otherCart.has(quoteFailure(error))) return; }
+  }
 }
 
 // The operator sink is scoped by the host. Never copy an adapter message, request or remedy into it.

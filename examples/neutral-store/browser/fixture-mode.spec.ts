@@ -1275,14 +1275,15 @@ test.describe(() => {
     await withOwnedPreview(async base => {
       const store = structuredClone(config), product = store.offer.products[0]!;
       delete store.purchase.deliveryAlignment;
-      let sellable = 1_000;
+      const cart = { schemaVersion: 1 as const, configuration: store.id, mode: 'one_time' as const, cadenceDays: null, lines: [{ sku: product.sku, quantity: 1 }] };
+      let inStock = true;
       await page.route('**/api/config', route => route.fulfill({ json: { config: store } }));
       await page.route('**/api/actions/storefront.catalogue', route => route.fulfill({ json: { ok: true, value: { products: [product] } } }));
       // Supply the same per-document state as the owned SSR host on this static preview.
       await page.route('**/products**', async route => {
         const response = await route.fetch();
         const state = JSON.stringify({ catalogueProducts: [product], catalogueError: null, offersBySku: buildSsrOffersBySku(store, base,
-          new URL(route.request().url()).pathname, [product], new Map([[product.sku, { sellable }]])) }).replaceAll('<', '\\u003c');
+          new URL(route.request().url()).pathname, [product], new Map([[product.sku, { published: { one_time: { cart, unitMinor: 3900, inStock } } }]])) }).replaceAll('<', '\\u003c');
         await route.fulfill({ response, body: (await response.text()).replace('</head>',
           `<script type="application/json" data-openlup-ssr>${state}</script></head>`) });
       });
@@ -1292,7 +1293,7 @@ test.describe(() => {
       await expect(detail).toBeVisible();
       await expect(soldOut).toHaveCount(0);
       await detail.getByRole('link', { name: 'Catalog' }).click();
-      sellable = 0;
+      inStock = false;
       await page.getByRole('link', { name: 'View product' }).click();
       await expect(soldOut).toBeDisabled();
     });

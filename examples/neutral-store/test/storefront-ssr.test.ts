@@ -23,7 +23,7 @@ import { isConfiguredLocale } from '../shared/locales.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import { market } from '../owned/market.config.ts';
 import { demoConfigurations, selectDemoConfiguration } from './fixtures/demo-store.ts';
-import { evaluateOffer } from '../shared/offer.ts';
+import { smallestCart } from '../shared/offer.ts';
 import { buildSsrOffersBySku } from '../host/server.ts';
 import { paymentConfirmingCopy } from '../shared/limits.ts';
 import { productPath, routes } from '../shared/routes.ts';
@@ -200,32 +200,27 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
       config.subscriptionOffers.classic.checkoutMinimumBaseUnits ?? config.subscriptionOffers.classic.minimumBaseUnits,
     );
     let quotedModes = 0;
-    const expectedOffers = product.permittedPurchaseModes.map(mode => {
+    const demo = isDeepStrictEqual(config, demoConfigurations[config.id]);
+    const expectedOffers = product.permittedPurchaseModes.flatMap(mode => {
+      // An owner's plans and pack sizes decide the smallest cart, and can leave a mode without one.
+      const evaluated = smallestCart(config, product, mode);
+      if (!evaluated.ok) return [];
+      quotedModes++;
+      const { cart: { cadenceDays, lines }, quote } = evaluated;
       const minQty = 'minQuantity' in product && typeof product.minQuantity === 'number' ? product.minQuantity : 1;
-      const qty = Math.max(minQty, mode === 'subscription' ? subMin : config.offer.minUnits);
-      const evaluated = evaluateOffer(config, {
-        schemaVersion: 1, configuration: config.id, mode,
-        cadenceDays: mode === 'subscription' ? config.offer.defaultCadenceDays : null,
-        lines: [{ sku: product.sku, quantity: qty }],
-      }, config.offer.products);
-      if (evaluated.ok) quotedModes++;
-      const unitMinor = evaluated.ok ? evaluated.quote.lines[0]!.unitMinor : product.unitPrice.amountMinor;
-      const price = formatDecimalAmount(toDisplayAmount(unitMinor, config.market.currency));
-      return {
+      if (demo) assert.deepEqual([cadenceDays, lines], [mode === 'subscription' ? config.offer.defaultCadenceDays : null,
+        [{ sku: product.sku, quantity: Math.max(minQty, mode === 'subscription' ? subMin : config.offer.minUnits) }]]);
+      const price = formatDecimalAmount(toDisplayAmount(quote.lines[0]!.unitMinor, config.market.currency));
+      return [{
         mode,
         price,
         priceCurrency: config.market.currency,
         availability: 'InStock' as const,
-        url: new URL(selectionEntryPath(locale, {
-          mode,
-          ...(mode === 'subscription' ? { cadenceDays: config.offer.defaultCadenceDays } : {}),
-          lines: [{ sku: product.sku, quantity: qty }],
-        }), origin).href,
-        ...(mode === 'subscription' ? { recurringPrice: price, billingDurationDays: config.offer.defaultCadenceDays } : {}),
-      };
+        url: new URL(selectionEntryPath(locale, { mode, ...(cadenceDays === null ? {} : { cadenceDays }), lines }), origin).href,
+        ...(cadenceDays === null ? {} : { recurringPrice: price, billingDurationDays: cadenceDays }),
+      }];
     });
-    // An owner's product rules can refuse one mode at its minimum; the shipped demo must quote both.
-    if (isDeepStrictEqual(config, demoConfigurations[config.id])) assert.equal(quotedModes, 2);
+    if (demo) assert.equal(quotedModes, 2);
     if (quotedModes === 2 && config.offer.subscriptionDiscountBps > 0) {
       const oneTime = expectedOffers.find(o => o.mode === 'one_time');
       const subscription = expectedOffers.find(o => o.mode === 'subscription');

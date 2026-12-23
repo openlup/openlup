@@ -7,11 +7,11 @@ import { createPostgresStockAvailability, type NewPurchaseStockRow } from '@open
 import { CommercePriceAuthorityError, createCommercePriceAuthorityPort } from '@openlup/platform/pricing';
 import type { PurchaseMode, StoreConfig } from '../shared/config.ts';
 import { readStarterProducts, type StarterCatalogueItem } from '../shared/catalogue-products.ts';
-import { checkoutSubscriptionOfferVersion, starterQuoteCatalogMaxItems } from '../shared/offer.ts';
+import { bindCatalogueOffers, checkoutSubscriptionOfferVersion, starterQuoteCatalogMaxItems, type Cart } from '../shared/offer.ts';
 import { mapStarterPresentation } from '../shared/catalogue-presentation.ts';
 import { recurringTemplateRule, recurringTemplateVersion } from '../shared/subscription-offer.ts';
 import { editorProducts, starterCatalogue } from './editor-catalogue.ts';
-import type { ActionBinding } from './bindings.ts';
+import type { ActionBinding, ActionContext } from './bindings.ts';
 
 const pageSize = 24;
 const readFix = 'Check PostgreSQL reachability, TLS, driver, runtime login and grants, installed migrations, and resolveCatalogue connectivity. Reread the same SKU.';
@@ -100,10 +100,17 @@ export async function automaticAlignmentAvailable(db: { query(sql: string): Prom
 }
 
 type Transactions = Pick<PostgresRoleFreeTransactionLane<PgQueryExecutor>, 'run'>;
-interface CurrentOffer { unitMinor?: Partial<Record<PurchaseMode, number>>; sellable?: number }
-/** What a new buyer can buy now, by SKU. A mode without an effective price is absent. `sellable` is absent when the stock was
- * not asked for or cannot be read. `unitMinor` is absent in a tax-exclusive store, whose configured prices the price command
- * cannot change. */
+type OfferContext = Pick<ActionContext, 'config' | 'quoteProducts' | 'recurringRevisions'>;
+/** The first cart of a product that a new buyer's quote accepts at this instant, with its unit price. */
+type ReadOffer = (db: PgQueryExecutor, context: OfferContext, product: StarterCatalogueItem, mode: PurchaseMode, atTime: string) =>
+  Promise<{ cart: Cart; unitMinor: number } | undefined>;
+type PublishedOffers = Partial<Record<PurchaseMode, { cart: Cart; unitMinor: number; inStock: boolean }>>;
+interface CurrentOffer {
+  /** Effective prices. A mode without one is absent, and all are in a tax-exclusive store, which cannot change them by command. */
+  unitMinor?: Partial<Record<PurchaseMode, number>>;
+  /** Only for the product that the page shows: what the quote accepts for a new buyer now, and whether checkout can reserve it. */
+  published?: PublishedOffers;
+}
 export type CurrentOffers = ReadonlyMap<string, CurrentOffer>;
 
 /** One PostgreSQL instant. Price writers use this clock. */
@@ -125,7 +132,7 @@ async function readCurrentPrices(db: PgQueryExecutor, config: StoreConfig, produ
   const offers = new Map<string, CurrentOffer>(), { country: regionCode, currency } = config.market;
   const { rows } = await db.query('SELECT id, sku FROM public.catalog_skus WHERE sku=ANY($1::text[])', [products.map(item => item.sku)]);
   const ids = new Map(rows.map(row => [String(row.sku), String(row.id)]));
-  if (!products.some(item => ids.has(item.sku))) return { value: { products: [...products] }, offers, atTime: null };
+  if (!products.some(item => ids.has(item.sku))) return { value: { products: [...products] }, offers, atTime: '' };
   const atTime = await databaseTime(db);
   const authority = createCommercePriceAuthorityPort(createPostgresCommercePriceAuthorityReadPort(db));
   const read = (variantId: string, mode: PurchaseMode) => authority.resolvePrice({ variantId, regionCode, currency, channel: 'D2C', mode, atTime })
@@ -236,32 +243,43 @@ export function composeCatalogueStorefront(defaultTransactions: Transactions, re
   async function resolveCurrentPrices(config: StoreConfig) {
     const result = await resolveSaleCatalogue(config);
     if (!result.ok) return result;
-    try { return { ok: true as const, ...await defaultTransactions.run(db => readCurrentPrices(db, config, result.value.products)) }; }
+    try { return { ...result, ...await defaultTransactions.run(db => readCurrentPrices(db, config, result.value.products)) }; }
     catch (cause) { return failure('starter_catalogue_read_unavailable', readFix, cause); }
   }
-  type Stock = Awaited<ReturnType<ReturnType<typeof createPostgresStockAvailability>['readInstalled']>>;
-  const stockReads = new Map<string, Promise<Stock | undefined>>();
-  /** Applies the stock rule of the checkout's reservation. The read takes longer with each product and checkout uses the same
-   * connections, so visitors who open the same page at the same moment share it. */
-  function readStock(config: StoreConfig, skus: readonly string[], atTime: string) {
-    const key = JSON.stringify([config.id, skus]);
-    const read = stockReads.get(key) ?? defaultTransactions.run(async db => createPostgresStockAvailability(db, {
-      sourceKey: `starter-demo:${config.id}`, now: () => atTime }).readInstalled(skus)).catch(() => {
-      // Prices still stand. Without a stock fact the page makes no offer to search engines.
-      console.warn('starter_dependency_unavailable: storefront.catalogue, stock');
-      return undefined;
-    }).finally(() => stockReads.delete(key));
-    stockReads.set(key, read);
-    return read;
+  const offerReads = new Map<string, Promise<PublishedOffers>>();
+  async function readOffers(context: OfferContext, product: StarterCatalogueItem, atTime: string, quote: ReadOffer): Promise<PublishedOffers> {
+    const { config } = context, { sku } = product, offers: PublishedOffers = {};
+    try {
+      const stock = await defaultTransactions.run(db => createPostgresStockAvailability(db, { sourceKey: `starter-demo:${config.id}`,
+        now: () => atTime }).readInstalled([sku]));
+      const units = sellableUnits(config, sku, stock.get(sku), atTime);
+      for (const mode of product.permittedPurchaseModes) {
+        // A refusal can end its transaction, so each mode has its own.
+        const offer = await defaultTransactions.run(db => quote(db, context, product, mode, atTime));
+        if (offer) offers[mode] = { ...offer, inStock: units >= offer.cart.lines[0]!.quantity };
+      }
+      return offers;
+    } catch {
+      // The page and its price still stand. Without its facts it makes no offer to search engines.
+      console.warn('starter_dependency_unavailable: storefront.catalogue, offers');
+      return {};
+    }
   }
-  /** What a buyer page publishes: the sale catalogue at its current prices, and the stock of the offers on that page. */
-  async function resolvePublishedOffers(config: StoreConfig, publishes: (product: StarterCatalogueItem) => boolean) {
-    const result = await resolveCurrentPrices(config);
+  /** What a buyer page publishes: the sale catalogue at its current prices, and the offers of the product that it shows. Checkout
+   * uses the same connections, so visitors who open one product at the same moment share its read. */
+  async function resolvePublishedOffers(base: StoreConfig, shown: (products: readonly StarterCatalogueItem[]) => StarterCatalogueItem | undefined, quote: ReadOffer) {
+    const result = await resolveCurrentPrices(base);
     if (!result.ok) return result;
-    const { value, atTime } = result, offers = new Map(result.offers);
-    const skus = value.products.filter(item => offers.has(item.sku) && publishes(item)).map(item => item.sku);
-    const stock = atTime !== null && skus.length ? await readStock(config, skus, atTime) : undefined;
-    if (stock) for (const sku of skus) offers.set(sku, { ...offers.get(sku), sellable: sellableUnits(config, sku, stock.get(sku), atTime!) });
+    const { value, value: { products }, recurringRevisions, atTime } = result, offers = new Map(result.offers), product = shown(products);
+    if (product && offers.has(product.sku)) {
+      const { sku } = product, owned = [...base.offer.products, ...base.subscriptionEditing.catalogue].some(item => item.sku === sku);
+      // The buyer's own quote reads a product of the published catalogue with the same facts.
+      const context = owned ? { config: base } : { config: bindCatalogueOffers(base, products), quoteProducts: products, recurringRevisions };
+      const key = JSON.stringify([base.id, sku]);
+      const read = offerReads.get(key) ?? readOffers(context, product, atTime, quote).finally(() => offerReads.delete(key));
+      offerReads.set(key, read);
+      offers.set(sku, { ...offers.get(sku), published: await read });
+    }
     return { ok: true as const, value, offers: offers as CurrentOffers };
   }
   const action: ActionBinding = async (input, context) => {

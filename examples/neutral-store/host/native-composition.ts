@@ -87,6 +87,8 @@ import { accountPolicyForMarket, portalResponder, composePortalCapabilities, com
 import { composeExistingCapabilities } from './e-composition.ts';
 import { composeSubscriptionEditors, readEditorSubscriptions } from './subscription-editors.ts';
 import { composeCatalogueStorefront } from './catalogue-storefront.ts';
+import { installedAcquisitionPredecessors } from './acquisition-predecessors.ts';
+import { createNativeQuoteService, quoteProduct } from './quote-composition.ts';
 import { refuseUnusedProviderSeams } from './store-operations.ts';
 import { resolveBundleCards } from './bundle-cards.ts';
 import { catalogueWatchdogPrincipalId, startCatalogueReadinessJobs } from './catalogue-readiness-jobs.ts';
@@ -1310,7 +1312,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     scopedMixedQuotes: !!exclusiveTax && !!taxPosting && activePaymentRail?.mode === 'test' && channelKey === referenceCardProvider,
     resolveCatalogue: storefront.resolveCatalogue,
     resolveSaleCatalogue: storefront.resolveSaleCatalogue,
-    resolvePublishedOffers: storefront.resolvePublishedOffers,
+    resolvePublishedOffers: (config, shown) => storefront.resolvePublishedOffers(config, shown, (db, ...offer) =>
+      quoteProduct(createNativeQuoteService(db, installedAcquisitionPredecessors(), quoteAcceptanceKeyring, exclusiveTax), ...offer)),
     resolveBundleCards: (config, products) => resolveBundleCards(pool, config, undefined, undefined, undefined, products),
     async readAvailability(config, sku) {
       const stock = await createPostgresStockAvailability(pool, { sourceKey: `starter-demo:${config.id}`,

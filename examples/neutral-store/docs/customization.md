@@ -12,9 +12,9 @@ running `npm ci` at the application root. `host/server.ts` serves server-rendere
 HTML on `/`, `/products`, `/products/:slug`, `/terms`, and `404` with JSON-LD `Offer`
 structured data, while keeping interactive cart,
 builder, checkout, account, auth, recovery, and managed `/admin` routes isolated.
-Each offer has the price that a new quote charges, the stock that checkout can
-reserve, and a link to the smallest cart that checkout accepts. An offer is left
-out when one of them is unknown or when checkout would refuse it.
+A product page publishes the offers that the quote accepts for a new buyer now:
+the price, the stock that checkout can reserve, and a link to the smallest cart.
+It leaves out an offer that the quote refuses.
 The command adds `host` to an absent or byte-pristine `owned/storefront-proof.json`.
 If you edited the proof file, merge the printed `host` entries before building or
 running proof. Use `./lifecycle scaffold client --list --json` to inspect the
