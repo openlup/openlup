@@ -924,7 +924,7 @@ describe("complete public CI", () => {
       const withoutRecipes = recipes.reduce((text, [step]) => text.replace(step, ""), job);
       // Quotes, flow maps and letter case must not hide a second checkout or another ref.
       expect(withoutRecipes.match(/actions\/checkout/giu)).toHaveLength(1);
-      expect(withoutRecipes).not.toMatch(/(?:^|[\s{,"'])ref["']?\s*:/mu);
+      expect(withoutRecipes).not.toMatch(/(?:^|[\s{,"'])ref["']?\s*:/imu);
       const unconditionalPrGroup = withoutRecipes
         .replace(/^ {8}if: (?:needs\.scope-gate\.outputs\.run_install_pack != 'false'|needs\.install-pack\.outputs\.run_reference_build != 'false' \|\| needs\.install-pack\.outputs\.run_package_gates != 'false'|needs\.install-pack\.outputs\.run_(?:reference_build|package_gates) != 'false'|always\(\) && steps\.postgres\.outcome != 'skipped')\n/gmu, "")
         .replace(/( {6}- name: Upload shard Vitest duration telemetry\n) {8}if: always\(\)\n( {8}uses: actions\/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7\.0\.2\n {8}with:\n {10}name: vitest-durations-\$\{\{ matrix\.shard \}\}\n)/u, "$1$2");
