@@ -12,8 +12,10 @@ import { savedAddressValidation } from '../owned/acquisition-policy.ts';
 import { childScope, childTestTimeoutMs } from './child-signal.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-// An application may replace its owned files, so the briefs run only where the shipped ones exist.
-const skip = !existsSync(join(root, 'owned/brief-store.ts')) && 'The application does not read a brief.';
+// An application may keep or write its own configuration, and it may already have a store from a brief.
+const reads = (file: string, text: string) => existsSync(join(root, file)) && readFileSync(join(root, file), 'utf8').includes(text);
+const skip = !(reads('owned/store.config.ts', "from './brief-store.ts'") && reads('owned/market.config.ts', "from './brief.ts'")
+  && reads('owned/brief.ts', 'hasBrief: boolean = false')) && 'The application has its own configuration.';
 const png = (width: number) => Buffer.concat([Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'),
   Buffer.from([0, 0, 0, width, 0, 0, 0, 4, 8, 2, 0, 0, 0]), Buffer.alloc(64)]);
 
@@ -100,12 +102,22 @@ test('one command writes the store of a brief, repeats without a change and refu
   assert.deepEqual(owned(), shipped);
   rmSync(join(app, 'volume'));
 
+  // An upgrade keeps the owned files of an earlier store, and none of those reads a brief.
+  rmSync(join(app, 'owned/brief.ts'));
+  for (const file of ['store.config.ts', 'market.config.ts', 'copy.ts'].map(name => join(app, 'owned', name)))
+    writeFileSync(file, readFileSync(file, 'utf8').replace(/^import \{ (brief|hasBrief) \} from '\.\/brief\.ts';$/mu, 'const $1: any = null;'));
+  const upgraded = await up(draft());
+  assert.equal(upgraded.status, 2);
+  assert.match(upgraded.stderr, /^starter_brief_owned_files_missing\n/u);
+  cpSync(join(root, 'owned'), join(app, 'owned'), { recursive: true });
+  assert.deepEqual(owned(), shipped);
+
   const connected = draft();
-  connected.providers.payments = 'stripe';
+  connected.providers.payments = 'example-pay';
   const first = await up(connected, '--json');
   assert.equal(first.status, 0, first.stderr);
   assert.equal(JSON.parse(first.stdout).configuration, 'northleaf');
-  assert.match(first.stderr, /not connected by this command: payments stripe \(uses simulator\)/u);
+  assert.match(first.stderr, /not connected by this command: payments example-pay \(uses simulator\)/u);
   const { ids, config, copy } = await selected();
   assert.deepEqual(ids, ['northleaf']);
   assert.equal(config.mode, 'test_store');
@@ -120,20 +132,20 @@ test('one command writes the store of a brief, repeats without a change and refu
   assert.doesNotMatch(String(copy.en.termsBody), /fictional/iu);
 
   const written = owned(), stable = draft();
-  stable.providers.payments = 'stripe';
+  stable.providers.payments = 'example-pay';
   const second = await up(stable);
   assert.equal(second.status, 0, second.stderr);
   assert.match(second.stderr, /the brief is unchanged/u);
   assert.deepEqual(owned(), written);
 
   // Orders and subscriptions depend on these fields. The refusal names each one.
-  const kept: [string, (value: ReturnType<typeof draft>) => void][] = [
+  const fixed: [string, (value: ReturnType<typeof draft>) => void][] = [
     ['store.id', value => { value.store.id = 'other'; }], ['store.mode', value => { value.store.mode = 'demo'; }],
     ['products.MAGNESIUM.price', value => { value.products[0]!.price = '30.00'; }], ['products.SHAKER.subscribable', value => { value.products[1]!.subscribable = true; }],
     ['products \\(order or number\\)', value => { value.products.reverse(); }], ['plans', value => { value.plans.discountPercent = '11'; }],
     ['market', value => { value.market.timezone = 'UTC'; }],
   ];
-  for (const [field, change] of kept) {
+  for (const [field, change] of fixed) {
     const value = structuredClone(stable);
     change(value);
     const refused = await up(value);

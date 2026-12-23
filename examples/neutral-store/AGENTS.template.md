@@ -72,6 +72,13 @@ monorepo instead, and this file does not apply there.
 
 ## This application
 
+To create the owner's store from a description, write one brief and run
+`./lifecycle up --brief brief.json`. Read
+`node_modules/@openlup/core/docs/guide/start/store-from-a-brief.md` for a complete
+example. When the command refuses the brief, correct what each finding
+names and run it again. Ask the owner for missing facts, such as prices. Do not
+invent health claims.
+
 Read `mode` in `owned/store.config.ts` first. It sets the limits below. It gives
 no permission of its own: deploying still needs the owner's request.
 

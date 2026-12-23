@@ -82,6 +82,15 @@ const withCsv = (text: string | Buffer, files = {}) => check({ ...brief(), produ
 const spots = (report: Awaited<ReturnType<typeof check>>) => report.findings.map(({ code, location }) =>
   [code, location.file, location.row, location.column, location.pointer]);
 
+it("accepts the complete example in the guide", async () => {
+  const guide = await readFile(new URL("../../../core/docs/guide/start/store-from-a-brief.md", import.meta.url), "utf8");
+  const example = /```json\n(\{\n {2}"format": "openlup\.brief\/v1"[\s\S]*?)```/u.exec(guide)?.[1];
+  const folder = await mkdtemp(join(tmpdir(), "brief-"));
+  folders.push(folder);
+  await writeFile(join(folder, "brief.json"), String(example));
+  expect(await checkStoreBrief({ briefPath: join(folder, "brief.json"), recheck })).toMatchObject({ status: "valid", findings: [] });
+});
+
 describe("checkStoreBrief accepts", () => {
   it("returns the same normal form for inline, JSON and CSV products", async () => {
     const rows = [

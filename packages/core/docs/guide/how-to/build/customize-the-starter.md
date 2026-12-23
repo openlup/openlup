@@ -4,7 +4,8 @@ Requires starter 1.4.0 or later; check `.starter-origin.json`.
 
 Change the starter's identity, presentation and offer rules in your application.
 Start with owned configuration and fragments. Own the client when the change
-reaches a page's structure or workflow.
+reaches a page's structure or workflow. To create a new store from a description,
+[start it from a brief](../../start/store-from-a-brief.md).
 
 ## Prepare the application
 
@@ -297,8 +298,9 @@ database.
 
 A demo database cannot become a test store. After a change from `demo` to
 `test_store`, start under a separate Compose project name, or
-[reset the disposable demo](#reset-an-interrupted-first-install). A database that
-you restore from a logical backup has no comment, so the store refuses it.
+[reset the disposable demo](#reset-an-interrupted-first-install). A restored
+database keeps its comment only with `pg_restore --create`, which uses the original
+database name. After any other restore the store refuses the database.
 
 In a `test_store`:
 

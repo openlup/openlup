@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, extname, resolve } from 'node:path';
 import type { StoreBrief, StoreBriefFinding } from '@openlup/platform/lifecycle';
-import { assertConfig } from '../shared/config.ts';
+import { assertConfig, type StoreConfig } from '../shared/config.ts';
 import { briefGuidance, installationReport, refusal } from './refusals.ts';
 
 const briefFile = 'owned/brief.ts';
+/** By name, so the type check of a store without these files still passes. */
+const owned = <Module>(file: string): Promise<Module> => import(new URL(`../owned/${file}`, import.meta.url).href) as Promise<Module>;
 const refused = (code: keyof typeof briefGuidance, path: string, observed: string) => {
   const { cause, fix, recheck } = briefGuidance[code];
   return refusal(code, path, observed, cause, fix, recheck);
@@ -45,8 +47,9 @@ export async function prepareBrief(root: string, briefPath: string) {
   const recheck = `./lifecycle up --brief ${/^[\w./-]+$/u.test(briefPath) ? briefPath : `'${briefPath.replaceAll("'", "'\\''")}'`}`;
   const path = resolve(briefPath), report = await checkStoreBrief({ briefPath: path, recheck });
   if (report.status === 'refused') throw new StoreBriefRefusedError(report.findings, report.omittedFindings);
-  const { configurationFromBrief } = await import('../owned/store.config.ts');
-  const { brief: current } = await import('../owned/brief.ts').catch(() => ({ brief: undefined }));
+  const { configurationFromBrief } = await owned<{ configurationFromBrief?: (brief: StoreBrief) => StoreConfig }>('store.config.ts');
+  // An upgrade keeps the owned files of an earlier store, and those have no brief.
+  const { brief: current } = await stat(resolve(root, briefFile)).then(() => owned<{ brief?: StoreBrief | null }>('brief.ts'), () => ({ brief: undefined }));
   if (typeof configurationFromBrief !== 'function' || current === undefined)
     throw refused('starter_brief_owned_files_missing', 'owned/store.config.ts', 'The owned configuration does not read a brief.');
   const images = new Map<string, Buffer>();

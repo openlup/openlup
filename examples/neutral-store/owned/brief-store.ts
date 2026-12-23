@@ -8,6 +8,8 @@ type StoreInput = Omit<StoreConfig, 'offer'> & { offer: Omit<StoreConfig['offer'
 /** The browser accepts no empty threshold, so a store without free delivery uses an amount that no order reaches. */
 const neverFree = 2_147_483_647;
 const portion = 40;
+/** The type follows the languages in `owned/market.config.ts`, and a brief has English only. */
+const english = { locales: ['en'], defaultLocale: 'en' } as unknown as Pick<StoreConfig['market'], 'locales' | 'defaultLocale'>;
 
 /** Turns a checked brief into this store. `base` supplies every setting that a brief does not have. */
 export function storeFromBrief(brief: StoreBrief, base: Omit<StoreInput, 'subscriptionEditing'>): StoreInput {
@@ -40,7 +42,7 @@ export function storeFromBrief(brief: StoreBrief, base: Omit<StoreInput, 'subscr
     copy: { heroTitle: text(brand.hero.title), heroBody: text(brand.hero.body),
       offerTitle: text('Choose your products'), offerBody: text(plans ? 'Buy once, or subscribe and choose how often it arrives.' : 'Choose products and quantities.') },
     media: { hero: brand.hero.image ?? '/media/product.svg', heroAlt: text(brand.hero.alt) },
-    market: { country: market.country, currency: market.currency, timezone: market.timezone, locales: ['en'], defaultLocale: 'en' },
+    market: { country: market.country, currency: market.currency, timezone: market.timezone, ...english },
     subscriptionOffers,
     // The brief has no introductory discount, so it stays off. The other fields must be valid even then.
     quote: { ...base.quote, document: { ...base.quote.document, sourceRef: 'store-brief-v1' },
