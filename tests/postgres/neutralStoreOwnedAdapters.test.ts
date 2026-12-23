@@ -976,6 +976,9 @@ export const providerBindings = {
   expect(created.body, JSON.stringify({ status: created.response.status, body: created.body, stderr: errorText.slice(-1200) })).toMatchObject({ ok: true });
   expect(quoteValue.shippingMinor).toBe(0);
   const slotOrderId = String(created.body.value!.orderRef);
+  // The tax-exclusive draft keeps its original contact in the same transaction.
+  expect((await installer!.query("SELECT metadata#>>'{starterContact,origin}' AS origin FROM public.commerce_orders WHERE id=$1", [slotOrderId])).rows)
+    .toEqual([{ origin: slotOrigin }]);
   expect(readAdapterLog().some(entry => entry.seam === 'tax' && entry.op === 'quote')).toBe(true);
   expect(readAdapterLog().some(entry => entry.seam === 'payment' && entry.op === 'execute' && entry.flow === 'initial' && entry.mode === 'live')).toBe(true);
 

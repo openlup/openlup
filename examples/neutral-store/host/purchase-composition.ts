@@ -34,6 +34,7 @@ import { unsupportedSelection, type ApplicationBindings, type ActionContext } fr
 import { bindCatalogueOffers, checkoutOfferContext, parseCheckoutCart, selectionPaymentRestriction, isRecord, matchesExpectedTotal, type ExpectedTotal } from '../shared/offer.ts';
 import { catalogAdmissionRefusal, generateCheckoutRecoveryToken } from '@openlup/platform/commerce/server';
 import { readCheckoutGuidance } from './checkout-recovery.ts';
+import { recordOrderContact } from './order-mail.ts';
 import type { PurchaseRecovery } from './checkout-recovery.ts';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
 import { checkoutLateCreateMs } from '../shared/api.ts';
@@ -632,6 +633,9 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           if (recurringPins) await assertRecurringRevisions(session, context.config, recurringPins);
           await session.query('SELECT public.catalog_admission_attach_legacy_submit($1,$2,$3)',
             [key, contact.clientId, { ...submit, legacyReviewEvidence: legacyReviewEvidence(quoteSnapshot) }]);
+          // Without an admitted shop address there is no contact to keep. The purchase goes on.
+          if (context.actor.requestOrigin) await recordOrderContact(session, heldKey,
+            { email, locale: String(payload.locale), origin: context.actor.requestOrigin });
           if (requireAlignment) {
             // Share the row with other checkouts, but serialize the operator's UPDATE through this draft's COMMIT.
             const { rows } = await session.query('SELECT mode FROM public.subscription_delivery_alignment_control WHERE singleton FOR SHARE');

@@ -387,7 +387,7 @@ test('the host registers complete native privacy coverage including identity, su
   assert.ok(registry.contributors.some(c=>c.id==='customer-billing'));
   assert.deepEqual(registry.missingContributors,[]);
   assert.ok(registry.contributors.some(c=>c.id==='account-support'));
-  for (const id of ['identity', 'subscriptions', 'destination-receipts', 'destination-documents', 'tax-calculations', 'communication-events']) {
+  for (const id of ['identity', 'subscriptions', 'destination-receipts', 'destination-documents', 'tax-calculations', 'communication-events', 'starter-checkout-contacts']) {
     assert.ok(registry.contributors.some(c => c.id === id), `expected contributor ${id}`);
   }
 });
