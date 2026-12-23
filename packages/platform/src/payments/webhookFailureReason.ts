@@ -228,8 +228,9 @@ const PROVIDER_REASONS = new Set(["alias_guard_invalid_method", "alias_guard_sub
 
 function listedReason(message: string): string | undefined {
   if (REASONS.has(message)) return message;
-  const own = message.slice(message.indexOf("_") + 1);
-  return PROVIDER_REASONS.has(own) ? `provider_${own}` : undefined;
+  // Only a plain name can stand before the code. Any other text is context that somebody added.
+  const name = message.indexOf("_"), own = message.slice(name + 1);
+  return /^[a-z0-9]+$/u.test(message.slice(0, Math.max(name, 0))) && PROVIDER_REASONS.has(own) ? `provider_${own}` : undefined;
 }
 
 /** The PostgreSQL driver reports these connection failures without a code. */
