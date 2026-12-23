@@ -27,6 +27,8 @@ store's own `owned/client/src`, so an existing store adds them itself;
 - In `main.tsx`, a product link loads the page from the host, which reads the
   stock at that moment.
 
-A page has the `availability` of the offers that it publishes: its own on a product
-page, and those of the listed products on the home and catalogue pages. The other
-offers in the page state keep only their price and link.
+Check your own code if it reads `availability` from `offersBySku`. An offer that
+the page does not publish now has no `availability` there, although the type
+`ProductOfferFacts` promises one. A product page publishes the offers of its own
+product, the home and catalogue pages those of the listed products, and the
+returns and terms pages none. The other offers keep their price and link.
