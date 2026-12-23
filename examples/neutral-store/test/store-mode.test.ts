@@ -6,13 +6,14 @@ import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, relative } from 'node:path';
-import { env as processEnv } from 'node:process';
+import { env as processEnv, pid } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import type { StoreConfig } from '../shared/config.ts';
 import { assertConfig } from '../shared/config.ts';
 import { configurations, selectConfiguration } from '../owned/store.config.ts';
 import { addFixtureBanner } from '../shared/fixture-banner.ts';
+import { resolveRoute } from '../shared/routes.ts';
 import { installationFinding } from '../shared/refusals.ts';
 import { createStoreEmailDelivery } from '../host/email-delivery.ts';
 import { childScope, childTestTimeoutMs } from './child-signal.ts';
@@ -285,7 +286,11 @@ test('a test store labels each page and closes it to search engines', { timeout:
   };
   const shop = await start('test_store'), demo = await start('demo');
   const label = /^<!doctype html><html lang="en"><head><title>Shop<\/title><\/head><body class="shop"><aside data-openlup-store-sign role="status"[^>]*>([^<]+)<\/aside>/u;
-  for (const [path, sign] of [['/', signs.en], ['/index.html', signs.en], ['/UPPER.HTML', signs.en], ['/no-such-page', signs.en], ['/pl', signs.pl]] as const) {
+  // A store can configure one language only, so the expected sign follows its own route table.
+  const { market } = selectConfiguration();
+  const pages = ['/', '/index.html', '/UPPER.HTML', '/no-such-page', '/pl'].map(path => [path, signs[resolveRoute(path, market).locale]] as const);
+  if (sourceTree) assert.deepEqual(pages.map(([, sign]) => sign), [signs.en, signs.en, signs.en, signs.en, signs.pl]);
+  for (const [path, sign] of pages) {
     const response = await shop.get(path), html = await response.text();
     assert.equal(label.exec(html)?.[1], sign, path);
     assert.equal(html.replace(/<aside data-openlup-store-sign[^>]*>[^<]+<\/aside>/u, ''), page, path);
@@ -361,7 +366,9 @@ test('demo tools refuse a test store by name before they start a container', { t
   ] as const) {
     const refused = await run(shop, ...args);
     assert.equal(refused.status, 2, refused.stderr);
-    assert.match(refused.stderr, /^store_mode_mismatch\nPath: .+\nObserved: .+`(?:supplements|coffee)`.+\nCause: .+\nFix: .+\nRecheck: .+\n$/u);
+    assert.match(refused.stderr, /^store_mode_mismatch\nPath: .+\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+\n$/u);
+    const named = /^Observed: .+?`([^`]+)`/mu.exec(refused.stderr)?.[1];
+    assert.ok(Object.hasOwn(configurations, String(named)), refused.stderr);
     assert.match(/^Fix: .+$/mu.exec(refused.stderr)![0], fix);
     assert.equal(refused.stdout.includes(secret) || refused.stderr.includes(secret), false);
     assert.equal(shop.io(), '');
@@ -376,7 +383,8 @@ test('up reports the refusal of the application and not the warning of an earlie
   const { app, env, stub } = application(t, 'demo');
   const { storeRefusal, storeGuidance } = await load('shared/refusals.ts');
   const { warnLegacyStore } = await load('host/demonstration-marker.ts');
-  const project = 'store-mode-proof', accepted = { formatVersion: 1, configuration: 'coffee', exitCode: 0, state: 'satisfied', packs: [], findings: [] };
+  // The project lock is shared by the whole machine, and two copies of this suite can run at once.
+  const project = `store-mode-proof-${pid}`, selected = selectConfiguration().id, accepted = { formatVersion: 1, configuration: selected, exitCode: 0, state: 'satisfied', packs: [], findings: [] };
   stub('docker', `#!${process.execPath}
     import { readFileSync } from 'node:fs';
     import { argv, env } from 'node:process';
@@ -403,7 +411,7 @@ test('up reports the refusal of the application and not the warning of an earlie
     [warning + failed, failed], [warning + 'unknown failure', 'starter_installation_failed'],
   ] as const) {
     writeFileSync(join(app, 'application-log'), log.trimEnd().split('\n').map((line: string) => `application-1  | ${line}\n`).join(''));
-    const up = await children.run('./lifecycle', ['up', '--configuration', 'coffee', '--json'], { cwd: app, env: { ...env, HOME: home } });
+    const up = await children.run('./lifecycle', ['up', '--configuration', selected, '--json'], { cwd: app, env: { ...env, HOME: home } });
     assert.equal(up.status, 2, up.stderr);
     const [found] = JSON.parse(up.stdout).findings;
     assert.equal(found.code, code, up.stdout);

@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import type { StoreConfig } from '../../examples/neutral-store/shared/config.ts';
+import { catalogInternalGtin } from '@openlup/platform/catalog';
 import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer,
   waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
 
@@ -116,9 +117,9 @@ async function refusedHost(id: string, database: string, code: string, cwd = app
   expect(await digest(database)).toBe(before);
   return result;
 }
-async function startHost(id: string, database: string, cwd = app) {
-  const port = await freePort(), base = `http://127.0.0.1:${port}`;
-  const child = spawn(process.execPath, hostArguments(id, database, port), { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+async function launchHost(id: string, database: string, cwd: string, extra: string[] = []) {
+  const port = await freePort();
+  const child = spawn(process.execPath, [...hostArguments(id, database, port), ...extra], { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
   children.push(child);
   let stdout = '', stderr = '';
   child.stdout.on('data', data => { stdout += String(data); });
@@ -128,6 +129,10 @@ async function startHost(id: string, database: string, cwd = app) {
     if (child.exitCode !== null) throw new Error('store_host_start_failed ' + stderr.slice(-1500));
     await new Promise(done => { setTimeout(done, 100); });
   }
+  return { port, base: `http://127.0.0.1:${port}`, output: () => ({ stdout, stderr }), stop: async () => { child.kill('SIGTERM'); await exited; } };
+}
+async function startHost(id: string, database: string, cwd = app) {
+  const { base, output, stop } = await launchHost(id, database, cwd);
   const texts = await Promise.all(['/', '/account', '/api/config', '/no-such-page'].map(async path => (await fetch(base + path)).text()));
   const config = await fetch(base + '/api/config');
   const response = await fetch(base + '/api/actions/offer.validate', { method: 'POST',
@@ -135,9 +140,8 @@ async function startHost(id: string, database: string, cwd = app) {
     body: JSON.stringify({ cart: { schemaVersion: 1, configuration: store.configurations[id].id, mode: 'one_time', cadenceDays: null,
       lines: [{ sku: store.configurations[id].offer.products[0].sku, quantity: 1 }] } }) });
   const quote = await response.text();
-  child.kill('SIGTERM');
-  await exited;
-  return { status: config.status, robots: config.headers.get('x-robots-tag'), quote: JSON.parse(quote) as { ok: boolean }, http: [...texts, quote].join('\n'), stdout, stderr };
+  await stop();
+  return { status: config.status, robots: config.headers.get('x-robots-tag'), quote: JSON.parse(quote) as { ok: boolean }, http: [...texts, quote].join('\n'), ...output() };
 }
 function noSecret(result: { stdout: string; stderr: string; http?: string }) {
   for (const secret of [urlSecret, keySecret, credential]) expect(result.stdout + result.stderr + (result.http ?? '')).not.toContain(secret);
@@ -441,6 +445,61 @@ it('a configuration of an earlier release keeps working with one warning for eac
     JSON.parse(renewal.stdout);
   }
 }, 420_000);
+
+// Runs before the next test adds paid orders without a provider record, because a price change checks recent paid orders.
+it('catalogue apply publishes a product in a test store', async () => {
+  const actor = randomUUID(), email = 'operator@example.test';
+  await owner.neutral_store!.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)", [actor, email]);
+  await owner.neutral_store!.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+    VALUES($1,'admin','active','legacy',now())`, [actor]);
+  const { starterCatalogue } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/editor-catalogue.ts')).href) as typeof import('../../examples/neutral-store/host/editor-catalogue.ts');
+  const { version } = starterCatalogue().current!;
+  const grams = (unscaled: string) => ({ dimension: 'mass', unit: 'openlup:g', unscaled, scale: 0 });
+  const product = { draftId: randomUUID(), basePrices: { 'FIELD-NOTEBOOK': 1900 },
+    product: { namespace: 'starter', type: { key: 'starter:item', version }, slug: 'field-notebook', name: 'Field notebook', presentation: { title: 'Field notebook' },
+      skus: [{ code: 'FIELD-NOTEBOOK', title: 'Notebook', options: {}, netContent: grams('100'), grossMass: grams('120'),
+        identifiers: [{ scheme: 'gs1:gtin', issuer: 'starter:internal', value: catalogInternalGtin(204), packagingLevel: 'unit' }],
+        sell: { oneTime: true, subscription: false }, logisticsRef: 'starter:fulfilment/notebook' }] } };
+  const cwd = variant('catalogue', 'owned/catalogue.ts', text => `${text}\nexport const catalogueProduct = ${JSON.stringify(product)};\n`);
+  // The host reads the rules build that the installer wrote.
+  cpSync(join(app, '.context/catalogue-builds'), join(cwd, '.context/catalogue-builds'), { recursive: true });
+  // The command reads its answers from a terminal. Pipes stand in for it here; nothing else is replaced.
+  const terminal = join(scratch, 'terminal.mjs');
+  writeFileSync(terminal, "for (const stream of [process.stdin, process.stderr]) Object.defineProperty(stream, 'isTTY', { value: true });");
+  const mailbox = join(cwd, '.context/captured-messages/identity.jsonl');
+  const host = await launchHost('shop-a', 'neutral_store', cwd,
+    ['--catalogue-publication-password-file', join(app, '.context/catalogue-builds/.publication-password')]);
+  const apply = async (id: string) => {
+    const child = spawn(process.execPath, ['--import', terminal, 'lifecycle.mjs', 'catalogue', 'apply', '--configuration', id, '--json'],
+      { cwd, env: { ...processEnvironment, OPENLUP_STARTER_PORT: String(host.port) } });
+    children.push(child);
+    let stdout = '', stderr = '', read = 0;
+    child.stdout.on('data', data => { stdout += String(data); });
+    child.stderr.on('data', data => {
+      stderr += String(data);
+      for (const [prompt] of stderr.slice(read).matchAll(/Email for .+?: |Operator token \(hidden\): |Type approve: /gu)) {
+        read = stderr.indexOf(prompt, read) + prompt.length;
+        const mail = () => JSON.parse(readFileSync(mailbox, 'utf8').trim().split('\n').at(-1)!) as { token: string };
+        // The command starts to listen right after it prints the hidden prompt.
+        setTimeout(() => child.stdin.write((prompt.startsWith('Email') ? email : prompt.startsWith('Operator') ? mail().token : 'approve') + '\n'), 500);
+      }
+    });
+    const timer = setTimeout(() => child.kill('SIGKILL'), 90_000);
+    const [code] = await once(child, 'close') as [number | null];
+    clearTimeout(timer);
+    return { code, stderr, report: JSON.parse(stdout) as { state: string; receipts: { stage: string; outcome: string }[]; findings: { code: string }[] } };
+  };
+  try {
+    const foreign = await apply('shop-b');
+    expect(foreign).toMatchObject({ code: 2, report: { findings: [{ code: 'starter_seed_demonstration_database_required' }] } });
+    const applied = await apply('shop-a');
+    expect(applied.code, applied.stderr + JSON.stringify(applied.report)).toBe(0);
+    expect(applied.report).toMatchObject({ state: 'satisfied', findings: [] });
+    expect(applied.report.receipts.map(({ stage }) => stage)).toEqual(expect.arrayContaining(['release.publish', 'price.apply', 'activation.publish']));
+    expect((await owner.neutral_store!.query("SELECT status FROM public.catalog_skus WHERE sku='FIELD-NOTEBOOK'")).rows).toEqual([{ status: 'active' }]);
+    expect(await readMarker('neutral_store')).toBe(shopMarker);
+  } finally { await host.stop(); }
+}, 240_000);
 
 it('an explicit mode refuses every ready-made payment adapter before mail or a provider call', async () => {
   const { market } = store.configurations['shop-a'];

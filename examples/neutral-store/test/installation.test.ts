@@ -88,10 +88,10 @@ test('container demo startup privately creates a key once, reuses it, and refuse
       assert.equal(explicit.code, 2);
       assert.match(explicit.output, /^store_marker_missing\n/u);
       await assert.rejects(readFile(path), { code: 'ENOENT' });
-      const ownedConfig = resolve(directory, 'owned/store.config.ts'), shipped = await readFile(ownedConfig, 'utf8');
-      const earlier = shipped.replaceAll(/^\s*mode: 'demo',\n/gmu, '').replaceAll('legal: {', 'legal: { demoOnly: true,');
-      assert.notEqual(earlier, shipped);
-      await writeFile(ownedConfig, earlier);
+      const ownedConfig = resolve(directory, 'owned/store.config.ts');
+      await writeFile(ownedConfig, await readFile(ownedConfig, 'utf8') + `
+for (const config of Object.values(configurations)) { delete config.mode; config.legal.demoOnly = true; }
+`);
     }
     const first = await start(demonstrationMarker);
     assert.equal(first.code, 0);

@@ -1564,7 +1564,7 @@ test('the starter host checks the static root and reads a private database URL f
     `);
     writeFileSync(join(app, 'host/native-composition.ts'), `
       import assert from 'node:assert/strict';
-      export async function assertNoMountedPayment() {}
+      export async function assertNoMountedPayment() { process.stdout.write('payment mount checked\\n'); }
       export function composeNativeBindings(connectionString) {
         assert.equal(connectionString, 'postgresql://starter_runtime@database/proof');
         process.exit(0);
@@ -1573,6 +1573,7 @@ test('the starter host checks the static root and reads a private database URL f
     const accepted = await start('--static-root', './client-build', '--database-url-file', 'runtime-url');
     assert.equal(accepted.status, 0, accepted.stderr);
     assert.match(accepted.stdout, /^marker checked$/mu);
+    assert.match(accepted.stdout, /^payment mount checked$/mu);
   } finally { rmSync(app, { recursive: true, force: true }); }
 });
 
