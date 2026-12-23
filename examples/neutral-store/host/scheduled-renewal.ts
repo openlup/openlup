@@ -34,7 +34,7 @@ import {
 } from './native-composition.ts';
 import { composePortablePaymentRail } from './portable-rail-composition.ts';
 import { referenceCardProvider, createUsRenewalDynamicTaxPort, createUsTaxLifecycleBridge, matchesMixedPaymentScope, mixedPaymentScope, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
-import { createTaxPosting } from './tax-transactions.ts';
+import { postPendingSales } from './tax-transactions.ts';
 import { renewalPolicy } from '../owned/renewal-policy.ts';
 
 /** Structural contract satisfied by composePortablePaymentRail and direct provider bindings. */
@@ -98,6 +98,7 @@ export async function runScheduledRenewal(
   assertRenewalConfig(config.renewal, config.market.locales);
   const pool = new pg.Pool({ connectionString, max: 4 });
   const receipts = createPostgresTransactionalDeliveryStore({ connectionString });
+  let postTaxAfterFailure: (() => Promise<unknown>) | undefined;
   try {
     const role = (await pool.query(`SELECT session_user AS login,current_user AS role,rolsuper,rolbypassrls
       FROM pg_roles WHERE rolname=current_user`)).rows[0];
@@ -105,6 +106,20 @@ export async function runScheduledRenewal(
       || role.rolsuper !== false || role.rolbypassrls !== false) throw new Error('starter_runtime_connection_required');
     const now = options.now ?? (() => new Date().toISOString());
     const publicOrigin = options.publicOrigin ?? config.publicOrigin;
+    const composeTax = async () => {
+      const slot = (await (await import('./store-operations.ts')).loadStoreMount()).providerBindings;
+      const ownedTaxAdapter = !options.dynamicTax && !options.taxLifecycle && config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive
+        ? (slot?.taxAdapter as Awaited<ReturnType<typeof loadOwnedTaxQuoteAdapter>>)
+          ?? await loadOwnedTaxQuoteAdapter()
+        : undefined;
+      return { slot, effectiveTaxLifecycle: options.taxLifecycle
+        ?? (ownedTaxAdapter ? createUsTaxLifecycleBridge({ config, adapter: ownedTaxAdapter }) : undefined) };
+    };
+    let tax: ReturnType<typeof composeTax> | undefined;
+    // Paid sales that are not posted yet need no renewal switch. Without such a sale the store's mount stays unloaded.
+    const postTax = async () => config.purchase.taxBasis === 'tax_exclusive'
+      ? postPendingSales(pool, async () => (await (tax ??= composeTax())).effectiveTaxLifecycle) : undefined;
+    postTaxAfterFailure = postTax;
     const delivery = await scheduledEmail(receipts, options.email);
     const dispatch = await createPaidMailHost({
       delivery,
@@ -115,23 +130,14 @@ export async function runScheduledRenewal(
     }).run();
     const paidMail = options.diagnostics ? { ...dispatch, emailMode: delivery.mode,
       ...(delivery.issue ? { emailIssue: delivery.issue } : {}) } : dispatch;
-    // Without tax and renewals there is nothing to load, so a mount that needs the web host's settings stays out of this run.
-    const loadSlot = async () => (await (await import('./store-operations.ts')).loadStoreMount()).providerBindings;
-    const slot = config.renewal.enabled || config.purchase.taxBasis === 'tax_exclusive' ? await loadSlot() : undefined;
-    const ownedTaxAdapter = !options.dynamicTax && !options.taxLifecycle && config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive
-      ? (slot?.taxAdapter as Awaited<ReturnType<typeof loadOwnedTaxQuoteAdapter>>)
-        ?? await loadOwnedTaxQuoteAdapter()
-      : undefined;
-    const effectiveTaxLifecycle = options.taxLifecycle
-      ?? (ownedTaxAdapter ? createUsTaxLifecycleBridge({ config, adapter: ownedTaxAdapter }) : undefined);
-    // Paid sales that are not posted yet need no renewal switch.
-    const postTax = async () => effectiveTaxLifecycle && config.purchase.taxBasis === 'tax_exclusive'
-      ? createTaxPosting({ pool, taxLifecycle: effectiveTaxLifecycle, includeSubscriptions: true }).postUnposted()
-      : undefined;
-    if (!config.renewal.enabled) return {
-      kind: 'refused' as const, code: 'disabled', paidMail, taxPosting: await postTax(),
-      ...(options.diagnostics ? { diagnostics: { state: 'disabled' as const } } : {}),
-    };
+    if (!config.renewal.enabled) {
+      postTaxAfterFailure = undefined;
+      return {
+        kind: 'refused' as const, code: 'disabled', paidMail, taxPosting: await postTax(),
+        ...(options.diagnostics ? { diagnostics: { state: 'disabled' as const } } : {}),
+      };
+    }
+    const { slot, effectiveTaxLifecycle } = await (tax ??= composeTax());
     const withSession = async <T>(work: (db: pg.PoolClient) => Promise<T>): Promise<T> => {
       const db = await pool.connect(); try { return await work(db); } finally { db.release(); }
     };
@@ -368,13 +374,9 @@ export async function runScheduledRenewal(
         },
       },
     });
-    // This run can settle renewals by readback, so sales post after it, also when it fails.
-    const result = await binding.services.run().catch(async (error: unknown) => {
-      // The failure discards this run's result, so report the sales on their own.
-      const taxPosting = await postTax().catch(() => undefined);
-      if (taxPosting) console.error(JSON.stringify({ taxPosting }));
-      throw error;
-    });
+    // This run can settle renewals by readback, so sales post after it.
+    const result = await binding.services.run();
+    postTaxAfterFailure = undefined;
     const taxPosting = await postTax();
     if (!options.diagnostics) return { ...result, paidMail, taxPosting };
     if (result === null) return { paidMail, taxPosting, diagnostics: { state: 'busy' as const } };
@@ -385,6 +387,11 @@ export async function runScheduledRenewal(
       ? { ...retry, nextStep: retryNextStep[retry.reason] }
       : retry);
     return { ...result, retries, paidMail, taxPosting, diagnostics: { state, ...counts } };
+  } catch (error) {
+    // No failure of mail or renewals holds a paid sale back. It discards this run's result, so report the sales on their own.
+    const taxPosting = await postTaxAfterFailure?.().catch(() => undefined);
+    if (taxPosting) console.error(JSON.stringify({ taxPosting }));
+    throw error;
   } finally {
     await Promise.all([receipts.close(), pool.end()]);
   }

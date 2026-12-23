@@ -643,11 +643,11 @@ async function unpostedSales(db: PgQueryExecutor, orderId: string | null) {
 const refusedCommit = 'tax_transaction_commit_failed:';
 /** Refusals. The other failures leave open whether the tax provider holds the sale. */
 const notTaken = new Set(['payment_truth_event_not_found', 'tax_transaction_accepted_quote_missing',
-  'tax_transaction_capture_time_invalid', 'tax_transaction_posting_not_due',
+  'tax_transaction_capture_time_invalid',
   ...['tax_invalid_input', 'tax_scope_mismatch', 'tax_class_missing', 'tax_rule_missing', 'tax_coverage_undeclared',
     'tax_coverage_inconsistent', 'tax_breakdown_incomplete', 'tax_amount_out_of_range', 'tax_calculation_unusable', 'tax_calculation_expired',
     'tax_calculation_closed', 'tax_close_not_eligible', 'tax_operation_unsupported', 'tax_reversal_unsubstantiated'].map(code => refusedCommit + code)]);
-const uncertain = new Set(['tax_posting_in_progress', ...['tax_reference_conflict',
+const uncertain = new Set(['tax_posting_in_progress', 'tax_transaction_posting_not_due', ...['tax_reference_conflict',
   'tax_coverage_evidence_unavailable', 'tax_fiscal_validity_unavailable', 'tax_adapter_unavailable'].map(code => refusedCommit + code)]);
 
 /** Adapter exceptions can carry provider text, so only a known code leaves this module. */
@@ -692,8 +692,8 @@ export function createTaxPosting({ pool, taxLifecycle, includeSubscriptions }: {
 
   return {
     /** Post the sale of one settled payment now. The paid order keeps a refused sale, and the worker posts it later.
-     * After a lost reply the provider can hold the sale. An outage cannot rule that out for an earlier attempt either.
-     * Both throw, so the payment event is delivered again. */
+     * After a lost reply the provider can hold the sale. An outage, or a clock behind the capture, cannot rule that out for an earlier attempt.
+     * All of them throw, so the payment event is delivered again. */
     async postPaidOrder(paymentIntentId: string): Promise<void> {
       const { rows } = await pool.query('SELECT order_id FROM public.commerce_settlement_intents WHERE id=$1::uuid', [paymentIntentId]);
       const orderId: unknown = rows[0]?.order_id;
@@ -722,6 +722,15 @@ export function createTaxPosting({ pool, taxLifecycle, includeSubscriptions }: {
       return withOrder(input.orderId, 10_000, (_db, processor) => processor.onPaymentRefunded(input));
     },
   };
+}
+
+/** One worker pass that composes the tax adapter only for a pending sale, and lists such a sale when the adapter is missing. */
+export async function postPendingSales(pool: Pool, composeTax: () => Promise<UsTaxLifecycleBridge | undefined>) {
+  const sales = await unpostedSales(pool, null);
+  if (!sales.length) return { posted: 0, unposted: [] };
+  const taxLifecycle = await composeTax().catch(() => undefined);
+  if (!taxLifecycle) return { posted: 0, unposted: sales.map(({ id }) => ({ orderRef: id, reason: 'tax_adapter_unavailable' })) };
+  return createTaxPosting({ pool, taxLifecycle, includeSubscriptions: true }).postUnposted();
 }
 
 /** Wrap a payment rail's webhook control port so verified full refunds drive the tax reversal. Sales post after activation. */

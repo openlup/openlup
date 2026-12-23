@@ -2768,6 +2768,14 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     }
     expect(await state(shared.orderId)).toMatchObject({ ...started, tax: 'committed' });
 
+    // A clock behind the capture proves nothing about the sale, so the event comes again.
+    const early = await start();
+    expect(await deliver(early.charge, 'evt_early', new Date(Date.now() + 8_000).toISOString())).toBe(503);
+    expect(await state(early.orderId)).toMatchObject({ ...started, tax: 'pending' });
+    await new Promise(resolve => setTimeout(resolve, 8_500));
+    expect(await deliver(early.charge, 'evt_early_again')).toBe(200);
+    expect(await state(early.orderId)).toMatchObject({ ...started, tax: 'committed' });
+
     const lost = await start();
     before = commits();
     tax('lost');
@@ -2884,30 +2892,35 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     expect(await nextCycle()).toBeGreaterThan(Date.now());
     expect(worker().taxPosting).toEqual({ posted: 0, unposted: [refusal(byReadback)] });
     tax('');
-    // A failed renewal run still names the unposted sale.
-    const policy = join(app, 'owned/renewal-policy.ts'), policySource = readFileSync(policy, 'utf8');
-    writeFileSync(policy, "export const renewalPolicy = async () => { throw new Error('fixture_policy_fault'); };\n");
+    // A failed run still names the unposted sale, whether the renewals or their setup fail.
     tax('refuse');
-    try {
-      const failed = spawnSync(process.execPath, ['lifecycle.mjs', 'renewal', '--configuration', 'us-owned', '--database-url', runtimeUrl],
-        { cwd: app, encoding: 'utf8', env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' } });
-      expect(failed.status).not.toBe(0);
-      expect(failed.stderr).toContain(JSON.stringify({ taxPosting: { posted: 0, unposted: [refusal(byReadback)] } }));
-    } finally { writeFileSync(policy, policySource); }
+    for (const [file, fault] of [['owned/renewal-policy.ts', "export const renewalPolicy = async () => { throw new Error('fixture_policy_fault'); };\n"],
+      ['owned/payment-rail.ts', "throw new Error('fixture_rail_fault');\n"]] as const) {
+      const path = join(app, file), source = readFileSync(path, 'utf8');
+      writeFileSync(path, fault);
+      try {
+        const failed = spawnSync(process.execPath, ['lifecycle.mjs', 'renewal', '--configuration', 'us-owned', '--database-url', runtimeUrl],
+          { cwd: app, encoding: 'utf8', env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' } });
+        expect(failed.status).not.toBe(0);
+        expect(failed.stderr).toContain(JSON.stringify({ taxPosting: { posted: 0, unposted: [refusal(byReadback)] } }));
+      } finally { writeFileSync(path, source); }
+    }
     tax('');
     // Turning renewals off must not strand a sale that is already paid.
     const disabled = await direct({ renewal: false });
     expect(disabled).toMatchObject({ code: 'disabled', taxPosting: { posted: 1, unposted: [] } });
     expect(await state(byReadback)).toMatchObject({ ...renewed, tax: 'committed' });
-    // A store without tax and renewals never loads its mount here, so a mount that needs the web host's settings cannot fail the run.
+    // Without a pending sale or renewals the run never loads the mount, so a mount that needs the web host's settings cannot fail it.
     const mount = join(app, 'owned/host-mount.ts'), mountSource = readFileSync(mount, 'utf8');
     writeFileSync(mount, "throw new Error('fixture_mount_fault');\n");
     try {
-      const inclusive = { ...config, renewal: { ...config.renewal, enabled: false }, purchase: { ...config.purchase, taxBasis: 'tax_inclusive' } };
-      const plain = spawnSync(process.execPath, ['--input-type=module', '-e', `const { runScheduledRenewal } = await import('./host/scheduled-renewal.ts');
-        console.log((await runScheduledRenewal(${JSON.stringify(runtimeUrl)}, ${JSON.stringify(inclusive)})).code);`],
-      { cwd: app, encoding: 'utf8', env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' } });
-      expect(plain.stdout.trim(), plain.stderr).toBe('disabled');
+      for (const taxBasis of ['tax_inclusive', 'tax_exclusive'] as const) {
+        const stopped = { ...config, renewal: { ...config.renewal, enabled: false }, purchase: { ...config.purchase, taxBasis } };
+        const plain = spawnSync(process.execPath, ['--input-type=module', '-e', `const { runScheduledRenewal } = await import('./host/scheduled-renewal.ts');
+          console.log((await runScheduledRenewal(${JSON.stringify(runtimeUrl)}, ${JSON.stringify(stopped)})).code);`],
+        { cwd: app, encoding: 'utf8', env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' } });
+        expect(plain.stdout.trim(), plain.stderr).toBe('disabled');
+      }
     } finally { writeFileSync(mount, mountSource); }
   }, 240_000);
 });
