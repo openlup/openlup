@@ -2905,7 +2905,7 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     try {
       const inclusive = { ...config, renewal: { ...config.renewal, enabled: false }, purchase: { ...config.purchase, taxBasis: 'tax_inclusive' } };
       const plain = spawnSync(process.execPath, ['--input-type=module', '-e', `const { runScheduledRenewal } = await import('./host/scheduled-renewal.ts');
-        console.log((await runScheduledRenewal(process.argv[1], JSON.parse(process.argv[2]))).code);`, runtimeUrl, JSON.stringify(inclusive)],
+        console.log((await runScheduledRenewal(${JSON.stringify(runtimeUrl)}, ${JSON.stringify(inclusive)})).code);`],
       { cwd: app, encoding: 'utf8', env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' } });
       expect(plain.stdout.trim(), plain.stderr).toBe('disabled');
     } finally { writeFileSync(mount, mountSource); }
