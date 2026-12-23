@@ -245,7 +245,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
       case 'link': links.replaceChildren(paymentLink()); break;
       case 'answer': links.replaceChildren(lines(content.lines, false)); break;
       case 'redirect': links.replaceChildren(lines({ order: content.order }, false),
-        el('a', { href: content.destination }, context.t('recoveryPay'))); break;
+        el('a', { href: content.destination, rel: 'external' }, context.t('recoveryPay'))); break;
       case 'card': card = mountCardView(context, links, content.card); break;
     }
   }

@@ -119,8 +119,8 @@ function legacyReviewEvidence(snapshot: QuoteSnapshot) {
 }
 
 type BuyerHandoff = { kind: 'client-confirmed'; clientSecret: string; attemptRef: string } | { kind: 'redirect'; url: string; attemptRef: string };
-/** `live`: the attempt can still take the buyer's payment, or its result has not arrived yet. */
-interface OpenPayment { attemptRef: string; live: boolean; handoff?: BuyerHandoff }
+/** `refused`: the signed decline is stored, and the provider now confirms it and names no other try. */
+interface OpenPayment { attemptRef: string; refused?: true; handoff?: BuyerHandoff }
 
 /** The provider's next payment step as the buyer's page may receive it. A provider address passes only over `https:` and
  * without user info. It is never stored, and a refused one is never logged. */
@@ -192,7 +192,7 @@ async function readOpenPayment(
     const { rows: [state] } = await db.query<{ review: boolean }>(
       'SELECT public.payment_provider_capture_requires_review($1::uuid) AS review', [intentId]);
     if (state?.review !== false) return undefined;
-    open = { attemptRef: priorAttempt.paymentAttempt.id, live: !declined };
+    open = { attemptRef: priorAttempt.paymentAttempt.id };
     const { capabilities, readbackPort } = paymentRail.adapter, { providerAttemptId } = priorAttempt.paymentAttempt;
     // Without the provider's payment id, or a way to read it, only the signed result can tell what became of this attempt.
     if (!providerAttemptId || capabilities.readback !== 'supported' || !readbackPort) return open;
@@ -213,6 +213,7 @@ async function readOpenPayment(
     ) {
       const handoff = buyerHandoff(observed.handoff, open.attemptRef);
       if (handoff) open.handoff = handoff;
+      else if (declined && observed.kind === 'failed' && !observed.handoff) open.refused = true;
     }
     return open;
   } catch {
@@ -769,8 +770,8 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
             ...(quote.mode === 'subscription' ? { saveForFutureUse: true } : {}),
             methodSelection: { family },
           }, { expireUnsentOrder: true });
-          // The rail has already expired this order and freed its stock.
-          if (execution.dispatch.kind === 'notDispatched') return refused('starter_purchase_unavailable');
+          // The rail has already expired this order and freed its stock. This answer lets the page offer a new purchase.
+          if (execution.dispatch.kind === 'notDispatched') return refused('starter_checkout_not_payable');
           paymentHandoff = buyerHandoff(execution.handoff, attempt.paymentAttemptId);
         } else {
           paymentHandoff = await readActiveCardHandoff(
@@ -949,7 +950,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       order.currency_code, undefined, channelKey);
     if (open?.handoff?.kind === 'redirect') return { paymentHandoff: open.handoff };
     if (!open) return {};
-    return open.live ? { paymentPending: { attemptRef: open.attemptRef } } : { paymentDeclined: true as const };
+    return open.refused ? { paymentDeclined: true as const } : { paymentPending: { attemptRef: open.attemptRef } };
   }
   actions['checkout.read'] = async (payload, context) => {
     if (!only(payload, ['orderRef', 'token'])) return refused('starter_input_invalid');

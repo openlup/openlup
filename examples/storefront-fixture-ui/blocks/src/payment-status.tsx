@@ -412,7 +412,7 @@ export function PaymentState({ flow, payment, locale, currency }: {
       // The provider's address is the buyer's continuation; a sandbox payment, where the host admits one, follows it.
       if (payment.view === 'redirect') return <>
         <OrderTotal order={payment.order} currency={currency} locale={locale} shown={hasPayable} />
-        {safeDestination && <a className="button-link" {...{ [attribute.action]: action.continue_payment }} href={safeDestination}>Continue payment</a>}
+        {safeDestination && <a className="button-link" rel="external" {...{ [attribute.action]: action.continue_payment }} href={safeDestination}>Continue payment</a>}
         {actions(payment.actions)}
       </>;
       if (payment.view === 'recreate') return <>

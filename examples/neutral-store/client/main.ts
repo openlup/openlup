@@ -155,7 +155,7 @@ async function start(): Promise<void> {
   document.addEventListener('click', event => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const target = event.target instanceof Element ? event.target.closest('a') : null;
-    if (!target || target.target || target.hasAttribute('download')) return;
+    if (!target || target.target || target.hasAttribute('download') || target.relList.contains('external')) return;
     const url = new URL(target.href, location.href);
     if (url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
     if (url.pathname === location.pathname && url.search === location.search && url.hash) return;

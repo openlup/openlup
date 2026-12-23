@@ -166,7 +166,7 @@ describe('a provider with its own payment page', () => {
     try {
       const email = `buyer-${randomUUID()}@example.test`, key = randomUUID();
       provider.state.customerCallFails = true;
-      expect(await buy(store, 'subscription', email, undefined, key)).toMatchObject({ ok: false, code: 'starter_purchase_unavailable' });
+      expect(await buy(store, 'subscription', email, undefined, key)).toMatchObject({ ok: false, code: 'starter_checkout_not_payable' });
       const id = await orderOf(email);
       expect(await facts(id)).toMatchObject({ status: 'expired', attempts: ['expired'], holds: ['released'], subscriptions: null });
       // Nobody declined this payment, so the buyer gets no mail about a decline.
@@ -215,6 +215,13 @@ describe('a provider with its own payment page', () => {
       const declined = (await store.act('checkout.read', { orderRef, token })).value;
       expect(declined).toMatchObject({ status: 'pending_payment', paymentDeclined: true });
       expect(declined).not.toHaveProperty('paymentPending');
+      // The buyer paid on the retry page: until the signed result arrives the payment is awaited, not refused.
+      const paid = provider.settle(paymentOf(paymentHandoff.url));
+      const awaited = (await store.act('checkout.read', { orderRef, token })).value;
+      expect(awaited).toMatchObject({ status: 'pending_payment', paymentPending: { attemptRef: paymentHandoff.attemptRef } });
+      expect(awaited).not.toHaveProperty('paymentDeclined');
+      expect(await store.webhook(paid)).toBe(200);
+      expect((await store.act('checkout.read', { orderRef, token })).value).toMatchObject({ status: 'paid' });
     } finally { await store.close(); }
   }, 60_000);
 

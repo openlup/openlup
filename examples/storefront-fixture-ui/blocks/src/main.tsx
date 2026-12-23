@@ -175,7 +175,7 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
   document.addEventListener('click', event => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const target = event.target instanceof Element ? event.target.closest('a') : null;
-    if (!target || target.target || target.hasAttribute('download')) return;
+    if (!target || target.target || target.hasAttribute('download') || target.relList.contains('external')) return;
     const url = new URL(target.href, location.href);
     if (url.origin !== location.origin || !owned(cleanPath(url.pathname))) return;
     if (url.pathname === location.pathname && url.search === location.search && url.hash) return;

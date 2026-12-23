@@ -140,8 +140,11 @@ An adapter with a redirect also needs `readback`: the store does not keep the
 address and reads it again for a buyer who comes back. Without it the starter
 offers no purchase.
 
+Return the redirect from `execute`. If the provider's page is ready only later, the
+buyer finds its link on the payment status page.
+
 The signed event must name the payment id that `execute` returned, the store's
-`intentRef`, `capturedAmountBasis` and the provider's time. The starter does not
+`intentRef` and the provider's time, and for a capture also `capturedAmountBasis`. The starter does not
 support a provider that names a different payment id after the buyer paid.
 `readPayment` must return the `identity` it was asked for; the starter does not
 link a page read for another payment.

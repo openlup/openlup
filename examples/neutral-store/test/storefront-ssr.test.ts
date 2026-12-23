@@ -428,7 +428,7 @@ test('React CheckoutView SSR respects catalogueUnavailable, refusal rendering, a
         panel: { shown: false, focus: 0, status: { kind: 'none' } },
         links: { hidden: false, content: { kind: 'redirect', destination: 'https://pay.example.test/one', order: {} } } },
     } }));
-    assert.match(providerPage, /<a[^>]*href="https:\/\/pay\.example\.test\/one"[^>]*data-openlup-action="continue_payment"/u);
+    assert.match(providerPage, /<a[^>]*rel="external"[^>]*href="https:\/\/pay\.example\.test\/one"[^>]*data-openlup-action="continue_payment"/u);
     const escapedHeading = selectionEntryCopy.refusalHeading[locale].replaceAll("'", "(?:&#x27;|')");
     const unavailableHtml = renderToString(createElement(CheckoutView, {
       config: cfg, products: [], locale, sandboxPayments: false, catalogueUnavailable: true,

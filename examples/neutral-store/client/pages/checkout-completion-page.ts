@@ -176,7 +176,7 @@ export function completionPage(context: PageContext): HTMLElement {
       case storefrontAnchor.state.awaiting_payment:
         if (payment.view === 'redirect') {
           // The provider's address is the buyer's continuation; a sandbox payment, where the host admits one, follows it.
-          state.replaceChildren(...(payment.destination ? [el('a', { href: payment.destination,
+          state.replaceChildren(...(payment.destination ? [el('a', { href: payment.destination, rel: 'external',
             [storefrontAnchor.attribute.action]: storefrontAnchor.action.continue_payment }, context.t('recoveryPay'))] : []),
           ...actionNodes(payment.actions));
           return;

@@ -1225,7 +1225,8 @@ for (const locale of store.market.locales) {
     const address = 'https://pay.example.test/one';
     const unpaid = { orderRef, status: 'pending_payment', total };
     const linked = await open({ orderRef }, { 'checkout.read': { ...unpaid, paymentHandoff: { kind: 'redirect', url: address, attemptRef } } });
-    assert.deepEqual(linked.all().filter(node => node.tagName === 'A' && node.getAttribute('href') === address).map(node => node.textContent), [copy[locale].recoveryPay]);
+    assert.deepEqual(linked.all().filter(node => node.tagName === 'A' && node.getAttribute('href') === address).map(node => [node.textContent, node.getAttribute('rel')]),
+      [[copy[locale].recoveryPay, 'external']], 'the page navigation leaves a provider page on the store\'s own domain alone');
     const awaited = await open({ orderRef }, { 'checkout.read': { ...unpaid, paymentPending: { attemptRef } } });
     assert.ok(awaited.textContent.includes(pl ? 'Oczekuje na wynik płatności' : 'Waiting for the payment outcome'), awaited.textContent);
     assert.ok(!awaited.all().some(node => node.getAttribute('href') === address), 'a payment the buyer finished is not linked again');
