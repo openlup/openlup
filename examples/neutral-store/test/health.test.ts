@@ -85,6 +85,8 @@ test('the health path answers without a sign-in and says nothing else', async t 
     return [response.status, await response.text()];
   };
   assert.deepEqual(await answer(async () => true), [200, '{"ok":true}']);
+  assert.deepEqual(await answer(async () => true, { method: 'HEAD' }), [200, '']);
+  assert.deepEqual(await answer(async () => false, { method: 'HEAD' }), [503, '']);
   assert.deepEqual(await answer(async () => false), [503, '{"ok":false}']);
   assert.deepEqual(await answer(), [503, '{"ok":false}'], 'a host without a database');
   assert.equal((await answer(async () => true, { method: 'POST' }))[0], 405);

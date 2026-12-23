@@ -171,7 +171,24 @@ for (const mode of fixtureProject || externalTarget ? [] : ['one_time', 'subscri
   test(`storefront proof price parity ${mode}`, async ({ baseURL, playwright }, info) => {
     test.skip(info.project.name !== proof.configuration, `the storefront proof runs only in ${proof.configuration}`);
     const config = configurations[proof.configuration]!;
-    test.skip(!sellsMode(config, mode), `${proof.configuration} sells no ${mode} purchases`);
+    if (!sellsMode(config, mode)) {
+      // Both hosts refuse the mode that the store does not sell, for the same reason.
+      const host = await startFixtureHost(root, config.id);
+      const [fixture, native] = [await playwright.request.newContext(), await playwright.request.newContext()];
+      try {
+        const browse = fixtureStateList().find(state => state.id === 'browse.default')!;
+        expect((await fixture.get(host.origin + browse.address, { maxRedirects: 0 })).status()).toBe(303);
+        const cart = { schemaVersion: 1, configuration: config.id, mode, cadenceDays: mode === 'subscription' ? config.offer.defaultCadenceDays : null,
+          lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] };
+        const refuse = async (client: APIRequestContext, origin: string) => (await client.post(origin + actionPath('offer.validate'), {
+          data: { cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY }, headers: { origin, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() },
+        })).json();
+        const refused = await refuse(native, baseURL!);
+        expect(refused).toMatchObject({ ok: false, code: expect.any(String) });
+        expect(await refuse(fixture, host.origin)).toEqual(refused);
+      } finally { await Promise.all([fixture.dispose(), native.dispose(), host.close()]); }
+      return;
+    }
     test.skip(config.purchase.taxBasis === 'tax_exclusive', 'needs_provider: exclusive fixture tax is fictional and has no native destination-tax parity');
     const entry = proof.proofFile.routes?.selectionEntry?.[mode];
     expect(entry, `Set routes.selectionEntry.${mode} in the store proof file`).toBeDefined();
@@ -272,7 +289,9 @@ if (!fixtureProject && !externalTarget) test('storefront proof replays a histori
   const accepted = mode === 'subscription' && quoteAcceptance ? { quoteAcceptance } : {};
   for (const [body, code] of [[historical, 'starter_expected_total_required'],
     [{ ...historical, expectedTotal: null }, 'starter_expected_total_required'],
-    [{ ...historical, expectedTotal: { ...expectedTotal, amountMinor: expectedTotal.amountMinor + 1 } }, 'starter_quote_price_changed']] as const) {
+    [{ ...historical, expectedTotal: { ...expectedTotal, amountMinor: expectedTotal.amountMinor + 1 } },
+      // A signed offer carries its own total, so the host refuses the changed one while it checks the signature.
+      quoteAcceptance && !String(quoteAcceptance).startsWith('us-order-v1.') ? 'starter_quote_refresh_required' : 'starter_quote_price_changed']] as const) {
     expect(await post('checkout.create', { ...body, ...accepted })).toEqual({ status: 409, answer: { ok: false, code } });
   }
   const key = randomUUID();

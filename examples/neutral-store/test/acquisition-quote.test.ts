@@ -867,6 +867,7 @@ test('native bundle acceptance binds the revision and the physical allocations a
   owned.quote.acquisition.enabled = false;
   assertConfig(owned);
   let revision = '1', stock = 4;
+  const stockTimes: string[] = [];
   const bundleId = '00000000-0000-4000-8000-000000000006';
   const physical = owned.offer.products[0]!.physical.primaryUnitIdentifier!;
   const { db, reprice } = freshQuoteFixture((sql, values) => {
@@ -882,6 +883,7 @@ test('native bundle acceptance binds the revision and the physical allocations a
       reference_price_count: 1, reference_unit_price_minor: 3900, identifiers: [{ issuer: physical.issuer,
         kind: 'gtin', normalizedValue: physical.value, packKind: 'unit', packQuantity: 1, isPrimary: true }],
     }] };
+    if (sql.includes('inventory_new_purchase_stock_read')) stockTimes.push(String(values[2]));
     if (sql.includes('inventory_new_purchase_stock_read')) return { rows: [{ response: [{ sku, stale: false,
       activeHolds: 0, safetyStock: 0, available: stock, renewalDemand: 0, source: 'provider', excludedOrderHolds: 0,
       availableForNewPurchases: stock }] }] };
@@ -928,6 +930,14 @@ test('native bundle acceptance binds the revision and the physical allocations a
   assert.equal(offerCapabilities(owned, { ...coupon, payment: 'sandbox' }).purchase.reason, 'starter_promotion_codes_unsupported');
   await assert.rejects(quotes.quote(coupon, actor), /starter_promotion_codes_unsupported/);
 
+  // Stock freshness follows the application clock, also when the database is years ahead.
+  const ahead = createNativeQuoteService({ query: async (sql: string, values?: unknown[]) =>
+    databaseClock(sql, '2060-01-01T00:00:00.000000Z') ?? await db.query(sql, values) } as typeof db, unavailable, keyring);
+  stockTimes.length = 0;
+  await ahead.quote(input, actor);
+  assert.ok(stockTimes.length > 0);
+  for (const time of stockTimes) assert.ok(Math.abs(Date.parse(time) - Date.now()) < 60_000, time);
+
   const first = await quote();
   assert.ok(checkQuoteResponseParity(quotes.public(first), selection).ok);
   assert.deepEqual(first.projection.lines.map(line => line.unitMinor), [3900,3899,3900,3899]);
@@ -939,7 +949,10 @@ test('native bundle acceptance binds the revision and the physical allocations a
   stock = 3;
   await assert.rejects(quote(), /bundle_stock_unavailable/);
   delete owned.offer.bundleOffers;
-  const replay = await quotes.quote(input, actor, first.snapshot);
+  // A stored quote needs no clock.
+  const timeless = createNativeQuoteService({ query: async (sql: string, values?: unknown[]) =>
+    sql.includes('AS as_of') ? { rows: [] } : await db.query(sql, values) } as typeof db, unavailable, keyring);
+  const replay = await timeless.quote(input, actor, first.snapshot);
   quotes.verify(replay, accepted);
   assert.deepEqual(replay.projection, first.projection);
 });

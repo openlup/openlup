@@ -197,7 +197,9 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       if ((replay.quote.context as { starterRequest?: string } | undefined)?.starterRequest !== requestIdentity) throw new Error('starter_command_conflict');
       // The accepted request is rebuilt from the stored snapshot, so a refreshed
       // acceptance can be verified against the first order's terms.
-      return { atTime: explicitTime ?? await databaseTime(db), hostTime: Date.now(), request: acceptedRequest(request, replay), snapshot: replay, token: null, terms: (replay.quote.context as { acquisitionTerms?: ResolvedAcquisitionTerms }).acquisitionTerms,
+      // Only the review of a mixed tax order ends at a time of the database. Every other replay needs no clock.
+      const timed = !explicitTime && request.purchaseSelection && !isInclusiveQuoteSnapshot(replay);
+      return { atTime: timed ? await databaseTime(db) : explicitTime ?? new Date().toISOString(), hostTime: Date.now(), request: acceptedRequest(request, replay), snapshot: replay, token: null, terms: (replay.quote.context as { acquisitionTerms?: ResolvedAcquisitionTerms }).acquisitionTerms,
         projection: projectQuote(replay, config.quote.acquisition.minimumProductPayableMinor), termsRevision: config.legal.revision, locale };
     }
     if (selected.cart.mode === 'subscription' && payload.acquisitionCapability !== ACQUISITION_TERMS_CAPABILITY) {

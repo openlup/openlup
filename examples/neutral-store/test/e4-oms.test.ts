@@ -172,6 +172,26 @@ test('parcel mutations require the explicit confirmation before a native call', 
   }
 });
 
+test('a release is taken back for a parcel prepared meanwhile, and a wait that ended another way is no replay', async () => {
+  const orderRef = 'abcdefab-cdef-4abc-8def-abcdefabcdef';
+  const release = async (parcelMeanwhile: boolean, resolved: boolean) => {
+    const calls: string[] = [];
+    let resolveCalled = false;
+    const pool = { async connect() { return { async query(sql: string) {
+      if (/^(?:BEGIN|COMMIT|ROLLBACK)/u.test(sql)) { calls.push(sql.split(' ')[0]!); return { rows: [] }; }
+      if (sql.includes('resolve_case')) { resolveCalled = true; return { rows: [{ value: { resolved } }] }; }
+      if (sql.includes('AS undelivered')) return { rows: [{ undelivered: resolveCalled && parcelMeanwhile, released: false }] };
+      return { rows: [{ id: orderRef }] };
+    }, release() {} }; } } as unknown as Pool;
+    const answer = await composePortalCapabilities(pool, async () => true)['operator.releaseRenewalHold']!(
+      { orderRef, note: 'never sent', confirmed: true }, context);
+    return [answer.ok ? answer.value : answer.code, calls.at(-1)];
+  };
+  assert.deepEqual(await release(false, true), [{ orderRef, released: 1 }, 'COMMIT']);
+  assert.deepEqual(await release(true, true), ['starter_renewal_hold_parcel_undelivered', 'ROLLBACK']);
+  assert.deepEqual(await release(false, false), ['starter_renewal_hold_not_found', 'ROLLBACK']);
+});
+
 test('a disabled local checkout-recovery pass creates no job or database work', async () => {
   const { runCheckoutRecovery } = await import('../host/paid-mail.ts');
   const executor = { query() { throw new Error('disabled_checkout_persistence_touched'); } } as unknown as Pool;

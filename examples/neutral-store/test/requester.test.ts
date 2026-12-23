@@ -37,7 +37,7 @@ test('the trusted proxy is one IP address of a host with a database', () => {
   const database = ['--database-url-file', 'unused'];
   for (const address of ['172.30.0.2', '::1', 'fd00::2', '::ffff:172.30.0.2'])
     assert.equal(parseHostArguments([...database, '--trusted-proxy', address]).trustedProxy, address);
-  for (const wrong of ['proxy', '172.30.0', '172.30.0.0/16', '172.30.0.2:80', '172.30.0.300', '*', '1', 'proxy9', '[::1]', 'fe80::1%eth0', '172.30.0.2,172.30.0.3'])
+  for (const wrong of ['proxy', '172.30.0', '172.30.0.0/16', '172.30.0.2:80', '172.30.0.300', '*', '1', 'proxy9', '[::1]', '::\t1', '::1\n', 'fe80::1%eth0', '172.30.0.2,172.30.0.3'])
     assert.throws(() => parseHostArguments([...database, '--trusted-proxy', wrong]), /starter_trusted_proxy_invalid/u, wrong);
   assert.throws(() => parseHostArguments(['--trusted-proxy', '172.30.0.2']), /starter_trusted_proxy_invalid/u);
   assert.throws(() => parseHostArguments(['--data-mode', 'fixture', '--trusted-proxy', '172.30.0.2']), /starter_trusted_proxy_invalid/u);

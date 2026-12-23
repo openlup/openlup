@@ -636,7 +636,7 @@ export function parseHostArguments(args: readonly string[], allowHostOnlyOptions
     'Use --listen 127.0.0.1, or pass --allow-fixture-non-loopback to expose the preview explicitly.');
   // The URL parser is the address check that a browser also has: it keeps a plain IPv4 text and reads IPv6 only in brackets.
   const isAddress = (text: string) => /^\d+(?:\.\d+){3}$/u.test(text) ? URL.parse(`http://${text}/`)?.hostname === text
-    : text.includes(':') && !/[[\]]/u.test(text) && URL.parse(`http://[${text}]/`) !== null;
+    : text.includes(':') && /^[\da-f:.]+$/iu.test(text) && URL.parse(`http://[${text}]/`) !== null;
   if (trustedProxy !== undefined && (!isAddress(trustedProxy) || !(databaseUrl !== undefined || databaseUrlFile !== undefined || mountedDatabaseTarget) || fixture))
     fixtureArgumentError('starter_trusted_proxy_invalid', 'The trusted proxy is not one IP address, or this host has no database.',
       'The host counts attempts per buyer from the address that one reverse proxy reports.',
