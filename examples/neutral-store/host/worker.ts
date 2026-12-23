@@ -130,11 +130,14 @@ export function storeWorkerJobs(connectionString: string, config: StoreConfig, p
   return jobs.map(job => ({ ...job, stuckAfterSeconds: Math.max(900, 2 * job.everySeconds) }));
 }
 
-/** The last line of a worker that cannot go on. The text of an error can hold an address or a credential, so only the
- * name of a system error or the code of a database error goes with it. */
+/** Wrong password, login refused, no such database, too many connections, database still starting. */
+const databaseCodes = ['28P01', '28000', '3D000', '53300', '57P03'];
+
+/** The last line of a worker that cannot go on. An error can hold an address or a credential, also in its code, so only
+ * the name of a system error or one of the database codes above goes with it. */
 function fail(code: string, error?: unknown): never {
   const cause = (error as { code?: unknown } | null | undefined)?.code;
-  const known = error instanceof pg.DatabaseError || [...getSystemErrorMap().values()].some(([name]) => name === cause);
+  const known = [...databaseCodes, ...[...getSystemErrorMap().values()].map(([name]) => name)].some(name => name === cause);
   process.stdout.write(`background work: ${JSON.stringify({ state: 'failed', code,
     ...(known ? { cause } : {}) })}\n`);
   process.exit(1);
