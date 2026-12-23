@@ -5282,6 +5282,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/_internal/providerSettings.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/_internal/timingSafeEqual.ts",
       "class": "public-output"
     },
@@ -12115,6 +12119,10 @@
     },
     {
       "path": "packages/platform/test/communications/resend/protocol.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/communications/resend/testSender.test.ts",
       "class": "public-output"
     },
     {
