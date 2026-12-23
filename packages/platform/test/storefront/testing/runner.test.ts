@@ -1639,7 +1639,11 @@ describe("every field the runner fills or ticks: one decision (ADR-003 Decision 
     }
   });
 
-  it.each([0, 30])("gives a consent before the checkout when the quote arrives after %d ms", async (arrival) => {
+  it.each([
+    [0, "shows the action", "passed"], [30, "shows the action", "passed"], [0, "hides the action", "passed"],
+    // The checkout action gets one timeoutMs, after the short wait for the consent.
+    [70, "shows the action", "not_run"],
+  ] as const)("gives a consent before the checkout when the quote arrives after %d ms and the cart %s until then", async (arrival, cart, result) => {
     const double = storeDouble();
     const names = (target: Parameters<typeof double.page.find>[0]) => "value" in target ? target.value : null;
     let waited = 0, accepted = false, inCart = false;
@@ -1649,7 +1653,9 @@ describe("every field the runner fills or ticks: one decision (ADR-003 Decision 
       async find(target, options) {
         if (!inCart || !["terms_accepted", "proceed_to_checkout"].includes(String(names(target)))) return double.page.find(target, options);
         waited += Math.min(Math.max(0, arrival - waited), options.timeoutMs);
-        return waited < arrival ? null : double.page.find({ attribute: "action", value: "proceed_to_checkout" }, options);
+        if (waited < arrival) return null;
+        const shown = await double.page.find({ attribute: "action", value: "proceed_to_checkout" }, options);
+        return cart === "hides the action" && names(target) === "proceed_to_checkout" && !accepted ? { ...shown!, width: 0, height: 0, hidden: true } : shown;
       },
       async fill(target, value, options) {
         if (!inCart || names(target) !== "terms_accepted") return double.page.fill(target, value, options);
@@ -1664,8 +1670,8 @@ describe("every field the runner fills or ticks: one decision (ADR-003 Decision 
         return double.page.perform(target, options);
       } };
     const verdict = verdictOf(await runStorefrontScenario(options(double, "lost_response_reload", { ...bounds, page })));
-    expect(verdict.findings).toEqual([]);
-    expect(verdict.result).toBe("passed");
+    expect(codes(verdict)).toEqual(result === "passed" ? [] : ["adapter_anchor_missing"]);
+    expect(verdict.result).toBe(result);
   });
 
   // A custom arrange that types every field but the one under test, so the runner's own typing meets it at the rearrange.

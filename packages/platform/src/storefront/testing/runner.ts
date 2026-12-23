@@ -68,8 +68,8 @@ type StorefrontRunResult =
  * does not have ends `not_run` with `adapter_anchor_missing`. Every other
  * field, consent included, is best-effort: filled when it appears within
  * `quietMs`, and skipped when it does not, which can leave the page's own
- * default in that field. The default arrangement looks for a consent before the
- * checkout once `proceed_to_checkout` has appeared or `timeoutMs` has passed.
+ * default in that field. The default arrangement looks once more for a
+ * consent before the checkout that it skipped, when `proceed_to_checkout` is visible.
  * A field that resolves is never skipped: one that is
  * not fillable (no box, `visibility` other than `visible`, `display: none`,
  * a `hidden` attribute up the tree, or a failed CSS visibility check where supported;
