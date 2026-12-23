@@ -184,6 +184,15 @@ it("keeps the running database and the last good file when a step fails", () => 
   refuse(store, ["restore", join(scratch, "none.tar")], "starter_restore_file_invalid");
   unchanged();
 
+  // A backup that needs more space than the volume has. Loading it would stop PostgreSQL, and with it the shop.
+  const parts = join(scratch, "parts"), huge = join(scratch, "huge.tar");
+  mkdirSync(parts);
+  execFileSync("tar", ["-xf", good, "-C", parts]);
+  writeFileSync(join(parts, "manifest.json"), readFileSync(join(parts, "manifest.json"), "utf8").replace(/"databaseBytes": \d+/u, '"databaseBytes": 4000000000000000'));
+  execFileSync("tar", ["-cf", huge, "-C", parts, "manifest.json", "database.dump", "catalogue-builds.tar"]);
+  expect(refuse(store, ["restore", huge], "starter_restore_failed").stderr).toMatch(/needs \d+ MB of free space/u);
+  unchanged();
+
   // A database that loads but does not pass the installation check never replaces the current one.
   shop(store, "CREATE TABLE broken ()");
   const broken = backup(store);
