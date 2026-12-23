@@ -202,7 +202,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       }
       if (change.cancel) append(evidence, button(change.cancel.label, change.cancel.run));
     }
-    if (row.pause) append(evidence, raw ? renderValue(row.pause) : el('p', {}, row.pause.pauseEndsAt
+    if (row.pause && (raw || row.status === 'paused')) append(evidence, raw ? renderValue(row.pause) : el('p', {}, row.pause.pauseEndsAt
       ? `${buyerCopy.pausedUntil[context.locale]} ${date(context, row.pause.pauseEndsAt)}` : buyerCopy.pausedOpen[context.locale]));
     if (row.action || context.query.get('sekcja') === 'payments' && target === row.subscriptionId) {
       append(evidence, el('section', { 'aria-label': context.t('carePayment') }, el('h4', {}, context.t('carePayment')),
@@ -286,7 +286,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
         || result.ok && pending.operation === 'subscription.cancelDirect') card.interaction = undefined;
     }
     renderCare(card);
-    if (result.ok || uncertain || result.code === 'starter_subscription_stale') void refresh(undefined, result.ok && !(isRecord(result.value) && result.value.outcome === 'noop'));
+    if (result.ok || uncertain || result.code === 'starter_subscription_stale') void refresh(undefined, result.ok && !(isRecord(result.value) && result.value.eventId === null));
     return result;
   }
 

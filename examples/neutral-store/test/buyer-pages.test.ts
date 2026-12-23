@@ -1375,10 +1375,21 @@ for (const locale of store.market.locales) {
     assert.ok(announced(section).includes(pl ? 'Karta została wymieniona.' : 'Card replaced.'), section.textContent);
   });
 
+  test(`${locale}: only a paused subscription shows its pause`, async t => {
+    const { subscriptionPortal } = await import('../client/pages/account.ts');
+    const { readAccountData } = await import('../shared/account-client.ts');
+    for (const status of ['paused', 'cancelled'] as const) {
+      install(t, { 'account.read': accountWith([{ ...plainRow, status, nextCycleAt: null, pause: { pausePreset: '1_month', pauseStartedAt: '2099-01-01T12:00:00Z', pauseEndsAt: '2099-02-01T12:00:00Z' } }]) });
+      const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account' }), readAccountData()));
+      await settle();
+      assert.equal(section.textContent.includes(pl ? 'Wstrzymana do' : 'Paused until'), status === 'paused', section.textContent);
+    }
+  });
+
   test(`${locale}: a change without an effect does not count as a recorded change`, async t => {
     const { subscriptionPortal } = await import('../client/pages/account.ts');
     const { readAccountData } = await import('../shared/account-client.ts');
-    for (const outcome of ['noop', 'applied'] as const) {
+    for (const [outcome, eventId] of [['noop', null], ['replayed', null], ['replayed', correctionRef], ['applied', correctionRef]] as const) {
       const read = held(), command = held(), changed: Record<string, unknown> = { 'account.read': accountWith([liveRow]), 'subscription.command': command.send };
       install(t, changed);
       const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account' }), readAccountData()));
@@ -1388,11 +1399,11 @@ for (const locale of store.market.locales) {
       formOf(section, copy[locale].carePause).fire('submit');
       await settle();
       changed['account.read'] = read.send;
-      command.calls[0]!.answer({ ...changedCycle, outcome, eventId: outcome === 'noop' ? null : changedCycle.eventId });
+      command.calls[0]!.answer({ ...changedCycle, outcome, eventId });
       await settle();
       read.calls[0]!.refuse('customer_session_required');
       await settle();
-      assert.equal(section.textContent.includes(copy[locale].notSubmitted), outcome === 'noop', outcome);
+      assert.equal(section.textContent.includes(copy[locale].notSubmitted), eventId === null, outcome);
     }
   });
 
