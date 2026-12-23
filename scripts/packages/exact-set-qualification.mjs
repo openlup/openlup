@@ -16,7 +16,7 @@ import { parsePackagesConfig } from './package-manifest-policy.ts';
 import { generateExactSetReleaseBom } from './generate-release-bom.ts';
 import { snapshotBytesDifference, STARTER_CARRIER_ROOT } from './starter-carrier.ts';
 import { encodeStarterSnapshot, readStarterCarrierSnapshot } from './starter-snapshot.ts';
-import { runStarterSourceTests } from './starter-source-tests.mjs';
+import { runStarterSourceTests, starterPartSourceTests } from './starter-source-tests.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
@@ -133,7 +133,8 @@ function installFixtureRecipes(checkout, extracted, run) {
  * @overload
  * @param {string} checkout
  * @param {ReadonlyMap<string, import('./pack-manifest-input.ts').VerifiedPack>} input
- * @param {(name: string) => string} packInstalled
+ * @param {(name: string) => string} [packInstalled]
+ * @param {string} [part]
  * @returns {void}
  */
 /**
@@ -144,7 +145,7 @@ function installFixtureRecipes(checkout, extracted, run) {
  *   packages: string[], verifyInstalled: () => void, settingsDiscovery?: boolean}} input
  * @returns {void}
  */
-export function proveNeutralStarterConsumer(checkout, input, packInstalled = undefined) {
+export function proveNeutralStarterConsumer(checkout, input, packInstalled = undefined, part = undefined) {
   const started = performance.now();
   const released = "mode" in input ? input : undefined, starter = join(checkout, "examples/neutral-store");
   const temporary = mkdtempSync(join(tmpdir(), "openlup-neutral-starter-"));
@@ -167,7 +168,11 @@ export function proveNeutralStarterConsumer(checkout, input, packInstalled = und
         .map(entry => "test/" + entry.name).filter(path => !copied.has(path)).sort();
       assert(sourceTests.length > 0, "Starter source-only tests are missing");
       // Source fixtures can install offline from the cache populated by the checkout's npm ci.
-      runStarterSourceTests(starter, sourceTests, inheritedEnvironment);
+      runStarterSourceTests(starter, starterPartSourceTests(sourceTests, part), inheritedEnvironment);
+      if (part !== undefined && part !== "application") {
+        console.log("Neutral starter " + part + " proof PASS: " + ((performance.now() - started) / 1000).toFixed(3) + " seconds");
+        return;
+      }
       run(process.execPath, [join(starter, "extract.mjs"), extracted], temporary);
     }
     assert.equal(execute("git", ["rev-parse", "--show-toplevel"], extracted).trim(), realpathSync(extracted));
