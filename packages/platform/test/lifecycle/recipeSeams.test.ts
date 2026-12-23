@@ -291,7 +291,7 @@ export const providerBindings = { fulfillmentAdapters: [] };
     ["payments/works", "host/native-composition.ts", "createOwnedPaymentRail"],
     ["shipping/works", "host/quote-composition.ts", "createQuoteShipping"],
     ["tax/misnamed", "host/native-composition.ts", "createOwnedTaxQuoteAdapter"],
-    ["communications/test-mail", "host/native-composition.ts", "createOwnedTestEmailTransport"],
+    ["communications/test-mail", "host/email-delivery.ts", "createOwnedTestEmailTransport"],
   ] as const)("cannot know for %s when the host lost its call", async (id, host, symbol) => {
     const root = await store();
     const expectUnknown = async () => {
@@ -300,7 +300,7 @@ export const providerBindings = { fulfillmentAdapters: [] };
       expect(report.starterSeams[0]!.seamSupport).toMatchObject({ status: "unknown", message: expect.stringContaining(host) });
     };
     // Imports, type members, help text and a bare test for the factory stay behind.
-    await edit(root, host, (text) => `${text.replace(new RegExp(`\\b${symbol}(?=<Request>\\(|\\(|\\?\\.\\(| : )`, "gu"), "other")}
+    await edit(root, host, (text) => `${text.replace(new RegExp(`\\b${symbol}(?=<Request>\\(|\\(|\\?\\.\\(| : |;)`, "gu"), "other")}
 type Kept = { ${symbol}(input: string): void; also: typeof kept.${symbol} };
 const help = 'Call ${symbol}() here'; // ${symbol}()
 if (kept.${symbol}) other();\n`);

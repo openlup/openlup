@@ -18846,6 +18846,11 @@
       "path": "supabase/migrations/20261219220000_revoke_default_browser_select.sql",
       "sha256": "c59bd6a58827da7705cd2c1ef7603c54f7de97e890ccf1003d3ddef7e8887402",
       "prefixSha256": "072135b9679ff2e394129e095ef091a7bd0b988197855939e19696fc60cdfef6"
+    },
+    {
+      "path": "supabase/migrations/20261219231825_require_captured_amount.sql",
+      "sha256": "50c55269b31588bfeecb384df04ceceb581fba42a5d9d580b4dcec2c72e4be36",
+      "prefixSha256": "ba30b21a87ca83a8ecfaed5e2c71e2c4dbbfa480766f92c465d977d7ebf575b5"
     }
   ]
 }
