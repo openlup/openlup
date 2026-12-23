@@ -113,13 +113,17 @@ export interface ApplicationBindings {
     /** Specific to the native intake binding, whose quota uses request metadata. */
     publicAcquisition?: { action: ActionBinding; requester(request: IncomingMessage): VerifiedActor };
   };
+  /** The requester key of this host, also for the sign-in limits. The socket peer when absent. */
+  requesterKey?: (request: IncomingMessage) => string | undefined;
+  /** Whether the database answers now. A host without a database is never healthy. */
+  health?: () => Promise<boolean>;
   close(): Promise<void>;
 }
 
 /** The default per-requester quota key: a digest of the socket peer address.
  * This local host trusts its socket peer only, never forwarding headers or a
  * contact supplied by the caller, so requests behind one proxy share its quota.
- * A host behind a trusted proxy replaces this function in one place. A
+ * `--trusted-proxy` replaces this function for a host behind one reverse proxy. A
  * replacement returns a lowercase 64-hex SHA-256 digest, or `undefined` when it
  * cannot identify the requester; quotas then fail closed. */
 export function requesterKeyFor(request: IncomingMessage): string | undefined {

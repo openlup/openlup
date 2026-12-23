@@ -17,6 +17,7 @@ import { fixtureBuildInputDigest, clientAssetCandidate, clientBuildHeader, clien
 import { addHostPolicy, readHostPolicy } from './content-policy.ts';
 import { readQuoteAcceptanceKeyring } from './quote-secret.ts';
 import { readDatabaseUrl } from './database-url.ts';
+import { trustedProxyRequester } from './requester.ts';
 import { runtimeConnectionString, runtimeMounted, runtimeTarget } from './runtime-database.ts';
 import { checkoutScopeHeader, isOperation, isStoreOperation, operations } from '../shared/api.ts';
 import type { ActionResult } from '../shared/api.ts';
@@ -443,6 +444,12 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   const hostOrigin = hostAdmission.origin;
   const parsedUrl = new URL(request.url ?? '/', hostOrigin);
   if (parsedUrl.origin !== hostOrigin) { sendJson(response, 400, { ok: false, code: 'starter_request_invalid' }); return; }
+  if (parsedUrl.pathname === '/api/health') {
+    if (request.method !== 'GET' && request.method !== 'HEAD') { sendJson(response, 405, { ok: false, code: 'method_not_allowed' }); return; }
+    const ok = await bindings.health?.() ?? false;
+    sendJson(response, ok ? 200 : 503, { ok });
+    return;
+  }
   const customWebhook = providerWebhookRoutes.find(route => route.path === parsedUrl.pathname);
   if (customWebhook) {
     const rawBody = await readWebhookBuffer(request, response);
@@ -500,7 +507,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       ? mode.fixture.selection(request, origin).bindings.authHandlers
       : bindings.authHandlers;
     if (await handleAuthHttpRequest(request, response, url, activeAuthHandlers,
-      { padMs: mode.dataMode === 'fixture' ? 0 : activeConfig.purchase.responseFloorMs })) return;
+      { padMs: mode.dataMode === 'fixture' ? 0 : activeConfig.purchase.responseFloorMs, requesterKey: bindings.requesterKey })) return;
   }
   if (url.pathname.startsWith('/api/actions/')) {
     if (request.method !== 'POST') { sendJson(response, 405, { ok: false, code: 'method_not_allowed' }); return; }
@@ -848,7 +855,7 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       if (slot?.invoiceProvider !== undefined) slotOptions.invoiceProvider = slot.invoiceProvider;
       bindings = await composeNativeBindings(connectionString, originPolicy, config,
         options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined,
-        publicationPassword, { readinessJobs: true, ...slotOptions, ...taxBindingOption });
+        publicationPassword, { readinessJobs: true, ...(options.trustedProxy ? { requesterKey: trustedProxyRequester(options.trustedProxy) } : {}), ...slotOptions, ...taxBindingOption });
     }
     mode = { dataMode: connectionString ? 'database' : 'preview', ...(cutover ? { cutover } : {}) };
   }
