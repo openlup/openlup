@@ -634,8 +634,10 @@ export function parseHostArguments(args: readonly string[], allowHostOnlyOptions
   if (fixture && listen !== '127.0.0.1' && !allowNonLoopback) fixtureArgumentError('starter_fixture_non_loopback_forbidden',
     'Fixture mode was requested with --listen 0.0.0.0.', 'A non-loopback listener exposes synthetic checkout to other machines.',
     'Use --listen 127.0.0.1, or pass --allow-fixture-non-loopback to expose the preview explicitly.');
-  if (trustedProxy !== undefined && (URL.parse(`http://${trustedProxy}/`)?.hostname !== trustedProxy && !URL.parse(`http://[${trustedProxy}]/`)
-    || !/\d$|:/u.test(trustedProxy) || !(databaseUrl !== undefined || databaseUrlFile !== undefined || mountedDatabaseTarget) || fixture))
+  // The URL parser is the address check that a browser also has: it keeps a plain IPv4 text and reads IPv6 only in brackets.
+  const isAddress = (text: string) => /^\d+(?:\.\d+){3}$/u.test(text) ? URL.parse(`http://${text}/`)?.hostname === text
+    : text.includes(':') && !/[[\]]/u.test(text) && URL.parse(`http://[${text}]/`) !== null;
+  if (trustedProxy !== undefined && (!isAddress(trustedProxy) || !(databaseUrl !== undefined || databaseUrlFile !== undefined || mountedDatabaseTarget) || fixture))
     fixtureArgumentError('starter_trusted_proxy_invalid', 'The trusted proxy is not one IP address, or this host has no database.',
       'The host counts attempts per buyer from the address that one reverse proxy reports.',
       'Pass --trusted-proxy with the one IP address from which the proxy connects, together with a database.');

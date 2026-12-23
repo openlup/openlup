@@ -248,12 +248,12 @@ export const invoiceDownload = z.object({ contentType: id, fileName: id, base64:
 // Each style lists its candidate [year, month, day, hour, minute, second] readings of a match.
 type DateStyle = readonly [pattern: string, readings: (match: readonly string[]) => readonly (readonly (string | undefined)[])[]];
 const clock = String.raw`(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?`, era = String.raw`(?: BC)?`;
-const zone = String.raw`(?:[A-Za-z][A-Za-z0-9/_+-]*|[+-]\d{1,2}(?::?\d{2}){0,2})`;
+const zone = String.raw`(?:[A-Za-z][A-Za-z0-9/_+-]*|[+-]\d{1,2}(?::?\d{2}){0,2}|[+-]\d{3}(?::\d{2}){0,2})`;
 const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const month = `(${months.join('|')})`, weekday = '(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat)';
 const named = (name = '') => String(months.indexOf(name) + 1);
 const dateStyles: readonly DateStyle[] = [
-  [String.raw`(\d{4,6})-(\d{2})-(\d{2}) ${clock}[+-]\d{2}(?::\d{2}){0,2}${era}`, ([, y, mo, d, h, mi, s]) => [[y, mo, d, h, mi, s]]],
+  [String.raw`(\d{4,6})-(\d{2})-(\d{2}) ${clock}[+-]\d{2,3}(?::\d{2}){0,2}${era}`, ([, y, mo, d, h, mi, s]) => [[y, mo, d, h, mi, s]]],
   [String.raw`(\d{2})/(\d{2})/(\d{4,6}) ${clock} ${zone}${era}`, ([, a, b, y, h, mi, s]) => [[y, a, b, h, mi, s], [y, b, a, h, mi, s]]],
   [String.raw`${weekday} ${month} (\d{2}) ${clock} (\d{4,6}) ${zone}${era}`, ([, mo, d, h, mi, s, y]) => [[y, named(mo), d, h, mi, s]]],
   [String.raw`${weekday} (\d{2}) ${month} ${clock} (\d{4,6}) ${zone}${era}`, ([, d, mo, h, mi, s, y]) => [[y, named(mo), d, h, mi, s]]],

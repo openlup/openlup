@@ -16,17 +16,18 @@ const ready = message('Z', Buffer.from('I'));
 
 /** Answers the PostgreSQL protocol up to the chosen step, then says nothing more. */
 async function database(t: { after(callback: () => void): void }) {
-  const state = { mode: 'answers' as 'answers' | 'silent' | 'no answer to the query', opened: 0, open: new Set<Socket>(), most: 0 };
-  const server = createServer(socket => {
+  const state = { mode: 'answers' as 'answers' | 'silent' | 'no answer to the query' | 'never closes', opened: 0, open: new Set<Socket>(), most: 0 };
+  const server = createServer({ allowHalfOpen: true }, socket => {
     state.opened++; state.open.add(socket); state.most = Math.max(state.most, state.open.size);
     socket.on('error', () => {});
     socket.on('close', () => state.open.delete(socket));
+    socket.on('end', () => { if (state.mode !== 'never closes') socket.end(); });
     if (state.mode === 'silent') { socket.resume(); return; }
     socket.once('data', () => {
       socket.write(Buffer.concat([message('R', Buffer.alloc(4)), ready]));
       socket.on('data', bytes => {
-        if (bytes[0] === 0x58) socket.end();
-        else if (state.mode === 'answers') socket.write(Buffer.concat([message('C', Buffer.from('SELECT 1\0')), ready]));
+        if (bytes[0] === 0x58) { if (state.mode !== 'never closes') socket.end(); }
+        else if (state.mode !== 'no answer to the query') socket.write(Buffer.concat([message('C', Buffer.from('SELECT 1\0')), ready]));
       });
     });
   }).listen(0, '127.0.0.1');
@@ -50,6 +51,14 @@ test('a hanging database is unhealthy within the limit, and healthy again withou
     assert.equal(await health(), true, `after ${mode}`);
   }
   assert.ok(state.most <= 2, `hanging probes added up: ${state.most} connections at once`);
+});
+
+test('a database that answers is healthy although it never confirms the goodbye', async t => {
+  const { state, url } = await database(t);
+  state.mode = 'never closes';
+  const health = databaseHealth(url, 300);
+  for (let probe = 0; probe < 3; probe++) assert.equal(await health(), true);
+  assert.equal(state.opened, 3);
 });
 
 test('callers at the same time share one probe', async t => {

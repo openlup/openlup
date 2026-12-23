@@ -234,6 +234,9 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
     if (!context.actor.operatorRef || !await authorizeOperator(context)) return refused('operator_required');
     const parsed = operatorSchemas.prepareShipmentInput.safeParse(payload);
     if (!parsed.success) return refused('starter_input_invalid');
+    // The database copies the type of the port to the parcel, so an operator prepares one only on a manual port.
+    const { rows: [manual] } = await pool.query('SELECT provider_type FROM public.fulfillment_ports WHERE port_key=$1', [manualFulfillmentPort]);
+    if (manual && manual.provider_type !== 'manual') return refused('starter_fulfillment_port_not_routable');
     const port = createPostgresFulfillmentCommerceMutationPort(pool, { portKey: manualFulfillmentPort,
       providerRef: context.config.purchase.stock.providerRef, stockSourceKey: `starter-demo:${context.config.id}` });
     try {
@@ -260,19 +263,18 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
     let committed = false;
     try {
       await db.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+      const { rows: [order] } = await db.query(`SELECT
+        EXISTS(SELECT 1 FROM public.commerce_orders o JOIN public.fulfillment_shipments s ON s.order_id=o.id
+          WHERE o.id=$1 AND o.subscription_cycle_id IS NOT NULL AND s.delivered_at IS NULL
+            AND NOT EXISTS(SELECT 1 FROM public.fulfillment_shipments r WHERE r.replaces_shipment_id=s.id)) AS undelivered,
+        EXISTS(SELECT 1 FROM public.subscription_delivery_alignment_cases
+          WHERE predecessor_order_id=$1 AND shipment_id IS NULL AND state='released' AND metadata ? 'manualResolution') AS released`, [orderRef]);
+      // A parcel on its way is the reason to wait, also while the subscription is paused.
+      if (order?.undelivered) return refused('starter_renewal_hold_parcel_undelivered');
       const { rows } = await db.query(`SELECT id FROM public.subscription_delivery_alignment_cases
         WHERE predecessor_order_id=$1 AND shipment_id IS NULL AND state IN ('protected','manual_review') ORDER BY subscription_id`, [orderRef]);
-      if (!rows.length) {
-        // Nothing to end: a parcel is on its way, an earlier call ended the wait, or no renewal waits.
-        const { rows: [order] } = await db.query(`SELECT
-          EXISTS(SELECT 1 FROM public.commerce_orders o JOIN public.fulfillment_shipments s ON s.order_id=o.id
-            WHERE o.id=$1 AND o.subscription_cycle_id IS NOT NULL AND s.delivered_at IS NULL
-              AND NOT EXISTS(SELECT 1 FROM public.fulfillment_shipments r WHERE r.replaces_shipment_id=s.id)) AS undelivered,
-          EXISTS(SELECT 1 FROM public.subscription_delivery_alignment_cases
-            WHERE predecessor_order_id=$1 AND shipment_id IS NULL AND state='released') AS released`, [orderRef]);
-        if (order?.undelivered) return refused('starter_renewal_hold_parcel_undelivered');
-        if (!order?.released) return refused('starter_renewal_hold_not_found');
-      }
+      // Only an earlier release by an operator makes this call a repeat. A delivery or a later paid cycle also ends a wait.
+      if (!rows.length && !order?.released) return refused('starter_renewal_hold_not_found');
       let released = 0;
       for (const { id } of rows) {
         const result = await db.query("SELECT public.subscription_delivery_alignment_resolve_case($1,'operator_confirmed',$2) AS value",

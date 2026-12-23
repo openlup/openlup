@@ -18751,12 +18751,12 @@
     },
     {
       "path": "db/platform/migrations/20261219231825_renewal_order_first_parcel.sql",
-      "sha256": "5e05d9d88270cae2f47a000614f04613678b69d23948b533d22bffdc5eff216e",
+      "sha256": "2b6a97aa740be8a9429a17178c01f0ec6756ab81eab95027b290236ccd8acaf2",
       "functions": [
         {
           "signature": "public.fulfillment_operator_create_order(text,uuid,text,uuid,jsonb)",
           "beforeSha256": "090b7b1ff38398b32be5b47d6774c344f8a3350348ed088430db3362b009d04f",
-          "afterSha256": "90357573623be77335d14ab280177f4b36db74a4a68187f00157fd93dec3df74"
+          "afterSha256": "2a39d91b96d32b82704a12bffb18659edd3c41daaec21c27640901d49518eb26"
         }
       ]
     }

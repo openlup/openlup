@@ -53,7 +53,7 @@ for (const code of ['28P01', '28000']) test(`scheduled and recovery commands sig
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   const file = join(directory(t), 'database-url');
-  writeFileSync(file, `postgresql://starter_runtime:${password}@127.0.0.1:${address.port}/neutral_store\n`, { mode: 0o600 });
+  writeFileSync(file, `\r\n postgresql://starter_runtime:${password}@127.0.0.1:${address.port}/neutral_store\r\n`, { mode: 0o600 });
   await Promise.all(commands.map(async command => {
     const child = spawn(process.execPath, ['--experimental-strip-types', 'lifecycle.mjs', ...command,
       '--configuration', 'coffee', '--database-url-file', file], { cwd: root, env: environment() });

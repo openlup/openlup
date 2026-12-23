@@ -654,7 +654,10 @@ it('gives an operator both ways out of a renewal held by an order without a parc
     await installer.query("UPDATE public.fulfillment_ports SET routable=false, unavailable_reason='closed' WHERE port_key='starter-manual'");
     expect(await port()).toMatchObject({ manualFulfillmentPort: 'unavailable' });
     expect((await action('operator.prepareShipment', prepare)).body).toMatchObject({ ok: false, code: 'starter_fulfillment_port_not_routable' });
-    await installer.query("UPDATE public.fulfillment_ports SET routable=true, unavailable_reason=NULL WHERE port_key='starter-manual'");
+    // A port of another type would mark the parcel as sent by a carrier.
+    await installer.query("UPDATE public.fulfillment_ports SET routable=true, unavailable_reason=NULL, provider_type='3pl' WHERE port_key='starter-manual'");
+    expect((await action('operator.prepareShipment', prepare)).body).toMatchObject({ ok: false, code: 'starter_fulfillment_port_not_routable' });
+    await installer.query("UPDATE public.fulfillment_ports SET provider_type='manual' WHERE port_key='starter-manual'");
 
     expect((await action('operator.prepareShipment', prepare, parcelCookie)).body).toMatchObject({ ok: false, code: 'operator_required' });
     const prepared = (await action('operator.prepareShipment', prepare)).body;
@@ -667,6 +670,11 @@ it('gives an operator both ways out of a renewal held by an order without a parc
     expect((await action('operator.cancelFulfillment', { ...parcel, reason: 'changed plans' })).body.code).toBe('starter_fulfillment_subscription_parcel');
     expect((await action('operator.releaseRenewalHold', { orderRef: sent.orderRef, note: 'too early', confirmed: true })).body.code)
       .toBe('starter_renewal_hold_parcel_undelivered');
+    // Pausing the subscription does not deliver the parcel.
+    await installer.query("UPDATE public.subscriptions SET status='paused' WHERE id=$1", [sent.id]);
+    expect((await action('operator.releaseRenewalHold', { orderRef: sent.orderRef, note: 'paused', confirmed: true })).body.code)
+      .toBe('starter_renewal_hold_parcel_undelivered');
+    await installer.query("UPDATE public.subscriptions SET status='active' WHERE id=$1", [sent.id]);
     expect((await action('operator.label', { ...parcel, providerKind: 'carrier', providerTrackingId: randomUUID() })).body.ok).toBe(true);
     expect((await action('operator.handoff', parcel)).body.ok).toBe(true);
     expect((await action('operator.delivery', { ...parcel, status: 'delivered' })).body.ok).toBe(true);
@@ -679,6 +687,9 @@ it('gives an operator both ways out of a renewal held by an order without a parc
     expect((await action('operator.releaseRenewalHold', release)).body).toMatchObject({ ok: true, replayed: false, value: { orderRef: unsent.orderRef, released: 1 } });
     expect((await action('operator.releaseRenewalHold', release)).body).toMatchObject({ ok: true, replayed: true, value: { released: 0 } });
     expect(await admit(unsent.id, unsent.due)).toMatchObject({ allowed: true });
+    // Another way of ending the wait is not an earlier answer of an operator.
+    await installer.query("UPDATE public.subscription_delivery_alignment_cases SET metadata=metadata-'manualResolution' WHERE predecessor_order_id=$1", [unsent.orderRef]);
+    expect((await action('operator.releaseRenewalHold', release)).body.code).toBe('starter_renewal_hold_not_found');
     const early = (await paid()).orderRef;
     for (const orderRef of [early, await purchase(true)]) {
       expect((await action('operator.releaseRenewalHold', { ...release, orderRef })).body.code).toBe('starter_renewal_hold_not_found');

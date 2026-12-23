@@ -83,7 +83,8 @@ BEGIN
  END IF;
  -- The canonical opener captures only the new parcel's recorded reservation generation.
  -- A paid renewal has already consumed its stock, so its consumed reservation covers the parcel without a second use.
- IF NOT public.fulfillment_parcel_reservations_covered(parcel.id) AND (NOT renewal OR EXISTS(
+ -- Held renewal stock is not enough: the charge that paid the order consumes it.
+ IF (NOT renewal AND NOT public.fulfillment_parcel_reservations_covered(parcel.id)) OR (renewal AND EXISTS(
   SELECT 1 FROM public.fulfillment_parcel_lines line WHERE line.shipment_id=parcel.id GROUP BY line.sku HAVING sum(line.quantity)>coalesce((
    SELECT sum(rl.quantity) FROM public.fulfillment_inventory_reservations r JOIN public.fulfillment_inventory_reservation_lines rl ON rl.reservation_id=r.id
    WHERE r.renewal_operation_id=purchase.renewal_operation_id AND r.operation_fingerprint=purchase.renewal_operation_fingerprint

@@ -1614,6 +1614,10 @@ test('K11: the smallest cart follows the plan lines and quantities, and is absen
   assert.equal(minimumCart(offer(85, three), plan(2, rules), 'subscription'), undefined);
   assert.equal(minimumCart(offer(85, three), plan(3, rules), 'subscription')?.lines.length, 3);
   assert.equal(minimumCart(offer(1, three), undefined, 'subscription'), undefined);
+  // The plan admits an interval that the offer does not list, and a product that sells only there.
+  const late = { ...plan(2, { A: [{ days: set(90), quantities: set(10) }] }), days: set(30, 90) };
+  assert.deepEqual(minimumCart(offer(10, [product('A')]), late, 'subscription'), { cadence: 90, lines: [{ sku: 'A', quantity: 10 }] });
+  assert.equal(minimumCart(offer(10, [product('A')]), { ...late, checkoutDays: set(30) }, 'subscription'), undefined);
   // The plan's own minimum counts when it is higher, and no cart may pass the maximum.
   assert.deepEqual(minimumCart(offer(1, three), { ...plan(2, rules), minimumBaseUnits: 25 }, 'subscription'), { cadence: 30, lines: [{ sku: 'B', quantity: 30 }] });
   assert.equal(minimumCart({ ...offer(75, three), maxUnits: 79 }, plan(2, rules), 'subscription'), undefined);

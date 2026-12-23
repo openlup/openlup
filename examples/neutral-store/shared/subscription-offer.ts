@@ -57,7 +57,7 @@ export function minimumCart(
   const most = Math.min(maxUnits, plan?.maximumUnits ?? Infinity);
   const maximumLines = Math.min(MAX_CHECKOUT_LINES, plan?.maximumBaseLines ?? Infinity);
   const skus = products.filter(product => product.permittedPurchaseModes.includes(mode)).map(product => product.sku);
-  const cadences = plan ? [...new Set([defaultCadenceDays, ...cadenceDays])].filter(days => contains(plan.checkoutDays ?? plan.days, days)) : [null];
+  const cadences = plan ? [...new Set([defaultCadenceDays, ...cadenceDays, ...choices(plan.checkoutDays ?? plan.days)])].filter(days => contains(plan.checkoutDays ?? plan.days, days)) : [null];
   const quantities = (sku: string, cadence: number | null, from: number, to: number) =>
     Array.from({ length: Math.max(0, Math.min(to, MAX_CHECKOUT_LINE_QUANTITY) - from + 1) }, (_, index) => from + index)
       .filter(quantity => cadence === null || admitsLine(plan!, sku, cadence, quantity));

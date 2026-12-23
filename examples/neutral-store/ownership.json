@@ -254,6 +254,7 @@
     "test/child-signal.ts",
     "test/fixture-host.test.ts",
     "test/health.test.ts",
+    "test/database-url.test.ts",
     "test/healthcheck.test.ts",
     "test/requester.test.ts",
     "test/import-boundary.test.ts",

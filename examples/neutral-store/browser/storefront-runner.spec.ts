@@ -237,17 +237,20 @@ for (const mode of fixtureProject || externalTarget ? [] : ['one_time', 'subscri
 if (!fixtureProject && !externalTarget) test('storefront proof replays a historical checkout without a reviewed total', async ({ request, baseURL }, info) => {
   test.skip(info.project.name !== proof.configuration, `the storefront proof runs only in ${proof.configuration}`);
   const config = configurations[proof.configuration]!;
-  test.skip(!sellsMode(config, 'one_time'), `${proof.configuration} sells no one_time purchases`);
-  const entry = proof.proofFile.routes?.selectionEntry?.one_time;
+  const mode = sellsMode(config, 'one_time') ? 'one_time' : 'subscription';
+  const entry = proof.proofFile.routes?.selectionEntry?.[mode];
   expect(entry).toBeDefined();
   const selection = (await import('../shared/selection-entry.ts'))
     .parseSelectionEntry(config, new URL(entry!, baseURL).searchParams);
-  if (selection.kind !== 'read' || selection.candidate.mode !== 'one_time') throw new Error('invalid one-time proof selection');
+  if (selection.kind !== 'read' || selection.candidate.mode !== mode) throw new Error(`invalid ${mode} proof selection`);
+  const region = proof.proofFile.buyer?.address_region;
   const input = {
     cart: selection.candidate, locale: config.market.defaultLocale, configuration: config.id,
     firstName: 'Example', lastName: 'Buyer', email: `legacy-${randomUUID()}@example.test`,
     country: config.market.country, line1: '1 Example Lane',
     city: 'Example', postalCode: '00-001', phone: '123456789', termsRevision: config.legal.revision,
+    ...(region === undefined ? {} : { subdivisionCode: region }),
+    ...(mode === 'subscription' ? { acquisitionCapability: ACQUISITION_TERMS_CAPABILITY } : {}),
   };
   const post = async (operation: ManagedOperation, data: unknown, key: string = randomUUID()) => {
     const response = await request.post(baseURL! + actionPath(operation), {
@@ -258,15 +261,18 @@ if (!fixtureProject && !externalTarget) test('storefront proof replays a histori
   const quote = await post('offer.validate', input);
   expect(quote.status).toBe(200);
   const expectedTotal = quote.answer.value.expectedTotal as { amountMinor: number; currency: string };
-  const historical = { ...input, termsAccepted: true };
+  // A subscription always carried its disclosure and its signed offer. Only the reviewed total came later.
+  const { renewalNotice, quoteAcceptance } = quote.answer.value;
+  const historical = { ...input, termsAccepted: true, ...(mode === 'subscription' ? { ...renewalNotice } : {}) };
+  const accepted = mode === 'subscription' && quoteAcceptance ? { quoteAcceptance } : {};
   for (const [body, code] of [[historical, 'starter_expected_total_required'],
     [{ ...historical, expectedTotal: null }, 'starter_expected_total_required'],
     [{ ...historical, expectedTotal: { ...expectedTotal, amountMinor: expectedTotal.amountMinor + 1 } }, 'starter_quote_price_changed']] as const) {
-    expect(await post('checkout.create', body)).toEqual({ status: 409, answer: { ok: false, code } });
+    expect(await post('checkout.create', { ...body, ...accepted })).toEqual({ status: 409, answer: { ok: false, code } });
   }
   const key = randomUUID();
   const submitted = { ...historical, expectedTotal };
-  const created = await post('checkout.create', submitted, key);
+  const created = await post('checkout.create', { ...submitted, ...accepted }, key);
   expect(created.status).toBe(200);
   const { orderRef, token } = created.answer.value;
   const owner = new pg.Client({ connectionString: material.ownerUrl });
@@ -296,10 +302,10 @@ if (!fixtureProject && !externalTarget) test('storefront proof replays a histori
     const before = await effects();
     expect(before.orders).toBe(1);
     expect(before.holds).toBe(1);
-    const replay = await post('checkout.create', historical, key);
+    const replay = await post('checkout.create', { ...historical, ...accepted }, key);
     expect(replay.status).toBe(200);
     expect(replay.answer).toMatchObject({ ok: true, replayed: true, value: { orderRef, total: expectedTotal } });
-    expect(await post('checkout.create', submitted, key))
+    expect(await post('checkout.create', { ...submitted, ...accepted }, key))
       .toEqual({ status: 409, answer: { ok: false, code: 'starter_checkout_changed' } });
     expect((await post('checkout.read', { orderRef, token })).answer)
       .toMatchObject({ ok: true, value: { orderRef, total: expectedTotal } });
@@ -655,7 +661,7 @@ for (const catalogued of storefrontScenarios) {
         return path;
       } };
       // An owned checkout names its own fields, so only its own proof file can declare a state.
-      const buyerFile = proof.client ? proof.proofFile : proofFileWithState(proof.proofFile, configurations[proof.configuration]!);
+      const buyerFile = proofOwnsCheckout(proof) ? proof.proofFile : proofFileWithState(proof.proofFile, configurations[proof.configuration]!);
       const read = scenario.budget.creates === 0
         ? (request: Parameters<typeof starterStorefrontCommands.read>[0]) =>
           starterStorefrontCommands.read(request) || (request.method === 'POST' && request.path === actionPath('offer.validate'))

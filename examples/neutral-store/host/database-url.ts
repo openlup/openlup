@@ -33,7 +33,7 @@ export async function readDatabaseUrl(file: string, served: (path: string) => bo
       'Pass a private file outside the static root to --database-url-file.');
   }
   const info = path && await stat(path).catch(() => undefined);
-  const url = path && info && info.isFile() && (await readFile(path, 'utf8').catch(() => '')).replace(/^ +|[ \r\n]+$/gu, '');
+  const url = path && info && info.isFile() && (await readFile(path, 'utf8').catch(() => '')).replace(/^[ \r\n]+|[ \r\n]+$/gu, '');
   if (!url) {
     throw fileRefusal('starter_database_url_file_unreadable',
       'The database URL file is missing, unreadable or empty.', 'The command needs a connection string from the supplied file.',

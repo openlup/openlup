@@ -231,7 +231,9 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       if (!bundleSelection) return;
       const expansion = await resolveCheckoutBundles(db, { amountKind,
         lines: bundleSelection.lines, regionCode: config.market.country, currency: config.market.currency, atTime,
-        readStock: createPostgresStockAvailability(db, { sourceKey: `starter-demo:${config.id}`, now: () => atTime }).readInstalled,
+        readStock: createPostgresStockAvailability(db, { sourceKey: `starter-demo:${config.id}`,
+          // Stock freshness keeps the application clock.
+          now: () => explicitTime ?? new Date(hostTime).toISOString() }).readInstalled,
       });
       // A stale fixed card must not promise a different composition than the catalogue will ship.
       for (const line of bundleSelection.lines) {
