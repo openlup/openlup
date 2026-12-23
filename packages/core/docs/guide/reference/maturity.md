@@ -655,7 +655,9 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./payments` | `DEFAULT_PAYMENT_DECLINE_NOTICE_DELAY_MINUTES` | experimental | no |
 | `./payments` | `DEFAULT_PAYMENT_METHOD_EXPIRY_WARNING_DAYS` | experimental | no |
 | `./payments` | `OrderRefundCommand` | experimental | no |
+| `./payments` | `OrderRefundConfirmation` | experimental | no |
 | `./payments` | `OrderRefundPosition` | experimental | no |
+| `./payments` | `OrderRefundPreview` | experimental | no |
 | `./payments` | `OrderRefundReceipt` | experimental | no |
 | `./payments` | `OrderRefundSummary` | experimental | no |
 | `./payments` | `OrderRefundTarget` | experimental | no |
@@ -665,10 +667,12 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./payments` | `createPostgresOrderRefunds` | experimental | no |
 | `./payments` | `installPaymentDeclineNoticeTimingPolicy` | experimental | no |
 | `./payments` | `installPaymentMethodExpiryWarningDaysPolicy` | experimental | no |
+| `./payments` | `previewOrderRefund` | experimental | no |
 | `./payments` | `readPaymentDeclineNoticeTimingOverride` | experimental | no |
 | `./payments` | `readPaymentDeclineNoticeTimingPolicy` | experimental | no |
 | `./payments` | `readPaymentMethodExpiryWarningDaysOverride` | experimental | no |
 | `./payments` | `readPaymentMethodExpiryWarningDaysPolicy` | experimental | no |
+| `./payments` | `refundSimulatedOrder` | experimental | no |
 | `./payments` | `validatePaymentDeclineNoticeTiming` | experimental | no |
 | `./payments` | `validatePaymentMethodExpiryWarningDays` | experimental | no |
 | `./payments/testing` | `runPaymentAdapterConformance` | experimental | no |

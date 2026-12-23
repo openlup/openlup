@@ -1898,6 +1898,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/admin/RefundForm.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/admin/SecondaryOperationsViews.ts",
       "class": "public-output"
     },
@@ -2315,6 +2319,10 @@
     },
     {
       "path": "examples/neutral-store/host/order-mail.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/order-refund.ts",
       "class": "public-output"
     },
     {

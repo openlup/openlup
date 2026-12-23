@@ -77,7 +77,7 @@ async function restart(input: Record<string, unknown>) {
 }
 async function financial(order: string) { return (await admin.query("SELECT status FROM public.commerce_orders WHERE id=$1", [order])).rows[0].status; }
 
-it("confines four pinned definers, refuses direct runtime table access and keeps real providers unsupported", async () => {
+it("confines five pinned definers, refuses direct runtime table access and keeps real providers unsupported", async () => {
   expect((await runtime.query("SELECT rolsuper,rolcreaterole,rolcreatedb,rolbypassrls FROM pg_roles WHERE rolname=current_user")).rows)
     .toEqual([{ rolsuper: false, rolcreaterole: false, rolcreatedb: false, rolbypassrls: false }]);
   const defs = (await admin.query(`SELECT prosecdef,proconfig,
@@ -85,10 +85,10 @@ it("confines four pinned definers, refuses direct runtime table access and keeps
     has_function_privilege('authenticated',oid,'EXECUTE') AS authenticated,
     has_function_privilege('m19_pay_runtime',oid,'EXECUTE') AS runtime
     FROM pg_proc WHERE proname LIKE 'payment_simulator_%'`)).rows;
-  expect(defs).toHaveLength(4);
+  expect(defs).toHaveLength(5);
   expect(defs.every(d => d.prosecdef && d.proconfig.join() === "search_path=pg_catalog, pg_temp"
     && !d.browser && !d.authenticated && d.runtime)).toBe(true);
-  for (const table of ["payment_simulator_attempts", "payment_simulator_observations"]) {
+  for (const table of ["payment_simulator_attempts", "payment_simulator_observations", "payment_simulator_refunds"]) {
     for (const sql of [`SELECT * FROM public.${table}`, `INSERT INTO public.${table}(id) VALUES(gen_random_uuid())`, `UPDATE public.${table} SET id=gen_random_uuid()`]) {
       await expect(runtime.query(sql)).rejects.toMatchObject({ code: "42501" });
     }
