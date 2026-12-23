@@ -89,10 +89,11 @@ it('a restart keeps every price that an operator changed and never restores the 
     await owner.query(`UPDATE public.price_entries e SET valid_to=(o.row->>'valid_to')::timestamptz,updated_at=(o.row->>'updated_at')::timestamptz
       FROM (SELECT $2::jsonb AS row) o WHERE id=$1`, [id, JSON.stringify(returned.find(row => row.id === id))]);
   }
-  // Moving the end of one row together with the start of the next keeps the chain closed, but no longer matches the receipt.
+  // Moving the end of a row together with the start of the next keeps the chain closed. For the last pair, only the
+  // start recorded for the current price shows it: no later receipt names that price as the previous one.
   const moved = async (interval: string) => {
-    await owner.query("UPDATE public.price_entries SET valid_to=valid_to+$2::interval,updated_at=updated_at+$2::interval WHERE id=$1", [seeded.id, interval]);
-    await owner.query('UPDATE public.price_entries SET valid_from=valid_from+$2::interval WHERE id=$1', [second.entryId, interval]);
+    await owner.query("UPDATE public.price_entries SET valid_to=valid_to+$2::interval,updated_at=updated_at+$2::interval WHERE id=$1", [second.entryId, interval]);
+    await owner.query('UPDATE public.price_entries SET valid_from=valid_from+$2::interval WHERE id=$1', [third.entryId, interval]);
   };
   await moved('-1 microsecond');
   await expect(start()).rejects.toThrow('starter_price_seed_conflict');
