@@ -488,6 +488,14 @@ describe("a verified webhook that ends in the generic 503", () => {
     expect(f.recorded.mock.calls[0][0].details.reason).toBe(code);
   });
 
+  it("does not take a skipped code for an absent one", async () => {
+    for (const error of [new DOMException("timeout expired", "AbortError"), new Error("x", { cause: new DOMException("x", "AbortError") })]) {
+      const f = applyFails(error);
+      expect(await f.receive()).toEqual(FAILED);
+      expect(f.recorded.mock.calls[0][0].details.reason).toBe("unclassified");
+    }
+  });
+
   it("reports a provider's own code without the text before it", async () => {
     for (const [message, reason, code] of [["secret_webhook_lookup_failed", "provider_webhook_lookup_failed"],
       ["tpay_alias_guard_invalid_method: detail", "provider_alias_guard_invalid_method"], ["tpay_unknown", "unclassified"],

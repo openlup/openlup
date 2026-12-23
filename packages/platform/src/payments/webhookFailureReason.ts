@@ -256,15 +256,18 @@ function databaseReason(code: unknown): string {
   return code.startsWith("23") ? "database_constraint_refused" : "unclassified";
 }
 
+/** Stands for a field that exists or can exist but was not run. It is not the same as an absent field. */
+const SKIPPED = Symbol("skipped");
+
 /** Reads a stored field of the error or its class. An accessor or a proxy belongs to the host: running it could start work. */
 function read(error: unknown, key: "message" | "code" | "cause"): unknown {
   let holder = error;
   while (holder != null && !types.isProxy(holder)) {
     const field = Object.getOwnPropertyDescriptor(holder, key);
-    if (field) return field.value;
+    if (field) return field.get || field.set ? SKIPPED : field.value;
     holder = Object.getPrototypeOf(holder);
   }
-  return undefined;
+  return holder == null ? undefined : SKIPPED;
 }
 
 /** A raised `code: detail` without a known database cause is reported by its listed code alone. */
