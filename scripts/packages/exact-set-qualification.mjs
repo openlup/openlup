@@ -118,6 +118,16 @@ export function starterDependencyMatchesPlatform(manifest, optional, target) {
   });
 }
 
+/** The application's own test, type-check and build then run with recipes installed, as an adopter's do. */
+function installFixtureRecipes(checkout, extracted, run) {
+  const catalog = join(checkout, "packages/platform/test/lifecycle/fixtures/recipe-catalog");
+  const recipes = ["payments/fixture-pay", "shipping/fixture-ship"];
+  for (const id of recipes) run("npx", ["--no", "--", "openlup", "recipe", "add", id, "--catalog", catalog]);
+  const barrel = recipes.map((id, index) => `export * as recipe${index} from './adapters/${id}/server/index.ts';\n`).join("");
+  writeFileSync(join(extracted, "owned/installed-recipes.ts"), barrel);
+  run(process.execPath, ["--experimental-strip-types", "owned/installed-recipes.ts"]);
+}
+
 /**
  * One starter proof for locally packed candidates and verified, committed released locks.
  * @overload
@@ -207,7 +217,10 @@ export function proveNeutralStarterConsumer(checkout, input, packInstalled = und
     released?.verifyInstalled();
     // Only a historical release without the settings files can skip the check.
     if (released?.mode !== "released" || released.settingsDiscovery) proveSettingsDiscovery(extracted, execute);
-    if (!released) proveSettingsMcp(extracted, environment);
+    if (!released) {
+      proveSettingsMcp(extracted, environment);
+      installFixtureRecipes(checkout, extracted, run);
+    }
     for (const args of [["test"], ["run", "typecheck"], ["run", "build"]]) run("npm", args);
     run(process.execPath, ["--experimental-strip-types", "--test", "browser/dev-loop.proof.ts"]);
     if (released) assert.equal(lockHash(), released.lockfileSha256, "starter proof changed committed lock");

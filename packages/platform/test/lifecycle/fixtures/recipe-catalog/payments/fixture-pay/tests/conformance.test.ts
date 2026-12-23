@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { runPaymentAdapterConformance } from "@openlup/platform/payments/testing";
 import { validateRecipeManifest } from "@openlup/platform/recipe-guardrails";
-import { computeFixturePayWebhookHmac, createFixturePayAdapter } from "../server/index.js";
+import { computeFixturePayWebhookHmac, createFixturePayAdapter } from "../server/index.ts";
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const RECIPE_ROOT = resolve(THIS_DIR, "..");

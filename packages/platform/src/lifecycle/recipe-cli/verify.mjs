@@ -15,7 +15,7 @@ import { validateManifestShape } from "./manifest.mjs";
 import { evaluatePlatformCompatibility, resolveWorkspaceContext } from "./semverCompat.mjs";
 import { lexSourceForStaticScan } from "./sourceLexer.mjs";
 import { runStaticIsolationScan } from "./staticIsolation.mjs";
-import { runRecipeTypecheck, runRecipeVitest } from "./vitestRunner.mjs";
+import { runRecipeNativeLoad, runRecipeTypecheck, runRecipeVitest } from "./vitestRunner.mjs";
 
 function hasConformanceImportAndCall(rawSource, importPath, exportName) {
   const { tokens } = lexSourceForStaticScan(rawSource);
@@ -462,13 +462,16 @@ export async function verifyRecipeAtPath(targetPath, options, cwd) {
           stages1to3Tests.failedTests.length > 0
             ? `Failed tests: ${stages1to3Tests.failedTests.slice(0, 8).join("; ")}`
             : "Vitest could not run or reported failing conformance/mount-proof assertions.",
-          "Inspect the failing conformance or mount-proof test and ensure @openlup/* packages are installed and built.",
+          stages1to3Tests.fix ?? "Inspect the failing conformance or mount-proof test and ensure @openlup/* packages are installed and built.",
           recheck,
           { checked: "Offline Stages 1-3 Vitest conformance and mount proof" },
         ),
       );
     }
   }
+
+  const nativeLoad =
+    manifestErrors.length === 0 && staticIsolation.passed ? await runRecipeNativeLoad(recipeDir, manifestObj, { applicationRoot: cwdReal }) : { state: "skipped" };
 
   const scaffoldCheck =
     manifestErrors.length === 0 ? await detectScaffoldOnly(recipeDir, manifestObj) : { isScaffoldOnly: false, reason: null };
@@ -506,6 +509,7 @@ export async function verifyRecipeAtPath(targetPath, options, cwd) {
       platformCompatibility,
       typecheck,
       stages1to3Tests,
+      nativeLoad,
     },
     liveQualificationBoundary:
       "Offline Stages 1-3 never certify live provider credentials; complete LIVE_QUALIFICATION.md before enabling live traffic.",
