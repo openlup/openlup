@@ -4,6 +4,10 @@ Add the OpenLup packages you need to your own application, then bind their publi
 ports to your host, persistence and policy. Follow the [tutorial](tutorial.md)
 for a first runnable example, or [add OpenLup to an existing application](../how-to/build/own-stack.md).
 
+This page is for an application that already exists. For a new store, do not
+assemble it from the packages. Run `npx @openlup/platform create my-store`, then
+[customize the starter store](../how-to/build/customize-the-starter.md).
+
 ## Select the packages
 
 Use the toolchain declared in the [source manifest](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/package.json). From your application's root, set

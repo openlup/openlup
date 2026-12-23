@@ -26,15 +26,26 @@ the starter version the store was extracted from, read from
 
 ### Create an independent store from a current release
 
-Use the full extraction as the starting point. The extractor creates a Git repository,
-a matching lockfile and a local checkout. Use Node 24, npm 11.19.0,
-Git, curl, tar and a running Docker daemon with
+From the folder that will hold the store, run:
+
+```sh
+npx @openlup/platform create my-store
+```
+
+The command downloads the starter of the release you run, extracts it into its
+own Git repository and installs the packages from the release lockfile. It then
+prints the start command and the addresses of the shop, the customer panel and
+the operator panel. The directory must be new or empty. A release becomes
+available here some time after npm; until then the command names the newest
+release it can create, for use with `--release`.
+
+Use Node 24, npm 11.19.0, Git, tar and a running Docker daemon with
 Compose and Buildx. Check `docker compose version`, `docker buildx version`
 and `docker version` from the same shell. Check free disk space for the
 images and a writable npm cache. If the default cache is unavailable, choose
 a private writable directory with `npm_config_cache`.
 
-Follow the [released starter instructions](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/examples/neutral-store/README.md#start-from-an-exact-source-archive)
+To do the same steps by hand, follow the [released starter instructions](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/examples/neutral-store/README.md#start-from-an-exact-source-archive)
 for the source archive, manifest and lock. Choose one supported version for
 all three inputs. If an input is missing, choose a complete release or wait
 for its qualification inputs. Review the [adoption identity checks](../../start/adopt-from-npm.md#compare-at-first-adoption-and-upgrade)

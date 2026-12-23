@@ -19,9 +19,20 @@ Expect explicit integration work. Compare the
 and the [stability policy](../reference/stability.md) before choosing an
 installation path.
 
+## Build a new store
+
+Do not assemble the store from the packages. Create the ready-made store and
+change it:
+
+```sh
+npx @openlup/platform create my-store
+```
+
+Continue with [Customize the starter store](../how-to/build/customize-the-starter.md).
+
 ## Install the packages
 
-Follow [Adopt OpenLup from npm](adopt-from-npm.md) for package selection, exact
+For an existing application, follow [Adopt OpenLup from npm](adopt-from-npm.md) for package selection, exact
 matching pins, installed-package instructions and application ownership.
 To find the published package-set version:
 
@@ -30,7 +41,7 @@ npm view @openlup/core version
 ```
 
 Use the toolchain declared by the selected release's package manifests.
-Continue with the [tutorial](tutorial.md) for a runnable example.
+The [tutorial](tutorial.md) shows one subscription event. It does not build a store.
 
 ## Maturity
 
