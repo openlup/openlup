@@ -371,6 +371,8 @@ export interface CheckoutBindingOptions {
   locale: () => string;
   /** Receives each `checkout.continuation` answer, with the abandon reading or `null`. */
   onContinuationAnswer?: (answer: ActionResult, reading: StatusReading | null) => void;
+  /** A create answered with an order: the body that was sent for it, and that answer. */
+  onCreated?: (body: ActionInput, answer: ActionResult) => void;
 }
 
 /**
@@ -463,6 +465,7 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
     const record = own(id);
     const value = checkoutAnswerValue(answer);
     if (otherOrder(record, value)) return sessionChanged;
+    if (answer.ok) options.onCreated?.(body as ActionInput, answer);
     if (value?.status === 'pending_payment' && typeof value.orderRef === 'string') {
       const orderRef = value.orderRef;
       amend(id, current => ({ ...current, ordered: true, orderRef }));

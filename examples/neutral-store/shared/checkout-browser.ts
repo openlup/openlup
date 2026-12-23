@@ -35,7 +35,7 @@ export function isEmbeddedCheckoutBrowser(userAgent = navigator.userAgent): bool
 
 /** What a view supplies; the adapter supplies the browser ports. */
 export type BrowserCheckoutFlowOptions = Pick<CheckoutFlowOptions,
-  'config' | 'locale' | 'money' | 'cancelPath' | 'entry' | 'transport' | 'sandboxPayments' | 'readConsent'>
+  'config' | 'locale' | 'money' | 'cancelPath' | 'entry' | 'transport' | 'sandboxPayments' | 'readConsent' | 'onPaid'>
   & Partial<Pick<CheckoutFlowOptions, 'isQuote' | 'sandboxEligibility'>>;
 
 /** Select the single continuation element carrying `storefrontAnchor.action.continue_payment`. */
