@@ -118,7 +118,7 @@ The [reference host](../../server/runtime/public-reference/serve.ts) serves thes
 
 ## Starter actions
 
-The registry declares **124** managed actions.
+The registry declares **125** managed actions.
 
 Use POST for the starter paths below. The general admission class comes from the [action registry](../../examples/neutral-store/shared/operation-types.ts). The named handler can impose narrower conditions. With configured data, the starter's [PostgreSQL composition](../../examples/neutral-store/host/native-composition.ts) and [binding witness](../../examples/neutral-store/browser/native-intake-contract.ts) expose the runtime bindings. The [action contract tests](../../examples/neutral-store/test/bindings.test.ts) cover request and response behavior. The [fixture host tests](../../examples/neutral-store/test/fixture-host.test.ts) exercise local scenarios.
 
@@ -234,6 +234,7 @@ Use POST for the starter paths below. The general admission class comes from the
 | `/api/actions/operator.privacyExecuteErasure` | Execute an eligible personal data erasure request | operator | Host privacy erasure execution handler · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.settingsRead` | Read active workspace settings values | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.catalogStockList` | Read catalogue stock and inventory projections | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
+| `/api/actions/operator.stockCount` | Record the stock that an operator counted for one SKU | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/operator.systemDiagnostics` | Read platform health and diagnostic status | operator | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/admin-composition.ts) |
 | `/api/actions/review.read` | Read an order review or review form | public | Valid review access grant | [source](../../examples/neutral-store/host/e-composition.ts) |
 | `/api/actions/review.submit` | Submit an order review | public | Valid review access grant | [source](../../examples/neutral-store/host/e-composition.ts) |

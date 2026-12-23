@@ -1536,6 +1536,48 @@ function proofApplication(prefix: string, timeout = 30_000, scratch = join(root,
 }
 const fourParts = /^([a-z][a-z_]+)\nPath: .+\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+\n$/u;
 
+test('operator and sign-in-code check the address first and add rosters only for the store\'s own administrator', () => {
+  const { app, io } = proofApplication('operator-command-');
+  try {
+    writeFileSync(join(app, 'docker'), `#!${process.execPath}
+      import { appendFileSync, readFileSync } from 'node:fs';
+      import { env } from 'node:process';
+      const line = process.argv.slice(2).join(' '), mode = env.OPERATOR_CASE;
+      appendFileSync('io', line + '\\n');
+      if (line.includes(' exec ') && mode === 'stopped') { process.stderr.write('service "application" is not running\\n'); process.exit(1); }
+      if (line.includes('psql')) { appendFileSync('sql', readFileSync(0)); process.stdout.write(mode === 'other' ? '0\\n' : '1\\n'); }
+      else if (line.includes(' ps ')) process.stdout.write(JSON.stringify({ Publishers: [{ PublishedPort: 0 }, { PublishedPort: 4987 }] }) + '\\n');
+      else if (line.includes('identity.jsonl')) process.stdout.write(readFileSync('mailbox'));
+    `, { mode: 0o755 });
+    const later = new Date(Date.now() + 600_000).toISOString(), earlier = new Date(Date.now() - 1000).toISOString();
+    const run = (mode: string, ...args: string[]) => spawnSync(process.execPath, ['lifecycle.mjs', ...args], { cwd: app, encoding: 'utf8',
+      env: { ...processEnv, COMPOSE_PROJECT_NAME: 'operator-command', OPERATOR_CASE: mode, PATH: [app, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) } });
+    const refused = (code: string, mode: string, ...args: string[]) => {
+      const result = run(mode, ...args);
+      assert.equal(result.status, 2, result.stderr);
+      assert.equal(result.stderr.split('\n')[0], code);
+      assert.equal(result.stdout, '');
+    };
+    refused('starter_argument_value_required', '', 'operator');
+    refused('starter_operator_email_invalid', '', 'operator', 'nobody');
+    refused('starter_operator_email_invalid', '', 'operator', 'zażółć@example.test');
+    refused('starter_argument_unknown', '', 'operator', 'owner@example.test', 'extra');
+    assert.equal(io(), '');
+    refused('starter_store_not_running', 'stopped', 'operator', 'owner@example.test');
+    refused('starter_operator_exists', 'other', 'operator', 'owner@example.test');
+    const ready = run('', 'operator', 'owner@example.test');
+    assert.equal(ready.status, 0, ready.stderr);
+    assert.match(ready.stdout, /http:\/\/127\.0\.0\.1:4987\/\S+ and request a code for owner@example\.test/u);
+    const line = (email: string, expiresAt: string, secret: object) => JSON.stringify({ email, expiresAt, ...secret }) + '\n';
+    writeFileSync(join(app, 'mailbox'), line('owner@example.test', later, { code: '111111' }) + line('owner@example.test', later, { code: '222222' })
+      + line('other@example.test', later, { token: 'other' }) + line('late@example.test', earlier, { code: '333333' }));
+    const code = run('', 'sign-in-code', 'Owner@example.test');
+    assert.equal(code.stdout, '222222\n', code.stderr);
+    refused('starter_sign_in_code_missing', '', 'sign-in-code', 'late@example.test');
+    refused('starter_sign_in_code_missing', '', 'sign-in-code', 'nobody@example.test');
+  } finally { rmSync(app, { recursive: true, force: true }); }
+});
+
 test('fixture proof reports unsupported platforms before running the build', () => {
   const preload = `data:text/javascript,${encodeURIComponent("Object.defineProperty(process, 'platform', { value: 'win32' })")}`;
   const result = spawnSync(process.execPath, ['--import', preload, 'lifecycle.mjs', 'proof', 'fixture'], { cwd: root, encoding: 'utf8' });

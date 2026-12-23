@@ -8,13 +8,32 @@ reaches a page's structure or workflow.
 
 ## Prepare the application
 
-For the version you chose, use its release source archive together with the
-original `manifest.json` and `package-lock.json`. Find the pair on the
-default branch under `examples/neutral-store/release-inputs/openlup-core-v<version>/`
-or in the retained `starter-carrier` artifact from the successful registry
-qualification run. See [adopting from npm](../../start/adopt-from-npm.md#select-the-packages)
-for the checks that extraction and `npm ci` run. If you start from the demo
-store, follow its README and check the package versions in its lockfile.
+Do not assemble the store from the packages. From the folder that will hold
+the store, run:
+
+```sh
+npx @openlup/platform create my-store
+```
+
+The command downloads the starter of the release you run, extracts it into its
+own Git repository and installs the packages from the release lockfile. It then
+prints the start command and the addresses of the shop, the customer panel and
+the operator panel. The directory must be new or empty. A release becomes
+available here some time after npm; until then the command names the newest
+release it can create, for use with `--release`.
+
+Use Node 24, npm 11.19.0, Git, tar and a running Docker daemon with
+Compose and Buildx. Check `docker compose version`, `docker buildx version`
+and `docker version` from the same shell. Check free disk space for the
+images and a writable npm cache. If the default cache is unavailable, choose
+a private writable directory with `npm_config_cache`.
+
+Open the new application directory. Follow its `AGENTS.md`. Change the
+example products and brand in `owned/`. Check the selected profile before
+the first local purchase. Run `./lifecycle up --configuration supplements`
+for a database-backed store. Use `npm run dev` for layout preview only.
+For structural UI changes, start with [your own client](own-the-client.md).
+You do not need to extract another store to change an existing one.
 
 The database-login, project-record, and lifecycle settings steps in this
 guide apply to starters extracted from this release or later. For the 1.1.0
@@ -24,15 +43,16 @@ In a starter extracted from a release after 1.4.0, `./lifecycle origin` prints
 the starter version the store was extracted from, read from
 `.starter-origin.json`. An upgraded store still reports its extraction version.
 
-### Create an independent store from a current release
+### Create the store by hand
 
-Use the full extraction as the starting point. The extractor creates a Git repository,
-a matching lockfile and a local checkout. Use Node 24, npm 11.19.0,
-Git, curl, tar and a running Docker daemon with
-Compose and Buildx. Check `docker compose version`, `docker buildx version`
-and `docker version` from the same shell. Check free disk space for the
-images and a writable npm cache. If the default cache is unavailable, choose
-a private writable directory with `npm_config_cache`.
+Use this alternative when you cannot run the command. For the version you
+chose, use its release source archive together with the
+original `manifest.json` and `package-lock.json`. Find the pair on the
+default branch under `examples/neutral-store/release-inputs/openlup-core-v<version>/`
+or in the retained `starter-carrier` artifact from the successful registry
+qualification run. See [adopting from npm](../../start/adopt-from-npm.md#select-the-packages)
+for the checks that extraction and `npm ci` run. If you start from the demo
+store, follow its README and check the package versions in its lockfile.
 
 Follow the [released starter instructions](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/examples/neutral-store/README.md#start-from-an-exact-source-archive)
 for the source archive, manifest and lock. Choose one supported version for
@@ -40,13 +60,6 @@ all three inputs. If an input is missing, choose a complete release or wait
 for its qualification inputs. Review the [adoption identity checks](../../start/adopt-from-npm.md#compare-at-first-adoption-and-upgrade)
 before running downloaded code. Configure your Git author before your first
 personal commit.
-
-Open the new application directory. Follow its `AGENTS.md`. Change the
-example products and brand in `owned/`. Check the selected profile before
-the first local purchase. Run `./lifecycle up --configuration supplements`
-for a database-backed store. Use `npm run dev` for layout preview only.
-For structural UI changes, start with [your own client](own-the-client.md).
-You do not need to extract another store to change an existing one.
 
 ### Historical extraction example
 
@@ -446,9 +459,9 @@ project name and set `CONFIGURATION` to the matching owned ID.
 | `starter-checkout:<id>` | `docker compose --project-name "$PROJECT" exec -T application ./lifecycle checkout-recovery --configuration "$CONFIGURATION"` |
 | `promotion-claim-sweep`, `platform-watchdog` | Wait for the next scheduled tick on the database-backed host. A restart starts an initial tick. |
 
-For a nondefault local port, add `--port "$OPENLUP_STARTER_PORT"` to `care`
-and `checkout-recovery` so locally generated links use that port. A configured
-`publicOrigin` takes precedence.
+For a nondefault local port, add `--port "$OPENLUP_STARTER_PORT"` to `renewal`,
+`care` and `checkout-recovery` so locally generated links use that port. A
+configured `publicOrigin` takes precedence.
 
 Run an auxiliary job still in use until its latest ledger status is
 `success`. Ask the job owner to identify failures with no reported name or
@@ -1419,18 +1432,18 @@ Run `npm run --silent catalogue:check:source` to check the pack fixtures offline
 
 Both apply variants require an interactive terminal, a running marked demo and
 verified administrator sign-in. Start the demo with `./lifecycle up`. On a fresh
-demo, use the same Compose project and a trusted terminal to run
-[first-administrator bootstrap](../../concepts/identity.md#first-administrator-bootstrap).
+demo, create the first administrator from the starter directory:
 
 ```sh
-docker compose --project-name "$PROJECT" exec -T --user node application node --input-type=module -e '
-  import { runtimeConnectionString } from "./host/runtime-database.ts";
-  import { createPostgresOperatorIdentityStore } from "@openlup/platform/identity";
-  const operators = createPostgresOperatorIdentityStore({ connectionString: await runtimeConnectionString() });
-  try { await operators.bootstrapFirstAdministrator({ email: process.argv[1] }); }
-  finally { await operators.close(); }
-' operator@example.test
+./lifecycle operator operator@example.test
 ```
+
+The command runs the
+[first-administrator bootstrap](../../concepts/identity.md#first-administrator-bootstrap)
+as the runtime login. As the database owner it then adds the Commerce and
+communications roster entries for that one invited or active administrator. Run
+it again for an administrator whom you invited later. It refuses with
+`starter_operator_exists` when the store has administrators and none has this address.
 
 Bootstrap creates the invitation. Normal mailbox sign-in activates it and
 creates the session. On an initialized demo, use an existing administrator or
@@ -1439,11 +1452,11 @@ the [invitation recovery procedure](../../concepts/identity.md#first-administrat
 Run the selected apply command below with the same `--configuration` as the
 running host when using a nondefault configuration. Apply checks the demo marker
 before requesting a challenge. Enter the email for the active administrator
-account or its current invitation. After requesting a token, re-read the
-mailbox from a separate private terminal in the same Compose project.
+account or its current invitation. After requesting a token, read it in a
+separate private terminal from the same directory:
 
 ```sh
-docker compose --project-name "$PROJECT" exec -T --user node --workdir /application/.context application cat captured-messages/identity.jsonl
+./lifecycle sign-in-code operator@example.test
 ```
 
 If a new matching message appears, enter its token at the hidden prompt within
@@ -1956,9 +1969,16 @@ qualification.
 
 ## Provision operator rosters
 
+For the first administrator of a local starter, run
+`./lifecycle operator <e-mail>`: it creates the invitation and both roster
+entries below. Request a code on `/admin`, then read it with
+`./lifecycle sign-in-code <e-mail>`. The steps below serve every other
+administrator and every store that does not run the starter's Compose project.
+
 Activate an invited native human administrator through the operator sign-in
-page first. Request a challenge with the invited email, read its token privately
-from the demonstration mailbox, then redeem it in the operator token form.
+page first. Request a code with the invited email, read it privately
+from the demonstration mailbox, then enter it on the page. A host that sends
+no six-digit codes shows the token form instead.
 The host provides no public operator bootstrap or roster writer.
 Before each shift, open **Diagnostics** in each administrator's own session.
 Verify the principal and check Commerce access for notes and holds separately
@@ -2053,9 +2073,9 @@ From the application directory, load the recorded project name and set
 | `docker compose --project-name "$PROJECT" exec -T application ./lifecycle care --configuration "$CONFIGURATION"` | Check staffed exceptions. Run auto-resume, subscription notices and winback when care is enabled. |
 | `docker compose --project-name "$PROJECT" exec -T application ./lifecycle checkout-recovery --configuration "$CONFIGURATION"` | Reconcile reminders, enqueue eligible waves, expire checkouts and process reminders, initial declines, expiry and cancellation mail. |
 
-For a nondefault local port, add `--port "$OPENLUP_STARTER_PORT"` to `care`
-and `checkout-recovery` so locally generated links use that port. A configured
-`publicOrigin` takes precedence.
+For a nondefault local port, add `--port "$OPENLUP_STARTER_PORT"` to `renewal`,
+`care` and `checkout-recovery` so locally generated links use that port. A
+configured `publicOrigin` takes precedence.
 
 These commands change the demonstration database and private message captures.
 A standalone scheduler can invoke `./lifecycle renewal|care|checkout-recovery`

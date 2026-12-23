@@ -7,9 +7,29 @@ import { quoteCopy, quoteRefusalCopy } from '../owned/quote-copy.ts';
 import { configurations } from '../owned/store.config.ts';
 import { deriveSubscriptionUnitPrice } from '@openlup/platform/pricing';
 import type { Page } from '@playwright/test';
+
+const WORKSPACE = {
+  operator: { principalId: '00000000-0000-4000-8000-000000000001', email: 'operator@example.test', role: 'admin' },
+  capabilities: Object.fromEntries(['returns', 'communications', 'privacyDsar', 'dunningRetry', 'returnDecideStock', 'returnIssueRefund',
+    'privacyApproveExport', 'privacyExecuteErasure', 'adminInvite', 'adminRemove', 'settings', 'diagnostics'].map(name => [name, false])),
+  storeAdminActions: [],
+};
+/** Stands for the host's sign-in answers. These tests read the forms, not the operator's authority. */
+async function operatorPage(page: Page, access: 'session' | 'token') {
+  await page.route('**/api/actions/operator.omsListOrders', route => route.fulfill({ status: 503, json: { ok: false, code: 'host_binding_required' } }));
+  await page.route('**/api/actions/operator.workspaceMetadata', route => route.fulfill(access === 'token'
+    ? { status: 409, json: { ok: false, code: 'operator_required' } }
+    : { json: { ok: true, value: WORKSPACE } }));
+  if (access === 'token') await page.route('**/api/config', async route => {
+    const response = await route.fetch(), { capabilities: _, ...data } = await response.json();
+    await route.fulfill({ response, json: data });
+  });
+}
+
 import { checkoutStateCopy } from '../shared/limits.ts';
 import { validateCart, type Cart } from '../shared/offer.ts';
 import { selectionEntryCopy, selectionEntryPath } from '../shared/selection-entry.ts';
+import { fillBuyer } from './buyer.ts';
 
 test('mixed-store installed quotes retain both purchase modes', async ({ request, baseURL }) => {
   const { config } = await (await request.get('/api/config')).json();
@@ -85,6 +105,7 @@ for (const locale of market.locales) {
 
   for (const destination of messageDestinations) {
     test(`${locale}: follows ${destination.id}`, async ({ page }) => {
+      await operatorPage(page, 'session');
       await page.goto(routes.destinations[locale]);
       const row = page.getByRole('row').filter({ has: page.getByRole('rowheader', { name: destination.id, exact: true }) });
       await row.getByRole('link').nth(market.locales.indexOf(locale)).click();
@@ -98,7 +119,31 @@ for (const locale of market.locales) {
     });
   }
 
+  test(`${locale}: operator links from the workspace reach their filled form`, async ({ page }) => {
+    await operatorPage(page, 'session');
+    for (const [query, section, field] of [['shipment', 'shipments', 'shipmentRef'], ['support', 'customers', 'customerRef'], ['orderTools', 'orders', 'orderRef']]) {
+      const reference = '00000000-0000-4000-8000-000000000002';
+      await page.goto(`${routes.admin[locale]}?${query}=${reference}#${section}`);
+      await expect(page.locator(`#${section} [name=${field}]`).first()).toHaveValue(reference);
+      await expect(page.locator(`#${section} h2`).first()).toBeInViewport();
+    }
+  });
+
+  test(`${locale}: an operator signs out on the operator page`, async ({ page }) => {
+    await operatorPage(page, 'session');
+    await page.goto(routes.admin[locale]);
+    await expect(page.locator('#orders')).toBeVisible();
+    // The session is over, so the real host answers the next workspace read.
+    await page.unroute('**/api/actions/operator.workspaceMetadata');
+    const signedOut = page.waitForResponse('**/api/actions/auth.signOut');
+    await page.getByRole('button', { name: copy[locale].signOut, exact: true }).click();
+    expect((await (await signedOut).json()).ok).toBe(true);
+    await expect(page.getByTestId('operator-otp-auth')).toBeVisible();
+    await expect(page.locator('#orders, #product-draft')).toHaveCount(0);
+  });
+
   test(`${locale}: operator sign-in has separate localized email and private token forms`, async ({ page }) => {
+    await operatorPage(page, 'token');
     await page.goto(routes.admin[locale]);
     const forms = page.locator('#operator-sign-in form');
     await expect(forms).toHaveCount(2);
@@ -123,6 +168,7 @@ for (const locale of market.locales) {
   });
 
   test(`${locale}: operator choices translate labels and preserve submitted wire values`, async ({ page }) => {
+    await operatorPage(page, 'session');
     await page.goto(routes.admin[locale]);
     const cases = [
       { section: '#reviews', field: 'action', operation: 'operator.reviewModerate', reference: 'reviewRef',
@@ -157,7 +203,7 @@ for (const locale of market.locales) {
     }
   });
 
-  test(`${locale}: auxiliary copy, demo fields and product contents follow the active language`, async ({ page }) => {
+  test(`${locale}: auxiliary copy and product contents follow the active language, and a buyer starts with empty fields`, async ({ page }) => {
     const text = copy[locale];
     await page.goto(routes.destinations[locale]);
     await expect(page.getByRole('columnheader').nth(1)).toHaveText(text.languageEnglish);
@@ -167,8 +213,8 @@ for (const locale of market.locales) {
     await expect(page.locator('main')).toContainText(acquisitionAddresses[0]!.label[locale]);
     await expect(page.locator('main [name=firstName], main [name=lastName]')).toHaveCount(0);
     await page.goto(routes.partners[locale]);
-    await expect(page.getByLabel(text.company, { exact: true })).toHaveValue(text.demoCompany);
-    await expect(page.getByLabel(text.lastName, { exact: true })).toHaveValue(text.demoPartner);
+    await expect(page.getByLabel(text.company, { exact: true })).toHaveValue('');
+    await expect(page.getByLabel(text.lastName, { exact: true })).toHaveValue('');
     await page.goto(routes.catalog[locale]);
     await page.getByRole('link', { name: text.details, exact: true }).first().click();
     await expect(page.locator('main')).toContainText(text.packContents);
@@ -177,9 +223,9 @@ for (const locale of market.locales) {
     await page.getByRole('spinbutton').first().fill('2');
     await page.getByRole('button', { name: text.addBox, exact: true }).click();
     await page.getByRole('button', { name: text.checkout, exact: true }).click();
-    await expect(page.getByLabel(text.lastName, { exact: true })).toHaveValue(text.demoCustomer);
-    await expect(page.getByLabel(text.address, { exact: true })).toHaveValue(text.demoStreet);
-    await expect(page.getByLabel(text.city, { exact: true })).toHaveValue(text.demoCity);
+    await expect(page.getByLabel(text.lastName, { exact: true })).toHaveValue('');
+    await expect(page.getByLabel(text.address, { exact: true })).toHaveValue('');
+    await expect(page.getByLabel(text.city, { exact: true })).toHaveValue('');
   });
 
   test(`${locale}: static support shows only text contact and the account link`, async ({ page }) => {
@@ -281,6 +327,7 @@ test('completes sandbox purchase through the installed engine', async ({ page })
   await page.getByRole('spinbutton').first().fill('1');
   await page.getByRole('button', { name: copy[market.defaultLocale].addBox, exact: true }).click();
   await page.getByRole('button', { name: copy[market.defaultLocale].checkout, exact: true }).click();
+  await fillBuyer(page, 'customer@example.test');
   await expect(page.locator('.summary')).toBeVisible();
   await page.getByLabel(copy[market.defaultLocale].termsAccept).check();
   await page.getByRole('button', { name: copy[market.defaultLocale].placeOrder, exact: true }).click();
@@ -492,6 +539,7 @@ test('selection entry over a placed order cannot create a second order', async (
     const estimateOnly = page.locator('main form button[type="submit"][aria-disabled="true"]');
     await expect.poll(async () => await terms.isVisible() || await estimateOnly.isVisible()).toBe(true);
     test.skip(await terms.isHidden(), 'The database-less preview has no reviewed quote or checkout binding; the installed configuration runs this.');
+    await fillBuyer(page, 'customer@example.test');
     await terms.check();
     const response = page.waitForResponse(response => response.url().endsWith('/api/actions/checkout.create'));
     await page.getByRole('button', { name: text.placeOrder, exact: true }).click();
@@ -510,6 +558,7 @@ test('selection entry over a placed order cannot create a second order', async (
   const sent: string[] = [];
   page.on('request', request => { if (request.url().endsWith('/api/actions/checkout.create')) sent.push(request.url()); });
   await page.locator(anchorSelector).click();
+  await fillBuyer(page, 'customer@example.test');
   await expect(page.locator('.summary')).toBeVisible();
   await terms.check();
   await page.getByRole('button', { name: text.placeOrder, exact: true }).click();

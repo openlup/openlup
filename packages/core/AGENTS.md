@@ -1,5 +1,17 @@
 # `@openlup/core` for agents
 
+## Build a new store
+
+Do not assemble the store from the packages. Create the ready-made one and
+change its brand, products and prices:
+
+```sh
+npx @openlup/platform create my-store
+```
+
+Then follow the `AGENTS.md` inside the new store. The rest of this page is for
+an application that already exists.
+
 ## Purpose and kind
 
 Kind: `kernel`.

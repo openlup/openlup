@@ -2,6 +2,7 @@ import { benefits } from './benefit.ts';
 import { boxEditor } from './box-editor.ts';
 import { productDraft } from './product-draft.ts';
 import { actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, isOperationValue } from '../api.ts';
+import type { OperatorAccess } from '../admin/AdminShell.ts';
 import type { PageContext } from '../context.ts';
 import type { Operation } from '../../shared/api.ts';
 import type { CopyKey } from '../../owned/copy.ts';
@@ -9,7 +10,7 @@ import { operationLimitDefinitions } from '../../shared/limits.ts';
 import { isRecord } from '../../shared/offer.ts';
 import { purchaseSummary } from '../../shared/checkout-browser.ts';
 import { isPolish, routes } from '../../shared/routes.ts';
-import { el, link, append, renderValue } from '../dom.ts';
+import { button, el, link, append, renderValue } from '../dom.ts';
 import { refusal, actionForm, bundleOfferStatus, confirmCarrierCancellation, nativeActions, otherRefusal, readPanel, refusedAction, type FieldSpec } from '../forms.ts';
 
 const orderRef: FieldSpec = { name: 'orderRef', label: 'orderRef' };
@@ -24,33 +25,57 @@ export function operatorPage(context: PageContext): HTMLElement {
   ];
   const offers = benefits(context);
   const adminRoot = el('div', { id: 'admin-workspace-root', 'data-testid': 'admin-workspace-root' });
-  void import('../admin/mount.ts').then(mod => {
-    if (adminRoot.isConnected) context.onDispose(mod.mountAdminWorkspace(adminRoot, { locale: context.locale, config: context.config }));
-  });
-  return el('div', {}, el('h1', {}, context.t('admin')),
-    el('p', {}, context.t('operatorBody')),
-    el('section', { id: 'operator-sign-in', class: 'panel' },
-      actionForm(context, { operation: 'auth.operator', submit: 'operatorRequestSignIn',
-        fields: [{ name: 'email', label: 'email', type: 'email', autocomplete: 'email' }] }),
-      operatorTokenForm(context)),
-    adminRoot,
+  // The workspace has its own sign-in with a code. The token form serves a store whose mail sends no codes.
+  const tokenSignIn = el('section', { id: 'operator-sign-in', class: 'panel' },
+    actionForm(context, { operation: 'auth.operator', submit: 'operatorRequestSignIn',
+      fields: [{ name: 'email', label: 'email', type: 'email', autocomplete: 'email' }] }),
+    operatorTokenForm(context, () => mount()));
+  tokenSignIn.hidden = true;
+  const tools = el('div', {});
+  // Without a session every tool can only refuse, so the tools appear with the session and read it then.
+  const onAccess = (access: OperatorAccess) => {
+    tokenSignIn.hidden = access !== 'token';
+    if (access !== 'open') { tools.replaceChildren(); return; }
+    if (tools.childElementCount) return;
+    append(tools, ...operatorTools());
+    // The page had no tools when it first looked for the target. A return opens as a row in the workspace, which scrolls to it.
+    if (location.hash.length > 1 && !context.query.has('return')) document.getElementById(location.hash.slice(1))?.scrollIntoView();
+  };
+  let unmount: (() => void) | undefined;
+  // The workspace file can take a while, and the workspace replaces this text with its own.
+  adminRoot.replaceChildren(el('section', { class: 'panel' }, el('p', { role: 'status' }, context.t('loading'))));
+  const mount = () => void import('../admin/mount.ts').then(mod => {
+    if (!adminRoot.isConnected) return;
+    unmount?.();
+    tools.replaceChildren();
+    unmount = mod.mountAdminWorkspace(adminRoot, { locale: context.locale, config: context.config, onAccess });
+  }, () => adminRoot.replaceChildren(el('section', { class: 'panel' },
+    el('p', { role: 'alert' }, isPolish(context.locale) ? 'Nie udało się wczytać panelu operatora.' : 'Could not load the operator workspace.'),
+    // A new document also gets the current file names after a new build.
+    button(isPolish(context.locale) ? 'Wczytaj stronę ponownie' : 'Reload the page', () => location.reload()))));
+  context.onDispose(() => unmount?.());
+  mount();
+  const operatorTools = () => [
     el('nav', { 'aria-label': context.t('admin'), class: 'section-nav' },
       offers && link(isPolish(context.locale) ? 'Promocje' : 'Promotions', routes.admin[context.locale] + '#benefits'),
       ...navItems.map(([anchor, label]) => link(context.t(label), `${routes.admin[context.locale]}#${anchor}`))),
+    // The account page of an operator has no sign-out, because it asks a visitor without a customer session to sign in.
+    actionForm(context, { operation: 'auth.signOut', submit: 'signOut', onSuccess: () => mount() }),
     readPanel(context, 'bindingStatus', 'application.status'),
     orderActions(context), customerActions(context), shipmentActions(context), returnActions(context),
     productDraft(context), offers, bundleActions(context), reviewActions(context), partnerActions(context),
     el('section', { id: 'risk', class: 'panel' }, el('h2', {}, context.t('risk')),
       el('p', {}, context.t('riskBody')), refusedAction(context, 'riskAction', 'starter_risk_disabled')),
     marketInputs(context), ingestActions(context),
-    nativeActions(context, ['N1', 'N2', 'N3', 'N9']));
+    nativeActions(context, ['N1', 'N2', 'N3', 'N9'])];
+  return el('div', {}, el('h1', {}, context.t('admin')), el('p', {}, context.t('operatorBody')), tokenSignIn, adminRoot, tools);
 }
 
-function operatorTokenForm(context: PageContext): HTMLElement {
+function operatorTokenForm(context: PageContext, signedIn: () => void): HTMLElement {
   const form = actionForm(context, { operation: 'auth.operator', submit: 'operatorRedeemToken',
     fields: [{ name: 'token', label: 'operatorToken', type: 'password', maxLength: 43,
       pattern: '(?:[A-Za-z0-9_]|-){43}', autocomplete: 'one-time-code' }],
-    onSuccess: () => { (form as HTMLFormElement).reset(); },
+    onSuccess: () => { (form as HTMLFormElement).reset(); signedIn(); },
   });
   return form;
 }
