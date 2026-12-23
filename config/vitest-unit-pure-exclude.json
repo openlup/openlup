@@ -87,6 +87,7 @@
     "server/domains/commerce/commerceCheckoutCommandExecution.test.ts",
     "server/domains/commerce/commerceCheckoutHandler.diagnostics.test.ts",
     "server/domains/commerce/commerceCheckoutTiming.test.ts",
+    "server/domains/commerce/commerceCheckoutTpayHandler.test.ts",
     "server/domains/commerce/commerceDiagnostics.test.ts",
     "server/domains/commerce/commercePricingPolicy.test.ts",
     "server/domains/commerce/commerceReturnsHandlers.test.ts",
