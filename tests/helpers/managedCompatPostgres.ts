@@ -66,7 +66,10 @@ async function stagePackages(): Promise<{ directory: string; names: string[] }> 
   return { directory, names: files.map(file => file.name) };
 }
 
-export type ManagedCompatPostgresSpec = Pick<PostgresContainerSpec, "name" | "password" | "labels" | "durability" | "tmpfsSizeMb">;
+export type ManagedCompatPostgresSpec = Pick<PostgresContainerSpec, "name" | "password" | "labels" | "durability" | "tmpfsSizeMb"> & {
+  /** Another stock PostgreSQL 17 image; the extension packages fit every minor release. */
+  image?: string;
+};
 
 /**
  * Resolve PostgreSQL flags for `docker-entrypoint.sh postgres "$@"`.
@@ -98,7 +101,7 @@ export async function runManagedCompatPostgres(spec: ManagedCompatPostgresSpec):
   try {
     container = await runPostgresContainer({
       ...spec,
-      image: imageReference(pin, pin.sources.at(-1)),
+      image: spec.image ?? imageReference(pin, pin.sources.at(-1)),
       runOptions: [
         "-v", `${packages.directory}:${debsInContainer}:ro`,
         "-e", `POSTGRES_USER=${bootstrapUser}`, "-e", "POSTGRES_DB=postgres", "-e", `POSTGRES_INITDB_ARGS=${INITDB_ARGS}`,

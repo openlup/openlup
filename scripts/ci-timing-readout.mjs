@@ -7,6 +7,8 @@ import { resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 
+import { REQUIRED_CONTEXTS } from "./packages/release-gate.ts";
+
 const SHARD_JOB = /^test-full-shard(?:\s+\(.*\))?$/u;
 const MATRIX_JOB = /^(.+) \([^)]+\)$/u;
 const byCodeUnits = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -39,8 +41,40 @@ export function classifyReuseHit(run) {
   return shards.length > 0 && shards.every((j) => j?.conclusion === "skipped");
 }
 
+// Only describe the supplied job snapshot. A rerun may omit earlier attempts.
+function runSample(run, jobs) {
+  const start = Date.parse(run?.createdAt ?? "");
+  const elapsed = (job) => {
+    const ms = Date.parse(job?.completedAt ?? "") - start;
+    return ms >= 0 ? ms : null;
+  };
+  const failed = jobs.filter((job) => ["failure", "timed_out"].includes(job?.conclusion)).map(elapsed);
+  const event = run?.event;
+  const required = event === "push" ? REQUIRED_CONTEXTS : [...REQUIRED_CONTEXTS, "native-review"];
+  const ends = required.map((name) => {
+    const matches = jobs.filter((job) => job?.name === name);
+    return matches.length === 1 && matches[0].conclusion === "success" ? elapsed(matches[0]) : null;
+  });
+  const executed = jobs.filter((job) => job?.conclusion !== "skipped");
+  const durations = executed.map(jobDurationMs);
+  return {
+    runId: run?.databaseId ?? run?.id ?? null,
+    headSha: run?.headSha ?? null,
+    attempt: run?.attempt ?? null,
+    event: event ?? null,
+    createdAt: run?.createdAt ?? null,
+    conclusion: run?.conclusion ?? null,
+    observedRunnerMs: durations.reduce((sum, ms) => sum + (ms ?? 0), 0),
+    missingDurations: durations.filter((ms) => ms === null).length,
+    firstFailureMs: failed.length && !failed.includes(null) ? Math.min(...failed) : null,
+    requiredSuccessMs: ["push", "pull_request", "merge_group"].includes(event) &&
+      run?.conclusion === "success" && !ends.includes(null) ? Math.max(...ends) : null,
+  };
+}
+
 export function computeTimingReadout(runs) {
   const list = Array.isArray(runs) ? runs : [];
+  const samples = list.map((run) => runSample(run, Array.isArray(run?.jobs) ? run.jobs : []));
   const jobSamples = new Map();
   const skewPerRun = [];
   let totalRunnerMs = 0, reuseEligible = 0, reuseHits = 0;
@@ -72,6 +106,9 @@ export function computeTimingReadout(runs) {
   const totalRunnerMinutes = roundTo(totalRunnerMs / 60_000, 2);
   return {
     runsAnalyzed: list.length,
+    samples,
+    cancelledRunMinutes: roundTo(samples.reduce((sum, sample) =>
+      sum + (sample.conclusion === "cancelled" ? sample.observedRunnerMs : 0), 0) / 60_000),
     totalRunnerMinutes,
     meanRunnerMinutesPerRun: list.length > 0 ? roundTo(totalRunnerMinutes / list.length, 2) : 0,
     testFullShardSkew: { runsMeasured: skewPerRun.length, p50: skews.length ? roundTo(percentile(skews, 50), 3) : 0, p90: skews.length ? roundTo(percentile(skews, 90), 3) : 0, max: skews.length ? roundTo(Math.max(...skews), 3) : 0, perRun: skewPerRun },
@@ -85,6 +122,7 @@ export function formatTimingReadoutMarkdown(readout) {
     `# CI Timing Readout (${readout.runsAnalyzed} run(s))`,
     "",
     `- **Total runner-minutes:** ${readout.totalRunnerMinutes.toFixed(2)} (mean ${readout.meanRunnerMinutesPerRun.toFixed(2)}/run)`,
+    `- **Observed minutes in cancelled runs:** ${readout.cancelledRunMinutes.toFixed(2)} (job snapshots, not billing)`,
     `- **test-full-shard skew (max/mean):** p50=${readout.testFullShardSkew.p50.toFixed(2)}x, p90=${readout.testFullShardSkew.p90.toFixed(2)}x, max=${readout.testFullShardSkew.max.toFixed(2)}x (${readout.testFullShardSkew.runsMeasured} run(s))`,
     `- **reuse-gate hit rate:** ${readout.reuseGate.hits}/${readout.reuseGate.eligibleRuns} (${(readout.reuseGate.hitRate * 100).toFixed(1)}%)`,
     "",
@@ -121,7 +159,7 @@ function fetchRunsViaGh({ runs, workflow, event }) {
   const args = ["run", "list", "--workflow", workflow, "--status", "completed", "--limit", String(runs), ...(event ? ["--event", event] : []), "--json", "databaseId,event,conclusion,createdAt"];
   const listed = JSON.parse(execFileSync("gh", args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }));
   if (!Array.isArray(listed)) throw new Error("gh run list did not return a JSON array");
-  return listed.map((item) => JSON.parse(execFileSync("gh", ["run", "view", String(item.databaseId), "--json", "databaseId,event,conclusion,createdAt,jobs"], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 })));
+  return listed.map((item) => JSON.parse(execFileSync("gh", ["run", "view", String(item.databaseId), "--json", "databaseId,event,conclusion,createdAt,headSha,attempt,jobs"], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 })));
 }
 
 async function main(argv = process.argv.slice(2)) {
