@@ -103,6 +103,8 @@ const facts = async (orderRef: string) => (await owner.query(`SELECT o.status,
     (SELECT json_agg(DISTINCT r.status) FROM public.fulfillment_inventory_reservations r WHERE r.purchase_order_id=o.id) AS holds,
     (SELECT json_agg(s.status) FROM public.subscription_activations v JOIN public.subscriptions s ON s.id=v.subscription_id WHERE v.order_id=o.id) AS subscriptions
   FROM public.commerce_orders o WHERE o.id=$1`, [orderRef])).rows[0];
+/** The start reads the database's clock, which can differ from this process's clock by some milliseconds. */
+const databaseNow = async () => (await owner.query('SELECT clock_timestamp() AS now')).rows[0].now.getTime() as number;
 /** New connections use a zone whose clocks go forward and back about this many days from now. */
 async function clockChange(forward: number, back: number) {
   const { rows: [{ name }] } = await owner.query('SELECT current_database() AS name');
@@ -203,11 +205,11 @@ describe('a paid subscription that starts late', () => {
     try {
       const { value } = await buy(store, 'subscription');
       const event = provider.settle(paymentOf(value.paymentHandoff), 'paid', new Date(Date.now() - (cadence + 5) * day));
-      const before = Date.now();
+      const before = await databaseNow();
       expect(await store.webhook(event)).toBe(200);
       const [started] = await dates(value.orderRef);
       expect(started!.next_cycle_at.getTime()).toBeGreaterThanOrEqual(before + cadence * day);
-      expect(started!.next_cycle_at.getTime()).toBeLessThanOrEqual(Date.now() + cadence * day);
+      expect(started!.next_cycle_at.getTime()).toBeLessThanOrEqual(await databaseNow() + cadence * day);
       await runScheduledRenewal(runtimeUrl, config, { paymentAdapter: adapter, paymentRailMode: 'test', capture: createPrivateCapture(join(directory, 'late')) });
       expect(provider.payments.size).toBe(1);
 
@@ -239,7 +241,7 @@ describe('a paid subscription that starts late', () => {
       // A day passes before the provider repeats the event.
       const [failed] = await dates(value.orderRef);
       await owner.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at-interval '1 day' WHERE id=$1", [failed!.id]);
-      const before = Date.now();
+      const before = await databaseNow();
       expect(await store.webhook(event)).toBe(200);
       const [started] = await dates(value.orderRef);
       expect(started!.next_cycle_at.getTime()).toBeGreaterThanOrEqual(before + cadence * day);
@@ -249,7 +251,7 @@ describe('a paid subscription that starts late', () => {
   it('counts from the start when the renewal date is less than an hour ahead, because it could pass during the start', async () => {
     const provider = createCardFormProvider(), store = await host(createCardFormAdapter(provider, { currency: config.market.currency }));
     try {
-      const { value } = await buy(store, 'subscription'), before = Date.now();
+      const { value } = await buy(store, 'subscription'), before = await databaseNow();
       expect(await store.webhook(provider.settle(paymentOf(value.paymentHandoff), 'paid', new Date(before - cadence * day + 1_800_000)))).toBe(200);
       const [started] = await dates(value.orderRef);
       expect(started!.next_cycle_at.getTime()).toBeGreaterThanOrEqual(before + cadence * day);
@@ -268,7 +270,7 @@ describe('a paid subscription that starts late', () => {
       await vi.waitFor(async () => expect((await locker.query('SELECT 1 FROM pg_locks WHERE NOT granted AND relation=$1::regclass', [`public.${table}`])).rowCount).toBe(1), { timeout: 2000 });
       expect(Date.now()).toBeLessThan(limit);
       await new Promise(done => setTimeout(done, limit + 300 - Date.now()));
-      const before = Date.now();
+      const before = await databaseNow();
       await locker.query('COMMIT');
       expect(await delivered).toBe(200);
       const [started] = await dates(value.orderRef);
@@ -299,7 +301,7 @@ describe('a paid subscription that starts late', () => {
       await interrupted(() => store.act('payment.simulate', { orderRef: value.orderRef, token: value.token, outcome: 'captured' }));
       const [created] = await dates(value.orderRef);
       await owner.query("UPDATE public.subscriptions SET next_cycle_at=now()-interval '2 days' WHERE id=$1", [created!.id]);
-      const before = Date.now();
+      const before = await databaseNow();
       expect(await repairPaidActivation(runtime, config, value.orderRef)).toEqual({ renewalAttachment: 'complete', subscriptionId: created!.id });
       const [started, ...others] = await dates(value.orderRef);
       expect(others).toEqual([]);
@@ -318,7 +320,7 @@ describe('a paid subscription that starts late', () => {
         'SELECT public.subscription_apply_lifecycle_action(client_id,$1,id,$2,$3::jsonb,now()) FROM public.subscriptions WHERE id=$4',
         [`fixture-${action}-${created!.id}`, action, JSON.stringify(payload), created!.id]);
       await change('pause', { pausePreset: 'indefinite' });
-      const before = Date.now();
+      const before = await databaseNow();
       expect(await repairPaidActivation(runtime, config, value.orderRef)).toMatchObject({ renewalAttachment: 'complete' });
       await change('resume', {});
       const [started] = await dates(value.orderRef);
@@ -373,7 +375,7 @@ describe('a paid subscription that starts late', () => {
       expect(await repairPaidActivation(pool, config, value.orderRef)).toMatchObject({ renewalAttachment: 'pending' });
       expect(limits).toEqual(['1s']);
       expect(await dates(value.orderRef)).toEqual([old]);
-      const before = Date.now();
+      const before = await databaseNow();
       expect(await repairPaidActivation(pool, config, value.orderRef)).toMatchObject({ renewalAttachment: 'complete' });
       const [started] = await dates(value.orderRef);
       expect(started!.next_cycle_at.getTime()).toBeGreaterThanOrEqual(before + cadence * day);
@@ -431,7 +433,7 @@ describe('a paid subscription that starts late', () => {
       // Groups count days of 24 hours. The clocks go forward during the new interval, so a calendar day would be an hour short.
       reset = await clockChange(14, 200);
       pool = new Pool({ connectionString: runtimeUrl, max: 2 });
-      const before = Date.now();
+      const before = await databaseNow();
       expect(await repairPaidActivation(pool, grouped, value.orderRef)).toMatchObject({ renewalAttachment: 'complete' });
       const started = await dates(value.orderRef);
       expect(started.map(row => row.cadence_days)).toEqual([short, long]);
