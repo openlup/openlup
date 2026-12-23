@@ -1,5 +1,7 @@
 // Human-readable output formatters for `openlup recipe` subcommands.
 
+import { SEAM_NOT_CALLED_WARNING, SEAM_OTHER_USE } from "./starterSeams.mjs";
+
 export function renderListText(report) {
   const sourceLabel = report.catalogPath ?? "built-in platform";
   const header = `recipe list: ${report.filteredCount}/${report.totalCount} provider(s) (${sourceLabel})`;
@@ -90,9 +92,19 @@ export function renderScaffoldText(report, renderFinding) {
   return lines.join("\n");
 }
 
+function renderSeamNotes(supports, warnings) {
+  const notes = supports.filter((support) => support?.status === "unknown").map((support) => `NOTE ${support.code}: ${support.message}`);
+  return [
+    ...warnings.map((w) => `WARN ${w.code} (${w.recipeId}): ${w.message}`),
+    ...(warnings.some((w) => w.code === SEAM_NOT_CALLED_WARNING) ? [SEAM_OTHER_USE] : []),
+    ...new Set(notes),
+  ];
+}
+
 export function renderAddText(report, renderFinding) {
   const lines = [
     `recipe add: ${report.state} (${report.recipeId})`,
+    ...renderSeamNotes([report.seamSupport], report.warnings),
     `Destination: ${report.dest}`,
     `Files copied: ${report.filesCopied} | Tree SHA-256: ${report.recipeTreeSha256}`,
     `Provenance: ${report.provenancePath}`,
@@ -108,6 +120,7 @@ export function renderAddText(report, renderFinding) {
 export function renderPlanText(report, renderFinding) {
   const lines = [
     `recipe plan: ${report.state} (env=${report.env}, ${report.recipes.length} provider(s))`,
+    ...renderSeamNotes(report.starterSeams.map((s) => s.seamSupport), report.warnings),
     `Providers: ${report.recipes.map((r) => `${r.id} [T${r.tier}]`).join(", ")}`,
     `Egress origins (${report.egressOrigins.length}): ${report.egressOrigins.join(", ") || "none"}`,
   ];
@@ -128,9 +141,10 @@ export function renderPlanText(report, renderFinding) {
       `Webhook routes: ${report.webhookRoutes.map((w) => `${w.method} ${w.suggestedPath} (${w.ackStatus})`).join(", ")}`,
     );
   }
-  if (report.starterSeams.length > 0) {
+  const seams = report.starterSeams.filter((s) => s.seamSupport.status !== "not-called");
+  if (seams.length > 0) {
     lines.push(
-      `Starter seams: ${report.starterSeams.map((s) => `${s.starterSeam}#${s.starterMountSymbol} <- ${s.recipeId}`).join(", ")}`,
+      `Starter seams: ${seams.map((s) => `${s.starterSeam}#${s.starterMountSymbol} <- ${s.recipeId}`).join(", ")}`,
     );
   }
   if (report.findings.length > 0) {
@@ -151,8 +165,9 @@ export function renderDoctorText(report, renderFinding) {
       const cspLabel = r.cspRequired ? (r.cspWired ? "wired" : "MISSING") : "n/a";
       const statusTag = r.broken
         ? "BROKEN"
-        : `wired=${r.wired}, csp=${cspLabel}, tree=${r.treeIntegrity}, stage4=${r.liveQualificationStatus}`;
+        : `wired=${r.wired}, csp=${cspLabel}, tree=${r.treeIntegrity}, stage4=${r.liveQualificationStatus}${r.seamSupport ? `, seam=${r.seamSupport.status}` : ""}`;
       lines.push(`  - ${r.recipeId} (${r.dest}) [${statusTag}]`);
+      if (r.seamSupport?.status === "unknown") lines.push(`    NOTE ${r.seamSupport.code}: ${r.seamSupport.message}`);
     }
   }
   if (report.warnings.length > 0) {

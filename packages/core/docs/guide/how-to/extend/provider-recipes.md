@@ -21,6 +21,18 @@ npx --no -- openlup recipe plan payments/<provider> shipping/<provider> --regist
 
 Remote `--registry` access is explicit opt-in over HTTPS with redirect refusal (or use `--catalog <dir>` for a local checkout); pass `--ref <sha|tag>` to pin an immutable ref and `--json` for `formatVersion: 1` output. `openlup recipe plan` merges host seams, egress origins, webhook routes, and CSP directives (`--env test|live`) and exits `1` on conflicts.
 
+`plan`, `add` and `doctor` also say whether this store calls the seam that a recipe names. A starter store records its seams under `providerSeams` in `ownership.json`. Read the result before you spend time on a provider:
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `OPENLUP_W_RECIPE_SEAM_NOT_CALLED` (`plan`, `add`), `OPENLUP_E_RECIPE_SEAM_NOT_CALLED` (`doctor`, exit `1`) | The store refuses or lacks this seam | Use the working seam if the message names one. Otherwise call the recipe from your own `storeOperations` or `storeJobs`, or from a host that you compose from the packages |
+| `OPENLUP_W_RECIPE_SEAM_RENAMED` | The recipe names the seam wrongly | Use the file and symbol in the message |
+| `OPENLUP_W_RECIPE_SEAM_LIMITED` | The seam works only within the stated limit | Check that the limit fits your use |
+| `OPENLUP_W_RECIPE_SEAM_UNVERIFIED` (`doctor`) | The host does not call the seam, but your own code imports the recipe | Test that code in your store |
+| `OPENLUP_W_RECIPE_SEAM_UNKNOWN` | The store has no record, or its host was changed | Check that your host calls the seam. This result never fails a command |
+
+`plan` and `add` keep exit code `0` for these results.
+
 ## Install, verify, and scaffold
 
 Verification runs each recipe's Vitest suites. If your application does not have Vitest, install it first:
@@ -54,7 +66,7 @@ npx --no -- openlup recipe doctor --strict-stage4
 npx --no -- openlup recipe mcp --registry official --ref <sha|tag>
 ```
 
-`doctor` reads `.openlup-provenance.json` (and adjacent `*.provenance.json`), verifies host seam wiring and `adapter-component` CSP (`browser/csp.json`), reports `pristine` vs `locally-modified`, and checks Stage 4 status (warning at exit `0`; exit `1` with `--strict-stage4`). `mcp` serves read-only stdio JSON-RPC 2.0 tools (`list_openlup_providers`, `inspect_openlup_recipe`, `plan_openlup_recipes`) offline by default unless `--registry` is passed.
+`doctor` reads `.openlup-provenance.json` (and adjacent `*.provenance.json`), verifies that the store calls the recipe's seam, checks host seam wiring and `adapter-component` CSP (`browser/csp.json`), reports `pristine` vs `locally-modified`, and checks Stage 4 status (warning at exit `0`; exit `1` with `--strict-stage4`). `mcp` serves read-only stdio JSON-RPC 2.0 tools (`list_openlup_providers`, `inspect_openlup_recipe`, `plan_openlup_recipes`) offline by default unless `--registry` is passed.
 
 Passing offline Stages 1–3 never certifies live credentials or webhook secrets. Complete each recipe's `LIVE_QUALIFICATION.md` checklist in your sandbox before enabling live traffic.
 
