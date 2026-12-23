@@ -7,8 +7,9 @@ email in a tax-inclusive store say "including any tax", so the text is also true
 in a store that adds none.
 Checkout says that the order is saved instead of "Done." while it still waits
 for payment, and the order summary has no discount line without a discount. In a
-store from a brief, the settings search names the brief for delivery prices and
-the subscription discount.
+store from a brief, the settings commands name the brief for delivery prices, the
+subscription discount and the market, show the text that the brief takes
+("5.00" is stored as 500), and say which values the first start fixes.
 
 Migration: No change is required. A buyer who has a subscription checkout open
 during the upgrade must reload the page before ordering. Until then the page says

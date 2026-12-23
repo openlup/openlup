@@ -127,12 +127,12 @@ export async function runCreate(args, { emit, refuse, renderFinding, cliFinding,
   const operatorCommands = await fs.access(join(target, "installation/operator-roster.ts")).then(() => true, () => false);
   const operator = operatorCommands
     ? { create: "./lifecycle operator <e-mail>", signInCode: "./lifecycle sign-in-code <e-mail>" } : undefined;
-  // An older release has no start from a brief.
+  // An older release has no start from a brief. `start` keeps its meaning for existing callers, so the report names the recommended field.
   const fromBrief = await fs.access(join(target, "installation/brief.ts")).then(() => true, () => false);
   const brief = fromBrief ? { start: `${start} --brief brief.json`,
     guide: "node_modules/@openlup/core/docs/guide/start/store-from-a-brief.md" } : undefined;
   const addresses = { shop: `${origin}/`, customer: `${origin}/account`, operator: `${origin}/admin` };
-  emit({ command: "create", state: "complete", exitCode: 0, release, directory: target, start, addresses, ...(operator && { operator }), ...(brief && { brief }) }, [
+  emit({ command: "create", state: "complete", exitCode: 0, release, directory: target, ...(brief && { recommendedStart: "brief", brief }), start, addresses, ...(operator && { operator }) }, [
     `Created an OpenLup ${release} store in ${target}.`,
     ...brief ? [
       "Start it with one of these commands (needs Docker):",

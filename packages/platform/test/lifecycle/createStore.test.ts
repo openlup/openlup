@@ -29,7 +29,7 @@ function sourceArchive(source: string): Buffer {
   return readFileSync(join(root, "source.tar.gz"));
 }
 
-interface Result { state: string; text?: string; operator?: Record<string, string>; brief?: Record<string, string>; exitCode: number; code?: string; release?: string; start?: string; addresses?: Record<string, string>; findings?: { fix: string; observed: string }[] }
+interface Result { state: string; text?: string; operator?: Record<string, string>; brief?: Record<string, string>; recommendedStart?: string; exitCode: number; code?: string; release?: string; start?: string; addresses?: Record<string, string>; findings?: { fix: string; observed: string }[] }
 
 /** `available` releases have both inputs; every other release answers 404 as before qualification. */
 async function create(args: string[], available: string[], published = available, source = extractor) {
@@ -93,6 +93,12 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
     const { result } = await create([join(root, "store"), "--release", "1.16.0"], ["1.16.0"], undefined, source);
     const commands = result.text!.split("\n").filter(line => line.includes("./lifecycle up")).map(line => line.trim());
     expect(result.brief?.start).toBe(has ? `${result.start} --brief brief.json` : undefined);
+    // The report names the recommended field, so a program does not have to rely on the order. `start` stays the start of the example store.
+    const report = JSON.parse(JSON.stringify(result)) as Result;
+    expect(report.recommendedStart).toBe(has ? "brief" : undefined);
+    expect(report.start).toMatch(/&& \.\/lifecycle up$/u);
+    const fields = Object.keys(report).filter(field => ["recommendedStart", "brief", "start"].includes(field));
+    expect(fields).toEqual(has ? ["recommendedStart", "brief", "start"] : ["start"]);
     expect(commands).toEqual(has ? [result.brief!.start, result.start] : [`Start it (needs Docker): ${result.start}`]);
     expect(result.text!.includes("go in owned/")).toBe(!has);
     const guide = "node_modules/@openlup/core/docs/guide/start/store-from-a-brief.md";

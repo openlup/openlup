@@ -8,7 +8,6 @@ import { delimiter, dirname, join } from 'node:path';
 import { env as processEnv, pid } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import type { StoreConfig } from '../shared/config.ts';
-import { savedAddressValidation } from '../owned/acquisition-policy.ts';
 import { childScope, childTestTimeoutMs } from './child-signal.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -59,15 +58,21 @@ test('one command writes the store of a brief, repeats without a change and refu
       process.stdout.write('openlup-install-report:' + JSON.stringify({ formatVersion: 1, configuration: selectConfiguration().id, exitCode: 0, state: 'satisfied', packs: [], findings: [] }) + '\\n');
     }
   `, { mode: 0o755 });
-  const brief = join(app, 'brief.json');
   writeFileSync(join(app, 'hero.png'), png(4));
   writeFileSync(join(app, 'other.html'), png(5));
   const io = () => existsSync(join(app, 'io')) ? readFileSync(join(app, 'io'), 'utf8') : '';
   const owned = () => Object.fromEntries(['owned', 'public/media'].flatMap(folder => readdirSync(join(app, folder), { recursive: true, withFileTypes: true })
     .filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name))).map(path => [path, createHash('sha256').update(readFileSync(path)).digest('hex')]));
-  async function up(value: unknown, ...extra: string[]) {
-    writeFileSync(brief, typeof value === 'string' ? value : JSON.stringify(value));
-    const { status, stdout, stderr } = await children.run('./lifecycle', ['up', '--brief', 'brief.json', ...extra], { cwd: app,
+  /** What `settings show` prints of each application setting. */
+  const settings = async (cwd: string) => JSON.parse((await children.run(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e',
+    `const { createSettingsBindings } = await import('./owned/settings-host.ts'); const { entries } = createSettingsBindings({}).file;
+    process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(entries).filter(([, { descriptor }]) => descriptor).map(([key, { value, location, descriptor }]) =>
+      [key, { value, change: location.file + ' ' + location.symbol, goal: descriptor.goal, schema: descriptor.schema?.description ?? '' }]))));`],
+  { cwd })).stdout) as Record<string, { value: unknown; change: string; goal: string; schema: string }>;
+  async function up(value: unknown, ...extra: string[]) { return upFrom('brief.json', value, ...extra); }
+  async function upFrom(file: string, value: unknown, ...extra: string[]) {
+    writeFileSync(join(app, file), typeof value === 'string' ? value : JSON.stringify(value));
+    const { status, stdout, stderr } = await children.run('./lifecycle', ['up', '--brief', file, ...extra], { cwd: app,
       env: { ...processEnv, HOME: home, PATH: [app, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) } });
     return { status, stdout, stderr };
   }
@@ -130,17 +135,37 @@ test('one command writes the store of a brief, repeats without a change and refu
   assert.deepEqual(readFileSync(join(app, 'public', config.media.hero)), png(4));
   assert.doesNotMatch(JSON.stringify(config), /Aster|fictional/iu);
   assert.doesNotMatch(String(copy.en.termsBody), /fictional/iu);
-  // The settings search names the brief, because the configuration file has only the values of the example stores.
-  // An upgrade keeps the store's own settings file, which may be older than this search.
+  // The settings report shows stored values. In a store from a brief its guidance must give the text that the brief takes.
+  // An upgrade keeps the store's own settings file, which may be older than this guidance.
   if (reads('owned/settings-host.ts', 'soleStore')) {
-    const places = await children.run(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e',
-      "const { createSettingsBindings } = await import('./owned/settings-host.ts'); const { entries } = createSettingsBindings({}).file; process.stdout.write(JSON.stringify(['offer.shippingMinor', 'offer.freeShippingFromMinor', 'offer.subscriptionDiscountBps', 'legal.returnsDays'].map(key => Object.values(entries[key].location).join(' '))));"], { cwd: app });
-    assert.deepEqual(JSON.parse(places.stdout), ['brief.json shipping.flat', 'brief.json shipping.freeFrom', 'brief.json plans.discountPercent', 'owned/store.config.ts legal.returnsDays'], places.stderr);
+    const shown = await settings(app), offer = (key: string) => shown[`offer.${key}`]!;
+    for (const [key, field, written, stored] of [['shippingMinor', 'shipping.flat', '5.00', 500], ['freeShippingFromMinor', 'shipping.freeFrom', '50.00', 5000],
+      ['subscriptionDiscountBps', 'plans.discountPercent', '10', 1000]] as const) {
+      const [group, name] = field.split('.') as [string, string];
+      assert.equal((draft() as unknown as Record<string, Record<string, unknown>>)[group]![name], written, field);
+      assert.deepEqual([offer(key).value, offer(key).change], [stored, `your store brief ${field}`]);
+      assert.ok(offer(key).goal.includes(`"${written}" is stored as ${stored}`), offer(key).goal);
+      assert.match(offer(key).schema, /^The stored value, not the text in the brief\./u);
+    }
+    // Delivery prices may change with the next `up`. The discount and the market may not.
+    for (const key of ['offer.shippingMinor', 'offer.freeShippingFromMinor']) assert.match(shown[key]!.goal, /\.\/lifecycle up --brief <file>/u);
+    for (const key of ['offer.subscriptionDiscountBps', 'market']) assert.match(shown[key]!.goal, /a later change is refused/u);
+    assert.deepEqual(['market', 'offer.maxUnits', 'legal.returnsDays'].map(key => shown[key]!.change),
+      ['your store brief market', 'owned/brief-store.ts offer.maxUnits', 'owned/store.config.ts legal.returnsDays']);
+    // The command takes any file name.
+    assert.doesNotMatch(JSON.stringify(shown), /brief\.json/u);
+    // A store without a brief keeps its places and texts.
+    const plain = await settings(root);
+    if (!reads('owned/brief.ts', 'hasBrief: boolean = true')) {
+      assert.equal(plain['offer.shippingMinor']!.change, 'owned/store.config.ts offer.shippingMinor');
+      assert.doesNotMatch(JSON.stringify(plain), /store brief|brief-store/u);
+    }
   }
 
   const written = owned(), stable = draft();
   stable.providers.payments = 'example-pay';
-  const second = await up(stable);
+  // The file may have any name.
+  const second = await upFrom('spring offer.txt', stable);
   assert.equal(second.status, 0, second.stderr);
   assert.match(second.stderr, /the brief is unchanged/u);
   assert.deepEqual(owned(), written);
@@ -179,13 +204,4 @@ test('one command writes the store of a brief, repeats without a change and refu
   assert.equal(JSON.parse(readFileSync(join(app, 'owned/storefront-proof.json'), 'utf8')).buyer.address_region, 'NY', 'a checkout in the United States needs a state');
   assert.deepEqual(JSON.parse(readFileSync(join(app, 'owned/storefront-proof.json'), 'utf8')).routes.selectionEntry,
     { one_time: '/cart?mode=one_time&line=MAG-60%3A1', subscription: '/cart?mode=subscription&line=MAG-60%3A1' });
-});
-
-// An upgrade keeps the store's own address policy, which may use other formats. e4-oms.test.ts checks those.
-const ownFormats = !savedAddressValidation('US').local.isValidPostalCode('10001') && 'the address policy of this store has other formats';
-test('a store in the United States checks ZIP codes and telephone numbers of that country', { skip: skip || ownFormats }, () => {
-  const { local, phonePrefix } = savedAddressValidation('US');
-  assert.equal(phonePrefix, '1');
-  for (const [value, valid] of [['10001', true], ['10001-1234', true], ['1000', false], ['AB1234', false]] as const) assert.equal(local.isValidPostalCode(value), valid, value);
-  for (const [value, expected] of [['(212) 555-0100', '+12125550100'], ['+1 212 555 0100', '+12125550100'], ['555-0100', null]] as const) assert.equal(local.normalizePhone(value), expected, value);
 });

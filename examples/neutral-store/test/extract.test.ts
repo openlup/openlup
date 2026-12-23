@@ -8,6 +8,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { z, type ZodType } from 'zod';
 import { runSettingsCommand } from '@openlup/platform/operations/server';
+import { savedAddressValidation } from '../owned/acquisition-policy.ts';
 import { createSettingsBindings } from '../owned/settings-host.ts';
 import { configurations } from '../owned/store.config.ts';
 import { assertConfig, isValidMarketTimeZone } from '../shared/config.ts';
@@ -98,6 +99,19 @@ function assertNoOptionalOwnedImports(file: string, text: string): void {
   }
   visit(source);
 }
+
+// A store may change its address policy, and test/e4-oms.test.ts follows that. This checks the policy that the starter ships, without a condition.
+test('the shipped address policy checks ZIP codes and telephone numbers of the United States', () => {
+  const { local, phonePrefix } = savedAddressValidation('US');
+  assert.equal(phonePrefix, '1');
+  for (const [value, valid] of [['10001', true], ['10001-1234', true], ['1000', false], ['AB1234', false]] as const) assert.equal(local.isValidPostalCode(value), valid, value);
+  for (const [value, expected] of [['(212) 555-0100', '+12125550100'], ['+1 212 555 0100', '+12125550100'], ['555-0100', null]] as const) assert.equal(local.normalizePhone(value), expected, value);
+});
+
+// test/store-brief.test.ts checks this guidance only when the settings file has it, because an upgrade keeps an older file.
+test('the shipped settings file has the guidance for a store from a brief', async () => {
+  assert.match(await readFile(resolve(root, 'owned/settings-host.ts'), 'utf8'), /if \(config\.soleStore\)/u);
+});
 
 test('managed sources avoid literal imports of optional owned files', async () => {
   const ownership = JSON.parse(await readFile(resolve(root, 'ownership.json'), 'utf8')) as { managed: string[] };
