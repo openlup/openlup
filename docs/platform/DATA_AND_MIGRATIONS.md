@@ -37,6 +37,21 @@ rather than requiring any particular textual spelling of the clamp.
 Installed readers follow the
 [package-local lookup](../../packages/core/docs/guide/upgrade/database-migrations.md#find-the-current-function-definition).
 
+## PostgreSQL minor releases and row-type defaults
+
+Since 16.16 and 17.12, PostgreSQL refuses to add a column with a default or
+generated value, or to change a column's type, while a function's parameter
+default or `BEGIN ATOMIC` body uses that table's row type. A plain row-type
+argument is allowed. `public.catalog_order_line_sum_acceptance` has two such
+defaults on `commerce_orders`, so the
+[runner](../../packages/platform/src/migrations/postgresRunner.ts) moves them
+behind a temporary function while it applies the issued
+`20261129160026_commerce_orders_tax_columns.sql`, then restores the definition in
+the same transaction. A new forward that makes such a change to `commerce_orders`
+must do the same in its own SQL. Do not add row-type defaults to new functions.
+The [newest-minor witness](../../tests/postgres/newestPostgresMinor.test.ts)
+installs on the newest pinned minors; the weekly workflow runs it on the moving tags.
+
 ## Native outbox partial indexes and atomic label/address RPCs
 
 The [outbox active partial indexes forward](../../db/platform/migrations/20261124100000_outbox_active_partial_indexes.sql)

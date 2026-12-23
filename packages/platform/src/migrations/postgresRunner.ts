@@ -185,6 +185,38 @@ const LEDGER_LOCKED_IDENTITY = LEDGER_IDENTITY.replace(
   FROM pg_catalog.pg_class c`,
 );
 
+// PostgreSQL 16.16 and 17.12 refuse ADD COLUMN with a default while a function's
+// parameter default has the table's row type. The issued bytes of the unit below
+// cannot change, so its transaction holds those defaults behind a function call
+// and then replays the function's own definition. CREATE OR REPLACE keeps the
+// OID, owner, grants and comment; every server version takes this path.
+const ROW_TYPE_DEFAULT_UNITS: ReadonlyMap<string, { sha256: string; routine: string; rowType: string }> = new Map([
+  ["db/platform/migrations/20261129160026_commerce_orders_tax_columns.sql", {
+    sha256: "a77c0163c6a862424d1e6421bbe4ecf668ee6c88998e106e7cad383a5fc266d4",
+    routine: "public.catalog_order_line_sum_acceptance(uuid,uuid,public.commerce_orders,public.commerce_orders)",
+    rowType: "commerce_orders",
+  }],
+]);
+const ROW_TYPE_DEFAULT_HOLD = "public.openlup_migration_row_type_default()";
+
+async function applyUnitSql(client: PoolClient, unit: PlannedMigration): Promise<void> {
+  const held = ROW_TYPE_DEFAULT_UNITS.get(unit.catalogPath);
+  if (held?.sha256 !== unit.sha256) {
+    await client.query(unit.sql);
+    return;
+  }
+  const { rows } = await client.query<{ definition: string | null }>(
+    "SELECT pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure($1)) AS definition", [held.routine]);
+  const definition = rows[0]?.definition;
+  const bridged = definition?.replaceAll(new RegExp(`DEFAULT NULL::(?:public\\.)?${held.rowType}\\b`, "gu"), `DEFAULT ${ROW_TYPE_DEFAULT_HOLD}`);
+  if (!definition || !bridged || bridged === definition) throw new Error(`expected row-type defaults on ${held.routine}`);
+  await client.query(`CREATE FUNCTION ${ROW_TYPE_DEFAULT_HOLD} RETURNS public.${held.rowType} LANGUAGE sql AS 'SELECT NULL::public.${held.rowType}'`);
+  await client.query(bridged);
+  await client.query(unit.sql);
+  await client.query(definition);
+  await client.query(`DROP FUNCTION ${ROW_TYPE_DEFAULT_HOLD}`);
+}
+
 export function createPostgresMigrationRunner(
   env: PostgresMigrationRunnerEnv,
   options: PostgresMigrationRunnerOptions,
@@ -273,7 +305,7 @@ export function createBoundPostgresMigrationRunner(env: PostgresMigrationRunnerE
                 await assertSession!(client, ledgerEntries(beforeSql.applied));
               }
             }
-            await client.query(unit.sql);
+            await applyUnitSql(client, unit);
             // The baseline creates its ledger (and must acquire SHARE ROW EXCLUSIVE
             // now); later units already hold that transaction-scoped lock from above,
             // so re-verifying LEDGER_LOCKED_IDENTITY (shape, OID and granted
