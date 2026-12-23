@@ -270,7 +270,7 @@ five of them: `customer_self_service_invalid_idempotency_key`,
 | `customer_self_service_charge_timing_not_confirmed` | The action restarts or moves billing and the customer did not confirm when the charge happens. | Show the charge date, then send `confirmedChargeTiming: true`. |
 | `customer_self_service_conflict` | The idempotency key already belongs to a different request. | Repeat the original request unchanged, or send a new request with a new key. |
 | `customer_self_service_conflict_duplicate_line` | The subscription already contains the item that the swap would add. | Change the quantity of the existing item instead. |
-| `customer_self_service_edit_window_closed` | The subscription is not active, or the next cycle is too close to change. | Make the edit after the next cycle, or resume the subscription first. |
+| `customer_self_service_edit_window_closed` | The subscription is not active, has no next cycle, or the next cycle is too close to change. | Reload the subscription. If it is active, make the edit after the next cycle; otherwise make it active first. |
 | `customer_self_service_forbidden` | The subscription does not belong to the signed-in customer. | Use a subscription from the customer's own account. |
 | `customer_self_service_invalid_action` | The action name is unknown, or the action does not accept a quote. | Send a supported action name. |
 | `customer_self_service_invalid_addon_qty` | The add-on quantity is missing or below one. | Send a whole quantity of at least one, or remove the add-on. |
@@ -281,12 +281,12 @@ five of them: `customer_self_service_invalid_idempotency_key`,
 | `customer_self_service_invalid_idempotency_key` | The idempotency key is missing or shorter than eight characters. | Send a unique key of at least eight characters. |
 | `customer_self_service_invalid_order_now` | The subscription is not active or has no next cycle to bring forward. | Reload the subscription and offer only the actions its state allows. |
 | `customer_self_service_invalid_pause_request_clock` | The request time is not usable, or a newer pause change already exists. | Reload the subscription and send the change again with the current time. |
-| `customer_self_service_invalid_pause_resume_mode` | The pause date edit does not say whether to set or extend the date. | Send the mode `set` or `extend`. |
-| `customer_self_service_invalid_pause_resume_preset` | Setting a date needs a pause length, and extending a date does not accept one. | Send `pausePreset` only when you set the date. |
+| `customer_self_service_invalid_pause_resume_mode` | The pause date edit does not say whether to set or extend the date, or its request time is empty. | Send the mode `set` or `extend` and the current time as the request time. |
+| `customer_self_service_invalid_pause_resume_preset` | Setting a date needs a supported pause length, and extending a date does not accept one. | To set the date, send `2_weeks`, `1_month` or `2_months` as `pausePreset`. To extend it, leave `pausePreset` out. |
 | `customer_self_service_invalid_pause_resume_requires_dated` | Only a pause that already has an end date can be extended. | Set an end date for this pause instead. |
 | `customer_self_service_invalid_pause_resume_requires_indefinite` | An end date can be set only on a pause without one. | Extend the existing end date instead. |
 | `customer_self_service_invalid_pause_resume_status` | The subscription is not paused. | Reload the subscription and offer only the actions its state allows. |
-| `customer_self_service_invalid_pause_resume_window` | The subscription has no current pause, or a newer pause replaced it. | Reload the subscription and edit its current pause. |
+| `customer_self_service_invalid_pause_resume_window` | The subscription has no current pause, a newer pause replaced it, or the request time is before the pause began. | Reload the subscription and edit its current pause with the current time. |
 | `customer_self_service_invalid_portion_mode` | The portion mode is unknown. | Send `full` or `topper`. |
 | `customer_self_service_invalid_quote_preview_prune_limit` | The clean-up limit for old quotes is out of range. | Set a limit from 1 to 10000. |
 | `customer_self_service_invalid_quote_preview_retention` | The retention period for old quotes is missing or negative. | Set a retention period of zero or more. |
