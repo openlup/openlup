@@ -28,4 +28,6 @@ changed files. If your own checkout page draws the payment links, handle the new
 no link.
 
 Limitation: an adapter whose signed event names a different payment id than the
-one it returned at the start is not supported.
+one it returned at the start is not supported. If the buyer's browser refuses tab
+storage, the completion page cannot open the order after the provider's page; the
+link in the order mail does.

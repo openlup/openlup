@@ -66,7 +66,9 @@ input with `updateReview`, then call `placeOrder()`.
   `order`. Link the destination; never open it by yourself. Only an `https:`
   address without user information arrives. On the completion page a `redirect`
   payment view without a `destination` means that the buyer has nothing to do:
-  show that the payment is awaited. Neither view proves a payment.
+  show that the payment is awaited. Neither view proves a payment. If tab
+  storage refuses writes, the credential is gone after the provider's page, and
+  the buyer opens the order from the link in the order mail.
 - Open links between your client's own checkout and completion routes in the
   same document. The purchase credential lives in the document's memory when
   tab storage refuses writes, and it never travels in an address. The scaffold's

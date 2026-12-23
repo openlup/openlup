@@ -1182,7 +1182,7 @@ export interface PostgresProviderPaymentRail {
     reconciliation: ReturnType<typeof createPostgresPaymentProviderReconciliationPort>;
     readAttempt(intentId: string, attemptId?: string | null): Promise<PostgresProviderAttemptSnapshot | null>;
     /** With `expireUnsentOrder`, a first payment of which the provider certainly received nothing expires its order and frees
-     * the stock. Without it such an attempt stays `processing`, and the host decides. */
+     * the stock. Without it the attempt keeps the status that the adapter reports, or `processing` for a decline, and the host decides. */
     execute(request: Parameters<PaymentAttemptPort["validateInput"]>[0], options?: {
         readonly expireUnsentOrder?: boolean;
     }): Promise<{

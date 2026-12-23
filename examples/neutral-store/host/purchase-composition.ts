@@ -204,7 +204,8 @@ async function readOpenPayment(
     });
     // A declined payment that the buyer can try again reads back as failed with its handoff; nothing else does.
     if (
-      (observed.kind === 'pending' || (declined && observed.kind === 'failed'))
+      // The provider can offer its page for another try before its signed decline arrives here.
+      (observed.kind === 'pending' || (observed.kind === 'failed' && (declined || observed.handoff?.kind === 'redirect')))
       // A page of another payment would take this buyer's money for another order.
       && (Object.keys(identity) as (keyof typeof identity)[]).every(name => observed.identity[name] === identity[name])
       && observed.observedMoney.amountMinor === amountMinor

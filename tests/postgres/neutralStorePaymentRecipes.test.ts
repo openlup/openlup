@@ -202,8 +202,12 @@ describe('a provider with its own payment page', () => {
     } } });
     try {
       const { value: { orderRef, token, paymentHandoff } } = await buy(store, 'one_time', undefined, undefined, key);
-      expect(await store.webhook(provider.settle(paymentOf(paymentHandoff.url), 'failed'))).toBe(200);
+      const decline = provider.settle(paymentOf(paymentHandoff.url), 'failed');
       const resume = () => store.act('checkout.continuation', { action: 'resume', locale: config.market.defaultLocale }, key);
+      // The provider's page is ready before its signed decline arrives.
+      expect((await store.act('checkout.read', { orderRef, token })).value.paymentHandoff).toEqual(paymentHandoff);
+      expect((await resume()).value.paymentHandoff).toEqual(paymentHandoff);
+      expect(await store.webhook(decline)).toBe(200);
       expect((await store.act('checkout.read', { orderRef, token })).value.paymentHandoff).toEqual(paymentHandoff);
       expect((await resume()).value.paymentHandoff).toEqual(paymentHandoff);
       repeatable = false;
