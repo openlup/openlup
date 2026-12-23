@@ -1899,7 +1899,7 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
   const { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } = await import('@openlup/platform/migrations');
   const { configurations } = await import('./owned/store.config.ts');
   const { market } = await import('./owned/market.config.ts');
-  const { applyDemoSeed, installDemonstrationAlignment, provisionDemonstrationPublicationPassword, scramVerifier } = await import('./installation/install.ts');
+  const { applyDemoSeed, installDemonstrationAlignment, installManualFulfillmentPort, provisionDemonstrationPublicationPassword, scramVerifier } = await import('./installation/install.ts');
   const { demonstrationMarker, demonstrationMarkerQuery, isDemonstrationMarker } = await import('./host/demonstration-marker.ts');
   const { readStarterCatalogueRules } = await import('./host/editor-catalogue.ts');
   const application = root;
@@ -2031,6 +2031,8 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
         catalogueRules: readStarterCatalogueRules(), close: async () => { } });
       // The installer turns on the alignment a store declares; without it the host offers no subscription.
       await installDemonstrationAlignment(config, true, () => new pg.Client({ connectionString: ownerUrl }), process.stderr);
+      // An aligned store also needs a way to send a parcel before it sells a subscription.
+      await installManualFulfillmentPort(() => new pg.Client({ connectionString: ownerUrl }), process.stderr);
       if (externalOwner) externalState = await mkdtemp(resolve(directory, 'proof-'));
       const state = externalState ?? resolve(directory, config.id);
       await mkdir(state, { recursive: true, mode: 0o700 });
