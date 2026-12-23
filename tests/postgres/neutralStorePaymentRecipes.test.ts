@@ -10,7 +10,6 @@ import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions 
 import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
 import { applyDemoSeed, demonstrationMarker, provisionDemonstrationPublicationPassword } from '../../examples/neutral-store/installation/install.ts';
 import { readStarterCatalogueRules } from '../../examples/neutral-store/host/editor-catalogue.ts';
-import { repairPaidActivation } from '../../examples/neutral-store/host/acquisition-predecessors.ts';
 import { composeNativeBindings } from '../../examples/neutral-store/host/native-composition.ts';
 import { createOriginPolicy } from '../../examples/neutral-store/host/origin-policy.ts';
 import { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
