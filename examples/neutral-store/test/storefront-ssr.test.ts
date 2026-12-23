@@ -392,7 +392,8 @@ test('React CheckoutView SSR respects catalogueUnavailable, refusal rendering, a
     value: { getItem: () => null, setItem() {}, removeItem() {} },
   });
   try {
-    const { CheckoutView } = await vite.ssrLoadModule('/src/checkout.tsx') as {
+    const { CheckoutView, CheckoutContinuation } = await vite.ssrLoadModule('/src/checkout.tsx') as {
+      CheckoutContinuation: (props: Record<string, unknown>) => React.ReactElement;
       CheckoutView: (props: Record<string, unknown>) => React.ReactElement;
     };
     const cfg = selectDemoConfiguration();
@@ -422,6 +423,12 @@ test('React CheckoutView SSR respects catalogueUnavailable, refusal rendering, a
       config: store, products: [], locale, sandboxPayments: false, catalogueUnavailable: false,
     }));
     assert.match(continuation, /data-payment-element-host=""/u);
+    const providerPage = renderToString(createElement(CheckoutContinuation, { flow: {}, locale, text: (key: string) => key, snapshot: {
+      paymentView: 'redirect', continuation: { choices: 'both', separate: false }, checkout: { stateAnchor: null, controlsBusy: false,
+        panel: { shown: false, focus: 0, status: { kind: 'none' } },
+        links: { hidden: false, content: { kind: 'redirect', destination: 'https://pay.example.test/one', order: {} } } },
+    } }));
+    assert.match(providerPage, /<a[^>]*href="https:\/\/pay\.example\.test\/one"[^>]*data-openlup-action="continue_payment"/u);
     const escapedHeading = selectionEntryCopy.refusalHeading[locale].replaceAll("'", "(?:&#x27;|')");
     const unavailableHtml = renderToString(createElement(CheckoutView, {
       config: cfg, products: [], locale, sandboxPayments: false, catalogueUnavailable: true,

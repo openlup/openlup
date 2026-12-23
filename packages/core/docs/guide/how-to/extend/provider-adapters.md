@@ -144,31 +144,15 @@ both. If the customer call fails, return `notDispatched` with a listed
 `diagnosticCode`. The starter then cancels the order, and the buyer can order
 again.
 
-To check offline that your adapter can sell and renew in the starter, give its
-`runPaymentAdapterConformance` subject a `starter` scenario:
-
-```ts
-starter: {
-  // The provider's signed success event for the payment this execution started.
-  successEvent: execution => signedSuccess(execution),
-  // The identifier in your last payment request, or { unsupported: "why" }.
-  attemptIdSent: () => lastRequest.metadata[PAYMENT_ATTEMPT_METADATA_KEY] ?? null,
-},
-```
-
-The runner makes a one-time purchase and, if the adapter supports unattended
-payments, a first subscription payment and its renewal, with the inputs of the
-starter. It reports every missing fact at once, as
-`payment_adapter_starter:<CODE>: <what to change>`. A subject without the
-scenario is listed in `withoutStarter`. The check does not qualify a provider.
-
 An adapter with a redirect also needs `readback`: the store does not keep the
 address and reads it again for a buyer who comes back. Without it the starter
 offers no purchase.
 
 The signed event must name the payment id that `execute` returned, the store's
-`intentRef`, `capturedAmountBasis` and the provider's time. The starter does not support a provider that names a
-different payment id after the buyer paid.
+`intentRef`, `capturedAmountBasis` and the provider's time. The starter does not
+support a provider that names a different payment id after the buyer paid.
+`readPayment` must return the `identity` it was asked for; the starter does not
+link a page read for another payment.
 
 ### Card and wallet payment template
 

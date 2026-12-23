@@ -14,6 +14,9 @@ The checkout asks the adapter for a payment method it declares: `card`, then
 these, or with a redirect but no readback, is refused with
 `purchase_mode_unavailable` before an order exists.
 
+For a first subscription payment the adapter creates the provider's customer from
+`clientId`. The payment contract now says so.
+
 If a payment certainly did not start, the order is now cancelled and its stock is
 free, so the same buyer can order again at once.
 

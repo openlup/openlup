@@ -5,7 +5,6 @@ import type {
 } from "./contracts/index.js";
 
 import type { PaymentAdapterTestSubject } from "./paymentTestingScenarios.js";
-import { runPaymentStarterScenario } from "./starterConformance.js";
 import { assertPaymentExecution, runPaymentSafetyConformance } from "./paymentSafetyConformance.js";
 
 /** Runner-independent adapter proof. Verification fixtures are owned by each adapter. */
@@ -184,17 +183,12 @@ export async function runPaymentAdapterConformance(
     for (const name of await runPaymentSafetyConformance(subject, subjects)) {
       cases.push({ subjectIds: [subject.subjectId], name, passed: true });
     }
-    if (subject.starter) {
-      await runPaymentStarterScenario(subject, subject.starter);
-      cases.push({ subjectIds: [subject.subjectId], name: "starter purchases and renewal", passed: true });
-    }
     // Transient handoffs are deliberately excluded from the returned evidence.
     void readbackHandoff;
     observations.push({ subjectId: subject.subjectId, execution, readback, ...(absence ? { absence } : {}) });
     cases.push({ subjectIds: [subject.subjectId], name: "execution, verification, capability and exact readback", passed: true });
   }
-  const withoutStarter = subjects.filter(subject => !subject.starter).map(subject => subject.subjectId);
-  return { subjects: observations, cases, ...(withoutStarter.length ? { withoutStarter } : {}) };
+  return { subjects: observations, cases };
 }
 
 function requireFact(value: boolean, label: string): void {

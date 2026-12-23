@@ -188,6 +188,57 @@ describe('a provider with its own payment page', () => {
     } finally { line.mockRestore(); await store.close(); }
   }, 60_000);
 
+  it('closes an unsent payment that the adapter reports as waiting for the buyer', async () => {
+    const adapter = createHostedPageAdapter(createHostedPageProvider(), { currency: config.market.currency }), reason = { code: 'soft_retryable' as const, hints: [] };
+    const store = await host({ ...adapter, attemptPort: { ...adapter.attemptPort, execute: async () => ({ outcome: { kind: 'attempt', status: 'requires_action' },
+      dispatch: { kind: 'notDispatched', evidence: { exact: true, phase: 'before-dispatch', reason } }, diagnostics: {} }) } });
+    const line = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      for (const interrupted of [false, true]) {
+        const email = `buyer-${randomUUID()}@example.test`, key = randomUUID();
+        if (interrupted) await owner.query("ALTER TABLE public.commerce_orders ADD CONSTRAINT fixture_close_fault CHECK (status <> 'cancelled') NOT VALID");
+        try { expect(await buy(store, 'one_time', email, undefined, key)).toMatchObject({ ok: false }); }
+        finally { await owner.query('ALTER TABLE public.commerce_orders DROP CONSTRAINT IF EXISTS fixture_close_fault'); }
+        const { rows: [order] } = await owner.query('SELECT o.id FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id WHERE c.email=$1', [email]);
+        if (interrupted) {
+          expect(await facts(order.id)).toMatchObject({ status: 'pending_payment', attempts: ['requires_action'], holds: ['held'] });
+          await store.act('checkout.continuation', { action: 'resume', locale: config.market.defaultLocale }, key);
+        }
+        expect(await facts(order.id)).toMatchObject({ status: 'cancelled', attempts: ['failed'], holds: ['released'] });
+      }
+    } finally { line.mockRestore(); await store.close(); }
+  }, 60_000);
+
+  it('keeps an order open when only the facts its adapter stored before the upgrade say that nothing was sent', async () => {
+    const adapter = createHostedPageAdapter(createHostedPageProvider(), { currency: config.market.currency }), key = randomUUID();
+    const store = await host({ ...adapter, attemptPort: { ...adapter.attemptPort, execute: async () => ({ outcome: { kind: 'attempt', status: 'processing' }, dispatch: { kind: 'unknown' }, diagnostics: {} }) } });
+    try {
+      const { orderRef } = (await buy(store, 'one_time', undefined, undefined, key)).value;
+      // The base stored the adapter's own payload unchanged.
+      const { rowCount } = await owner.query(`UPDATE public.payment_provider_attempts SET response_payload='{"dispatchKind":"notDispatched","refusalCode":"soft_retryable"}'
+        WHERE settlement_intent_id IN (SELECT id FROM public.commerce_settlement_intents WHERE order_id=$1)`, [orderRef]);
+      expect(rowCount).toBe(1);
+      expect(await store.act('checkout.continuation', { action: 'resume', locale: config.market.defaultLocale }, key)).toMatchObject({ ok: true });
+      expect(await facts(orderRef)).toMatchObject({ status: 'pending_payment', attempts: ['processing'], holds: ['held'] });
+    } finally { await store.close(); }
+  }, 60_000);
+
+  it('links no page that the provider read for another payment', async () => {
+    const provider = createHostedPageProvider(), adapter = createHostedPageAdapter(provider, { currency: config.market.currency }), key = randomUUID();
+    let other = '';
+    const store = await host({ ...adapter, readbackPort: { ...adapter.readbackPort, readPayment: input => adapter.readbackPort.readPayment(other
+      ? { ...input, identity: { ...input.identity, providerPaymentRef: other } } : input) } });
+    const resume = () => store.act('checkout.continuation', { action: 'resume', locale: config.market.defaultLocale }, key);
+    try {
+      const mine = await buy(store, 'one_time', undefined, undefined, key), theirs = await buy(store, 'one_time');
+      expect((await resume()).value.paymentHandoff).toEqual(mine.value.paymentHandoff);
+      other = paymentOf(theirs.value.paymentHandoff.url);
+      const answer = await resume();
+      expect(answer).toMatchObject({ ok: true });
+      expect(answer.value).not.toHaveProperty('paymentHandoff');
+    } finally { await store.close(); }
+  }, 60_000);
+
   it('finishes several interrupted closings at once', async () => {
     const provider = createHostedPageProvider(), store = await host(createHostedPageAdapter(provider, { currency: config.market.currency }));
     const line = vi.spyOn(console, 'error').mockImplementation(() => {}), keys = Array.from({ length: 6 }, () => randomUUID());
@@ -236,7 +287,7 @@ describe('a provider with its own payment page', () => {
   it.each<[string, PaymentAdapter['attemptPort']['execute']]>([
     ['the adapter does not know', async () => ({ outcome: { kind: 'attempt', status: 'processing' }, dispatch: { kind: 'unknown' }, diagnostics: {},
       // The adapter's own stored facts must not pass for the platform's proof that nothing was sent.
-      persistence: { providerSessionId: null, nextActionKind: null, requestPayload: {}, responsePayload: { dispatchKind: 'notDispatched', refusalCode: 'soft_retryable' }, customerProviderRef: null } })],
+      persistence: { providerSessionId: null, nextActionKind: null, requestPayload: {}, responsePayload: { dispatchKind: 'notDispatched', refusalCode: 'soft_retryable', notSent: { code: 'soft_retryable' } }, customerProviderRef: null } })],
     ['the call broke off', async () => { throw new Error('socket hang up'); }],
   ])('waits for the first attempt when nobody knows whether the provider received it: %s', async (_name, execute) => {
     const adapter = createHostedPageAdapter(createHostedPageProvider(), { currency: config.market.currency });

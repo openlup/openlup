@@ -263,8 +263,6 @@ export interface PaymentAdapterConformanceEvidence {
         name: string;
         passed: boolean;
     }[];
-    /** Subjects without a `starter` scenario: nothing shows that they can sell and renew in the starter. */
-    withoutStarter?: readonly string[];
 }
 import type { PaymentExecutionBaseInput, PaymentExecutionContractResult } from "@openlup/core/testing";
 export type ExecutionCapability = {

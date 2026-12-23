@@ -9618,10 +9618,6 @@
       "class": "public-output"
     },
     {
-      "path": "packages/platform/src/payments/starterConformance.ts",
-      "class": "public-output"
-    },
-    {
       "path": "packages/platform/src/payments/stripe/classifyDecline.ts",
       "class": "public-output"
     },
@@ -32387,10 +32383,6 @@
     },
     {
       "path": "tests/platform/partners/partnerAcquisitionParity.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/platform/paymentStarterConformance.test.ts",
       "class": "public-output"
     },
     {

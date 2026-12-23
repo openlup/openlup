@@ -148,6 +148,8 @@ running, are not recorded.
 
 A verified payment can also match no order, name another attempt, or arrive
 after the order is closed. The webhook then returns 200 and no order changes.
+The exception is an event with a saved method and no `intentRef`: it returns 503,
+and the provider repeats it.
 Without a recorder, the server error log gets one line with the event's name,
 its type and `evidenceId`, the row in `payment_provider_attempt_evidence`. That
 row holds the provider's payment id. Check there whether to refund the payment.

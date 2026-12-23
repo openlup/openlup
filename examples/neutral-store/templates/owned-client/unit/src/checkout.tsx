@@ -208,7 +208,7 @@ function StorageNoticeBanner({ view, text, onReset }: {
   </div>;
 }
 
-function CheckoutContinuation({ flow, snapshot, locale, text }: {
+export function CheckoutContinuation({ flow, snapshot, locale, text }: {
   flow: CheckoutFlow;
   snapshot: CheckoutFlowSnapshot;
   locale: Locale;
@@ -229,7 +229,7 @@ function CheckoutContinuation({ flow, snapshot, locale, text }: {
   // At most one visible element carries the continue-payment action: the payment link when one is shown, else resume.
   const carrier = continuePaymentTarget({
     hasPanelLink: view.panel.shown && showsLink(view.panel.status),
-    hasBodyLink: content.kind === 'link',
+    hasBodyLink: content.kind === 'link' || content.kind === 'redirect',
     hasResume: view.panel.shown && choices !== 'none',
   });
   const continueOn = (place: typeof carrier) => carrier === place ? { [attribute.action]: action.continue_payment } : {};
@@ -239,6 +239,7 @@ function CheckoutContinuation({ flow, snapshot, locale, text }: {
     <div ref={paymentRegion} aria-live="polite" data-payment-element-host="" hidden={!hasPaymentStatus}>
       <h2 ref={paymentHeading} tabIndex={-1}>Payment status</h2>
       {content.kind === 'link' && <a className="button-link" href={routes.completion[locale]} {...continueOn('link')}>Complete payment</a>}
+      {content.kind === 'redirect' && <a className="button-link" href={content.destination} {...continueOn('link')}>Continue payment</a>}
       {content.kind === 'answer' && <OrderLines lines={content.lines} withLink={false} text={text} locale={locale} />}
       {content.kind === 'card' && <CardPayment key={content.card.id} card={content.card} locale={locale} />}
     </div>
