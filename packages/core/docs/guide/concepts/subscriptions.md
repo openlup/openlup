@@ -586,6 +586,18 @@ admission and neither mint nor consume its schedule-bound, single-use receipt.
 Unordered paid history needs manual review; other uncorrelated cycles also
 prevent automatic arrival alignment regardless of scheduled date.
 
+A due renewal also waits when its last paid order has no parcel. This hold ends
+in one of two ways. When the last outstanding parcel of the order arrives, the
+case settles like a protected case: `auto_align` moves the next cycle to the
+arrival plus the cadence, never earlier, and `protect` keeps the date. Open
+dunning or an existing later cycle still needs an operator. When the order can
+never be sent, an operator calls `subscription_delivery_alignment_resolve_case`
+with the case, a resolution and a note as the service role. The release admits
+renewals until a later order is paid or a parcel is created for this one. The
+release itself does not move the date. If a due renewal waits for that parcel
+again, its arrival can. A release is refused while an active subscription has an
+undelivered parcel.
+
 ## Native payment truth and review
 
 The native payment descriptor supports truth, settlement, later-only cycle
