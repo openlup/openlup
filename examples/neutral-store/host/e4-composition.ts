@@ -1,4 +1,7 @@
 import { customerSupport, submitRequest } from './support.ts';
+import { mailedLinkRefusal, type LinkContactRefusal } from './order-mail.ts';
+import { originalCheckoutEmail } from './checkout-recovery.ts';
+import { createPrivateCapture } from './private-capture.ts';
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import * as operatorSchemas from '../shared/operator-operation-schemas.ts';
 import { createPostgresCustomerSavedAddressPort, CustomerSavedAddressRefused, createPostgresCustomerPreferencePort, createCustomerPreferenceSchemas } from '@openlup/platform/shipping';
@@ -159,7 +162,8 @@ export function accountPolicyForMarket(country: string, owned: {
 }
 
 /** Narrow account and operator bindings; installed ports own writes and receipts. */
-export function composePortalCapabilities(pool: Pool, authorizeOperator: (context: ActionContext) => Promise<boolean>, keyring?: PromotionAcceptanceKeyring): ApplicationBindings['actions'] {
+export function composePortalCapabilities(pool: Pool, authorizeOperator: (context: ActionContext) => Promise<boolean>, keyring?: PromotionAcceptanceKeyring,
+  capture = createPrivateCapture()): ApplicationBindings['actions'] {
   const account = (correction: boolean): ActionBinding => async (payload, context) => {
     const { principalRef, customerRef } = context.actor;
     if (!principalRef || !customerRef) return refused('customer_session_required');
@@ -317,16 +321,31 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
       // Keep the starter's original coercive admission and the native handler's typed delivery refusal.
       if (!parsed.success || !['copy', 'email'].includes(String(parsed.data.delivery))) return refused('starter_input_invalid');
       const response: { result: Awaited<ReturnType<ActionBinding>> } = { result: refused('starter_payment_link_unavailable') };
+      const store = createPostgresOperatorCheckoutLinkStore(pool);
+      let contactRefusal: LinkContactRefusal | undefined;
       const handler = createAdminCheckoutPaymentLinkHandler<typeof response>({
         authorizeAdmin: async () => ({ ok: true, userId: context.actor.operatorRef!, isMachineActor: false }),
         respond: portalResponder, orderPort: { getRecoveryOrder: ({ orderId }) => readRecoveryOrder(pool, orderId) },
-        tokenStore: createPostgresOperatorCheckoutLinkStore(pool), policy: checkoutLinkPolicy,
+        tokenStore: { ...store, async recordReceipt(receipt) {
+          // The next step revokes every earlier link, so an undeliverable mail is refused before it.
+          if (receipt.outcome === 'admitted' && receipt.emailRequested) {
+            contactRefusal = await mailedLinkRefusal(pool, capture, receipt.orderId);
+            if (contactRefusal) throw new Error(contactRefusal);
+          }
+          await store.recordReceipt(receipt);
+        } }, policy: checkoutLinkPolicy,
         async validateRecreate(order) {
           try {
+            // The buyer gets no new price without this address. The earlier links stay when the new one would lead nowhere.
+            const email = await originalCheckoutEmail(pool, order.orderId, capture);
+            if (!email) {
+              contactRefusal = await mailedLinkRefusal(pool, capture, order.orderId);
+              return false;
+            }
             const frozen = order.quoteSnapshot as CreateQuoteResponse;
             const mode = order.mode === 'subscription_cycle' ? 'subscription' : 'one_time';
             const fresh = await createNativeQuoteService(pool, installedAcquisitionPredecessors(), keyring).quote({
-              email: order.customerEmail, configuration: context.config.id, country: context.config.market.country,
+              email, configuration: context.config.id, country: context.config.market.country,
               ...(mode === 'subscription' ? { acquisitionCapability: 'subscription-acquisition.v1' } : {}),
               cart: { schemaVersion: 1, configuration: context.config.id, mode, cadenceDays: order.cadenceDays,
                 lines: frozen.quote.lines.map(line => ({ sku: line.sku, quantity: line.quantity })) },
@@ -337,7 +356,7 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
         },
       });
       await handler({ method: 'POST', body: { orderId: parsed.data.orderRef, delivery: parsed.data.delivery } }, response);
-      return response.result;
+      return contactRefusal ? refused(contactRefusal) : response.result;
     },
   };
 }

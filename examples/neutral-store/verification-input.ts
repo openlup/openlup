@@ -12,6 +12,7 @@ import { configurations, defaultConfigurationId } from './owned/store.config.ts'
 import { installationFinding } from './shared/refusals.ts';
 import { checkoutSubscriptionOfferVersion, validateCart, validateCheckoutCart } from './shared/offer.ts';
 import { starterSellingConditions } from './shared/selling-conditions.ts';
+import { soldModes } from './shared/subscription-offer.ts';
 
 // Direct `openlup verify --app ./verification-input.ts` also loads this module.
 // The kit chooses its import guard and shipped proof at module evaluation.
@@ -180,6 +181,7 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
     schemaProbe: { async observe() { return { database: candidate.database, version: null, objects: [] }; } },
     storefront: {
       configurations: proof?.proofFile.configurations ?? Object.keys(configurations), declaredOperations, bindingFile,
+      purchaseModes: Object.fromEntries(Object.entries(configurations).map(([id, config]) => [id, soldModes(config)])),
       boundOperations: Object.keys(declaredOperations).filter(operation => typeof bindings.actions[operation as keyof typeof declaredOperations] === 'function'),
       ...(goal && proof ? { checkoutClient: proofOwnsCheckout(proof) ? 'owned' : 'managed' } : {}),
       ...(profile && goal ? { checkoutSelection: observeSelection(profile, goal) } : {}),

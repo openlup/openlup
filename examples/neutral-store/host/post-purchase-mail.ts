@@ -11,7 +11,7 @@ import { formatCurrencyMinor } from '@openlup/platform/market-packs';
 import type { Locale, StoreConfig } from '../shared/config.ts';
 import { isPolish, resolveLocale } from '../shared/locales.ts';
 import type { StoreEmailDelivery } from './email-delivery.ts';
-import { checkoutContact, contactOrder, signedBody, type OrderMailKind } from './order-mail.ts';
+import { checkoutContact, contactColumns, contactOrder, signedBody, type OrderMailKind } from './order-mail.ts';
 import type { PrivateCapture } from './private-capture.ts';
 import { returnQuantities } from './return-inspection.ts';
 import { isUuid } from './recurring-fence.ts';
@@ -147,7 +147,7 @@ export function postPurchaseHandlers(input: Dependencies): OutboxHandler[] {
         || (p.orderId !== undefined && p.orderId !== 'order_' + orderUuid)
         || (isReturn ? row.aggregate_type !== 'commerce_return' || row.aggregate_id !== request || !isUuid(request)
           : row.aggregate_type !== 'commerce_order' || row.aggregate_id !== orderUuid)) return invalid;
-      const order = (await executor.query(`SELECT o.source_kind,c.email,c.country,c.principal_id,s.buyer_comms_owner,root.id AS contact_id
+      const order = (await executor.query(`SELECT o.source_kind,c.email,c.country,c.principal_id,s.buyer_comms_owner,${contactColumns}
         FROM public.commerce_orders o ${contactOrder} JOIN public.clients c ON c.id=o.client_id
         LEFT JOIN public.sales_channels s ON s.id=o.source_channel_id WHERE o.id=$1`, [orderUuid])).rows[0];
       if (!order || typeof order.email !== 'string' || !order.email.trim()) return skip('recipient_unresolved');
@@ -157,8 +157,8 @@ export function postPurchaseHandlers(input: Dependencies): OutboxHandler[] {
         return skip('channel_owns_buyer_comms');
 
       const recipient = { email: order.email, firstName: null };
-      const original = await checkoutContact(capture, String(order.contact_id), recipient.email, eventType, executor);
-      const locale = resolveLocale(original?.locale ?? input.runtime.resolveLocale(
+      const original = await checkoutContact(capture, order, recipient.email, eventType);
+      const locale = resolveLocale(original.locale ?? input.runtime.resolveLocale(
         typeof order.country === 'string' ? order.country : null), config.market);
       const pl = isPolish(locale), subject = subjects[eventType][pl ? 1 : 0];
       const orderId = 'order_' + orderUuid;

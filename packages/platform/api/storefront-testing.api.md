@@ -743,6 +743,7 @@ export declare function observeStorefront(input: Partial<StorefrontReadinessObse
             }[];
         };
         checkoutInventoryComplete?: boolean;
+        purchaseModes?: Readonly<Record<string, readonly string[]>>;
         recipeReceipts?: readonly {
             readonly binding: string;
             readonly mountProof: string;
@@ -977,6 +978,8 @@ export interface StorefrontPublishGateInput {
     readonly verdicts: readonly unknown[];
     readonly expectedBuild: StorefrontVerdict["build"];
     readonly configuration: string;
+    /** The purchase modes the configuration sells, read from the store under test. Absent means one-time sales are required. */
+    readonly purchaseModes?: readonly string[];
     readonly tiers?: readonly ("fixture_preview" | "postgres_sandbox" | (string & {}))[];
     readonly flows?: readonly StorefrontFlowDescriptor[];
     readonly declaredOperations?: Readonly<Record<string, string>>;
