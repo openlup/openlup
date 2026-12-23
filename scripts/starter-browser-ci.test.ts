@@ -253,13 +253,14 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
         const { privateDetail, others } = JSON.parse(env.PREVIEW_FAILURES);
         assert(!process.stdout.isTTY && !process.stderr.isTTY);
         console.error(${JSON.stringify(directory)}, 'SIGTERM');
-        test(${JSON.stringify(title)}, () => (function until(detail, label) { assert.fail('Timed out: ' + label + detail); })('', '${messages[0]!.slice('Timed out: '.length)}', 30_000));
-        test(${JSON.stringify(title)}, () => ((detail, label) => assert.fail(label + detail))('\\nExpected: 1\\nReceived: ' + privateDetail + '\\n' + process.cwd(), '${messages[1]}'));
+        test(${JSON.stringify(title)}, () => (function until(detail, label) { throw new Error('Timed out: ' + label + detail); })('', '${messages[0]!.slice('Timed out: '.length)}', 30_000));
+        test(${JSON.stringify(title)}, () => ((detail, label) => { throw new Error(label + detail); })('\\nExpected: 1\\nReceived: ' + privateDetail + '\\n' + process.cwd(), '${messages[1]}'));
         for (const [name, message] of others) test('scaffold preview ' + process.cwd(), () => { throw Object.assign(new Error(message.replaceAll('SPEC_URL', import.meta.url).replaceAll('SPEC_PATH', import.meta.filename)), { name }); });
         test('scaffold preview path', () => { const error = new Error('SIGTERM'); error.stack = error.stack.replaceAll(import.meta.url, import.meta.filename); throw error; });
-        test('scaffold preview deadline', { timeout: 50 }, () => new Promise(done => setTimeout(done, 200)));
         test('scaffold preview value', () => assert.equal(privateDetail, false, 'Owned preview listener stops'));
         test('scaffold preview match', () => assert.match(privateDetail, /^example$/u, 'Preview proxies the managed operator route'));
+        test('scaffold preview change', () => assert.notEqual(privateDetail, privateDetail, 'The checkout source edit must change the heading'));
+        test('scaffold preview deadline', { timeout: 50 }, () => new Promise(done => setTimeout(done, 200)));
       `);
       const run = vi.fn(async (file: string, args: string[], additions?: NodeJS.ProcessEnv) => {
         if (args[0] === 'lifecycle.mjs') {
@@ -280,14 +281,19 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
         expect(failure.message).not.toContain(privateDetail);
         expect(failure.message).not.toContain(directory);
         const at = 'At: browser/dev-loop.proof.ts,';
-        expect(failure.message.split('\nFailed test: ').slice(1).map(report => report.split('\n').slice(0, 3))).toEqual([
+        expect(failure.message.split('\nFailed test: ').slice(1).map((report, index, all) => {
+          // Only the last failure is followed by the common part of the report.
+          const lines = report.split('\n');
+          return index < all.length - 1 ? lines : lines.slice(0, 3);
+        })).toEqual([
           ...messages.map((message, index) => [title, `Failure: ${message}`, `${at} line ${index + 8}`]),
           ...others.map(([, , message]) => ['browser/dev-loop.proof.ts', `Failure: ${message}`, `${at} line 10`]),
           ['browser/dev-loop.proof.ts', `Failure: Error. ${withheld}`, `${at} line 11`],
-          ['browser/dev-loop.proof.ts', 'Failure: The test reached its time limit', `${at} the test at line 12`],
           // Node gives the values of these checks in fields of their own.
-          ['browser/dev-loop.proof.ts', 'Failure: Owned preview listener stops', `${at} line 13`],
-          ['browser/dev-loop.proof.ts', 'Failure: Preview proxies the managed operator route', `${at} line 14`],
+          ['browser/dev-loop.proof.ts', 'Failure: Owned preview listener stops', `${at} line 12`],
+          ['browser/dev-loop.proof.ts', 'Failure: Preview proxies the managed operator route', `${at} line 13`],
+          ['browser/dev-loop.proof.ts', 'Failure: The checkout source edit must change the heading', `${at} line 14`],
+          ['browser/dev-loop.proof.ts', 'Failure: The test reached its time limit', `${at} the test at line 15`],
         ]);
         // The scan reads the whole report, so a private value in any part of it withholds all of it.
         for (const part of [title, messages[0]!, withheld, 'OPENLUP_TEST_SCAFFOLD_BROWSER=1'])
