@@ -38,6 +38,7 @@
     "packages/platform/test/identity/postgresAccountLinkStore.test.ts",
     "packages/platform/test/lifecycle/appVerification.test.ts",
     "packages/platform/test/lifecycle/catalogueSchema.test.ts",
+    "packages/platform/test/lifecycle/createStore.test.ts",
     "packages/platform/test/lifecycle/jobsCli.test.ts",
     "packages/platform/test/lifecycle/recipeCli.test.ts",
     "packages/platform/test/lifecycle/recipeSeams.test.ts",
