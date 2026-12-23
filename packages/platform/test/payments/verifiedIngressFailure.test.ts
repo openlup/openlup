@@ -489,7 +489,10 @@ describe("a verified webhook that ends in the generic 503", () => {
   });
 
   it("does not take a skipped code for an absent one", async () => {
-    for (const error of [new DOMException("timeout expired", "AbortError"), new Error("x", { cause: new DOMException("x", "AbortError") })]) {
+    class Hidden extends Error { get code() { return "55P03"; } }
+    const text = "canceling statement due to lock timeout";
+    for (const error of [new DOMException("timeout expired", "AbortError"), new Error("x", { cause: new DOMException("x", "AbortError") }),
+      new Error("x", { cause: new Hidden(`Demo2_webhook_lookup_failed: ${text}`) }), new Hidden(`tax_transaction_conflict: ${text}`)]) {
       const f = applyFails(error);
       expect(await f.receive()).toEqual(FAILED);
       expect(f.recorded.mock.calls[0][0].details.reason).toBe("unclassified");

@@ -275,6 +275,8 @@ function ownReason(error: unknown, message: unknown): string {
   const listed = typeof message === "string" ? listedReason(message) : undefined;
   if (listed) return listed;
   const sqlState = read(error, "code");
+  // A skipped code may name a database cause, so nothing weaker than a whole listed message may decide.
+  if (sqlState === SKIPPED) return "unclassified";
   // A message names a connection failure only when the driver supplied no code.
   if ((sqlState == null || sqlState === "") && typeof message === "string" && CONNECTION_MESSAGES.has(message)) return "database_unavailable";
   const database = databaseReason(sqlState);
