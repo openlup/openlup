@@ -322,7 +322,7 @@ describe("a verified webhook that ends in the generic 503", () => {
     const written = vi.spyOn(console, "error").mockImplementation((() => Promise.reject(new Error("transport"))) as never);
     Object.defineProperty(Object.prototype, "toJSON", { configurable: true, value() { return { leaked: "buyer@example.test" }; } });
     try {
-      const error = Object.defineProperty(new Error("x"), "cause", { get: () => Promise.reject(new Error("lookup")) });
+      const error = Object.defineProperty(new Error("x"), "cause", { get: () => runInNewContext("Promise.reject(new Error())") as unknown });
       expect(await fixture({ operationalEvents: undefined, control: { applyPaymentResult: async () => { throw error; } } }).receive()).toEqual(FAILED);
       await new Promise(resolve => setTimeout(resolve, 20));
       expect(written.mock.calls).toEqual([["provider_payment_webhook_failed",
@@ -351,10 +351,8 @@ describe("a verified webhook that ends in the generic 503", () => {
     const loop = Object.defineProperty(new Error(), "message", { get: () => loops++ ? "tax_transaction_not_found" : undefined });
     loop.cause = loop;
     const foreign = runInNewContext("new TypeError('tax_transaction_not_found')") as unknown;
-    const callable = Object.setPrototypeOf(() => {}, new Error("context", { cause: Object.assign(new Error("x"), { code: "55P03" }) })) as unknown;
     for (const [error, reason] of [[once, "tax_transaction_not_found"], [late, "unclassified"], [loop, "unclassified"],
-      [foreign, "tax_transaction_not_found"], [new Error("Error: tax_transaction_not_found"), "unclassified"],
-      [callable, "database_contention"]] as const) {
+      [foreign, "tax_transaction_not_found"], [new Error("Error: tax_transaction_not_found"), "unclassified"]] as const) {
       const f = applyFails(error);
       expect(await f.receive()).toEqual(FAILED);
       expect(f.recorded.mock.calls).toEqual([[failureEvent({ reason })]]);

@@ -242,15 +242,10 @@ function databaseReason(code: unknown): string {
   return code.startsWith("23") ? "database_constraint_refused" : "unclassified";
 }
 
-/** One guarded read, so that an unusual thrown value cannot disturb the response. */
+/** Reads a stored field only. An accessor belongs to the host: running it could start work or change what the host sees. */
 function read(error: unknown, key: "message" | "code" | "cause"): unknown {
-  try {
-    if (error === null || (typeof error !== "object" && typeof error !== "function")) return undefined;
-    const value = (error as Record<string, unknown>)[key];
-    // Reading a lazy field can start a lookup. Its later rejection must not reach the process.
-    if (value instanceof Promise) value.catch(() => {});
-    return value;
-  } catch { return undefined; }
+  try { return Object.getOwnPropertyDescriptor(Object(error), key)?.value; }
+  catch { return undefined; }
 }
 
 /** A raised `code: detail` without a known database cause is reported by its listed code alone. */
