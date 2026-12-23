@@ -394,7 +394,7 @@ export function createVerifiedPaymentIngress({
       }
       sendBffError(res, "UPSTREAM_UNAVAILABLE", "Provider webhook processing failed");
       // Every value comes from a fixed list. Identifiers and configured names stay out: any of them can hold private data.
-      recordFailure({ eventType, stage, reason: webhookFailureReason(error) });
+      recordFailure({ eventType, stage, reason: webhookFailureReason(error, error instanceof Error ? message : undefined) });
     }
     }
   } };

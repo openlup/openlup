@@ -302,6 +302,14 @@ describe("a verified webhook that ends in the generic 503", () => {
     expect(closed).toHaveBeenCalledOnce();
   });
 
+  it("answers and records from one read of the error message", async () => {
+    let reads = 0;
+    const error = Object.defineProperty(new Error(), "message", { get() { if (reads++) throw new Error("second read"); return "tax_transaction_not_found"; } });
+    const f = applyFails(error);
+    expect(await f.receive()).toEqual(FAILED);
+    expect(f.recorded.mock.calls).toEqual([[failureEvent({ reason: "tax_transaction_not_found" })]]);
+  });
+
   it("writes one server error line only when the host supplies no recorder", async () => {
     const written = vi.spyOn(console, "error").mockImplementation(() => {});
     const error = new Error("payment_event_receipt_unavailable");
