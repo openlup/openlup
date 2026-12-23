@@ -48,6 +48,8 @@ export function createPostgresProviderPaymentRail(input: {
   resolveSavedMethodOwner: NonNullable<Parameters<typeof createVerifiedPaymentIngress>[0]["resolveSavedMethodOwner"]>;
   /** Select the native renewal result owner for this host's subscription population. */
   composeWebhook?: (event: NormalizedProviderPaymentWebhook, control: PaymentWebhookControlPort) => PaymentWebhookControlPort;
+  /** Receives this rail's payment events. Without it a failed webhook goes to the server error log. */
+  operationalEvents?: Parameters<typeof createVerifiedPaymentIngress>[0]["operationalEvents"];
   /** Optional post-settlement hook run after method-ref upsert and lifecycle delivery, before HTTP 200 ACK. */
   afterProcessed?: (input: {
     event: NormalizedProviderPaymentWebhook;
@@ -131,6 +133,7 @@ export function createPostgresProviderPaymentRail(input: {
       return { execution, attempt };
     },
     ingress: createVerifiedPaymentIngress({ provider, verifyPort: input.adapter.verifyPort, paymentControlPort: webhook,
+      operationalEvents: input.operationalEvents,
       resolveMethodOwner: input.resolveMethodOwner, resolveSavedMethodOwner: input.resolveSavedMethodOwner,
       createPorts(event) {
         const evidence = event.rawPayload.openlupEvidence as { providerOccurredAt?: string | null } | undefined;

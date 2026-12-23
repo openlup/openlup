@@ -16,6 +16,7 @@ import {
 import { validateManifestShape } from "./manifest.mjs";
 import { renderDoctorText } from "./render.mjs";
 import { lexSourceForStaticScan } from "./sourceLexer.mjs";
+import { SEAM_NOT_CALLED, SEAM_UNVERIFIED, ownRecipeUse, readStoreSeams, resolveSeamSupport } from "./starterSeams.mjs";
 import { extractModuleSpecifiers } from "./staticIsolation.mjs";
 
 const IGNORED_SCAN_DIRS = new Set(["node_modules", ".git", "dist"]);
@@ -489,6 +490,7 @@ export async function runDoctorSubcommand({ values, positionals, isJson, cwd, em
     ...(isJson ? ["--json"] : []),
   ]);
 
+  const store = await readStoreSeams(seamRootAbs ?? cwd, cwd);
   const recipeReports = [];
   const warnings = [];
   const findings = [];
@@ -581,19 +583,45 @@ export async function runDoctorSubcommand({ values, positionals, isJson, cwd, em
     // (a) Seam wiring check via sourceLexer
     const serverEntryRel = manifest.files?.serverEntry ?? "server/index.ts";
     const serverEntryAbs = resolve(item.recipeDirAbs, ...serverEntryRel.split("/"));
+    const importsRecipe = (sf) => seamImportsRecipe(sf, item.recipeDirAbs, serverEntryAbs, item.recipeId, serverEntryRel);
     const matchedSeamFiles = lexedSeams
-      .filter((sf) => seamImportsRecipe(sf, item.recipeDirAbs, serverEntryAbs, item.recipeId, serverEntryRel))
+      .filter(importsRecipe)
       .map((sf) => sf.relDisplay)
       .sort(asciiCompare);
     const wired = matchedSeamFiles.length > 0;
-    if (!wired) {
-      const suggestedSeam = manifest.wiring?.starterSeam ?? seamRootInput;
+    const seamSupport = await resolveSeamSupport(store, manifest.wiring, item.recipeId);
+    if (seamSupport?.status === "not-called") {
+      const ownUse = await ownRecipeUse(store, seamSupport, lexedSeams, importsRecipe, item.recipeDirAbs);
+      if (ownUse) {
+        warnings.push({
+          code: SEAM_UNVERIFIED,
+          recipeId: item.recipeId,
+          message: `${seamSupport.message} Your own code imports the recipe in ${ownUse.join(", ")}. Doctor cannot tell whether that code runs or uses it as intended. Test it in your store.`,
+        });
+      } else {
+        findings.push(
+          makeFinding(
+            SEAM_NOT_CALLED,
+            `Installed recipe "${item.recipeId}" (${destDisplay}) is not used by this store.`,
+            seamSupport.message,
+            `${seamSupport.alternative ? `Connect the provider at ${seamSupport.alternative.file}#${seamSupport.alternative.symbol} for test mail. ` : ""}${seamSupport.otherUse}`,
+            recheck,
+            {
+              declared: `Recipe wiring ${seamSupport.declared}`,
+              bound: "providerSeams in this store's ownership.json",
+              checked: "Starter host seams and application import graph (sourceLexer)",
+            },
+          ),
+        );
+      }
+    } else if (!wired) {
+      const suggestedSeam = seamSupport?.seam?.file ?? manifest.wiring?.starterSeam ?? seamRootInput;
       findings.push(
         makeFinding(
           "OPENLUP_E_RECIPE_UNWIRED",
           `Installed recipe "${item.recipeId}" (${destDisplay}) is not imported by any application seam under "${seamRootInput}".`,
           "Installing a recipe copies code into owned/adapters/, but it is inactive until imported by an application seam.",
-          `Import "${destDisplay}/${serverEntryRel}" in "${suggestedSeam}" and mount it into your application composition.`,
+          `Import "${destDisplay}/${serverEntryRel}" in "${suggestedSeam}" and mount it into your application composition.${seamSupport?.seam && seamSupport.code ? ` ${seamSupport.message}` : ""}`,
           recheck,
           { checked: "Application seam import graph (sourceLexer)" },
         ),
@@ -694,6 +722,7 @@ export async function runDoctorSubcommand({ values, positionals, isJson, cwd, em
       provenanceKind: item.provenanceKind,
       broken: false,
       wired,
+      seamSupport,
       matchedSeamFiles,
       cspRequired,
       cspWired,

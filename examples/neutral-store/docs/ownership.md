@@ -11,6 +11,10 @@ arrays contain exact application-relative paths. `sourceMappings` maps applicati
 `sourceOnly` lists archive tooling and source-release witnesses, never copied
 into an application.
 No glob, parent checkout discovery or implicit workspace inheritance is needed.
+`providerSeams` records which provider factories in `owned/` the managed host
+calls and which it refuses. Each called factory names the `host` file that calls
+it. `openlup recipe plan`, `add` and `doctor` read it.
+`test/provider-slot.test.ts` compares it with the host, so change both together.
 `demoDataNote`, `pageCopyRequiredFor` and `pageCopyRule` preserve the customer
 environment boundary and direct whole-page and route changes to the owned client.
 
