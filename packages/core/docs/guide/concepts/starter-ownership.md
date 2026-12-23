@@ -515,9 +515,10 @@ callbacks in a supplied `local` refuse schema creation with
 `saved_address_policy_invalid`.
 
 The current starter host imports `savedAddressValidation` from
-`owned/acquisition-policy.ts`. Its fictional country uses postal codes with two
-letters followed by four digits, and eight phone digits normalized with `+999`;
-edit that owned algorithm outside
+`owned/acquisition-policy.ts`. It takes United States formats, a ZIP code or
+ZIP+4 and ten phone digits normalized with `+1`, also for the fictional country;
+a store created from an earlier release keeps the formats in its own file.
+Edit that owned algorithm outside
 `StoreConfig` for another local format. These formats do not establish a real
 country or phone jurisdiction.
 

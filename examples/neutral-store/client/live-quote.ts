@@ -4,6 +4,19 @@ import { requestLiveQuote } from '../shared/transport.ts';
 import { quoteCopy, quoteRefusalCopy, isQuoteRefusalCode } from '../owned/quote-copy.ts';
 import type { PageContext } from './context.ts';
 import { el } from './dom.ts';
+import { isPolish } from '../shared/routes.ts';
+
+/**
+ * A quote with acquisition terms carries discounts, over its first two deliveries, that only a first subscription
+ * gets. A later quote for a known buyer drops them, so the price is announced with that condition.
+ */
+export function firstOrderNote(context: PageContext, quote: object): HTMLElement | null {
+  return 'acquisitionTerms' in quote && quote.acquisitionTerms !== undefined
+    ? el('p', { 'data-first-order-discount': '' }, isPolish(context.locale)
+      ? 'Rabat powitalny obowiązuje tylko przy pierwszej subskrypcji.'
+      : 'The welcome discount applies to your first subscription only.')
+    : null;
+}
 
 /** The display predicate moved to the shared review; preview and checkout keep this import. */
 export { isOfferQuoteView } from '../shared/checkout-review.ts';

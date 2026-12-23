@@ -179,5 +179,4 @@ test('a store in the United States checks ZIP codes and telephone numbers of tha
   assert.equal(phonePrefix, '1');
   for (const [value, valid] of [['10001', true], ['10001-1234', true], ['1000', false], ['AB1234', false]] as const) assert.equal(local.isValidPostalCode(value), valid, value);
   for (const [value, expected] of [['(212) 555-0100', '+12125550100'], ['+1 212 555 0100', '+12125550100'], ['555-0100', null]] as const) assert.equal(local.normalizePhone(value), expected, value);
-  assert.equal(savedAddressValidation('ZZ').local.isValidPostalCode('AB1234'), true);
 });

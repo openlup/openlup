@@ -29,9 +29,9 @@ export function createAcquisitionFinancialPolicy(): AcquisitionFinancialPolicy<P
   };
 }
 
-/** Neutral demonstration bounds; these values do not establish a real market or phone jurisdiction. */
+/** Demonstration bounds in United States formats; they do not verify that a number or address exists. */
 export const customerAccountPolicy = { key: { min: 8, max: 180 }, name: { min: 2, max: 80 },
-  phone: { callingCode: '999', localDigits: 9 }, correction: { reasonMin: 8, reasonMax: 500, fieldsMax: 20, fieldMax: 80, noteMax: 500 } };
+  phone: { callingCode: '1', localDigits: 10 }, correction: { reasonMin: 8, reasonMax: 500, fieldsMax: 20, fieldMax: 80, noteMax: 500 } };
 export const checkoutLinkPolicy = { operatorLifetimeMs: 86400000, recoveryWindowMs: 2592000000 };
 export const checkoutWavePolicy = { profile: 'starter_capture', firstOffsetSeconds: 3600, finalOffsetSeconds: 72000,
   checkoutSeconds: 86400, recoverySeconds: 2592000, activitySeconds: 900 };
@@ -42,25 +42,16 @@ export function accountPolicyForMarket(country: string) {
   return country === 'US' ? { ...customerAccountPolicy, phone: { callingCode: '1', localDigits: 10 } } : customerAccountPolicy;
 }
 
-/** United States ZIP codes and telephone numbers. */
-const usAddress = {
-  normalizePostalCode: (value: string) => value.trim(),
-  isValidPostalCode: (value: string) => /^\d{5}(-\d{4})?$/.test(value),
-  normalizePhone: (value: string) => {
-    const digits = value.replace(/[\s().+-]/g, '');
-    return /^1?\d{10}$/.test(digits) ? `+1${digits.slice(-10)}` : null;
-  },
-};
-
-/** Fictional demonstration address formats, including a numeric checksum mechanism. A US store checks US formats. */
+/** United States phone and ZIP formats for saved addresses, plus a demonstration tax identifier checksum. */
 export function savedAddressValidation(country: string) {
-  return { country, countryAliases: country === 'US' ? [] : ['example'], phonePrefix: accountPolicyForMarket(country).phone.callingCode,
-    local: country === 'US' ? usAddress : {
-      normalizePostalCode: (value: string) => value.replace(/\s/g, ''),
-      isValidPostalCode: (value: string) => /^[A-Z]{2}\d{4}$/.test(value),
+  return { country, countryAliases: ['example'], phonePrefix: customerAccountPolicy.phone.callingCode,
+    local: {
+      // Five digits, or ZIP+4; nine digits typed without the hyphen get one.
+      normalizePostalCode: (value: string) => value.replace(/\s/g, '').replace(/^(\d{5})(\d{4})$/, '$1-$2'),
+      isValidPostalCode: (value: string) => /^\d{5}(-\d{4})?$/.test(value),
       normalizePhone: (value: string) => {
-        const digits = value.replace(/[\s()+-]/g, '');
-        return /^\d{8}$/.test(digits) ? `+999${digits}` : /^999\d{8}$/.test(digits) ? `+${digits}` : null;
+        const digits = value.replace(/[\s().+-]/g, '');
+        return /^\d{10}$/.test(digits) ? `+1${digits}` : /^1\d{10}$/.test(digits) ? `+${digits}` : null;
       },
     },
     normalizeTaxId: (value: string | null) => (value ?? '').replace(/\D/g, '') || null,

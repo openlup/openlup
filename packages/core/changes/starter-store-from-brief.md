@@ -15,7 +15,3 @@ merge the new `owned/copy.ts`, `owned/market.config.ts` or
 `owned/store.config.ts` into your store, also add the first two files, because
 the new versions import them, and `public/media/product.svg`, the picture of a
 product or brand without an image.
-
-A new store in the United States checks real ZIP codes and telephone numbers.
-An upgraded store keeps the rules in its own `owned/acquisition-policy.ts`. To
-adopt the new rules, copy `savedAddressValidation` from a new extraction.

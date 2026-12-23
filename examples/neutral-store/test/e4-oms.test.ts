@@ -24,22 +24,22 @@ test('upgraded stores retain the merchant phone policy until they opt into marke
 for (const config of Object.values(configurations)) {
   test(`${config.id}: owned local saved-address format accepts and refuses before storage`, async () => {
     const schema = createCustomerSavedAddressRequestSchemas(savedAddressValidation(config.market.country)).customerAddressUpsertRequestSchema;
-    // The shipped policy takes real formats in the United States. An upgraded store keeps the fictional formats of its own policy.
-    const real = schema.safeParse({ kind: 'shipping', line1: '1 Example Lane', city: 'Example', postalCode: '10001', contactPhone: '2125550100', idempotencyKey: context.commandKey }).success;
-    const [postalCode, storedPostalCode, contactPhone, storedPhone] = real
-      ? [' 10001-1234 ', '10001-1234', '(212) 555-0100', '+12125550100'] : [' ab 1234 ', 'AB1234', '1234 5678', '+99912345678'];
-    const input = { kind: 'shipping', line1: '1 Example Lane', city: 'Example', postalCode, contactPhone };
+    // The samples follow the store's own policy, which an upgrade does not replace.
+    const usFormats = savedAddressValidation(config.market.country).local.isValidPostalCode('10001');
+    const sample = usFormats ? { typed: [' 10001 1234 ', '(202) 555-0143'], saved: ['10001-1234', '+12025550143'], refused: 'AB1234' }
+      : { typed: [' ab 1234 ', '1234 5678'], saved: ['AB1234', '+99912345678'], refused: '10001' };
+    const input = { kind: 'shipping', line1: '1 Example Lane', city: 'Example', postalCode: sample.typed[0]!, contactPhone: sample.typed[1]! };
     assert.deepEqual(schema.safeParse({ ...input, idempotencyKey: context.commandKey }), { success: true, data: {
-      ...input, idempotencyKey: context.commandKey, country: config.market.country, postalCode: storedPostalCode, contactPhone: storedPhone,
+      ...input, idempotencyKey: context.commandKey, country: config.market.country, postalCode: sample.saved[0], contactPhone: sample.saved[1],
       recipientName: null, companyName: null, taxId: null,
     } });
-    assert.equal(schema.safeParse({ ...input, idempotencyKey: context.commandKey, contactPhone: storedPhone }).success, true);
+    assert.equal(schema.safeParse({ ...input, idempotencyKey: context.commandKey, contactPhone: sample.saved[1] }).success, true);
     const ref = 'abcdefab-cdef-4abc-8def-abcdefabcdef';
     const customer = { ...context, config, actor: { principalRef: ref, customerRef: ref, operatorRef: null } };
     let queries = 0;
     const pool = { query() { queries++; throw new Error('invalid_address_store'); } } as unknown as Pool;
     const action = composeE4Capabilities(pool, async () => false)['account.addresses']!;
-    for (const invalid of [{ postalCode: '1234' }, { contactPhone: '500100100' }]) {
+    for (const invalid of [{ postalCode: sample.refused }, { postalCode: '1234' }, { contactPhone: '555000111' }]) {
       assert.equal(schema.safeParse({ ...input, idempotencyKey: context.commandKey, ...invalid }).success, false);
       assert.deepEqual(await action({ ...input, ...invalid, action: 'upsert' }, customer), { ok: false, code: 'starter_input_invalid' });
     }

@@ -688,9 +688,10 @@ bounds with a named error code.
 
 For saved-address formats in the 1.2.0 starter, edit
 `savedAddressValidation` in `owned/acquisition-policy.ts`, already imported by
-the host. Its `local` callbacks accept fictional postal codes with two letters
-followed by four digits and phones with eight digits for the configured country
-(`ZZ` in the demonstration).
+the host. Its `local` callbacks accept a United States ZIP code or ZIP+4 and a
+ten-digit phone for the configured country (`ZZ` in the demonstration). A store
+created from 1.2.0 keeps postal codes with two letters followed by four digits
+and eight-digit phones until you change that file.
 Keep those algorithms outside `StoreConfig`; the platform retains country
 aliases, length bounds, foreign formats and field messages. Callback throws
 refuse the affected field. See [saved-address policy and defaults](../../concepts/starter-ownership.md#saved-addresses-billing-and-preferences).

@@ -10,7 +10,8 @@ subscription, without signing in.
 ## Write the brief
 
 Create the store first with `npx @openlup/platform create northleaf`. It also
-installs the packages.
+installs the packages. Do not run the start command that it prints: that starts the
+example store.
 [Prepare the application](../how-to/build/customize-the-starter.md#prepare-the-application)
 lists what it needs. Then write `brief.json` in the new directory:
 
@@ -58,7 +59,8 @@ export COMPOSE_PROJECT_NAME=northleaf OPENLUP_STARTER_PORT=4320
 ./lifecycle up --brief brief.json
 ```
 
-The last line gives the address of the store. Add `--json` for a report on stdout.
+The `ready:` line gives the address of the store. The next line names the command
+for the operator panel. Add `--json` for a report on stdout.
 
 ## Correct or change the brief
 

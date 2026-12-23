@@ -262,3 +262,9 @@ export const checkoutStateCopy = Object.freeze({
   delivery_protected: { en: 'Next delivery schedule protected', pl: 'Termin kolejnej dostawy chroniony' },
   save_offer_shown: { en: 'Retention offer available', pl: 'Dostępna oferta utrzymania subskrypcji' },
 } satisfies Record<string, Localized>);
+
+/** Managed text of the payment-status page while a captured payment waits for its order to read paid. */
+export const paymentConfirmingCopy = Object.freeze({
+  en: 'Your payment is being confirmed. The order confirmation follows by e-mail once this is done.',
+  pl: 'Potwierdzamy Twoją płatność. Potwierdzenie zamówienia wyślemy e-mailem, gdy to się zakończy.',
+} satisfies Localized);

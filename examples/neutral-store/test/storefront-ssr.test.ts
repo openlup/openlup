@@ -25,6 +25,7 @@ import { market } from '../owned/market.config.ts';
 import { demoConfigurations, selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { evaluateOffer } from '../shared/offer.ts';
 import { buildSsrOffersBySku } from '../host/server.ts';
+import { paymentConfirmingCopy } from '../shared/limits.ts';
 import { productPath, routes } from '../shared/routes.ts';
 import { selectionEntryCopy, selectionEntryPath } from '../shared/selection-entry.ts';
 
@@ -444,6 +445,17 @@ test('React CheckoutView SSR respects catalogueUnavailable, refusal rendering, a
     }));
     assert.match(emptyHtml, /Choose items in your/u);
     assert.match(emptyHtml, /data-payment-element-host=""/u);
+
+    const { PaymentState } = await vite.ssrLoadModule('/src/payment-status.tsx') as {
+      PaymentState: (props: Record<string, unknown>) => React.ReactElement;
+    };
+    for (const language of ['en', 'pl'] as const) {
+      const attempt = { orderRef: 'order-1', attemptRef: 'attempt-1', state: 'captured' };
+      const confirming = renderToString(createElement(PaymentState, { flow: {}, locale: language, payment: { kind: 'attempt', anchor: 'awaiting_authority',
+        view: 'confirming', attempt: { ...attempt, guidance: false }, details: attempt, actions: [] } }));
+      assert.ok(confirming.includes(paymentConfirmingCopy[language]), confirming);
+      assert.doesNotMatch(confirming, /<form|<button|cannot be paid/u);
+    }
 
     const { AuthView } = await vite.ssrLoadModule('/src/auth.tsx') as {
       AuthView: (props: Record<string, unknown>) => React.ReactElement;
