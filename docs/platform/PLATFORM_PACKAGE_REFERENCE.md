@@ -3219,7 +3219,7 @@ evidence-gated `commerce.order.refund_processed` path. Monetary readback through
 `payment_refund_readback` requires accepted same-currency evidence. A status-only
 refund cannot produce that financial notice. The native rail supports the two
 reference payment providers through declarative profiles; a third provider needs
-a profile declaration plus its adapter. Refund creation and live-provider activation remain separate work.
+a profile declaration plus its adapter. The reference card adapter can create refunds. Live-provider activation remains separate work.
 See the [native payment limits](https://github.com/openlup/openlup/blob/main/docs/platform/DATA_AND_MIGRATIONS.md#module-catalogues-and-installed-histories).
 
 The additive provider recovery factories read bounded evidence and use the existing
