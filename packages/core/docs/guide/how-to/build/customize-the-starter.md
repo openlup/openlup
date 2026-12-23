@@ -809,14 +809,14 @@ Removing the configuration field leaves the database mode unchanged.
 
 Automatic alignment holds a renewal until the last paid order has a
 delivered parcel. The store must therefore be able to record parcels. The
-demo installer adds a manual port, `starter-manual`, to
+local installer adds a manual port, `starter-manual`, to
 `public.fulfillment_ports` on every start and reports `manualFulfillmentPort`
 in the progress output. It never enables a port that an operator turned off.
 In **Orders**, choose **Prepare the first parcel**, then record the label,
 the handoff and the delivery. No carrier is contacted. If the order will
 never be sent, choose **Release renewal** once the renewal is due and waits,
 and record the reason. The next
-renewal then charges the customer. In a database that the demo installer
+renewal then charges the customer. In a database that the local installer
 does not manage, register the port of your own fulfillment before you select
 `auto_align`.
 

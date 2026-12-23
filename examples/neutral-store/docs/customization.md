@@ -1062,7 +1062,7 @@ starter cannot replace it. Deliver it, or end the subscription.
 
 `starter_fulfillment_port_not_registered` and
 `starter_fulfillment_port_not_routable` mean that the database has no manual
-port, that it was turned off, or that its type is not `manual`. The local demo installer adds the port on
+port, that it was turned off, or that its type is not `manual`. The local installer adds the port on
 `./lifecycle up` and leaves one that was turned off as it is.
 
 ## Resolve a delivery exception
