@@ -200,6 +200,18 @@ it("keeps the running database and the last good file when a step fails", () => 
   refuse(store, ["restore", broken], "starter_restore_failed");
   unchanged();
 
+  // The stop of the shop takes effect, but its answer is lost, as after Ctrl-C. The shop runs again.
+  const wrapper = join(scratch, "bin/docker"), real = execFileSync("sh", ["-c", "command -v docker"], { encoding: "utf8" }).trim();
+  mkdirSync(dirname(wrapper));
+  writeFileSync(wrapper, `#!/bin/sh
+case "$*" in *' stop application') [ -e "$0.failed" ] || { touch "$0.failed"; "${real}" "$@"; exit 1; } ;; esac
+exec "${real}" "$@"
+`, { mode: 0o755 });
+  const lost = refuse(store, ["restore", good], "starter_restore_failed", { PATH: `${dirname(wrapper)}:${processEnv.PATH}` });
+  expect(existsSync(`${wrapper}.failed`)).toBe(true);
+  expect(lost.stderr).toContain("The shop is started again.");
+  unchanged();
+
   // A program that still uses the store database stops the exchange, and the shop runs again.
   const session = `${store.project}-database-1`;
   execFileSync("docker", ["exec", "--detach", session, "psql", "-U", "starter_install", "-d", "neutral_store", "-c", "SELECT pg_sleep(600)"]);

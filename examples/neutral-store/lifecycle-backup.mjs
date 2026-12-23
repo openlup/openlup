@@ -345,7 +345,13 @@ async function loadBackup(argv, tools) {
       const at = stamp(new Date()).replace('T', '_').replace('Z', '');
       const kept = `neutral_store_before_${at}`;
       const running = store.application?.State.Running;
-      if (running) run(['stop', 'application'], 'The shop could not be stopped.');
+      // An interrupted stop can still take effect later. Finish it before the shop starts.
+      const startAgain = () => {
+        const results = ['stop', 'start'].map(action => spawnSync('docker', [...store.compose.args, action, 'application'],
+          { cwd: tools.root, env: store.compose.env, stdio: 'ignore' }).status);
+        say(results.every(status => status === 0) ? 'The shop is started again.' : `The shop may be stopped. Start it with \`${upCommand(store, store.configuration)}\`.`);
+      };
+      if (running) try { run(['stop', 'application'], 'The shop could not be stopped.'); } catch (error) { startAgain(); throw error; }
       try {
         sql(`BEGIN;\nALTER DATABASE neutral_store RENAME TO ${kept};\nALTER DATABASE ${incoming} RENAME TO neutral_store;\nCOMMIT;\n`,
           'The databases could not be exchanged. Another program may still use the store database.');
@@ -356,7 +362,7 @@ async function loadBackup(argv, tools) {
         if (answer.status !== 0) throw refusal('starter_restore_incomplete', '/restore', 'The database stopped answering during the exchange.',
           `The shop is stopped. If a database named ${kept} exists, the restored one is in use, and that is the previous one.`, 'Check Docker and the database, then repeat the restore with the same file.', again);
         if (answer.stdout.trim() === '0') {
-          if (running) spawnSync('docker', [...store.compose.args, 'start', 'application'], { cwd: tools.root, env: store.compose.env, stdio: 'ignore' });
+          if (running) startAgain();
           throw error;
         }
       }
