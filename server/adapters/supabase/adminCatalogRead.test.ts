@@ -20,6 +20,7 @@ interface Seed {
 interface RecordedCall {
   table: string;
   inFilters: Array<{ column: string; values: unknown[] }>;
+  orFilters: string[];
 }
 
 interface MakeClientOptions {
@@ -38,7 +39,7 @@ function makeClient(seed: Seed, options: MakeClientOptions = {}): SupabaseClient
       let rows = [...(seed[table] ?? [])];
       let count: number | null = null;
       let joinPriceList = false;
-      const recorded: RecordedCall = { table, inFilters: [] };
+      const recorded: RecordedCall = { table, inFilters: [], orFilters: [] };
       options.calls?.push(recorded);
 
       const builder: Record<string, unknown> = {
@@ -57,6 +58,7 @@ function makeClient(seed: Seed, options: MakeClientOptions = {}): SupabaseClient
           return builder;
         },
         or(expr: string) {
+          recorded.orFilters.push(expr);
           // expr: slug.ilike."%term%",name.ilike."%term%"
           const term = expr.split('ilike."%')[1]?.split("%")[0] ?? "";
           rows = rows.filter(
@@ -140,6 +142,12 @@ describe("supabaseAdminCatalogReadDataPort.list", () => {
     const result = await port.list({ status: "all", petType: "cat", limit: 50, offset: 0 });
     expect(result.products.map((p) => p.slug)).toEqual(["salmon"]);
     expect(result.total).toBe(1);
+  });
+
+  it("keeps the search text inside one quoted filter value", async () => {
+    const calls: RecordedCall[] = [];
+    await createSupabaseAdminCatalogReadDataPort(makeClient(baseSeed, { calls })).list({ status: "all", query: 'duck, "wild"', limit: 50, offset: 0 });
+    expect(calls[0]?.orFilters).toEqual(['slug.ilike."%duck, \\"wild\\"%",name.ilike."%duck, \\"wild\\"%"']);
   });
 
   it("honors limit/offset pagination over the full total", async () => {

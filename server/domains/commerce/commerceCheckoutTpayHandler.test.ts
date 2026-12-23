@@ -17,9 +17,10 @@ describe("commerce checkout Tpay execution", () => {
   afterEach(() => vi.unstubAllEnvs());
 
   it.each([
-    ["the declared trusted hop", "2", "203.0.113.7"],
-    ["no address when no source is trusted", "", null],
-  ])("passes Tpay execution with %s through runtime and returns a processing payment-control envelope", async (_label, hops, payerIp) => {
+    ["the declared trusted hop", "2", undefined, "203.0.113.7"],
+    ["the connection address when no hop is declared", "", "192.0.2.4", "192.0.2.4"],
+    ["no address when no source is known", "", undefined, null],
+  ])("passes Tpay execution with %s through runtime and returns a processing payment-control envelope", async (_label, hops, peer, payerIp) => {
     vi.stubEnv("CUSTOMER_DIAGNOSTIC_TRUSTED_PROXY_HOPS", hops);
     const res = createResponse();
     const linkCustomerAccount = vi.fn().mockResolvedValue(undefined);
@@ -57,7 +58,7 @@ describe("commerce checkout Tpay execution", () => {
     });
 
     await createCommerceCheckoutHandler(ports)(
-      request(
+      Object.assign(request(
         "POST",
         {
           intent: { ...intent(), paymentMethodIntent: { method: "blik", saveForSubscription: false } },
@@ -65,7 +66,7 @@ describe("commerce checkout Tpay execution", () => {
           paymentExecution: { provider: "tpay", flow: "blik_one_time", blikToken: "123456" },
         },
         { "x-forwarded-for": "203.0.113.7, 10.0.0.1", "user-agent": "Vitest" },
-      ),
+      ), { socket: { remoteAddress: peer } }),
       res,
     );
 

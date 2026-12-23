@@ -36,7 +36,7 @@ export interface ManagedSurveyResponseSubmitDeps {
   maxPerIp: number;
   /**
    * Returns the address that the host trusts, or `null` when it is unknown. When omitted,
-   * the first `x-forwarded-for` value is used, which a caller can choose.
+   * the address comes from the request headers.
    */
   resolveClientIp?: (headers: Headers | undefined) => string | null;
   now?: () => Date;

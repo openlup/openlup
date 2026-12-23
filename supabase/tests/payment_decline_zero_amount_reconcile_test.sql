@@ -281,8 +281,10 @@ SELECT is((SELECT active_attempt_id FROM public.commerce_payment_intents WHERE i
 CREATE TEMP TABLE _dz_unproven AS
 SELECT label, amount, reason,
   (public.commerce_payment_control_ingest_event(
-    'stripe', 'evt_dz_amount_' || label, 'payment.succeeded', 'pi_attempt_c',
-    NULL, NULL, amount, 'PLN', true, '{"provider":"stripe"}'::jsonb
+    (SELECT provider FROM public.commerce_payment_attempts WHERE id=(SELECT attempt_id FROM _dz_attempt_c)),
+    'evt_dz_amount_' || label, 'payment.succeeded', 'pi_attempt_c', NULL, NULL, amount,
+    (SELECT currency FROM public.commerce_payment_intents WHERE id=(SELECT intent_id FROM _dz)),
+    true, '{}'::jsonb
   ) -> 'paymentEvent' ->> 'id')::uuid AS event_id
 FROM (VALUES
   ('missing', NULL::integer, 'payment_control_result_success_evidence_required'),

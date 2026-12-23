@@ -103,7 +103,7 @@ a `ManagedSurveyResponseGateway`, a `PublicIntakeDeliveryPort` from
 rate-limit settings, `renderNotificationHtml` and `notificationSubject`.
 The gateway supplies rate checking, insertion and email-status updates.
 Pass `resolveClientIp` to supply the client address that your host trusts;
-without it the first `x-forwarded-for` value is used, which a caller can choose.
+without it the address comes from the request headers.
 
 The survey row is inserted before notification work. Recipient policy filtering
 precedes rendering. HTML receives survey type, opaque answers and row ID; the
