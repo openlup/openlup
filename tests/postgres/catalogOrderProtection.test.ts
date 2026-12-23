@@ -728,8 +728,8 @@ it("looks up a refund after a lost reply and never sends it again", async () => 
     expect(await refunds.refund(input)).toMatchObject({ ok: true, replayed: true, value: { status: "unknown" } });
     expect(await refunds.refund({ ...input, commandKey: randomUUID() })).toMatchObject({ ok: false });
     expect(await deliver()).toMatchObject({ status: 200 });
-    expect(await refunds.check(orderId)).toEqual({ ok: true, value: { orderId, status: "settled" } });
-    expect(await refunds.check(orderId)).toEqual({ ok: true, value: { orderId, status: null } });
+    expect(await refunds.check(orderId)).toEqual({ ok: true, value: { orderId, status: "settled", tax: null } });
+    expect(await refunds.check(orderId)).toEqual({ ok: true, value: { orderId, status: null, tax: null } });
     expect(sends).toHaveLength(1);
     await assertReadyOrder();
     await probePriceWrites(false);
@@ -741,14 +741,14 @@ it("releases a refund that the provider never received only after an hour", asyn
     provider.reply = "never";
     const input = { orderId, target: refundRest, confirmed: { amountMinor: 1050, refundedMinor: 0 }, commandKey: randomUUID() };
     expect(await refunds.refund(input)).toMatchObject({ ok: true, value: { status: "unknown" } });
-    const unknown = { ok: true, value: { orderId, status: "unknown" } };
+    const unknown = { ok: true, value: { orderId, status: "unknown", tax: null } };
     expect(await refunds.check(orderId)).toEqual(unknown);
     await f.owner.query(`UPDATE public.payment_order_refund_requests SET created_at=created_at-interval '61 minutes'
       WHERE intent_id=(SELECT id FROM public.commerce_settlement_intents WHERE order_id=$1)`, [orderId]);
     provider.complete = false;
     expect(await refunds.check(orderId)).toEqual(unknown);
     provider.complete = true;
-    expect(await refunds.check(orderId)).toEqual({ ok: true, value: { orderId, status: "refused" } });
+    expect(await refunds.check(orderId)).toEqual({ ok: true, value: { orderId, status: "refused", tax: null } });
     expect(sends).toHaveLength(1);
     provider.reply = "refused";
     expect(await refunds.refund({ ...input, commandKey: randomUUID() })).toMatchObject({ ok: true, value: { status: "refused" } });
@@ -769,7 +769,7 @@ it("refunds a return after a changed amount and after a released attempt, still 
     expect(await confirm()).toMatchObject({ ok: true, replayed: true, value: { status: "unknown" } });
     await f.owner.query(`UPDATE public.payment_order_refund_requests SET created_at=created_at-interval '61 minutes'
       WHERE intent_id=(SELECT id FROM public.commerce_settlement_intents WHERE order_id=$1)`, [orderId]);
-    expect(await refunds.check(orderId)).toEqual({ ok: true, value: { orderId, status: "refused" } });
+    expect(await refunds.check(orderId)).toEqual({ ok: true, value: { orderId, status: "refused", tax: null } });
     provider.reply = "ok";
     const tabs = await Promise.all([confirm(), confirm()]);
     expect(tabs.map(tab => tab.ok && tab.replayed).sort()).toEqual([false, true]);
