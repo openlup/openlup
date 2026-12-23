@@ -57,7 +57,7 @@ function UnitPrice({ config, product, locale }: { config: StoreConfig; product: 
     // Seeded products carry a configured reference price that can be superseded.
     if (product.minQuantity !== undefined) return;
     let active = true;
-    const mode = config.purchase.deliveryAlignment && !product.permittedPurchaseModes.includes('one_time') ? 'subscription' : 'one_time';
+    const mode = !product.permittedPurchaseModes.includes('one_time') ? 'subscription' : 'one_time';
     void requestLiveQuote({ schemaVersion: 1, configuration: config.id, mode,
       cadenceDays: mode === 'subscription' ? config.offer.defaultCadenceDays : null,
       lines: [{ sku: product.sku, quantity: config.offer.minUnits }] }, config.market.currency, locale).then(result => {

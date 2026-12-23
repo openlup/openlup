@@ -57,7 +57,7 @@ export function createSupabasePaymentWebhookPort(
         p_signature_verified: input.signatureVerified,
         p_payload: paymentTruthPayload(input.rawPayload, eventFingerprint, sourceEvidence),
       });
-      if (error) throw new Error(`commerce_payment_control_ingest_event: ${readErrorMessage(error)}`);
+      if (error) throw new Error(`commerce_payment_control_ingest_event: ${readErrorMessage(error)}`, { cause: error });
       const event = readObject(data, "paymentEvent");
       return mapIngestedEvent(event);
     },
@@ -71,7 +71,7 @@ export function createSupabasePaymentWebhookPort(
         occurredAt: input.occurredAt,
         failureReason: input.failureReason,
       });
-      if (error) throw new Error(`commerce_payment_control_apply_result: ${readErrorMessage(error)}`);
+      if (error) throw new Error(`commerce_payment_control_apply_result: ${readErrorMessage(error)}`, { cause: error });
       const result = readObject(data, "paymentResult");
       const replayed = result.replayed === true;
       // A provider callback reporting a refusal terminalises it here. The port

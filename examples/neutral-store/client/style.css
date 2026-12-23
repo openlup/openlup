@@ -95,7 +95,7 @@ code { font-size: .9em; overflow-wrap: anywhere; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.2rem; }
 .action-form { padding: 1rem 0; border-bottom: 1px solid var(--border, #ccd6cf); min-width: 0; }
 #product-draft { min-width: 0; overflow-wrap: anywhere; }
-#product-draft .form-grid > :not(.field) { grid-column: 1 / -1; }
+#product-draft .form-grid > :not(.field), #product-draft .form-grid > .lock > :not(.field) { grid-column: 1 / -1; }
 .action-form > h3:first-child { margin-top: 0; }
 .field { display: flex; flex-direction: column; margin: 0 0 1rem; gap: .35rem; }
 .field label { font-weight: 600; font-size: .95rem; }
@@ -103,6 +103,7 @@ code { font-size: .9em; overflow-wrap: anywhere; }
 .field textarea { resize: vertical; min-height: 7rem; }
 .checkbox-field { display: flex; flex-direction: row; align-items: start; gap: .65rem; }
 .checkbox-field input { width: 1.2rem; height: 1.2rem; flex-shrink: 0; margin-top: .15rem; }
+fieldset.lock { display: contents; }
 fieldset { border: 1px solid var(--border, #ccd6cf); border-radius: .3rem; }
 .refusal, .validation { margin: 1rem 0; padding: 1rem; background: #f6e8dc; border-left: 4px solid #976340; }
 .refusal strong, .refusal code { display: block; }

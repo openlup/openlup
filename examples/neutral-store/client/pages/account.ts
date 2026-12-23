@@ -10,13 +10,15 @@ import type { ActionInput, SubscriptionCancelFeedbackInput } from '../../shared/
 import type { SubscriptionSaveOfferPresentation } from '@openlup/platform/subscriptions/contracts';
 import { isPolish, routes } from '../../shared/routes.ts';
 import { el, link, append, button, renderValue } from '../dom.ts';
-import { actionForm, field, nativeActions, readPanel, refusal, type FieldSpec, type FormSend } from '../forms.ts';
+import { addressLine, buyerCopy, dateText, showsDiagnostics, statusText } from '../buyer-view.ts';
+import { actionForm, field, lockGroup, nativeActions, oneAtATime, readPanel, refusal, type FieldSpec, type FormSend } from '../forms.ts';
 import { subscriptionEditorEntries } from '../editors/entries.ts';
 import { date } from '../editors/view.ts';
 import {
   accountPreferences,
   accountReturn,
   addressForm,
+  addressOutcomeMessage,
   billingProfiles,
   communicationChoices,
   orderPortal,
@@ -28,9 +30,9 @@ export { accountReturn, addressForm, addressOutcomeMessage, authPage, callbackPa
 export function accountPage(context: PageContext): HTMLElement {
   const initialAccount = readAccountData();
   const limits = nativeActions(context, ['N5', 'N6', 'N8', 'N9']);
-  void initialAccount.then(result => {
+  if (limits) void initialAccount.then(result => {
     if (result.ok && result.value.renewal?.subscriptions.some(row => row.cardBinding?.kind === 'individual')) {
-      limits.replaceWith(nativeActions(context, ['N5', 'N8', 'N9']));
+      limits.replaceWith(nativeActions(context, ['N5', 'N8', 'N9'])!);
     }
   });
   const page = el('div', {}, el('h1', {}, context.t('account')),
@@ -38,7 +40,7 @@ export function accountPage(context: PageContext): HTMLElement {
     el('div', { class: 'actions' }, link(context.t('signIn'), routes.auth[context.locale] + '?' + new URLSearchParams({ returnTo: accountReturn(context) }), 'button-link'),
       link(context.t('invoices'), routes.invoices[context.locale], 'button-link secondary'),
       link(context.t('support'), routes.support[context.locale], 'button-link secondary')),
-    readPanel(context, 'account', 'account.read'),
+    ...(limits ? [readPanel(context, 'account', 'account.read')] : []),
     orderPortal(context), profileEditor(context, initialAccount),
     accountPreferences(context), billingProfiles(context),
     subscriptionPortal(context, initialAccount),
@@ -71,9 +73,10 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
   const section = el('section', { class: 'panel', id: 'subscriptions' }, el('h2', {}, context.t('subscriptions')),
     el('p', {}, context.t('subscriptionInvariant')));
   const target = context.query.get('sub');
+  const raw = showsDiagnostics(context);
   const cards = new Map<string, ReturnType<typeof makeCard>>();
-  const notice = el('div', { role: 'status' });
-  let readSequence = 0;
+  const notice = el('div', { role: 'status' }), sentHelp = el('div');
+  let readSequence = 0, unread = false;
   type Row = PortalSubscription & { shippingSavedAddressId?: string };
   type Offer = SubscriptionSaveOfferPresentation;
   type Write = CareWriteOp;
@@ -88,11 +91,12 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
   type Pending = { operation: Write; input: ActionInput; key: string; running: boolean; interaction: Interaction | undefined };
   type Interaction = { generation: string | null; step: 'permission' | 'reading' | 'ready' | 'offer'; offer?: Offer; preset?: string };
   function makeCard(row: Row) {
-    const evidence = el('div'), actions = el('div', { class: 'actions' }), slot = el('div');
+    const evidence = el('div'), actions = el('div', { class: 'actions' }), slot = el('div'), receipt = el('div', { role: 'status' }), lock = lockGroup(evidence, actions, slot, receipt);
+    evidence.addEventListener('input', () => { receipt.replaceChildren(); });
     const card = el('article', { class: 'panel', id: `subscription-${row.subscriptionId}`, tabindex: -1,
-      'data-subscription': row.subscriptionId }, el('h3', {}, row.subscriptionId), evidence, actions, slot);
-    return { row, card, evidence, actions, slot, change: undefined as CardChange | undefined, present: true, interaction: undefined as Interaction | undefined,
-      pending: new Map<Write, Pending>(), cancelKey: '', reason: '', message: undefined as HTMLElement | undefined };
+      'data-subscription': row.subscriptionId }, el('h3', {}, row.subscriptionId), lock);
+    return { row, card, lock, evidence, actions, slot, change: undefined as CardChange | undefined, help: undefined as { cycle: string; panel: HTMLElement | null; sent: boolean; end?: () => void } | undefined, present: true, interaction: undefined as Interaction | undefined,
+      pending: new Map<Write, Pending>(), cancelKey: '', reason: '', message: undefined as HTMLElement | undefined, receipt };
   }
   function cancellable(card: ReturnType<typeof makeCard>) {
     return card.present && ['active', 'paused'].includes(card.row.status);
@@ -109,11 +113,19 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     const remedy = careRemedies.find(([codes]) => codes.split(' ').includes(code));
     return refusal(context, code, remedy?.[isPolish(context.locale) ? 2 : 1] ?? context.t('careUnavailable'));
   }
-  async function refresh(account = readAccountData()) {
-    const sequence = ++readSequence;
+  /** A help panel leaves the card with its shipment. One that sent a request stays in the section, with its answer and its retry. */
+  function dropHelp(card: ReturnType<typeof makeCard>, cycle: string | null) {
+    if (!card.help || card.help.cycle === cycle) return;
+    if (card.help.sent) { card.help.end?.(); append(sentHelp, card.help.panel); }
+    card.help = undefined;
+  }
+  async function refresh(account = readAccountData(), saved = false) {
+    const sequence = ++readSequence; unread ||= saved;
     const result = await account;
     if (sequence !== readSequence || !output.isConnected) return;
-    if (!result.ok) { notice.replaceChildren(careRefusal(result.code)); return; }
+    // Until a read shows a recorded change, the refusal of a read does not say that nothing was recorded.
+    if (!result.ok) { const refused = careRefusal(result.code); if (unread) refused.lastElementChild!.textContent = buyerCopy.notRefreshed[context.locale]; notice.replaceChildren(refused); return; }
+    unread = false;
     const data = isRecord(result.value) && isRecord(result.value.renewal) ? result.value.renewal.subscriptions : null;
     const unseen = new Set(cards.keys());
     for (const value of Array.isArray(data) ? data : []) {
@@ -135,40 +147,68 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     for (const id of unseen) {
       const card = cards.get(id)!;
       card.present = false; invalidateOffer(card);
-      if (card.pending.size || card.cancelKey) patchCard(card);
+      dropHelp(card, null);
+      if (card.pending.size || card.cancelKey || card.message || card.receipt.textContent || card.lock.disabled) patchCard(card);
       else { card.card.remove(); cards.delete(id); }
     }
     notice.textContent = target && !cards.get(target)?.present ? context.t('careNotFound')
       : cards.size ? '' : context.t('careMissing');
     return true;
   }
+  function paymentText({ action, payment, status, nextCycleAt, nextCharge }: Row): string {
+    if (action?.blockedReason === 'payment_failed') return buyerCopy.paymentFailed[context.locale];
+    if (action && ['active', 'paused'].includes(status)) return friendlyAccountError(action.blockedReason, context.locale);
+    // A renewal under way counts whatever the status is now. A claim fixes the amount before any order or payment exists.
+    const { source } = nextCharge ?? {}, pending = source === 'frozen_obligation' || source === 'frozen_claim' ? buyerCopy[source][context.locale] : '';
+    if (status !== 'active' || !nextCycleAt) return pending || buyerCopy.noRenewal[context.locale];
+    return `${pending} ${payment?.healthState === 'healthy' && payment.unattendedChargeAuthorizedAt ? buyerCopy.paymentNoProblem[context.locale] : friendlyAccountError('missing_payment_method', context.locale)}`.trim();
+  }
+  /** The card keeps a confirmation when a refresh redraws its forms. An edit in one of them removes it, unlike a refusal. */
+  function confirm(card: ReturnType<typeof makeCard>, key?: CopyKey, value?: unknown) {
+    card.receipt.replaceChildren(el('p', {}, key ? context.t(key) : buyerCopy.done[context.locale]),
+      ...(raw && value !== undefined ? [el('h4', {}, context.t('response')), renderValue(value)] : []));
+    card.message = undefined;
+  }
   function patchCard(card: ReturnType<typeof makeCard>) {
-    const { row, evidence, actions } = card;
+    const { row, evidence, actions } = card, focused = card.card.contains(document.activeElement);
     evidence.hidden = actions.hidden = !card.present;
-    evidence.replaceChildren(el('p', { 'data-care-state': row.status }, `${context.t('careStatus')}: ${row.status}`));
-    if (row.status === 'active' && row.nextCycleAt) {
-      append(evidence, el('p', {}, `${context.t('careNext')}: ${date(context, row.nextCycleAt)}`));
-      const help = shipmentRequestPanel(context, row, suggestion => void reviewDate(card, suggestion));
-      if (help) append(evidence, help);
+    evidence.replaceChildren(el('p', { 'data-care-state': row.status }, `${context.t('careStatus')}: ${statusText(context, 'subscription', row.status)}`));
+    const cycle = card.present && row.status === 'active' ? row.nextCycleAt : null;
+    dropHelp(card, cycle);
+    if (cycle) {
+      append(evidence, el('p', {}, `${context.t('careNext')}: ${date(context, cycle)}`));
+      // A redraw keeps the open panel of the same shipment, and with it a request that still waits for its answer.
+      const help = card.help ??= { cycle, sent: false, panel: null };
+      append(evidence, help.panel ??= shipmentRequestPanel(context, row, suggestion => void reviewDate(card, suggestion), help));
     }
+    // The charge has its own date. A pending payment keeps it, a claim has no payment yet, and other terms need a scheduled cycle.
+    if (row.nextCharge?.chargeAt && (row.nextCharge.source === 'frozen_obligation' || cycle && row.nextCharge.source !== 'frozen_claim')) append(evidence, el('p', { 'data-next-charge': row.nextCharge.chargeAt },
+      `${buyerCopy.nextCharge[context.locale]}: ${dateText(context, row.nextCharge.chargeAt)}`));
     for (const text of renewalFacts(row, context.locale)) append(evidence, el('p', {}, text));
-    const change = cardReplacement(row, context.locale, card.change, next => { card.change = next; patchCard(card); }, () => void refresh());
+    const change = cardReplacement(row, context.locale, card.change, next => {
+      card.change = next;
+      // The answer stays when the subscription leaves the account or no longer offers the replacement.
+      card.message = next?.message ? el('p', { role: 'status' }, next.message) : undefined;
+      patchCard(card);
+    }, saved => void refresh(undefined, saved));
     if (change) {
       append(evidence, el('p', {}, change.hint));
-      if (change.message) append(evidence, el('p', { role: 'status' }, change.message));
       if (change.link) append(evidence, el('a', { href: change.link.url, target: '_blank', rel: 'noopener noreferrer' }, change.link.text));
       if (change.run) {
-        const submit = button(change.label, change.run);
+        const { run } = change, submit = button(change.label, () => oneAtATime(submit, run));
         submit.disabled = !!change.busy;
         append(evidence, submit);
       }
       if (change.cancel) append(evidence, button(change.cancel.label, change.cancel.run));
     }
-    if (row.pause) append(evidence, renderValue(row.pause));
+    if (row.pause && (raw || row.status === 'paused')) append(evidence, raw ? renderValue(row.pause) : el('p', {}, row.pause.pauseEndsAt
+      ? `${buyerCopy.pausedUntil[context.locale]} ${date(context, row.pause.pauseEndsAt)}` : buyerCopy.pausedOpen[context.locale]));
     if (row.action || context.query.get('sekcja') === 'payments' && target === row.subscriptionId) {
-      append(evidence, el('section', { 'aria-label': context.t('carePayment') }, el('h4', {}, context.t('carePayment')), renderValue(row.action), renderValue(row.payment)));
+      append(evidence, el('section', { 'aria-label': context.t('carePayment') }, el('h4', {}, context.t('carePayment')),
+        ...(raw ? [renderValue(row.action), renderValue(row.payment)] : [el('p', {}, paymentText(row)),
+          ['active', 'paused'].includes(row.status) && row.action?.nextRetryAt && el('p', {}, `${buyerCopy.nextRetry[context.locale]}: ${dateText(context, row.action.nextRetryAt)}`)])));
     }
-    if (row.winback) append(evidence, el('section', { 'data-winback': row.winback.status }, el('h4', {}, context.t('careWinback')),
+    if (raw && row.winback) append(evidence, el('section', { 'data-winback': row.winback.status }, el('h4', {}, context.t('careWinback')),
       renderValue(row.winback), el('p', {}, context.t('careConsent'))));
     const choices = Object.hasOwn(care.actions, row.status) ? care.actions[row.status as keyof typeof care.actions] : [];
     actions.replaceChildren(...choices.filter(action => action !== 'cancel').map(action => {
@@ -186,6 +226,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       }
     }
     renderCare(card);
+    if (focused && document.activeElement === document.body) card.card.focus();
   }
 
   async function ask(card: ReturnType<typeof makeCard>, interaction: Interaction) {
@@ -203,22 +244,25 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     } else if (!result.ok) card.message = careRefusal(result.code);
     renderCare(card);
   }
-  function formSend(card: ReturnType<typeof makeCard>, operation: Write): FormSend {
-    return async ({ body }) => (await write(card, operation, body)) ?? null;
+  /** The card shows the success of a form `inside` it, because its refresh replaces that form. */
+  function formSend(card: ReturnType<typeof makeCard>, operation: Write, inside = true): FormSend {
+    return async ({ body }) => { const result = await write(card, operation, body); return !result || inside && result.ok ? null : result; };
   }
   async function write(card: ReturnType<typeof makeCard>, operation: Write, input: ActionInput) {
     if (card.pending.has(operation)) return;
     const key = createBrowserIdentifier();
-    if (key === undefined) { card.message = careRefusal(browserIdentifierUnavailable); renderCare(card); return; }
+    if (key === undefined) { card.receipt.replaceChildren(); card.message = careRefusal(browserIdentifierUnavailable); renderCare(card); return; }
     if (operation === 'subscription.cancelDirect') invalidateOffer(card);
     const pending = { operation, input, key, running: false, interaction: card.interaction };
     card.pending.set(operation, pending);
-    return send(card, pending);
+    // A form inside the card holds its lock already.
+    return card.lock.disabled ? send(card, pending) : oneAtATime(card.lock, () => send(card, pending));
   }
   async function send(card: ReturnType<typeof makeCard>, pending: Pending) {
     if (pending.running) return;
     const ownsInteraction = () => card.interaction === pending.interaction;
     pending.running = true;
+    card.receipt.replaceChildren();
     if (ownsInteraction()) card.message = undefined;
     renderCare(card);
     const result = await act(pending.operation, pending.input, pending.key);
@@ -229,24 +273,24 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       card.cancelKey = pending.key; card.reason = '';
     }
     if (result.ok && pending.operation === 'subscription.cancelFeedback' && card.cancelKey === pending.input.cancelCommandKey) {
-      finishFeedback(card, 'careFeedbackRecorded');
-    }
+      finishFeedback(card, 'careFeedbackRecorded', result.value);
+    } else if (result.ok) confirm(card, pending.operation === 'subscription.savedAddress' ? 'savedAddressSelected'
+      : pending.operation === 'subscription.address' ? addressOutcomeMessage(result.value) : undefined, result.value);
+    // The buyer has moved on from a refused offer. Every other refusal is still theirs to read.
+    if (!result.ok && !uncertain && (ownsInteraction() || pending.operation !== 'subscription.acceptSaveOffer')) card.message = careRefusal(result.code, pending.operation);
     if (ownsInteraction()) {
       if (uncertain) card.message = el('p', { role: 'status' }, isPolish(context.locale)
         ? 'Wynik jest nieznany. Ponów tę samą akcję.' : 'The result is uncertain. Retry this same action.');
-      else {
-        if (!result.ok) card.message = careRefusal(result.code, pending.operation);
-        if (pending.operation === 'subscription.acceptSaveOffer'
-          || result.ok && pending.operation === 'subscription.cancelDirect') card.interaction = undefined;
-      }
+      else if (pending.operation === 'subscription.acceptSaveOffer'
+        || result.ok && pending.operation === 'subscription.cancelDirect') card.interaction = undefined;
     }
     renderCare(card);
-    if (result.ok || uncertain || result.code === 'starter_subscription_stale') void refresh();
+    if (result.ok || uncertain || result.code === 'starter_subscription_stale') void refresh(undefined, result.ok && !(isRecord(result.value) && result.value.eventId === null));
     return result;
   }
 
-  function finishFeedback(card: ReturnType<typeof makeCard>, key: 'careFeedbackSkipped' | 'careFeedbackRecorded') {
-    card.cancelKey = ''; card.reason = ''; card.message = el('p', { role: 'status' }, context.t(key));
+  function finishFeedback(card: ReturnType<typeof makeCard>, key: 'careFeedbackSkipped' | 'careFeedbackRecorded', value?: unknown) {
+    card.cancelKey = ''; card.reason = ''; confirm(card, key, value);
     renderCare(card);
   }
   function renderCare(card: ReturnType<typeof makeCard>) {
@@ -266,7 +310,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     if (cancellable(card) && !pending.has('subscription.cancelDirect')) {
       append(slot, button(context.t('cancelSubscription'), () => {
         if (interaction || !row.saveOfferGeneration) return void write(card, 'subscription.cancelDirect', careTarget(row));
-        card.message = undefined;
+        card.message = undefined; card.receipt.replaceChildren();
         card.interaction = { generation: row.saveOfferGeneration, step: 'permission' };
         renderCare(card);
       }));
@@ -284,7 +328,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       if (offer && interaction.step === 'offer') {
         const action = offer.kind === 'reschedule' ? 'slide' : offer.kind;
         append(slot, el('p', { 'data-save-offer': '' }, context.t(labels[action]),
-          offer.kind === 'reschedule' ? ` — ${date(context, offer.newNextCycleAt.replace(/^(\d{5})-/u, '+0$1-'))}` : ''));
+          offer.kind === 'reschedule' ? ` — ${date(context, offer.newNextCycleAt)}` : ''));
         if (offer.kind === 'pause') {
           const accept = pending.get('subscription.acceptSaveOffer');
           const submittedPreset = accept?.interaction === interaction ? accept.input.pausePreset : undefined;
@@ -308,7 +352,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       const label = operation.operation === 'subscription.command'
         ? labels[operation.input.action as CareAction] : retryAction[operation.operation];
       append(slot, operation.running ? el('p', { role: 'status' }, context.t('loading'))
-        : button(`${context.t('retry')} — ${context.t(label)}`, () => void send(card, operation), 'secondary'));
+        : button(`${context.t('retry')} — ${context.t(label)}`, () => void oneAtATime(card.lock, () => send(card, operation)), 'secondary'));
     }
     if (card.message) append(slot, card.message);
   }
@@ -326,7 +370,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     const { row } = card;
     if (row.subscriptionId !== suggestion.entityId || row.nextCycleAt !== suggestion.nextCycleAt
       || !row.careRevision || careAvailability(row, 'slide', care)) {
-      card.message = careRefusal('starter_subscription_stale');
+      card.receipt.replaceChildren(); card.message = careRefusal('starter_subscription_stale');
       renderCare(card);
       return;
     }
@@ -334,7 +378,8 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
   }
   function openAction(card: ReturnType<typeof makeCard>, action: CareAction, suggestion?: DateSuggestion) {
     const { row } = card;
-    if (card.pending.has('subscription.command') || section.querySelector('dialog')) return;
+    // A date review can open this after its own read, while another change of the card is being saved.
+    if (card.lock.disabled || card.pending.has('subscription.command') || section.querySelector('dialog')) return;
     const dialog = el('dialog', { 'aria-label': context.t(labels[action]) }, el('h2', {}, context.t(labels[action])));
     const now = Date.now();
     if (suggestion) {
@@ -345,7 +390,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
         el('p', {}, entityId + ' · ' + requestId), el('p', {}, nextCycleAt + ' → ' + suggestedAt));
       for (const fact of renewalFacts(row, context.locale)) append(dialog, el('p', {}, fact));
     } else append(dialog, el('p', {}, careEffect(row, action, context.locale, now)));
-    const close = () => { dialog.close(); dialog.remove(); };
+    const close = () => { dialog.close(); dialog.remove(); if (document.activeElement === document.body) card.card.focus(); };
     const fields: FieldSpec[] = [];
     if (requiresChargeTimingConfirmation(row, action)) {
       append(dialog, el('p', {}, action === 'order_now'
@@ -355,7 +400,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     }
     if (action === 'pause') fields.push(duration());
     if (action === 'slide' && !suggestion) fields.push({ name: 'newNextCycleAt', label: 'careNext', type: 'date' });
-    const form = actionForm(context, { send: formSend(card, 'subscription.command'), submit: labels[action], fields,
+    const form = actionForm(context, { send: formSend(card, 'subscription.command', false), receipt: card.receipt, submit: labels[action], fields,
       answerView(result) {
         if (result && (result.ok || uncertainAction(result))) { close(); return null; }
         return result && !result.ok ? careRefusal(result.code) : null;
@@ -372,7 +417,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     section.append(dialog); dialog.showModal();
     dialog.addEventListener('cancel', () => dialog.remove());
   }
-  append(section, button(context.t('careRead'), () => void refresh(), 'secondary'), notice, output);
+  append(section, button(context.t('careRead'), () => void refresh(), 'secondary'), notice, output, sentHelp);
   void refresh(initialAccount);
   return section;
 }
@@ -380,25 +425,24 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
 function savedSelection(context: PageContext, subscription: PortalSubscription & { shippingSavedAddressId?: string }, send: FormSend): HTMLElement {
   const { subscriptionId: subscriptionRef, shippingSavedAddressId: initial } = subscription;
   const output = el('div', { 'aria-live': 'polite' });
-  const pointer = el('p', { 'data-saved-address-pointer': '' }, initial ?? context.t('savedAddressNone'));
-  let generation = 0;
+  const raw = showsDiagnostics(context), used = initial ? raw ? initial : buyerCopy.savedAddress[context.locale] : context.t('savedAddressNone');
+  const pointer = el('p', { 'data-saved-address-pointer': initial ?? '' }, used);
   const section = el('section', { 'data-saved-selection': subscriptionRef }, el('h4', {}, context.t('savedAddressSelect')), pointer);
-  const load = button(context.t('savedAddressLoad'), async () => {
-    const current = ++generation;
+  const load = button(context.t('savedAddressLoad'), () => oneAtATime(load, async () => {
     const result = await savedShippingAddresses();
-    if (!section.isConnected || current !== generation) return;
     output.replaceChildren();
     if (!result.ok) { append(output, refusal(context, result.code)); return; }
-    const rows = result.addresses;
+    const rows = result.addresses, name = (row: typeof rows[number]) => [row.label, row.recipientName, row.companyName, addressLine(row)].filter(Boolean).join(', ');
+    pointer.textContent = [used, ...raw ? [] : rows.filter(row => row.addressId === initial).map(name)].join(' ');
     if (!rows.length) { append(output, el('p', {}, context.t('savedAddressNone'))); return; }
     append(output, actionForm(context, { send, submit: 'savedAddressSelect',
       transform: values => ({ ...values, ...careTarget(subscription),
         savedUpdatedAt: rows.find(row => row.addressId === values.savedAddressId)?.updatedAt }), resultMessage: () => 'savedAddressSelected',
-      fields: [{ name: 'savedAddressId', label: 'savedAddresses', type: 'select', options: rows.map(row =>
-        ({ value: String(row.addressId), text: `${row.label || row.line1} · ${row.city}` })) },
+      fields: [{ name: 'savedAddressId', label: 'savedAddresses', type: 'select', value: initial ?? '',
+        options: rows.map(row => ({ value: String(row.addressId), text: name(row) })) },
         { name: 'reason', label: 'reason', required: false }],
     }));
-  });
+  }));
   append(section, el('p', {}, context.t('savedAddressEffect')), load, output);
   return section;
 }

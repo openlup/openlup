@@ -41,7 +41,7 @@ export function nativeHarness(label:string) {
   },
  };
 }
-async function paidOrder(pool:Pool,order:string,client:string,cycle:string|null) {
+export async function paidOrder(pool:Pool,order:string,client:string,cycle:string|null) {
  const db=await pool.connect();
  try {
  await db.query('BEGIN');

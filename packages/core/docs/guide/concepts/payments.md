@@ -100,6 +100,35 @@ an authenticated readback before applying a new settlement.
   uses the configured recorder. OpenLup keeps no durable review record for a
   refused webhook.
 
+### Read why a verified webhook failed
+
+An unexpected failure while OpenLup processes a verified webhook returns 503 so
+that the provider retries it. Each such delivery also records one
+`provider_payment_webhook_failed` event. An ingress composed with its own
+`operationalEvents` recorder receives the event there, and so does a PostgreSQL
+rail composed with one. Every other host, including the starter, writes it to
+the server error log.
+
+| Field | Meaning |
+| --- | --- |
+| `eventType` | Which normalized event failed, or `null` when it failed before the event was normalized. |
+| `stage` | The last step that started before the failure. A check that decides whether an optional step runs belongs to the step before it. For example `event_ingest`, `result_apply` or `after_processed`. |
+| `reason` | A fixed code, for example `tax_transaction_commit_failed:tax_reference_conflict` or `database_unavailable`. |
+
+The list covers known errors of OpenLup's own webhook steps. If your adapter
+wraps a database error, attach the original as `cause` so that it can be named.
+The innermost known error, up to eight levels deep, gives the reason.
+`unclassified` means any other error, including one from your own code. A refused
+connection counts as `database_unavailable` even when your own code called
+another service, so read it together with `stage`. Use
+`stage` to find the step, then repeat the delivery in a development environment
+with logging in your own code for that step. The event never carries the error
+text, an event or payment identifier, a configured name or customer data. If you
+run several providers, give each ingress or PostgreSQL rail its own
+`operationalEvents` recorder to tell them apart.
+After you fix the cause,
+have the provider deliver the event again and check that the delivery returns 200.
+
 When the order is cancelled or expired, the same owner retains a verified late
 capture for manual review. Authorized verification and recovery report
 `manual_review`, and the reconciliation worker stops claiming the attempt

@@ -7,6 +7,10 @@ export { set, range, contains, choices, maximum, type Numbers } from './policy.t
 export const MAX_CHECKOUT_LINE_QUANTITY = 99;
 const MAX_CHECKOUT_LINES = 50;
 
+/** A store sells a purchase mode when at least one product permits it. */
+export const sellsMode = (config: { readonly offer: { readonly products: readonly { readonly permittedPurchaseModes: readonly string[] }[] } },
+  mode: string) => config.offer.products.some(product => product.permittedPurchaseModes.includes(mode));
+
 export interface SubscriptionOffer {
   days: Numbers;
   checkoutDays?: Numbers;

@@ -46,7 +46,7 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
     const config = "export const selectConfiguration = (id = 'coffee') => ({ id });";
     const configFile = join(app, 'owned/store.config.ts');
     writeFileSync(configFile, config);
-    writeFileSync(join(app, 'shared/config.ts'), "export const assertConfig = () => {}; export const isConfigurationId = id => typeof id === 'string'; export const parseStarterPort = () => 4319;");
+    writeFileSync(join(app, 'shared/config.ts'), "export const assertConfig = () => {}; export const assertConfigurationId = () => {}; export const parseStarterPort = () => 4319;");
     writeFileSync(join(app, 'installation/install.ts'), `
       import { refusal } from './refusals.ts';
       import { starterDiagnostic } from '../shared/refusals.ts';
@@ -244,8 +244,16 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
     }
     const presentation = 'renewal.subscriptionCare.retention.offerPresentation';
     for (const [overrides, expectedId, code, path, fix] of [
-      ['id: 42', '', 'starter_configuration_invalid', '/configuration'],
-      ['id: 123', '', 'starter_configuration_invalid', '/configuration'],
+      ['legal: { ...config.legal, demoOnly: false }', defaultConfigurationId, 'starter_configuration_invalid', 'owned/store.config.ts: mode, legal.demoOnly',
+        'Remove `legal.demoOnly` and keep `mode`.'],
+      ["market: { ...config.market, currency: 'usd' }", defaultConfigurationId, 'starter_market_invalid', 'market.currency',
+        'market.currency must be a currency code of three letters A-Z, such as USD.'],
+      ['id: 42', '', 'starter_configuration_invalid', 'id', 'id must be 1 to 80 characters: groups of the characters a-z and 0-9, separated by single - characters.'],
+      ['id: 123', '', 'starter_configuration_invalid', 'id', 'id must be 1 to 80 characters: groups of the characters a-z and 0-9, separated by single - characters.'],
+      // The report carries the ID, so an invalid one is reported before any other field.
+      ["id: 'bad--id', market: { ...config.market, country: 'usa' }", '', 'starter_configuration_invalid', 'id', 'id must be 1 to 80 characters: groups of the characters a-z and 0-9, separated by single - characters.'],
+      [`market: { ...config.market, locales: ['en', '${'a'.repeat(33)}'] as any }`, defaultConfigurationId, 'starter_locale_unsupported: invalid', 'market.locales',
+        'market.locales must have only the languages en and pl.'],
       ['recovery: {}', defaultConfigurationId, 'starter_recovery_configuration_invalid', '/configuration'],
       [`renewal: { ...config.renewal, subscriptionCare: {
         ...config.renewal.subscriptionCare, retention: { ...config.renewal.subscriptionCare.retention, offerPresentation: 'always' },
@@ -359,6 +367,7 @@ test('physical findings precede Docker, bootstrap, runtime connection and key pr
           assert.equal(Object.getPrototypeOf(error), Error.prototype);
           assert.deepEqual(Reflect.ownKeys(error).filter(key => key !== 'stack'), ['message']);
           assert.equal(error.message, ${JSON.stringify(code)});
+          assert.doesNotMatch(error.stack, /^Path: /mu);
           assert.deepEqual(readStarterDiagnostic(error), ${JSON.stringify({ code, guidance: { path, fix, subject } })});
           return true;
         });
@@ -366,6 +375,35 @@ test('physical findings precede Docker, bootstrap, runtime connection and key pr
       assert.ifError(host.error);
       assert.deepEqual([host.status, host.stdout, host.stderr], [0, '', '']);
       assert.equal(readFileSync(join(app, 'io'), 'utf8'), '', 'host');
+    }
+    const presentation = 'renewal.subscriptionCare.retention.offerPresentation';
+    writeFileSync(owner, original + `\n(selectConfiguration() as any).${presentation} = 'always';\n`);
+    for (const command of ['install', 'serve-demo']) {
+      const run = spawnSync(process.execPath, ['lifecycle.mjs', command], { cwd: app, env, encoding: 'utf8', timeout: 10_000 });
+      assert.ok(run.stderr.startsWith(`starter_retention_configuration_invalid\nPath: ${presentation}\nFix: `), run.stderr);
+    }
+    // An owned file may check itself while it loads. The refusal keeps its field.
+    writeFileSync(owner, "import { assertConfig } from '../shared/config.ts';\n" + original + "\nselectConfiguration().legal.revision = ''; assertConfig(selectConfiguration());\n");
+    for (const command of ['install', 'serve-demo']) {
+      const run = spawnSync(process.execPath, ['lifecycle.mjs', command], { cwd: app, env, encoding: 'utf8', timeout: 10_000 });
+      assert.match(run.stderr, /^starter_configuration_invalid\nPath: legal\.revision\nFix: /u);
+    }
+    // A mount refusal inside the owned file keeps its field, and a physical product fact keeps the installer report.
+    for (const [body, expected] of [
+      ["import { loadStoreMount } from '../host/store-operations.ts';\n" + original + '\nawait loadStoreMount(async () => ({ storeOperations: [], providerBindings: 42 }) as any);\n', /^starter_store_mount_invalid\nPath: .+\nFix: /u],
+      ["import { assertConfig } from '../shared/config.ts';\n" + original + "\n(selectConfiguration() as any).offer.products[0].physical.primaryUnitIdentifier.issuer = ' demo'; assertConfig(selectConfiguration());\n", /^starter_installation_failed/u],
+    ] as const) {
+      writeFileSync(owner, body);
+      const run = spawnSync(process.execPath, ['lifecycle.mjs', 'install'], { cwd: app, env, encoding: 'utf8', timeout: 10_000 });
+      assert.match(run.stderr, expected);
+    }
+    writeFileSync(owner, original + "\nselectConfiguration().legal.revision = '';\n");
+    const located = 'starter_configuration_invalid\nPath: legal.revision\nFix: legal.revision must be 1 to 64 characters without whitespace at either end.';
+    for (const [command, status] of [[['lifecycle.mjs', 'install'], 2], [['lifecycle.mjs', 'serve-demo'], 2],
+      [['--experimental-strip-types', 'host/server.ts'], 1]] as const) {
+      const run = spawnSync(process.execPath, command, { cwd: app, env, encoding: 'utf8', timeout: 10_000 });
+      assert.equal(run.status, status, run.stderr);
+      assert.ok(run.stderr.includes(located), run.stderr);
     }
   } finally { rmSync(app, { recursive: true, force: true }); }
 });
@@ -445,7 +483,7 @@ test('every_thrown_starter_code_is_in_the_refusal_table and discovery needs no c
     const bytes = path === 'host/server.ts' ? body.slice(body.indexOf('const publicationPasswordFile ='))
       : path === 'host/native-composition.ts' ? body.slice(body.indexOf('export async function composeNativeBindings'), body.indexOf('const customer = resolved.binding'))
       : path === 'shared/renewal-config.ts' ? body.replace(/export function admitCareCommand[\s\S]+?(?=\nexport )/u, '') : body;
-    const matches = [...bytes.matchAll(/(?:Error|refusal|buildRefusal|fixtureRefusal|starterDiagnostic)\(['`"(](starter_[a-z_]+)|\bthrow (?:[a-zA-Z]+)\(['"](starter_[a-z_]+)/gu),
+    const matches = [...bytes.matchAll(/(?:Error|refusal|buildRefusal|fixtureRefusal|starterDiagnostic|requireFields)\(['`"(](starter_[a-z_]+)|\bthrow (?:[a-zA-Z]+)\(['"](starter_[a-z_]+)/gu),
       ...bytes.matchAll(mapped),
       ...bytes.matchAll(/assertChoice\([^;]*, '(starter_[a-z_]+)'\);/gu)];
     for (const [, first, second] of matches) assert.ok(Object.hasOwn(table, (first ?? second)!), path + ' ' + (first ?? second));
@@ -456,7 +494,7 @@ test('every_thrown_starter_code_is_in_the_refusal_table and discovery needs no c
   const assertLocale = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
     import { starterGuidance } from './lifecycle-refusals.mjs';
-    for (const code of ['starter_locale_unsupported: ' + 'a'.repeat(32), 'starter_locale_copy_missing: ' + 'a'.repeat(120) + ' (pl)',
+    for (const code of ['starter_locale_unsupported: ' + 'a'.repeat(32), 'starter_locale_unsupported: invalid', 'starter_locale_copy_missing: ' + 'a'.repeat(120) + ' (pl)',
       'starter_predecessor_cancel_failed', 'saved_address_policy_invalid']) assert.ok(starterGuidance(code), code);
     for (const code of ['starter_locale_unsupported: ' + 'a'.repeat(33), 'starter_locale_copy_missing: ' + 'a'.repeat(121) + ' (pl)',
       'starter_locale_copy_missing: key (EN)', 'starter_locale_unsupported: de\\n', 'starter_predecessor_cancel_failed: detail',

@@ -1,5 +1,5 @@
 import { createHmac, randomUUID } from 'node:crypto';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -290,7 +290,14 @@ export const taxQuoteAdapter: TaxCalculationPortV1 = {
   readFiscalValidity: request => table.readFiscalValidity(request),
   closeCalculation: (ref, reason, key) => table.closeCalculation(ref, reason, key),
   async commit(request) {
-    record({ op: 'commit', calculationRef: request.calculationRef.ref });
+    record({ op: 'commit', calculationRef: request.calculationRef.ref, request });
+    const fault = existsSync(${JSON.stringify(adapterLogPath + '.tax-fault')}) ? readFileSync(${JSON.stringify(adapterLogPath + '.tax-fault')}, 'utf8') : '';
+    if (fault === 'slow') await new Promise(resolve => setTimeout(resolve, 2_000));
+    if (fault === 'lost') throw new Error('synthetic_secret_from_provider');
+    if (fault === 'refuse') {
+      return { kind: 'refused', code: 'tax_calculation_unusable', field: 'calculationRef', remedy: 'Synthetic lasting refusal.' };
+    }
+    if (fault === 'unsent') return { kind: 'unavailable', code: 'tax_adapter_unavailable', effect: 'none' };
     const originals = loadPositions(request.calculationRef.ref);
     return {
       kind: 'committed',
@@ -317,7 +324,7 @@ export function createOwnedTaxQuoteAdapter(options: { readonly adapter?: TaxCalc
   writeFileSync(
     join(app, 'owned/payment-rail.ts'),
     `import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { brandTransientSecret } from '@openlup/platform/payments';
 ${existingPaymentRail.replace(
   'export const ownedPaymentAdapters: readonly PaymentAdapter[] = [];',
@@ -406,7 +413,7 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
         }
         const parsed = JSON.parse(rawText) as {
           id: string;
-          type: 'payment.succeeded' | 'payment.failed';
+          type: 'payment.succeeded' | 'payment.failed' | 'payment.refunded';
           createdAt: string;
           providerPaymentRef: string;
           intentRef: string;
@@ -439,15 +446,17 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
           providerPaymentRef: parsed.providerPaymentRef,
           intentRef: parsed.intentRef,
           attemptRef: null,
-          outcome: 'succeeded' as const,
+          outcome: parsed.type === 'payment.refunded' ? 'refunded' as const : 'succeeded' as const,
           money,
+          ...(parsed.type === 'payment.refunded' ? { refund: { kind: 'full-reversal' as const, reason: 'refund' as const,
+            operationId: 're_' + parsed.providerPaymentRef, originalPaymentMoney: money } } : {}),
           ...(reusableMethod ? { reusableMethod } : {}),
         };
         const fingerprint = createHash('sha256').update(JSON.stringify(base)).digest('hex');
         return {
           ...base,
           fingerprint,
-          capturedAmountBasis: 'provider_capture_v1' as const,
+          ...(parsed.type === 'payment.succeeded' ? { capturedAmountBasis: 'provider_capture_v1' as const } : {}),
           providerAuditPayload: {
             provider: ${JSON.stringify(providerKind)},
             eventId: parsed.id,
@@ -455,12 +464,19 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
             providerPaymentId: parsed.providerPaymentRef,
             amountMinor: parsed.amountMinor,
             currency: parsed.currency,
+            providerAccountRef: ${JSON.stringify(ownAccountRef)},
           },
         };
       },
     },
     readbackPort: {
       async readPayment(input) {
+        if (input.purpose === 'recovery' && existsSync(${JSON.stringify(adapterLogPath + '.paid-readback')})
+          && readFileSync(${JSON.stringify(adapterLogPath + '.paid-readback')}, 'utf8') !== 'off') {
+          return { identity: input.identity, expectedMoney: input.expectedMoney, purpose: input.purpose, kind: 'succeeded' as const,
+            observedMoney: input.expectedMoney, providerOccurredAt: new Date().toISOString(), capturedAmountBasis: 'provider_capture_v1' as const,
+            providerAccountRef: ${JSON.stringify(ownAccountRef)} };
+        }
         return {
           identity: input.identity,
           expectedMoney: input.expectedMoney,
@@ -2661,3 +2677,305 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
     await bindings.close();
   }
 }
+
+describe.sequential('keeps paid subscriptions independent of tax', () => {
+  const tax = (fault: '' | 'refuse' | 'unsent' | 'slow' | 'lost') => writeFileSync(adapterLogPath + '.tax-fault', fault);
+  const paidReadback = (on: boolean) => writeFileSync(adapterLogPath + '.paid-readback', on ? 'on' : 'off');
+  const config = buildUsConfiguration();
+  const buy = async () => {
+    // Each purchase has its own buyer, so the attempt limit per email never applies.
+    const request = { locale: 'en', email: `tax-${randomUUID()}@example.test`, configuration: config.id, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY,
+      country: 'US', subdivisionCode: 'NY', termsAccepted: true, termsRevision: config.legal.revision, firstName: 'Example', lastName: 'Buyer',
+      phone: '2125550101', line1: '100 Broadway', city: 'New York', postalCode: '10005',
+      cart: { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays,
+        lines: [{ sku: config.offer.products[0]!.sku, quantity: 2 }] } };
+    const offer = (await callAction('offer.validate', request)).body.value!;
+    const disclosure = buildRoscaDisclosure({ locale: 'en', legalRevision: config.legal.revision, money: minor => `$${(minor / 100).toFixed(2)}`,
+      cancelPath: '/account#subscriptions', quote: { ...(offer as unknown as OfferQuote), mode: 'subscription',
+        cadenceDays: config.offer.defaultCadenceDays, taxIncluded: false } });
+    const created = await callAction('checkout.create', { ...request, quoteAcceptance: offer.quoteAcceptance, expectedTotal: offer.expectedTotal,
+      disclosureVersion: disclosure.disclosureVersion, renderedDisclosure: disclosure.renderedDisclosure });
+    expect(created.body, JSON.stringify(created.body)).toMatchObject({ ok: true });
+    return String(created.body.value!.orderRef);
+  };
+  const capture = async (order: string) => (await installer!.query(`SELECT i.id AS intent, i.amount_minor::int AS amount, p.provider_attempt_id AS remote
+    FROM public.commerce_settlement_intents i JOIN public.payment_provider_attempts p ON p.settlement_intent_id=i.id WHERE i.order_id=$1`, [order])).rows[0];
+  type Charge = { intent: string; amount: number; remote: string };
+  const deliver = async (charge: Charge, id: string, createdAt = new Date().toISOString(), type = 'payment.succeeded', card = true) => {
+    const webhook = signGatewayWebhook({ id, type, createdAt, providerPaymentRef: charge.remote, intentRef: charge.intent, amountMinor: charge.amount, currency: 'USD',
+      ...(card ? { customerRef: 'cus_owned', paymentMethodRef: 'pm_owned_' + charge.remote, setupFutureUsage: 'off_session' } : {}) });
+    return (await fetch(`${baseURL}/api/webhooks/${providerKind}`, { method: 'POST', headers: { Host: new URL(baseURL).host,
+      'Content-Type': 'application/json', 'x-card-gateway-signature': webhook.signature }, body: webhook.rawBody })).status;
+  };
+  const state = async (order: string) => (await installer!.query(`SELECT to_jsonb(q) AS row FROM (SELECT o.status AS "order", i.status AS intent, a.state AS activation,
+      s.status AS subscription, t.subscription_id IS NOT NULL AS terms, op.state AS renewal, public.tax_transaction_read(o.id)->>'status' AS tax
+    FROM public.commerce_orders o JOIN public.commerce_settlement_intents i ON i.order_id=o.id
+    LEFT JOIN public.subscription_activations a ON a.order_id=o.id LEFT JOIN public.subscriptions s ON s.id=a.subscription_id
+    LEFT JOIN public.subscription_renewal_terms t ON t.subscription_id=s.id
+    LEFT JOIN public.subscription_renewal_operations op ON op.id=o.renewal_operation_id WHERE o.id=$1) q`, [order])).rows[0].row;
+  const log = (op: string) => readAdapterLog().filter(row => row.op === op) as unknown as Array<{ request?: { transactionRef: string } }>;
+  const sent = (from: number) => log('commit').slice(from).map(row => row.request);
+  const commits = () => log('commit').length;
+  const worker = () => JSON.parse(runCommand(process.execPath, ['lifecycle.mjs', 'renewal', '--configuration', 'us-owned', '--database-url', runtimeUrl,
+    '--diagnostics'], app, { PGPASSWORD: 'synthetic-conformance' }).trim().split('\n').at(-1)!);
+  const paidMail = async (order: string) => (await installer!.query(`SELECT status, attempts FROM public.outbox_events
+      WHERE event_type='commerce.order.paid.email' AND aggregate_id=$1`, [order])).rows;
+  const refusal = (orderRef: string) => ({ orderRef, reason: 'tax_transaction_commit_failed:tax_calculation_unusable' });
+  const started = { order: 'paid', intent: 'settled', activation: 'active', subscription: 'active', terms: true };
+
+  const start = async () => {
+    const orderId = await buy();
+    return { orderId, charge: await capture(orderId) as Charge };
+  };
+  const direct = async (input: { renewal?: boolean; now?: () => string } = {}) => {
+    const { runScheduledRenewal } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/scheduled-renewal.ts')).href);
+    const { createPrivateCapture } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/private-capture.ts')).href);
+    const url = new URL(runtimeUrl); url.password = 'synthetic-conformance';
+    return runScheduledRenewal(url.toString(), input.renewal === false ? { ...config, renewal: { ...config.renewal, enabled: false } } : config,
+      { diagnostics: true, capture: createPrivateCapture(join(app, '.context/captured-messages')), ...(input.now ? { now: input.now } : {}) });
+  };
+  const nothing = { posted: 0, unposted: [] };
+  const commitStarted = async (from: number) => {
+    for (let i = 0; commits() === from && i < 100; i += 1) await new Promise(resolve => setTimeout(resolve, 100));
+    expect(commits()).toBe(from + 1);
+  };
+
+  it('starts a first purchase, answers the provider and posts its sale later', async () => {
+    tax('refuse');
+    const { orderId, charge } = await start();
+    expect(await state(orderId)).toMatchObject({ order: 'pending_payment', tax: 'pending' });
+    const at = new Date().toISOString(), before = commits();
+    expect(await deliver(charge, 'evt_tax_first', at)).toBe(200);
+    expect(await state(orderId)).toMatchObject({ ...started, tax: 'pending' });
+    expect(await deliver(charge, 'evt_tax_first', at)).toBe(200);
+    expect(worker().taxPosting.unposted).toContainEqual(refusal(orderId));
+    tax('');
+    expect(worker().taxPosting).toMatchObject({ posted: 1, unposted: [] });
+    expect(await state(orderId)).toMatchObject({ ...started, tax: 'committed' });
+    const requests = sent(before);
+    expect(requests.length).toBeGreaterThan(2);
+    for (const request of requests) expect(request).toEqual(requests[0]);
+    // The same evidence reference as in earlier releases, so a sale whose reply they lost repeats unchanged.
+    expect(requests[0]).toMatchObject({ captureEvidenceRef: 'capture:evt_tax_first' });
+    expect(await deliver(charge, 'evt_tax_first', at)).toBe(200);
+    expect(worker().taxPosting).toMatchObject(nothing);
+    expect(sent(before)).toHaveLength(requests.length);
+    // One paid-order email, however often the payment and the worker repeat.
+    expect(await paidMail(orderId)).toEqual([{ status: 'processed', attempts: 1 }]);
+  }, 120_000);
+
+  it('posts one sale once for a webhook and two workers together, and repeats a lost reply unchanged', async () => {
+    tax('refuse');
+    const shared = await start();
+    expect(await deliver(shared.charge, 'evt_shared', new Date().toISOString())).toBe(200);
+    let before = commits();
+    tax('slow');
+    const runs = await Promise.all([direct({ renewal: false }), direct({ renewal: false }), deliver(shared.charge, 'evt_shared_again')]);
+    // The event comes again when a worker holds the order.
+    if (runs[2] !== 200) expect([runs[2], await deliver(shared.charge, 'evt_shared_after')]).toEqual([503, 200]);
+    expect(commits()).toBe(before + 1);
+    for (const run of [runs[0], runs[1]]) for (const row of run.taxPosting.unposted) {
+      expect(row).toEqual({ orderRef: shared.orderId, reason: 'tax_posting_in_progress' });
+    }
+    expect(await state(shared.orderId)).toMatchObject({ ...started, tax: 'committed' });
+
+    // A clock behind the capture proves nothing about the sale, so the event comes again.
+    const early = await start();
+    expect(await deliver(early.charge, 'evt_early', new Date(Date.now() + 8_000).toISOString())).toBe(503);
+    expect(await state(early.orderId)).toMatchObject({ ...started, tax: 'pending' });
+    await new Promise(resolve => setTimeout(resolve, 8_500));
+    expect(await deliver(early.charge, 'evt_early_again')).toBe(200);
+    expect(await state(early.orderId)).toMatchObject({ ...started, tax: 'committed' });
+
+    const lost = await start();
+    before = commits();
+    tax('lost');
+    // The subscription has started. Only the unknown sale makes the provider deliver the event again, as before.
+    const at = new Date().toISOString();
+    expect(await deliver(lost.charge, 'evt_lost', at)).toBe(503);
+    expect(await state(lost.orderId)).toMatchObject({ ...started, tax: 'pending' });
+    // An outage before the next send proves nothing about the first one.
+    tax('unsent');
+    expect(await deliver(lost.charge, 'evt_lost', at)).toBe(503);
+    tax('lost');
+    expect(worker().taxPosting).toMatchObject({ posted: 0, unposted: [{ orderRef: lost.orderId, reason: 'tax_posting_failed' }] });
+    tax('');
+    expect(worker().taxPosting).toMatchObject({ posted: 1, unposted: [] });
+    const requests = sent(before);
+    expect(requests).toHaveLength(4);
+    for (const request of requests) expect(request).toEqual(requests[0]);
+    expect(await deliver(lost.charge, 'evt_lost', at)).toBe(200);
+    expect(sent(before)).toHaveLength(4);
+  }, 180_000);
+
+  it('finishes a purchase that an earlier release left without a subscription when its event is delivered again', async () => {
+    tax('');
+    const { orderId, charge } = await start(), at = new Date().toISOString();
+    // An earlier release settled the payment and stopped before it saved the card.
+    await installer!.query(`ALTER TABLE public.payment_method_ref_receipts ADD CONSTRAINT fixture_method_fault
+      CHECK (idempotency_key NOT LIKE 'provider-webhook:%:method-ref') NOT VALID`);
+    try { expect(await deliver(charge, 'evt_left', at)).toBe(503); }
+    finally { await installer!.query('ALTER TABLE public.payment_method_ref_receipts DROP CONSTRAINT fixture_method_fault'); }
+    expect(await state(orderId)).toMatchObject({ order: 'paid', intent: 'settled', activation: 'provisional', subscription: null });
+    // That release did not record the pending sale of a first subscription either.
+    await installer!.query('DELETE FROM public.tax_transactions WHERE order_id=$1', [orderId]);
+    const gaps = JSON.parse(runCommand(process.execPath, ['lifecycle.mjs', 'activation-gaps', '--configuration', 'us-owned', '--database-url', runtimeUrl],
+      app, { PGPASSWORD: 'synthetic-conformance' }).trim());
+    expect(gaps.gaps).toContainEqual(expect.objectContaining({ orderRef: orderId, operation: 'activation', nextAction: 'escalate' }));
+    const charged = log('execute').length;
+    // The missing start does not hold back the sale.
+    expect(worker().taxPosting).toMatchObject({ posted: 1, unposted: [] });
+    expect(await deliver(charge, 'evt_left', at)).toBe(200);
+    expect(await state(orderId)).toMatchObject({ ...started, tax: 'committed' });
+    expect(log('execute')).toHaveLength(charged);
+    expect(await paidMail(orderId)).toHaveLength(1);
+  }, 120_000);
+
+  it('reverses a sale that is posted while its full refund arrives, and posts none after a refund', async () => {
+    const reversals = () => log('reverse').length;
+    const refund = (charge: Charge, id: string, at?: string) => deliver(charge, id, at, 'payment.refunded');
+    // Tax refused, or its adapter failed before it sent anything. The refund leaves nothing to post or reverse.
+    for (const fault of ['refuse', 'unsent'] as const) {
+      tax(fault);
+      const unsent = await start();
+      expect(await deliver(unsent.charge, 'evt_none_' + fault)).toBe(fault === 'refuse' ? 200 : 503);
+      expect(await state(unsent.orderId)).toMatchObject({ ...started, tax: 'pending' });
+      tax('');
+      const counts = [commits(), reversals()];
+      expect(await refund(unsent.charge, 'evt_none_refund_' + fault)).toBe(200);
+      expect(worker().taxPosting).toMatchObject(nothing);
+      expect([commits(), reversals()]).toEqual(counts);
+      expect(await state(unsent.orderId)).toMatchObject({ order: 'refunded', tax: 'pending' });
+    }
+    // The order is cancelled after its payment and the store keeps the money, so its sale is still due until a refund.
+    tax('unsent');
+    const cancelled = [await start(), await start()], at = new Date().toISOString();
+    for (const { orderId, charge } of cancelled) {
+      expect(await deliver(charge, 'evt_cancelled_' + orderId, at)).toBe(503);
+      await installer!.query("UPDATE public.commerce_orders SET status='cancelled',cancelled_at=now() WHERE id=$1", [orderId]);
+    }
+    tax('');
+    expect(await refund(cancelled[1]!.charge, 'evt_cancelled_refund')).toBe(200);
+    expect(await deliver(cancelled[0]!.charge, 'evt_cancelled_' + cancelled[0]!.orderId, at)).toBe(200);
+    expect(await state(cancelled[0]!.orderId)).toMatchObject({ order: 'cancelled', tax: 'committed' });
+    expect(worker().taxPosting).toMatchObject(nothing);
+    expect(await state(cancelled[1]!.orderId)).toMatchObject({ order: 'refunded', tax: 'pending' });
+    // The refund arrives while a worker is posting. It is recorded at once, and the repeated event reverses the posted sale.
+    tax('refuse');
+    const during = await start();
+    expect(await deliver(during.charge, 'evt_during')).toBe(200);
+    tax('slow');
+    let posted = commits();
+    const reversed = reversals(), again = new Date().toISOString();
+    const posting = direct({ renewal: false });
+    await commitStarted(posted);
+    expect(await refund(during.charge, 'evt_during_refund', again)).toBe(503);
+    expect(await state(during.orderId)).toMatchObject({ order: 'refunded', tax: 'pending' });
+    expect((await posting).taxPosting).toMatchObject({ posted: 1, unposted: [],
+      unreversed: expect.arrayContaining([{ orderRef: during.orderId, reason: 'tax_reversal_missing' }]) });
+    for (let repeat = 0; repeat < 2; repeat += 1) expect(await refund(during.charge, 'evt_during_refund', again)).toBe(200);
+    expect([commits(), reversals()]).toEqual([posted + 1, reversed + 1]);
+    expect(await state(during.orderId)).toMatchObject({ order: 'refunded', tax: 'reversed' });
+
+    // Two slow sales hold both places. The refund of a third order is still recorded at once and reversed by its next event.
+    tax('');
+    const [slowA, slowB, other] = [await start(), await start(), await start()];
+    expect(await deliver(other.charge, 'evt_other')).toBe(200);
+    tax('slow');
+    posted = commits();
+    const slow = [deliver(slowA.charge, 'evt_slow_a'), deliver(slowB.charge, 'evt_slow_b')];
+    for (let i = 0; commits() < posted + 2 && i < 40; i += 1) await new Promise(resolve => setTimeout(resolve, 50));
+    expect(commits()).toBe(posted + 2);
+    expect(await refund(other.charge, 'evt_other_refund', again)).toBe(503);
+    expect(await state(other.orderId)).toMatchObject({ order: 'refunded', tax: 'committed' });
+    expect(await Promise.all(slow)).toEqual([200, 200]);
+    expect(await refund(other.charge, 'evt_other_refund', again)).toBe(200);
+    expect(await state(other.orderId)).toMatchObject({ order: 'refunded', tax: 'reversed' });
+
+    // The reply to the sale is lost and nobody knows whether it is posted, so the worker names the refunded order.
+    tax('lost');
+    const lost = await start();
+    expect(await deliver(lost.charge, 'evt_refund_lost')).toBe(503);
+    expect(await refund(lost.charge, 'evt_refund_lost_refund')).toBe(200);
+    tax('');
+    const { unposted, unreversed } = worker().taxPosting;
+    expect(unposted).toEqual([]);
+    expect(unreversed).toContainEqual({ orderRef: lost.orderId, reason: 'tax_sale_unconfirmed' });
+    for (const orderRef of [during.orderId, other.orderId]) expect(unreversed).not.toContainEqual(expect.objectContaining({ orderRef }));
+  }, 180_000);
+
+  it('renews while tax refuses, by webhook and by status check, and posts each sale once', async () => {
+    tax('');
+    const { orderId, charge: initial } = await start();
+    expect(await deliver(initial, 'evt_renewing')).toBe(200);
+    const subscription = (await installer!.query('SELECT subscription_id AS id FROM public.subscription_activations WHERE order_id=$1', [orderId])).rows[0].id;
+    const nextCycle = async () => (await installer!.query('SELECT next_cycle_at FROM public.subscriptions WHERE id=$1', [subscription])).rows[0].next_cycle_at.getTime() as number;
+    const charge = async () => {
+      const at = new Date(Date.now() - 120_000).toISOString();
+      await installer!.query("UPDATE public.subscription_cycles SET scheduled_at=$2::timestamptz-interval '28 days' WHERE subscription_id=$1", [subscription, at]);
+      await installer!.query('UPDATE public.subscriptions SET next_cycle_at=$2::timestamptz WHERE id=$1', [subscription, at]);
+      worker();
+      const order = (await installer!.query(`SELECT o.id FROM public.commerce_orders o JOIN public.subscription_renewal_operations op ON op.id=o.renewal_operation_id
+        WHERE op.subscription_id=$1 ORDER BY op.created_at DESC LIMIT 1`, [subscription])).rows[0].id as string;
+      expect(await state(order)).toMatchObject({ order: 'pending_payment', tax: 'pending' });
+      return order;
+    };
+    const renewed = { order: 'paid', intent: 'settled', renewal: 'succeeded' };
+
+    // Renewal by webhook: the cycle moves although tax refuses.
+    tax('refuse');
+    const byWebhook = await charge(), webhookCapture = await capture(byWebhook);
+    expect(await deliver(webhookCapture, 'evt_tax_renewal')).toBe(200);
+    expect(await state(byWebhook)).toMatchObject({ ...renewed, tax: 'pending' });
+    expect(await nextCycle()).toBeGreaterThan(Date.now());
+    tax('');
+    expect(worker().taxPosting).toMatchObject({ posted: 1, unposted: [] });
+    expect(await state(byWebhook)).toMatchObject({ ...renewed, tax: 'committed' });
+
+    // Renewal by status check: no webhook ever arrives, so only the worker can post the sale.
+    tax('refuse');
+    const byReadback = await charge();
+    const lease = (await installer!.query(`SELECT op.lease_expires_at FROM public.subscription_renewal_operations op
+      JOIN public.commerce_orders o ON o.renewal_operation_id=op.id WHERE o.id=$1`, [byReadback])).rows[0].lease_expires_at.getTime() + 1;
+    paidReadback(true);
+    // The run that settles the renewal also reports its sale.
+    const settled = await direct({ now: () => new Date(lease).toISOString() });
+    expect(settled.taxPosting).toMatchObject({ posted: 0, unposted: [refusal(byReadback)] });
+    paidReadback(false);
+    expect(await state(byReadback)).toMatchObject({ ...renewed, tax: 'pending' });
+    expect(await nextCycle()).toBeGreaterThan(Date.now());
+    expect(worker().taxPosting).toMatchObject({ posted: 0, unposted: [refusal(byReadback)] });
+    tax('');
+    // A failed run still names the unposted sale, whether the renewals or their setup fail.
+    tax('refuse');
+    for (const [file, fault] of [['owned/renewal-policy.ts', "export const renewalPolicy = async () => { throw new Error('fixture_policy_fault'); };\n"],
+      ['owned/renewal-policy.ts', "throw new Error('fixture_policy_import_fault');\n"],
+      ['owned/payment-rail.ts', "throw new Error('fixture_rail_fault');\n"]] as const) {
+      const path = join(app, file), source = readFileSync(path, 'utf8');
+      writeFileSync(path, fault);
+      try {
+        const failed = spawnSync(process.execPath, ['lifecycle.mjs', 'renewal', '--configuration', 'us-owned', '--database-url', runtimeUrl],
+          { cwd: app, encoding: 'utf8', env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' } });
+        expect(failed.status).not.toBe(0);
+        expect(failed.stderr).toContain(JSON.stringify({ taxPosting: { posted: 0, unposted: [refusal(byReadback)] } }).slice(0, -2));
+      } finally { writeFileSync(path, source); }
+    }
+    tax('');
+    // Turning renewals off must not strand a sale that is already paid.
+    const disabled = await direct({ renewal: false });
+    expect(disabled).toMatchObject({ code: 'disabled', taxPosting: { posted: 1, unposted: [] } });
+    expect(await state(byReadback)).toMatchObject({ ...renewed, tax: 'committed' });
+    // Without a pending sale or renewals the run never loads the mount, so a mount that needs the web host's settings cannot fail it.
+    const mount = join(app, 'owned/host-mount.ts'), mountSource = readFileSync(mount, 'utf8');
+    writeFileSync(mount, "throw new Error('fixture_mount_fault');\n");
+    try {
+      for (const taxBasis of ['tax_inclusive', 'tax_exclusive'] as const) {
+        const stopped = { ...config, renewal: { ...config.renewal, enabled: false }, purchase: { ...config.purchase, taxBasis } };
+        const plain = spawnSync(process.execPath, ['--input-type=module', '-e', `const { runScheduledRenewal } = await import('./host/scheduled-renewal.ts');
+          console.log((await runScheduledRenewal(${JSON.stringify(runtimeUrl)}, ${JSON.stringify(stopped)})).code);`],
+        { cwd: app, encoding: 'utf8', env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' } });
+        expect(plain.stdout.trim(), plain.stderr).toBe('disabled');
+      }
+    } finally { writeFileSync(mount, mountSource); }
+  }, 240_000);
+});

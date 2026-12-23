@@ -6,7 +6,8 @@ import { returnInput } from '../../shared/account-operation-schemas.ts';
 import { isPolish, messageDestinations, routes } from '../../shared/routes.ts';
 import { nativeLimits, otherLimits, releaseLimits } from '../../shared/limits.ts';
 import { append, el, link } from '../dom.ts';
-import { actionForm, bundleOfferStatus, otherRefusal, readPanel, refusedAction, type FieldSpec } from '../forms.ts';
+import { showsDiagnostics, statusText } from '../buyer-view.ts';
+import { actionForm, lockGroup, bundleOfferStatus, otherRefusal, readPanel, refusedAction, type FieldSpec } from '../forms.ts';
 
 export function returnsPage(context: PageContext): HTMLElement {
   return el('div', {}, el('h1', {}, context.t('returns')),
@@ -14,7 +15,7 @@ export function returnsPage(context: PageContext): HTMLElement {
     el('p', {}, context.t('returnIntentBody')),
     el('p', {}, `${context.t('returnDays')}: ${context.config.legal.returnsDays}`),
     returnForm(context),
-    el('section', { class: 'panel' },
+    showsDiagnostics(context) && el('section', { class: 'panel' },
       otherRefusal(context, 'restockReturn')),
     link(context.t('terms'), routes.terms[context.locale]));
 }
@@ -23,7 +24,7 @@ export function returnForm(context: PageContext, position?: { orderRef: string; 
   const references: FieldSpec[] = position ? [] : [
     { name: 'orderRef', label: 'orderRef' }, { name: 'orderItemId', label: 'orderItemRef' },
   ];
-  const form = actionForm(context, { submit: 'requestReturn',
+  const form = actionForm(context, { submit: 'requestReturn', success: 'returnSent', keep: true,
     fields: [...references, { name: 'reasonCode', label: 'reasonCode', type: 'select', options: context.config.returns.reasons.map(choice =>
       ({ value: choice.code, text: choice.label[context.locale] })) },
     { name: 'quantity', label: 'quantity', type: 'number', min: 1, ...(position ? { max: position.quantity, value: '1' } : {}) },
@@ -45,8 +46,7 @@ export function returnForm(context: PageContext, position?: { orderRef: string; 
     onSuccess(value) {
       if (position && isOperationValue('return.request', value)) {
         const pl = isPolish(context.locale);
-        const status = value.status === 'requested' ? (pl ? 'Zgłoszono' : 'Requested') : value.status;
-        form.replaceWith(el('p', { role: 'status' }, status, ' · ', value.returnRequestId, ' · ',
+        form.replaceWith(el('p', { role: 'status' }, statusText(context, 'return', value.status), ' · ', value.returnRequestId, ' · ',
           pl ? 'Sprawdź decyzję w historii zamówienia.' : 'Check the order history for the store’s decision.'));
       }
     },
@@ -68,18 +68,19 @@ export function termsPage(context: PageContext): HTMLElement {
 }
 
 export function reviewPage(context: PageContext): HTMLElement {
-  const grant = context.query.get('grant') ?? '';
+  const reference = { grant: context.query.get('grant') ?? '' };
+  const saved = readPanel(context, 'review', 'review.read', reference), clear = () => { saved.lastElementChild!.replaceChildren(); };
   return el('div', {}, el('h1', {}, context.t('review')),
     el('p', {}, context.t('reviewBody')),
-    readPanel(context, 'review', 'review.read', { grant }),
-    actionForm(context, {
-      operation: 'review.submit', submit: 'submitReview',
+    lockGroup(saved, actionForm(context, {
+      operation: 'review.submit', submit: 'submitReview', success: 'reviewSent',
+      onSuccess: clear, // The form shows the new review. What was read before it is older.
       fields: [
-        { name: 'grant', label: 'reviewGrant', value: grant, maxLength: 1024 },
+        { name: 'grant', label: 'reviewGrant', value: reference.grant, maxLength: 1024, onEdit: value => { reference.grant = value; clear(); } },
         { name: 'rating', label: 'rating', type: 'number', min: 1, max: 5, value: '5' },
         { name: 'comment', label: 'comment', type: 'textarea', required: false },
       ],
-    }), otherRefusal(context, 'reviewMedia'));
+    })), otherRefusal(context, 'reviewMedia'));
 }
 
 export function unsubscribePage(context: PageContext): HTMLElement {
@@ -90,7 +91,7 @@ export function unsubscribePage(context: PageContext): HTMLElement {
   return el('div', {}, el('h1', {}, context.t('unsubscribe')),
     el('p', {}, context.t('unsubscribeBody')),
     actionForm(context, {
-      operation: 'unsubscribe.apply', submit: 'unsubscribeAction',
+      operation: 'unsubscribe.apply', submit: 'unsubscribeAction', success: 'unsubscribed',
       input: () => ({ token: context.query.get('token') ?? '' }),
     }));
 }

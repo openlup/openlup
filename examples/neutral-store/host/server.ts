@@ -23,6 +23,7 @@ import { assertStoreDatabaseUrl } from './demonstration-marker.ts';
 import { checkoutScopeHeader, isOperation, isStoreOperation, operations } from '../shared/api.ts';
 import type { ActionResult } from '../shared/api.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
+import { readStarterDiagnostic } from '../shared/refusals.ts';
 import { dispatchAction, inspectActionEnvelope, isHostFailure, malformedEnvelopeResponse, pendingBindings, prepareActionSuccess, prepareWireRefusal,
   prepareWireSuccess, requesterKeyFor, validateActionInput, type ActionContext, type ApplicationBindings } from './bindings.ts';
 import { composeStoreOperations, loadStoreMount, resolveStoreMountInput, storeMountPath, type ProviderWebhookRoute } from './store-operations.ts';
@@ -46,6 +47,13 @@ export interface StarterCutover {
 }
 type ApplicationMode = { dataMode: 'preview' | 'database'; cutover?: StarterCutover }
   | { dataMode: 'fixture'; fixture: Awaited<ReturnType<typeof createFixtureHost>> };
+/** A direct host start has no lifecycle command around it, so Node prints this text instead of a bare code and frames. */
+function withGuidance(error: unknown): unknown {
+  const diagnostic = isCliHostInvocation ? readStarterDiagnostic(error) : undefined;
+  // Product facts carry a subject and keep their own report.
+  if (diagnostic?.guidance?.fix && !diagnostic.guidance.subject) (error as Error).stack = `${diagnostic.code}\nPath: ${diagnostic.guidance.path}\nFix: ${diagnostic.guidance.fix}`;
+  return error;
+}
 const rawHostArgs = process.argv.slice(2);
 const canonicalEntryPath = (path: string): string => {
   try {
@@ -66,7 +74,8 @@ const clientBuilds = await inspectClientBuilds(defaultStaticRoot, unit, options.
 const hostPolicy = await readHostPolicy(applicationRoot);
 const managedRoot = clientBuilds.find(build => build.name === 'managed')?.root ?? defaultStaticRoot;
 const config = selectConfiguration(options.configuration);
-assertConfig(config);
+try { assertConfig(config); }
+catch (error) { throw withGuidance(error); }
 const ownedStoreMount = await loadStoreMount();
 const configuredPort = options.port;
 // Listening on the container bridge is an explicit argument; Compose publishes loopback only.

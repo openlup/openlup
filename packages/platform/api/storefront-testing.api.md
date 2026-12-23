@@ -191,6 +191,147 @@ export declare function parseBackgroundWorkVerdict(raw: unknown): {
  */
 export declare function evaluateBackgroundWorkPublishGate(input: BackgroundWorkPublishGateInput): BackgroundWorkPublishGateReport;
 ```
+## dist/lifecycle/brief/check.d.ts
+
+```ts
+import type { StoreBriefReport } from "./contracts.js";
+/**
+ * Checks an `openlup.brief/v1` file and every file it names. Works offline,
+ * writes nothing and reports all problems together. It does not throw for a
+ * bad brief. `recheck` is the command or step that repeats this check; each
+ * finding carries it.
+ *
+ * @experimental
+ */
+export declare function checkStoreBrief({ briefPath, recheck }: {
+    briefPath: string;
+    recheck: string;
+}): Promise<StoreBriefReport>;
+```
+## dist/lifecycle/brief/contracts.d.ts
+
+```ts
+/** Where a finding is. `pointer` always addresses the whole brief, also for a product read from a file. @experimental */
+export type StoreBriefLocation = {
+    /** The brief, or the product file that was read, as the brief names it. */
+    file: string;
+    /** Row and column of a CSV product file; the header is row 1. Otherwise `null`. */
+    row: number | null;
+    /** Only a known column name. For an unknown column, `observed` gives its number. */
+    column: string | null;
+    /** RFC 6901 JSON Pointer with camelCase names. Empty for the whole brief. For an unknown field, the object that holds it. */
+    pointer: string;
+};
+/** One problem and how to repair it. It never repeats refused text, because that could be a secret. `code` is an open set that starts with `brief_`. @experimental */
+export type StoreBriefFinding = {
+    code: string;
+    severity: "error";
+    location: StoreBriefLocation;
+    observed: string;
+    cause: string;
+    fix: string;
+    recheck: string;
+};
+/** One product of a checked brief. An absent `gtin` means that the product has none. @experimental */
+export type StoreBriefProduct = {
+    slug: string;
+    sku: string;
+    name: string;
+    description: string;
+    details: string;
+    contents: string;
+    priceMinor: number;
+    subscribable: boolean;
+    stock: number;
+    netWeightG: number;
+    gtin?: string | undefined;
+    image?: string | undefined;
+    imageAlt?: string | undefined;
+    warning?: string | undefined;
+};
+/** A checked `openlup.brief/v1` in normal form: products inline, amounts in minor units, defaults filled in. @experimental */
+export type StoreBrief = {
+    format: "openlup.brief/v1";
+    store: {
+        id: string;
+        mode: "demo" | "test_store";
+    };
+    brand: {
+        name: string;
+        strapline: string;
+        description: string;
+        supportEmail: string;
+        colors: {
+            ink: string;
+            paper: string;
+            accent: string;
+            accentInk: string;
+            border: string;
+        };
+        hero: {
+            image?: string | undefined;
+            alt: string;
+            title: string;
+            body: string;
+        };
+    };
+    market: {
+        country: "US";
+        currency: "USD";
+        locale: "en";
+        timezone: string;
+    };
+    products: StoreBriefProduct[];
+    plans?: {
+        cadencesDays: number[];
+        defaultCadenceDays: number;
+        discountBps: number;
+    } | undefined;
+    shipping: {
+        flatMinor: number;
+        freeFromMinor?: number | undefined;
+    };
+    tax: {
+        mode: "not_calculated_test_only";
+    };
+    providers: {
+        payments: string;
+        email: string;
+        tax: string;
+        shipping: string;
+    };
+    target: {
+        kind: "local" | "server";
+        publicOrigin?: string | undefined;
+    };
+};
+/** The result of one check, ready for `JSON.stringify`. At most 100 findings are listed; `omittedFindings` counts the rest. @experimental */
+export type StoreBriefReport = {
+    formatVersion: 1;
+    status: "valid";
+    brief: StoreBrief;
+    findings: [];
+    omittedFindings: 0;
+} | {
+    formatVersion: 1;
+    status: "refused";
+    brief: null;
+    findings: StoreBriefFinding[];
+    omittedFindings: number;
+};
+```
+## dist/lifecycle/brief/jsonSchema.d.ts
+
+```ts
+/**
+ * The brief's JSON Schema (draft-07), as data. Frozen. It covers the shape of
+ * each field. `checkStoreBrief` can still refuse a brief that passes, because it
+ * also checks files, the content of a value and rules between fields.
+ *
+ * @experimental
+ */
+export declare const storeBriefJsonSchema: Readonly<Record<string, unknown>>;
+```
 ## dist/lifecycle/checkoutGoal.d.ts
 
 ```ts
@@ -263,6 +404,9 @@ export { evaluateStorefrontFlow, type StorefrontFlowReadiness } from "./storefro
 export { evaluateStorefrontPublishGate, type StorefrontPublishGateFinding, type StorefrontPublishGateInput, type StorefrontPublishGateReport, } from "./storefrontPublishGate.js";
 export { evaluateBackgroundWorkPublishGate, parseBackgroundWorkVerdict, type BackgroundWorkPublishGateFinding, type BackgroundWorkPublishGateInput, type BackgroundWorkPublishGateReport, type BackgroundWorkVerdict, } from "./backgroundWorkPublishGate.js";
 export { createStorefrontEslintConfig, type StorefrontEslintConfigOptions, type StorefrontEslintFlatConfigEntry, type StorefrontEslintRule, } from "./storefrontGuardrails.js";
+export { checkStoreBrief } from "./brief/check.js";
+export { storeBriefJsonSchema } from "./brief/jsonSchema.js";
+export type { StoreBrief, StoreBriefFinding, StoreBriefLocation, StoreBriefProduct, StoreBriefReport } from "./brief/contracts.js";
 ```
 ## dist/lifecycle/postgresInstallQualification.d.ts
 
@@ -2739,7 +2883,9 @@ type StorefrontRunResult = {
  * does not have ends `not_run` with `adapter_anchor_missing`. Every other
  * field, consent included, is best-effort: filled when it appears within
  * `quietMs`, and skipped when it does not, which can leave the page's own
- * default in that field. A field that resolves is never skipped: one that is
+ * default in that field. The default arrangement looks once more for a
+ * consent before the checkout that it skipped, when `proceed_to_checkout` is visible.
+ * A field that resolves is never skipped: one that is
  * not fillable (no box, `visibility` other than `visible`, `display: none`,
  * a `hidden` attribute up the tree, or a failed CSS visibility check where supported;
  * opacity is not judged) ends the run

@@ -349,8 +349,8 @@ See [Test scope and diagnostics](testing.md#test-scope-and-diagnostics) for sele
 sharding, discovery and test-author guidance.
 
 The required `install-proof` context checks the cold pack, `install-packages`,
-`install-starter`, both `install-fixture` parts and all `install-browser` shards. On an ordinary run it
-requires success from each dependency. `install-starter` may skip when
+every `install-starter` part, both `install-fixture` parts and all `install-browser` shards. On an ordinary run it
+requires success from each dependency. All `install-starter` parts may skip when
 `run_package_gates` is explicitly `false`, and both browser proofs may skip when
 `run_browser` is explicitly `false`. On main pushes and merge groups, `reuse-gate`
 runs `scripts/public-ci-reuse.mjs`; dependent heavy jobs share its decision so a
@@ -397,12 +397,30 @@ the neutral starter's cold-consumer and source-release proofs in parallel with
 `install-packages` (which sets `OPENLUP_SKIP_STARTER_CONSUMER=1` so the starter proof
 runs once under `install-proof`), and `install-browser` runs
 the starter's installed PostgreSQL browser journeys in eight shards, with up to eight in parallel, through
-[`starter-browser-ci.mjs`](../../../scripts/starter-browser-ci.mjs). Pinned official artifact
+[`starter-browser-ci.mjs`](../../../scripts/starter-browser-ci.mjs). `install-starter` has three
+parallel parts, selected with `--part`: `extract` runs `test/extract.test.ts`, `stores` runs
+`test/changed-store.test.ts`, and `application` runs every other source-only test file and the installed
+application. Omitting `--part` runs all of them locally. Pinned official artifact
 actions transfer only the verified manifest and public tarballs from the package
 job, retained for one day; private browser output is never uploaded. Each shard
 verifies all manifest hashes, the package inventory and the exact checkout commit
 before installing, then checks installed-package confinement. The zero-based
 `--groups` selections are `0`, `10`, `1`, `2,4`, `3,5`, `6`, `7,8` and `9`, covering every group once.
+
+The last proof in `install-packages` is
+[`fresh-store-proof.ts`](../../../scripts/packages/fresh-store-proof.ts). It shows that a
+fresh store survives a real change. From the packed candidates it creates a store and
+changes the brand, products, prices and market in owned files. It then adds two recipes
+from the public `openlup/recipes` repository. `openlup recipe verify` must accept both.
+The recipe with `.ts` imports must load in Node, and an owned file imports it. The recipe
+with `.js` imports must give the loading warning. The store's own test, type-check and
+build then run, and its host starts without a database and stops. No managed file may
+change. The step has an eight-minute limit.
+
+The workflow checks out the recipes at two exact commits. These are the only pins. To run
+the proof locally, set `OPENLUP_RECIPES_TS` and `OPENLUP_RECIPES_JS` to checkouts at those
+commits. A missing checkout is an error, not a skip.
+
 The separate `install-fixture` matrix extracts the starter from the same verified
 candidate set and runs without PostgreSQL across two parallel parts selected with
 `--fixture-part` (`managed` and `owned`; omitting `--fixture-part` runs `all`

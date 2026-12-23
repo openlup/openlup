@@ -103,6 +103,29 @@ conformance runner. The current source starter exposes this composition in
 The released 0.43.0 starter retains its original managed composition and
 [source-copy ownership process](../build/customize-the-starter.md#change-a-page-or-add-a-route).
 
+### Attempt facts of a payment adapter
+
+The payment rail gives `execute` an `attemptId`: the identifier of the prepared
+attempt, new for every attempt. Copy it to the provider's metadata under
+`PAYMENT_ATTEMPT_METADATA_KEY` from `@openlup/platform/payments`. If a reply is
+lost, an operator can then find the payment at the provider. The identifier is
+not a secret and does not prove a payment. `validateInput` does not receive it.
+
+In verified evidence, return the exact `providerPaymentRef` and leave
+`attemptRef` null. The payment id finds the attempt. A text reference of your
+own is kept with the evidence, but it selects no attempt.
+
+Report `persistence.nextActionKind` as `redirect`, `3ds_challenge`, `qr_code`,
+`blik_code_prompt` or `sca_required`. With null or another value, the rail uses
+the handoff instead: `redirect` for a redirect, `sca_required` for a client
+confirmation. For another value it also adds `nextActionKindReplaced` to the
+stored response, without the value.
+
+`selectCheckoutMethodFamily(capabilities, orderMode)` names the method family
+that a checkout page can show for your declared `captureFlows`: `card`, then
+`wallet`, then `bank-redirect` for one-time orders. It returns null if no flow
+hands over a redirect or a client confirmation.
+
 ### Card and wallet payment template
 
 Construct `createStripePaymentAdapter` from the card/wallet protocol entry listed

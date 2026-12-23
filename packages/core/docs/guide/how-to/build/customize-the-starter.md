@@ -724,6 +724,21 @@ despite historical account payment messages. The starter's saved-address
 selector is a separate port, outside this action vocabulary. No skip-count
 limit is introduced.
 
+## Sell only subscriptions or only one-time purchases
+
+Set `permittedPurchaseModes` on every product in `owned/store.config.ts` to the
+one mode you sell. The cart then starts in that mode, and the storefront offers
+no other for these products. A product published from the database catalogue also
+permits one-time purchases. A saved cart in the other mode stays until the buyer
+changes or removes it.
+
+A store that sells both modes starts the cart with one-time purchases. An empty
+cart takes the mode of the first product when that product permits no one-time
+purchase.
+
+No other setting is needed. In particular, a store that sells only subscriptions
+does not need `purchase.deliveryAlignment`.
+
 ## Require automatic delivery alignment for new purchases
 
 In the source starter, add `deliveryAlignment: 'auto_align'` to `purchase` in
@@ -1210,6 +1225,26 @@ Set optional `supportEmail` in the owned configuration, for example
 whitespace, HTML or a URL scheme. Omit the field to show the unconfigured-contact
 message. Both localized support pages display the value as plain text and link
 to the account page; they add no email link or contact form.
+
+## Show developer output on buyer pages
+
+By default, buyer pages show plain localized text. They format money and dates,
+label saved details, and show the order, return or case reference a customer
+needs. A database with a nondefault `DateStyle` keeps its own date text, because
+its day and month order is ambiguous. Buyer pages leave out field names, minor
+units and internal identifiers. A refused action keeps its message and codes.
+Only a failed account read after a saved subscription change has another text,
+because the change is recorded.
+
+To inspect answers in a demo store, set optional `demoDiagnostics: true` in the
+owned configuration and restart the host. Buyer pages then show each answer
+with its field names, the field paths of a refusal, and the starter's named limits.
+The field accepts only a boolean. Any other value refuses at startup with
+`starter_configuration_invalid`. No URL or browser setting turns it on.
+
+The host sends the configuration to every browser, so all visitors of that
+store see this output. Remove the field before real customers use the store. The
+operator panel and the limits page always show this output.
 
 ## Set the public origin
 
