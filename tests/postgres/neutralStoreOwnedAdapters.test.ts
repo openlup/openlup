@@ -118,6 +118,8 @@ function buildUsConfiguration(): StoreConfig {
     },
     purchase: {
       ...base.purchase,
+      // Every buyer of this file has the same address.
+      attemptLimits: { ...base.purchase.attemptLimits, maxPerRequester: 500 },
       tax: { vatRateBps: 0, category: 'standard', legalBasis: 'US destination sales tax' },
       taxBasis: 'tax_exclusive',
       taxExclusive: {
