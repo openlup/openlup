@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createPostgresDeliveryAlignmentPort } from "@openlup/platform/fulfillment";
 import { activateNativePurchaseGroups } from "@openlup/platform/subscriptions";
+import { composePortalCapabilities } from "../../examples/neutral-store/host/e4-composition.ts";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
 import { paidGroupOrder } from "./checkoutGroupFixture.js";
 import { lifecycleInstallation, type LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
@@ -108,6 +109,136 @@ it("lets only the service role release a hold for an order without a parcel, one
   expect((await env.runtime.query(sql, [held.id])).rows[0].result).toMatchObject({ state: "released", resolved: true });
   expect(await admit(short, first)).toMatchObject({ allowed: true, state: "released" });
   expect(await admit(long, second)).toMatchObject({ allowed: false, state: "manual_review" });
+});
+
+const operator = randomUUID();
+/** The operator's release as the starter host binds it, with the command key of the request. */
+const release = async (order: string, commandKey: string, { note = "the order cannot be sent", operatorRef = operator, pool = env.runtime } = {}) => {
+  const action = composePortalCapabilities(pool, async () => true)["operator.releaseRenewalHold"]!;
+  return await action({ orderRef: order, confirmed: true, locale: "en", note },
+    { actor: { operatorRef }, commandKey } as unknown as Parameters<typeof action>[1]);
+};
+const refusal = (code: string) => ({ ok: false, code: `starter_renewal_hold_${code}` });
+const answer = (released: number, replayed: boolean) => ({ ok: true, value: { released }, replayed });
+const states = async (order: string) => (await cases(order)).map(row => row.state);
+const deliveries = async (order: string) => (await env.owner.query(`SELECT
+    (SELECT count(*)::int FROM public.fulfillment_shipments WHERE order_id=$1 AND delivered_at IS NOT NULL) AS parcels,
+    (SELECT count(*)::int FROM public.subscription_delivery_alignment_cases WHERE predecessor_order_id=$1 AND (delivered_at IS NOT NULL OR state='aligned')) AS cases`,
+  [order])).rows[0];
+
+it("keeps a repeated release to the renewal it released first", async () => {
+  const { order, short, long, first, second } = await activate(await paidGroupOrder(env));
+  const key = randomUUID();
+  await admit(short, first);
+  expect(await release(order, key)).toMatchObject(answer(1, false));
+  expect(await admit(short, first)).toMatchObject({ allowed: true, state: "released" });
+  expect(await admit(long, second)).toMatchObject({ allowed: false, state: "manual_review" });
+  expect(await release(order, key)).toMatchObject(answer(1, true));
+  expect(await states(order)).toEqual(["released", "manual_review"]);
+  expect(await admit(long, second)).toMatchObject({ allowed: false });
+  expect(await dates(order)).toEqual([first, second]);
+  expect(await deliveries(order)).toEqual({ parcels: 0, cases: 0 });
+});
+
+it("lets a new decision release the later renewal, and an answered command that found nothing release nothing later", async () => {
+  const { order, short, long, first, second } = await activate(await paidGroupOrder(env));
+  const [one, two] = [randomUUID(), randomUUID()];
+  await admit(short, first);
+  expect(await release(order, one)).toMatchObject(answer(1, false));
+  expect(await release(order, two)).toMatchObject(answer(0, true));
+  await admit(long, second);
+  expect(await release(order, two)).toMatchObject(answer(0, true));
+  // The second answer is stored beside the first one, so the first key is still known.
+  expect(await release(order, one)).toMatchObject(answer(1, true));
+  expect(await states(order)).toEqual(["released", "manual_review"]);
+  expect(await release(order, randomUUID())).toMatchObject(answer(1, false));
+  expect(await admit(long, second)).toMatchObject({ allowed: true, state: "released" });
+});
+
+it("decides simultaneous releases once, with the same key and with two keys", async () => {
+  for (const same of [true, false]) {
+    const { order, short, long, first, second } = await activate(await paidGroupOrder(env));
+    for (const [id, due] of [[short, first], [long, second]] as const) await admit(id, due);
+    const one = randomUUID(), answers = await Promise.all([release(order, one), release(order, same ? one : randomUUID())]);
+    expect(answers.map(value => value.ok && value.replayed).sort()).toEqual([false, true]);
+    expect(await states(order)).toEqual(["released", "released"]);
+    expect(answers.map(value => value.ok && (value.value as { released: number }).released).sort()).toEqual(same ? [2, 2] : [0, 2]);
+    expect(await deliveries(order)).toEqual({ parcels: 0, cases: 0 });
+  }
+});
+
+it("does not spend an old release on the wait that a late delivery leaves", async () => {
+  const { order, short, long, first, second } = await activate(await paidGroupOrder(env));
+  const key = randomUUID();
+  await admit(short, first);
+  expect(await release(order, key)).toMatchObject(answer(1, false));
+  // The goods are found after all and sent. The other subscription waits for them, with an unpaid renewal beside it.
+  const shipment = await parcel(order);
+  await admit(long, second);
+  expect(await release(order, key)).toMatchObject(answer(1, true));
+  await env.owner.query(`INSERT INTO public.subscription_dunning_cases(subscription_id,cycle_id,client_id,idempotency_key)
+    SELECT s.id,g.cycle_id,s.client_id,$2 FROM public.subscription_purchase_groups g
+    JOIN public.subscriptions s ON s.id=g.subscription_id WHERE s.id=$1`, [long, randomUUID()]);
+  await arrive(shipment, later(second, 3));
+  const waiting = await cases(order);
+  expect(waiting.filter(row => row.subscription_id === long)).toMatchObject([{ state: "manual_review", manual_review_reason: "open_dunning" }]);
+  const due = await dates(order);
+  expect(await release(order, key)).toMatchObject(answer(1, true));
+  expect(await cases(order)).toEqual(waiting);
+  expect(await dates(order)).toEqual(due);
+});
+
+it("keeps an undelivered replacement protected from an old release and from a new one", async () => {
+  const { order, short, long, first, second } = await activate(await paidGroupOrder(env));
+  const key = randomUUID();
+  await admit(short, first);
+  expect(await release(order, key)).toMatchObject(answer(1, false));
+  const original = await parcel(order);
+  await parcel(order, original);
+  await arrive(original, later(second, 1));
+  expect(await admit(long, second)).toMatchObject({ allowed: false, state: "protected" });
+  const waiting = await cases(order), delivered = await deliveries(order);
+  expect(await release(order, key)).toMatchObject(answer(1, true));
+  expect(await release(order, randomUUID())).toMatchObject(refusal("parcel_undelivered"));
+  expect(await cases(order)).toEqual(waiting);
+  expect(await dates(order)).toEqual([first, second]);
+  expect(await deliveries(order)).toEqual(delivered);
+});
+
+it("binds a key to its first success on one order, whoever repeats it", async () => {
+  const [one, other] = [await activate(await paidGroupOrder(env)), await activate(await paidGroupOrder(env))];
+  const key = randomUUID();
+  // A refusal is not an answer to keep. The same key can still succeed.
+  expect(await release(one.order, key)).toMatchObject(refusal("not_found"));
+  await admit(one.short, one.first);
+  expect(await release(one.order, key)).toMatchObject(answer(1, false));
+  await admit(one.long, one.second);
+  const recorded = await cases(one.order);
+  expect(await release(one.order, key, { note: "another reason" })).toMatchObject(answer(1, true));
+  expect(await release(one.order, key, { operatorRef: randomUUID() })).toMatchObject(answer(1, true));
+  expect(await cases(one.order)).toEqual(recorded);
+  await admit(other.short, other.first);
+  expect(await release(other.order, key)).toMatchObject(answer(1, false));
+  expect(await states(other.order)).toEqual(["released"]);
+});
+
+it("counts only the waits that it ended itself", async () => {
+  for (const earlier of [false, true]) {
+    const { order, short, long, first, second } = await activate(await paidGroupOrder(env));
+    if (earlier) { await admit(short, first); expect(await release(order, randomUUID())).toMatchObject(answer(1, false)); }
+    await admit(long, second);
+    // Another connection ends the wait after this command read it.
+    const pool = { connect: async () => {
+      const db = await env.runtime.connect();
+      return { release: () => db.release(), query: async (sql: string, values?: unknown[]) => {
+        if (sql.includes("alignment_resolve_case")) await env.owner.query("UPDATE public.subscription_delivery_alignment_cases SET state='released' WHERE id=$1", [values![0]]);
+        return db.query(sql, values);
+      } };
+    } } as unknown as typeof env.runtime;
+    const key = randomUUID();
+    expect(await release(order, key, { pool })).toMatchObject(earlier ? answer(0, true) : refusal("not_found"));
+    if (earlier) expect(await release(order, key)).toMatchObject(answer(0, true));
+  }
 });
 
 it("reconciles an arrival recorded before activation repair without requiring another webhook", async () => {
