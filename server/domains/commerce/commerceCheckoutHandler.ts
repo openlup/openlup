@@ -36,6 +36,7 @@ import {
   type CheckoutCompensationPort,
   type OrchestratedCheckoutResult,
 } from "./commerceCheckoutOrchestration.js";
+import { trustedClientAddress } from "../../_lib/rate-limit/clientAddress.js";
 import { providerPayerFromRequest } from "./commerceCheckoutProviderPayment.js";
 import {
   previewCheckoutDiagnosticsEnabled,
@@ -111,6 +112,7 @@ function readCheckoutCustomerDefaultsOrRespond(input: {
 }
 const createHandler = bindHandler<CommerceCheckoutHandlerDeps, ConfiguratorIntent, ConfiguratorIntentPersistenceResponse, ReturnType<typeof checkoutRequestSchema.parse>, CreateQuoteResponse, CommerceCustomerDefaultsSnapshot, OrchestratedCheckoutResult, CheckoutResponse, ResolvedSavedPaymentMethod["providerAliasType"], SavedPaymentMethodRecurringModel>({
   responder: { sendBffError, sendBffSuccess, sendMethodNotAllowed }, mintPaymentContinuationOnFreshAction, mintCheckoutRefusalContinuation, createCheckoutTimingLogger, previewCheckoutDiagnosticsEnabled,
+  resolveClientIp: trustedClientAddress,
   admitCheckoutRequest, persistCheckoutIdentityOrRespond, resolveSavedPaymentMethodForCheckout: resolveSavedTpayPaymentMethodForCheckout, respondToSavedPaymentMethodRejection,
   readCheckoutCustomerDefaultsOrRespond, resolveCheckoutQuoteOrContinuation, resolveResumeOpenOrderResponse, orchestratePaidOrder, buildCheckoutSuccessResponse, respondToCheckoutFailure,
 });

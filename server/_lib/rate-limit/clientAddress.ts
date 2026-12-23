@@ -17,3 +17,9 @@ export function rateLimitClientAddress(req: HttpRequest, env = readProcessEnviro
   }
   return resolveClientAddress(req, { trustedProxyHops, env });
 }
+
+/** The same trusted address as evidence for a provider or a record: `null` when it is unknown. */
+export function trustedClientAddress(req: HttpRequest): string | null {
+  const address = rateLimitClientAddress(req);
+  return address === "unknown" ? null : address;
+}

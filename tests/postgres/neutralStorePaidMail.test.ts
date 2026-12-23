@@ -22,6 +22,7 @@ import { createPaidMailArtifacts, paidMailKey } from '../../examples/neutral-sto
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
 import { assertRenewalConfig } from '../../examples/neutral-store/shared/renewal-config.ts';
 import type { StoreConfig } from '../../examples/neutral-store/shared/config.ts';
+import { routes } from '../../examples/neutral-store/shared/routes.ts';
 import type { PaidMailArtifactV1 } from '../../examples/neutral-store/host/paid-mail-artifact.ts';
 import { createPostgresOutboxStore } from '@openlup/outbox/postgres';
 import type { OwnedTestEmail } from '../../examples/neutral-store/host/email-delivery.ts';
@@ -135,6 +136,9 @@ it.each([
     expect(artifact).toMatchObject({ kind: 'order_paid', recipient: f.email, recipientReference: `client:${f.clientId}`,
       orderId: `order_${f.orderId}`, locale: 'pl', subject: owned.renewal.notices.copy.pl.paid.subject });
     expect(artifact.body).toContain('Frozen item');
+    // The account page carries no token, and the order number stays out of the link.
+    const account = artifact.body.split('\n').find(line => line.startsWith('Twoje konto:'))!;
+    expect(account.slice(account.indexOf('http'))).toBe('http://127.0.0.1:4319' + routes.account.pl);
     const copy = owned.renewal.notices.copy.pl.paid;
     expect(artifact.body.split('\n')).toEqual(expect.arrayContaining([
       `${copy.subtotal}: ${subtotal}`, `${copy.discount}: −${discount}`, `${copy.total}: ${total}`,
@@ -334,6 +338,22 @@ it.each([
     expect((await owner.query(`SELECT attempts,status FROM public.outbox_events
       WHERE aggregate_id=$1 AND event_type='commerce.order.paid.email'`, [orderId])).rows)
       .toEqual([{ attempts: 0, status: 'pending' }]);
+  });
+});
+
+it('renewal --port names the account page of that port in the first receipt', async () => {
+  await fixture('paid');
+  const target = new URL(runtimeUrl);
+  target.protocol = 'postgresql:';
+  target.password = '';
+  await local(async directory => {
+    await promisify(execFile)(process.execPath, [
+      fileURLToPath(new URL('../../examples/neutral-store/lifecycle.mjs', import.meta.url)),
+      'renewal', '--configuration', config().id, '--port', '4987', '--database-url', target.href,
+    ], { cwd: directory, env: { PGPASSWORD: 'synthetic-conformance' } });
+    const mailbox = join(directory, '.context/captured-messages'), [file] = await readdir(mailbox);
+    const { record } = JSON.parse(await readFile(join(mailbox, file!), 'utf8')) as { record: PaidMailArtifactV1 };
+    expect(record.body).toContain(`: http://127.0.0.1:4987${routes.account[record.locale as keyof typeof routes.account]}\n`);
   });
 });
 

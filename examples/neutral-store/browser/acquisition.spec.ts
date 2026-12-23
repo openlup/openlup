@@ -273,9 +273,8 @@ test('edits a first product draft without exposing it for sale', async ({ page, 
     await portalOperator(page, locale, 'distributor');
     expect(await call(page, operation, prepare)).toMatchObject({ ok: false, code: 'operator_required' });
     expect(await call(page, 'operator.catalogPublication', publish)).toMatchObject({ ok: false, code: 'operator_required' });
-    await panel.getByRole('button', { name: /Reopen last draft|Otwórz ostatni szkic/u }).click();
-    await expect(panel).toContainText('operator_required');
-    await expect(panel.locator('[name=grams]')).toHaveCount(0);
+    await expect(page.getByTestId('operator-otp-auth')).toBeVisible();
+    await expect(panel).toHaveCount(0);
     await reopened.getByRole('button', { name: copy[alternate].catalogDraftAbandon, exact: true }).click();
     await expect(reopened).toContainText(/Draft abandoned|Szkic porzucony/u);
     expect((await call(other, operation, { action: 'get', draftId })).value.record)
@@ -350,21 +349,21 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     expect(lostKey).toBeTruthy();
     expect(receipt).toMatchObject({ ok: true, value: { outcome: 'found', receipt: { actorId, commandKey: lostKey,
       productId, head: { revision: 1 }, changes: [{ variantId, sku, state: 'draft' }] } } });
-    await expect(panel).toContainText(/Request a fresh stock sync|Odśwież stan magazynowy/u);
+    await expect(panel).toContainText(/Record how many units you can sell|Zapisz liczbę sztuk do sprzedaży/u);
     expect(await quote()).toMatchObject({ ok: false, code: 'unknown_sku' });
 
     const observed = await syncStock(7);
     await button(first, open).click();
     await button(first, inspect).click();
     await expect(first).toContainText(observed);
-    await first.getByRole('spinbutton').fill(String(price));
+    await first.locator('[name=unitPriceMinor]').fill(String(price));
     await expect(button(first, activate)).toHaveCount(0);
     await button(first, /Preview initial price|Sprawdź pierwszą cenę/u).click();
     await expect(first).toContainText(config.market.currency + ' · ' + price);
     expect(await quote()).toMatchObject({ ok: false, code: 'unknown_sku' });
     await syncStock(0);
     await button(first, /Confirm initial price|Zatwierdź pierwszą cenę/u).click();
-    await expect(first).toContainText(/Request a fresh stock sync|Odśwież stan magazynowy/u);
+    await expect(first).toContainText(/Record how many units you can sell|Zapisz liczbę sztuk do sprzedaży/u);
     await expect(first).toContainText(config.market.currency + ' · ' + price);
     await expect(button(first, activate)).toHaveCount(0);
     expect(await quote()).toMatchObject({ ok: false, code: 'unknown_sku' });
@@ -543,11 +542,15 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     expect(samePreview.expectedHead.revision).toBe(2);
     expect((await call(page, operation, samePreview)).ok).toBe(false);
     expect(await current()).toMatchObject({ ok: true, value: { head: publishedSize.head } });
-    await expect(panel.getByRole('spinbutton')).toBeVisible();
+    await expect(panel.locator('[name=unitPriceMinor]')).toBeVisible();
     expect((await quote()).ok).toBe(true);
     expect((await quote(large)).ok).toBe(false);
-    await syncStock(7, large);
-    await panel.getByRole('spinbutton').fill(String(amount));
+    // The operator records the first units of this size on the page, as a store without a warehouse does.
+    await expect(panel).toContainText(/record a new count after each parcel handover|po każdym przekazaniu paczek/u);
+    await panel.locator('[name=quantity]').fill('7');
+    await button(panel, /Record stock|Zapisz stan/u).click();
+    await expect(panel.locator('[name=quantity]')).toHaveCount(0);
+    await panel.locator('[name=unitPriceMinor]').fill(String(amount));
     await button(panel, /Preview initial price|Sprawdź pierwszą cenę/u).click();
     await button(panel, /Confirm initial price|Zatwierdź pierwszą cenę/u).click();
     await button(panel, activate).click();
@@ -2036,7 +2039,11 @@ for (const locale of market.locales) for (const kind of ['subscription.renewal_u
       } else {
         const dialog = await open(page, f, locale, copy[locale].reschedule);
         const target = new Date(Date.now() + 40 * 86400000).toISOString().slice(0, 10);
-        await dialog.getByLabel(copy[locale].careNext).fill(target);
+        const date = dialog.getByLabel(copy[locale].careNext);
+        const min = await date.getAttribute('min') ?? '', max = await date.getAttribute('max') ?? '';
+        expect(min < target && target < max).toBe(true);
+        await expect(dialog).toContainText(`Wybierz datę od ${min} do ${max}.`);
+        await date.fill(target);
         await confirm(dialog, copy[locale].reschedule);
         expect((await state(f)).next_cycle_at.toISOString().slice(0, 10)).toBe(target);
       }
@@ -3717,7 +3724,7 @@ for (const locale of market.locales) {
       'stock',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM public.fulfillment_inventory_reservations r WHERE purchase_order_id=$1),
       'subscriptions',(SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM public.subscriptions s JOIN public.subscription_activations a ON a.subscription_id=s.id WHERE a.order_id=$1)) AS value`, [f.orderRef])).rows[0].value;
     const before = await effects(); await context.clearCookies(); await portalOperator(page, locale);
-    const forms = page.locator('#returns form'); await accessible(page.locator('#returns'));
+    const forms = page.locator('#returns form'); await expect(forms.first()).toBeVisible(); await accessible(page.locator('#returns'));
     await forms.first().locator('[name=returnRef]').fill(refs[0]!.toUpperCase());
     await forms.first().getByRole('button', { name: copy[locale].approveReturn, exact: true }).click();
     await expect(forms.first().locator('.action-result')).toContainText('approved');

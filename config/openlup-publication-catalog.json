@@ -2470,6 +2470,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/installation/operator-roster.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/installation/quote-seed.ts",
       "class": "public-output"
     },
@@ -19190,6 +19194,14 @@
       "class": "public-output"
     },
     {
+      "path": "server/adapters/supabase/postgrestFilter.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "server/adapters/supabase/postgrestFilter.ts",
+      "class": "public-output"
+    },
+    {
       "path": "server/adapters/supabase/pricingResolver.test.ts",
       "class": "public-output"
     },
@@ -31215,6 +31227,10 @@
     },
     {
       "path": "supabase/migrations/20261219220000_revoke_default_browser_select.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/migrations/20261219231825_require_captured_amount.sql",
       "class": "public-output"
     },
     {

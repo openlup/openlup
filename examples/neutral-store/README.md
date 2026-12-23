@@ -387,7 +387,11 @@ Cookies are host-only, HttpOnly, SameSite=Lax, scoped to `/api/actions`, and Sec
 exactly for a configured HTTPS origin. The local mailbox is a demonstration
 transport, not proof of access to a real mailbox.
 
-Open `/admin` with an operator account. The sign-in form requires operator OTP.
+Create the first operator once with `./lifecycle operator <e-mail>`. It adds the
+administrator and the roster entries that notes, holds and support reads need.
+Open `/admin`, request a code for that address and read it with
+`./lifecycle sign-in-code <e-mail>`. The same command shows a customer's sign-in token.
+The sign-in form requires operator OTP; a mail mode without codes shows the token form.
 A customer session cannot open the workspace. Retry a failed workspace read
 before signing in again. In Dunning, check the attempt and next eligible time.
 A missing time needs review. A queued retry still awaits a result.
@@ -505,13 +509,11 @@ After Activation, `catalogue:apply` verifies live prices. Use `npm run catalogue
 
 ### Read the private demonstration mailbox
 
-In capture mode, use a private terminal in the same Compose project to find the newest
-operator sign-in message for the invited administrator.
+In capture mode, use a private terminal in the starter directory to read the newest
+valid code or token for the invited administrator.
 
 ```sh
-PROJECT=$( (cd .context && cat compose-project) 2>/dev/null) && [ -n "$PROJECT" ] ||
-  { printf '%s\n' 'Run ./lifecycle up first.' >&2; exit 1; }
-docker compose --project-name "$PROJECT" exec -T --user node --workdir /application/.context application cat captured-messages/identity.jsonl
+./lifecycle sign-in-code operator@example.test
 ```
 
 Enter only the matching token at the hidden prompt.
@@ -1129,7 +1131,7 @@ read. Omit `includeRecovery` to keep the ordinary work list.
 
 The Compose renewal invocation mounts the package’s paid-order email
 handler through [the paid-mail host](host/paid-mail.ts). With the recorded project and selected configuration, run
-`docker compose --project-name "$PROJECT" exec -T application ./lifecycle renewal --configuration "$CONFIGURATION"`.
+`docker compose --project-name "$(cat .context/compose-project)" exec -T application ./lifecycle renewal --configuration "$CONFIGURATION"`.
 The pass handles `commerce.order.paid.email` and selected
 [post-purchase notices](host/post-purchase-mail.ts).
 The Core vocabulary includes the sibling `commerce.settlement.settled` fact.
