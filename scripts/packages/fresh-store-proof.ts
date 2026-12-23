@@ -49,13 +49,15 @@ async function proveHost(application: string, environment: NodeJS.ProcessEnv): P
     assert(origin, "The host stopped before it listened");
     const response = await fetch(`${origin}/api/config`, { signal: AbortSignal.timeout(10_000) });
     assert.equal(response.status, 200);
-    assert.match(await response.text(), /Harbor Goods/u);
+    const { config } = await response.json() as { config: { brand: { name: string } } };
+    assert.equal(config.brand.name, "Harbor Goods");
   } finally { host.kill("SIGTERM"); }
   assert.equal(await closed, 0, "The host must stop cleanly");
 }
 
 export async function proveFreshStore(application: string, catalogues: Catalogues): Promise<void> {
-  const environment = isolatedConsumerEnv();
+  // A starter variable from the caller's shell, such as the database credential flag, must not change the created store.
+  const environment = Object.fromEntries(Object.entries(isolatedConsumerEnv()).filter(([name]) => !name.startsWith("OPENLUP_STARTER_")));
   const run = (command: string, args: string[]) => {
     const child = spawnSync(command, args, { cwd: application, env: environment,
       encoding: "utf8", timeout: 300_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "inherit"] });
