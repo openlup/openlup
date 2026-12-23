@@ -214,15 +214,22 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
       ['Error', 'page.reload: net::ERR_ABORTED; maybe frame was detached?', 'page.reload: net::ERR_ABORTED'],
       ['Error', `page.goto: net::ERR_CONNECTION_REFUSED at ${privateDetail}`, 'page.goto: net::ERR_CONNECTION_REFUSED'],
       ['Error', 'page.reload: Protocol error (Page.reload): Not attached to an active page', 'page.reload: Protocol error (Page.reload): Not attached to an active page'],
-      ['TimeoutError', 'locator.click: Timeout 30000ms exceeded.', 'locator.click: Timeout 30000ms exceeded'],
-      ['TimeoutError', 'page.waitForEvent: Timeout 10000ms exceeded while waiting for event "console"', 'page.waitForEvent: Timeout 10000ms exceeded'],
+      ['TimeoutError', 'locator.click: Timeout 30000ms exceeded.', 'locator.click: Timeout exceeded'],
+      ['TimeoutError', 'page.waitForEvent: Timeout 10000ms exceeded while waiting for event "console"', 'page.waitForEvent: Timeout exceeded'],
       ['Error', 'page.goto: net::ERR_EXAMPLE_VALUE', `page.goto. ${withheld}`],
       ['Error', 'page.goto: net::ERR_ABORTED_EXAMPLE', `page.goto. ${withheld}`],
+      ['Error', 'page.goto: Timeout 4815ms exceeded_example', `page.goto. ${withheld}`],
+      ['Error', 'test timed out after 4815ms', withheld],
       ['Error', 'starter_example_value', withheld],
+      ['Error', 'node:assert/strict', withheld],
+      ['Error', 'import assert from', withheld],
+      ['Error', 'SIGTERM', withheld],
+      ['Error', 'expect(locator).toBeVisible() failed\nReceived: example', 'expect.toBeVisible failed'],
       ['TypeError', privateDetail, `TypeError. ${withheld}`],
       ['ExampleValue', 'example value', withheld],
       ['Error', 'example\nReceived: browser/dev-loop.proof.ts:4815:2\n    at browser/dev-loop.proof.ts:4815:2', withheld],
       ['TypeError', 'example\nReceived: SPEC_URL:4815:2\n    at SPEC_URL:4815:2', `TypeError. ${withheld}`],
+      ['TypeError', 'example\n    at SPEC_URL:3:2\n    at check (SPEC_URL:4:2)', `TypeError. ${withheld}`],
     ] as const;
     try {
       await mkdir(join(directory, 'owned'));
@@ -236,9 +243,9 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
         import { env } from 'node:process';
         const { privateDetail, others } = JSON.parse(env.PREVIEW_FAILURES);
         assert(!process.stdout.isTTY && !process.stderr.isTTY);
-        console.error(${JSON.stringify(directory)});
-        test(${JSON.stringify(title)}, () => assert.fail(${JSON.stringify(messages[0])}));
-        test(${JSON.stringify(title)}, () => assert.fail(${JSON.stringify(messages[1])} + '\\nExpected: 1\\nReceived: ' + privateDetail + '\\n' + process.cwd()));
+        console.error(${JSON.stringify(directory)}, 'SIGTERM');
+        test(${JSON.stringify(title)}, () => ((detail, label) => assert.fail('Timed out: ' + label + detail))('', '${messages[0]!.slice('Timed out: '.length)}', 30_000));
+        test(${JSON.stringify(title)}, () => ((detail, label) => assert.fail(label + detail))('\\nExpected: 1\\nReceived: ' + privateDetail + '\\n' + process.cwd(), '${messages[1]}'));
         for (const [name, message] of others) test('scaffold preview ' + process.cwd(), () => { throw Object.assign(new Error(message.replaceAll('SPEC_URL', import.meta.url)), { name }); });
         test('scaffold preview deadline', { timeout: 50 }, () => new Promise(done => setTimeout(done, 200)));
       `);
@@ -260,12 +267,12 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
         const failure = starterBrowserFailure(error, 'scaffold_fixture_proof', [privateDetail]);
         expect(failure.message).not.toContain(privateDetail);
         expect(failure.message).not.toContain(directory);
-        for (const [index, message] of messages.entries())
-          expect(failure.message).toContain(`Failed test: ${title}\nFailure: ${message}\nAt: browser/dev-loop.proof.ts, line ${index + 8}\n`);
-        for (const [, , message] of others)
-          expect(failure.message).toContain(`Failed test: browser/dev-loop.proof.ts\nFailure: ${message}\nAt: browser/dev-loop.proof.ts, line 10\n`);
-        expect(failure.message).toContain('Failure: test timed out after 50ms\nAt: browser/dev-loop.proof.ts, the test at line 11\n');
-        expect(failure.message).not.toMatch(/4815|EXAMPLE|example/iu);
+        const at = 'At: browser/dev-loop.proof.ts,';
+        expect(failure.message.split('\nFailed test: ').slice(1).map(report => report.split('\n').slice(0, 3))).toEqual([
+          ...messages.map((message, index) => [title, `Failure: ${message}`, `${at} line ${index + 8}`]),
+          ...others.map(([, , message]) => ['browser/dev-loop.proof.ts', `Failure: ${message}`, `${at} line 10`]),
+          ['browser/dev-loop.proof.ts', 'Failure: The test reached its time limit', `${at} the test at line 11`],
+        ]);
         throw failure;
       })).rejects.toThrow(/^starter_scaffold_live_preview\nObserved: Node test exited with 1\./u);
       expect(run).toHaveBeenCalledTimes(2);
