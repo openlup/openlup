@@ -3,6 +3,9 @@
 Save a subscription cycle in PostgreSQL, process its paid event, and read back
 the processed row and an application receipt.
 
+This page builds no store. To build one, do not assemble it from the packages:
+run `npx @openlup/platform create my-store`.
+
 ## Prerequisites
 
 Use Node.js 24, npm 11.19.0, Bash, and an empty directory. Supply a reachable,
