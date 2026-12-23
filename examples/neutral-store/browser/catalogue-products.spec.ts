@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
-import { expect, test, type APIRequestContext, type Page, type Response } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page, type Request, type Response } from '@playwright/test';
 import pg from 'pg';
 import { buildCatalogReleaseDraftV3, canonicalCatalogDraftJson, catalogInternalGtin, createCatalogProductTypeRegistry,
   createPostgresCatalogDraftStoreV4, createPostgresCatalogPublicationCommands, installCatalogDefinitions,
@@ -293,6 +293,19 @@ test.beforeAll(async ({ request, baseURL }, info) => {
 });
 test.afterAll(async () => { await closeFixture?.(); });
 
+/**
+ * Opens the next document and reads the answer to its own first such request. A wait that starts before the navigation
+ * also takes a late answer to the previous document, whose body is gone by then.
+ */
+async function firstAnswer(page: Page, navigate: () => Promise<unknown>, asks: (request: Request) => boolean) {
+  const asked = page.waitForEvent('framenavigated', frame => frame === page.mainFrame()).then(() => page.waitForRequest(asks));
+  const [request] = await Promise.all([asked, navigate()]);
+  const response = await request.response();
+  assert.ok(response, 'The request of the new document got no answer');
+  return response.json();
+}
+
+const asksQuote = (request: Request) => request.url().endsWith('/api/actions/offer.validate');
 const step = (label: string) => `starter_catalogue_step_${label}`;
 function labelled(label: string, check: () => void) {
   try { check(); } catch (error) { throw new Error(step(label), { cause: error }); }
@@ -334,12 +347,8 @@ for (const width of [320, 1280]) {
     await expect(page.getByRole('spinbutton'), step('product_quantity')).toHaveValue(String(item.minQuantity));
     await page.locator('.product-detail button').click();
     // A fresh cart document reads the saved selection and requests its native quote.
-    const [quoted] = await Promise.all([
-      page.waitForResponse(response => response.url().endsWith('/api/actions/offer.validate')
-        && response.request().postDataJSON()?.cart?.lines?.[0]?.sku === wanted.sku),
-      page.goto(base + routes.cart[locale]),
-    ]);
-    const quote = await quoted.json();
+    const asksForSku = (request: Request) => asksQuote(request) && request.postDataJSON()?.cart?.lines?.[0]?.sku === wanted.sku;
+    const quote = await firstAnswer(page, () => page.goto(base + routes.cart[locale]), asksForSku);
     const variant = wanted.title + ' · ' + wanted.sku;
     await expect(cartVariant(page, variant), step('cart_heading')).toBeVisible();
     await expect(page.getByRole('spinbutton'), step('cart_quantity')).toHaveValue(String(item.minQuantity));
@@ -347,11 +356,9 @@ for (const width of [320, 1280]) {
     const summary = owned ? page.locator('.summary') : page.getByRole('complementary', { name: copy[locale].boxSummary });
     await expect(summary, step('cart_summary')).toContainText(owned
       ? new Intl.NumberFormat(locale, { style: 'currency', currency }).format(quote.value.totalMinor / 100) : money);
-    const builderQuote = page.waitForResponse(response => response.url().endsWith('/api/actions/offer.validate')
-      && response.request().postDataJSON()?.cart?.lines?.[0]?.sku === wanted.sku);
-    await page.goto(base + routes.builder[locale]);
+    const builderQuote = await firstAnswer(page, () => page.goto(base + routes.builder[locale]), asksForSku);
     await expect(page.locator(`input[name="${wanted.sku}"]`)).toHaveValue(String(item.minQuantity));
-    assertQuote(await (await builderQuote).json(), wanted);
+    assertQuote(builderQuote, wanted);
     await expect(page.locator('main')).toContainText(variant);
     await page.locator('select[name="mode"]').selectOption('subscription');
     await expect(summary).toHaveCount(0);
@@ -528,9 +535,8 @@ test(prefix + 'published one_time purchase, admin reprice with buyer reconfirmat
     // 2. Buyer B opens checkout at P1 (and verifies cold reload of /checkout with a published SKU) before admin reprices.
     const quoteBInitial = await openPublishedCheckout(buyerB, 'buyer-b-m1@example.test');
     expect(quoteBInitial.expectedTotal.amountMinor).toBe(t1);
-    const reloadedReview = owned ? null : buyerB.waitForResponse(isCheckoutReview);
-    await buyerB.reload();
-    if (reloadedReview) expect((await (await reloadedReview).json()).ok).toBe(true);
+    if (owned) await buyerB.reload();
+    else expect((await firstAnswer(buyerB, () => buyerB.reload(), asksQuote)).ok).toBe(true);
     expect((await reviewDetails(buyerB, 'buyer-b-m1@example.test')).expectedTotal.amountMinor).toBe(t1);
     await expectSummaryTotal(buyerB, t1);
     const consentB = buyerB.locator('input[name="termsAccepted"]');

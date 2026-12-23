@@ -102,6 +102,38 @@ describe("evaluateStorefrontPublishGate", () => {
     expect(report.flows).toHaveLength(2);
   });
 
+  describe("a store that sells only subscriptions", () => {
+    // Its usable quote always asks for recurring consent, so the controls of the one-time scenarios negate that state.
+    const oneTime = allAdmittedVerdicts();
+    const subscription = oneTime.map(verdict => verdict.control.negates === "quote_ready"
+      ? { ...verdict, control: { ...verdict.control, negates: "consent_required" } } : verdict);
+    const gate = (verdicts: readonly StorefrontVerdict[], purchaseModes?: readonly string[]) =>
+      evaluateStorefrontPublishGate({ verdicts, expectedBuild, configuration: "supplements", ...(purchaseModes ? { purchaseModes } : {}) });
+
+    it("is admitted on its own form of the control and refused on the one-time form", () => {
+      expect(subscription).not.toEqual(oneTime);
+      expect(gate(subscription, ["subscription"]).findings).toEqual([]);
+      expect(gate(oneTime, ["subscription"]).ok).toBe(false);
+    });
+
+    it.each([{}, { purchaseModes: [] }, { purchaseModes: ["one_time"] }, { purchaseModes: ["one_time", "subscription"] }, { purchaseModes: ["subscription", "future_mode"] }])(
+      "does not lend its form to any other store: %j", ({ purchaseModes }: { purchaseModes?: readonly string[] }) => {
+        const refused = gate(subscription, purchaseModes);
+        expect(refused.ok).toBe(false);
+        for (const finding of refused.findings) expect(finding.cause).toContain("negating quote_ready");
+        expect(gate(oneTime, purchaseModes).ok).toBe(true);
+      });
+
+    it("is judged by its own configuration in the general verification", () => {
+      const controls = (purchaseModes: Record<string, readonly string[]>) => describeStorefrontVerification({
+        configurations: ["supplements"], purchaseModes, build: expectedBuild, judgedVerdicts: subscription,
+      }).flows.flatMap(flow => flow.proven.findings).filter(finding => finding.cause.includes("negating quote_ready"));
+      expect(controls({ supplements: ["subscription"] })).toEqual([]);
+      expect(controls({ other: ["subscription"] }).length).toBeGreaterThan(0);
+      expect(controls({ supplements: ["one_time", "subscription"] }).length).toBeGreaterThan(0);
+    });
+  });
+
   it("refuses claimed build source, untrusted store observer, custom adapter, mismatched digest, and missing scenario", () => {
     const base = allAdmittedVerdicts();
 
