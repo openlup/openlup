@@ -89,11 +89,11 @@ export function buildRoscaDisclosure(input: {
   const terms = phased ? (pl
     ? `Dziś płacisz ${money(quote.totalMinor)}. Drugie obciążenie po ${cadenceDays} dniach od płatności wyniesie ${charge(schedule.nextTotalMinor, schedule.nextShippingMinor)}. `
       + `Trzecie po kolejnych ${cadenceDays} dniach wyniesie ${charge(schedule.regularTotalMinor, schedule.regularShippingMinor)}. `
-      + `Następnie ta kwota będzie pobierana co ${schedule.regularCadenceDays} dni do anulowania. Kwoty uwzględniają podatek. `
+      + `Następnie ta kwota będzie pobierana co ${schedule.regularCadenceDays} dni do anulowania. Kwoty uwzględniają ewentualny podatek. `
       + `Opóźniona dostawa może przesunąć termin na później. Anuluj online przed kolejnym obciążeniem na stronie ${cancelPath}.`
     : `You pay ${money(quote.totalMinor)} today. The second charge ${cadenceDays} days after payment is ${charge(schedule.nextTotalMinor, schedule.nextShippingMinor)}. `
       + `The third charge after another ${cadenceDays} days is ${charge(schedule.regularTotalMinor, schedule.regularShippingMinor)}. `
-      + `You authorize this regular amount every ${schedule.regularCadenceDays} days thereafter until canceled. Prices include tax. `
+      + `You authorize this regular amount every ${schedule.regularCadenceDays} days thereafter until canceled. Prices include any tax. `
       + `A late delivery may delay the next charge. Cancel online before your next charge at ${cancelPath}.`)
     : pl
     ? (pricingMode === 'net_fixed'
@@ -103,7 +103,7 @@ export function buildRoscaDisclosure(input: {
         + `(dzisiejsza kwota łącznie z podatkiem ${money(taxMinor)}: ${money(quote.totalMinor)}). `
         + `Możesz anulować online jednym kliknięciem w dowolnym momencie przed kolejnym obciążeniem na stronie ${cancelPath}.`
       : `Warunki płatności cyklicznej: subskrypcja odnawia się automatycznie co ${cadenceDays} dni od płatności do anulowania. `
-        + `Kwota odnowienia: ${charge(recurring, shippingMinor)} z podatkiem. Opóźniona dostawa może przesunąć termin na później. `
+        + `Kwota odnowienia: ${charge(recurring, shippingMinor)} z ewentualnym podatkiem. Opóźniona dostawa może przesunąć termin na później. `
         + `Możesz anulować online jednym kliknięciem w dowolnym momencie przed kolejnym obciążeniem na stronie ${cancelPath}.`)
     : (pricingMode === 'net_fixed'
       ? `Automatic renewal terms: your subscription renews automatically every ${cadenceDays} days until canceled. `
@@ -113,7 +113,7 @@ export function buildRoscaDisclosure(input: {
         + `You authorize recurring off-session card charges on your agreed terms until you cancel. `
         + `Cancel online in 1 click anytime before your next charge at ${cancelPath}.`
       : `Automatic renewal terms: your subscription renews automatically every ${cadenceDays} days from payment until canceled. `
-        + `Recurring total: ${charge(recurring, shippingMinor)} including tax. A late delivery may delay the next charge. `
+        + `Recurring total: ${charge(recurring, shippingMinor)} including any tax. A late delivery may delay the next charge. `
         + `You authorize recurring charges until you cancel online anytime before your next charge at ${cancelPath}.`);
 
   const items = quote.purchaseSelection?.lines;
@@ -127,7 +127,7 @@ export function buildRoscaDisclosure(input: {
   const groupTax = pricingMode === 'net_fixed'
     ? (pl ? `Dzisiejsza kwota zawiera podatek ${money(taxMinor)}. Do podanych kwot netto doliczymy podatek przy każdym odnowieniu zgodnie z adresem dostawy.`
       : `Today's payment includes ${money(taxMinor)} tax. We add applicable tax at each renewal to the listed net amounts based on the delivery address.`)
-    : (pl ? 'Kwoty zawierają podatek.' : 'Prices include tax.');
+    : (pl ? 'Kwoty zawierają ewentualny podatek.' : 'Prices include any tax.');
   const once = summary('one_time');
   const billingTerms = independent ? (pl
     ? `Dziś płacisz łącznie ${charge(quote.totalMinor, quote.shippingMinor)}. Wszystkie produkty wyślemy razem.${once ? ' Tylko dziś kupujesz ' + once + '.' : ''} `

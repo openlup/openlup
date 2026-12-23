@@ -1175,9 +1175,9 @@ async function settingsParity() {
     const { exit, output } = await run(json ? [...args, "--json"] : args);
     liveBytes.push([exit, output]);
   }
-  // Current package output includes the winback policy's optional exclusion list, refusal details, pricing.mixedTaxRates, updated cap reasons, catalog.optionalGtin search terms, market.minimumProductPayableMinor, subscriptions.renewalTaxDeferralCapHours, identity.operatorInvitationTtlSeconds, and the operator refund reason.
+  // Current package output includes the winback policy's optional exclusion list, refusal details, pricing.mixedTaxRates, updated cap reasons, catalog.optionalGtin search terms, market.minimumProductPayableMinor, subscriptions.renewalTaxDeferralCapHours, identity.operatorInvitationTtlSeconds, the operator refund reason, and the place of the introductory phase in the starter.
   expect(createHash("sha256").update(JSON.stringify(liveBytes)).digest("hex"))
-    .toBe("1d706c83bd78e54419398c4f66e8b577cdb98483b6b4947930e5fdc78ea157a4");
+    .toBe("71067ae65a25eb682dab753355608dbf1cccfd067981fadc83a28ca33a2321df");
   const checkKeys = liveData.entries.filter(({ kind }) => kind === "code" || kind === "installed").map(({ key }) => key);
   const representatives = bound.filter(({ args, fixture }) => fixture !== undefined &&
     (args[0] === "check" || args[1] === key || args[1] === "checkout_recovery_reminders" && args[0] === "show" ||
@@ -1211,6 +1211,10 @@ async function settingsParity() {
           expect(blocks.map(keyOf).filter(Boolean)).toEqual(checkKeys);
           representative = blocks.filter(block => !keyOf(block) || pinnedKeys.has(keyOf(block)!)).join("");
         }
+        // The capture has the earlier sentence about the starter. The digest above pins the current one.
+        const place = "keep subscriptionEditing.sized of the store configuration aligned with the database row that the install seed writes";
+        expect(representative.split(place)).toHaveLength(2);
+        representative = representative.replace(place, "keep owned/subscription-editing.ts aligned with the database row seeded by owned/demo-seed.ts");
       }
       expect([exit, representative], `${mode}: ${args.join(" ")}`).toEqual([expectedExit, expectedOutput]);
       expect(warnings).toEqual([]);

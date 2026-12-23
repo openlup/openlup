@@ -686,7 +686,7 @@ for (const locale of store.market.locales) {
     consent.fire('change');
     form.fire('submit');
     await settle();
-    assert.match(result(form), new RegExp(done, 'u'), page.textContent);
+    assert.match(result(form), new RegExp(pl ? 'Zamówienie zostało zapisane' : 'Your order is saved', 'u'), page.textContent);
     form.fire('input');
     assert.equal(result(form), '');
   });

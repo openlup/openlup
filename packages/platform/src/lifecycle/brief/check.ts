@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { basename, dirname } from "node:path";
 import { z } from "zod";
 import { isInternalGtinRange } from "../../_internal/gtinRange.js";
-import type { StoreBrief, StoreBriefFinding, StoreBriefReport } from "./contracts.js";
+import type { StoreBrief, StoreBriefFinding, StoreBriefImage, StoreBriefReport } from "./contracts.js";
 import { parseCsv } from "./csv.js";
 import { decode, MAX_IMAGE_BYTES, MAX_TEXT_BYTES, readInput, type FileProblem } from "./files.js";
 import { readImageFacts } from "./image.js";
@@ -90,6 +91,7 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
   const failed = new Set<string>();
   /** What is wrong with each image file, by path. Many products can name one image, and it is read once. */
   const images = new Map<string, FileProblem | undefined>();
+  const accepted = new Map<string, StoreBriefImage>();
 
   /** The only way to report a problem. `path` and `place` hold known names and positions only, never text from the input. */
   function add(path: Path, problem: FileProblem, place?: Place) {
@@ -229,7 +231,9 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
     const image = (observed: string, fix: string): FileProblem => ({ code: "brief_image_invalid", observed,
       cause: `An image is a JPEG, PNG, WebP or AVIF file that declares at most ${MAX_IMAGE_SIDE} pixels on a side. SVG is refused because it can hold scripts.`, fix });
     if (!facts) return image("The file is not a readable JPEG, PNG, WebP or AVIF image.", "Export the image as JPEG, PNG, WebP or AVIF");
-    return Math.max(facts.width, facts.height) > MAX_IMAGE_SIDE ? image(`The image declares ${facts.width} by ${facts.height} pixels.`, "Make the image smaller") : undefined;
+    if (Math.max(facts.width, facts.height) > MAX_IMAGE_SIDE) return image(`The image declares ${facts.width} by ${facts.height} pixels.`, "Make the image smaller");
+    accepted.set(name, { sha256: createHash("sha256").update(input.bytes).digest("hex"), bytes: input.bytes.length, format: facts.format });
+    return undefined;
   }
 
   /** Rules between fields. They compare only values that passed their own rule. A refused text still counts as present. */
@@ -327,5 +331,5 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
   if (!result.success) addIssues(briefSchema, result.error, brief);
   await checkTogether(brief);
   if (findings.length > 0 || !result.success) return refused();
-  return { formatVersion: 1, status: "valid", brief: result.data as StoreBrief, findings: [], omittedFindings: 0 };
+  return { formatVersion: 1, status: "valid", brief: result.data as StoreBrief, images: Object.fromEntries(accepted), findings: [], omittedFindings: 0 };
 }

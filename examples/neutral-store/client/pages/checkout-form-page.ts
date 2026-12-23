@@ -194,7 +194,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
       case 'answer': return [lines(shown.lines, false), ...issues];
       case 'storage_refused':
         return [el('div', { class: 'refusal' }, el('strong', {}, context.t('refusal')), el('code', {}, shown.code), el('p', {}, text(shown.text)))];
-      case 'result': return [successView(context, {}, shown.details), ...issues];
+      case 'result': return [successView(context, { success: 'orderSaved' }, shown.details), ...issues];
     }
   }
 
