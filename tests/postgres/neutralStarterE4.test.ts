@@ -630,7 +630,7 @@ it('gives an operator both ways out of a renewal held by an order without a parc
     const { installManualFulfillmentPort } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'installation/install.ts')).href);
     const { default: pg } = await import('pg');
     const url = new URL(container!.connectionString); url.username = 'starter_install';
-    await installManualFulfillmentPort(() => new pg.Client({ connectionString: url.toString() }), { write: (line: string) => lines.push(line) });
+    await installManualFulfillmentPort(configurations.supplements!, () => new pg.Client({ connectionString: url.toString() }), { write: (line: string) => lines.push(line) });
     return JSON.parse(lines.at(-1)!);
   };
   const { rows: [{ mode }] } = await installer.query('SELECT public.subscription_delivery_alignment_get_mode() AS mode');
