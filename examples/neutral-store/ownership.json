@@ -417,6 +417,45 @@
     "host/editor-catalogue.ts": ["owned/catalogue.ts", "owned/catalogue-rules.cjs"],
     "installation/install.ts": ["owned/catalogue.ts", "owned/catalogue-rules.cjs"]
   },
+  "providerSeams": {
+    "host": "host/native-composition.ts",
+    "called": [
+      { "symbol": "createOwnedPaymentRail", "file": "owned/payment-rail.ts", "host": "host/native-composition.ts" },
+      { "symbol": "createQuoteShipping", "file": "owned/quote-shipping.ts", "host": "host/quote-composition.ts" },
+      { "symbol": "createOwnedTaxQuoteAdapter", "file": "owned/tax-adapter.ts", "host": "host/native-composition.ts" },
+      {
+        "symbol": "createOwnedTestEmailTransport",
+        "file": "owned/email-transport.ts",
+        "host": "host/native-composition.ts",
+        "limit": "It sends only in test mode and only to the one approved test recipient."
+      }
+    ],
+    "refused": [
+      {
+        "symbol": "createOwnedFulfillmentRegistry",
+        "file": "owned/fulfillment-adapter.ts",
+        "binding": "fulfillmentAdapters",
+        "code": "starter_fulfillment_provider_unused"
+      },
+      {
+        "symbol": "createOwnedEmailTransport",
+        "file": "owned/email-transport.ts",
+        "binding": "emailTransport",
+        "code": "starter_email_provider_unused",
+        "instead": {
+          "symbol": "createOwnedTestEmailTransport",
+          "file": "owned/email-transport.ts",
+          "note": "It takes a { providerKind, sendTest } sender that you write for the provider, not the recipe's transport. It sends only in test mode and only to the one approved test recipient."
+        }
+      },
+      {
+        "symbol": "createOwnedInvoiceProvider",
+        "file": "owned/invoice-provider.ts",
+        "binding": "invoiceProvider",
+        "code": "starter_invoice_provider_unused"
+      }
+    ]
+  },
   "sourceMappings": {
     "AGENTS.md": "AGENTS.template.md",
     "README.md": "README.template.md"

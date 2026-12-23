@@ -8930,6 +8930,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/lifecycle/recipe-cli/starterSeams.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/lifecycle/recipe-cli/staticIsolation.mjs",
       "class": "public-output"
     },
@@ -12927,6 +12931,10 @@
     },
     {
       "path": "packages/platform/test/lifecycle/recipeCli.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/recipeSeams.test.ts",
       "class": "public-output"
     },
     {

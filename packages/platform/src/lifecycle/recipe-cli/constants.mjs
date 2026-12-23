@@ -74,7 +74,7 @@ export const SCAFFOLD_DOMAINS = Object.freeze({
     supportedCurrenciesPolicy: "host-configured",
     exemplarRef: "shipping/easypost",
     starterSeam: "owned/quote-shipping.ts",
-    starterMountSymbol: "quoteShipping",
+    starterMountSymbol: "createQuoteShipping",
   },
   tax: {
     contractImports: [
@@ -87,7 +87,7 @@ export const SCAFFOLD_DOMAINS = Object.freeze({
     supportedCurrenciesPolicy: "host-configured",
     exemplarRef: "tax/avalara",
     starterSeam: "owned/tax-adapter.ts",
-    starterMountSymbol: "createOwnedTaxAdapter",
+    starterMountSymbol: "createOwnedTaxQuoteAdapter",
   },
   communications: {
     contractImports: [
