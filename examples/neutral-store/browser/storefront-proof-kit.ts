@@ -307,8 +307,31 @@ async function buildShippedProofFromConfigurations(configurations: Record<string
   const id = Object.keys(configurations)[0]!;
   const config = configurations[id]!;
   const locale = config.market.defaultLocale;
-  const firstProduct = config.offer.products.at(0)!;
-  const units = config.offer.minUnits;
+  // The external gate builds these links from the target's configuration, so nothing here may import an owned file.
+  const { admitsLine, contains, MAX_CHECKOUT_LINE_QUANTITY } = await import('../shared/subscription-offer.ts');
+  const { products, minUnits, maxUnits, cadenceDays, defaultCadenceDays } = config.offer;
+  // A remote target's plan is not validated; without a readable one the link keeps the first product and minimum.
+  const offers: unknown = config.subscriptionOffers;
+  const plan = isRecord(offers) && isRecord(offers.classic) && isRecord(offers.classic.days) && isRecord(offers.classic.bySku)
+    ? config.subscriptionOffers.classic : undefined;
+  const cadences = plan ? [...new Set([defaultCadenceDays, ...cadenceDays])].filter(days => contains(plan.checkoutDays ?? plan.days, days)) : [];
+  // Each link opens the first one-product cart that checkout accepts in that mode, at the default cadence if possible.
+  const entry = (mode: 'one_time' | 'subscription') => {
+    const subscription = mode === 'subscription' ? plan : undefined;
+    const least = subscription ? Math.max(minUnits, subscription.checkoutMinimumBaseUnits ?? subscription.minimumBaseUnits) : minUnits;
+    const most = Math.min(maxUnits, MAX_CHECKOUT_LINE_QUANTITY, subscription?.maximumUnits ?? Infinity);
+    for (const cadence of mode === 'one_time' ? [null] : cadences) {
+      for (const { sku, permittedPurchaseModes } of products) {
+        if (!permittedPurchaseModes.includes(mode)) continue;
+        for (let quantity = least; quantity <= most; quantity++) {
+          if (cadence !== null && !admitsLine(subscription!, sku, cadence, quantity)) continue;
+          const path = buildSelectionEntryPath(locale, mode, sku, quantity);
+          return cadence === null || cadence === defaultCadenceDays ? path : `${path}&cadence=${cadence}`;
+        }
+      }
+    }
+    return buildSelectionEntryPath(locale, mode, products[0]!.sku, minUnits);
+  };
   return deepFreeze({
     formatVersion: 1 as const,
     configurations: [id],
@@ -316,8 +339,8 @@ async function buildShippedProofFromConfigurations(configurations: Record<string
     routes: {
       surfaces: { product: routes.catalog[locale], cart: routes.cart[locale], checkout: routes.checkout[locale], account: routes.account[locale] },
       selectionEntry: {
-        one_time: buildSelectionEntryPath(locale, 'one_time', firstProduct.sku, units),
-        subscription: buildSelectionEntryPath(locale, 'subscription', firstProduct.sku, units),
+        one_time: entry('one_time'),
+        subscription: entry('subscription'),
       },
     },
     changedPayloadPolicy: 'refuse_changed',

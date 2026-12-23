@@ -3170,6 +3170,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/changed-store.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/checkout-anchors.test.ts",
       "class": "public-output"
     },
@@ -3242,6 +3246,30 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/fixtures/changed-store/market.config.ts.txt",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/changed-store/quote.config.ts.txt",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/changed-store/store.config.ts.txt",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/changed-store/storefront-proof.json.txt",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/changed-store/subscription-editing.ts.txt",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/changed-store/tax-adapter.ts.txt",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/fixtures/client-unit/README.md",
       "class": "public-output"
     },
@@ -3291,6 +3319,14 @@
     },
     {
       "path": "examples/neutral-store/test/fixtures/client-unit/vite.config.mjs.txt",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/demo-store.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/use-demo-store.ts",
       "class": "public-output"
     },
     {

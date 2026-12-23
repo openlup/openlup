@@ -15,6 +15,7 @@ import { buildCatalogReleaseDraftV3, canonicalCatalogDraftJson, catalogPackManif
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import { demoAcquisitionPromotion } from '../shared/quote-config.ts';
 import { configurations, selectConfiguration } from '../owned/store.config.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { readStarterDiagnostic, starterDiagnosticCode, unusedSeamGuidance } from '../shared/refusals.ts';
 import { assertConfig, storeMode } from '../shared/config.ts';
 import { catalogueConformance } from '../owned/catalogue.ts';
@@ -184,6 +185,11 @@ function installation(identity = { login: 'demo_install', role: 'demo_install', 
         Object.fromEntries(['id','price_list_id','variant_id','mode','min_qty','unit_price_minor','amount_kind','active','valid_from'].map((key,i) => [key, values[i]])));
       if (text.startsWith('SELECT id,price_list_id')) return { rows: [] };
       if (text.startsWith('SELECT id, price_list_id')) return { rows: [prices.get(String(values?.[0]))!] };
+      // A tax-exclusive configuration also installs payment limits and tax coverage.
+      if (text.includes('public.commerce_money_limits_v2_validate(')) {
+        return { rows: text.startsWith('WITH input') ? [{ outcome: null, revision: 1 }] : [] };
+      }
+      if (text.includes('public.tax_coverage_append_v1(')) return { rows: [{ sequenceNo: 1 }] };
       return { rows: text.startsWith('SELECT provenance')
         ? [{ provenance: acquisitionAddresses[0]!.addressReference.provenance, active: true }]
         : text.startsWith('SELECT') ? [identity] : [] };
@@ -358,16 +364,20 @@ for (const config of Object.values(configurations)) {
       assert.equal(seed.products[index]!.description, product.description[config.market.defaultLocale]);
       const sku = seed.skus.find(row => row.sku === product.sku)!;
       assert.equal(sku.product_id, seed.products[index]!.id);
-      const oneTime = seed.prices.find(row => row.variant_id === sku.id && row.mode === 'one_time')!;
-      assert.equal(oneTime.unit_price_minor, product.unitPrice.amountMinor);
-      assert.equal(oneTime.price_list_id, seed.priceLists[0]!.id);
-      assert.equal(seed.prices.filter(row => row.variant_id === sku.id).length, product.permittedPurchaseModes.length);
+      const prices = seed.prices.filter(row => row.variant_id === sku.id);
+      assert.deepEqual(prices.map(row => row.mode).sort(), [...product.permittedPurchaseModes].sort());
+      for (const row of prices) assert.equal(row.price_list_id, seed.priceLists[0]!.id);
+      const oneTime = prices.find(row => row.mode === 'one_time');
+      if (oneTime) assert.equal(oneTime.unit_price_minor, product.unitPrice.amountMinor);
     }
     const changed = structuredClone(config);
-    changed.offer.products[0]!.unitPrice.amountMinor++;
+    for (const product of changed.offer.products) product.unitPrice.amountMinor++;
     const updated = buildDemoSeed(changed);
-    assert.equal(updated.prices[0]!.id, seed.prices[0]!.id);
-    assert.equal(updated.prices[0]!.unit_price_minor, seed.prices[0]!.unit_price_minor + 1);
+    assert.deepEqual(updated.prices.map(row => row.id), seed.prices.map(row => row.id));
+    const configured = new Set(seed.skus.filter(row => config.offer.products.some(product => product.sku === row.sku)).map(row => row.id));
+    for (const [index, row] of seed.prices.entries()) {
+      if (row.mode === 'one_time' && configured.has(row.variant_id)) assert.equal(updated.prices[index]!.unit_price_minor, row.unit_price_minor + 1);
+    }
   });
 
   test(`${config.id}: install composes one transactional idempotent catalogue and address registry seed and closes its connection`, async () => {
@@ -383,7 +393,8 @@ for (const config of Object.values(configurations)) {
     const principalWrite = first.calls.slice(seedCommit).find(call => call.text.startsWith('INSERT INTO public.platform_control_operators'));
     assert.ok(principalWrite);
     for (const { text } of first.calls.slice(1, seedCommit)) {
-      assert.doesNotMatch(text, /\b(?:BEGIN|COMMIT|ROLLBACK|START\s+TRANSACTION|END|SAVEPOINT|RELEASE|ABORT|PREPARE\s+TRANSACTION)\b/i);
+      // The payment limits statement ends a CASE expression, not a transaction.
+      assert.doesNotMatch(text.replace("ELSE 'profile' END AS outcome", ''), /\b(?:BEGIN|COMMIT|ROLLBACK|START\s+TRANSACTION|END|SAVEPOINT|RELEASE|ABORT|PREPARE\s+TRANSACTION)\b/i);
     }
     const protection = first.calls.filter(call => call.values?.[0] === 'inventory_renewal_protection');
     const reminders = first.calls.filter(call => call.values?.[0] === 'checkout_recovery_reminders');
@@ -394,7 +405,8 @@ for (const config of Object.values(configurations)) {
     const inserts = first.calls.slice(0, seedCommit).filter(call => !protection.includes(call) && !reminders.includes(call)
       && !settlement.includes(call) && call.text.startsWith('INSERT INTO public.'));
     const seed = buildDemoSeed(config);
-    assert.equal(inserts.length, seed.products.length + seed.skus.length * 2 + seed.documents.length + seed.settings.length + seed.skus.length + 4);
+    assert.equal(inserts.length, seed.products.length + seed.skus.length * 2 + seed.documents.length + seed.settings.length + seed.skus.length
+      + 3 + Number(config.quote.acquisition.enabled));
     assert.deepEqual(inserts.filter(call => call.text.startsWith('INSERT INTO public.price_entries')).map(call => call.values?.[3]),
       seed.skus.map(() => 'one_time'));
     const locks = first.calls.filter(call => call.text.startsWith('SELECT public.catalog_price_setup_lock_context'));
@@ -531,7 +543,7 @@ for (const [id, retained] of [
 test('physical admission preserves canonical gram bounds, issuer bytes and identifier spelling', () => {
   const largestIssuer = 'a'.repeat(238) + '😀';
   for (const [grams, gtin] of [['1', '95010939'], ['2147483647', '0000000000017']]) {
-    const config = structuredClone(selectConfiguration());
+    const config = structuredClone(selectDemoConfiguration());
     const product = config.offer.products[0]!;
     product.physical.netContent.unscaled = grams!;
     product.physical.primaryUnitIdentifier = { scheme: 'gs1:gtin', issuer: largestIssuer, value: gtin! };
@@ -568,7 +580,7 @@ test('refuses unsupported typed physical inputs before bootstrap, rules access o
     cases.push({ input, code: productCode, subject: input.offer.products[0]!.sku, path: 'offer.products[].physical' });
   }
   for (const value of [0, 1.5, '1', 2_147_483_648, Infinity, NaN]) {
-    const input = config(), product = input.subscriptionEditing.catalogue[1]!;
+    const input = config(), product = input.subscriptionEditing.catalogue.at(-1)!;
     Reflect.set(product, 'physicalSize', value);
     cases.push({ input, code: syntheticCode, subject: product.sku, path: 'subscriptionEditing.catalogue[].physicalSize' });
   }
@@ -718,7 +730,7 @@ test('install uses the native stock writer for every exact editor SKU and seeds 
 });
 
 test('a versioned choice card installs explicit gross prices once, leaving merchant versions and withdrawals alone', async () => {
-  const standard = selectConfiguration();
+  const standard = selectDemoConfiguration();
   const before = structuredClone(standard);
   const config = selectableBoxProfile(standard);
   assert.deepEqual(standard, before);
@@ -744,7 +756,7 @@ test('a versioned choice card installs explicit gross prices once, leaving merch
 });
 
 test('a choice card without native versions still installs the standard policy even with acquisition off and v2', async () => {
-  const config = selectableBoxProfile(selectConfiguration());
+  const config = selectableBoxProfile(selectDemoConfiguration());
   delete config.offer.bundleOffers![0]!.nativeVersions;
   const fixture = installation();
   await applyDemoSeed(config, fixture.binding);
@@ -754,7 +766,7 @@ test('a choice card without native versions still installs the standard policy e
 });
 
 test('a versioned choice card refuses a list with policy history or ambiguous effective lists', async () => {
-  const config = selectableBoxProfile(selectConfiguration());
+  const config = selectableBoxProfile(selectDemoConfiguration());
   for (const [conflict, message] of [
     ['SELECT 1 FROM public.subscription_price_policy_revisions', 'starter_policy_seed_conflict'],
     ['SELECT id, amount_basis FROM public.price_lists', 'starter_price_seed_conflict'],
@@ -781,7 +793,8 @@ test('a subscription-only seed SKU gets an undiscounted base and keeps its purch
   assert.ok(sku);
   assert.deepEqual(sku.values?.slice(7, 9), [false, true]);
   const price = fixture.calls.find(call => call.text.startsWith('INSERT INTO public.price_entries') && call.values?.[2] === sku.values?.[0]);
-  assert.deepEqual(price?.values?.slice(3, 7), ['one_time', 1, product.unitPrice.amountMinor, 'gross']);
+  assert.deepEqual(price?.values?.slice(3, 7), ['one_time', 1, product.unitPrice.amountMinor,
+    config.purchase.taxBasis === 'tax_exclusive' ? 'net' : 'gross']);
 });
 
 test('a changed installed document refuses instead of reusing an incompatible revision', async () => {

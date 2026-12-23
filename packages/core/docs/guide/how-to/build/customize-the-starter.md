@@ -1072,6 +1072,8 @@ Changing displayed amounts cannot change the authoritative package quote or
 settle a payment. A valid selection below the minimum stays in the browser cart
 across reloads and storage updates. It remains ineligible for checkout until
 the minimum is met; saved selection state is not an order quote.
+If your store has a storefront proof file, also raise the quantities in its
+selection links when you raise a minimum; the starter's tests open those links.
 
 Add product images below `public/media/`, update the product's `media` and
 localized `mediaAlt`, and add the file to the owned inventory. Product media
