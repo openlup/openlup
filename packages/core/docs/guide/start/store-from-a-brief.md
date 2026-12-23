@@ -84,7 +84,7 @@ for the operator panel. Add `--json` for a report on stdout.
   carries a digest of the fields that it keeps, and each start compares it.
 - **Providers** in the brief are names. This command connects none of them. It says
   so when a name differs from the four in the example, and the store uses those.
-  To finish a test order in the shop, select "Pay", then "Simulate successful payment".
+  To finish a test order in the shop, select "Complete payment", "Pay" and "Simulate successful payment".
 
 ## Keep the generated files
 

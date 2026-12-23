@@ -96,7 +96,7 @@ export function createSettingsBindings({ db, configuration }: {
       location: offerLocation('offer.subscriptionDiscountBps', 'plans.discountPercent'),
       descriptor: {
         domain: 'pricing',
-        goal: "Set the subscription discount in basis points.",
+        goal: `Set the subscription discount in basis points.${config.soleStore ? ' The brief takes a percent, and only before the first start.' : ''}`,
         schema: z.number().int().min(0).describe(
           "assertConfig first checks whole basis points from 0 through 10000. Startup and the install seed require a rounded subscription unit price of 1 through 2147483647 minor units. A 10000-basis-point discount produces zero.",
         ),
