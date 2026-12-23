@@ -692,6 +692,98 @@ one-dimensional array starting at index 1; every other attribute option refuses.
 A pending unit locks an installed ledger before its first catalog read in that
 transaction and preserves the connection's isolation setting.
 
+## Back up and restore the database
+
+A backup is useful only when the restored database passes the runner's final
+check. That check compares owners and permissions too, so the login that
+restores matters. Rehearse on a separate database before you need it.
+
+`pg_dump` does not record who owns an extension. The migration login must own
+`pg_trgm`, so let that login create it before the restore. A PostgreSQL
+superuser then restores everything else with its recorded owner.
+
+1. Stop the store and its workers. Dump the database, and the roles if you move
+   to another server. Role output contains password hashes, so keep it private.
+
+   ```sh
+   pg_dump -Fc -d "$SOURCE_SUPERUSER_URL" -f store.dump
+   pg_dumpall --roles-only -d "$SOURCE_SUPERUSER_URL" > roles.sql
+   ```
+
+2. On another server, create the roles first with `roles.sql`. Leave out the
+   lines for a superuser that already exists there.
+3. Create an empty database owned by the migration login. Create the extension
+   as the migration login, then restore as a superuser. In the commands below,
+   `store` and `migration_login` are your names, and the two `TARGET` URLs
+   point at the new database.
+
+   ```sh
+   psql -d "$TARGET_SERVER_URL" -c 'CREATE DATABASE store OWNER migration_login'
+   psql -d "$TARGET_MIGRATION_URL" -c 'CREATE EXTENSION pg_trgm WITH SCHEMA public'
+   pg_restore --exit-on-error -d "$TARGET_SUPERUSER_URL" store.dump
+   ```
+
+4. Add what a plain dump leaves out: the database comment, database settings and
+   database grants. The demonstration store refuses to start without its comment:
+
+   ```sql
+   COMMENT ON DATABASE neutral_store IS 'openlup-neutral-store-demo-v1';
+   ```
+
+5. Run `status()`. It must report no pending paths, or only those of a newer
+   package. Then start the store and check a known order before you accept sales.
+
+Use this table to choose the logins:
+
+| Installation | Creates `pg_trgm` | Restores |
+| --- | --- | --- |
+| `legacy` | The login that ran the migrations | The same login, if it is a superuser |
+| `qualified-v2` | `migrationLogin` | `migrationLogin`, which is a superuser, or another superuser |
+| `qualified-admin` | `migrationLogin` | A superuser. `migrationLogin` cannot restore objects of other owners |
+
+In the starter, `starter_install` does both. The other logins cannot reach the
+store database.
+
+### Restore with 1.17.1 or earlier
+
+With 1.17.1 or earlier, `status()`, `apply()` and `./lifecycle up` refuse
+every restored database with `object inventory SHA-256 mismatch`. The data and
+the rights are correct. PostgreSQL stores some default owner grants, `pg_dump`
+leaves them out, and the check treated that as a change. Update the packages,
+then run the check again. No SQL is needed.
+
+If you cannot update yet and use `qualified-v2` or `qualified-admin`, run this
+SQL in the restored database as a superuser. It stores each owner's default
+grant again and gives nobody a new right. Run it after every restore. It also
+repairs an upgrade that has stopped with this message. For `legacy`, update the
+packages.
+
+```sql
+DO $$
+DECLARE item record;
+BEGIN
+  FOR item IN
+    SELECT CASE c.relkind WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END AS kind,
+           c.oid::pg_catalog.regclass::text AS name, c.relowner::pg_catalog.regrole AS owner
+      FROM pg_catalog.pg_class c
+     WHERE c.relnamespace IN ('public'::pg_catalog.regnamespace,
+         'acquisition_private'::pg_catalog.regnamespace)
+       AND c.relkind IN ('r', 'p', 'v', 'S') AND c.relacl IS NULL
+       AND c.relname NOT IN ('commerce_return_receipts',
+         'customer_delivery_preferences', 'customer_payment_preferences')
+    UNION ALL
+    SELECT 'SCHEMA', n.oid::pg_catalog.regnamespace::text, n.nspowner::pg_catalog.regrole
+      FROM pg_catalog.pg_namespace n
+     WHERE n.nspname = 'acquisition_private' AND n.nspacl IS NULL
+  LOOP
+    EXECUTE pg_catalog.format('GRANT ALL ON %s %s TO %s', item.kind, item.name, item.owner);
+  END LOOP;
+END $$;
+```
+
+If the check still refuses the database, an object, owner or permission really
+differs. Compare it with the source instead of changing the ledger or the check.
+
 ## Find the current function definition
 
 Open the installed package's `sql/manifest.json` for the runner's generation.
