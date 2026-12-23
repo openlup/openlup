@@ -2230,6 +2230,19 @@ result can also include a `reason` and `nextStep`.
 | `recovery_requires_review` | Review the existing recovery before authorizing a new attempt. |
 | `retry_row_failed` | Inspect the local renewal-job failure and rerun after resolving its cause. |
 
+With a connected payment provider, a due retry with the status `deferred` was not
+sent. Each run checks it again:
+
+| Reason of a deferred retry | Next step |
+| --- | --- |
+| `earlier_payment_unresolved` | Check the earlier payment of this renewal at the provider. If it is open, cancel it there. If it collected money, wait for the provider's event or record the payment. |
+| `earlier_payment_account_unknown` | The earlier payment has no saved account, or it belongs to another account or mode. Nothing cancels it. Agree another way to pay with the customer. |
+| `provider_close_unsupported` | The payment adapter cannot cancel a payment. Agree another way to pay with the customer. |
+| `retry_overdue` | The retry is older than `renewal.retryMaxAgeHours`. Ask the customer to confirm the payment link. |
+| `renewal_consent_withdrawn` | The terms no longer hold the permission that the renewal started with. Ask the customer to allow renewal charges. |
+| `payment_method_unavailable` | Check the saved payment method of this subscription. |
+| `customer_confirmation_ended` | The confirmation of the customer can no longer be used. Send a new payment link. |
+
 For recovery links, pass `--port` when the host uses a nondefault port;
 a configured `publicOrigin` takes precedence. Care links also use that configured
 origin when present. Keep the [retention and consent limits](../../reference/limits.md#subscription-care)

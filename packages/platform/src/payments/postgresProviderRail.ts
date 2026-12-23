@@ -115,7 +115,10 @@ export function createPostgresProviderPaymentRail(input: {
           : execution.handoff?.kind === "client-confirmed"
             ? "sca_required"
             : null);
-      const mergedRequestPayload = facts ? { ...facts.requestPayload, ...requestPayload } : requestPayload;
+      // A later charge closes this payment only in the account and mode that took it.
+      const { accountScope } = input.adapter;
+      const mergedRequestPayload = { ...facts?.requestPayload, ...requestPayload,
+        ...(accountScope ? { providerAccount: { accountRef: accountScope.accountRef, mode: accountScope.mode } } : {}) };
       const responsePayload = facts?.responsePayload ?? {
         diagnostics: execution.diagnostics,
         dispatchKind: execution.dispatch.kind,

@@ -792,6 +792,9 @@
       "tests/postgres/subscriptionLifecycleClosureFixture.ts",
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
+    "tests/postgres/neutralStoreProviderRetry.test.ts": [
+      "@starter"
+    ],
     "tests/postgres/neutralStorePurchaseContinuation.test.ts": [
       "@starter",
       "tests/postgres/neutralStoreCutoverAccount.ts",

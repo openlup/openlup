@@ -174,6 +174,7 @@ async function starterSettings(configuration: string, args: string[], expectedSt
 const starterSettingLocations = [
   ['offer.savedCartDays', 'owned/store.config.ts', 'offer.savedCartDays'],
   ['renewal.retryBackoffHours', 'owned/renewal.config.ts', 'retryBackoffHours'],
+  ['renewal.retryMaxAgeHours', 'owned/renewal.config.ts', 'retryMaxAgeHours'],
   ['offer.shippingMinor', 'owned/store.config.ts', 'offer.shippingMinor'],
   ['purchase.tax.vatRateBps', 'owned/store.config.ts', 'purchase.tax.vatRateBps'],
   ['offer.minUnits', 'owned/store.config.ts', 'offer.minUnits'],
@@ -233,6 +234,7 @@ test('settings check identifies invalid object and array members in scratch conf
   const configuration = 'settings-review-scratch';
   const cases: readonly [string, string[], 'passed' | 'failed', (config: typeof configurations[string]) => void][] = [
     ['renewal.retryBackoffHours', ['0'], 'failed', config => { config.renewal.retryBackoffHours = [0, 24, 48]; }],
+    ['renewal.retryMaxAgeHours', [], 'failed', config => { config.renewal.retryMaxAgeHours = 0; }],
     ['subscriptionOffers.deliveryCycles', ['classic', 'minimumBaseUnits'], 'failed', config => {
       config.subscriptionOffers.classic.minimumBaseUnits = 0;
     }],
@@ -316,6 +318,7 @@ test('settings list finds starter declarations by customer and operator goals', 
     ['delivery interval', 'subscriptionOffers.deliveryCycles'],
     ['payment retry', 'renewal.retryBackoffHours'],
     ['dunning schedule', 'renewal.retryBackoffHours'],
+    ['overdue retry', 'renewal.retryMaxAgeHours'],
     ['flat shipping', 'offer.shippingMinor'],
     ['delivery fee', 'offer.shippingMinor'],
     ['vat', 'purchase.tax.vatRateBps'],

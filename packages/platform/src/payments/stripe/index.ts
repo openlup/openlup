@@ -172,15 +172,17 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
       throw new Error("Unsupported payment input");
     }
   };
-  const read: PaymentReadbackPort["readPayment"] = async input => {
+  type ReadPayment = PaymentReadbackPort["readPayment"];
+  /** `closed`: cancelled with an explicit zero collected. */
+  const observe = async (input: Parameters<ReadPayment>[0]): Promise<{ answer: PaymentReadbackEnvelope; canceled?: boolean; closed?: boolean }> => {
     const base = { identity: input.identity, expectedMoney: input.expectedMoney, purpose: input.purpose };
-    if (input.identity.provider !== stripePaymentProviderProfile.provider || !input.identity.providerPaymentRef) return { ...base, kind: "unsupported" };
+    if (input.identity.provider !== stripePaymentProviderProfile.provider || !input.identity.providerPaymentRef) return { answer: { ...base, kind: "unsupported" } };
     try {
       // Bind the response to the requested remote object before translating status.
       const intent = await config.client.retrievePaymentIntent(input.identity.providerPaymentRef);
-      if (intent.id !== input.identity.providerPaymentRef) return unknownReadback(base, input.includeDiagnostic && "identity_mismatch");
+      if (intent.id !== input.identity.providerPaymentRef) return { answer: unknownReadback(base, input.includeDiagnostic && "identity_mismatch") };
       if (intent.amount !== input.expectedMoney.amountMinor || intent.currency?.toUpperCase() !== input.expectedMoney.currency.toUpperCase()) {
-        return unknownReadback(base, input.includeDiagnostic && "money_mismatch");
+        return { answer: unknownReadback(base, input.includeDiagnostic && "money_mismatch") };
       }
       const rawStatus = readStripeIntentStatus(intent, input.identity.providerPaymentRef, input.purpose);
       const activeClientAction = input.purpose === "active_checkout"
@@ -195,9 +197,11 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
       const handoff: PaymentMethodHandoff | undefined = activeClientAction && clientSecret
         ? { kind: "client-confirmed" as const, payload: brandTransientSecret(clientSecret) }
         : undefined;
-      return readback(base, status, ownAccountRef, handoff, input.includeDiagnostic);
-    } catch { return { ...base, kind: "unknown", reason: "indeterminate" }; }
+      const canceled = intent.status === "canceled";
+      return { answer: readback(base, status, ownAccountRef, handoff, input.includeDiagnostic), canceled, closed: canceled && intent.amount_received === 0 };
+    } catch { return { answer: unknownReadback(base) }; }
   };
+  const read: ReadPayment = async input => (await observe(input)).answer;
   const refunds = createStripeRefunds(config.client);
   return {
     ...(ownAccountRef ? { accountScope: Object.freeze({ accountRef: ownAccountRef, mode: config.mode }) } : {}),
@@ -245,16 +249,16 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
     verifyPort,
     readbackPort: {
       readPayment: read,
-      ...(reader.closePayment ? { close: async (input: Parameters<PaymentReadbackPort["readPayment"]>[0]): Promise<PaymentReadbackEnvelope> => {
-        const base = { identity: input.identity, expectedMoney: input.expectedMoney, purpose: input.purpose };
-        if (input.identity.provider !== stripePaymentProviderProfile.provider || !input.identity.providerPaymentRef) return { ...base, kind: "unsupported" };
-        try {
-          // Check configured money and object identity before a destructive provider operation.
-          const before = await read(input);
-          if (before.kind === "unknown" || before.kind === "unsupported") return before;
-          await reader.closePayment!({ providerPaymentId: input.identity.providerPaymentRef });
-          return read(input);
-        } catch { return { ...base, kind: "unknown", reason: "indeterminate" }; }
+      ...(reader.closePayment ? { close: async (input: Parameters<ReadPayment>[0]): Promise<PaymentReadbackEnvelope> => {
+        // A declined payment also reads as failed, but it still takes another card. Only a cancelled one is closed.
+        const settled = ({ answer, closed }: Awaited<ReturnType<typeof observe>>) => answer.kind !== "failed" || closed ? answer
+          : unknownReadback({ identity: input.identity, expectedMoney: input.expectedMoney, purpose: input.purpose });
+        // Check configured money and object identity before a destructive provider operation.
+        const before = await observe(input);
+        if (before.canceled || (before.answer.kind !== "pending" && before.answer.kind !== "failed")) return settled(before);
+        // The reply of the cancellation can be lost, so the second read decides.
+        await reader.closePayment!({ providerPaymentId: input.identity.providerPaymentRef! }).catch(() => undefined);
+        return settled(await observe(input));
       } } : {}),
     },
   };
@@ -388,7 +392,8 @@ function mapVerifiedStripeEvent(raw: Record<string, unknown>, ownAccountRef?: st
     result = { ...identity, ...(normalized.reusableMethod ? { reusableMethod: registrationFacts(normalized.reusableMethod) } : {}), kind: "money", providerPaymentRef: normalized.providerPaymentId, intentRef, attemptRef: null, outcome, money,
       ...(snapshot && money ? { refund: { kind: "cumulative-snapshot" as const, operationId: snapshot.chargeId,
         originalPaymentMoney: money, refundedMoney: { amountMinor: snapshot.amountRefundedMinor, currency: money.currency } } } : {}),
-      ...(outcome === "failed" && object.last_payment_error && typeof object.last_payment_error === "object"
+      // A cancelled payment keeps the error of its old decline. It says nothing new about the method.
+      ...(outcome === "failed" && raw.type !== "payment_intent.canceled" && object.last_payment_error && typeof object.last_payment_error === "object"
         ? { refusal: neutralDecline({ code: "provider_declined", mandateUnsupported: false,
           neutralReasonHints: declineCodeHints((object.last_payment_error as { decline_code?: string }).decline_code),
           adviceCode: typeof (object.last_payment_error as { advice_code?: unknown }).advice_code === "string"

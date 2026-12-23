@@ -1062,7 +1062,9 @@ outcomes. It sends no messages and enables no new provider or collection path.
    command with `--diagnostics` for the worker's next step. A prepared retry
    never dispatches again. A confirmed capture settles the original order,
    which the paid fulfillment handler can hand off once. This demonstration
-   does not send a parcel or activate provider retries.
+   does not send a parcel. With a connected payment provider the same job
+   cancels the earlier payments of the renewal before each retry. See the
+   [limits](../../packages/core/docs/guide/reference/limits.md#failed-renewals-with-a-payment-provider).
 
 The [notice binder](host/lifecycle-notices.ts) renders copy for every
 configured locale through the separately owned private capture module and M04 receipt owner.

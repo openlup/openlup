@@ -44,7 +44,7 @@ const renewalNoticeCopy = {
 };
 
 function demoRenewal(configuration: string) {
-  return { subscriptionCare: demoSubscriptionCare(), enabled: false, retryBackoffHours: [24, 48, 72], population: `demo:${configuration}`, cadenceSeconds: 90,
+  return { subscriptionCare: demoSubscriptionCare(), enabled: false, retryBackoffHours: [24, 48, 72], retryMaxAgeHours: 72, population: `demo:${configuration}`, cadenceSeconds: 90,
     batchLimit: 10, leaseSeconds: 180, sandbox: { initial: 'declined', retry: 'succeeded' },
     recovery: { activeGraceSeconds: 21600, exhaustedTtlSeconds: 86400 },
     notices: { locale: market.defaultLocale, countryLocales: {}, copy: renewalNoticeCopy } };

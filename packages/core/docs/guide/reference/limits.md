@@ -468,6 +468,27 @@ The portal shows native refusals and recorded delivery outcomes;
 no generic edit verbs are mounted. A trusted host can record retention consent
 through the native routine, while the portal supplies no consent-capture control.
 
+## Failed renewals with a payment provider
+
+The renewal job of the starter retries a declined renewal at the dates of the
+retry schedule. Before each new payment it cancels every earlier payment of that
+renewal at the provider and reads it back. It sends the new payment only if each
+earlier one is cancelled, with nothing collected, in the connected account and
+mode. Otherwise the renewal waits, and the
+[renewal command](../how-to/build/customize-the-starter.md#run-a-bounded-background-pass)
+shows the reason and the next step with `--diagnostics`.
+
+| Situation | What happens |
+| --- | --- |
+| The card is refused for good, or it expired | There is no way yet to pay this renewal with another card. The customer cannot replace the card while a renewal is unpaid. |
+| The customer never signed in | An operator cannot send this customer a new payment link yet. |
+| The renewal was declined before the upgrade to this version | Its payment has no saved account, so no retry is sent and nothing is cancelled. |
+| The payment adapter has no `close` | No automatic retry is sent. |
+| A retry is more than 72 hours late | It is not sent. The customer can still confirm the payment link. Change the limit with the setting `renewal.retryMaxAgeHours`. |
+| The process stops between the preparation of a retry and its payment | The retry stays prepared and is never sent again. A person checks it at the provider. |
+| A newer payment link is sent | It ends the older link and a confirmation through it that was not used yet. The older page says so. |
+| A renewal with separate sales tax is declined | It has no automatic retry. |
+
 ## Account and operator bindings
 
 | Action | What happens | Refusal code |

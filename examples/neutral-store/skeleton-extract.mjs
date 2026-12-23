@@ -144,6 +144,7 @@ const ownedBundles = {
       "import { bindInstalledSettings, type SettingsAppBindings, type SettingsFileEntry } from '@openlup/platform/operations/server';",
       "import { checkoutLinkPolicy, checkoutRecoverySchedule, checkoutWavePolicy, sandboxRecoveryPolicy } from './acquisition-policy.ts';",
       "import { assertConfig, isValidMarketTimeZone } from '../shared/config.ts';",
+      "import { retryMaxAgeHours } from '../shared/renewal-config.ts';",
       "import { configurations, selectConfiguration } from './store.config.ts';",
     ],
   },

@@ -11,7 +11,7 @@ import type { NativeLifecycleNotice, NativeLifecycleMessagesOptions, NativeWinba
 import type { TransactionalDeliveryCommand, TransactionalDeliveryReceiptStore } from '@openlup/platform/communications/contracts';
 import { createPrivateCapture, type PrivateCapture, type CaptureValue } from './private-capture.ts';
 import { createNoticeArtifacts, isNoticeKind, type NoticeArtifactV1 } from './notice-artifact.ts';
-import { assertRenewalConfig } from '../shared/renewal-config.ts';
+import { assertRenewalConfig, retryMaxAgeHours } from '../shared/renewal-config.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { copy as portalCopy } from '../owned/copy.ts';
 import type { StoreEmailDelivery, StoreEmailMessage } from './email-delivery.ts';
@@ -117,7 +117,8 @@ export function createLifecycleNoticeHost(input: {
           AND link.notification_kind='payment_recovery' AND link.created_at>=n.created_at) AS superseded,
       to_char((CASE WHEN n.notification_kind='payment_expired'
         THEN n.created_at+make_interval(secs=>$4::integer)
-        ELSE COALESCE((n.payload->>'nextRetryAt')::timestamptz,n.created_at)+make_interval(secs=>$5::integer) END)
+        ELSE COALESCE((n.payload->>'nextRetryAt')::timestamptz,n.created_at)+make_interval(secs=>
+          CASE WHEN operation.cycle_snapshot->>'settlementChannelKey'='sandbox' THEN $5::integer ELSE greatest($5::integer,$6::integer) END) END)
         AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expires_at
       FROM public.subscription_dunning_notifications n
       JOIN public.subscription_dunning_cases c ON c.id=n.case_id
@@ -133,7 +134,9 @@ export function createLifecycleNoticeHost(input: {
       WHERE n.id=$1::uuid AND s.id=$2::uuid AND s.client_id=$3::uuid
         AND n.status='sending' AND n.lease_expires_at>clock_timestamp()
       FOR UPDATE OF o`, [notice.id, notice.subscriptionId, notice.clientId,
-    config.renewal.recovery.exhaustedTtlSeconds, config.renewal.recovery.activeGraceSeconds])).rows[0];
+    config.renewal.recovery.exhaustedTtlSeconds, config.renewal.recovery.activeGraceSeconds,
+    // The link of a provider retry lives as long as that retry can be charged.
+    retryMaxAgeHours(config.renewal) * 3600])).rows[0];
     if (!row || row.subscription_status !== 'active' || !['open', 'expired'].includes(String(row.case_status))
       || row.obligation_state === 'recovered' || row.notification_kind !== notice.kind) return fail();
     // Issuing a token revokes every prior link for the order. Under the case

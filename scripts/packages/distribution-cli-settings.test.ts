@@ -863,7 +863,7 @@ const newStarterCheckKeys = [
   "offer.subscriptionRoundingQuantumMinor", "orderControls.holdReasons", "pricing.minimumProductPayableMinor",
   "purchase.attemptLimits", "purchase.contact", "purchase.deliveryAlignment", "purchase.tax.vatRateBps",
   "quote.acquisition.graduationCadenceDays", "renewal.enabled", "renewal.notices.localePolicy", "renewal.recovery",
-  "renewal.retryBackoffHours", "renewal.subscriptionCare.actions", "renewal.subscriptionCare.notices",
+  "renewal.retryBackoffHours", "renewal.retryMaxAgeHours", "renewal.subscriptionCare.actions", "renewal.subscriptionCare.notices",
   "renewal.subscriptionCare.pausePresets", "renewal.subscriptionCare.recovered.windowSeconds",
   "renewal.subscriptionCare.retention", "renewal.subscriptionCare.terms", "returns.reasons",
   "subscriptionEditing.sizedPreferences",

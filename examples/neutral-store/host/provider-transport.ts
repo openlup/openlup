@@ -1,11 +1,11 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { request } from 'node:https';
 import { isDeepStrictEqual } from 'node:util';
 import type ProviderSdk from 'stripe';
 import { isPaymentRetryAdviceCode } from '@openlup/core/payment';
 import { createStripeTaxAdapter, makeStripeTaxRequestDigest, type StripeTaxAdapterOptions } from '@openlup/platform/tax/stripe';
 
-import { field, literal, readAccount, readBalance, readHttpResponse, readProviderError, declineCode, issuerDecline } from './provider-response.ts';
+import { field, literal, readAccount, readBalance, readHttpResponse, readProviderError, declineCode, issuerDecline, reference } from './provider-response.ts';
 
 export { makeStripeTaxRequestDigest as makeReportingDigest };
 export const sdkVersion = '22.5.0';
@@ -38,6 +38,8 @@ export class CardRejection extends Error {
   readonly code: ReturnType<typeof declineCode>;
   declare readonly decline_code?: string;
   declare readonly advice_code?: string;
+  /** The declined payment, so that a later charge can close it first. */
+  declare readonly payment_intent?: { id: string };
   get type() {
     return this.code === 'card_declined' || this.code === 'authentication_required' ? 'StripeCardError' : undefined;
   }
@@ -49,6 +51,8 @@ export class CardRejection extends Error {
       const advice = field(source, 'advice_code', value => typeof value === 'string' && isPaymentRetryAdviceCode(value) ? value : undefined);
       if (decline) this.decline_code = decline;
       if (advice) this.advice_code = advice;
+      const declined = field(source, 'payment_intent', intent => field(intent, 'id', reference('pi')));
+      if (declined) this.payment_intent = { id: declined };
     }
   }
 }
@@ -431,7 +435,8 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
       };
     },
     async cancelPaymentIntent(paymentIntentId: string) {
-      const intent = await provider.card.cancel(paymentIntentId, { idempotencyKey: `cancel:${paymentIntentId}` });
+      // Cancelling twice is harmless. A key that failed once stays refused for the life of the process.
+      const intent = await provider.card.cancel(paymentIntentId, { idempotencyKey: `cancel:${paymentIntentId}:${randomUUID()}` });
       return {
         id: intent.id,
         status: intent.status,

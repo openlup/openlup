@@ -9,6 +9,7 @@ import { createNoticeArtifacts, type NoticeArtifactV1 } from './notice-artifact.
 import { sameUuid } from './recurring-fence.ts';
 import { readRecoveryCase } from './renewal-review.ts';
 import { recoveryInput } from '../shared/operator-operation-schemas.ts';
+import { retryMaxAgeHours } from '../shared/renewal-config.ts';
 import { routes } from '../shared/routes.ts';
 import { demoRecoveryConfiguration } from '../shared/recovery-config.ts';
 import { isRecoveryToken } from './authenticated-recovery.ts';
@@ -51,7 +52,7 @@ export function composeOperatorRecovery(pool: Pool, privateCapture?: PrivateCapt
           await db.query('SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1 FOR UPDATE', [expected.operationId]);
           await db.query('SELECT id FROM public.subscription_dunning_cases WHERE id=$1 FOR UPDATE', [caseId]);
           await db.query('SELECT id FROM public.commerce_orders WHERE id=$1 FOR UPDATE', [expected.orderId]);
-          const current = await readRecoveryCase(db, actor, expected.operationId, sandboxOnly);
+          const current = await readRecoveryCase(db, actor, expected.operationId, sandboxOnly, retryMaxAgeHours(context.config.renewal));
           if (!current || current.client_id !== customerId || current.case_id !== caseId
             || !sameUuid(current.subscription_id, expected.subscriptionId) || !sameUuid(current.order_id, expected.orderId)
             || current.retry_attempt !== expected.expectedAttempt || current.link !== (prior ? 'existing' : 'eligible')) return refused();

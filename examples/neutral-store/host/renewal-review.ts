@@ -7,8 +7,11 @@ import type { PortalSubscription } from '../shared/renewal-config.ts';
 
 // A refused original can outlive a recovered retry. Only the current unpaid
 // obligation can establish a schedule. The retry owner still rechecks at dispatch.
-export function renewalReview(sandboxOnly = false) {
+export function renewalReview(sandboxOnly = false, maxAgeHours?: number) {
   const unavailable = sandboxOnly ? `r.state='waiting' AND NOT EXISTS (${sandboxRetryMethod('op')})` : 'false';
+  // The host charges no provider retry after this age. The customer's confirmation sets a new date.
+  const overdue = maxAgeHours === undefined ? 'false' : `coalesce(r.state='waiting' AND op.cycle_snapshot->>'settlementChannelKey'<>'sandbox'
+    AND r.next_retry_at<now()-make_interval(hours=>${Number(maxAgeHours)}),false)`;
   // A stale operation must never turn a frozen net-price obligation into an automatic retry.
   const manual = `coalesce(op.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed',false)
            OR coalesce(r.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed',false)`;
@@ -21,6 +24,7 @@ export function renewalReview(sandboxOnly = false) {
          decision->>'route' AS retry_route,
          CASE WHEN decision->>'route' = 'reconcile' AND decision->>'reconcileReason' <> 'prepared' THEN decision->>'reconcileReason'
               WHEN decision->>'methodUnavailable' = 'true' OR (${unavailable}) THEN 'payment_method_unavailable'
+              WHEN decision->>'route' IN ('retry','authorized') AND ${overdue} THEN 'retry_overdue'
               ELSE COALESCE(decision->>'failureClass', r.failure_class, op.terminal_reason) END AS failure_code,
          (${manual}) AS net_fixed,
          i.order_id, i.amount_minor, i.currency_code,
@@ -34,7 +38,7 @@ export function renewalReview(sandboxOnly = false) {
                 OR (i.id=r.settlement_intent_id AND i.order_id=r.order_id AND sc.id=r.cycle_id
                     AND r.subscription_id=op.subscription_id) IS NOT TRUE
                 OR d.status IS DISTINCT FROM 'open' OR d.retry_attempt <> r.retry_attempt
-                OR (decision->>'route' IN ('retry','authorized')) IS NOT TRUE OR (${unavailable})
+                OR (decision->>'route' IN ('retry','authorized')) IS NOT TRUE OR (${unavailable}) OR ${overdue}
                 THEN 'review_required'
               ELSE 'retry_scheduled' END AS state,
          GREATEST(r.next_retry_at, r.renewal_quarantined_until) AS eligible_at
@@ -66,9 +70,9 @@ export function renewalReview(sandboxOnly = false) {
 // A support read requires the communications roster in addition to the admin session.
 // An interrupted automatic notice can be replaced. A buyer decision still
 // applies to this attempt after authorization revokes the link.
-export async function readRecoveryCase(db: Pool | PoolClient, actor: string, operationId: string, sandboxOnly = false) {
+export async function readRecoveryCase(db: Pool | PoolClient, actor: string, operationId: string, sandboxOnly = false, maxAgeHours?: number) {
   await db.query('SELECT public.communications_require_active_operator($1)', [actor]);
-  const { rows } = await db.query(`${renewalReview(sandboxOnly)}
+  const { rows } = await db.query(`${renewalReview(sandboxOnly, maxAgeHours)}
     SELECT r.*, false AS retry_eligible, 1 AS total_count,
       CASE WHEN (d.status='open' AND s.status='active' AND c.lifecycle_stage='customer'
             AND d.retry_attempt=r.retry_attempt AND o.status='pending_payment' AND i.status='failed'

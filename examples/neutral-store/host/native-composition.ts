@@ -29,7 +29,7 @@ import {
   type PostgresProviderRenewalBinding,
 } from '@openlup/platform/subscriptions';
 import type { ActionResult } from '../shared/api.ts';
-import { admitCareCommand, assertSubscriptionCare, nativePauseChoices, type SubscriptionCareConfig } from '../shared/renewal-config.ts';
+import { admitCareCommand, assertSubscriptionCare, nativePauseChoices, retryMaxAgeHours, type SubscriptionCareConfig } from '../shared/renewal-config.ts';
 import { isRecord } from '../shared/offer.ts';
 import { matchesShipmentSuggestion } from './support.ts';
 import { careTransaction, checkCareRevision, CareRefusal, readAccountRenewal } from './account-renewal.ts';
@@ -896,7 +896,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     }));
     // Release the actor transaction before the projection borrows this pool.
     const renewal = actor && await readAccountRenewal(pool, { principalId: actor.actorId, clientId: actor.clientId,
-      sandboxRetriesOnly: sandboxWrites && config.renewal.enabled });
+      sandboxRetriesOnly: sandboxWrites && config.renewal.enabled, retryMaxAgeHours: retryMaxAgeHours(config.renewal) });
     const ids = renewal ? renewal.subscriptions.map(row => String(row.subscriptionId)) : [];
     const cards = actor && await readCardBindings(pool, { principalId: actor.actorId, clientId: actor.clientId }, ids, cardSetup?.provider);
     const offers = actor && await offerAcceptor(pool, context.config.renewal.subscriptionCare).readPresentations({

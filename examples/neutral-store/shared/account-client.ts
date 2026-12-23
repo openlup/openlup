@@ -201,7 +201,8 @@ export async function submitCareCommand(sub: Pick<PortalSubscription, 'action'>,
 }
 type RecoveryValue = OperationValue<'payment.recover'>;
 type RecoveryRenewal = NonNullable<RecoveryValue['renewal']>;
-export type RecoveryView = { state: RecoveryState; renewal?: RecoveryRenewal };
+/** `replaced`: a newer link for the same payment was sent, and only that one works. */
+export type RecoveryView = { state: RecoveryState; renewal?: RecoveryRenewal; replaced?: true };
 // A review phase may have no authorized retry behind it. Send the buyer to support.
 const recoveryStateFor = (value: RecoveryValue): RecoveryState => value.renewal?.phase === 'review_required' ? 'support' : value.state;
 export async function recoverSubscriptionPayment(action: 'read' | 'authorize', locale: Locale, config: StoreConfig,
@@ -223,6 +224,7 @@ export async function readRecoveryView(action: 'read' | 'authorize', locale: Loc
   if (action === 'authorize' && uncertainAction(result)) {
     result = await actWithNewKey('payment.recover', { ...input, action: 'read' });
   }
+  if (!result.ok && result.code === 'starter_recovery_link_replaced') return { state: 'unavailable', replaced: true };
   if (!result.ok) return { state: result.code === 'customer_session_required' ? 'login_required' : 'unavailable' };
   const value = result.value as RecoveryValue;
   if (!value?.renewal || (reviewedOrder && value.renewal.orderRef !== reviewedOrder)) return { state: 'unavailable' };
@@ -230,6 +232,7 @@ export async function readRecoveryView(action: 'read' | 'authorize', locale: Loc
 }
 export function recoveryDetail(view: RecoveryView, locale: Locale): string {
   const r = view.renewal;
+  if (view.replaced) return pick(['We sent you a newer link for this payment. Open the latest message.', 'Wysłaliśmy nowszy link do tej płatności. Otwórz najnowszą wiadomość.'], locale);
   if (!r) return view.state === 'unavailable' ? pick(['Ask support for a fresh link for this renewal.', 'Poproś obsługę o nowy link do tego odnowienia.'], locale) : '';
   const phase = {
     scheduled: ['Retry scheduled.', 'Zaplanowano ponowienie.'],

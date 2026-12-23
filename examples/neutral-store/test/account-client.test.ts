@@ -8,7 +8,7 @@ import { routes } from '../shared/routes.ts';
 import {
   cardReplacement, savedMethodUsage, type CardChange, addressRemedy, careEffect, chargeTimingDate, createCareWriteTracker, evaluateStarterSubscriptionAction, friendlyAccountError, needsUSAddressRegion,
   normalizeOptionalFields, requiresChargeTimingConfirmation, resolveOrderRecoveryRoute, resolvePostAuthDestination, safeAccountReturn,
-  orderFacts, recoverSubscriptionPayment, refundFacts, renewalFacts, rescheduleDays, shouldInvalidateSaveOffer, startOrderRecovery, submitCareCommand, timelineEventLabel,
+  orderFacts, readRecoveryView, recoverSubscriptionPayment, recoveryDetail, refundFacts, renewalFacts, rescheduleDays, shouldInvalidateSaveOffer, startOrderRecovery, submitCareCommand, timelineEventLabel,
 } from '../shared/account-client.ts';
 import { operationTypes } from '../shared/operation-types.ts';
 import type { PortalSubscription } from '../shared/renewal-config.ts';
@@ -254,6 +254,25 @@ test('a recovery link answered with a review phase sends the buyer to support, n
   } finally {
     if (original) Object.defineProperty(globalThis, 'sessionStorage', original);
     else Reflect.deleteProperty(globalThis, 'sessionStorage');
+  }
+});
+
+test('an old payment link says that a newer one was sent, and other refusals keep their text', async t => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: { getItem: () => 'a'.repeat(43), setItem() {}, removeItem() {} } });
+  t.after(() => original ? Object.defineProperty(globalThis, 'sessionStorage', original) : Reflect.deleteProperty(globalThis, 'sessionStorage'));
+  for (const locale of configuredLocales) {
+    const pl = (locale as string) === 'pl';
+    for (const [code, state, text] of [
+      ['starter_recovery_link_replaced', 'unavailable', pl ? /nowszy link.+najnowszą wiadomość/u : /newer link.+latest message/u],
+      ['starter_recovery_unavailable', 'unavailable', pl ? /Poproś obsługę o nowy link/u : /Ask support for a fresh link/u],
+      ['customer_session_required', 'login_required', /^$/u],
+    ] as const) {
+      t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({ ok: false, code }), { status: 400, headers: { 'content-type': 'application/json' } }));
+      const view = await readRecoveryView('read', locale);
+      assert.equal(view.state, state);
+      assert.match(recoveryDetail(view, locale), text);
+    }
   }
 });
 
