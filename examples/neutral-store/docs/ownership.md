@@ -687,7 +687,8 @@ is refused with the same code before it replaces the earlier links. While the or
 is unpaid and not expired, an operator can still copy a link and give it to a buyer
 whose identity is confirmed. An expired order gets no new price in both cases. The
 buyer sees `starter_recovery_order_changed`, a copied link is refused too, and the
-buyer places a new order.
+buyer places a new order. If the expired order already has an open replacement order,
+copy the link of the replacement.
 
 An order that was placed before this key existed uses its private checkout record,
 as long as that private folder still exists. Such an order's link stays held after a

@@ -1275,9 +1275,11 @@ it('removes the contact with a customer erasure and never falls back to the priv
     for (const value of ['starterContact', emailDigest, order.address]) expect(row).not.toContain(value);
     // Even the original address, set again by hand, does not bring the private record back.
     await order.moveAddress(order.address);
-    const { mailedLinkRefusal, readContactAddress } = await import('../../examples/neutral-store/host/order-mail.ts');
+    const { mailedLinkRefusal } = await import('../../examples/neutral-store/host/order-mail.ts');
+    const { originalCheckoutEmail, readFrozenCheckoutEmail } = await import('../../examples/neutral-store/host/checkout-recovery.ts');
     expect(await mailedLinkRefusal(runtime, order.capture(), order.orderId)).toBe('starter_checkout_mail_contact_changed');
-    expect(await readContactAddress(runtime, order.orderId)).toBeNull();
+    expect(await readFrozenCheckoutEmail(order.orderId, order.capture())).toBe(order.address);
+    expect(await originalCheckoutEmail(runtime, order.orderId, order.capture())).toBeNull();
   }); } finally { await unitOfWork.close(); }
 }, 20_000);
 
