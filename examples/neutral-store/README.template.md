@@ -30,7 +30,7 @@ Sign-in and order mail default to private capture.
 **Before you sell subscriptions, decide on renewals.** They are off, because a
 renewal charges a customer who is not present. While they are off, no
 subscription is charged again, and `./lifecycle up` says so.
-To switch them on, set `enabled: true` in `owned/renewal.config.ts` and run
+To switch them on, set `enabled: true` in the file that it names and run
 `./lifecycle up` again. A demonstration store charges only its payment simulator.
 
 See [email delivery and preview](docs/ownership.md#email-delivery-and-preview)

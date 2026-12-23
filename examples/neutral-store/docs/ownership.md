@@ -523,8 +523,9 @@ that option. The worker needs no other command or scheduler.
 | `checkout-recovery` | Every five minutes | Sends checkout reminders and closes expired checkouts. |
 
 A renewal charges a customer who is not present, so renewals are off until you
-set `enabled: true` in `owned/renewal.config.ts`. Until then `./lifecycle up` says,
-for a store that sells subscriptions, that no subscription is charged again.
+set `enabled: true` in `owned/renewal.config.ts`, or in `owned/store.config.ts` in
+the skeleton layout. Until then `./lifecycle up` says that no subscription is
+charged again.
 Order mail and tax posting do not wait for this setting. After you set it, the
 next start of the store charges due subscriptions without a further command.
 
@@ -540,13 +541,14 @@ after one second at first and at most one minute later.
 Give the host a direct database connection, or a pooler in session mode. The worker
 and its jobs hold session locks, and a pooler in transaction mode breaks them.
 
-A crash can interrupt a renewal. The worker continues it after its five-minute
-lease ends and makes no second charge:
+A crash can interrupt a renewal. The worker continues it when the leases of the
+interrupted run end, and makes no second charge. That takes about five minutes
+with the supplied settings, and longer with a larger `renewal.leaseSeconds`:
 
 - If the provider's reference for the payment was saved, the worker reads the
   result at the provider and finishes the renewal.
-- If the crash came after the provider took the payment and before the reference
-  was saved, the worker cannot read the result. The renewal waits, and the store
+- If the reference was not saved, the worker cannot know whether the provider took
+  the payment. The renewal waits, and the store
   does not charge it again. The output of the host and `./lifecycle up` say how many
   renewal payments are not confirmed. A person must check them at the payment provider.
   `./lifecycle renewal` reports such a renewal with the reason
@@ -566,7 +568,8 @@ background work: {"job":"checkout-recovery","state":"failed","code":"starter_wor
 - `ended` says only that the pass ended. It does not mean that all mail was sent or
   every renewal was paid. The code is the command's own reason for doing less, for
   example `disabled`, `busy`, `lease_active` or `inactive_driver`.
-- `failed` means that the pass stopped on an error. The code is a diagnostic code of
+- `failed` means that the pass stopped on an error or that the command reported a
+  failure as a whole. The code is a diagnostic code of
   the starter, or `starter_worker_job_failed` for every other error.
 
 A worker that stands by prints no job line. A worker that cannot go on prints one

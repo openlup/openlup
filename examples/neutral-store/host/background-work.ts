@@ -2,20 +2,15 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
-import type { StoreConfig } from '../shared/config.ts';
 
 /** Sent over the private channel to the child process, so that the address is in no argument and no variable. */
 export interface WorkerStart { connectionString: string; configuration: string; publicOrigin: string }
 
-export function sellsSubscriptions(config: StoreConfig): boolean {
-  return config.offer.products.some(product => product.permittedPurchaseModes?.includes('subscription') ?? true);
-}
-
 /** The name of the session lock that the working worker of a configuration holds. */
 export const workerLock = (configuration: string) => `neutral-store-worker:${configuration}`;
 
-/** Renewals of this database that were prepared for a charge and have no saved provider reference, without those that a
- * live run holds. A later run takes a new lease and cannot read the result, so the time of the attempt decides too. */
+/** Renewals of this database that were prepared for a charge, have no saved provider reference and whose run no longer
+ * holds its lease. A later run takes a new lease and cannot read the result, so the time of the attempt decides too. */
 export async function countUnconfirmedRenewals(db: Pick<pg.ClientBase, 'query'>): Promise<number> {
   return (await db.query(`SELECT count(*)::int AS n FROM public.subscription_renewal_operations
     WHERE state='attempt_prepared' AND external_attempt_ref IS NULL AND (lease_expires_at<=now() OR attempt_prepared_at<claimed_at)`)).rows[0].n;

@@ -15,7 +15,8 @@ export interface WorkerJob {
   countUnconfirmed?(): Promise<number>;
 }
 
-/** The line of one pass. `ended` says only that the pass ended. The code of a result is a fixed word of the command or of
+/** The line of one pass. `ended` says only that the pass ended, `failed` that it threw or that the command reported
+ * a failure as a whole. The code of a result is a fixed word of the command or of
  * the job ledger. The text of an error can be private, so only the code that the starter gave the error is shown, without
  * the configuration text that can follow it. */
 async function pass({ name: job, run }: WorkerJob): Promise<string> {
@@ -131,6 +132,7 @@ export function storeWorkerJobs(connectionString: string, config: StoreConfig, p
       try {
         const delivery = await composeStoreEmail(connectionString, pool, { env });
         const result = await runCheckoutRecovery({ executor: pool, config, publicOrigin, delivery });
+        // The command reports this failure in its result.
         if (!result.enqueued.ok) throw new Error('checkout_recovery_enqueue_failed');
         return result;
       } finally { await pool.end(); }

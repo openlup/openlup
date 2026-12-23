@@ -141,12 +141,15 @@ if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_ru
       ['{"worker":true,"unconfirmed":2}', `${runs}In the database of this store: 2 renewal payments are not confirmed. Check them at the payment provider. Nothing is charged again by itself.\n`],
       ['{"worker":false,"unconfirmed":0}', `No background worker is connected for the configuration ${config.id}. ${log}`],
       ...['', 'no json', '{}'].map(status => [status, `The background worker and the renewal payments could not be checked. ${log}`]),
-    ] as [string, string][]) {
+    ] as [string, string][]) for (const file of ['owned/store.config.ts', 'owned/renewal.config.ts']) {
+      // Only the full layout has a file of its own for renewals.
+      if (file === 'owned/renewal.config.ts') await writeFile(resolve(directory, file), '');
+      else await rm(resolve(directory, 'owned/renewal.config.ts'), { force: true });
       const started = (...args: string[]) => spawnSync(process.execPath, ['lifecycle.mjs', 'up', ...args],
         { cwd: directory, env: { PATH: bin, HOME: home, STATUS: status }, encoding: 'utf8' });
       const result = started();
       assert.equal(result.status, 0, result.stderr);
-      assert.equal(result.stdout, lines + "Renewals are off, so no subscription is charged again. To renew subscriptions, set 'enabled: true' in owned/renewal.config.ts and run ./lifecycle up again.\n");
+      assert.equal(result.stdout, lines + `Renewals are off, so no subscription is charged again. To renew subscriptions, set 'enabled: true' in ${file} and run ./lifecycle up again.\n`);
       const structured = started('--json');
       assert.equal(structured.status, 0);
       assert.deepEqual(Object.keys(JSON.parse(structured.stdout)).sort(), ['command', 'configuration', 'exitCode', 'findings', 'formatVersion', 'packs', 'state']);

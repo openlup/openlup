@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { copyFile, mkdir, readFile, writeFile, access, lstat, mkdtemp, readdir, rename, rm, rmdir, stat, unlink } from 'node:fs/promises';
 import { basename, resolve, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -422,7 +423,7 @@ if (command === 'refusals') {
       if (!json) process.stderr.write('Operator panel: run `./lifecycle operator <your e-mail>` once to create the operator.\n');
       final = installReport(configuration, packs);
       if (!json) {
-        const { sellsSubscriptions, unconfirmedRenewals } = await import('./host/background-work.ts');
+        const { unconfirmedRenewals } = await import('./host/background-work.ts');
         const say = text => process.stdout.write(text + '\n');
         const log = `Read the output of the host: docker compose --project-name ${project} logs application`;
         try {
@@ -433,8 +434,11 @@ if (command === 'refusals') {
             : `No background worker is connected for the configuration ${configuration}. ${log}`);
           if (unconfirmed) say('In the database of this store: ' + unconfirmedRenewals(unconfirmed));
         } catch { say(`The background worker and the renewal payments could not be checked. ${log}`); }
-        if (!config.renewal.enabled && sellsSubscriptions(config)) process.stdout.write('Renewals are off, so no subscription is charged again. '
-          + "To renew subscriptions, set 'enabled: true' in owned/renewal.config.ts and run ./lifecycle up again.\n");
+        if (!config.renewal.enabled) {
+          // The skeleton keeps the renewal settings inside owned/store.config.ts.
+          const file = ['owned/renewal.config.ts', 'owned/store.config.ts'].find(name => existsSync(resolve(root, name)));
+          say(`Renewals are off, so no subscription is charged again. To renew subscriptions, set 'enabled: true' in ${file} and run ./lifecycle up again.`);
+        }
       }
     }
   } catch (error) {

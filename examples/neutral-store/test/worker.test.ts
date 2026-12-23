@@ -8,7 +8,7 @@ import test, { type TestContext } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { sellsSubscriptions, superviseWorker } from '../host/background-work.ts';
+import { superviseWorker } from '../host/background-work.ts';
 import { runWorker, storeWorkerJobs, type WorkerJob } from '../host/worker.ts';
 import { configurations } from '../owned/store.config.ts';
 import { parseHostArguments, type StoreConfig } from '../shared/config.ts';
@@ -37,13 +37,6 @@ test('--worker is a host switch without a value, and every ordinary start comman
   assert.match(JSON.parse(file('package.json')).scripts.start, /host\/server\.ts.* --worker\b/u);
   if (file('ownership.json').includes('Dockerfile')) assert.match(file('Dockerfile'), /"host\/server\.ts".*"--worker"/u);
   assert.match(file('lifecycle.mjs'), /host\/server\.ts'\), \.\.\.args,[^;]*'--worker'/u);
-});
-
-test('a store sells subscriptions unless every product is sold one time only', () => {
-  assert.equal(sellsSubscriptions(store()), true);
-  assert.equal(sellsSubscriptions(store(config => {
-    for (const product of config.offer.products) product.permittedPurchaseModes = ['one_time'];
-  })), false);
 });
 
 test('care and checkout recovery run every 300 seconds, renewal at the configured cadence, and a pass is stuck after 15 minutes or two intervals', () => {
