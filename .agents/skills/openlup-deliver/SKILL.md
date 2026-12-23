@@ -40,8 +40,8 @@ description: Use when writing, checking, or handing off a repository contributio
    [Contribution checks](../../../CONTRIBUTING.md#contribution-checks)
 5. Run `git commit --signoff`, then run `npm run preflight -- --affected` once
    on the final committed HEAD as the budget-capped blocking gate before push
-   and prepare. Require exit zero, act on `FAIL <check>` and its indented
-   diagnostics, and explain each `WARN` in the task record:
+   and prepare. Require exit zero or the host-limit proof, act on `FAIL <check>`
+   and its indented diagnostics, and explain each `WARN` in the task record:
    - **Budget-cap `WARN hosted tests`** is expected and passing (exit 0): copy
      the narrowed/deferred summary into the task record and push so hosted
      10-shard CI covers the remaining transitive files. **Never** run
@@ -58,9 +58,9 @@ description: Use when writing, checking, or handing off a repository contributio
      re-verify that check first. On a `hosted tests` `FAIL`, reproduce and fix
      **only** the failing file(s) with `npm run test:hosted -- <failing-files>`
      until green, then commit and run `preflight -- --affected` once on the new
-     HEAD. Never rerun the same heavy command back-to-back on the same commit;
-     after a host/Docker/timeout fault, diagnose and clear it before at most one
-     bounded retry, then stop and report the host fault if it recurs.
+     HEAD. Never rerun a heavy command back-to-back on the same commit.
+   - **Host-limit proof:** if only host, Docker or time limits failed, follow
+     [step 3](../../../CONTRIBUTING.md#deliver-a-change).
    - **Hard anomaly stop:** never raise command or resource-broker timeouts for
      a slow local run (>10–15 min is an anomaly to stop and diagnose). For SQL
      iteration, use `npm run sql:admit` + targeted `test:hosted` and run
@@ -78,9 +78,9 @@ description: Use when writing, checking, or handing off a repository contributio
      promote it when review starts, or immediately for
      CI-only changes (reviewer floor zero), using:
      `npm run pr:open -- ready "$PR" --require-receipt`. Investigate a miss
-     before rerunning. Use `--skip-preflight --reason` only where receipts
-     are unavailable (e.g. stacks) with verified exit 0 for the exact HEAD
-     and base, including budget WARN. Never override stale or changed inputs.
+     before rerunning. Use `--skip-preflight --reason` only for the host-limit
+     proof, or where receipts are unavailable (e.g. stacks) with verified exit 0
+     for the exact HEAD and base. Never override stale or changed inputs.
    [Delivery sequence](../../../CONTRIBUTING.md#deliver-a-change) · [Run and inspect](../../../docs/platform/contributing/testing.md#run-and-inspect) · [PR commands](../../../docs/platform/contributing/delivery.md#agent-coordination-harness) · [Ready options](../../../scripts/harness/pr-open.mjs)
 6. Use the native review commands with the approved intent and confirmed reports.
    For shared criteria, use the approved public PR block with `prepare --criteria-from "$TASK_RECORD"`

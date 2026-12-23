@@ -23,9 +23,9 @@ for multi-lane contributor and agent workflows:
   before retrying. Without the flag, ready may run preflight on a cache miss.
   Only where receipts are unavailable (such as a stack) use `--skip-preflight
   --reason "<command, exact head, base and result>"` with verified exit 0
-  on the same inputs, including a budget-cap WARN. Never override stale or
-  mismatched evidence. Separate mandatory PostgreSQL and Core smoke proofs
-  still apply.
+  on the same inputs, or for the [host-limit proof](../../../CONTRIBUTING.md#deliver-a-change).
+  Never override stale or mismatched evidence. Separate mandatory PostgreSQL
+  and Core smoke proofs still apply.
 - `npm run pr:watch -- [--repo owner/name] [--ack <pr>:<sha>] ...`: single-shot
   GitHub GraphQL PR and stale-inbox monitor (exit `0` clean, `2` alerts, `1`
   error) with SHA-scoped acknowledgements and local-worker self-exclusion.
@@ -40,8 +40,7 @@ for multi-lane contributor and agent workflows:
 - Run writing, tests and `prepare` as one background command. Run all review
   slots together in a second background command. Use one waiter per stage so
   the lead wakes once when the stage finishes. Stop and diagnose any local
-  preflight exceeding 10–15 minutes instead of raising timeouts or retrying
-  blindly on the same commit.
+  preflight over 10–15 minutes instead of raising timeouts or retrying blindly.
 - Wake the lead only for a state change that needs attention, such as a push,
   a merge, a blocker or a decision.
 - Start each repair round in a fresh writer session with the open findings and rulings in its brief.
