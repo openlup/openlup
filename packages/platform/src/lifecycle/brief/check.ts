@@ -3,7 +3,7 @@ import { z } from "zod";
 import { isInternalGtinRange } from "../../_internal/gtinRange.js";
 import type { StoreBrief, StoreBriefFinding, StoreBriefReport } from "./contracts.js";
 import { parseCsv } from "./csv.js";
-import { decode, readInput, type FileProblem } from "./files.js";
+import { decode, MAX_IMAGE_BYTES, MAX_TEXT_BYTES, readInput, type FileProblem } from "./files.js";
 import { readImageFacts } from "./image.js";
 import { BRIEF_FORMAT, briefSchema, describeField, hundredths, productColumns, productFile } from "./schema.js";
 
@@ -17,23 +17,31 @@ const isObject = (value: unknown): value is Json => typeof value === "object" &&
 const pointerOf = (path: Path) => path.map(part => `/${String(part).replaceAll("~", "~0").replaceAll("/", "~1")}`).join("");
 const valueAt = (root: unknown, path: Path) => path.reduce<unknown>((value, key) => (value as Json | undefined)?.[key as string], root);
 
-/** Tells whether a word looks like a key: a known prefix, a UUID, or a long run of mixed characters. */
-function looksLikeKey(word: string): boolean {
-  if (/(?:^|[^a-z])(?:(?:sk|pk|rk|whsec)[_-]|re_)|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/iu.test(word)) return true;
-  // Slashes and underscores also join the ordinary words of a file name, so such a run needs more evidence.
-  const isFileName = /\.[a-z]{3,4}"?$/iu.test(word);
-  return (word.match(/[A-Za-z0-9+/_=]{20,}/gu) ?? []).some(run => run.split(/[/_]/u).some(part => part.length >= 20 && /[0-9]/u.test(part))
-    || (!isFileName && /[a-z]/u.test(run) && /[A-Z]/u.test(run) && /[A-Za-z][0-9]+[A-Za-z]/u.test(run)));
-}
-const hideKeys = (text: string) => text.replace(/\S+/gu, word => looksLikeKey(word) ? "[looks like a key, not shown]" : word);
-
-/** Shows a refused value. Keys are hidden before the cut, because part of a key no longer looks like one. */
-function show(value: unknown): string {
+/** Describes a refused value without repeating it, because it could be a secret. A number is shown only where a number belongs. */
+function describe(value: unknown, numeric = false): string {
+  if (typeof value === "string") return `Text of ${value.length} character${value.length === 1 ? "" : "s"}`;
   if (Array.isArray(value)) return `A list of length ${value.length}`;
-  if (isObject(value)) return "This object";
-  if (typeof value !== "string") return String(value);
-  const safe = hideKeys(value);
-  return JSON.stringify(safe.length > 60 ? `${safe.slice(0, 60)}…` : safe);
+  if (isObject(value)) return "An object";
+  if (typeof value === "number") return numeric ? String(value) : "A number";
+  return value === null ? "null" : "A true or false value";
+}
+
+/** Finds the first character that JSON does not allow. The engine's own message can quote the text and often gives no position. */
+function jsonErrorAt(text: string): number | undefined {
+  /** The first `length` characters are correct, or only end too early. */
+  const correct = (length: number) => {
+    try { JSON.parse(text.slice(0, length)); return true; } catch (error) {
+      const { message } = error as Error;
+      return message.startsWith("Unexpected end") || Number(/at position (\d+)(?: \(line \d+ column \d+\))?$/u.exec(message)?.[1]) === length;
+    }
+  };
+  if (correct(text.length)) return undefined;
+  let [good, bad] = [0, text.length];
+  while (bad - good > 1) {
+    const middle = Math.floor((good + bad) / 2);
+    if (correct(middle)) good = middle; else bad = middle;
+  }
+  return good;
 }
 
 function distance(left: string, right: string): number {
@@ -48,10 +56,10 @@ function distance(left: string, right: string): number {
   return previous[right.length]!;
 }
 
-/** Names the closest known field, or lists them all when none is close. */
-function suggest(unknown: string, known: readonly string[]): string {
+/** Names the closest known field that is not in use yet, or lists them all when none is close. */
+function suggest(unknown: string, known: readonly string[], isUsed: (name: string) => boolean): string {
   const plain = (name: string) => name.slice(0, 80).toLowerCase().replace(/[^a-z0-9]/gu, "");
-  const [best] = known.map(name => ({ name, far: distance(plain(unknown), plain(name)) })).sort((a, b) => a.far - b.far);
+  const [best] = known.filter(name => !isUsed(name)).map(name => ({ name, far: distance(plain(unknown), plain(name)) })).sort((a, b) => a.far - b.far);
   return best && best.far <= Math.max(1, Math.floor(best.name.length / 3)) ? `Rename it to ${best.name}` : `Remove it. Known names: ${known.join(", ")}`;
 }
 
@@ -77,66 +85,69 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
   let productsFile = briefFile;
   let csvRows: number[] | undefined;
   const findings: StoreBriefFinding[] = [];
+  let omitted = 0;
   const failed = new Set<string>();
 
-  /** The only way to report a problem, so that no finding can show a key. */
+  /** The only way to report a problem. `path` and `place` hold known names and positions only, never text from the input. */
   function add(path: Path, problem: FileProblem, place?: Place) {
-    failed.add(pointerOf(path));
-    const pointer = pointerOf(looksLikeKey(String(path.at(-1))) ? path.slice(0, -1) : path);
+    const pointer = pointerOf(path);
+    // An unknown field is reported at the object that holds it, which can still be checked.
+    if (problem.code !== "brief_field_unknown") failed.add(pointer);
+    if (findings.length === MAX_FINDINGS) { omitted += 1; return; }
     const row = csvRows && path[0] === "products" ? csvRows[path[1] as number] : undefined;
     const at = place ?? (row === undefined ? undefined
       : { row, column: productColumns.find(column => column.key === path[2])?.name ?? null });
     const where = at ? ` in row ${at.row}${at.column === null ? "" : `, column ${at.column}`}` : pointer && ` at ${pointer}`;
     findings.push({
       code: problem.code, severity: "error",
-      location: { file: hideKeys(path[0] === "products" ? productsFile : briefFile), row: at?.row ?? null, column: at?.column == null ? null : hideKeys(at.column), pointer },
-      observed: hideKeys(problem.observed), cause: problem.cause, fix: `${hideKeys(problem.fix + where)}.`, recheck,
+      location: { file: path[0] === "products" ? productsFile : briefFile, row: at?.row ?? null, column: at?.column ?? null, pointer },
+      observed: problem.observed, cause: problem.cause, fix: `${problem.fix}${where}.`, recheck,
     });
   }
 
   function addIssues(schema: z.ZodType, error: z.ZodError, root: unknown, prefix: Path = []) {
     for (const issue of error.issues) {
       const path = [...prefix, ...issue.path];
-      const { rule, keys } = describeField(schema, issue.path);
+      const { rule, keys, numeric } = describeField(schema, issue.path);
       if (issue.code === "unrecognized_keys") {
-        for (const key of issue.keys) {
-          add([...path, key], { code: "brief_field_unknown", observed: `${show(key)} is not a known field.`, cause: "Unknown fields are refused, so a typing error cannot be ignored.", fix: suggest(key, keys) });
+        // `root` can hold the products in another place, so the fields of the brief itself are counted as written.
+        const all = Object.keys((path.length === 0 ? raw : valueAt(root, path)) as Json);
+        const parent = pointerOf(path) || "the brief";
+        const shown = issue.keys.slice(0, MAX_FINDINGS - findings.length);
+        for (const key of shown) {
+          add(path, { code: "brief_field_unknown", observed: `Field ${all.indexOf(key) + 1} of ${parent} is not a known field.`, cause: "Unknown fields are refused, so a typing error cannot be ignored.", fix: suggest(key, keys, name => all.includes(name)) });
         }
+        omitted += issue.keys.length - shown.length;
         continue;
       }
       if (failed.has(pointerOf(path))) continue;
       const value = valueAt(root, path);
       const name = String(path.at(-1) ?? "The brief");
       const quote = csvRows && path[0] === "products" ? "" : '"';
-      const fix = rule?.fix(value, quote) ?? `Write ${name} as an object with ${keys.join(", ")}`;
+      const fix = rule?.fix(quote) ?? `Write ${typeof path.at(-1) === "number" ? "this product" : name} as an object with ${keys.join(", ")}`;
       if (value === undefined) add(path, { code: "brief_field_required", observed: `${name} is missing.`, cause: rule?.cause ?? "This part of the brief is required.", fix });
-      else if (!rule) add(path, { code: "brief_type_invalid", observed: `${show(value)} is not an object.`, cause: "This part of the brief is an object.", fix });
+      else if (!rule) add(path, { code: "brief_type_invalid", observed: `${describe(value)} is not an object.`, cause: "This part of the brief is an object.", fix });
       else {
         const unsupported = typeof value === "string" && rule.later?.test(value);
-        const observed = rule.code === "brief_provider_invalid" ? "The value is not a provider name. It is not shown, because it could be a key." : `${show(value)} is not ${rule.subject}.`;
-        add(path, { code: unsupported ? "brief_unsupported" : rule.code, observed, cause: rule.cause, fix });
+        add(path, { code: unsupported ? "brief_unsupported" : rule.code, observed: `${describe(value, numeric)} is not ${rule.subject}.`, cause: rule.cause, fix });
       }
     }
   }
 
   async function readText(name: string, path: Path, followLinks = false): Promise<string | undefined> {
-    const input = await readInput(folder, name, followLinks);
+    const input = await readInput(folder, name, MAX_TEXT_BYTES, followLinks);
     if ("problem" in input) { add(path, input.problem); return undefined; }
     const text = decode(input.bytes);
-    if (text === undefined) add(path, { code: "brief_encoding_invalid", observed: `${name} is not UTF-8 text.`, cause: "Text files use UTF-8.", fix: "Save the file as UTF-8" });
+    if (text === undefined) add(path, { code: "brief_encoding_invalid", observed: `${followLinks ? "The brief" : "The product file"} is not UTF-8 text.`, cause: "Text files use UTF-8.", fix: "Save the file as UTF-8" });
     return text;
   }
 
-  function parseJson(text: string, name: string, path: Path): unknown {
-    try { return JSON.parse(text) as unknown; } catch (error) {
-      // The engine's message can quote the text, which could hold a secret. Only the position or one character is used.
-      const { message } = error as Error;
-      const at = /position (\d+)/u.exec(message)?.[1];
-      const token = /^Unexpected token '(.)'/su.exec(message)?.[1];
-      const lines = at === undefined ? undefined : text.slice(0, Number(at)).split("\n");
-      const where = lines ? ` at line ${lines.length}, character ${lines.at(-1)!.length + 1}`
-        : token ? `: ${JSON.stringify(token)} is not expected where it stands` : ": it ends too early";
-      add(path, { code: "brief_json_invalid", observed: `${name} is not valid JSON${where}.`,
+  function parseJson(text: string, path: Path): unknown {
+    try { return JSON.parse(text) as unknown; } catch {
+      const at = jsonErrorAt(text);
+      const lines = at === undefined ? [] : text.slice(0, at).split("\n");
+      const where = at === undefined ? ": it ends too early" : ` at line ${lines.length}, character ${lines.at(-1)!.length + 1}`;
+      add(path, { code: "brief_json_invalid", observed: `The file is not valid JSON${where}.`,
         cause: "The file does not follow JSON syntax.", fix: "Correct the JSON syntax" });
       return undefined;
     }
@@ -154,11 +165,17 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
     const names = productColumns.map(column => column.name);
     if (header.cells.length === 1 && header.cells[0]!.includes(";")) csv("The header uses semicolons.", "Export the file with commas", header.row);
     else {
+      const all = new Set(header.cells);
+      const seen = new Set<string>();
       header.cells.forEach((name, index) => {
-        if (!names.includes(name)) csv(`${show(name)} is not a known column.`, suggest(name, names), header.row, name);
-        else if (header.cells.indexOf(name) !== index) csv(`Column ${name} appears twice.`, "Keep one of the two columns", header.row, name);
+        if (!names.includes(name)) {
+          if (findings.length === MAX_FINDINGS) omitted += 1;
+          else csv(`Column ${index + 1} is not a known column.`, suggest(name, names, known => all.has(known)), header.row);
+        }
+        else if (seen.has(name)) csv(`Column ${name} appears twice.`, "Keep one of the two columns", header.row, name);
+        else seen.add(name);
       });
-      for (const { name, required } of productColumns) if (required && !header.cells.includes(name)) csv(`Column ${name} is missing.`, "Add the column", header.row, name);
+      for (const { name, required } of productColumns) if (required && !all.has(name)) csv(`Column ${name} is missing.`, "Add the column", header.row, name);
     }
     for (const { row, cells } of records) {
       if (cells.length !== header.cells.length) csv(`Row ${row} has ${cells.length} values for ${header.cells.length} columns.`, "Give one value for each column, and quote a value that holds a comma", row);
@@ -179,29 +196,29 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
     if (!parsed.success) { addIssues(productFile, parsed.error, { products: reference }, ["products"]); return undefined; }
     const name = parsed.data.file;
     if (!/\.(?:csv|json)$/iu.test(name)) {
-      add(["products", "file"], { code: "brief_unsupported", observed: `${show(name)} is not a CSV or JSON file.`, cause: "Products come from a .csv or .json file.", fix: "Export the products as CSV" });
+      add(["products", "file"], { code: "brief_unsupported", observed: "The name does not end in .csv or .json.", cause: "Products come from a .csv or .json file.", fix: "Export the products as CSV" });
       return undefined;
     }
     const text = await readText(name, ["products", "file"]);
     if (text === undefined) return undefined;
     productsFile = name;
     if (/\.csv$/iu.test(name)) return productsFromCsv(text);
-    const list = parseJson(text, name, ["products", "file"]);
+    const list = parseJson(text, ["products", "file"]);
     if (list !== undefined && !Array.isArray(list)) {
-      add(["products", "file"], { code: "brief_type_invalid", observed: `${name} does not hold a list.`, cause: "A JSON product file is one array of products.", fix: "Put the products in [ ]" });
+      add(["products", "file"], { code: "brief_type_invalid", observed: "The file does not hold a list.", cause: "A JSON product file is one array of products.", fix: "Put the products in [ ]" });
     }
     return Array.isArray(list) ? list : undefined;
   }
 
   async function checkImage(path: Path, name: unknown) {
     if (typeof name !== "string" || failed.has(pointerOf(path))) return;
-    const input = await readInput(folder, name);
+    const input = await readInput(folder, name, MAX_IMAGE_BYTES);
     if ("problem" in input) { add(path, input.problem); return; }
     const facts = readImageFacts(input.bytes);
     const image = (observed: string, fix: string) => add(path, { code: "brief_image_invalid", observed,
       cause: `An image is a JPEG, PNG, WebP or AVIF file of at most ${MAX_IMAGE_SIDE} pixels on a side. SVG is refused because it can hold scripts.`, fix });
-    if (!facts) image(`${name} is not a readable JPEG, PNG, WebP or AVIF image.`, "Export the image as JPEG, PNG, WebP or AVIF");
-    else if (Math.max(facts.width, facts.height) > MAX_IMAGE_SIDE) image(`${name} is ${facts.width} by ${facts.height} pixels.`, "Make the image smaller");
+    if (!facts) image("The file is not a readable JPEG, PNG, WebP or AVIF image.", "Export the image as JPEG, PNG, WebP or AVIF");
+    else if (Math.max(facts.width, facts.height) > MAX_IMAGE_SIDE) image(`The image is ${facts.width} by ${facts.height} pixels.`, "Make the image smaller");
   }
 
   /** Rules between fields. Each one runs only on values that passed their own rule. */
@@ -244,13 +261,13 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
         const first = seen.get(identity);
         if (first === undefined) seen.set(identity, index);
         else {
-          add(["products", index, key], { code: "brief_duplicate", observed: `${show(found)} is already used by ${csvRows ? `row ${csvRows[first]}` : `/products/${first}`}.`,
+          add(["products", index, key], { code: "brief_duplicate", observed: `This ${key} is already used by ${csvRows ? `row ${csvRows[first]}` : `/products/${first}`}.`,
             cause: `Each product has its own ${key}.`, fix: `Give this product its own ${key}` });
         }
       }
       const gtin = value<string>("gtin");
       if (gtin !== undefined && !failed.has(pointerOf(["products", index, "gtin"])) && isInternalGtinRange(gtin.padStart(14, "0"))) {
-        add(["products", index, "gtin"], { code: "brief_gtin_internal", observed: `${show(gtin)} is in a range for internal use.`, cause: "GS1 does not give this range to products for sale, so it is not a GS1 GTIN.",
+        add(["products", index, "gtin"], { code: "brief_gtin_internal", observed: "This GTIN is in a range for internal use.", cause: "GS1 does not give this range to products for sale, so it is not a GS1 GTIN.",
           fix: "Leave the GTIN out, or copy the GS1 number from the product's barcode" });
       }
       if (value("image") !== undefined && value("imageAlt") === undefined && !failed.has(pointerOf(["products", index, "imageAlt"]))) {
@@ -263,7 +280,7 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
       if (brief["plans"] === undefined) {
         add(["products", index, "subscribable"], { code: "brief_plan_invalid", observed: "The product has subscriptions, but the brief has no plans.", cause: "Subscriptions need at least one delivery interval.", fix: "Add plans to the brief, or write false" });
       } else if (price !== undefined && discount !== undefined && hundredths(price) * (10_000 - hundredths(discount)) < 10_000) {
-        add(["products", index, "price"], { code: "brief_price_invalid", observed: `${show(price)} with the subscription discount is below 0.01.`, cause: "Each payment is at least 0.01.", fix: "Raise the price or lower plans.discountPercent" });
+        add(["products", index, "price"], { code: "brief_price_invalid", observed: "The price with the subscription discount is below 0.01.", cause: "Each payment is at least 0.01.", fix: "Raise the price or lower plans.discountPercent" });
       }
     }
     const flags = products.map((_, index) => get("products", index, "subscribable"));
@@ -272,9 +289,9 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
     }
   }
 
-  const refused = (): StoreBriefReport => ({ formatVersion: 1, status: "refused", brief: null, findings: findings.slice(0, MAX_FINDINGS), omittedFindings: Math.max(0, findings.length - MAX_FINDINGS) });
+  const refused = (): StoreBriefReport => ({ formatVersion: 1, status: "refused", brief: null, findings, omittedFindings: omitted });
   const text = await readText(briefFile, [], true);
-  const raw = text === undefined ? undefined : parseJson(text, briefFile, []);
+  const raw = text === undefined ? undefined : parseJson(text, []);
   if (findings.length > 0) return refused();
   if (!isObject(raw)) {
     add([], { code: "brief_type_invalid", observed: "The brief is not a JSON object.", cause: `A brief is one object with "format": "${BRIEF_FORMAT}".`, fix: "Put the brief in { }" });

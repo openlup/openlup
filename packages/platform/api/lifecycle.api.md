@@ -213,15 +213,16 @@ export declare function checkStoreBrief({ briefPath, recheck }: {
 ```ts
 /** Where a finding is. `pointer` always addresses the whole brief, also for a product read from a file. @experimental */
 export type StoreBriefLocation = {
-    /** The brief, or the product file as the brief names it. */
+    /** The brief, or the product file that was read, as the brief names it. */
     file: string;
     /** Row and column of a CSV product file; the header is row 1. Otherwise `null`. */
     row: number | null;
+    /** Only a known column name. For an unknown column, `observed` gives its number. */
     column: string | null;
-    /** RFC 6901 JSON Pointer with camelCase names. Empty for the whole brief. */
+    /** RFC 6901 JSON Pointer with camelCase names. Empty for the whole brief. For an unknown field, the object that holds it. */
     pointer: string;
 };
-/** One problem and how to repair it. `code` is an open set that starts with `brief_`. @experimental */
+/** One problem and how to repair it. It never repeats refused text, because that could be a secret. `code` is an open set that starts with `brief_`. @experimental */
 export type StoreBriefFinding = {
     code: string;
     severity: "error";
@@ -324,7 +325,8 @@ export type StoreBriefReport = {
 ```ts
 /**
  * The brief's JSON Schema (draft-07), as data. Frozen. It covers the shape of
- * each field; `checkStoreBrief` also checks files and rules between fields.
+ * each field. `checkStoreBrief` can still refuse a brief that passes, because it
+ * also checks files, the content of a value and rules between fields.
  *
  * @experimental
  */

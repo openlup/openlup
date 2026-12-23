@@ -4644,26 +4644,31 @@ console.log(JSON.stringify(report));
 ```
 
 - **Fields.** `storeBriefJsonSchema` is the draft-07 schema with a description of
-  each field. Unknown fields are refused. Version `openlup.brief/v1` accepts the
+  each value. Unknown fields are refused. When a JSON object repeats a field, the
+  last one counts. Version `openlup.brief/v1` accepts the
   US market in USD and English, and tax that is not calculated.
 - **Products.** `products` is a list, or `{ "file": "products.csv" }` or
   `{ "file": "products.json" }`. A CSV file has the same fields in snake case,
   for example `net_weight_g`. It uses commas, UTF-8 and RFC 4180 quotes. A store
-  has at most 500 products.
+  has at most 500 products. A longer list is refused as a whole, and its products
+  are not checked.
 - **GTIN.** Leave `gtin` out when a product has none. A supplied number must be
   valid. A number in an internal range is refused, because it is not a GS1 GTIN.
 - **Files.** Product files and images stay inside the folder of the brief. An
   image is JPEG, PNG, WebP or AVIF by content, at most 5 MB and 6000 pixels on a
-  side.
+  side. A brief or product file has at most 3 MB.
 - **Result.** A `valid` report holds the brief in normal form, with products
   inline and amounts in minor units. A `refused` report lists up to 100 findings
   and counts the rest. Each finding has a `code`, the file, a JSON pointer, the
   row and column for CSV, and the observed value, cause, fix and recheck. CSV
   rows count the header as row 1. Rows of empty cells are skipped but counted.
-- **Secrets.** A brief holds provider names, never keys. A value that looks like
-  a key, such as a long token or a UUID, is not repeated in the report. This also
-  holds for a file, field or column name. For such a field name, the pointer gives
-  the object that holds the field.
+- **Secrets.** A brief holds provider names, never keys. In case one was pasted, a
+  finding never repeats refused text. It gives the type of the value and the length
+  of a text or list. A number is shown only in a field that takes a number. An
+  unknown field or column is given by its position, with the closest known name that
+  is not in use or all known names. The pointer names the object that holds the
+  field. Positions count from 1;
+  JavaScript puts fields with whole-number names first.
 
 ### Storefront test-support entry
 

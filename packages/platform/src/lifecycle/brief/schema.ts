@@ -12,7 +12,7 @@ export type FieldRule = {
   code: string;
   subject: string;
   cause: string;
-  fix: (value: unknown, quote: string) => string;
+  fix: (quote: string) => string;
   /** Well-formed values that this version cannot use yet. */
   later?: RegExp;
 };
@@ -34,13 +34,13 @@ function unwrap(schema: unknown): unknown {
 }
 
 /** The schema at an issue path, with its rule and, for an object, its field names. */
-export function describeField(root: z.ZodType, path: readonly PropertyKey[]): { rule: FieldRule | undefined; keys: string[] } {
+export function describeField(root: z.ZodType, path: readonly PropertyKey[]): { rule: FieldRule | undefined; keys: string[]; numeric: boolean } {
   let current = unwrap(root);
   for (const key of path) {
     if (current instanceof z.ZodObject) current = unwrap(current.shape[String(key)]);
     else if (current instanceof z.ZodArray) current = unwrap(current.element);
   }
-  return { rule: rules.get(current as object), keys: current instanceof z.ZodObject ? Object.keys(current.shape) : [] };
+  return { rule: rules.get(current as object), keys: current instanceof z.ZodObject ? Object.keys(current.shape) : [], numeric: current instanceof z.ZodNumber };
 }
 
 const text = (max: number) => field(
@@ -48,7 +48,7 @@ const text = (max: number) => field(
     // eslint-disable-next-line no-control-regex -- control characters are what this refuses
     && !/[\u0000-\u0009\u000b-\u001f\u007f\ud800-\udfff]/u.test(value)),
   "brief_text_invalid", "accepted text",
-  `Text is plain: 1 to ${max} characters, no spaces at the ends, no control characters and no HTML tags.`,
+  `Text is plain: 1 to ${max} characters, no spaces at the ends, no control characters except a line feed (LF, not CRLF), and no HTML tags.`,
   `Write 1 to ${max} characters of plain text`);
 
 const MONEY = /^(?:0|[1-9][0-9]{0,7})(?:\.[0-9]{1,2})?$/u;
@@ -61,10 +61,7 @@ function amount(subject: string, code: string, minimum: number, maximum: number,
   const accepted = (value: string) => MONEY.test(value) && hundredths(value) >= minimum && hundredths(value) <= maximum;
   return field(z.string().regex(MONEY).refine(accepted), code, subject,
     `${limits} It is text with a dot and at most two decimal places.`,
-    (value, quote) => {
-      const tidy = String(value).trim().replace(/^\$\s*|\s*USD$/gu, "").replace(/^([0-9]+),([0-9]{1,2})$/u, "$1.$2");
-      return accepted(tidy) ? `Write ${quote}${tidy}${quote}` : `Write ${noun} such as ${quote}${example}${quote}`;
-    });
+    quote => `Write ${noun} such as ${quote}${example}${quote}`);
 }
 
 const whole = (subject: string, minimum: number, maximum: number, code = "brief_number_invalid") => field(
@@ -77,7 +74,7 @@ const pattern = (regex: RegExp, code: string, subject: string, cause: string, fi
 /** One value today. `later` recognises real values that this version cannot use yet. */
 const only = <const T extends string>(values: readonly T[], subject: string, later: RegExp) => field(
   z.enum(values), "brief_value_invalid", subject, `This version of ${BRIEF_FORMAT} accepts only ${values.join(" or ")}.`,
-  (_, quote) => `Write ${values.map(value => quote + value + quote).join(" or ")}`, later);
+  quote => `Write ${values.map(value => quote + value + quote).join(" or ")}`, later);
 
 const path = field(
   // A colon also covers links and Windows drives.
@@ -158,7 +155,7 @@ export const briefSchema = z.strictObject({
   }),
   products: productList,
   plans: z.strictObject({
-    cadencesDays: field(z.array(cadence()).min(1).refine(days => new Set(days).size === days.length), "brief_plan_invalid", "a list of delivery intervals",
+    cadencesDays: field(z.array(cadence()).min(1).max(MAX_CADENCE_DAYS).refine(days => new Set(days).size === days.length), "brief_plan_invalid", "a list of delivery intervals",
       "Plans need at least one interval in days, each listed once.", "List each interval once, for example [30, 60]"),
     defaultCadenceDays: cadence(),
     discountPercent: amount("a discount", "brief_plan_invalid", 0, 9_999, "A discount is a percentage from 0 to 99.99.", "10", "a percentage"),
@@ -170,7 +167,7 @@ export const briefSchema = z.strictObject({
   tax: z.strictObject({ mode: only(["not_calculated_test_only"], "a supported tax mode", /^[a-z][a-z_]+$/u) }),
   providers: z.strictObject({ payments: providerName, email: providerName, tax: providerName, shipping: providerName }),
   target: z.strictObject({
-    kind: field(z.enum(["local", "server"]), "brief_value_invalid", "a target", "A store runs locally or on a server.", (_, quote) => `Write ${quote}local${quote} or ${quote}server${quote}`),
+    kind: field(z.enum(["local", "server"]), "brief_value_invalid", "a target", "A store runs locally or on a server.", quote => `Write ${quote}local${quote} or ${quote}server${quote}`),
     publicOrigin: field(z.string().refine(isHttpsOrigin), "brief_origin_invalid", "a public HTTPS origin",
       "This is https:// and the host name in lower case, without a path or a final slash.", "Write an origin such as https://shop.example").optional(),
   }),
