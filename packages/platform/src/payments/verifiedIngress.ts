@@ -318,8 +318,10 @@ export function createVerifiedPaymentIngress({
         replayed: ingested.replayed,
       });
     } catch (error) {
-      const raised = error instanceof Error ? { message: error.message } : undefined;
-      const message = raised ? raised.message : String(error);
+      const message = error instanceof Error ? error.message : String(error);
+      // The reason uses this one read. A plain error record has no text here, so its message is still unread, and a bare text is no error.
+      const raised = typeof error === "string" || message === "[object Object]" ? undefined
+        : { message: typeof message === "string" ? message.replace(/^Error: /u, "") : message };
       // A genuine idempotency conflict (same key, different payload) is a client
       // 409, not a transient 5xx — a 503 would make the provider retry a request
       // that can never succeed. The method-ref RPC raises this on a fingerprint

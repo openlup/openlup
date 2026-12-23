@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path/posix";
 import ts from "typescript";
@@ -317,7 +318,15 @@ describe("a verified webhook that ends in the generic 503", () => {
     let loops = 0;
     const loop = Object.defineProperty(new Error(), "message", { get: () => loops++ ? "tax_transaction_not_found" : undefined });
     loop.cause = loop;
-    for (const [error, reason] of [[once, "tax_transaction_not_found"], [late, "unclassified"], [loop, "unclassified"]] as const) {
+    // An error from another realm is no `instanceof Error`, so routing reads it as text.
+    let foreignReads = 0;
+    const foreign = Object.defineProperty(runInNewContext("new Error()") as object, "message",
+      { get: () => foreignReads++ ? "tax_transaction_not_found" : undefined });
+    const foreignListed = runInNewContext("new Error('tax_transaction_not_found')") as unknown;
+    const callable = Object.setPrototypeOf(() => {}, new Error("context", { cause: Object.assign(new Error("x"), { code: "55P03" }) })) as unknown;
+    for (const [error, reason] of [[once, "tax_transaction_not_found"], [late, "unclassified"], [loop, "unclassified"],
+      [foreign, "unclassified"], [foreignListed, "tax_transaction_not_found"],
+      [callable, "database_contention"]] as const) {
       const f = applyFails(error);
       expect(await f.receive()).toEqual(FAILED);
       expect(f.recorded.mock.calls).toEqual([[failureEvent({ reason })]]);

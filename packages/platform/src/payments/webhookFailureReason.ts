@@ -244,7 +244,7 @@ function databaseReason(code: unknown): string {
 
 /** One guarded read, so that an unusual thrown value cannot disturb the response. */
 function read(error: unknown, key: "message" | "code" | "cause"): unknown {
-  try { return typeof error === "object" && error !== null ? (error as Record<string, unknown>)[key] : undefined; }
+  try { return (typeof error === "object" && error !== null) || typeof error === "function" ? (error as Record<string, unknown>)[key] : undefined; }
   catch { return undefined; }
 }
 
