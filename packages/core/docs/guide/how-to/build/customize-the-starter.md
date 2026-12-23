@@ -160,33 +160,21 @@ owns their defaults. Stop with Ctrl-C before reusing the port. Use the
 
 ### Keep local stores separate
 
-Keep the project name, port, Compose files and private state with the original
-directory. Use a single local Docker host and user. Lifecycle commands share
-locks under `/tmp` on that host. Avoid concurrent manual Docker operations.
-After an interruption, wait for any active lifecycle commands to finish and
-retry from the same directory. Leave the lock directories in place.
+Give each store its own directory, `COMPOSE_PROJECT_NAME` and free port. Two
+directories with one project name share containers and volumes, and the starter
+does not refuse this. Before you start a second store, check
+`docker compose ls --all` for the name.
 
-The managed starter uses `compose.yaml` and at most one local Compose override,
-such as `compose.override.yaml`. To select files explicitly on a POSIX host,
-export `COMPOSE_FILE=compose.yaml:demo.yaml` in the same shell for both
-`./lifecycle up` and `./lifecycle down`. Put the base file first and use regular
-local files. Move file selectors out of `.env` and unset `COMPOSE_ENV_FILES`.
-Keep the three named storage mounts and their workspace labels. You can rename
-the volumes for a new project or disable the host port. Keep the loopback
-mapping unchanged if publishing the port.
+Lifecycle commands in one directory wait for each other. After an interruption,
+let any active command finish and retry from the same directory.
 
-Both commands check existing containers, including stopped ones, and retained
-volumes before starting or stopping services. On refusal, check
-`docker compose ls --all`, return to the original directory and restore the
-matching project record and private state from your backup. Never relabel
-volumes or copy a project record between stores to bypass a refusal. Give a
-second store its own directory, project, volume names and free port.
+`./lifecycle down` keeps the volumes, and the next `./lifecycle up` in the same
+project uses them again. This also applies to a store that an earlier starter
+created, whether it runs or is stopped during the upgrade.
 
-When upgrading an older store, keep the original containers attached to their
-volumes and preserve `.context`. Run the upgraded lifecycle from the same
-directory. Its `down` records matching older volumes for the next startup.
-If only unlabelled volumes remain, stop and recover the original application
-and its data from a matched backup before retrying.
+Keep the `volumes` entries in `compose.yaml` unchanged. If the settings of an
+existing volume differ, Compose asks `Recreate (data will be lost)?`. Answer no
+and restore the earlier entries.
 
 ## Database login
 
