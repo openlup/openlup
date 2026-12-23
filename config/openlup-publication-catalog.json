@@ -33970,6 +33970,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/starterBackup.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/starterGraduationCadence.test.ts",
       "class": "public-output"
     },
