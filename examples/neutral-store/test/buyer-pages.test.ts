@@ -306,7 +306,9 @@ for (const locale of store.market.locales) {
     assert.ok(plain('preferences').includes(copy[locale].preferenceCard), 'the saved method has its label');
     assert.ok(plain('preferences').includes(pl ? 'Nic jeszcze nie zapisano.' : 'Nothing is saved yet.'));
     assert.match(plain('invoices'), new RegExp(`INV-1\\s+·\\s+${pl ? 'Wystawiona' : 'Issued'}`, 'u'));
+    assert.ok(plain('invoices').includes(`${pl ? 'Data wystawienia' : 'Issued on'}\n${on('2030-01-03')}`), 'the invoice has its date');
     assert.ok(plain('invoices').includes(correctionRef), 'a correction request keeps its reference');
+    assert.ok(plain('invoices').split(pl ? 'Data wystawienia' : 'Issued on')[1]!.includes(amount), 'the invoice has its total');
     assert.ok(plain('invoices').includes('Example Street 1, 00-001 Exampletown, ' + store.market.country));
     assert.ok(plain('completion').split('\n').includes(orderRef), 'the buyer keeps the order reference');
     assert.ok(nodes.completion!.all().some(node => node.getAttribute('data-payment-attempt') === attemptRef));
@@ -873,19 +875,42 @@ for (const locale of store.market.locales) {
     assert.deepEqual(announced(requests), [pl ? 'Nie masz tu jeszcze zgłoszeń.' : 'You have no requests here yet.']);
   });
 
-  test(`${locale}: an invoice correction shows its reference at once`, async t => {
-    const history = invoiceHistory;
-    install(t, { 'account.read': accountWith([]), 'account.invoice': { ...history, documents: [{ ...history.documents[0], isCurrent: true }] } });
-    const { invoicesPage } = await import('../client/pages/account.ts');
-    const page = show(invoicesPage(pageContext({ config: store, locale, key: 'invoices' })));
-    await settle();
-    formOf(page, copy[locale].read).fire('submit');
-    await settle();
-    const form = formOf(page, copy[locale].save);
-    form.fire('submit');
-    await settle();
-    const [receipt] = announced(form);
-    assert.ok(receipt?.includes(copy[locale].correctionRecorded) && receipt.includes(correctionRef), receipt);
+  test(`${locale}: an invoice document names its type, its own number and a known total`, async t => {
+    install(t);
+    const { invoiceView } = await import('../client/buyer-view.ts');
+    type Document = Parameters<typeof invoiceView>[1];
+    const base = invoiceHistory.documents[0] as Document;
+    const context = pageContext({ config: store, locale, key: 'invoices' });
+    const rows = (changed: Partial<Document>) => (invoiceView(context, { ...base, ...changed }) as unknown as FakeNode).all()
+      .filter(node => node.tagName === 'DT' || node.tagName === 'DD').map(node => node.textContent);
+    const [issued, created, total] = pl ? ['Data wystawienia', 'Data utworzenia', 'Razem'] : ['Issued on', 'Created on', 'Total'];
+    const day = (iso: string) => new Intl.DateTimeFormat(locale, { timeZone: store.market.timezone, dateStyle: 'long' }).format(new Date(iso));
+    const known = { invoiceRef: 'INV-1', issuedAt: '2030-01-03T12:00:00Z', createdAt: '2030-01-02T12:00:00Z', totalGrossMinor: 12345, currency: 'JPY' };
+    const money = pl ? '12 345 JPY' : '¥12,345';
+    assert.deepEqual(rows({ ...known, role: 'correction', providerDocumentNumber: 'P-7' }).map(text => text.replace(/\s/gu, ' ')),
+      [pl ? 'Rodzaj dokumentu' : 'Document type', pl ? 'Korekta' : 'Correction', pl ? 'Numer dokumentu' : 'Document number', 'P-7', issued, day(known.issuedAt), total, money]);
+    assert.deepEqual(rows({ ...known, role: 'replacement', providerDocumentNumber: 'INV-1' })[1], pl ? 'Dokument zastępczy' : 'Replacement');
+    // A draft has no issue date and no total yet, and a number that repeats the reference is not shown twice.
+    assert.deepEqual(rows({ ...known, role: base.role, providerDocumentNumber: 'INV-1', issuedAt: null, totalGrossMinor: null }), [created, day(known.createdAt)]);
+  });
+
+  test(`${locale}: an invoice keeps an ambiguous database date, and a correction shows its reference at once`, async t => {
+    for (const issuedAt of ['03/04/2030 12:00:00 UTC', '01/02/2030 12:00:00 UTC', '03.04.2030 12:00:00 UTC']) {
+      await t.test(issuedAt, async t => {
+        install(t, { 'account.read': accountWith([]), 'account.invoice': { ...invoiceHistory, documents: [{ ...invoiceHistory.documents[0], issuedAt, isCurrent: true }] } });
+        const { invoicesPage } = await import('../client/pages/account.ts');
+        const page = show(invoicesPage(pageContext({ config: store, locale, key: 'invoices' })));
+        await settle();
+        formOf(page, copy[locale].read).fire('submit');
+        await settle();
+        assert.ok(page.all().some(node => node.tagName === 'DD' && node.textContent === issuedAt), 'the database text is unchanged');
+        const form = formOf(page, copy[locale].save);
+        form.fire('submit');
+        await settle();
+        const [receipt] = announced(form);
+        assert.ok(receipt?.includes(copy[locale].correctionRecorded) && receipt.includes(correctionRef), receipt);
+      });
+    }
   });
 }
 
