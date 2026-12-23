@@ -248,6 +248,7 @@
     "test/box-editor.test.ts",
     "test/catalogue-products.test.ts",
     "test/catalogue-upgrade-fixture.ts",
+    "test/fixtures/demo-mode.ts",
     "test/fixtures/demo-store.ts",
     "test/fixtures/use-demo-store.ts",
     "test/child-signal.test.ts",

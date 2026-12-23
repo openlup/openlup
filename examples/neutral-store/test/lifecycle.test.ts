@@ -4,7 +4,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -14,7 +14,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { catalogueUpgradeFixture } from './catalogue-upgrade-fixture.ts';
 import { childScope, childTestTimeoutMs } from './child-signal.ts';
 import { shippedStorefrontProof } from '../browser/storefront-proof-kit.ts';
-import { configurations, selectConfiguration } from '../owned/store.config.ts';
+import { configurations, demoModeSource, selectConfiguration } from './fixtures/demo-mode.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const oneLine = (stdout: string) => {
@@ -1534,6 +1534,7 @@ function proofApplication(prefix: string, timeout = 30_000, scratch = join(root,
   writeFileSync(join(app, 'package.json'), '{"type":"module"}');
   for (const tool of ['docker', 'npx']) writeFileSync(join(app, tool), `#!/bin/sh\nprintf "${tool}\\n" >> io\nexit 70\n`, { mode: 0o755 });
   writeFileSync(join(app, 'owned/storefront-proof.json'), JSON.stringify(shippedStorefrontProof));
+  appendFileSync(join(app, 'owned/store.config.ts'), demoModeSource);
   writeFileSync(join(app, 'io'), '');
   const env = { ...processEnv, PATH: [app, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) };
   const invoke = (...args: string[]) => spawnSync(process.execPath, ['lifecycle.mjs', ...args], { cwd: app, env, encoding: 'utf8', timeout });

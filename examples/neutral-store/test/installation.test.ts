@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { env as processEnv } from 'node:process';
@@ -14,7 +14,7 @@ import { buildCatalogReleaseDraftV3, canonicalCatalogDraftJson, catalogPackManif
   type CatalogDefinitionInstallReceipt, type CatalogPackInput } from '@openlup/platform/catalog';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import { demoAcquisitionPromotion } from '../shared/quote-config.ts';
-import { configurations, selectConfiguration } from '../owned/store.config.ts';
+import { configurations, demoModeSource, selectConfiguration } from './fixtures/demo-mode.ts';
 import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { readStarterDiagnostic, starterDiagnosticCode, unusedSeamGuidance } from '../shared/refusals.ts';
 import { assertConfig, storeMode } from '../shared/config.ts';
@@ -922,6 +922,7 @@ test('lifecycle up, serve-demo, checkout-recovery and CLI delegation preserve na
       'host', 'shared', 'owned', 'installation']) {
       await cp(resolve(root, path), resolve(directory, path), { recursive: true });
     }
+    await appendFile(resolve(directory, 'owned/store.config.ts'), demoModeSource);
     await writeFile(resolve(directory, 'package.json'), '{"type":"module"}');
     await mkdir(resolve(directory, 'node_modules/pg'), { recursive: true });
     await writeFile(resolve(directory, 'node_modules/pg/package.json'), '{"type":"module","exports":"./index.js"}');

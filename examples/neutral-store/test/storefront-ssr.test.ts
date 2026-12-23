@@ -179,7 +179,7 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
     const product = config.offer.products[0]!;
     const home = await fetch(`${origin}${homePath}`);
     assert.equal(home.status, 200);
-    assert.equal(home.headers.get('x-robots-tag'), null);
+    assert.equal(home.headers.get('x-robots-tag'), config.mode === 'test_store' ? 'noindex, nofollow' : null);
     const homeHtml = await home.text();
     assert.match(homeHtml, /class="store-header"/u);
     assert.match(homeHtml, /data-openlup-ssr/u);
