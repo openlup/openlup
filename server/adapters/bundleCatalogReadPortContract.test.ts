@@ -196,7 +196,7 @@ function hostedComponentRow(sku: string, quantity: number) {
   };
 }
 
-function hostedPort(tables: string[] = []): BundleCatalogReadPort {
+function hostedPort(tables: string[] = [], filters: string[] = []): BundleCatalogReadPort {
   return createManagedBundleCatalogStore({
     from(table: string) {
       tables.push(table);
@@ -206,12 +206,21 @@ function hostedPort(tables: string[] = []): BundleCatalogReadPort {
           Promise.resolve({ data: rows, error: null, count: rows.length }).then(resolve),
       };
       for (const method of ["select", "eq", "in", "or", "order", "range", "limit"]) {
-        chain[method] = () => chain;
+        chain[method] = (value: string) => {
+          if (method === "or") filters.push(value);
+          return chain;
+        };
       }
       return chain as never;
     },
   });
 }
+
+it("keeps the hosted search text inside one quoted filter value", async () => {
+  const filters: string[] = [];
+  await hostedPort([], filters).listBundles({ status: "all", query: 'set, "a"', limit: 50, offset: 0 });
+  expect(filters).toEqual(['code.ilike."%set, \\"a\\"%",title.ilike."%set, \\"a\\"%"']);
+});
 
 const CHAINS: Array<[string, () => BundleCatalogReadPort]> = [
   ["hosted", () => hostedPort()],
