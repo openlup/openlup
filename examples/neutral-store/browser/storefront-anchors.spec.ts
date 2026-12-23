@@ -15,6 +15,7 @@ import type { AppConfigurationResponse } from '../shared/api.ts';
 import { routes } from '../shared/routes.ts';
 import { checkoutContinuationCopy } from '../shared/limits.ts';
 import { stubFirst } from './route-stub.ts';
+import { fillBuyer } from './buyer.ts';
 
 interface Material { id: string; baseURL: string; ownerUrl: string }
 let material: Material, owner: pg.Pool;
@@ -107,6 +108,7 @@ test('storefront anchors: the checkout form names its configured fields and plac
 
 /** Fills the buyer details by their anchors and waits for the quote of exactly those details. */
 async function fill(page: Page, email: string, line1?: string) {
+  await fillBuyer(page);
   const quoted = page.waitForResponse(row => row.url().endsWith('/api/actions/offer.validate') && row.request().postDataJSON().email === email
     && (line1 === undefined || row.request().postDataJSON().line1 === line1));
   if (line1 !== undefined) await page.locator(`[${attribute.field}="${storefrontAnchor.field.address_line1}"]`).fill(line1);

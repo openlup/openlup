@@ -24,8 +24,14 @@ import { assertRenewalConfig } from '../../examples/neutral-store/shared/renewal
 import type { StoreConfig } from '../../examples/neutral-store/shared/config.ts';
 import type { PaidMailArtifactV1 } from '../../examples/neutral-store/host/paid-mail-artifact.ts';
 import { createPostgresOutboxStore } from '@openlup/outbox/postgres';
+import type { OwnedTestEmail } from '../../examples/neutral-store/host/email-delivery.ts';
 import { closePostgres, dockerAvailable, postgresTeardownTimeoutMs, runPostgresContainer,
   waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
+
+// Only the owned value changes. The scheduled pass still loads the owned file itself.
+const owned = vi.hoisted(() => ({ testEmailProvider: null as unknown }));
+vi.mock('../../examples/neutral-store/owned/email-transport.ts', async original => ({ ...await original<object>(),
+  get testEmailProvider() { return owned.testEmailProvider; } }));
 
 let container: PostgresContainer | undefined;
 let owner: Pool, migration: Pool, runtime: Pool;
@@ -345,6 +351,40 @@ it('the scheduled pass delivers to the approved address through the owned test s
       text: expect.stringContaining('Frozen item') }]);
     expect(await readdir(directory)).toEqual([]);
   });
+});
+
+it('the scheduled pass sends one message through the sender that the owned file chooses, and none while a setting is missing', async () => {
+  const { email, orderId } = await fixture('paid');
+  const inbox = createInMemoryEmailTransport();
+  const chosen: OwnedTestEmail['testEmailProvider'] = async () => ({
+    createTestEmailSender: () => ({ providerKind: 'synthetic', sendTest: message => inbox.send(message) }) });
+  owned.testEmailProvider = chosen;
+  try {
+    await local(async directory => {
+      const run = async (override: Record<string, string> = {}) => (await runScheduledRenewal(runtimeUrl, config(), { diagnostics: true,
+        capture: createPrivateCapture(directory),
+        email: { env: { ...testProfile, OPENLUP_EMAIL_TEST_RECIPIENT: email, ...override } } }))!.paidMail;
+      for (const [setting, code] of [['OPENLUP_EMAIL_API_KEY', 'missing_credential'], ['OPENLUP_EMAIL_FROM', 'invalid_sender']] as const) {
+        expect(await run({ [setting]: '' })).toMatchObject({ emailMode: 'unavailable', claimed: 0,
+          emailIssue: { code, fix: expect.stringContaining(setting) } });
+      }
+      expect((await owner.query(`SELECT attempts,status FROM public.outbox_events
+        WHERE aggregate_id=$1 AND event_type='commerce.order.paid.email'`, [orderId])).rows).toEqual([{ attempts: 0, status: 'pending' }]);
+      // The web host and the checkout recovery command compose their mail here.
+      const { composeStoreEmail } = await import('../../examples/neutral-store/host/native-composition.ts');
+      expect(await composeStoreEmail(runtimeUrl, runtime, { env: testProfile })).toMatchObject({ mode: 'test' });
+      const { runCheckoutRecovery } = await import('../../examples/neutral-store/host/paid-mail.ts');
+      const delivery = await composeStoreEmail(runtimeUrl, runtime, { env: { ...testProfile, OPENLUP_EMAIL_API_KEY: '' } });
+      expect(await runCheckoutRecovery({ executor: runtime, config: config(), publicOrigin: 'http://127.0.0.1:4319',
+        capture: createPrivateCapture(directory), delivery })).toMatchObject({ emailMode: 'unavailable', emailIssue: { code: 'missing_credential' } });
+      expect(await runCheckoutRecovery({ executor: runtime, config: config(), publicOrigin: 'http://127.0.0.1:4319', enabled: false,
+        capture: createPrivateCapture(directory), delivery })).toMatchObject({ enqueued: { skipped: true }, emailIssue: { code: 'missing_credential' } });
+      expect(await run()).toMatchObject({ emailMode: 'test', claimed: 1, processed: 1 });
+      expect(await run()).toMatchObject({ claimed: 0 });
+      expect(inbox.sent).toMatchObject([{ to: email, text: expect.stringContaining('Frozen item') }]);
+      expect(await readdir(directory)).toEqual([]);
+    });
+  } finally { owned.testEmailProvider = null; }
 });
 
 it('can inspect the paid queue from the CLI without any email configuration', async () => {

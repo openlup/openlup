@@ -543,8 +543,9 @@ with a simulated provider and two databases.
 1. Fence writers and workers. Record the last paid order and account checkpoints
    and back up the database, roles and matching application tree. Keep the
    previous tree available. Test restoration on a separate database host.
-2. Restore data into the matching installed schema. Replaying a dump's DDL
-   can normalize column positions and grants and fail the inventory check.
+2. Restore the dump with the logins named in “Back up and restore the database”
+   in `node_modules/@openlup/core/docs/guide/upgrade/database-migrations.md`.
+   Another login changes an owner and fails the inventory check.
    Verify the inventory with the migration runner and stop on drift.
    Compare the restored checkpoints before writes. Apply the upgrade and migrations. Check each outstanding job lease and reconcile uncertain payments
    with the original provider. Wait for leases to expire before taking over.

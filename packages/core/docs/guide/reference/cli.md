@@ -8,6 +8,7 @@ Find command syntax and help for the installed tools.
 
 <!-- generated:cli:openlup -->
 ```text
+openlup create <directory> [--release X.Y.Z] [--json]
 openlup upgrade plan|apply --root DIR --from SNAPSHOT.json --to SNAPSHOT.json --schema-version N [--json]
 openlup upgrade impact --from <version> [--to <version>] [--manifest <path>] [--rail <managed|native>] [--exclude-starter] [--include-dormant] [--format <json|markdown>] [--json] [--root DIR]
 openlup doctor [--root DIR] [--receipt <path>] [--json]
@@ -22,6 +23,7 @@ openlup settings check --app <module> [--configuration <id> | --all-configuratio
 openlup jobs list|show|explain|doctor [--app <module>] [--json] [--help] (experimental, read-only)
 openlup recipe list|show|add|scaffold|verify|plan|doctor|mcp [--help] [--json] (experimental)
 
+To build a new store, start with create: npx @openlup/platform create my-store. It downloads the starter store of this release, with shop, checkout, customer panel and operator panel, and installs its packages. Do not assemble the store from the packages.
 Upgrade snapshots use the existing AppVersionSnapshot contract. All unlisted paths are application-owned; upstream-unchanged files preserve local edits. Apply requires an exclusive maintenance window. Rerun identical inputs to resume. No SQL, package installation or hooks run.
 Upgrade impact, doctor and agents sync delegate directly to the installed @openlup/core openlup-context tool offline.
 Verify loads no app implicitly. --app explicitly trusts and imports application code exporting createVerificationInput(); that module must only assemble observations and read-only probes, must not write stdout, and must close its own resources before returning/report completion. The CLI does not sandbox that module. Only the supplied schema observer is invoked by diagnosis; routes and jobs never run. Supplied storefront verdicts are read, never produced.
