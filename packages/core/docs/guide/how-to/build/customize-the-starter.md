@@ -34,7 +34,7 @@ and `docker version` from the same shell. Check free disk space for the
 images and a writable npm cache. If the default cache is unavailable, choose
 a private writable directory with `npm_config_cache`.
 
-Follow the [released starter instructions](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/examples/neutral-store/README.md#start-from-an-exact-source-archive)
+Follow the [released starter instructions](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/examples/neutral-store/README.md#start-from-an-exact-source-archive)
 for the source archive, manifest and lock. Choose one supported version for
 all three inputs. If an input is missing, choose a complete release or wait
 for its qualification inputs. Review the [adoption identity checks](../../start/adopt-from-npm.md#compare-at-first-adoption-and-upgrade)
@@ -61,7 +61,7 @@ they are ordinary public source files, not release assets. Keep the pair and
 source revision together. No author checkout, workspace install or package
 packing is needed.
 
-Use the [repository's released-starter entry](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/examples/neutral-store/README.md#start-from-an-exact-source-archive)
+Use the [repository's released-starter entry](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/examples/neutral-store/README.md#start-from-an-exact-source-archive)
 for the download commands in `examples/neutral-store/README.md`, under “Start
 from an exact source archive”. Those commands download the exact source archive
 and both inputs at the commits above. In the download directory, after unpacking
@@ -154,39 +154,53 @@ node --experimental-strip-types host/server.ts
 ```
 
 This host does not compose the database-backed actions. Pass `--configuration`
-and `--port` to select your configuration and listener; the [host CLI](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/examples/neutral-store/host/server.ts)
+and `--port` to select your configuration and listener; the [host CLI](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/examples/neutral-store/host/server.ts)
 owns their defaults. Stop with Ctrl-C before reusing the port. Use the
 [edit loop](#edit-and-refresh) while changing the presentation.
 
 ### Keep local stores separate
 
-Keep the project name, port, Compose files and private state with the original
-directory. Use a single local Docker host and user. Lifecycle commands share
-locks under `/tmp` on that host. Avoid concurrent manual Docker operations.
-After an interruption, wait for any active lifecycle commands to finish and
-retry from the same directory. Leave the lock directories in place.
+Give each store its own directory, `COMPOSE_PROJECT_NAME` and free port. Two
+directories with one project name share containers and volumes, and the starter
+does not refuse this. Before you start a second store, check
+`docker compose ls --all` for the name.
 
-The managed starter uses `compose.yaml` and at most one local Compose override,
-such as `compose.override.yaml`. To select files explicitly on a POSIX host,
-export `COMPOSE_FILE=compose.yaml:demo.yaml` in the same shell for both
-`./lifecycle up` and `./lifecycle down`. Put the base file first and use regular
-local files. Move file selectors out of `.env` and unset `COMPOSE_ENV_FILES`.
-Keep the three named storage mounts and their workspace labels. You can rename
-the volumes for a new project or disable the host port. Keep the loopback
-mapping unchanged if publishing the port.
+While a lifecycle command runs, a second one in the same directory is refused.
+Let the first command finish, then repeat the second. After an interruption,
+retry from the same directory.
 
-Both commands check existing containers, including stopped ones, and retained
-volumes before starting or stopping services. On refusal, check
-`docker compose ls --all`, return to the original directory and restore the
-matching project record and private state from your backup. Never relabel
-volumes or copy a project record between stores to bypass a refusal. Give a
-second store its own directory, project, volume names and free port.
+`./lifecycle down` keeps the volumes, and the next `./lifecycle up` in the same
+project uses them again. This also applies to a store that an earlier starter
+created, whether it runs or is stopped during the upgrade.
 
-When upgrading an older store, keep the original containers attached to their
-volumes and preserve `.context`. Run the upgraded lifecycle from the same
-directory. Its `down` records matching older volumes for the next startup.
-If only unlabelled volumes remain, stop and recover the original application
-and its data from a matched backup before retrying.
+Keep the `volumes` entries in `compose.yaml` unchanged. If the settings of an
+existing volume differ, Compose asks `Recreate (data will be lost)?`. Answer no
+and restore the earlier entries.
+
+Do not name another database volume in a Compose override. The installer updates
+the volume that the override names, but the application starts from
+`compose.yaml` and uses the original one. Other application settings in an
+override, such as `ports`, have no effect either. After an upgrade, the
+application may then run on a database without the new migrations, or fail to
+start. To check, set `PROJECT` to the store's Compose project name:
+
+```sh
+: "${PROJECT:?Set PROJECT to the existing Compose project name}"
+docker inspect --format '{{range .Mounts}}{{println .Name}}{{end}}' \
+  "$(docker compose --project-name "$PROJECT" ps --all --quiet database)"
+docker compose --project-name "$PROJECT" config --no-env-resolution
+```
+
+The first command prints the volume in use. The second prints the settings;
+read `volumes.database.name`. If the names differ, find your orders before you
+change anything:
+
+- The running store shows your orders: they are in the volume in use. Remove the
+  `database` volume from the override and run `./lifecycle up` again. The
+  installer then updates the volume in use.
+- The store does not start or does not show your orders: they can be in the
+  volume that the override names. Keep the override and both volumes, and back
+  that volume up. Removing the entry would start an empty store.
 
 ## Database login
 
@@ -1240,16 +1254,16 @@ Unchanged copied bytes alone do not establish working behavior. See
 
 ## Protect local sessions and messages
 
-Sessions are held in process memory; restarting loses them. The [session store](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/examples/neutral-store/host/sessions.ts)
+Sessions are held in process memory; restarting loses them. The [session store](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/examples/neutral-store/host/sessions.ts)
 owns expiry and capacity; a full store refuses with
 `starter_session_capacity_exceeded`. Customer ownership and operator membership are rechecked against
 native stores. Replace this session storage for a production application.
 
 The demonstration captures sign-in messages privately rather than sending mail.
 Read `identity.jsonl` through the application container's filesystem as its
-`node` user; the [capture binding](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/examples/neutral-store/host/native-composition.ts)
+`node` user; the [capture binding](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/examples/neutral-store/host/native-composition.ts)
 defines its private location.
-The [capture binding](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/examples/neutral-store/host/native-composition.ts)
+The [capture binding](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/examples/neutral-store/host/native-composition.ts)
 creates the file with owner-only permissions. Access exposes sign-in tokens; keep it
 private. HTTP serves only built assets, not the mailbox.
 

@@ -248,7 +248,6 @@
     "test/fixtures/use-demo-store.ts",
     "test/child-signal.test.ts",
     "test/child-signal.ts",
-    "test/compose-fixture.ts",
     "test/fixture-host.test.ts",
     "test/healthcheck.test.ts",
     "test/import-boundary.test.ts",
@@ -564,6 +563,7 @@
     "release-inputs/openlup-core-v1.15.0/snapshot.json",
     "release-inputs/openlup-core-v1.16.0/manifest.json",
     "release-inputs/openlup-core-v1.16.0/package-lock.json",
-    "release-inputs/openlup-core-v1.16.0/snapshot.json"
+    "release-inputs/openlup-core-v1.16.0/snapshot.json",
+    "release-inputs/openlup-core-v1.17.0/snapshot.json"
   ]
 }

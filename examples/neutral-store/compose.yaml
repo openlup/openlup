@@ -99,16 +99,11 @@ services:
       interval: 1s
       timeout: 3s
       retries: 30
+# Keep these entries unchanged. Compose offers to delete and recreate a volume whose settings differ.
 volumes:
   database:
-    labels:
-      com.openlup.starter.workspace: "${OPENLUP_STARTER_WORKSPACE:-}"
   installation-socket:
-    labels:
-      com.openlup.starter.workspace: "${OPENLUP_STARTER_WORKSPACE:-}"
   catalogue-builds:
-    labels:
-      com.openlup.starter.workspace: "${OPENLUP_STARTER_WORKSPACE:-}"
 configs:
   database_bootstrap_environment:
     # The stock entrypoint sources non-executable .sh files after initialization.
