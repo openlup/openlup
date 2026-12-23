@@ -384,13 +384,13 @@ const knownBrowserReasons = new Set(['net::ERR_ABORTED', 'net::ERR_CONNECTION_RE
  */
 function livePreviewReason(firstLine, field, spec) {
   const label = firstLine.replace(/^Timed out: /u, '');
-  if (label.includes(' ') && spec.split('\n').some(line => line.includes('until(') === (label !== firstLine)
-    && [')', ', 30_000)'].some(end => line.includes(`, '${label}'${end}`)))) return firstLine;
+  if (label.includes(' ') && [')', ', 30_000)'].some(end => spec.includes(`, '${label}'${end}`))) return firstLine;
   if (field('failureType') === 'testTimeoutFailure') return 'The test reached its time limit';
   const classification = classifyTestFailure({ error: { message: firstLine } });
-  if (classification.startsWith('expect.')) return `${classification} failed`;
+  if (classification.startsWith('expect.') && classification !== 'expect.other') return `${classification} failed`;
   const [, receiver, action, rest = ''] = /^([a-z][A-Za-z]*)\.([a-z][A-Za-z]*): (.*)$/u.exec(firstLine) ?? [];
-  const call = knownReceivers.has(receiver) && (knownActions.has(action) || action === 'waitForEvent') ? `${receiver}.${action}` : undefined;
+  const call = (knownReceivers.has(receiver) && knownActions.has(action)) || ['page.waitForEvent', 'browserType.launch'].includes(`${receiver}.${action}`)
+    ? `${receiver}.${action}` : undefined;
   const reason = /^Timeout \d+ms exceeded(?:\.| while waiting |$)/u.test(rest) ? 'Timeout exceeded'
     : [...knownBrowserReasons].find(known => rest === known || [' at ', '; maybe frame was detached?'].some(next => rest.startsWith(known + next)));
   if (call && reason) return `${call}: ${reason}`;
@@ -406,14 +406,13 @@ function livePreviewDiagnostic(status, output, spec) {
     const field = key => new RegExp(`^  ${key}: (['"\`])(.*)\\1$`, 'mu').exec(details)?.[2];
     const block = key => new RegExp(`^  ${key}: \\|-\\n((?:    .*\\n|\\n)*)`, 'mu').exec(details)?.[1] ?? '';
     // TAP quotes a message of one line and uses a block for a longer one.
-    const message = block('error');
-    const firstLine = (field('error') ?? message.split('\n', 1)[0]).trim();
+    const message = (field('error') ?? block('error')).split('\n').map(line => line.trim().replace(/^at /u, ''));
+    const [firstLine] = message;
     // Node copies a message line that looks like a stack frame into the stack, so a line that the message holds is not a
-    // frame. Playwright names the file by its path and Node by its URL,
-    // which holds the path.
+    // frame. Playwright names the file by its path and Node by its URL.
     const [, file, start] = /^(.*browser\/dev-loop\.proof\.ts):(\d+):\d+$/u.exec(field('location') ?? '') ?? [];
-    const frames = file ? [...new Set(block('stack').split('\n').filter(line => line.trim() && !message.includes(line.trim()))
-      .map(line => /^:(\d+):\d+\)?$/u.exec(line.split(file)[1] ?? '')?.[1]).filter(Boolean))] : [];
+    const frames = file ? [...new Set(block('stack').split('\n').map(line => line.trim()).filter(line => !message.includes(line))
+      .map(line => /^:(\d+):\d+\)?$/u.exec(line.replace(pathToFileURL(file).href, file).split(file)[1] ?? '')?.[1]).filter(Boolean))] : [];
     const at = frames.length ? `line ${frames.join(', called from line ')}` : start ? `the test at line ${start}` : 'an unknown line';
     const title = name === livePreviewTitle ? livePreviewTitle : livePreviewSpec;
     return `\nFailed test: ${title}\nFailure: ${livePreviewReason(firstLine, field, spec)}\nAt: ${livePreviewSpec}, ${at}`;
@@ -511,7 +510,7 @@ export async function proveScaffoldFixture(app, run) {
   const scaffoldEnvironment = { OPENLUP_TEST_SCAFFOLD_BROWSER: '1' };
   const preview = await run(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=scaffold preview', livePreviewSpec],
     scaffoldEnvironment);
-  if (preview.status !== 0) throw livePreviewDiagnostic(preview.status, preview.output, await readFile(join(app, livePreviewSpec), 'utf8'));
+  if (preview.status !== 0) throw livePreviewDiagnostic(preview.status, preview.output, await readFile(join(app, livePreviewSpec), 'utf8').catch(() => ''));
   await rm(verdictDir, { recursive: true, force: true });
   const verdicts = async () => Promise.all((await readdir(verdictDir))
     .filter(name => name.endsWith('.json') && !name.startsWith('run-'))

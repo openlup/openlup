@@ -204,7 +204,7 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
   });
 
   it('reports failed preview tests and safe assertion messages from piped CI output', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'scaffold-diagnostic-'));
+    const directory = await mkdtemp(join(tmpdir(), 'scaffold diagnostic-'));
     const title = 'scaffold preview serves live owned checkout with the fixture label';
     const privateDetail = 'token=' + 'fixture-only'.repeat(3);
     const messages = ['Timed out: printed owned development origin', 'Owned cart fixture preview banner count'];
@@ -223,8 +223,9 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
       ['Error', 'starter_example_value', withheld],
       ['Error', 'node:assert/strict', withheld],
       ['Error', 'import assert from', withheld],
-      ['TypeError', 'Timed out: Owned cart fixture preview banner count', `TypeError. ${withheld}`],
-      ['Error', 'printed owned development origin', withheld],
+      ['Error', 'browserType.launch: Executable does not exist at /example', `browserType.launch. ${withheld}`],
+      ['TypeError', 'expect(locator).toFixtureOnly() example', `TypeError. ${withheld}`],
+      ['Error', '    at SPEC_URL:3:2', withheld],
       ['Error', 'SIGTERM', withheld],
       ['Error', 'expect(locator).toBeVisible() failed\nReceived: example', 'expect.toBeVisible failed'],
       ['TypeError', privateDetail, `TypeError. ${withheld}`],
@@ -283,6 +284,15 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
         throw failure;
       })).rejects.toThrow(/^starter_scaffold_live_preview\nObserved: Node test exited with 1\./u);
       expect(run).toHaveBeenCalledTimes(2);
+      // A copy without the spec still gives the report of the preview.
+      await rm(join(directory, 'browser/dev-loop.proof.ts'));
+      await writeFile(proof, '{}');
+      const missing = async (_file: string, args: string[]) => {
+        if (args[0] !== 'lifecycle.mjs') return { status: 1, output: '' };
+        await writeFile(proof, JSON.stringify({ host: { client: { dependencyMode: 'application' } } }));
+        return { status: 0, output: '' };
+      };
+      await expect(proveScaffoldFixture(directory, missing)).rejects.toThrow(/^starter_scaffold_live_preview\n/u);
     } finally { await rm(directory, { recursive: true }); }
   });
 
