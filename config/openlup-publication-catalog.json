@@ -3238,6 +3238,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/fixtures/changed-store.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/fixtures/changed-store/market.config.ts.txt",
       "class": "public-output"
     },
@@ -15695,6 +15699,10 @@
     },
     {
       "path": "scripts/packages/fixtures/starter-settings.main.json",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/fresh-store-proof.ts",
       "class": "public-output"
     },
     {
