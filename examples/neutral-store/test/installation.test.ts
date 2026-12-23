@@ -940,9 +940,10 @@ test('lifecycle up, serve-demo, checkout-recovery and CLI delegation preserve na
     await writeFile(resolve(directory, 'package.json'), '{"type":"module"}');
     await mkdir(resolve(directory, 'node_modules/pg'), { recursive: true });
     await writeFile(resolve(directory, 'node_modules/pg/package.json'), '{"type":"module","exports":"./index.js"}');
-    await writeFile(resolve(directory, 'node_modules/pg/index.js'), `export default { Client: class {
+    await writeFile(resolve(directory, 'node_modules/pg/index.js'), `import { env } from 'node:process';
+    export default { Client: class {
       async connect() {} async end() {}
-      async query(text, values) { if (text.includes('commerce_settings')) return { rows: process.env.HOLD ? [{ value_text: process.env.HOLD }] : [] };
+      async query(text, values) { if (text.includes('commerce_settings')) return { rows: env.HOLD ? [{ value_text: env.HOLD }] : [] };
         return { rows: [{ marker: ${JSON.stringify(demonstrationMarker)}, allowed: true, n: 2,
         yes: values?.[0] === 'neutral-store-worker:example' }] }; }
     }, Pool: class { async end() {} } };`);
