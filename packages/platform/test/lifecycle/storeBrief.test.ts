@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { briefSchema, describeField } from "../../src/lifecycle/brief/schema.js";
 import { checkStoreBrief, storeBriefJsonSchema } from "../../src/lifecycle/index.js";
 import encoded from "./fixtures/brief-images.json" with { type: "json" };
 
@@ -549,5 +550,137 @@ describe("storeBriefJsonSchema", () => {
   it("is frozen and describes the fields", () => {
     expect(Object.isFrozen(storeBriefJsonSchema)).toBe(true);
     expect(JSON.stringify(storeBriefJsonSchema)).toContain("A SKU is 1 to 80 capital letters");
+  });
+});
+
+/** One mistake: the fields it writes, the findings it gives, and the change itself. */
+type Mistake = { writes: string[]; gives: string[]; change: (input: any) => void }; // eslint-disable-line @typescript-eslint/no-explicit-any -- see brief()
+type Node = { type?: string; description?: string; properties?: Record<string, Node>; items?: Node; anyOf?: Node[] };
+const put = (pointer: string, value: unknown) => (input: unknown) => {
+  const parts = pointer.split("/").slice(1);
+  const last = parts.pop()!;
+  const parent = parts.reduce<any>((at, part) => at[part], input); // eslint-disable-line @typescript-eslint/no-explicit-any -- see brief()
+  if (value === undefined) delete parent[last]; else parent[last] = value;
+};
+const mistake = (gives: string[], ...values: [pointer: string, value: unknown][]): Mistake =>
+  ({ writes: values.map(([pointer]) => pointer), gives, change: input => { for (const [pointer, value] of values) put(pointer, value)(input); } });
+
+/** A brief that uses every field. */
+const fullBrief = () => ({ ...brief(),
+  products: [{ ...product(1), gtin: "4006381333931", image: "images/hero.png", imageAlt: "Bottle", warning: "Contains soy" }, { ...product(2), gtin: "96385074" }],
+  target: { kind: "server", publicOrigin: "https://shop.example" } });
+
+/** Each field with a value of the wrong type, and each object with an unknown field. New fields arrive here by themselves. */
+function fieldMistakes(node: Node, at = ""): [string, Mistake][] {
+  const own: [string, Mistake][] = node.description
+    ? [[`${at} wrong`, mistake([`${describeField(briefSchema, at.split("/").slice(1)).rule!.code} ${at}`], [at, at === "/products" ? 3 : {}])]] : [];
+  if (node.properties) {
+    own.push([`${at} unknown`, mistake([`brief_field_unknown ${at}`], [`${at}/extra`, 1])]);
+    if (at) own.push([`${at} wrong`, mistake([`brief_type_invalid ${at}`], [at, 3])]);
+  }
+  return [...own, ...Object.entries(node.properties ?? {}).flatMap(([key, child]) => fieldMistakes(child, `${at}/${key}`)), ...(node.items ? fieldMistakes(node.items, `${at}/0`) : [])];
+}
+const listForm = (node: Node): Node => ({ ...node, ...(node.anyOf ? { ...node.anyOf.find(form => form.items), description: node.description ?? "list" } : {}),
+  ...(node.properties ? { properties: Object.fromEntries(Object.entries(node.properties).map(([key, child]) => [key, listForm(child)])) } : {}) });
+
+const mistakes = new Map<string, Mistake>([
+  ...fieldMistakes(listForm(storeBriefJsonSchema as Node)),
+  ["pale ink", mistake(["brief_contrast_low /brand/colors/ink"], ["/brand/colors/ink", "#eeeeee"])],
+  // White text on this accent is also too pale, so the color of that text changes with it.
+  ["pale accent", mistake(["brief_contrast_low /brand/colors/accent"], ["/brand/colors/accent", "#dddddd"], ["/brand/colors/accentInk", "#000000"])],
+  ["pale accent and pale text on it", mistake(["brief_contrast_low /brand/colors/accent", "brief_contrast_low /brand/colors/accentInk"], ["/brand/colors/accent", "#dddddd"])],
+  ["pale text on accent", mistake(["brief_contrast_low /brand/colors/accentInk"], ["/brand/colors/accentInk", "#1f6b40"])],
+  ["hero image missing", mistake(["brief_file_missing /brand/hero/image"], ["/brand/hero/image", "gone.png"])],
+  ["hero image unreadable", mistake(["brief_image_invalid /brand/hero/image"], ["/brand/hero/image", "brief.json"])],
+  ["product image unreadable", mistake(["brief_image_invalid /products/0/image"], ["/products/0/image", "brief.json"])],
+  ["product image outside", mistake(["brief_path_invalid /products/0/image"], ["/products/0/image", "../x.png"])],
+  ["image without text", mistake(["brief_field_required /products/0/imageAlt"], ["/products/0/imageAlt", undefined])],
+  ["other default interval", mistake(["brief_plan_invalid /plans/defaultCadenceDays"], ["/plans/defaultCadenceDays", 45])],
+  ["repeated interval", mistake(["brief_plan_invalid /plans/cadencesDays"], ["/plans/cadencesDays/1", 30])],
+  ["no plans", mistake(["brief_plan_invalid /products/0/subscribable", "brief_plan_invalid /products/1/subscribable"], ["/plans", undefined])],
+  ["no subscriptions", mistake(["brief_plan_invalid /plans"], ["/products/0/subscribable", false], ["/products/1/subscribable", false])],
+  ["price below a cent", mistake(["brief_price_invalid /products/0/price"], ["/products/0/price", "0.01"])],
+  ["repeated slug", mistake(["brief_duplicate /products/1/slug"], ["/products/1/slug", "product-1"])],
+  ["repeated SKU", mistake(["brief_duplicate /products/1/sku"], ["/products/1/sku", "P-1"])],
+  ["repeated GTIN", mistake(["brief_duplicate /products/1/gtin"], ["/products/1/gtin", "4006381333931"])],
+  ["internal GTIN", mistake(["brief_gtin_internal /products/1/gtin"], ["/products/1/gtin", "2000000000008"])],
+  ["server without origin", mistake(["brief_field_required /target/publicOrigin"], ["/target/publicOrigin", undefined])],
+  ["local with origin", mistake(["brief_origin_invalid /target/publicOrigin"], ["/target/kind", "local"])],
+]);
+
+/** Pairs that give other findings than the two mistakes alone, with the reason. */
+const dependent: [reason: string, one: string, others: string[]][] = [
+  ["Another format can give every other field another meaning.", "/format wrong", [...mistakes.keys()]],
+  ["A contrast needs two colors.", "/brand/colors/paper wrong", ["pale ink", "pale accent", "pale accent and pale text on it"]],
+  ["A contrast needs two colors.", "/brand/colors/accent wrong", ["pale text on accent"]],
+  ["A contrast needs two colors.", "/brand/colors/accentInk wrong", ["pale accent and pale text on it"]],
+  ["This text is readable on the other accent.", "pale text on accent", ["pale accent and pale text on it"]],
+  ["Plans that are not an object cannot be compared with products.", "/plans wrong", ["no subscriptions", "price below a cent"]],
+  ["A refused list cannot be compared with the default.", "/plans/cadencesDays wrong", ["other default interval"]],
+  ["A refused interval cannot be compared, and nothing repeats it.", "/plans/cadencesDays/0 wrong", ["other default interval", "repeated interval"]],
+  ["A refused list cannot be compared with the default.", "repeated interval", ["other default interval"]],
+  ["A discounted price needs the discount.", "/plans/discountPercent wrong", ["price below a cent"]],
+  ["There are no products to compare.", "/products wrong", ["no plans"]],
+  ["A product that is not an object has no values to compare.", "/products/0 wrong", ["no plans", "repeated slug", "repeated SKU", "repeated GTIN"]],
+  ["Nothing repeats a refused value.", "/products/0/slug wrong", ["repeated slug"]],
+  ["Nothing repeats a refused value.", "/products/0/sku wrong", ["repeated SKU"]],
+  ["Nothing repeats a refused value.", "/products/0/gtin wrong", ["repeated GTIN"]],
+  ["A value that is not text names no image.", "/products/0/image wrong", ["image without text"]],
+  ["It is not known whether this product has subscriptions.", "/products/0/subscribable wrong", ["no plans", "price below a cent"]],
+  ["Only a server needs an origin.", "server without origin", ["/target/kind wrong", "local with origin"]],
+  ["Without plans or subscriptions there is no discount.", "price below a cent", ["no plans", "no subscriptions"]],
+  ["A brief without plans and subscriptions is good.", "no plans", ["no subscriptions"]],
+];
+
+describe("one mistake in a brief does not hide another", () => {
+  const found = async (...changes: Mistake[]) => {
+    const input = fullBrief();
+    for (const { change } of changes) change(input);
+    return (await check(input)).findings.map(({ code, location }) => `${code} ${location.pointer}`).sort();
+  };
+
+  it("finds nothing in a good brief, and each single mistake alone", { timeout: 60_000 }, async () => {
+    expect(await found()).toEqual([]);
+    for (const [name, one] of mistakes) expect([name, ...await found(one)]).toEqual([name, ...[...one.gives].sort()]);
+  });
+
+  it("has a mistake for every rule between fields", async () => {
+    const source = await readFile(new URL("../../src/lifecycle/brief/check.ts", import.meta.url), "utf8");
+    const rules = source.slice(source.indexOf("async function checkImage"), source.indexOf("const refused ="));
+    const causes = [...rules.matchAll(/cause: (?:"([^"]+)"|`([^`]+)`)/gu)].map(match => match[1] ?? match[2]!);
+    expect(causes).toHaveLength([...rules.matchAll(/code: "/gu)].length);
+    const known = new Set<string>();
+    for (const one of mistakes.values()) { const input = fullBrief(); one.change(input); for (const { cause } of (await check(input)).findings) known.add(cause); }
+    const without = causes.filter(cause => {
+      const parts = cause.split(/\$\{[^}]+\}/u);
+      return ![...known].some(text => text.startsWith(parts[0]!) && text.endsWith(parts.at(-1)!));
+    });
+    expect(without).toEqual([]);
+  });
+
+  it.each<[string, Mistake["change"], string[]]>([
+    ["an interval that is text and a repeated one", put("/plans/cadencesDays", ["30", 60, 60]), ["/plans/cadencesDays", "/plans/cadencesDays/0"]],
+    ["a wrong origin of a local store", put("/target", { kind: "local", publicOrigin: "x" }), ["/target/publicOrigin", "/target/publicOrigin"]],
+    ["a list with too many intervals", put("/plans/cadencesDays", Array(3_661).fill("northleaf-marker")), ["/plans/cadencesDays"]],
+  ])("reports %s", async (_, change, pointers) => {
+    const input = fullBrief();
+    change(input);
+    const { findings } = await check(input);
+    expect(findings.map(finding => finding.location.pointer).sort()).toEqual(pointers);
+    expect(JSON.stringify(findings)).not.toContain("marker");
+  });
+
+  it("finds both mistakes of every pair", { timeout: 120_000 }, async () => {
+    const all = [...mistakes];
+    const inside = (one: string, other: string) => one === other || other.startsWith(`${one}/`);
+    // Two mistakes cannot both occur when one writes over the other.
+    const apart = (a: Mistake, b: Mistake) => !a.writes.some(one => b.writes.some(two => inside(one, two) || inside(two, one)));
+    const other: string[] = [];
+    for (const [index, [first, a]] of all.entries()) for (const [second, b] of all.slice(index + 1)) {
+      if (!apart(a, b)) continue;
+      const both = [...new Set([...a.gives, ...b.gives])].sort();
+      if (JSON.stringify(await found(a, b)) !== JSON.stringify(both)) other.push([first, second].sort().join(" + "));
+    }
+    expect(other.sort()).toEqual(dependent.flatMap(([, one, others]) => others.filter(name => apart(mistakes.get(one)!, mistakes.get(name)!)).map(name => [one, name].sort().join(" + "))).sort());
   });
 });

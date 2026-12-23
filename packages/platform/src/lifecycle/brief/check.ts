@@ -86,13 +86,12 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
   let csvRows: number[] | undefined;
   const findings: StoreBriefFinding[] = [];
   let omitted = 0;
+  /** Values that broke their own rule. A rule between fields does not judge them, and its own findings do not belong here. */
   const failed = new Set<string>();
 
   /** The only way to report a problem. `path` and `place` hold known names and positions only, never text from the input. */
   function add(path: Path, problem: FileProblem, place?: Place) {
     const pointer = pointerOf(path);
-    // An unknown field is reported at the object that holds it, which can still be checked.
-    if (problem.code !== "brief_field_unknown") failed.add(pointer);
     if (findings.length === MAX_FINDINGS) { omitted += 1; return; }
     const row = csvRows && path[0] === "products" ? csvRows[path[1] as number] : undefined;
     const at = place ?? (row === undefined ? undefined
@@ -110,6 +109,7 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
       const path = [...prefix, ...issue.path];
       const { rule, keys, numeric } = describeField(schema, issue.path);
       if (issue.code === "unrecognized_keys") {
+        // The object that holds an unknown field can still be checked.
         // `root` can hold the products in another place, so the fields of the brief itself are counted as written.
         const all = Object.keys((path.length === 0 ? raw : valueAt(root, path)) as Json);
         const parent = pointerOf(path) || "the brief";
@@ -121,6 +121,7 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
         continue;
       }
       if (failed.has(pointerOf(path))) continue;
+      failed.add(pointerOf(path));
       const value = valueAt(root, path);
       const name = String(path.at(-1) ?? "The brief");
       const quote = csvRows && path[0] === "products" ? "" : '"';
@@ -223,8 +224,9 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
     else if (Math.max(facts.width, facts.height) > MAX_IMAGE_SIDE) image(`The image declares ${facts.width} by ${facts.height} pixels.`, "Make the image smaller");
   }
 
-  /** Rules between fields. Each one runs only on values that passed their own rule. */
+  /** Rules between fields. They compare only values that passed their own rule. A refused text still counts as present. */
   async function checkTogether(brief: Json) {
+    const hasText = (...path: Path) => { const value = valueAt(brief, path); return typeof value === "string" && value !== ""; };
     const get = <T>(...path: PropertyKey[]): T | undefined => {
       for (let length = 1; length <= path.length; length += 1) if (failed.has(pointerOf(path.slice(0, length)))) return undefined;
       return valueAt(brief, path) as T | undefined;
@@ -248,7 +250,7 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
     const origin = get<string>("target", "publicOrigin");
     if (kind === "server" && origin === undefined && !failed.has("/target/publicOrigin")) {
       add(["target", "publicOrigin"], { code: "brief_field_required", observed: "publicOrigin is missing.", cause: "A store on a server needs its public HTTPS origin.", fix: "Write an origin such as https://shop.example" });
-    } else if (kind === "local" && origin !== undefined) {
+    } else if (kind === "local" && hasText("target", "publicOrigin")) {
       add(["target", "publicOrigin"], { code: "brief_origin_invalid", observed: "A local store has a public origin.", cause: "Only a store on a server has a public origin.", fix: "Set target.kind to server, or remove the origin" });
     }
 
@@ -268,11 +270,11 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
         }
       }
       const gtin = value<string>("gtin");
-      if (gtin !== undefined && !failed.has(pointerOf(["products", index, "gtin"])) && isInternalGtinRange(gtin.padStart(14, "0"))) {
+      if (gtin !== undefined && isInternalGtinRange(gtin.padStart(14, "0"))) {
         add(["products", index, "gtin"], { code: "brief_gtin_internal", observed: "This GTIN is in a range for internal use.", cause: "GS1 does not give this range to products for sale, so it is not a GS1 GTIN.",
           fix: "Leave the GTIN out, or copy the GS1 number from the product's barcode" });
       }
-      if (value("image") !== undefined && value("imageAlt") === undefined && !failed.has(pointerOf(["products", index, "imageAlt"]))) {
+      if (hasText("products", index, "image") && value("imageAlt") === undefined && !failed.has(pointerOf(["products", index, "imageAlt"]))) {
         add(["products", index, "imageAlt"], { code: "brief_field_required", observed: "The image has no alternative text.", cause: "People who cannot see the image need its description.", fix: "Describe the image" });
       }
       await checkImage(["products", index, "image"], value("image"));

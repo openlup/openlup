@@ -155,7 +155,10 @@ export const briefSchema = z.strictObject({
   }),
   products: productList,
   plans: z.strictObject({
-    cadencesDays: field(z.array(cadence()).min(1).max(MAX_CADENCE_DAYS).refine(days => new Set(days).size === days.length), "brief_plan_invalid", "a list of delivery intervals",
+    cadencesDays: field(z.array(cadence()).min(1).max(MAX_CADENCE_DAYS)
+      // Runs next to an interval that is not a number, so that both are reported.
+      .refine(days => days.every((day, index) => typeof day !== "number" || days.indexOf(day) === index),
+        { when: ({ value }) => Array.isArray(value) && value.length <= MAX_CADENCE_DAYS }), "brief_plan_invalid", "a list of delivery intervals",
       "Plans need at least one interval in days, each listed once.", "List each interval once, for example [30, 60]"),
     defaultCadenceDays: cadence(),
     discountPercent: amount("a discount", "brief_plan_invalid", 0, 9_999, "A discount is a percentage from 0 to 99.99.", "10", "a percentage"),

@@ -4661,7 +4661,8 @@ console.log(JSON.stringify(report));
   file has at most 3 MB.
 - **Result.** A `valid` report holds the brief in normal form, with products
   inline and amounts in minor units. A `refused` report lists up to 100 findings
-  and counts the rest. Each finding has a `code`, the file, a JSON pointer, the
+  and counts the rest. A rule between fields compares only values that passed
+  their own rule, so a repaired value can show one more problem. Each finding has a `code`, the file, a JSON pointer, the
   row and column for CSV, and the observed value, cause, fix and recheck. CSV
   rows count the header as row 1. Rows of empty cells are skipped but counted.
 - **Secrets.** A brief holds provider names, never keys. In case one was pasted, a
