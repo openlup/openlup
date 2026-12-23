@@ -785,6 +785,7 @@ if (command === 'refusals') {
   const evidence = command === 'order-evidence';
   const repair = command === 'repair-activation';
   const gaps = command === 'activation-gaps';
+  let privateFile = false;
   try {
     if (command === 'settings') {
       if (!runtimeMounted() || !['show', 'preview'].includes(args[0])) throw starterDiagnostic('starter_argument_unknown');
@@ -818,6 +819,7 @@ if (command === 'refusals') {
         throw starterDiagnostic('starter_argument_duplicate');
       const hostArgs = diagnostics ? args.filter(arg => arg !== '--diagnostics') : args;
       const options = parseHostArguments(hostArgs, '--database-url-file');
+      privateFile = options.databaseUrlFile !== undefined;
       if (evidence && !options.configuration) throw starterDiagnostic('starter_order_evidence_unavailable');
       if ((repair || gaps) && !options.configuration) throw starterDiagnostic('starter_activation_repair_refused');
       const config = selectConfiguration(options.configuration);
@@ -836,7 +838,7 @@ if (command === 'refusals') {
           read = (await loadOwnedEmailModule().catch(() => undefined))?.readOwnedTestEmailStatus;
         }
         const result = await reconcileStoreEmail(connectionString, env, { inspect, read })
-          .catch(() => ({ kind: 'refused', code: 'email_status_unavailable' }));
+          .catch(error => ({ kind: 'refused', code: runtimeFinding(error) ?? 'email_status_unavailable' }));
         process.stdout.write(JSON.stringify(result) + '\n');
         if (result.kind === 'refused' || result.result?.failures) process.exitCode = 1;
       } else if (command === 'checkout-recovery' || repair || gaps || evidence) {
@@ -876,11 +878,17 @@ if (command === 'refusals') {
       }
     }
   } catch (error) {
-    if (!runtimeMounted() && !repair && !gaps && !evidence) throw error;
-    const fallback = evidence ? 'starter_order_evidence_unavailable' : repair || gaps ? 'starter_activation_repair_failed' : 'starter_installation_failed';
+    if (!runtimeMounted() && !privateFile && !repair && !gaps && !evidence) throw error;
+    const fallback = evidence ? 'starter_order_evidence_unavailable' : repair || gaps ? 'starter_activation_repair_failed'
+      : privateFile ? 'starter_database_command_failed' : 'starter_installation_failed';
     const code = runtimeFinding(error) ?? readStarterDiagnostic(error)?.code
       ?? (repair && starterGuidance(error?.message) ? error.message : fallback);
-    const finding = commandRefusal(starterDiagnostic(code), evidence ? '/order' : repair || gaps ? '/activation' : '/installation');
+    // The original error can hold the connection string, so only its bounded code is reported.
+    const reason = /^[A-Z0-9_]{5,40}$/u.test(error?.code) ? error.code : 'an unexpected error';
+    const finding = code === 'starter_database_command_failed'
+      ? installationFinding(refusal(code, '/database', `The ${command} command stopped with ${reason}.`,
+        starterGuidance(code).cause, starterGuidance(code).fix, starterGuidance(code).recheck))
+      : commandRefusal(starterDiagnostic(code), evidence ? '/order' : repair || gaps ? '/activation' : '/installation');
     if (json) await emit({ command, ...installReport('', [], finding) });
     else {
       process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));

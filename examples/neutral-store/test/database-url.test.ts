@@ -26,17 +26,35 @@ function directory(t: { after(callback: () => void): void }) {
   return path;
 }
 
-test('scheduled and recovery commands connect with the URL from a private file', { timeout: 120_000 }, async t => {
-  let connections = 0;
-  const server = createServer((socket: Socket) => { connections += 1; socket.on('error', () => {}); socket.destroy(); }).listen(0, '127.0.0.1');
+/** Ask for the password in clear text, record it, then refuse the login with a detail that repeats the secret. */
+function refusingDatabase(passwords: string[]) {
+  const message = (type: string, body: Buffer) => {
+    const head = Buffer.alloc(5);
+    head.write(type); head.writeInt32BE(body.length + 4, 1);
+    return Buffer.concat([head, body]);
+  };
+  return createServer((socket: Socket) => {
+    socket.on('error', () => {});
+    socket.once('data', () => {
+      socket.write(message('R', Buffer.from([0, 0, 0, 3])));
+      socket.once('data', bytes => {
+        passwords.push(bytes.subarray(5, -1).toString());
+        socket.end(message('E', Buffer.from(`SFATAL\0C28P01\0Mrefused\0Dpostgresql://starter_runtime:${password}@host/db\0\0`)));
+      });
+    });
+  }).listen(0, '127.0.0.1');
+}
+
+test('scheduled and recovery commands sign in with the password from a private file and name a refused login', { timeout: 120_000 }, async t => {
+  const passwords: string[] = [];
+  const server = refusingDatabase(passwords);
   t.after(() => server.close());
   await once(server, 'listening');
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   const file = join(directory(t), 'database-url');
   writeFileSync(file, `postgresql://starter_runtime:${password}@127.0.0.1:${address.port}/neutral_store\n`, { mode: 0o600 });
-  for (const command of commands) {
-    const before = connections;
+  await Promise.all(commands.map(async command => {
     const child = spawn(process.execPath, ['--experimental-strip-types', 'lifecycle.mjs', ...command,
       '--configuration', 'coffee', '--database-url-file', file], { cwd: root, env: environment() });
     let output = '';
@@ -44,21 +62,43 @@ test('scheduled and recovery commands connect with the URL from a private file',
     child.stderr.on('data', bytes => { output += String(bytes); });
     const [status] = await once(child, 'close');
     assert.notEqual(status, 0, command[0]);
-    assert.ok(connections > before, `${command[0]} did not connect:\n${output}`);
+    assert.match(output, /starter_runtime_database_auth_failed/u, `${command[0]}:\n${output}`);
     assert.ok(!output.includes(password), command[0]);
+  }));
+  assert.ok(passwords.length >= commands.length, String(passwords.length));
+  assert.deepEqual([...new Set(passwords)], [password]);
+});
+
+test('a missing or wrong database URL file is refused by name', { timeout: 60_000 }, t => {
+  const folder = directory(t);
+  const refused = (file: string, code: string) => {
+    const run = spawnSync(process.execPath, ['--experimental-strip-types', 'lifecycle.mjs', 'renewal', '--configuration', 'coffee',
+      '--database-url-file', file], { cwd: root, env: environment(), encoding: 'utf8' });
+    assert.notEqual(run.status, 0);
+    assert.match(run.stderr, new RegExp(`^${code}\\n`, 'u'));
+    assert.match(run.stderr, /Fix: .+--database-url-file/u);
+    assert.ok(!run.stderr.includes(password));
+  };
+  refused(join(folder, 'missing'), 'starter_database_url_file_unreadable');
+  for (const [index, value] of ['', `mysql://starter_runtime:${password}@127.0.0.1/neutral_store`, 'postgresql://', 'postgresql:typo',
+    `postgresql://starter_runtime:${password}@127.0.0.1`].entries()) {
+    const file = join(folder, String(index));
+    writeFileSync(file, value);
+    refused(file, value ? 'starter_runtime_connection_required' : 'starter_database_url_file_unreadable');
   }
 });
 
-test('a missing or wrong database URL file is refused by name', t => {
-  const wrong = join(directory(t), 'database-url');
-  writeFileSync(wrong, `mysql://starter_runtime:${password}@127.0.0.1/neutral_store`);
-  for (const [file, code] of [[`${wrong}-missing`, 'starter_database_url_file_unreadable'], [wrong, 'starter_runtime_connection_required']]) {
+test('an unreachable server is reported without the connection string', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'starter-database-url-'));
+  try {
+    const file = join(folder, 'database-url');
+    writeFileSync(file, `postgresql://starter_runtime:${password}@127.0.0.1:1/neutral_store`);
     const run = spawnSync(process.execPath, ['--experimental-strip-types', 'lifecycle.mjs', 'renewal', '--configuration', 'coffee',
-      '--database-url-file', file!], { cwd: root, env: environment(), encoding: 'utf8' });
-    assert.notEqual(run.status, 0);
-    assert.match(run.stderr, new RegExp(`${code}\\nObserved: .+\\nCause: .+\\nFix: .+\\nRecheck: Repeat the command`, 'u'));
+      '--database-url-file', file], { cwd: root, env: environment(), encoding: 'utf8' });
+    assert.equal(run.status, 2, run.stderr);
+    assert.match(run.stderr, /^starter_database_command_failed\nObserved: The renewal command stopped with ECONNREFUSED\.\n/u);
     assert.ok(!run.stderr.includes(password));
-  }
+  } finally { rmSync(folder, { recursive: true, force: true }); }
 });
 
 test('another server beside the mounted credential is an address refusal, not a sign-in failure', () => {
@@ -72,6 +112,7 @@ test('another server beside the mounted credential is an address refusal, not a 
     } });
     const { runtimeConnectionString } = await import('./host/runtime-database.ts');
     const { starterDiagnosticCode } = await import('./shared/refusals.ts');
+    runtimeConnectionString('postgresql://starter_runtime@database/neutral_store?');
     const accepted = runtimeConnectionString('postgresql://starter_runtime@database/neutral_store');
     let refused;
     try { runtimeConnectionString('postgresql://starter_runtime@db.example.test:5432/neutral_store'); } catch (error) { refused = error; }

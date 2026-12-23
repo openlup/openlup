@@ -45,6 +45,7 @@ export function runtimeConnectionString(explicit?: string) {
     const specified = new URL(explicit);
     specified.protocol = 'postgresql:';
     specified.port ||= '5432';
+    if (!specified.search) specified.search = '';
     if (specified.href !== runtimeUrl) throw starterDiagnostic(runtimeAddressUnsupported, new Error(`${runtimeAddressUnsupported}
 Observed: --database-url names another server than the Compose service database:5432.
 Cause: The mounted runtime credential belongs only to that service. No connection was opened.

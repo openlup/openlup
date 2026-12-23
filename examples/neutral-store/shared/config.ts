@@ -630,7 +630,7 @@ export function parseHostArguments(args: readonly string[], allowHostOnlyOptions
     'Fixture mode was requested with --listen 0.0.0.0.', 'A non-loopback listener exposes synthetic checkout to other machines.',
     'Use --listen 127.0.0.1, or pass --allow-fixture-non-loopback to expose the preview explicitly.');
   if (databaseUrl !== undefined && databaseUrlFile !== undefined) fixtureArgumentError('starter_database_url_options_conflict',
-    'Both database URL options were supplied.', 'A command connects to one runtime database.', 'Use --database-url or --database-url-file.');
+    'Both database URL options were supplied.', 'A command connects to one runtime database.', 'Use --database-url or --database-url-file.', 'Repeat the command with one of them.');
   if (devOrigin !== undefined) {
     const url = URL.parse(devOrigin);
     if (listen !== '127.0.0.1' || url?.origin !== devOrigin || url.protocol !== 'http:'
