@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { env as hostEnvironment } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Pool } from 'pg';
@@ -304,7 +305,7 @@ it('the care command keeps its private summary of every pass, and the worker wri
   const command = async () => {
     const { stdout } = await promisify(execFile)(process.execPath, [...process.execArgv, '--experimental-strip-types', '--no-warnings',
       fileURLToPath(new URL('../../examples/neutral-store/lifecycle.mjs', import.meta.url)), 'care',
-      '--configuration', base.id, '--database-url', `postgresql://starter_runtime@${server}/neutral_store`], { cwd: directory, env: { ...process.env, PGPASSWORD: password } });
+      '--configuration', base.id, '--database-url', `postgresql://starter_runtime@${server}/neutral_store`], { cwd: directory, env: { ...hostEnvironment, PGPASSWORD: password } });
     return JSON.parse(stdout.trim().split('\n').at(-1)!);
   };
   const busy = await command(), idle = await command();
