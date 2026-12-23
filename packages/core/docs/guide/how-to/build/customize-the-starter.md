@@ -2141,12 +2141,19 @@ VALUES ('<configuration-id>', '<duty-lead-id>'::uuid, '<escalation-admin-id>'::u
 The native roster supports up to 200 active administrators. To change
 shifts, update the existing row's lead and escalation administrator IDs. Deleting and
 reinserting the row starts a new enrollment with separate assignment history.
-Schedule the **care** pass below. Verify the lead and UTC deadline before
+The background worker runs the **care** pass below. Verify the lead and UTC deadline before
 the first claim. For a lost reply, reopen the case and check the owner and
 history before acting again. See the support exceptions guide in the
 extracted application for transfer, acceptance and recovery steps.
 
 ## Run a bounded background pass
+
+While the store runs, its background worker repeats these passes for the served
+configuration. It stands by when another worker holds the lock, and it restarts
+after a crash. The output of the host shows one line when the result of a job changes, when the worker stops and when a pass does not end. Give the host
+a direct database connection or a pooler in session mode, because these jobs hold
+session locks. Use a command below for one pass at once, for another configuration, or when the host
+runs without `--worker`.
 
 From the application directory, load the recorded project name and set
 `CONFIGURATION` to the selected owned configuration ID. Choose the pass you need.
@@ -2162,7 +2169,7 @@ For a nondefault local port, add `--port "$OPENLUP_STARTER_PORT"` to `renewal`,
 configured `publicOrigin` takes precedence.
 
 These commands change the demonstration database and private message captures.
-A standalone scheduler can invoke `./lifecycle renewal|care|checkout-recovery`
+If the host runs without `--worker`, a standalone scheduler can invoke `./lifecycle renewal|care|checkout-recovery`
 with the same `--configuration "$CONFIGURATION"` and its existing restricted
 `--database-url "$RUNTIME_URL"` binding. Select one command per invocation.
 By default, messages are captured locally. This does not establish delivery.
@@ -2189,8 +2196,15 @@ From the application directory, find the owned switch with
 `npm run settings -- list --goal 'enable scheduled sandbox subscription renewal' --json`.
 Use `npm run settings -- show renewal.enabled --json` to check the selected
 configuration. Set `enabled: true` in the selected configuration's
-`owned/renewal.config.ts` before invoking the renewal command above. This
-changes sandbox processing on the next explicit invocation. A purchase must
+`owned/renewal.config.ts`, or in `owned/store.config.ts` in the skeleton layout, and
+start the store again.
+
+After that start, the background worker charges due subscriptions without a further
+command, in the sandbox or with the connected payment provider. If you start the
+host without `--worker`, only the renewal command above does this. If the process
+ends before the store saved the payment reference, that renewal waits. It is not
+charged again. The renewal command above lists it with the reason `prepared_attempt_ack_missing`, and a
+person must check it at the provider. A purchase must
 complete payment and reach its scheduled cycle before it is eligible.
 Use an isolated demonstration and a successful sandbox outcome to read back
 one paid renewal and its later cycle date. Running the pass again before that

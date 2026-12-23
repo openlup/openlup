@@ -554,7 +554,8 @@ export function parseStarterPort(value = String(defaultStarterPort), localFetch 
 
 const fixtureCredentialFlags = ['--database-url', '--database-url-file', '--quote-acceptance-key-file', '--catalogue-publication-password-file'];
 const hostOnlyFlags = ['--managed-cutover-file', '--public-origin', '--static-root', '--database-url-file',
-  '--dev-origin', '--data-mode', '--fixture-default-state', '--allow-fixture-non-loopback', '--fixture-frame-ancestor'];
+  '--dev-origin', '--data-mode', '--fixture-default-state', '--allow-fixture-non-loopback', '--fixture-frame-ancestor', '--worker'];
+const switchFlags = ['--allow-fixture-non-loopback', '--worker'];
 export const hostArgumentFlags = new Set([
   '--configuration', '--port', '--listen', ...fixtureCredentialFlags, ...hostOnlyFlags,
 ]);
@@ -577,7 +578,7 @@ export function parseHostArguments(args: readonly string[], allowHostOnlyOptions
   configuration: string | undefined; port: number; listen: '127.0.0.1' | '0.0.0.0'; databaseUrl?: string; quoteAcceptanceKeyFile?: string;
   databaseUrlFile?: string; staticRoot?: string; managedCutoverFile?: string;
   cataloguePublicationPasswordFile?: string; dataMode?: 'fixture'; fixtureDefaultState?: string;
-  publicOrigins?: string[]; fixtureFrameAncestor?: string; devOrigin?: string;
+  publicOrigins?: string[]; fixtureFrameAncestor?: string; devOrigin?: string; worker?: true;
 } {
   let configuration: string | undefined;
   let databaseUrl: string | undefined;
@@ -606,10 +607,10 @@ export function parseHostArguments(args: readonly string[], allowHostOnlyOptions
       'This command has a fixed list of host options.', `Use one of ${allowed.join(', ')}.`);
     if (seen.has(flag) && flag !== '--public-origin') duplicate();
     seen.add(flag);
-    if (flag === '--allow-fixture-non-loopback') continue;
+    if (switchFlags.includes(flag)) continue;
     const value = args[index++];
     if (!value || value.startsWith('--')) fixtureArgumentError('starter_argument_value_required', `${flag} has no value.`,
-      'Each listed option takes a value, except --allow-fixture-non-loopback.', `Supply the value for ${flag} or remove the flag.`);
+      `Each listed option takes a value, except ${switchFlags.join(' and ')}.`, `Supply the value for ${flag} or remove the flag.`);
     if (flag === '--quote-acceptance-key-file') {
       quoteAcceptanceKeyFile = value;
     } else if (flag === '--catalogue-publication-password-file') {
@@ -681,7 +682,7 @@ export function parseHostArguments(args: readonly string[], allowHostOnlyOptions
       'The supplied runtime URL has an unsupported shape.', 'The starter accepts the demonstration runtime role and database.',
       'Use postgresql://starter_runtime@<host>:<port>/neutral_store or pass a private --database-url-file.');
   }
-  return { configuration, port, listen, ...(managedCutoverFile ? { managedCutoverFile } : {}),
+  return { configuration, port, listen, ...(seen.has('--worker') ? { worker: true as const } : {}), ...(managedCutoverFile ? { managedCutoverFile } : {}),
     ...(databaseUrl === undefined ? {} : { databaseUrl }), ...(quoteAcceptanceKeyFile ? { quoteAcceptanceKeyFile } : {}),
     ...(cataloguePublicationPasswordFile ? { cataloguePublicationPasswordFile } : {}), ...(fixture ? { dataMode: 'fixture' } : {}),
     ...(fixtureDefaultState === undefined ? {} : { fixtureDefaultState }), ...(publicOrigins.length ? { publicOrigins } : {}),

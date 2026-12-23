@@ -142,7 +142,7 @@ function installFixtureRecipes(checkout, extracted, run) {
  * @param {string} checkout
  * @param {{mode: 'released' | 'candidate', application: string, environment: NodeJS.ProcessEnv,
  *   run: (command: string, args: string[], cwd: string) => string, lockfileSha256: string,
- *   packages: string[], verifyInstalled: () => void, settingsDiscovery?: boolean}} input
+ *   packages: string[], verifyInstalled: () => void, settingsDiscovery?: boolean, devLoop?: boolean}} input
  * @returns {void}
  */
 export function proveNeutralStarterConsumer(checkout, input, packInstalled = undefined, part = undefined) {
@@ -227,7 +227,8 @@ export function proveNeutralStarterConsumer(checkout, input, packInstalled = und
       installFixtureRecipes(checkout, extracted, run);
     }
     for (const args of [["test"], ["run", "typecheck"], ["run", "build"]]) run("npm", args);
-    run(process.execPath, ["--experimental-strip-types", "--test", "browser/dev-loop.proof.ts"]);
+    if (released?.devLoop === false) console.log("Neutral starter dev-loop proof SKIP: this published release can miss file edits on macOS");
+    else run(process.execPath, ["--experimental-strip-types", "--test", "browser/dev-loop.proof.ts"]);
     if (released) assert.equal(lockHash(), released.lockfileSha256, "starter proof changed committed lock");
     console.log((released ? "Neutral starter " + (released.mode === "candidate" ? "candidate, local digest-verified" : "released") + " consumer PASS: " : "Neutral starter required cold-consumer addition PASS: ") + ((performance.now() - started) / 1000).toFixed(3) + " seconds");
   } finally {
@@ -278,7 +279,7 @@ export function qualificationReceipt(tag, commit, runnerImage = { image: env.Ima
 }
 
 export function prepareReleasedStarter(receipt, temporary, run, candidateManifest = undefined, qualifyProvider = true,
-  { legacy = true, labels = [] } = {}) {
+  { legacy = true, labels = [], paths = [] } = {}) {
   const context = { legacy, labels };
   const { tag, tagCommit: expectedCommit } = receipt;
   const revision = candidateManifest ? expectedCommit : `refs/tags/${tag}`;
@@ -288,7 +289,7 @@ export function prepareReleasedStarter(receipt, temporary, run, candidateManifes
   const archive = join(temporary, 'source.tar'), source = join(temporary, 'source');
   site('candidate_source_directory', 'source_directory_create_failed', () => mkdirSync(source), context);
   site('candidate_git_archive', 'git_archive_failed',
-    () => run('git', ['archive', '--format=tar', `--output=${archive}`, revision]), { ...context, exit: true });
+    () => run('git', ['archive', '--format=tar', `--output=${archive}`, revision, ...paths]), { ...context, exit: true });
   site('candidate_tar_extract', 'tar_extract_failed',
     () => run('tar', ['-xf', archive, '-C', source]), { ...context, exit: true });
   const starter = join(source, 'examples/neutral-store'), input = join(temporary, 'input');
@@ -426,11 +427,18 @@ export function auditInstalledRelease(application, run) {
   return JSON.parse(run('npm', ['audit', 'signatures', '--json', '--include-attestations', '--workspaces=null', '--prefix', application], dirname(application)));
 }
 
+/** Published starters before 1.10.0 can miss file edits on macOS. Their bytes cannot change, so other systems prove their dev loop. */
+export function provesPublishedDevLoop(version, platform = process.platform) {
+  const [major, minor] = version.split('.').map(Number);
+  return platform !== 'darwin' || major > 1 || (major === 1 && minor >= 10);
+}
+
 function proveReleasedStarter(receipt, input, run, environment) {
   const { application, packages } = input;
   proveNeutralStarterConsumer(root, { mode: receipt.mode ?? 'released', application, environment, run,
     lockfileSha256: receipt.extraction.lockfileSha256, packages: packages.map(({ name }) => name),
-    settingsDiscovery: existsSync(join(input.source, 'examples/neutral-store', starterSettingsHost)), verifyInstalled() {
+    settingsDiscovery: existsSync(join(input.source, 'examples/neutral-store', starterSettingsHost)),
+    devLoop: receipt.mode === 'candidate' || provesPublishedDevLoop(receipt.setVersion), verifyInstalled() {
       if (receipt.mode === 'candidate') { receipt.packages = [...readCurrentPackManifest(input.source, receipt.candidateManifest, receipt.tagCommit).values()]; return; }
       const audit = auditInstalledRelease(application, run);
       receipt.packages = verifiedReleasePackages(audit, packages, receipt.setVersion, receipt.tagCommit);
@@ -688,6 +696,9 @@ function validateCandidateLockfile(lock) {
   assert(root && typeof root === 'object' && !Array.isArray(root));
 }
 
+// A candidate keeps only its application, so its source needs no more than extraction reads.
+const candidateSourcePaths = ['config/openlup-packages.json', 'packages/*/package.json', 'examples/neutral-store'];
+
 export function prepareStarterCandidate(commit, manifest, scratch, run = runCandidate, role) {
   const labels = role === undefined ? [] : [role];
   const context = { labels };
@@ -696,7 +707,8 @@ export function prepareStarterCandidate(commit, manifest, scratch, run = runCand
     () => readCurrentPackManifest(root, manifest, commit), context);
   const receipt = site('candidate_receipt_init', 'candidate_receipt_init_failed',
     () => qualificationReceipt('openlup-core-v' + packs.get('@openlup/core').version, commit), context);
-  const { application, packages } = prepareReleasedStarter(receipt, scratch, run, manifest, false, { legacy: false, labels });
+  const { application, packages } = prepareReleasedStarter(receipt, scratch, run, manifest, false,
+    { legacy: false, labels, paths: candidateSourcePaths });
   receipt.packages = packages;
   const lockfile = join(application, 'package-lock.json');
   const lockText = site('candidate_extracted_lockfile_read', 'candidate_extracted_lockfile_read',

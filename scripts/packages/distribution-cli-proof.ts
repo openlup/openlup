@@ -108,6 +108,20 @@ export function site<T>(step: string, reason: string, operation: () => T, option
   } catch (error) { return classify(error); }
 }
 
+/** What a job command reports about its own pass. A command that exits 0 without a pass of its own is `none`. */
+export function mountedJobPass(command: string, stdout: string): "completed" | "busy" | "none" {
+  type Report = { renewals?: unknown; paidMail?: unknown; kind?: string; code?: string; autoResume?: unknown; retention?: unknown;
+    enqueued?: { ok?: boolean; skipped?: boolean; reason?: string }; delivered?: unknown };
+  let result: Report | null;
+  try { result = JSON.parse(stdout.trim().split("\n").at(-1)!); } catch { return "none"; }
+  if (!result || typeof result !== "object") return "none";
+  // Without a pass of its own the renewal command still reports order mail, but no list of renewals.
+  if (command === "renewal") return Array.isArray(result.renewals) ? "completed" : result.paidMail && !result.kind ? "busy" : "none";
+  if (command === "care") return result.autoResume && result.retention ? "completed" : result.code === "busy" ? "busy" : "none";
+  if (result.enqueued?.skipped) return result.enqueued.reason === "lease_active" ? "busy" : "none";
+  return result.enqueued?.ok === true && result.delivered ? "completed" : "none";
+}
+
 export class ProofFailures {
   private readonly errors: (ProofDiagnostic | StarterRuntimeProofError)[] = [];
   keep(error: unknown) {
@@ -723,14 +737,24 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
     const exerciseJobs = (role: string, releaseIndex: number, release: string, missingBind = false) => {
       for (const [index, command] of mounted.entries()) {
         const labels = [role, releaseIndex, index], name = jobs[index]!;
-        const beforePass = site("mounted_job_count_before", "mounted_job_count_before", () => jobCount(name, !missingBind), { labels, exit: true });
-        const result = site("mounted_job_command", "mounted_job_command", () => exec(release, command, configuration, undefined, missingBind ? 2 : 0), { labels, exit: true });
+        const attempt = () => ({
+          beforePass: site("mounted_job_count_before", "mounted_job_count_before", () => jobCount(name, !missingBind), { labels, exit: true }),
+          result: site("mounted_job_command", "mounted_job_command", () => exec(release, command, configuration, undefined, missingBind ? 2 : 0), { labels, exit: true }),
+        });
+        let { beforePass, result } = attempt();
         if (missingBind) {
           site("mounted_job_missing_bind", "mounted_job_missing_bind",
             () => assert(result.stderr.includes("starter_runtime_credential_read_failed")), { labels, exit: result.status });
           const refused = site("mounted_job_count_refused", "mounted_job_count_refused", () => jobCount(name), { labels, exit: true });
           site("mounted_job_refusal_count", "mounted_job_refusal_count", () => assert(refused === beforePass), { labels });
         } else {
+          // The background worker of the running store may hold this job. Only a pass of the command itself counts.
+          const end = performance.now() + 30_000;
+          while (mountedJobPass(command, result.stdout) === "busy" && performance.now() < end) {
+            site("mounted_job_wait", "mounted_job_wait", () => run(from, "sleep", ["1"]), { labels, exit: true });
+            ({ beforePass, result } = attempt());
+          }
+          site("mounted_job_pass", "mounted_job_pass", () => assert.equal(mountedJobPass(command, result.stdout), "completed"), { labels, exit: result.status });
           const completed = site("mounted_job_count_completed", "mounted_job_count_completed", () => jobCount(name, true), { labels, exit: true });
           site("mounted_job_claim", "mounted_job_claim", () => assert(!(completed <= beforePass)), { labels });
         }

@@ -272,6 +272,12 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
         ORDER BY EXISTS(SELECT 1 FROM public.commerce_orders o JOIN public.subscription_cycles c ON c.id=o.subscription_cycle_id
           WHERE o.id=$1 AND c.subscription_id=s.id) DESC, s.id FOR UPDATE OF s`, [orderRef]);
       await db.query('SELECT id FROM public.commerce_orders WHERE id=$1 FOR UPDATE', [orderRef]);
+      const answer = (released: number, replayed: boolean) => ({ ok: true as const, value: { orderRef: orderRef.toLowerCase(), released }, replayed });
+      // A key covers what waited when it first succeeded. A renewal that is held later needs a new decision.
+      const { rows: [prior] } = await db.query(`SELECT (metadata->'releaseCommands'->$2::text->>'released')::int AS released
+        FROM public.subscription_delivery_alignment_cases WHERE predecessor_order_id=$1 AND metadata->'releaseCommands' ? $2::text LIMIT 1`,
+      [orderRef, context.commandKey]);
+      if (prior) return answer(prior.released, true);
       const { rows: [parcel] } = await db.query(`SELECT 1 FROM public.fulfillment_shipments s JOIN public.commerce_orders o ON o.id=s.order_id
         WHERE o.id=$1 AND o.subscription_cycle_id IS NOT NULL AND s.delivered_at IS NULL
           AND NOT EXISTS(SELECT 1 FROM public.fulfillment_shipments r WHERE r.replaces_shipment_id=s.id) LIMIT 1`, [orderRef]);
@@ -279,13 +285,23 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
       const { rows } = await db.query(`SELECT id, state, metadata ? 'manualResolution' AS by_operator
         FROM public.subscription_delivery_alignment_cases WHERE predecessor_order_id=$1 ORDER BY subscription_id`, [orderRef]);
       const waiting = rows.filter(row => ['protected', 'manual_review'].includes(row.state));
+      const ended: string[] = [];
+      for (const { id } of waiting) {
+        const { rows: [{ result }] } = await db.query("SELECT public.subscription_delivery_alignment_resolve_case($1,'operator_confirmed',$2) AS result",
+          [id, `${note} (operator ${context.actor.operatorRef})`]);
+        if (result.resolved) ended.push(id);
+      }
       // Only an earlier release by an operator makes this call a repeat. A delivery or a later paid cycle also ends a wait.
-      if (!waiting.length && !rows.some(row => row.state === 'released' && row.by_operator)) return refused('starter_renewal_hold_not_found');
-      for (const { id } of waiting) await db.query("SELECT public.subscription_delivery_alignment_resolve_case($1,'operator_confirmed',$2)",
-        [id, `${note} (operator ${context.actor.operatorRef})`]);
+      const recordOn = ended.length ? ended : rows.filter(row => row.state === 'released' && row.by_operator).map(row => row.id);
+      if (!recordOn.length) return refused('starter_renewal_hold_not_found');
+      // One case can hold the answers of several commands, so add this key to the others.
+      const { rowCount } = await db.query(`UPDATE public.subscription_delivery_alignment_cases SET metadata=metadata || jsonb_build_object('releaseCommands',
+          coalesce(metadata->'releaseCommands','{}') || jsonb_build_object($2::text, jsonb_build_object('released',$3::int))) WHERE id=ANY($1::uuid[])`,
+      [recordOn, context.commandKey, ended.length]);
+      if (!rowCount) throw new Error('starter_renewal_release_not_recorded');
       await db.query('COMMIT');
       committed = true;
-      return { ok: true, value: { orderRef: orderRef.toLowerCase(), released: waiting.length }, replayed: !waiting.length };
+      return answer(ended.length, !ended.length);
     } finally {
       try { if (!committed) await db.query('ROLLBACK'); } finally { db.release(); }
     }

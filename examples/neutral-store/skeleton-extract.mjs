@@ -854,7 +854,7 @@ async function writeSkeleton(source, ownership, bundles, { target, provenance, a
     ...inheritedScripts,
     dev: 'node _managed/dev.mjs',
     'dev:fixture': 'node _managed/dev.mjs --data-mode fixture',
-    start: 'node _managed/host/server.ts',
+    start: 'node _managed/host/server.ts --worker',
     build: 'node _managed/client-unit.mjs build',
     'build:fixture': 'node _managed/client-unit.mjs build:fixture',
     typecheck: 'node _managed/client-unit.mjs typecheck',

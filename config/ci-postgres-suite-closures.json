@@ -825,6 +825,9 @@
     "tests/postgres/neutralStoreUuid.test.ts": [
       "@starter"
     ],
+    "tests/postgres/neutralStoreWorker.test.ts": [
+      "@starter"
+    ],
     "tests/postgres/newPurchaseStockManaged.test.ts": [
       "@managedCompat"
     ],
