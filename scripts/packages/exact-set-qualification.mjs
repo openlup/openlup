@@ -278,7 +278,7 @@ export function qualificationReceipt(tag, commit, runnerImage = { image: env.Ima
 }
 
 export function prepareReleasedStarter(receipt, temporary, run, candidateManifest = undefined, qualifyProvider = true,
-  { legacy = true, labels = [] } = {}) {
+  { legacy = true, labels = [], paths = [] } = {}) {
   const context = { legacy, labels };
   const { tag, tagCommit: expectedCommit } = receipt;
   const revision = candidateManifest ? expectedCommit : `refs/tags/${tag}`;
@@ -288,7 +288,7 @@ export function prepareReleasedStarter(receipt, temporary, run, candidateManifes
   const archive = join(temporary, 'source.tar'), source = join(temporary, 'source');
   site('candidate_source_directory', 'source_directory_create_failed', () => mkdirSync(source), context);
   site('candidate_git_archive', 'git_archive_failed',
-    () => run('git', ['archive', '--format=tar', `--output=${archive}`, revision]), { ...context, exit: true });
+    () => run('git', ['archive', '--format=tar', `--output=${archive}`, revision, ...paths]), { ...context, exit: true });
   site('candidate_tar_extract', 'tar_extract_failed',
     () => run('tar', ['-xf', archive, '-C', source]), { ...context, exit: true });
   const starter = join(source, 'examples/neutral-store'), input = join(temporary, 'input');
@@ -688,6 +688,9 @@ function validateCandidateLockfile(lock) {
   assert(root && typeof root === 'object' && !Array.isArray(root));
 }
 
+// A candidate keeps only its application, so its source needs no more than extraction reads.
+const candidateSourcePaths = ['config/openlup-packages.json', 'packages/*/package.json', 'examples/neutral-store'];
+
 export function prepareStarterCandidate(commit, manifest, scratch, run = runCandidate, role) {
   const labels = role === undefined ? [] : [role];
   const context = { labels };
@@ -696,7 +699,8 @@ export function prepareStarterCandidate(commit, manifest, scratch, run = runCand
     () => readCurrentPackManifest(root, manifest, commit), context);
   const receipt = site('candidate_receipt_init', 'candidate_receipt_init_failed',
     () => qualificationReceipt('openlup-core-v' + packs.get('@openlup/core').version, commit), context);
-  const { application, packages } = prepareReleasedStarter(receipt, scratch, run, manifest, false, { legacy: false, labels });
+  const { application, packages } = prepareReleasedStarter(receipt, scratch, run, manifest, false,
+    { legacy: false, labels, paths: candidateSourcePaths });
   receipt.packages = packages;
   const lockfile = join(application, 'package-lock.json');
   const lockText = site('candidate_extracted_lockfile_read', 'candidate_extracted_lockfile_read',

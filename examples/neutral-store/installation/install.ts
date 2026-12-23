@@ -1,6 +1,7 @@
 import { readStarterDiagnostic, starterDiagnostic } from '../shared/refusals.ts';
 import { CheckoutRecoveryScheduleChangeBlockedError, installCheckoutRecoveryReminderSchedule, readCheckoutRecoveryReminderObservation } from '@openlup/platform/commerce/server';
 import { FulfillmentStockReplayConflictError } from '@openlup/platform/fulfillment';
+import { manualFulfillmentPort } from '../shared/fulfillment-port.ts';
 import { installRenewalStockProtectionPolicy, readRenewalStockProtectionOverride } from '@openlup/platform/inventory';
 import { assertConfig, storeMode, type StoreConfig } from '../shared/config.ts';
 import { acquisitionAddresses } from '../owned/acquisition-addresses.ts';
@@ -642,6 +643,21 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
   });
 }
 
+/** Lets an operator prepare parcels by hand. A port that an operator changed stays as it is. */
+export async function installManualFulfillmentPort(config: StoreConfig, createClient: () => import('pg').Client, progress: NodeJS.WritableStream) {
+  const client = createClient();
+  await withInstallationCleanup(async () => {
+    await client.connect();
+    const marker = await client.query(demonstrationMarkerQuery);
+    assertInstallTarget(marker.rows[0]?.marker, config);
+    await client.query("INSERT INTO public.fulfillment_ports(port_key,provider_type) VALUES($1,'manual') ON CONFLICT (port_key) DO NOTHING", [manualFulfillmentPort]);
+    const { rows } = await client.query('SELECT provider_type,routable FROM public.fulfillment_ports WHERE port_key=$1', [manualFulfillmentPort]);
+    const routable = rows[0]?.provider_type === 'manual' && rows[0]?.routable === true;
+    progress.write(JSON.stringify({ manualFulfillmentPort: routable ? 'routable' : 'unavailable', fix: routable ? undefined
+      : `Ask the database operator to review ${manualFulfillmentPort} in public.fulfillment_ports. Until it is routable, operators cannot prepare parcels.` }) + '\n');
+  }, () => client.end());
+}
+
 /** Called under the bootstrap lock after migration. Creation authority expires with this invocation. */
 export async function installDemonstrationAlignment(config: StoreConfig, created: boolean,
   createClient: () => import('pg').Client, progress: NodeJS.WritableStream) {
@@ -730,6 +746,7 @@ export async function bootstrapDemonstration(config: StoreConfig, progress: Node
     if (status.pending.length) throw new Error('starter_installation_incomplete');
     await installDemonstrationAlignment(config, existing.rows.length === 0,
       () => new pg.Client({ host: socket, database, user: installRole }), progress);
+    await installManualFulfillmentPort(config, () => new pg.Client({ host: socket, database, user: installRole }), progress);
     if (runtimePassword) await provisionRuntimeVerifier(bootstrap, runtimePassword);
     const starterDir = resolve(fileURLToPath(new URL('..', import.meta.url)));
     const appDir = basename(starterDir) === '_managed' ? dirname(starterDir) : starterDir;

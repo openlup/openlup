@@ -324,22 +324,69 @@ export async function groupPaymentReconciled(db: SubscriptionQueryExecutor, orde
   return rows[0]?.reconciled === true;
 }
 
-// Keep the native registration and resume commits independent. Serialize each
-// with provider results and allocations, including on a redelivered capture.
-export function groupActivationExecutor(pool: Pool, orderId: string, intentId: string): SubscriptionQueryExecutor {
-  const runner = createPostgresTransactionRunner(pool);
+// The first renewal date counts from the payment. A subscription that starts after that date would be charged again at
+// once, so it counts from the start instead. It starts when it gets its renewal terms, which make it chargeable, and this
+// runs in the transaction that writes them. A date less than an hour ahead at this moment moves too: it could pass before
+// the commit, and a renewal would then see the terms with a date that has passed. A running subscription has older terms:
+// a repeated payment event must not skip its due renewal. A paused one counts too, because resuming it keeps a date that
+// is ahead. The new date counts days as the first one did: calendar days, or 24 hours each in an order with several intervals.
+// Two tries can begin in the same microsecond, so an equal time does not prove that this one wrote the terms. Their xmin
+// does: the status of the transaction that wrote them is still 'in progress' only for the one that asks. That also holds
+// for terms written in a subtransaction, whose number differs. xmin has 32 bits, so it is counted from the current number. The time is
+// compared first, because the number of a very old row would ask for a transaction that does not exist yet.
+//
+// Known limit: this cannot see a commit that itself hangs in the database until the date has passed. A check of the date
+// just before a renewal charges closes that in a following change.
+const firstRenewalFromStart = `UPDATE public.subscriptions s
+  SET next_cycle_at = clock_timestamp() + s.cadence_days * CASE WHEN EXISTS (SELECT FROM public.subscription_purchase_group_links($1,s.id))
+    THEN interval '24 hours' ELSE interval '1 day' END, updated_at = now()
+  WHERE s.status IN ('active','paused') AND s.next_cycle_at < clock_timestamp() + interval '1 hour'
+    AND EXISTS (SELECT FROM public.subscription_renewal_terms t, (SELECT pg_current_xact_id()::text::bigint AS id) x
+      WHERE t.subscription_id = s.id AND CASE WHEN t.created_at = now() THEN pg_xact_status((x.id
+        + (t.xmin::text::bigint - x.id % 4294967296 + 6442450944) % 4294967296 - 2147483648)::text::xid8) = 'in progress' END)
+    AND s.id IN (SELECT subscription_id FROM public.subscription_activations WHERE order_id = $1
+      UNION SELECT subscription_id FROM public.subscription_purchase_group_links($1,NULL))`;
+
+// A process can stop between the statement above and its commit. The database then closes the connection after a minute, or
+// sooner if the installation says so. Nothing is saved, and the start can be tried again.
+const endStalledStart = `SELECT set_config(name, least(nullif(setting::bigint,0),60000)::text, true)
+  FROM pg_settings WHERE name = 'idle_in_transaction_session_timeout'`;
+
+// pg reports a connection that closes between two statements as an event, which ends the process when nothing listens.
+// The next statement fails anyway, so the event itself needs no answer.
+const connectionClosed = () => {};
+
+/** Each activation step commits alone, together with the renewal date that a start in it needs. */
+function activationExecutor(pool: Pool, orderId: string, before?: (db: SubscriptionQueryExecutor) => Promise<void>): SubscriptionQueryExecutor {
+  const runner = createPostgresTransactionRunner({ connect: async () => {
+    const client = await pool.connect();
+    if (!client.listeners('error').includes(connectionClosed)) client.on('error', connectionClosed);
+    return client;
+  } } as Pool);
   return {
     query: (sql, values) => {
       // The native template writer probes for an enclosing transaction. This
       // pool has none. Let PostgreSQL answer the probe on the pool itself.
       if (sql.startsWith('SAVEPOINT ')) return pool.query(sql, values);
       return runner.withTransaction(async db => {
-        await db.query('SELECT public.payment_provider_lock_aggregate($1)', [intentId]);
-        if (!await groupPaymentReconciled(db, orderId, intentId)) throw new Error('refund_reconciliation_required');
-        return db.query(sql, values);
+        await db.query(endStalledStart);
+        await before?.(db);
+        const result = await db.query(sql, values);
+        await db.query(firstRenewalFromStart, [orderId]);
+        return result;
       });
     },
   };
+}
+
+// Keep the native registration and resume commits independent. Serialize each
+// with provider results and allocations, including on a redelivered capture.
+// A sandbox payment has no provider result to wait for: its intent is null.
+export function groupActivationExecutor(pool: Pool, orderId: string, intentId: string | null): SubscriptionQueryExecutor {
+  return activationExecutor(pool, orderId, intentId === null ? undefined : async db => {
+    await db.query('SELECT public.payment_provider_lock_aggregate($1)', [intentId]);
+    if (!await groupPaymentReconciled(db, orderId, intentId)) throw new Error('refund_reconciliation_required');
+  });
 }
 
 /** Operator retry for one initial order. Resolve both the accepted receipt and
@@ -546,7 +593,7 @@ export function createAcquisitionRenewalBinding(db: Pool): AcquisitionRenewalBin
         cadenceDays: quote.context!.cadenceDays!, shippingAmountMinor: (quote.shippingGross?.amountMinor ?? 0) - (quote.shippingDiscountGross?.amountMinor ?? 0),
         acquisitionRef: (quote.context as NonNullable<typeof quote.context> & { acquisitionTerms: { sourcePromotionId: string } }).acquisitionTerms.sourcePromotionId,
         lines: renewalLines(input.acceptedQuote), renewalTerms };
-      return (await activateNativePurchaseWithRenewal(db, { orderId: input.orderId,
+      return (await activateNativePurchaseWithRenewal(activationExecutor(db, input.orderId), { orderId: input.orderId,
         idempotencyKey: `activate:${input.orderId}`, capturedReference: input.capturedReference, facts,
         ...(input.beforeRenewalCompletion ? { beforeRenewalCompletion: input.beforeRenewalCompletion } : {}),
         ...(input.editWindowHours === undefined ? {} : { editWindowHours: input.editWindowHours }) })).renewalAttachment;
@@ -646,14 +693,14 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
     };
     if ((quote.context as { renewalGroups?: unknown } | undefined)?.renewalGroups) {
       await beforeRenewalCompletion(null);
-      const executor = payment.channel_key === 'sandbox' ? db : groupActivationExecutor(db, input.orderId, payment.id);
+      const executor = groupActivationExecutor(db, input.orderId, payment.channel_key === 'sandbox' ? null : payment.id);
       const result = await activateNativePurchaseGroups(executor, {
         orderId: input.orderId, idempotencyKey: `activate:${input.orderId}`, capturedReference: input.capturedReference, facts,
         ...editWindow,
       });
       return { renewalAttachment: result.renewalAttachment, subscriptionId: result.groups.find(group => group.subscriptionId)?.subscriptionId ?? null };
     }
-    const result = await activateNativePurchaseWithRenewal(db, {
+    const result = await activateNativePurchaseWithRenewal(activationExecutor(db, input.orderId), {
       orderId: input.orderId,
       idempotencyKey: `activate:${input.orderId}`,
       capturedReference: input.capturedReference,

@@ -72,6 +72,9 @@ it.each(['succeeded', 'declined'] as const)('verifies retained sandbox renewals 
       methodFacts: { authorizationRef: `sandbox:demo:${purchase.orderId}`, unattendedChargeAuthorizedAt: facts.unattendedChargeAuthorizedAt,
         payerAccountRef: facts.payerAccountRef, methodRef: facts.methodRef, methodEvidenceRef: facts.methodEvidenceRef } });
     expect(attached).toMatchObject({ renewalAttachment: 'complete', subscriptionId: expect.any(String) });
+    // This payment is older than its first renewal date, so the start moved that date ahead. The case renews on the fixture's own clock.
+    expect((await admin.query('SELECT next_cycle_at > clock_timestamp() AS ahead FROM public.subscriptions WHERE id=$1', [attached!.subscriptionId])).rows).toEqual([{ ahead: true }]);
+    await admin.query('UPDATE public.subscriptions SET next_cycle_at=$2 WHERE id=$1', [attached!.subscriptionId, now]);
     const d = await deps(attached!.subscriptionId!, initial);
     const host = composeRenewalSandbox({ executor, withTransaction: transaction, codec: d.codec, config,
       now: () => now, failureTemplate: 'failed', recoveredTemplate: 'recovered', recoveryPath: '/recover' });

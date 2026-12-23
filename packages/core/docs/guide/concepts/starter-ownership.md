@@ -309,8 +309,8 @@ submit in the current session. See the [refusal rows](../reference/limits.md#sub
 
 `owned/renewal-copy.ts` supplies localized paid-message subjects and labels.
 By default, the bounded renewal pass captures the recipient and rendered body
-privately, including a size-aware parcel note where applicable. It starts no
-scheduler. Subscription notices have a separate entry.
+privately, including a size-aware parcel note where applicable. The store's
+background worker repeats it. Subscription notices have a separate entry.
 
 In starters with the email test adapter, `OPENLUP_EMAIL_MODE=test` can send
 real sign-in and order mail to one approved address. The renewal pass also

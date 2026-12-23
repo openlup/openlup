@@ -1,6 +1,6 @@
 # @openlup/core
 
-The foundation of OpenLup, the open-source AI commerce engine: subscription-first commerce built into code you own and that your coding agent can build on. `@openlup/core` gives your TypeScript application the contracts and pure engines behind renewals, payment-retry (dunning) schedules, bundles, pricing, promotions and fulfilment, plus the offline reader guide and the `openlup-context` agent tool. `zod` is its only runtime dependency, kernel exports perform no I/O, and every other `@openlup/*` package requires it as a peer. Part of the stable 1.x line: stable subpaths follow SemVer.
+The foundation of OpenLup, the commerce engine agents build on: subscription-first commerce in code you own. `@openlup/core` gives your TypeScript application the contracts and pure engines behind renewals, payment-retry (dunning) schedules, bundles, pricing, promotions and fulfilment, plus the offline reader guide and the `openlup-context` agent tool. `zod` is its only runtime dependency, kernel exports perform no I/O, and every other `@openlup/*` package requires it as a peer. Part of the stable 1.x line: stable subpaths follow SemVer.
 
 **Building a new store? Start here.** Do not assemble the store from the packages. From an empty folder, run:
 
