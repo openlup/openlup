@@ -105,7 +105,7 @@ for (const locale of configuredLocales) test(`${locale}: renewal card carries de
   assert.match(lines, pl ? /Dostawa.*8,00/ : /Shipping.*8[.,]00/);
   const gross = card(schema.parse({ ...estimate, amountBasis: 'inclusive', taxStatus: 'included', amountMinor: 3099,
     itemAmountMinor: 3600, shippingMinor: 0, discountMinor: 501 }));
-  assert.match(gross, pl ? /Szacunkowo z podatkiem.*30,99/ : /Estimate including tax.*30[.,]99/);
+  assert.match(gross, pl ? /Szacunkowo z podatkiem.*30,99/ : /Estimate including any tax.*30[.,]99/);
   assert.match(gross, pl ? /Rabat.*5,01/ : /Discount.*5[.,]01/);
   assert.match(gross, pl ? /Dostawa.*0,00/ : /Shipping.*0[.,]00/);
   assert.equal(card(nextCharge, 'cancelled'), '');

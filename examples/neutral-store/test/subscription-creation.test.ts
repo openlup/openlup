@@ -477,7 +477,7 @@ test('upcoming reminder uses local cutoff across daylight saving and separates a
     const regular = renewalFacts({ status: 'active', editCutoffAt: null, nextCharge: {
       ...staged, taxStatus, chargeAt: payload.renewalAt, source: 'retained_terms',
     } }, configuredLocales[0]!).join(' ');
-    assert.match(regular, taxStatus === 'included' ? /Regular estimate including tax|regularna kwota z podatkiem/
+    assert.match(regular, taxStatus === 'included' ? /Regular estimate including any tax|regularna kwota z podatkiem/
       : /Regular estimate before additional tax|regularna kwota przed dodatkowym podatkiem/);
   }
   assert.match(text, /123[.,]45/);

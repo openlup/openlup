@@ -29,7 +29,7 @@ function sourceArchive(source: string): Buffer {
   return readFileSync(join(root, "source.tar.gz"));
 }
 
-interface Result { state: string; text?: string; operator?: Record<string, string>; exitCode: number; code?: string; release?: string; start?: string; addresses?: Record<string, string>; findings?: { fix: string; observed: string }[] }
+interface Result { state: string; text?: string; operator?: Record<string, string>; brief?: Record<string, string>; exitCode: number; code?: string; release?: string; start?: string; addresses?: Record<string, string>; findings?: { fix: string; observed: string }[] }
 
 /** `available` releases have both inputs; every other release answers 404 as before qualification. */
 async function create(args: string[], available: string[], published = available, source = extractor) {
@@ -87,9 +87,23 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/opera
     for (const address of [result.addresses!.operator, result.addresses!.customer]) expect(result.text).toContain(address);
   });
 
+  it.each([[true], [false]])("puts the start from a brief before the example store only when the created store has it (%s)", async has => {
+    const source = has ? `${extractor}
+mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief.ts", "");` : extractor;
+    const { result } = await create([join(root, "store"), "--release", "1.16.0"], ["1.16.0"], undefined, source);
+    const commands = result.text!.split("\n").filter(line => line.includes("./lifecycle up")).map(line => line.trim());
+    expect(result.brief?.start).toBe(has ? `${result.start} --brief brief.json` : undefined);
+    expect(commands).toEqual(has ? [result.brief!.start, result.start] : [`Start it (needs Docker): ${result.start}`]);
+    expect(result.text!.includes("go in owned/")).toBe(!has);
+    const guide = "node_modules/@openlup/core/docs/guide/start/store-from-a-brief.md";
+    expect(result.text!.includes(guide)).toBe(has);
+    if (has) expect(existsSync(new URL(guide.replace("node_modules/@openlup", "../../.."), import.meta.url))).toBe(true);
+  });
+
   it("looks for a file of the starter that has these commands", () => {
     const starter = new URL("../../../../examples/neutral-store/", import.meta.url);
     expect(existsSync(new URL("installation/operator-roster.ts", starter))).toBe(true);
+    expect(existsSync(new URL("installation/brief.ts", starter))).toBe(true);
     const usage = readFileSync(new URL("lifecycle.mjs", starter), "utf8");
     expect(usage).toContain("| operator <e-mail> | sign-in-code <e-mail> |");
   });

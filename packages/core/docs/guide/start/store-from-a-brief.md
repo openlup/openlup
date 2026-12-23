@@ -10,8 +10,8 @@ subscription, without signing in.
 ## Write the brief
 
 Create the store first with `npx @openlup/platform create northleaf`. It also
-installs the packages. Do not run the start command that it prints: that starts the
-example store.
+installs the packages. Then use the start command with `--brief`. The plain
+`./lifecycle up` starts the example store, and its database refuses a brief.
 [Prepare the application](../how-to/build/customize-the-starter.md#prepare-the-application)
 lists what it needs. Then write `brief.json` in the new directory:
 
@@ -48,7 +48,15 @@ Leave out `plans` when no product has `subscribable: true`. Add images as
 `brand.hero.image` and `products[].image`, with paths inside the folder of the
 brief. A product can also have `gtin`, `imageAlt` and `warning`. The
 [brief reference](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#store-brief)
-describes every field and limit.
+describes every field and limit. To read each field, its limits and which ones are
+required without a network, run this in the directory of the store:
+
+```sh
+node -e "import('@openlup/platform/lifecycle').then(m => console.log(JSON.stringify(m.storeBriefJsonSchema, null, 2)))"
+```
+
+Leave out `shipping.freeFrom` when delivery is never free. Delivery intervals are in
+days, so every two weeks is 14.
 
 ## Start the store
 
@@ -76,6 +84,7 @@ for the operator panel. Add `--json` for a report on stdout.
   carries a digest of the fields that it keeps, and each start compares it.
 - **Providers** in the brief are names. This command connects none of them. It says
   so when a name differs from the four in the example, and the store uses those.
+  To finish a test order in the shop, select "Pay", then "Simulate successful payment".
 
 ## Keep the generated files
 

@@ -127,10 +127,21 @@ export async function runCreate(args, { emit, refuse, renderFinding, cliFinding,
   const operatorCommands = await fs.access(join(target, "installation/operator-roster.ts")).then(() => true, () => false);
   const operator = operatorCommands
     ? { create: "./lifecycle operator <e-mail>", signInCode: "./lifecycle sign-in-code <e-mail>" } : undefined;
+  // An older release has no start from a brief.
+  const fromBrief = await fs.access(join(target, "installation/brief.ts")).then(() => true, () => false);
+  const brief = fromBrief ? { start: `${start} --brief brief.json`,
+    guide: "node_modules/@openlup/core/docs/guide/start/store-from-a-brief.md" } : undefined;
   const addresses = { shop: `${origin}/`, customer: `${origin}/account`, operator: `${origin}/admin` };
-  emit({ command: "create", state: "complete", exitCode: 0, release, directory: target, start, addresses, ...(operator && { operator }) }, [
+  emit({ command: "create", state: "complete", exitCode: 0, release, directory: target, start, addresses, ...(operator && { operator }), ...(brief && { brief }) }, [
     `Created an OpenLup ${release} store in ${target}.`,
-    `Start it (needs Docker): ${start}`,
+    ...brief ? [
+      "Start it with one of these commands (needs Docker):",
+      "  Your own store: describe your brand, products and prices in brief.json in its directory, then run",
+      `    ${brief.start}`,
+      `    Example file: ${brief.guide} in its directory.`,
+      "  The example store, only to look at it. Your own store then needs another directory:",
+      `    ${start}`,
+    ] : [`Start it (needs Docker): ${start}`],
     `Shop: ${addresses.shop}`,
     `Customer panel: ${addresses.customer}`,
     `Operator panel: ${addresses.operator}`,
@@ -143,6 +154,7 @@ export async function runCreate(args, { emit, refuse, renderFinding, cliFinding,
       "Sign-in email is captured locally. The operator panel first needs an administrator:",
       "  see bootstrapFirstAdministrator in node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md.",
     ],
-    "Then read AGENTS.md in the store. Your brand, products and prices go in owned/.",
+    brief ? "AGENTS.md in the store has the rules for later changes."
+      : "Then read AGENTS.md in the store. Your brand, products and prices go in owned/.",
   ].join("\n"));
 }

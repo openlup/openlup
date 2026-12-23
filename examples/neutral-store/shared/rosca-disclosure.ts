@@ -90,7 +90,7 @@ export function buildRoscaDisclosure(input: {
       + `Opóźniona dostawa może przesunąć termin na później. Anuluj online przed kolejnym obciążeniem na stronie ${cancelPath}.`
     : `You pay ${money(quote.totalMinor)} today. The second charge ${cadenceDays} days after payment is ${charge(schedule.nextTotalMinor, schedule.nextShippingMinor)}. `
       + `The third charge after another ${cadenceDays} days is ${charge(schedule.regularTotalMinor, schedule.regularShippingMinor)}. `
-      + `You authorize this regular amount every ${schedule.regularCadenceDays} days thereafter until canceled. Prices include tax. `
+      + `You authorize this regular amount every ${schedule.regularCadenceDays} days thereafter until canceled. Prices include any tax. `
       + `A late delivery may delay the next charge. Cancel online before your next charge at ${cancelPath}.`)
     : pl
     ? (pricingMode === 'net_fixed'
@@ -110,7 +110,7 @@ export function buildRoscaDisclosure(input: {
         + `You authorize recurring off-session card charges on your agreed terms until you cancel. `
         + `Cancel online in 1 click anytime before your next charge at ${cancelPath}.`
       : `Automatic renewal terms: your subscription renews automatically every ${cadenceDays} days from payment until canceled. `
-        + `Recurring total: ${charge(recurring, shippingMinor)} including tax. A late delivery may delay the next charge. `
+        + `Recurring total: ${charge(recurring, shippingMinor)} including any tax. A late delivery may delay the next charge. `
         + `You authorize recurring charges until you cancel online anytime before your next charge at ${cancelPath}.`);
 
   const items = quote.purchaseSelection?.lines;
@@ -124,7 +124,7 @@ export function buildRoscaDisclosure(input: {
   const groupTax = pricingMode === 'net_fixed'
     ? (pl ? `Dzisiejsza kwota zawiera podatek ${money(taxMinor)}. Do podanych kwot netto doliczymy podatek przy każdym odnowieniu zgodnie z adresem dostawy.`
       : `Today's payment includes ${money(taxMinor)} tax. We add applicable tax at each renewal to the listed net amounts based on the delivery address.`)
-    : (pl ? 'Kwoty zawierają podatek.' : 'Prices include tax.');
+    : (pl ? 'Kwoty zawierają podatek.' : 'Prices include any tax.');
   const once = summary('one_time');
   const billingTerms = independent ? (pl
     ? `Dziś płacisz łącznie ${charge(quote.totalMinor, quote.shippingMinor)}. Wszystkie produkty wyślemy razem.${once ? ' Tylko dziś kupujesz ' + once + '.' : ''} `

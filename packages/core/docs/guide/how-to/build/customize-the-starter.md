@@ -29,7 +29,9 @@ and `docker version` from the same shell. Check free disk space for the
 images and a writable npm cache. If the default cache is unavailable, choose
 a private writable directory with `npm_config_cache`.
 
-Open the new application directory. Follow its `AGENTS.md`. Change the
+Open the new application directory. Follow its `AGENTS.md`. To start with your own
+brand, products and prices, [write a brief](../../start/store-from-a-brief.md) and use
+it for the first start. To work from the example store instead, change the
 example products and brand in `owned/`. Check the selected profile before
 the first local purchase. Run `./lifecycle up --configuration supplements`
 for a database-backed store. Use `npm run dev` for layout preview only.

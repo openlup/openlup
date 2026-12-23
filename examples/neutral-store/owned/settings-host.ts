@@ -14,6 +14,8 @@ export function createSettingsBindings({ db, configuration }: {
   }
   const config = selectConfiguration(configuration);
   const file = 'owned/store.config.ts';
+  // A store from a brief takes these values from the brief. The configuration file holds only those of the example stores.
+  const offerLocation = (symbol: string, field: string) => config.soleStore ? { file: 'brief.json', symbol: field } : { file, symbol };
   const entries: Record<string, SettingsFileEntry> = {
     'offer.purchaseSelectionVersion': {
       value: config.offer?.purchaseSelectionVersion ?? 1,
@@ -75,7 +77,7 @@ export function createSettingsBindings({ db, configuration }: {
     },
     'offer.freeShippingFromMinor': {
       value: config.offer?.freeShippingFromMinor,
-      location: { file, symbol: 'offer.freeShippingFromMinor' },
+      location: offerLocation('offer.freeShippingFromMinor', 'shipping.freeFrom'),
       descriptor: {
         domain: 'shipping',
         goal: "Set the free shipping threshold in currency minor units.",
@@ -91,7 +93,7 @@ export function createSettingsBindings({ db, configuration }: {
     },
     'offer.subscriptionDiscountBps': {
       value: config.offer?.subscriptionDiscountBps,
-      location: { file, symbol: 'offer.subscriptionDiscountBps' },
+      location: offerLocation('offer.subscriptionDiscountBps', 'plans.discountPercent'),
       descriptor: {
         domain: 'pricing',
         goal: "Set the subscription discount in basis points.",
@@ -223,7 +225,7 @@ export function createSettingsBindings({ db, configuration }: {
     },
     'offer.shippingMinor': {
       value: config.offer?.shippingMinor,
-      location: { file, symbol: 'offer.shippingMinor' },
+      location: offerLocation('offer.shippingMinor', 'shipping.flat'),
       descriptor: {
         domain: 'shipping',
         goal: "Set the flat shipping price in currency minor units (flat shipping, delivery fee, shipping cost).",

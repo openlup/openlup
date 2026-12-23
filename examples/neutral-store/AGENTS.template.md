@@ -81,6 +81,9 @@ invent health claims.
 The command writes `owned/brief.ts`, so change the brief instead of that file.
 In the full layout `owned/brief-store.ts` turns it into the configuration, in the
 skeleton `owned/store.config.ts` does.
+In a store from a brief, change brand, texts, images, colors and delivery prices in
+the brief and repeat the command. The first row of the table below is then only for
+a setting that the brief does not have.
 
 Read `mode` in `owned/store.config.ts` first. It sets the limits below. It gives
 no permission of its own: deploying still needs the owner's request.
