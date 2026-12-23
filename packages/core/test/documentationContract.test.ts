@@ -1358,7 +1358,7 @@ describe("generated reference regions", () => {
     expect(() => renderManagedSqlRefusals(codes.slice(1))).toThrow(`unused [${codes[0]}]`);
   });
 
-  it("reads a managed SQL code in every form of RAISE EXCEPTION", () => {
+  it("reads a managed SQL code from the message, an argument or USING MESSAGE", () => {
     const root = mkdtempSync(join(tmpdir(), "core-managed-refusals-"));
     roots.push(root);
     mkdirSync(join(root, "supabase/migrations"), { recursive: true });

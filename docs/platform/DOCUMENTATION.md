@@ -243,8 +243,11 @@ in `scripts/ci-test-scope.mjs`: unlisted tests always run. The contract refuses:
   `refusal-codes` and `refusal-codes-open` from exported API report aliases and
   the lifecycle command's CLI codes, and `refusal-codes-managed-sql` from the
   `customer_self_service_*` codes that the managed migrations raise, with the
-  texts in `packages/core/scripts/documentation-managed-sql-refusals.ts`
-  (`tests/platform/managedSqlRefusalCodes.test.ts` repeats this check when only
+  texts in `packages/core/scripts/documentation-managed-sql-refusals.ts` (the
+  generator reads the first code written as a literal in a `RAISE EXCEPTION`
+  statement, as the message, an argument or `USING MESSAGE`, so raise one code
+  per statement and not through a variable;
+  `tests/platform/managedSqlRefusalCodes.test.ts` repeats this check when only
   a migration changes);
 - in the guide, a relative link that leaves the guide, any GitHub link that
   is not `https://github.com/openlup/openlup/blob/openlup-core-v<version>/<path>`

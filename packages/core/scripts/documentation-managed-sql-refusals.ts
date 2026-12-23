@@ -3,7 +3,8 @@ import { join } from "node:path";
 
 import { markdownTable } from "./documentation-sql-inventory.ts";
 
-// Reads the whole statement, so a code with text after it or in USING MESSAGE counts too.
+// Reads the first code written as a literal before the first semicolon of the statement: the message,
+// an argument or USING MESSAGE. It does not read a second code or a code raised through a variable.
 const raised = /RAISE\s+EXCEPTION\b[^;]*?'customer_self_service_([a-z0-9_]+)/gi;
 const newQuote = "Request a new quote for the edit and submit that one.";
 const reload = "Reload the subscription and offer only the actions its state allows.";
@@ -38,7 +39,7 @@ const texts: Record<string, readonly [meaning: string, remedy: string]> = {
   invalid_recipe_qty: ["An item has no quantity or a quantity below one.", "Send a whole quantity of at least one for every item."],
   invalid_recipe_set: ["The edit has no items, its item lists are malformed, or its plan length is not positive.", "Send at least one item and, for a package edit, a positive number of plan days."],
   invalid_skip: ["The subscription is not active or has no next cycle to skip.", reload],
-  invalid_slide: ["The new date is missing or outside the allowed range, or the subscription is not active.", "Choose a date from 3 to 60 days after the request."],
+  invalid_slide: ["The new date is missing or outside the allowed range, or the subscription is not active.", "Reload the subscription. If it is active, choose a date from 3 to 60 days after the request."],
   invalid_transition: ["The subscription's state does not allow the action, or the pause length is unknown.", "Reload the subscription, offer only the actions its state allows, and send a supported pause length."],
   not_found: ["The signed-in user has no customer record.", "Link the sign-in to a customer before offering subscription actions."],
   not_found_addon: ["The add-on is not in the subscription.", "Reload the subscription and choose an add-on that it contains."],
@@ -55,7 +56,7 @@ const texts: Record<string, readonly [meaning: string, remedy: string]> = {
   unsupported_action: ["The managed SQL no longer accepts this action name.", "Use `update_plan_length` or `update_package_template`."],
 };
 
-/** Every code that the managed migrations raise, without the shared prefix. */
+/** The codes that `raised` reads from the managed migrations, without the shared prefix. */
 export function readManagedSqlRefusals(repositoryRoot: string): string[] {
   const directory = join(repositoryRoot, "supabase/migrations");
   return [...new Set(readdirSync(directory).filter((file) => file.endsWith(".sql"))
