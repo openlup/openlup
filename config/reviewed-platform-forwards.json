@@ -18995,7 +18995,7 @@
     },
     {
       "path": "supabase/migrations/20261219231829_managed_retry_authority.sql",
-      "sha256": "632393e0008965cb4361f157befff5b46e1d5de0f06874505abb4cd16c51fa19",
+      "sha256": "e5cbff95c4c75f6fdf6e4faf41304edc360da7a8263177f55102fb0b0c7bb4c2",
       "prefixSha256": "88a364166832839c8b14918228b72476652fc9c7d64415634d77b3bf6f45f206"
     }
   ]
