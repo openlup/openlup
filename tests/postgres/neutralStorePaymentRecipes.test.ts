@@ -263,13 +263,15 @@ describe('a paid subscription that starts late', () => {
     const locker = await owner.connect();
     try {
       const { value } = await buy(store, 'subscription');
-      const limit = Date.now() + 2500, event = provider.settle(paymentOf(value.paymentHandoff), 'paid', new Date(limit + 3_600_000 - cadence * day));
+      const limit = await databaseNow() + 2500, event = provider.settle(paymentOf(value.paymentHandoff), 'paid', new Date(limit + 3_600_000 - cadence * day));
       await locker.query('BEGIN');
       await locker.query(`LOCK TABLE public.${table} IN SHARE MODE`);
       const delivered = store.webhook(event);
       await vi.waitFor(async () => expect((await locker.query('SELECT 1 FROM pg_locks WHERE NOT granted AND relation=$1::regclass', [`public.${table}`])).rowCount).toBe(1), { timeout: 2000 });
-      expect(Date.now()).toBeLessThan(limit);
-      await new Promise(done => setTimeout(done, limit + 300 - Date.now()));
+      expect(await databaseNow()).toBeLessThan(limit);
+      const wait = limit + 300 - await databaseNow();
+      await new Promise(done => setTimeout(done, wait));
+      expect(await databaseNow()).toBeGreaterThan(limit);
       const before = await databaseNow();
       await locker.query('COMMIT');
       expect(await delivered).toBe(200);
@@ -307,6 +309,25 @@ describe('a paid subscription that starts late', () => {
       expect(others).toEqual([]);
       expect(started!.next_cycle_at.getTime()).toBeGreaterThanOrEqual(before + cadence * day);
     } finally { await store.close(); }
+  }, 60_000);
+
+  it('counts calendar days from a late start, also when the clocks change during the new interval', async () => {
+    const store = await host();
+    let reset: (() => Promise<unknown>) | undefined, pool: Pool | undefined;
+    try {
+      const { value } = await buy(store, 'subscription');
+      await interrupted(() => store.act('payment.simulate', { orderRef: value.orderRef, token: value.token, outcome: 'captured' }));
+      const [created] = await dates(value.orderRef);
+      await owner.query("UPDATE public.subscriptions SET next_cycle_at=now()-interval '2 days' WHERE id=$1", [created!.id]);
+      // The clocks go forward during the interval, so the same time of day comes an hour earlier than after full days of 24 hours.
+      reset = await clockChange(14, 200);
+      pool = new Pool({ connectionString: runtimeUrl, max: 2 });
+      const before = await databaseNow();
+      expect(await repairPaidActivation(pool, config, value.orderRef)).toMatchObject({ renewalAttachment: 'complete' });
+      const after = await databaseNow(), next = (await dates(value.orderRef))[0]!.next_cycle_at.getTime() - cadence * day + 3_600_000;
+      expect(next).toBeGreaterThanOrEqual(before);
+      expect(next).toBeLessThanOrEqual(after);
+    } finally { await reset?.(); await pool?.end(); await store.close(); }
   }, 60_000);
 
   it('counts from the repair also when the buyer paused the subscription before it, and resuming keeps that date', async () => {
