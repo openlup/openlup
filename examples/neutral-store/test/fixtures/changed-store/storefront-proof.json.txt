@@ -11,7 +11,7 @@
     },
     "selectionEntry": {
       "one_time": "/cart?mode=one_time&line=HB-SOAP%3A2",
-      "subscription": "/cart?mode=subscription&line=HB-SOAP%3A2"
+      "subscription": "/cart?mode=subscription&line=HB-TOWEL%3A3"
     }
   },
   "changedPayloadPolicy": "refuse_changed",
