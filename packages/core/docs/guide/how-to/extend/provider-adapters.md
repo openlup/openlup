@@ -130,8 +130,7 @@ Before a quote and before an order the starter checks what the adapter declares:
 
 - It must declare a `client-confirmed` flow with `card`, because the checkout page
   draws only a card form. The starter does not open a provider's own payment page.
-- `supportedCurrencies` must include the store's currency. An empty list is not
-  checked.
+- `supportedCurrencies`, unless it is empty, must include the store's currency.
 - A subscription also needs `unattended: "supported"`. Without a charge for a
   renewal, only one-time orders are sold.
 
@@ -142,12 +141,11 @@ purchase with `purchase_mode_unavailable` before an order exists. What only
 If the provider certainly received nothing, return `notDispatched`. With
 OpenLup's PostgreSQL payment rail the starter then expires the order and frees
 its stock, so the buyer can order again. If the database refuses that, or if your
-own rail does not pass on `expireUnsentOrder`, the order stays open with its
-stock held until it expires. Another host asks for this with `expireUnsentOrder`
+own rail does not pass on `expireUnsentOrder`, the order stays open. Another host asks for this with `expireUnsentOrder`
 when it calls `execute`, and `orderExpired` in the answer says that the order is
 closed.
 
-A signed event with a saved method must name the store's `intentRef`. The starter
+A signed money event with a saved method must name the store's `intentRef`. The starter
 finds the method's owner through it, and answers an event without it with an
 error so that the provider repeats it.
 
