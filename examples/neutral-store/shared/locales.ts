@@ -63,7 +63,7 @@ export function assertLocaleCopy(copy: unknown, locales: readonly Locale[], path
   }
 }
 
-const isoDate = /^((?:\d{4,6}|\+\d{6})-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)(?:Z|([+-])([01]\d)(?::?([0-5]\d)(?::?([0-5]\d))?)?)?)?$/u;
+const isoDate = /^((?:\d{4,6}|\+\d{6})-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)(?:Z|([+-])(\d{2}|\d{3}(?=:|$))(?::?([0-5]\d)(?::?([0-5]\d))?)?)?)?$/u;
 /** Reads ISO text, also as PostgreSQL writes it. Any other `DateStyle` is `undefined`: its day and month order is unknown. No zone means UTC. */
 export function readDate(text: string | null): Date | undefined {
   const [, written = '', time = '00:00', sign = '+', ...offset] = isoDate.exec(text ?? '') ?? [];
@@ -72,8 +72,12 @@ export function readDate(text: string | null): Date | undefined {
   const [hours = 0, minutes = 0, seconds = 0] = offset.map(part => Number(part ?? 0));
   // A day that the calendar does not have would move to the next month.
   if (!Number.isFinite(local.getTime()) || !local.toISOString().startsWith(day)) return undefined;
-  return new Date(local.getTime() - Number(`${sign}1000`) * ((hours * 60 + minutes) * 60 + seconds));
+  const read = new Date(local.getTime() - Number(`${sign}1000`) * ((hours * 60 + minutes) * 60 + seconds));
+  return Number.isFinite(read.getTime()) ? read : undefined;
 }
-/** Text that `readDate` cannot read stays as it is. */
-export const localTime = (value: string, locale: Locale, options: Intl.DateTimeFormatOptions = { timeZoneName: 'short' }) =>
-  readDate(value)?.toLocaleString(locale, options) ?? value;
+/** Text that `readDate` cannot read stays as it is, and so does a day before our era: the locale text would not name the era. */
+export function localTime(value: string, locale: Locale, options: Intl.DateTimeFormatOptions = { timeZoneName: 'short' }): string {
+  const date = readDate(value);
+  const era = date?.toLocaleString('en', { timeZone: options.timeZone, year: 'numeric', era: 'short' });
+  return !date || era?.endsWith('BC') ? value : date.toLocaleString(locale, options);
+}

@@ -1,5 +1,5 @@
 import { accountCartPanel } from '../account-cart.ts';
-import { appendQuoteTax } from '../quote-acceptance.ts';
+import { appendQuoteTax, taxPendingNote } from '../quote-acceptance.ts';
 import { isQuoteRefusalCode, quoteCopy, quoteRefusalCopy } from '../../owned/quote-copy.ts';
 import { quantityChoices } from '../../shared/subscription-offer.ts';
 import type { PageContext } from '../context.ts';
@@ -26,11 +26,8 @@ function fixtureQuoteSummary(context: PageContext, quote: Parameters<PageContext
   if (quote.taxIncluded === false && quote.taxMinor !== undefined && document.querySelector('[data-openlup-fixture-banner]')) {
     appendQuoteTax(context, summary, quote);
   }
-  if (quote.taxIncluded === false && quote.taxMinor === undefined) {
-    append(summary, el('p', { 'data-tax-pending-address': '' }, isPolish(context.locale)
-      ? 'Szacowana suma bez podatku. Podatek obliczymy po podaniu adresu.'
-      : 'Estimated total before tax. Tax is calculated after you enter your address.'));
-  }
+  const pending = taxPendingNote(context, quote);
+  if (pending) append(summary, pending);
   return summary;
 }
 

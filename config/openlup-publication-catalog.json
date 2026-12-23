@@ -1714,6 +1714,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/browser/buyer.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/browser/card-payment-element.ts",
       "class": "public-output"
     },
@@ -3443,6 +3447,10 @@
     },
     {
       "path": "examples/neutral-store/test/quote-shipping.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/ready-email-sender.test.ts",
       "class": "public-output"
     },
     {
@@ -33575,6 +33583,10 @@
     },
     {
       "path": "tests/postgres/neutralStoreQuote.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreReadyMail.test.ts",
       "class": "public-output"
     },
     {

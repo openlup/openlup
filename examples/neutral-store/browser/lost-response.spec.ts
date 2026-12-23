@@ -21,6 +21,7 @@ import { buildDemoSeed } from '../owned/demo-seed.ts';
 import { checkoutScopeHeader } from '../shared/api.ts';
 import { routes } from '../shared/routes.ts';
 import * as limits from '../shared/limits.ts';
+import { fillBuyer } from './buyer.ts';
 
 interface Material { id: string; baseURL: string; ownerUrl: string; runtimeUrl: string; state: string }
 type Mode = 'one_time' | 'subscription';
@@ -90,6 +91,7 @@ async function openCheckout(page: Page, mode: Mode, units = configurations[mater
 }
 /** Types the buyer details and waits for the quote of exactly those details to settle. */
 async function details(page: Page, email: string, line1?: string) {
+  await fillBuyer(page);
   const quoted = page.waitForResponse(row => row.url().endsWith('/api/actions/offer.validate')
     && row.request().postDataJSON().email === email && (line1 === undefined || row.request().postDataJSON().line1 === line1));
   if (line1 !== undefined) await page.getByLabel(t.address, { exact: true }).fill(line1);

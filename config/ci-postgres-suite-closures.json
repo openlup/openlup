@@ -799,6 +799,11 @@
       "@starter",
       "tests/postgres/neutralStorePurchaseProof.ts"
     ],
+    "tests/postgres/neutralStoreReadyMail.test.ts": [
+      "@starter",
+      "tests/postgres/subscriptionPublicRenewal.worker.mjs",
+      "tests/postgres/subscriptionPublicRenewalFixture.ts"
+    ],
     "tests/postgres/neutralStoreRecovery.test.ts": [
       "@starter"
     ],
