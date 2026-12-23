@@ -27,6 +27,7 @@ Pin exact versions and upgrade all `@openlup/*` packages together.
 
 - [Is OpenLup for you?](start/README.md)
 - [Adopt OpenLup from npm](start/adopt-from-npm.md)
+- [Start a store from a brief](start/store-from-a-brief.md)
 - [Record a subscription cycle and process its event](start/tutorial.md)
 
 ### How-to: build

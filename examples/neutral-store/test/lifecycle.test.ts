@@ -4,7 +4,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -14,7 +14,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { catalogueUpgradeFixture } from './catalogue-upgrade-fixture.ts';
 import { childScope, childTestTimeoutMs } from './child-signal.ts';
 import { shippedStorefrontProof } from '../browser/storefront-proof-kit.ts';
-import { configurations, selectConfiguration } from '../owned/store.config.ts';
+import { configurations, demoModeSource, selectConfiguration } from './fixtures/demo-mode.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const oneLine = (stdout: string) => {
@@ -251,8 +251,8 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
     }
     const presentation = 'renewal.subscriptionCare.retention.offerPresentation';
     for (const [overrides, expectedId, code, path, fix] of [
-      ['legal: { ...config.legal, demoOnly: false }', defaultConfigurationId, 'starter_configuration_invalid', 'legal.demoOnly',
-        'legal.demoOnly must be true. This starter runs only as a demonstration.'],
+      ['legal: { ...config.legal, demoOnly: false }', defaultConfigurationId, 'starter_configuration_invalid', 'owned/store.config.ts: mode, legal.demoOnly',
+        'Remove `legal.demoOnly` and keep `mode`.'],
       ["market: { ...config.market, currency: 'usd' }", defaultConfigurationId, 'starter_market_invalid', 'market.currency',
         'market.currency must be a currency code of three letters A-Z, such as USD.'],
       ['id: 42', '', 'starter_configuration_invalid', 'id', 'id must be 1 to 80 characters: groups of the characters a-z and 0-9, separated by single - characters.'],
@@ -390,10 +390,10 @@ test('physical findings precede Docker, bootstrap, runtime connection and key pr
       assert.ok(run.stderr.startsWith(`starter_retention_configuration_invalid\nPath: ${presentation}\nFix: `), run.stderr);
     }
     // An owned file may check itself while it loads. The refusal keeps its field.
-    writeFileSync(owner, "import { assertConfig } from '../shared/config.ts';\n" + original + '\nselectConfiguration().legal.demoOnly = false; assertConfig(selectConfiguration());\n');
+    writeFileSync(owner, "import { assertConfig } from '../shared/config.ts';\n" + original + "\nselectConfiguration().legal.revision = ''; assertConfig(selectConfiguration());\n");
     for (const command of ['install', 'serve-demo']) {
       const run = spawnSync(process.execPath, ['lifecycle.mjs', command], { cwd: app, env, encoding: 'utf8', timeout: 10_000 });
-      assert.match(run.stderr, /^starter_configuration_invalid\nPath: legal\.demoOnly\nFix: /u);
+      assert.match(run.stderr, /^starter_configuration_invalid\nPath: legal\.revision\nFix: /u);
     }
     // A mount refusal inside the owned file keeps its field, and a physical product fact keeps the installer report.
     for (const [body, expected] of [
@@ -404,8 +404,8 @@ test('physical findings precede Docker, bootstrap, runtime connection and key pr
       const run = spawnSync(process.execPath, ['lifecycle.mjs', 'install'], { cwd: app, env, encoding: 'utf8', timeout: 10_000 });
       assert.match(run.stderr, expected);
     }
-    writeFileSync(owner, original + '\nselectConfiguration().legal.demoOnly = false;\n');
-    const located = 'starter_configuration_invalid\nPath: legal.demoOnly\nFix: legal.demoOnly must be true. This starter runs only as a demonstration.';
+    writeFileSync(owner, original + "\nselectConfiguration().legal.revision = '';\n");
+    const located = 'starter_configuration_invalid\nPath: legal.revision\nFix: legal.revision must be 1 to 64 characters without whitespace at either end.';
     for (const [command, status] of [[['lifecycle.mjs', 'install'], 2], [['lifecycle.mjs', 'serve-demo'], 2],
       [['--experimental-strip-types', 'host/server.ts'], 1]] as const) {
       const run = spawnSync(process.execPath, command, { cwd: app, env, encoding: 'utf8', timeout: 10_000 });
@@ -806,6 +806,7 @@ test('installed_catalogue_operator_workflow', { skip: !recipeApp, timeout: 600_0
       import { createPostgresRoleFreeTransactionLane } from '@openlup/platform/data';
       import { composeOperatorCapabilities } from './host/operator-composition.ts';
       import { demonstrationMarkerQuery } from './host/demonstration-marker.ts';
+      import { selectConfiguration } from './owned/store.config.ts';
       const url = new URL(runtimeUrl);
       url.username = 'openlup_catalog_publication';
       url.password = readFileSync('.context/catalogue-builds/.publication-password', 'utf8').trim();
@@ -820,7 +821,7 @@ test('installed_catalogue_operator_workflow', { skip: !recipeApp, timeout: 600_0
       } })), close: () => lane.close() };
       const composed = composeOperatorCapabilities({executor: {}, publication, connectionString: runtimeConnectionString()});
       try {
-        const { ok } = await composed.actions['catalogue.demoTarget']({}, {config: {id:'coffee'}});
+        const { ok } = await composed.actions['catalogue.demoTarget']({}, {config: selectConfiguration('coffee')});
         console.log(JSON.stringify({ ok, ...markerSettings }));
       } finally { await Promise.all([composed.close(), lane.close()]); }
     `));
@@ -1301,6 +1302,10 @@ test('installed catalogue jobs isolate requests, fence heartbeat failures and dr
       } finally { await blocked.query('ROLLBACK'); blocked.release(); }
 
       await owner.query('COMMENT ON DATABASE neutral_store IS NULL');
+      // Only a configuration of an earlier release still starts on an unmarked database.
+      const ownedConfig = join(app, 'owned/store.config.ts'), shipped = readFileSync(ownedConfig, 'utf8');
+      if (!shipped.includes('demoOnly: true'))
+        writeFileSync(ownedConfig, shipped.replaceAll(/^\s*mode: 'demo',\n/gmu, '').replaceAll('legal: {', 'legal: { demoOnly: true,'));
       const core = findPackageJSON('@openlup/core/catalog', import.meta.url);
       assert.ok(core);
       const guide = readFileSync(join(dirname(core), 'docs/guide/how-to/build/customize-the-starter.md'), 'utf8');
@@ -1529,6 +1534,7 @@ function proofApplication(prefix: string, timeout = 30_000, scratch = join(root,
   writeFileSync(join(app, 'package.json'), '{"type":"module"}');
   for (const tool of ['docker', 'npx']) writeFileSync(join(app, tool), `#!/bin/sh\nprintf "${tool}\\n" >> io\nexit 70\n`, { mode: 0o755 });
   writeFileSync(join(app, 'owned/storefront-proof.json'), JSON.stringify(shippedStorefrontProof));
+  appendFileSync(join(app, 'owned/store.config.ts'), demoModeSource);
   writeFileSync(join(app, 'io'), '');
   const env = { ...processEnv, PATH: [app, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) };
   const invoke = (...args: string[]) => spawnSync(process.execPath, ['lifecycle.mjs', ...args], { cwd: app, env, encoding: 'utf8', timeout });
@@ -1596,8 +1602,17 @@ test('the starter host checks the static root and reads a private database URL f
     assert.equal(exposed.status, 1, exposed.stderr);
     assert.match(exposed.stderr, /Error: starter_database_url_file_exposed/u);
     writeFileSync(join(app, 'runtime-url'), '  postgresql://starter_runtime@database/proof\n', { mode: 0o600 });
+    // The database does not exist, so the marker check is a stub that must receive the address from the file.
+    writeFileSync(join(app, 'host/demonstration-marker.ts'), `
+      import assert from 'node:assert/strict';
+      export async function assertStoreDatabaseUrl(connectionString) {
+        assert.equal(connectionString, 'postgresql://starter_runtime@database/proof');
+        process.stdout.write('marker checked\\n');
+      }
+    `);
     writeFileSync(join(app, 'host/native-composition.ts'), `
       import assert from 'node:assert/strict';
+      export async function assertNoMountedPayment() { process.stdout.write('payment mount checked\\n'); }
       export function composeNativeBindings(connectionString) {
         assert.equal(connectionString, 'postgresql://starter_runtime@database/proof');
         process.exit(0);
@@ -1605,6 +1620,8 @@ test('the starter host checks the static root and reads a private database URL f
     `);
     const accepted = await start('--static-root', './client-build', '--database-url-file', 'runtime-url');
     assert.equal(accepted.status, 0, accepted.stderr);
+    assert.match(accepted.stdout, /^marker checked$/mu);
+    assert.match(accepted.stdout, /^payment mount checked$/mu);
   } finally { rmSync(app, { recursive: true, force: true }); }
 });
 

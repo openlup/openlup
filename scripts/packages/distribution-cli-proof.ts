@@ -36,6 +36,7 @@ export {
   reconcileStarterLocalPort,
   reconcileSubscriptionOfferCustomization,
   reminderInstallationTest,
+  starterBriefFiles,
   starterCheckoutFiles,
   starterClientBoundaryFiles,
   starterDisplayFiles,

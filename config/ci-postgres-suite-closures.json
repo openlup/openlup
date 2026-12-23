@@ -1080,6 +1080,9 @@
     "tests/postgres/starterGraduationCadence.test.ts": [
       "@managedCompat"
     ],
+    "tests/postgres/starterStoreMode.test.ts": [
+      "@starter"
+    ],
     "tests/postgres/storeJourneyAcceptance.test.ts": [],
     "tests/postgres/storeJourneyChallengeTransfer.test.ts": [],
     "tests/postgres/storeJourneyConsentChoices.test.ts": [],

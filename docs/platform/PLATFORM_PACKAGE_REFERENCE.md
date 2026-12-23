@@ -4634,7 +4634,8 @@ Status: current contract (experimental).
 A store brief describes a new store in one JSON file: brand, market, products,
 plans, shipping and provider names. A person, an agent or a tool writes the same
 file. `checkStoreBrief` from `@openlup/platform/lifecycle` checks it offline and
-writes nothing. No command creates a store from a brief yet.
+writes nothing. In the starter, `./lifecycle up --brief brief.json`
+[creates the store](../../packages/core/docs/guide/start/store-from-a-brief.md).
 
 ```ts
 import { checkStoreBrief } from "@openlup/platform/lifecycle";
