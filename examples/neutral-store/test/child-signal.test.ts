@@ -54,12 +54,15 @@ test('a readiness line written just before the exit still counts', { timeout: ch
 
 test('the watched process exit decides an early exit even when a descendant prints afterwards', { timeout: childTestTimeoutMs }, async t => {
   const children = childScope(t);
-  // The descendant inherits stdout and prints the banner only once the launcher has exited and closed its stdin.
+  // The descendant inherits stdout. The launcher exits once it is ready to print, and it prints only after the exit is
+  // seen: a line that arrives together with the exit looks the same as one the launcher wrote just before it.
   const launcher = children.watch(...node(`require('node:child_process').spawn(process.execPath, ['-e',
-    "process.stdin.resume(); process.stdin.on('end', () => process.stdout.write('Neutral store local candidate: http://127.0.0.1:4321\\\\n'))"],
-    { stdio: ['pipe', 'inherit', 'inherit'] }).unref(); process.exit(7);`));
+    "process.on('SIGUSR2', () => process.stdout.write('Neutral store local candidate: http://127.0.0.1:4321\\\\n', () => process.exit())); setInterval(() => {}, 1000); process.send('ready')"],
+    { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] }).once('message', () => process.exit(7));`));
+  launcher.child.once('exit', () => { process.kill(-launcher.child.pid!, 'SIGUSR2'); });
   await assert.rejects(launcher.line(banner), /exited with 7 before a stdout line matching/u);
   const result = await launcher.exit();
+  assert.match(result.stdout, /^Neutral store local candidate: /mu);
   assert.equal(result.status, 7);
 });
 

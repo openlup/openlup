@@ -172,6 +172,9 @@ ${renewalEntry}        ...Object.fromEntries(${JSON.stringify(starterKeys)}.map(
     if (missing) expect(result.stderr, diagnosis).toMatch(/ENOENT[^\n]*owned\/new\.mjs/u);
     expect(result.status, diagnosis).toBe(missing ? 1 : 0);
     expect(evidence).toMatchObject({ mode: "candidate", verificationSource: "candidate, local digest-verified", result: missing ? "FAIL" : "PASS", upgrade: { result: missing ? "FAIL" : "PASS" } });
+    // Previous release, candidate, then (unless refused first) the upgraded application.
+    const devLoops = evidence.upgrade.checks.filter(({ command }: { command: string[] }) => command.at(-1) === "browser/dev-loop.proof.ts");
+    expect(devLoops).toHaveLength((missing ? 1 : 2) + (process.platform === "darwin" ? 0 : 1));
     const smokes = evidence.upgrade.checks.filter(({ command }: { command: string[] }) =>
       command[0]?.endsWith("/node_modules/.bin/openlup") && command.includes("check") && command[1] === "settings");
     expect(smokes.map(({ result }: { result: string }) => result)).toEqual(["PASS", "PASS"]);
