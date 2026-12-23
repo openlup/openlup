@@ -27,7 +27,7 @@ function rail(stored: Stored, observed: Observed) {
       readbackPort: {
         async readPayment(input: { identity: { providerPaymentRef: string }; purpose: string }) {
           readbacks.push(`${input.identity.providerPaymentRef}:${input.purpose}`);
-          return { kind: observed.kind, observedMoney: { amountMinor, currency },
+          return { identity: input.identity, kind: observed.kind, observedMoney: { amountMinor, currency },
             ...(observed.handoff ? { handoff: { kind: 'client-confirmed', payload: 'pi_one_secret' } } : {}) };
         },
       },

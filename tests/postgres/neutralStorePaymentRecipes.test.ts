@@ -27,6 +27,8 @@ let owner: Pool, migration: Pool, runtime: Pool;
 let runtimeUrl = '', directory = '', publicationPassword = '', keyring: Awaited<ReturnType<typeof readQuoteAcceptanceKeyring>>;
 const config: StoreConfig = structuredClone(Object.values(configurations)[0]!);
 config.renewal.enabled = true;
+// Every buyer of this file has the same address.
+config.purchase.attemptLimits.maxPerRequester = 500;
 
 beforeAll(async () => {
   if (!await dockerAvailable()) throw new Error('Payment recipe proof requires Docker PostgreSQL');
@@ -214,7 +216,7 @@ describe('a provider with its own payment page', () => {
     try {
       const { orderRef } = (await buy(store, 'one_time', undefined, undefined, key)).value;
       // The base stored the adapter's own payload unchanged.
-      const { rowCount } = await owner.query(`UPDATE public.payment_provider_attempts SET response_payload='{"dispatchKind":"notDispatched","refusalCode":"soft_retryable"}'
+      const { rowCount } = await owner.query(`UPDATE public.payment_provider_attempts SET response_payload='{"dispatchKind":"notDispatched","refusalCode":"soft_retryable","openlupNotSent":{"code":"soft_retryable"}}'
         WHERE settlement_intent_id IN (SELECT id FROM public.commerce_settlement_intents WHERE order_id=$1)`, [orderRef]);
       expect(rowCount).toBe(1);
       expect(await store.act('checkout.continuation', { action: 'resume', locale: config.market.defaultLocale }, key)).toMatchObject({ ok: true });
@@ -222,11 +224,32 @@ describe('a provider with its own payment page', () => {
     } finally { await store.close(); }
   }, 60_000);
 
+  it('links the page again after a decline that the buyer can repeat there', async () => {
+    const provider = createHostedPageProvider(), adapter = createHostedPageAdapter(provider, { currency: config.market.currency }), key = randomUUID();
+    let repeatable = true;
+    const store = await host({ ...adapter, readbackPort: { ...adapter.readbackPort, readPayment: async input => {
+      const read = await adapter.readbackPort.readPayment(input);
+      return read.kind === 'failed' && repeatable ? { ...read, handoff: { kind: 'redirect', url: provider.state.address(input.identity.providerPaymentRef!) } } : read;
+    } } });
+    try {
+      const { value: { orderRef, token, paymentHandoff } } = await buy(store, 'one_time', undefined, undefined, key);
+      expect(await store.webhook(provider.settle(paymentOf(paymentHandoff.url), 'failed'))).toBe(200);
+      const resume = () => store.act('checkout.continuation', { action: 'resume', locale: config.market.defaultLocale }, key);
+      expect((await store.act('checkout.read', { orderRef, token })).value.paymentHandoff).toEqual(paymentHandoff);
+      expect((await resume()).value.paymentHandoff).toEqual(paymentHandoff);
+      repeatable = false;
+      expect((await resume()).value).not.toHaveProperty('paymentHandoff');
+    } finally { await store.close(); }
+  }, 60_000);
+
   it('links no page that the provider read for another payment', async () => {
     const provider = createHostedPageProvider(), adapter = createHostedPageAdapter(provider, { currency: config.market.currency }), key = randomUUID();
     let other = '';
-    const store = await host({ ...adapter, readbackPort: { ...adapter.readbackPort, readPayment: input => adapter.readbackPort.readPayment(other
-      ? { ...input, identity: { ...input.identity, providerPaymentRef: other } } : input) } });
+    const store = await host({ ...adapter, readbackPort: { ...adapter.readbackPort, readPayment: input => {
+      // Also an adapter that changes the identity it was given must not pass.
+      if (other) Object.assign(input.identity, { providerPaymentRef: other });
+      return adapter.readbackPort.readPayment(input);
+    } } });
     const resume = () => store.act('checkout.continuation', { action: 'resume', locale: config.market.defaultLocale }, key);
     try {
       const mine = await buy(store, 'one_time', undefined, undefined, key), theirs = await buy(store, 'one_time');
@@ -286,7 +309,7 @@ describe('a provider with its own payment page', () => {
   it.each<[string, PaymentAdapter['attemptPort']['execute']]>([
     ['the adapter does not know', async () => ({ outcome: { kind: 'attempt', status: 'processing' }, dispatch: { kind: 'unknown' }, diagnostics: {},
       // The adapter's own stored facts must not pass for the platform's proof that nothing was sent.
-      persistence: { providerSessionId: null, nextActionKind: null, requestPayload: {}, responsePayload: { dispatchKind: 'notDispatched', refusalCode: 'soft_retryable', notSent: { code: 'soft_retryable' } }, customerProviderRef: null } })],
+      persistence: { providerSessionId: null, nextActionKind: null, requestPayload: {}, responsePayload: { dispatchKind: 'notDispatched', refusalCode: 'soft_retryable', openlupNotSent: { code: 'soft_retryable' } }, customerProviderRef: null } })],
     ['the call broke off', async () => { throw new Error('socket hang up'); }],
   ])('waits for the first attempt when nobody knows whether the provider received it: %s', async (_name, execute) => {
     const adapter = createHostedPageAdapter(createHostedPageProvider(), { currency: config.market.currency });
@@ -333,7 +356,8 @@ describe('a provider with its own payment page', () => {
       try {
         const before = await count();
         if (expected) {
-          expect(await buy(store, mode)).toMatchObject({ ok: true });
+          const bought = await buy(store, mode);
+          expect(bought, JSON.stringify(bought)).toMatchObject({ ok: true });
           expect(seen.map(input => input.family)).toEqual([expected]);
         } else {
           expect(await store.act('offer.validate', purchase(mode))).toMatchObject({ ok: false, code: 'purchase_mode_unavailable' });

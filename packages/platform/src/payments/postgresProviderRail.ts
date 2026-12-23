@@ -134,12 +134,13 @@ export function createPostgresProviderPaymentRail(input: {
           dispatchKind: execution.dispatch.kind,
           outcomeKind: execution.outcome.kind,
           ...(execution.outcome.kind === "decline" ? { refusalCode: execution.outcome.refusal.code } : {}),
-          // Only the rail writes this fact. Attempts from before it cannot have it, whatever their adapter stored.
-          notSent: execution.dispatch.kind === "notDispatched" ? { code: execution.dispatch.evidence.reason.code } : null,
+          // Only the rail writes this fact, bound to its attempt. Attempts from before it do not have it, whatever their adapter stored.
+          openlupNotSent: execution.dispatch.kind === "notDispatched"
+            ? { attemptId: prepared.paymentAttemptId, code: execution.dispatch.evidence.reason.code } : null,
         };
         // The proof that nothing was sent must outlive this process. The adapter's own facts can neither hide nor imitate it.
         const responsePayload = facts?.responsePayload
-          ? { ...facts.responsePayload, ...(execution.dispatch.kind === "notDispatched" || "dispatchKind" in facts.responsePayload || "notSent" in facts.responsePayload ? dispatchFacts : {}) }
+          ? { ...facts.responsePayload, ...(execution.dispatch.kind === "notDispatched" || "dispatchKind" in facts.responsePayload || "openlupNotSent" in facts.responsePayload ? dispatchFacts : {}) }
           : { diagnostics: execution.diagnostics, ...dispatchFacts };
         const attempt = await control.finalizeProviderAttempt({ idempotencyKey: `${request.attemptRef}:finalize`,
           paymentIntentId: request.intentRef, paymentAttemptId: prepared.paymentAttemptId,

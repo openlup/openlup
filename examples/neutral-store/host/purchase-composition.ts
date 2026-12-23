@@ -200,13 +200,13 @@ async function readOpenPayment(
     if (!providerAttemptId || capabilities.readback !== 'supported' || !readbackPort) return open;
     const identity = { provider: paymentRail.provider, providerPaymentRef: providerAttemptId, intentRef: intentId, attemptRef: priorAttempt.paymentAttempt.id };
     const observed = await readbackPort.readPayment({
-      identity,
+      identity: { ...identity },
       expectedMoney: { amountMinor, currency },
       purpose: 'active_checkout',
     });
-    // A declined intent that takes another card reads back as failed with its handoff; nothing else does.
+    // A declined payment that the buyer can try again reads back as failed with its handoff; nothing else does.
     if (
-      (observed.kind === 'pending' || (declined && observed.kind === 'failed' && observed.handoff?.kind === 'client-confirmed'))
+      (observed.kind === 'pending' || (declined && observed.kind === 'failed'))
       // A page of another payment would take this buyer's money for another order.
       && (Object.keys(identity) as (keyof typeof identity)[]).every(name => observed.identity[name] === identity[name])
       && observed.observedMoney.amountMinor === amountMinor
@@ -854,11 +854,12 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
    * A caller that holds a connection passes it: waiting for a second one could exhaust the pool. */
   async function closeInterruptedPayment(key: string, orderId: string, held?: PoolClient): Promise<boolean> {
     if (!paymentRail) return false;
-    const { rows: [open] } = await (held ?? db).query<{ id: string; attempt: { paymentAttempt: { status: string }; responsePayload: Record<string, unknown> } | null }>(
+    const { rows: [open] } = await (held ?? db).query<{ id: string; attempt: { paymentAttempt: { id: string; status: string }; responsePayload: Record<string, unknown> } | null }>(
       `SELECT id, public.payment_provider_attempt_read(id,NULL) AS attempt FROM public.commerce_settlement_intents
         WHERE order_id=$1::uuid AND channel_key=$2 ORDER BY created_at DESC LIMIT 1`, [orderId, channelKey]);
-    const notSent = open?.attempt?.responsePayload.notSent;
-    if (!open?.attempt || !liveAttemptStatuses.includes(open.attempt.paymentAttempt.status) || !isRecord(notSent)) return false;
+    const notSent = open?.attempt?.responsePayload.openlupNotSent;
+    if (!open?.attempt || !liveAttemptStatuses.includes(open.attempt.paymentAttempt.status) || !isRecord(notSent)
+      || notSent.attemptId !== open.attempt.paymentAttempt.id) return false;
     await closeUnstartedPayment(paymentRail, key, orderId, open.id, notSent.code as PaymentFailureClass, held);
     return true;
   }
