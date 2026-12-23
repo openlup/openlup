@@ -870,7 +870,8 @@ export { createPostgresSandboxRenewalRail, createSandboxRenewalPolicy } from "./
 export type { SandboxRenewalScenario } from "./sandboxRenewalRail.js";
 export { createNativeSubscriptionBinding } from "./nativeSubscriptionBinding.js";
 export { createPostgresProviderRenewalBinding } from "./postgresProviderRenewalBinding.js";
-export type { PostgresProviderRenewalBinding, ProviderRenewalPaymentPorts, ProviderRenewalPaymentRecorder, ProviderRenewalResultInput } from "./postgresProviderRenewalBinding.js";
+export { createPostgresProviderRenewalPaymentRecorder, type ProviderRenewalPaymentRecorder } from "./postgresProviderRenewalPayment.js";
+export type { PostgresProviderRenewalBinding, ProviderRenewalPaymentPorts, ProviderRenewalResultInput } from "./postgresProviderRenewalBinding.js";
 export { createNativeRetryDriver } from "./nativeRetryDriver.js";
 export type { NativeRetryDiagnosticReason, NativeRetryDriverOptions, NativeRetryPreparedEscalationAlert } from "./nativeRetryDriver.js";
 export { nativeSubscriptionSchema } from "./nativeSubscriptionSchema.js";
@@ -1768,7 +1769,6 @@ import { type NativeRenewalCodec, type SubscriptionQueryExecutor } from "./postg
 import type { RenewalPaymentRail, RenewalSettlementPort } from "./contracts/renewal.js";
 import type { RenewalFailureHandoffPort } from "./contracts/dunning.js";
 import type { NativeRetryDriverOptions } from "./nativeRetryDriver.js";
-import { type RenewalReferenceRefusal } from "./renewalPaymentReference.js";
 /** The subscription owner consumes only these injected payment facts. */
 export interface ProviderRenewalResultInput {
     idempotencyKey: string;
@@ -1899,6 +1899,10 @@ export interface ProviderRenewalPaymentPorts {
         ingestPaymentEvent: ProviderRenewalWebhookIngest;
     };
     adapter: {
+        /** The store's own provider account. Without it, an event that names an account saves no lost reference. */
+        accountScope?: {
+            accountRef: string;
+        };
         readbackPort: {
             readPayment(input: {
                 identity: {
@@ -1963,17 +1967,6 @@ export interface ProviderRenewalPaymentPorts {
         }): Promise<unknown>;
     };
 }
-export type ProviderRenewalRecordRefusal = RenewalReferenceRefusal | "input_invalid" | "payment_rail_unsupported" | "readback_unsupported" | "renewal_changed" | "provider_payment_absent" | "provider_payment_unproven" | "provider_payment_mismatch" | "provider_account_mismatch" | "provider_money_mismatch" | "provider_capture_review" | "provider_result_unknown";
-export type ProviderRenewalRecordResult =
-/** `pending` keeps the reference. The provider's event or a later run gives the result. */
-{
-    kind: "recorded";
-    result: "succeeded" | "failed" | "pending";
-    replayed: boolean;
-} | {
-    kind: "refused";
-    reason: ProviderRenewalRecordRefusal;
-};
 export interface PostgresProviderRenewalBinding {
     rail: RenewalPaymentRail;
     paymentRails: {
@@ -1987,20 +1980,6 @@ export interface PostgresProviderRenewalBinding {
     composeWebhook<C extends ProviderRenewalWebhookControl>(event: ProviderRenewalWebhook, control: C): Omit<C, "applyPaymentResult"> & {
         applyPaymentResult: NonNullable<ProviderRenewalWebhookControl["applyPaymentResult"]>;
     };
-}
-/** What the factory below returns beside the binding, so that a hand-written binding stays complete without it. */
-export interface ProviderRenewalPaymentRecorder {
-    /**
-     * Saves a payment that a person found at the provider on the renewal whose run lost its reference. The provider's
-     * readback gives the result, never the caller. It must name the renewal's payment intent. The reference, the audit entry
-     * and the result commit together. It starts no charge.
-     */
-    recordProviderPayment(input: {
-        operationId: string;
-        providerPaymentRef: string;
-        operator: string;
-        reason: string;
-    }): Promise<ProviderRenewalRecordResult>;
 }
 /** Provider selection and existing native lifecycle owners, never another scheduler. */
 export declare function createPostgresProviderRenewalBinding(input: {
@@ -2022,8 +2001,40 @@ export declare function createPostgresProviderRenewalBinding(input: {
         limit: 2;
     }): Promise<readonly string[]>;
     now(): string;
-}): PostgresProviderRenewalBinding & ProviderRenewalPaymentRecorder;
+}): PostgresProviderRenewalBinding;
 export {};
+```
+## dist/subscriptions/postgresProviderRenewalPayment.d.ts
+
+```ts
+import { createPostgresProviderRenewalBinding } from "./postgresProviderRenewalBinding.js";
+import { type RenewalReferenceRefusal } from "./renewalPaymentReference.js";
+export type ProviderRenewalRecordRefusal = RenewalReferenceRefusal | "input_invalid" | "payment_rail_unsupported" | "readback_unsupported" | "renewal_changed" | "provider_payment_absent" | "provider_payment_unproven" | "provider_payment_mismatch" | "provider_account_mismatch" | "provider_money_mismatch" | "provider_capture_review" | "provider_result_unknown";
+export type ProviderRenewalRecordResult =
+/** `pending` keeps the reference. The provider's event or a later run gives the result. */
+{
+    kind: "recorded";
+    result: "succeeded" | "failed" | "pending";
+    replayed: boolean;
+} | {
+    kind: "refused";
+    reason: ProviderRenewalRecordRefusal;
+};
+export interface ProviderRenewalPaymentRecorder {
+    /**
+     * Saves a payment that a person found at the provider on the renewal whose run lost its reference. The provider's
+     * readback gives the result, never the caller. It must name the renewal's payment intent, unless the store saved this
+     * reference on the attempt already. The reference, the audit entry and the result commit together. It starts no charge.
+     */
+    recordProviderPayment(input: {
+        operationId: string;
+        providerPaymentRef: string;
+        operator: string;
+        reason: string;
+    }): Promise<ProviderRenewalRecordResult>;
+}
+/** For an operator, beside the binding of the same input. It starts no charge and no schedule. */
+export declare function createPostgresProviderRenewalPaymentRecorder(input: Parameters<typeof createPostgresProviderRenewalBinding>[0]): ProviderRenewalPaymentRecorder;
 ```
 ## dist/subscriptions/postgresRenewalSettlement.d.ts
 
@@ -2528,6 +2539,8 @@ export interface RenewalPaymentRow {
     operationRef: string | null;
     /** The run that asked for the payment still holds its lease. */
     running: boolean;
+    /** Every pass that takes the renewal raises it. */
+    generation: number;
     /** A payment retry of this renewal exists, and `retryOpen` when one was started and has no result. */
     retried: boolean;
     retryOpen: boolean;

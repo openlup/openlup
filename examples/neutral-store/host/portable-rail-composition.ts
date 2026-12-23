@@ -1,6 +1,6 @@
 import { createPostgresProviderPaymentRail, createPostgresPaymentMethodSetup, type NormalizedProviderPaymentWebhook, type PaymentWebhookControlPort } from '@openlup/platform/payments';
 import type { PaymentAdapter, PaymentAttemptPort } from '@openlup/platform/payments/contracts';
-import { createNativeRenewalCodec, createPostgresProviderRenewalBinding, createPostgresRenewalSettlementPort } from '@openlup/platform/subscriptions';
+import { createNativeRenewalCodec, createPostgresProviderRenewalBinding, createPostgresProviderRenewalPaymentRecorder, createPostgresRenewalSettlementPort } from '@openlup/platform/subscriptions';
 import type { createNativeSubscriptionBinding } from '@openlup/platform/subscriptions';
 
 type Native = Parameters<typeof createNativeSubscriptionBinding>[0];
@@ -37,7 +37,7 @@ export function composePortablePaymentRail(input: {
     ...(input.afterProcessed ? { afterProcessed: input.afterProcessed } : {}),
   });
   const settlement = (db: Native['executor']) => createPostgresRenewalSettlementPort(db, codec, input.withTransaction);
-  const renewal = createPostgresProviderRenewalBinding({ enabled: input.enabled, channelKey: adapter.capabilities.providerKind, executor: input.executor,
+  const selected: Parameters<typeof createPostgresProviderRenewalBinding>[0] = { enabled: input.enabled, channelKey: adapter.capabilities.providerKind, executor: input.executor,
     withTransaction: input.withTransaction, codec, settlement, truth, now: input.now,
     paymentRail: {
       ...paymentRail,
@@ -45,7 +45,7 @@ export function composePortablePaymentRail(input: {
         const paymentScope = await input.renewalCardScope?.(request.intentRef);
         return paymentRail.execute(paymentScope ? { ...request, paymentScope, methodSelection: { family: 'card' } } : request);
       },
-      adapter: { readbackPort: {
+      adapter: { ...(adapter.accountScope ? { accountScope: adapter.accountScope } : {}), readbackPort: {
         async readPayment(request) {
           const observed = await paymentRail.adapter.readbackPort.readPayment(request);
           if (!('observedMoney' in observed)) return observed;
@@ -70,11 +70,12 @@ export function composePortablePaymentRail(input: {
         },
       } },
     },
-    search: async ({ localIntentId, limit }) => (await input.searchPaymentIntentsByMetadata({ key: 'paymentIntentId', value: localIntentId, limit })).ids });
+    search: async ({ localIntentId, limit }) => (await input.searchPaymentIntentsByMetadata({ key: 'paymentIntentId', value: localIntentId, limit })).ids };
+  const renewal = createPostgresProviderRenewalBinding(selected);
   return {
     paymentRail,
     /** For an operator who found a renewal payment at the provider. The readback gives the result. */
-    recordProviderPayment: renewal.recordProviderPayment,
+    recordProviderPayment: createPostgresProviderRenewalPaymentRecorder(selected).recordProviderPayment,
     paymentMethodSetup: createPostgresPaymentMethodSetup(input.executor, { enabled: () => input.enabled,
       methodPort: adapter.methodPort!, ensureCustomer: input.ensureCustomer }),
     // Spread these into createNativeSubscriptionBinding with the host's single

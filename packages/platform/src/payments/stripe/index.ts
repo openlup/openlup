@@ -203,7 +203,11 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
       const answer = readback(base, status, ownAccountRef, handoff, input.includeDiagnostic);
       if (input.purpose !== "recovery" || !("observedMoney" in answer)) return answer;
       const charged = intent.latest_charge_created;
-      return { ...answer, intentRef: named ?? null, ...(answer.kind !== "pending" && Number.isSafeInteger(charged) && charged! > 0
+      // An unfinished payment also reads as failed, but it can still succeed. Only a decline or a cancellation gets a time,
+      // so that no retry charges beside it.
+      const final = answer.kind === "succeeded" || intent.status === "canceled"
+        || (intent.status === "requires_payment_method" && Boolean(intent.last_payment_error));
+      return { ...answer, intentRef: named ?? null, ...(ownAccountRef?.trim() ? { providerAccountRef: ownAccountRef } : {}), ...(final && Number.isSafeInteger(charged) && charged! > 0
         ? { providerChargedAt: new Date(charged! * 1000).toISOString() } : {}) };
     } catch { return { ...base, kind: "unknown", reason: "indeterminate" }; }
   };

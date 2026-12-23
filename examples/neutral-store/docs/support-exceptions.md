@@ -129,10 +129,10 @@ the store's volume before adopting the query.
 
 ### A renewal payment is not confirmed
 
-**Renewal payment not confirmed** means that the run that asked for this payment
-ended or took longer than five minutes, and the store has no final result. The payment may already have been taken.
+**Renewal payment not confirmed** means that a run asked for this payment more than
+five minutes ago, and the store has no final result. The payment may already have been taken.
 Often the run ended before the store saved the provider's reference. A payment that
-the provider still processes appears here too, from the end of the run until its event
+the provider still processes appears here too, after five minutes and until its event
 arrives. The store does not charge this renewal
 again by itself, and the case stays until the renewal has a final result.
 
@@ -163,8 +163,8 @@ runtime database as for `./lifecycle renewal`. The command works while renewals 
 switched off. It never charges.
 
 The command asks the provider for the payment once, so nobody can declare a renewal as
-paid. The provider must name the store's payment ID, and the amount, the currency and
-the account must match. It saves the reference and prints the result: `succeeded`, `failed` or
+paid. The provider must name the store's payment ID, unless the store saved this reference
+earlier. The amount, the currency and the account must match. It saves the reference and prints the result: `succeeded`, `failed` or
 `pending`. With `pending` the reference is saved and the case stays open. The
 next event or renewal run gives the result, or you repeat the command. If the
 provider gives no time for a payment that it completed, the store invents none and
@@ -179,7 +179,7 @@ A refusal ends with exit code 1, saves nothing and prints a `code` and a `fix`:
 | --- | --- |
 | `operation_unknown` | No renewal has this ID. |
 | `already_settled` | The renewal already has a result with another reference. |
-| `another_reference_saved` | The store has another payment reference for this renewal. |
+| `another_reference_saved` | The store has another payment reference for this renewal. A payment connection that gave no reference leaves the store's own ID there. |
 | `reference_in_use` | The payment belongs to another order. |
 | `run_active` | A renewal run still works on this payment. Wait five minutes. |
 | `provider_payment_absent` | The provider has no such payment. |

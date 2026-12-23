@@ -8,7 +8,7 @@ import { createStripePaymentAdapter, type StripePaymentAdapterConfig } from "@op
 import { createTpayPaymentAdapter } from "@openlup/platform/payments/tpay";
 import { createScriptedPaymentFake } from "@openlup/platform/payments/testing";
 import { activateNativePurchaseWithRenewal, createNativeRenewalCodec, createNativeSubscriptionBinding,
-  createPostgresProviderRenewalBinding, createPostgresRenewalSettlementPort,
+  createPostgresProviderRenewalBinding, createPostgresProviderRenewalPaymentRecorder, createPostgresRenewalSettlementPort,
   createPostgresRetryStore, type PostgresProviderRenewalBinding, type SubscriptionQueryExecutor, type AutomaticRenewalPolicy } from "@openlup/platform/subscriptions";
 import { createPostgresRenewalReservationPort } from "@openlup/platform/inventory";
 import { createPostgresDestinationPort } from "@openlup/platform/commerce/server/destinations";
@@ -745,7 +745,7 @@ it.each([true, false])("classifies native renewal readback with conflicting paid
 
 describe("reviewed native execution boundaries", () => {
   let f: Awaited<ReturnType<typeof renewalFixture>>, prepared: { settlementIntentId: string; orderId: string };
-  let local: ReturnType<typeof createPostgresProviderPaymentRail>, selected: ReturnType<typeof createPostgresProviderRenewalBinding>;
+  let local: ReturnType<typeof createPostgresProviderPaymentRail>, selected: ReturnType<typeof compose>;
   let primary: string;
   const namedRefusals: string[] = [];
   function compose(paymentRail = local, withTransaction = transaction) {
@@ -753,9 +753,10 @@ describe("reviewed native execution boundaries", () => {
       pricingSnapshot: { pricingMode: "gross_fixed" }, settlementChannelKey: rail.provider }) as unknown as ReturnType<typeof codec.decode>,
       readback: (wire: Record<string, unknown>) => ({ ...wire,
         cycleSnapshot: { pricingSnapshot: { totalAmountMinor: 200, currency: "XXX" } } }) as unknown as ReturnType<typeof codec.readback> };
-    return createPostgresProviderRenewalBinding({ enabled: true, channelKey: rail.provider, executor: env.runtime,
+    const own = { enabled: true, channelKey: rail.provider, executor: env.runtime,
       withTransaction, paymentRail, codec: dialect, truth, now: () => time,
-      settlement: db => createPostgresRenewalSettlementPort(db, dialect, transaction), search: async () => [] });
+      settlement: (db: Parameters<typeof createPostgresRenewalSettlementPort>[0]) => createPostgresRenewalSettlementPort(db, dialect, transaction), search: async () => [] };
+    return { ...createPostgresProviderRenewalBinding(own), ...createPostgresProviderRenewalPaymentRecorder(own) };
   }
   const input = () => ({ cycleIdempotencyKey: f.identity, executionIdempotencyKey: `review:${f.operation}`,
     externalIdempotencyKey: `review-provider:${f.operation}`, requestFingerprint: f.fingerprint,
@@ -1126,7 +1127,7 @@ describe("reviewed native execution boundaries", () => {
     const none = { operation: null, attempts: [null] };
     const named = (over: Record<string, unknown> = {}) => ({ ...payment(`pi_early_${f.operation}`, "succeeded"), amount_received: 200,
       metadata: { paymentIntentId: prepared.settlementIntentId }, ...over });
-    const record = (ref = `pi_early_${f.operation}`) => selected.recordProviderPayment({ operationId: f.operation, providerPaymentRef: ref, operator: "Example", reason: "Case" });
+    const record = (ref = `pi_early_${f.operation}`, operator = "Example") => selected.recordProviderPayment({ operationId: f.operation, providerPaymentRef: ref, operator, reason: "Case" });
     /** The rail of a release that did not know late events. */
     const earlierRail = () => createPostgresProviderPaymentRail({ executor: env.runtime, adapter: rail.adapter, mode: rail.mode, truth,
       resolveMethodOwner: async () => null, resolveSavedMethodOwner: async () => null });
@@ -1226,6 +1227,77 @@ describe("reviewed native execution boundaries", () => {
         .toEqual({ kind: "refused", reason: "provider_account_mismatch" });
       expect(await state()).toEqual(before);
     });
+    it("takes no account from an event but the store's own, when the purchase fixed none", async () => {
+      await leaseEnds();
+      const before = await state(), success = { amount: 200, amount_received: 200, currency: "xxx", metadata: { paymentIntentId: prepared.settlementIntentId } };
+      expect(await local.ingress.receive(signed("payment_intent.succeeded", { ...success, id: `pi_foreign_${f.operation}` }, undefined, undefined, "acct_foreign_fixture")))
+        .toMatchObject({ status: 200, data: { skipped: "result_attempt_mismatch" } });
+      expect(await state()).toEqual(before);
+      // A host that does not tell the binding its account leaves an event that names one to the operator.
+      const known = selected;
+      selected = compose({ ...local, adapter: { readbackPort: local.adapter.readbackPort } } as unknown as typeof local);
+      expect(await local.ingress.receive(signed("payment_intent.succeeded", { ...success, id: `pi_unknown_${f.operation}` }))).toMatchObject({ status: 200 });
+      expect(await state()).toEqual(before);
+      selected = known;
+      expect(await local.ingress.receive(event)).toMatchObject({ status: 200 });
+      expect((await state())[0]).toMatchObject({ status: "settled" });
+    });
+    it("records a payment on the account that the purchase fixed, whatever its result is", async () => {
+      await leaseEnds(); await scoped();
+      fake.enqueue("read", { kind: "success", value: named({ status: "processing", amount_received: 0 }) });
+      expect(await record()).toEqual({ kind: "recorded", result: "pending", replayed: false });
+      fake.enqueue("read", { kind: "success", value: named({ status: "requires_payment_method", amount_received: 0, last_payment_error: { code: "card_declined" }, latest_charge_created: Date.parse(time) / 1000 }) });
+      expect(await record()).toEqual({ kind: "recorded", result: "failed", replayed: false });
+      expect((await state())[1]).toMatchObject({ state: "refused" }); fake.assertDrained();
+    });
+    it("needs no payment ID of ours for a saved reference, but everything else must match", async () => {
+      await leaseEnds();
+      const read = (change: Record<string, unknown>) => fake.enqueue("read", { kind: "success", value: named({ latest_charge_created: Date.parse(time) / 1000, metadata: undefined, ...change }) });
+      // A reference on the renewal alone can come from a search, so it proves nothing.
+      await call(env.runtime, "commerce_acknowledge_subscription_renewal_attempt", [f.operation, f.fingerprint, `pi_early_${f.operation}`, AT]);
+      read({}); expect(await record()).toEqual({ kind: "refused", reason: "provider_payment_unproven" });
+      read({ status: "processing", amount_received: 0, metadata: { paymentIntentId: prepared.settlementIntentId } });
+      expect(await record()).toEqual({ kind: "recorded", result: "pending", replayed: false });
+      const saved = await state();
+      read({ metadata: { paymentIntentId: randomUUID() } }); expect(await record()).toEqual({ kind: "refused", reason: "provider_payment_mismatch" });
+      read({ amount: 201, amount_received: 201 }); expect(await record()).toEqual({ kind: "refused", reason: "provider_money_mismatch" });
+      const readPayment = async (request: Parameters<typeof local.adapter.readbackPort.readPayment>[0]) => ({ ...await local.adapter.readbackPort.readPayment(request), providerAccountRef: "acct_foreign_fixture" });
+      read({}); expect(await compose({ ...local, adapter: { ...local.adapter, readbackPort: { readPayment } } } as unknown as typeof local)
+        .recordProviderPayment({ operationId: f.operation, providerPaymentRef: `pi_early_${f.operation}`, operator: "Example", reason: "Case" }))
+        .toEqual({ kind: "refused", reason: "provider_account_mismatch" });
+      expect(await state()).toEqual(saved);
+      read({}); expect(await record()).toEqual({ kind: "recorded", result: "succeeded", replayed: false });
+      fake.assertDrained();
+    });
+    it("keeps who asked and what the provider said for every record", async () => {
+      await leaseEnds();
+      fake.enqueue("read", { kind: "success", value: named() }, { kind: "success", value: named() }, { kind: "success", value: named({ latest_charge_created: Date.parse(time) / 1000 }) });
+      for (const [operator, result] of [["First", "pending"], ["First", "pending"], ["Second", "succeeded"]] as const) {
+        expect(await record(undefined, operator)).toEqual({ kind: "recorded", result, replayed: false });
+      }
+      expect((await env.owner.query(`SELECT payload->>'operator' AS operator, payload->>'providerChargedAt' AS charged FROM public.payment_provider_reconciliation_runs
+        WHERE payload->>'renewalOperationId'=$1 ORDER BY created_at`, [f.operation])).rows)
+        .toEqual([{ operator: "First", charged: null }, { operator: "First", charged: null }, { operator: "Second", charged: new Date(time).toISOString() }]);
+    });
+    it("writes nothing when another run takes the renewal while the provider is asked", async () => {
+      await leaseEnds();
+      const readPayment = async (request: Parameters<typeof local.adapter.readbackPort.readPayment>[0]) => {
+        await env.owner.query("UPDATE public.subscription_renewal_operations SET claim_generation=claim_generation+1,claimed_at=now(),lease_expires_at=now()+interval '5 minutes' WHERE id=$1", [f.operation]);
+        fake.enqueue("read", { kind: "success", value: named({ latest_charge_created: Date.parse(time) / 1000 }) });
+        return local.adapter.readbackPort.readPayment(request);
+      };
+      selected = compose({ ...local, adapter: { ...local.adapter, readbackPort: { readPayment } } } as unknown as typeof local);
+      expect(await record()).toEqual({ kind: "refused", reason: "renewal_changed" });
+      expect({ references: await references(), audits: await audits() }).toEqual({ references: none, audits: [] });
+    });
+    it.each(["requires_action", "requires_confirmation"])("never calls a payment refused that can still succeed (%s), so no retry charges beside it", async status => {
+      await leaseEnds();
+      fake.enqueue("read", { kind: "success", value: named({ status, amount_received: 0, last_payment_error: { code: "card_declined" }, latest_charge_created: Date.parse(time) / 1000 }) });
+      expect(await record()).toEqual({ kind: "recorded", result: "pending", replayed: false });
+      expect((await state())[1]).toMatchObject({ state: "attempt_prepared" });
+      expect(await createPostgresRetryStore(env.runtime).read(f.operation)).toBeNull();
+      fake.assertDrained();
+    });
     it("records one provider answer, although the next answer differs", async () => {
       await leaseEnds();
       const charged = Date.parse(time) / 1000;
@@ -1263,7 +1335,8 @@ describe("reviewed native execution boundaries", () => {
       // A binding that an application wrote for 1.17 stays complete.
       const { rail: own, paymentRails, lifecycle, retryPayments, composeWebhook } = selected;
       const written: PostgresProviderRenewalBinding = { rail: own, paymentRails, lifecycle, retryPayments, composeWebhook };
-      expect(written.rail).toBe(own);
+      const factory: typeof createPostgresProviderRenewalBinding = () => written;
+      expect(factory).toBeTypeOf("function"); expect(written.rail).toBe(own);
       expect(await local.ingress.receive(event)).toMatchObject({ status: 200, data: { skipped: "result_attempt_mismatch" } });
       expect(await record()).toEqual({ kind: "refused", reason: "payment_rail_unsupported" });
       expect(await state()).toEqual(before);
@@ -1351,10 +1424,11 @@ it.each(["succeeded", "failed"] as const)("never pays a renewal with a looked-up
   const fixtureCodec = { ...codec, decode: (wire: Record<string, unknown>) => ({ ...wire, cycle: f.snapshot.cycle, pricingSnapshot: { pricingMode: "gross_fixed" },
     settlementChannelKey: paymentRail.provider }) as unknown as ReturnType<typeof codec.decode>,
   readback: (wire: Record<string, unknown>) => ({ ...wire, cycleSnapshot: { pricingSnapshot: { totalAmountMinor: 200, currency: "XXX" } } }) as unknown as ReturnType<typeof codec.readback> };
-  const binding = createPostgresProviderRenewalBinding({ enabled: true, channelKey: paymentRail.provider, executor: env.runtime,
+  const own = { enabled: true, channelKey: paymentRail.provider, executor: env.runtime,
     withTransaction: transaction, paymentRail, codec: fixtureCodec, truth, now: () => AT,
-    settlement: db => createPostgresRenewalSettlementPort(db, fixtureCodec, transaction), search: async () => [] });
-  const answer = await binding.recordProviderPayment({ operationId: f.operation, providerPaymentRef: remoteRef, operator: "Example", reason: "Case" });
+    settlement: (db: Parameters<typeof createPostgresRenewalSettlementPort>[0]) => createPostgresRenewalSettlementPort(db, fixtureCodec, transaction), search: async () => [] };
+  const binding = createPostgresProviderRenewalBinding(own);
+  const answer = await createPostgresProviderRenewalPaymentRecorder(own).recordProviderPayment({ operationId: f.operation, providerPaymentRef: remoteRef, operator: "Example", reason: "Case" });
   const now = (await env.owner.query(`SELECT i.status AS intent, o.status AS "order" FROM public.commerce_settlement_intents i
     JOIN public.commerce_orders o ON o.id=i.order_id WHERE i.id=$1`, [settlementIntentId])).rows[0];
   expect({ ...answer, ...now }).toEqual({ kind: "refused", reason: "provider_payment_unproven", intent: "created", order: "pending_payment" });

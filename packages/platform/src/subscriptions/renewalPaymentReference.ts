@@ -5,6 +5,8 @@ export interface RenewalPaymentRow {
   operationId: string; fingerprint: string; identityKey: string; state: string; operationRef: string | null;
   /** The run that asked for the payment still holds its lease. */
   running: boolean;
+  /** Every pass that takes the renewal raises it. */
+  generation: number;
   /** A payment retry of this renewal exists, and `retryOpen` when one was started and has no result. */
   retried: boolean; retryOpen: boolean;
   attempts: number;
@@ -25,7 +27,7 @@ const record = (value: unknown): Record<string, unknown> => value && typeof valu
 /** The runtime role cannot read the attempt tables, so the attempt comes from the function that the rail uses. */
 export async function readRenewalPayment(db: SubscriptionQueryExecutor, by: "operation" | "intent", id: string): Promise<RenewalPaymentRow | null> {
   // A later run takes a new lease on an old attempt. It never charges, so only the lease of the asking run counts.
-  const row = (await db.query(`SELECT op.id,op.operation_fingerprint,op.identity_key,op.state,op.external_attempt_ref,
+  const row = (await db.query(`SELECT op.id,op.claim_generation,op.operation_fingerprint,op.identity_key,op.state,op.external_attempt_ref,
       coalesce(op.lease_expires_at>now() AND op.attempt_prepared_at>=op.claimed_at,false) AS running,
       EXISTS(SELECT 1 FROM public.subscription_retry_obligations retry WHERE retry.renewal_operation_id=op.id) AS retried,
       EXISTS(SELECT 1 FROM public.subscription_retry_obligations retry WHERE retry.renewal_operation_id=op.id AND retry.state='prepared') AS retry_open,
@@ -41,7 +43,7 @@ export async function readRenewalPayment(db: SubscriptionQueryExecutor, by: "ope
     "SELECT public.commerce_checkout_payment_guidance_snapshot($1::uuid,$2::uuid,NULL::uuid) AS response", [row.order_id, row.intent_id])).rows[0]?.response);
   const attempt = record(read.paymentAttempt), request = record(read.requestPayload);
   return { operationId: String(row.id), fingerprint: String(row.operation_fingerprint), identityKey: String(row.identity_key),
-    state: String(row.state), operationRef: text(row.external_attempt_ref), running: row.running === true, retried: row.retried === true,
+    state: String(row.state), operationRef: text(row.external_attempt_ref), running: row.running === true, generation: Number(row.claim_generation), retried: row.retried === true,
     retryOpen: row.retry_open === true, attempts: Array.isArray(history.attempts) ? history.attempts.length : 0,
     intentId: text(row.intent_id), intentStatus: text(row.intent_status), orderId: text(row.order_id), cycleId: text(row.subscription_cycle_id),
     amountMinor: Number(row.amount_minor), currency: text(row.currency_code), attemptId: text(attempt.id),

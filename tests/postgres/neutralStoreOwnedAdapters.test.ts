@@ -335,6 +335,8 @@ ${existingPaymentRail.replace(
 const gatewaySecret = ${JSON.stringify(webhookSecret)};
 export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
   {
+    // The events name this account, so the store must know that it is its own.
+    accountScope: { accountRef: ${JSON.stringify(ownAccountRef)}, mode: 'test' },
     capabilities: {
       providerKind: ${JSON.stringify(providerKind)},
       captureFlows: [{ kind: 'card_payment', handoff: 'client-confirmed', methodFamilies: ['card'] }],
@@ -3183,22 +3185,12 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     // The run saves first. The provider sends the refusal again and it finds the reference.
     const refused = await during(async renewal => {
       expect(await send(renewal, 'evt_healthy_refused', { type: 'payment.failed' })).toBe(503);
-      // The pass still works, so its own payment is no case yet. The panel reads this as the role of the running store.
-      const { rows: passes } = await runtime!.query(`SELECT current_user::text AS role, job_name AS job FROM public.platform_job_runs
-        WHERE job_name LIKE 'subscription-renewal:%' AND finished_at IS NULL ORDER BY started_at DESC LIMIT 1`);
-      expect(passes).toEqual([{ role: 'starter_runtime', job: `subscription-renewal:${config.renewal.population}` }]);
       expect((await renewal.read()).cases).toEqual(review);
-      // Another population's pass that ends meanwhile says nothing about this one.
-      await installer!.query("INSERT INTO public.platform_job_controls(job_name,active_driver) VALUES('subscription-renewal:other','scheduler')");
-      await installer!.query(`INSERT INTO public.platform_job_runs(job_name,driver,status,started_at,finished_at)
-        VALUES('subscription-renewal:other','scheduler','success',now()-interval '1 hour',now())`);
-      expect((await renewal.read()).cases).toEqual(review);
-      // A pass that died stays unfinished in the ledger for ever. It must not hide the case below.
-      await installer!.query(`UPDATE public.platform_job_runs SET status='running',finished_at=NULL WHERE job_name='subscription-renewal:other'`);
     });
-    expect(await refused.renewal.read()).toMatchObject({ renewal: 'attempt_prepared', reference: refused.renewal.charge.remote, remote: refused.renewal.charge.remote, cases: ['net_review', 'renewal_unconfirmed'], charges: 1 });
-    await installer!.query("DELETE FROM public.platform_job_runs WHERE job_name='subscription-renewal:other'");
-    await installer!.query("DELETE FROM public.platform_job_controls WHERE job_name='subscription-renewal:other'");
+    expect(await refused.renewal.read()).toMatchObject({ renewal: 'attempt_prepared', reference: refused.renewal.charge.remote, remote: refused.renewal.charge.remote, cases: review, charges: 1 });
+    // The case opens when the five minutes of the run end, and the operator's command works from the same moment.
+    await refused.renewal.leaseEnds();
+    expect((await refused.renewal.read()).cases).toEqual(['net_review', 'renewal_unconfirmed']);
     expect(await send(refused.renewal, 'evt_healthy_refused', { type: 'payment.failed' })).toBe(200);
     expect(await refused.renewal.read()).toEqual({ ...refusedState(refused.renewal.charge.remote), runs: 1 });
     // Both at the same moment.
