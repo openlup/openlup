@@ -179,18 +179,28 @@ and restore the earlier entries.
 
 Do not name another database volume in a Compose override. The installer updates
 the volume that the override names, but the application starts from
-`compose.yaml` and uses the original one. After an upgrade, the application may
-then run on a database without the new migrations. To check, start the store and
-compare the volume in use with `volumes.database.name` in the Compose settings:
+`compose.yaml` and uses the original one. Other application settings in an
+override, such as `ports`, have no effect either. After an upgrade, the
+application may then run on a database without the new migrations, or fail to
+start. To check, set `PROJECT` to the store's Compose project name:
 
 ```sh
-docker inspect --format '{{range .Mounts}}{{println .Name}}{{end}}' "$(docker compose ps --quiet database)"
-docker compose config
+: "${PROJECT:?Set PROJECT to the existing Compose project name}"
+docker inspect --format '{{range .Mounts}}{{println .Name}}{{end}}' \
+  "$(docker compose --project-name "$PROJECT" ps --all --quiet database)"
+docker compose --project-name "$PROJECT" config --no-env-resolution
 ```
 
-If the names differ, the visible store is the one in the volume in use. Remove
-the `database` volume from the override and run `./lifecycle up` again. The
-installer then updates the volume in use, and the other volume stays unchanged.
+The first command prints the volume in use. The second prints the settings;
+read `volumes.database.name`. If the names differ, find your orders before you
+change anything:
+
+- The running store shows your orders: they are in the volume in use. Remove the
+  `database` volume from the override and run `./lifecycle up` again. The
+  installer then updates the volume in use.
+- The store does not start or does not show your orders: they can be in the
+  volume that the override names. Keep the override and both volumes, and back
+  that volume up. Removing the entry would start an empty store.
 
 ## Database login
 

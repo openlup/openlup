@@ -89,12 +89,7 @@ test('lifecycle passes the resolved port to Compose and configures the probe aut
     await writeFile(resolve(bin, 'docker'), `#!/bin/sh
 if [ "$1" = version ] || [ "$2" = version ]; then exit 0; fi
 printf '%s\\n' "$OPENLUP_STARTER_PORT" >> calls
-if [ "$1" = ps ]; then
-  case "$*" in *project=healthcheck*service=application*"publish=$OPENLUP_STARTER_PORT") echo "$RUNNING";; esac
-  echo untrusted-port-output >&2; exit 0
-fi
-if [ "$2" = config ]; then printf '{"name":"healthcheck","services":{"application":{"ports":[%s]}}}' "$OVERRIDE"; exit 0; fi
-if [ "$4 $5 $6" = "-f compose.yaml config" ]; then printf '{"services":{"application":{"ports":[%s]}}}' "$PORTS"; exit 0; fi
+if [ "$2" = config ]; then printf '{"name":"healthcheck"}'; exit 0; fi
 if [ "$4" = "-f" ]; then /bin/cat > override.json; if [ "$FAIL_APP" = 1 ]; then exit 1; fi; fi
 if [ "$4" = logs ]; then echo "application | $APP_CODE"; fi
 if [ "$4" = run ]; then printf 'openlup-install-report:{"formatVersion":1,"state":"satisfied","exitCode":0,"configuration":"%s","packs":[],"findings":[]}\\n' "${config.id}"; fi
@@ -137,41 +132,12 @@ if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_ru
       assert.deepEqual(application.healthcheck, applicationHealthcheck(publicOrigin, port));
       if (publicOrigin) assert.match(application.healthcheck.test[3], /port:6000,.*Host:"store\.example\.test:4443"/u);
     }
-    const listener = createServer().listen(0, '127.0.0.1');
-    try {
-      await once(listener, 'listening');
-      const address = listener.address();
-      assert.ok(address && typeof address !== 'string');
-      const port = String(address.port);
-      const mapping = (host_ip: string | undefined, published: string) => JSON.stringify({ host_ip, published, target: address.port });
-      const start = (ports: string, extra: NodeJS.ProcessEnv = {}) => spawnSync(process.execPath, ['lifecycle.mjs', 'up', '--json'],
-        { cwd: directory, env: { PATH: bin, HOME: home, OPENLUP_STARTER_PORT: port, PORTS: ports, ...extra }, encoding: 'utf8' });
-      const blocked = start(mapping('127.0.0.1', port));
-      assert.equal(blocked.status, 2, blocked.stderr);
-      assert.equal(JSON.parse(blocked.stdout).findings[0].code, 'starter_installation_failed');
-      assert.match(JSON.parse(blocked.stdout).findings[0].observed, /already in use/u);
-      assert.match(blocked.stderr, /address already in use/u);
-      assert.doesNotMatch(blocked.stderr + blocked.stdout, /untrusted-port-output|build images/u);
-      for (const address of ['0.0.0.0', undefined]) {
-        const held = start(mapping(address, port));
-        assert.equal(held.status, 2, held.stderr);
-        assert.match(JSON.parse(held.stdout).findings[0].observed, /already in use/u);
-      }
-      // The application ignores the ports of an override, so they do not free a held port.
-      assert.equal(start(mapping('127.0.0.1', port), { OVERRIDE: mapping('127.0.0.1', '8080') }).status, 2);
-      // The project's own listener, another address and another port were accepted by 1.16.0.
-      for (const [ports, extra] of [
-        [mapping('127.0.0.1', port), { RUNNING: 'container' }],
-        [mapping('192.0.2.1', port), {}], [mapping('127.0.0.1', '8080'), {}], ['', {}],
-      ] as const) {
-        const started = start(ports, extra);
-        assert.equal(started.status, 0, ports + started.stderr);
-        await assert.rejects(readdir(resolve(directory, '.context/.compose-operation')), { code: 'ENOENT' });
-      }
-      const unusedSeam = JSON.parse(start('', { FAIL_APP: '1', APP_CODE: 'starter_email_provider_unused' }).stdout).findings[0];
-      assert.equal(unusedSeam.code, 'starter_email_provider_unused');
-      assert.match(unusedSeam.fix, /providerBindings\.emailTransport.*owned\/email-transport\.ts.*no order or account email would reach the provider/u);
-    } finally { listener.close(); }
+    await assert.rejects(readdir(resolve(directory, '.context/.compose-operation')), { code: 'ENOENT' });
+    const failed = spawnSync(process.execPath, ['lifecycle.mjs', 'up', '--json'],
+      { cwd: directory, env: { PATH: bin, HOME: home, FAIL_APP: '1', APP_CODE: 'starter_email_provider_unused' }, encoding: 'utf8' });
+    const unusedSeam = JSON.parse(failed.stdout).findings[0];
+    assert.equal(unusedSeam.code, 'starter_email_provider_unused');
+    assert.match(unusedSeam.fix, /providerBindings\.emailTransport.*owned\/email-transport\.ts.*no order or account email would reach the provider/u);
   } finally { await Promise.all([directory, home].map(path => rm(path, { recursive: true, force: true }))); }
 });
 

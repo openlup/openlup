@@ -264,30 +264,6 @@ function checkDocker(commands) {
   }
 }
 
-// Refuse only a port that this store publishes and another program holds.
-async function checkListener(compose, project, port) {
-  const { createServer } = await import('node:net');
-  const occupied = await new Promise(done => {
-    const server = createServer();
-    server.once('error', error => done(error.code === 'EADDRINUSE'));
-    server.listen(port, '127.0.0.1', () => server.close(() => done(false)));
-  });
-  if (!occupied) return;
-  // A running instance of this project can keep its own port during an upgrade.
-  const own = spawnSync('docker', ['ps', '--quiet', '--filter', 'label=com.docker.compose.project=' + project,
-    '--filter', 'label=com.docker.compose.service=application', '--filter', 'publish=' + port], { cwd: root, env: compose.env, encoding: 'utf8' });
-  if (own.stdout?.trim()) return;
-  // The application starts from compose.yaml alone, so an override does not change its ports.
-  const { stdout } = composeRun(compose, ['-f', 'compose.yaml', 'config', '--no-env-resolution', '--format', 'json']);
-  if (!JSON.parse(stdout).services?.application?.ports?.some(entry => Number(entry.published) === port
-    && ['127.0.0.1', '0.0.0.0', undefined].includes(entry.host_ip))) return;
-  process.stderr.write('Cannot bind 127.0.0.1:' + port + ': address already in use.\n');
-  throw refusal('starter_installation_failed', '/installation', 'The loopback port ' + port + ' is already in use.',
-    'This project cannot publish the selected application port.',
-    'Set OPENLUP_STARTER_PORT to a free port and check the configured public origin.',
-    'Run `./lifecycle up --json` again.');
-}
-
 function composeRun(compose, argv, input, finding) {
   const result = spawnSync('docker', [...compose.args, ...argv],
     { cwd: root, env: compose.env, input, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
@@ -402,7 +378,6 @@ if (command === 'refusals') {
     const recorded = await recordedProject();
     if (recorded && recorded !== project) throw starterDiagnostic('starter_runtime_project_mismatch');
     compose.args.push('--project-name', project);
-    await checkListener(compose, project, port);
     await recordProject(project);
     dataVolume = volumes?.database?.name ?? project + '_database';
     handoff = prepareRuntimeHandoff(project, [root]);
