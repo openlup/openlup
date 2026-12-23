@@ -21,8 +21,7 @@ export const buyerCopy = Object.freeze({
   // The host accepts every address alike and does not say whether it sent a code.
   codeRequested: { en: 'Check your email for a sign-in code. If none arrives, the address may have no account, a code may have been sent a moment ago, or this store does not send email now.',
     pl: 'Sprawdź, czy w skrzynce jest kod logowania. Jeśli go nie ma, adres może nie mieć konta, kod mógł być wysłany przed chwilą albo sklep nie wysyła teraz e-maili.' },
-  formSent: { en: 'Thank you. We received your form.', pl: 'Dziękujemy. Otrzymaliśmy formularz.' },
-  reviewSent: { en: 'Thank you for your review.', pl: 'Dziękujemy za opinię.' },
+  formSent: { en: 'Thank you. We received your form.', pl: 'Dziękujemy. Otrzymaliśmy formularz.' }, reviewSent: { en: 'Thank you for your review.', pl: 'Dziękujemy za opinię.' },
   returnSent: { en: 'We received your return request.', pl: 'Otrzymaliśmy zgłoszenie zwrotu.' }, unsubscribed: { en: 'Your choice is saved.', pl: 'Twój wybór został zapisany.' },
   downloaded: { en: 'Your download has started.', pl: 'Rozpoczęto pobieranie.' }, show: { en: 'Show saved details', pl: 'Pokaż zapisane dane' },
   nothingSaved: { en: 'Nothing is saved yet.', pl: 'Nic jeszcze nie zapisano.' }, noOrders: { en: 'You have no orders yet.', pl: 'Nie masz jeszcze zamówień.' },
@@ -35,8 +34,7 @@ export const buyerCopy = Object.freeze({
   noRenewal: { en: 'No renewal payment is scheduled for this subscription.', pl: 'Ta subskrypcja nie ma zaplanowanej płatności za odnowienie.' },
   nextRetry: { en: 'Next payment attempt', pl: 'Następna próba płatności' }, pausedUntil: { en: 'Paused until', pl: 'Wstrzymana do' },
   pausedOpen: { en: 'Paused until you resume it.', pl: 'Wstrzymana do czasu wznowienia.' }, nextCharge: { en: 'Charge date', pl: 'Data obciążenia' }, otherChoice: { en: 'Another option', pl: 'Inna opcja' },
-  statusUnknown: { en: 'Status unknown', pl: 'Status nieznany' },
-  savedAddress: { en: 'This subscription uses one of your saved addresses.', pl: 'Ta subskrypcja używa zapisanego adresu.' },
+  statusUnknown: { en: 'Status unknown', pl: 'Status nieznany' }, savedAddress: { en: 'This subscription uses one of your saved addresses.', pl: 'Ta subskrypcja używa zapisanego adresu.' },
   ordered: { en: 'Ordered', pl: 'Data zamówienia' }, tax: { en: 'Tax', pl: 'Podatek' }, total: { en: 'Total', pl: 'Razem' },
 } satisfies Record<string, Localized>);
 export type BuyerText = keyof typeof buyerCopy;
@@ -62,19 +60,14 @@ const labels = {
 /** The statuses the platform contracts allow, by what they describe. The types refuse a missing one. */
 export const buyerStatuses = {
   order: {
-    draft: { en: 'Not placed yet', pl: 'Jeszcze niezłożone' },
-    pending_payment: { en: 'Waiting for payment', pl: 'Oczekuje na płatność' },
-    paid: { en: 'Paid', pl: 'Opłacone' },
-    failed: { en: 'Failed', pl: 'Nieudane' },
-    expired: { en: 'Expired', pl: 'Wygasło' },
-    fulfillment_pending: { en: 'Being prepared', pl: 'W przygotowaniu' },
-    fulfilled: { en: 'Completed', pl: 'Zrealizowane' },
-    cancelled: { en: 'Cancelled', pl: 'Anulowane' },
+    draft: { en: 'Not placed yet', pl: 'Jeszcze niezłożone' }, pending_payment: { en: 'Waiting for payment', pl: 'Oczekuje na płatność' },
+    paid: { en: 'Paid', pl: 'Opłacone' }, failed: { en: 'Failed', pl: 'Nieudane' },
+    expired: { en: 'Expired', pl: 'Wygasło' }, fulfillment_pending: { en: 'Being prepared', pl: 'W przygotowaniu' },
+    fulfilled: { en: 'Completed', pl: 'Zrealizowane' }, cancelled: { en: 'Cancelled', pl: 'Anulowane' },
     refunded: { en: 'Refunded', pl: 'Zwrócono pieniądze' },
   } satisfies Record<OrderStatus, Localized>,
   payment: {
-    dispatched: { en: 'Sent for payment', pl: 'Wysłana do realizacji' },
-    indeterminate: { en: 'Waiting for the outcome', pl: 'Oczekuje na wynik' },
+    dispatched: { en: 'Sent for payment', pl: 'Wysłana do realizacji' }, indeterminate: { en: 'Waiting for the outcome', pl: 'Oczekuje na wynik' },
     captured: { en: 'Received', pl: 'Otrzymana' },
     refused: { en: 'Declined', pl: 'Odrzucona' },
     expired: { en: 'Expired', pl: 'Wygasła' },

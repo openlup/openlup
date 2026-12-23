@@ -1319,6 +1319,40 @@ for (const locale of store.market.locales) {
     }
   });
 
+  test(`${locale}: a later request keeps the references of the earlier ones`, async t => {
+    const changed: Record<string, unknown> = { 'account.read': accountWith([liveRow]), 'account.support': { next: null, requests: [] } };
+    install(t, changed);
+    const { subscriptionPortal } = await import('../client/pages/account.ts');
+    const { readAccountData } = await import('../shared/account-client.ts');
+    const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account' }), readAccountData()));
+    await settle();
+    const help = within(section, 'data-shipment-requests'), empty = pl ? 'Nie masz tu jeszcze zgłoszeń.' : 'You have no requests here yet.';
+    help.open = true;
+    help.fire('toggle');
+    await settle();
+    assert.ok(help.textContent.includes(empty));
+    const ask = async (index: number, end: (call: ReturnType<typeof held>['calls'][number]) => void) => {
+      const support = held();
+      changed['account.support'] = support.send;
+      help.all().filter(node => node.tagName === 'FIELDSET').flatMap(node => node.children)[index]!.fire('click');
+      await settle();
+      end(support.calls[0]!);
+      await settle();
+      return help.textContent;
+    };
+    const receipt = (requestId: string, topic: string) => ({ next: null, requests: [{ kind: 'shipment', topic, requestId, entityId: subscriptionId, nextCycleAt: liveRow.nextCycleAt,
+      status: 'pending', actor: 'customer', requestedAt: '2030-01-04T12:00:00Z' }] });
+    const retry = pl ? 'Ponów tę samą prośbę.' : 'Retry the same request.', unavailable = pl ? 'Ta przesyłka jest niedostępna.' : 'This shipment is unavailable.';
+    let text = await ask(0, call => call.answer(receipt(correctionRef, 'item')));
+    assert.ok(text.includes(correctionRef) && !text.includes(empty), text);
+    text = await ask(1, call => call.lose());
+    assert.ok(text.includes(correctionRef) && text.includes(retry), text);
+    text = await ask(1, call => call.refuse('starter_shipment_review_unavailable'));
+    assert.ok(text.includes(correctionRef) && text.includes(unavailable) && !text.includes(retry), text);
+    text = await ask(1, call => call.answer(receipt(documentRef, 'quantity')));
+    assert.ok(text.includes(correctionRef) && text.includes(documentRef) && !text.includes(unavailable), text);
+  });
+
   for (const end of ['answer', 'lose'] as const) test(`${locale}: a request list that ends after its shipment (${end}) offers no new request and keeps the reference`, async t => {
     const support = held(), changed: Record<string, unknown> = { 'account.read': accountWith([liveRow]) };
     install(t, changed);

@@ -32,7 +32,9 @@ export function requestPanel(context: PageContext, orderRef?: string) {
 
 function supportPanel(context: PageContext, orderRef?: string, shipment?: { subscriptionId: string; nextCycleAt: string }, review?: ReviewDate, help?: ShipmentHelp) {
   const pl = isPolish(context.locale);
-  const output = el('div', { role: 'status' });
+  const output = el('div', { role: 'status' }), message = el('p');
+  // A message never replaces a confirmed request, because the buyer needs its reference.
+  const say = (text: string) => { message.textContent = text; append(output, message); };
   const actions = el('fieldset'), sent = new Set<Element>(); let ended = false;
   if (help) help.end = () => { ended = true; actions.replaceChildren(...[...actions.children].filter(node => sent.has(node))); };
   const panel = el('section', { class: 'panel', 'data-support-requests': '' },
@@ -64,15 +66,14 @@ function supportPanel(context: PageContext, orderRef?: string, shipment?: { subs
       sent.add(submit); if (help) help.sent = true;
       const result = await act('account.support', input, key);
       if (result.ok && isOperationValue('account.support', result.value) && result.value.requests[0]) {
-        output.replaceChildren(description(result.value.requests[0]));
+        message.remove(); append(output, description(result.value.requests[0]));
         submit.disabled = true;
       } else if (!result.ok && result.code === 'starter_shipment_review_unavailable') {
-        output.textContent = pl ? 'Ta przesyłka jest niedostępna. Odśwież subskrypcję.' :
-          'This shipment is unavailable. Refresh the subscription.';
+        say(pl ? 'Ta przesyłka jest niedostępna. Odśwież subskrypcję.' : 'This shipment is unavailable. Refresh the subscription.');
       } else {
-        output.textContent = !result.ok && result.code === 'starter_address_review_unavailable'
+        say(!result.ok && result.code === 'starter_address_review_unavailable'
           ? (pl ? 'Nie można zgłosić zmiany. Skontaktuj się ze sklepem.' : 'Address review unavailable. Contact the store.')
-          : (pl ? 'Brak potwierdzenia. Ponów tę samą prośbę.' : 'No confirmation. Retry the same request.');
+          : (pl ? 'Brak potwierdzenia. Ponów tę samą prośbę.' : 'No confirmation. Retry the same request.'));
       }
       actions.disabled = false;
     });
@@ -83,11 +84,12 @@ function supportPanel(context: PageContext, orderRef?: string, shipment?: { subs
     actions.replaceChildren();
     const result = await actWithNewKey('account.support', { action: 'list', shipment });
     if (!result.ok || !isOperationValue('account.support', result.value)) {
-      append(output, el('p', {}, pl ? 'Zgłoszenia są niedostępne. Sprawdź logowanie.' : 'Requests unavailable. Check your sign-in.'));
+      say(pl ? 'Zgłoszenia są niedostępne. Sprawdź logowanie.' : 'Requests unavailable. Check your sign-in.');
       return;
     }
     const rows = result.value.requests.filter(r => !orderRef || r.entityId === orderRef.toLowerCase());
-    output.replaceChildren(...(rows.length ? rows.map(description) : [el('p', {}, buyerCopy.noRequests[context.locale])]));
+    output.replaceChildren(...rows.map(description));
+    if (!rows.length) say(buyerCopy.noRequests[context.locale]);
     const requested = shipment && context.query.get('sub') === shipment.subscriptionId && context.query.get('shipmentRequest');
     if (requested && !rows.some(row => row.requestId === requested)) {
       output.prepend(el('p', {}, pl ? 'Propozycja nie dotyczy obecnej przesyłki.' : 'The suggestion does not apply to this shipment.'));
