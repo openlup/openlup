@@ -8,6 +8,7 @@ import { fixtureQuote } from '../host/fixture-quote.ts';
 import { configurations } from '../owned/store.config.ts';
 import { demoConfigurations, selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { assertConfig, parseHostArguments, type StoreConfig } from '../shared/config.ts';
+import { readStarterDiagnostic } from '../shared/refusals.ts';
 import { evaluateOffer, validateCart, type Cart } from '../shared/offer.ts';
 import { createBrowserCart } from '../client/cart.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
@@ -450,4 +451,269 @@ test('local V2 quotes preserve extras and intervals without promising a payment 
     readiness: async () => assert.fail('disabled job must skip readiness'),
     run: async () => assert.fail('disabled job must skip renewals and retries') });
   assert.deepEqual(await services.run(), { kind: 'refused', code: 'disabled' });
+});
+
+test('a refused configuration names the rejected field and keeps its code', () => {
+  // The rules hold for every store. This takes the configuration that the owner has and fixes the values that the cases rely on.
+  const store = structuredClone(Object.values(configurations)[0]!);
+  store.offer = { ...store.offer, minUnits: 1, maxUnits: 20, cadenceDays: [30, 60], defaultCadenceDays: 30, subscriptionDiscountBps: 1000,
+    subscriptionRoundingQuantumMinor: 100, bundleOffers: [], products: [{ ...store.offer.products[0]!, sku: 'FIRST', slug: 'first',
+      permittedPurchaseModes: ['one_time', 'subscription'], unitPrice: { currency: store.market.currency, amountMinor: 9900 } }] };
+  store.purchase.stock.quantities = { FIRST: 1 };
+  delete store.purchase.taxBasis;
+  assert.doesNotThrow(() => assertConfig(store));
+  const changed = (...edits: [path: string, value: unknown][]) => {
+    const config = structuredClone(store);
+    for (const [path, value] of edits) {
+      const keys = path.split('.'), last = keys.pop()!;
+      const target = keys.reduce((node, key) => Reflect.get(node, key) as object, config as object);
+      Reflect.set(target, last, value);
+    }
+    return config;
+  };
+  const { products } = store.offer;
+  const cases: [code: string, path: string, ...edits: [path: string, value: unknown][]][] = [
+    ['starter_configuration_invalid', 'policyAuthority', ['policyAuthority', 'file']],
+    ['starter_configuration_invalid', 'demoDiagnostics', ['demoDiagnostics', 'true']],
+    ['starter_configuration_invalid', 'id', ['id', 'Bad Id']],
+    ['starter_configuration_invalid', 'id', ['id', 'bad--id']],
+    ['starter_configuration_invalid', 'legal.revision', ['legal.revision', ' r1'], ['brand.name', undefined]],
+    ['starter_subscription_creation_invalid', 'subscriptionCreation.editWindowHours', ['subscriptionCreation.editWindowHours', 0]],
+    ['inventory_renewal_protection_policy_invalid', 'inventory.renewalProtection.renewalProtectionDays', ['inventory.renewalProtection.renewalProtectionDays', 0]],
+    ['inventory_renewal_protection_policy_invalid', 'inventory.renewalProtection.revision', ['inventory.renewalProtection.revision', ' ']],
+    ['starter_configuration_invalid', 'legal.revision', ['legal.revision', ' r1']],
+    ['starter_configuration_invalid', 'features.risk', ['features.risk', true]],
+    ['starter_configuration_invalid', 'offer.bundleSales', ['offer.bundleSales', 'yes']],
+    ['starter_configuration_invalid', 'offer.independentRenewals', ['offer.independentRenewals', 'yes']],
+    ['starter_market_invalid', 'market.country', ['market.country', 'usa']],
+    ['starter_market_invalid', 'market.timezone', ['market.timezone', 'Mars/Base']],
+    ['starter_market_invalid', 'market.timezone', ['market.timezone', 'America/New_york']],
+    ['starter_theme_invalid', 'theme.accent', ['theme.accent', 'red']],
+    ['starter_offer_invalid', 'offer.shippingMinor', ['offer.shippingMinor', 2147483648]],
+    // The first broken rule names the field when two fields are broken.
+    ['starter_offer_invalid', 'offer.shippingMinor', ['offer.shippingMinor', -1], ['offer.minUnits', 0]],
+    ['starter_purchase_configuration_invalid', 'purchase.inputLimits.phone', ['purchase.inputLimits.phone', 65], ['purchase.inputLimits.text', 0]],
+    ['starter_offer_invalid', 'offer.cadenceDays', ['offer.cadenceDays', []]],
+    ['starter_offer_invalid', 'offer.cadenceDays', ['offer.cadenceDays', [0, 1]], ['offer.defaultCadenceDays', 1]],
+    ['starter_offer_invalid', 'offer.defaultCadenceDays', ['offer.defaultCadenceDays', 3]],
+    ['starter_units_above_representation', 'offer.maxUnits', ['offer.maxUnits', 101]],
+    // The unit limit still wins over a later offer refusal.
+    ['starter_units_above_representation', 'offer.maxUnits', ['offer.maxUnits', 101], ['offer.shippingMinor', 2147483648]],
+    ['starter_purchase_configuration_invalid', 'purchase.tax.vatRateBps', ['purchase.tax.vatRateBps', 10001]],
+    ['starter_purchase_configuration_invalid', 'purchase.inputLimits.text', ['purchase.inputLimits.text', 201]],
+    ['starter_purchase_configuration_invalid', 'purchase.stock.staleAfter', ['purchase.stock.staleAfter', store.purchase.stock.collectedAt]],
+    ['starter_purchase_configuration_invalid', 'purchase.stock.quantities', ['purchase.stock.quantities.OTHER', 1]],
+    ['starter_catalog_empty', 'offer.products', ['offer.products', []]],
+    ['starter_product_invalid', 'offer.products[1].media', ['offer.products', [products[0], { ...products[0]!, sku: 'SECOND', slug: 'second', media: 'x.svg' }]]],
+    ['starter_market_invalid', 'market.country', ['market.country', ['US']]],
+    ['starter_offer_invalid', 'offer.minUnits', ['offer.minUnits', 101]],
+    ['starter_offer_invalid', 'offer.cadenceDays', ['offer.cadenceDays', Array(1)], ['offer.defaultCadenceDays', undefined]],
+    ['starter_offer_invalid', 'offer.defaultCadenceDays', ['offer.cadenceDays', [0, 30]], ['offer.defaultCadenceDays', 31]],
+    ['starter_purchase_configuration_invalid', 'purchase.inputLimits.text', ['purchase.inputLimits.text', 201], ['purchase.sandbox', undefined]],
+    ['starter_product_invalid', 'offer.bundleOffers[0].contents[0].sku', ['offer.bundleOffers', [{ code: 'box', permittedPurchaseModes: ['one_time'], contents: [{ sku: 'MISSING', quantity: 1 }] }]]],
+  ];
+  for (const [code, path, ...edits] of cases) {
+    assert.throws(() => assertConfig(changed(...edits)), error => {
+      const diagnostic = readStarterDiagnostic(error);
+      assert.deepEqual([diagnostic?.code, diagnostic?.guidance?.path], [code, path]);
+      assert.ok(diagnostic?.guidance?.fix.startsWith(`${path} must be `));
+      return true;
+    }, path);
+  }
+  assert.throws(() => assertConfig(changed(['offer.products', [...products, products[0]]])), error =>
+    readStarterDiagnostic(error)?.guidance?.path === `offer.products[${products.length}].sku`);
+  const refusal = (...edits: [path: string, value: unknown][]) => {
+    try { assertConfig(changed(...edits)); } catch (error) { return readStarterDiagnostic(error); }
+    return undefined;
+  };
+  // Each message quotes its rule. A value that follows the rule, and any rule that links it to another field, is accepted.
+  const { offer, purchase } = store;
+  for (const [path, value, rule, accepted] of [
+    ['offer.minUnits', 101, 'must be a whole number from 1 to 100.', 12],
+    ['offer.minUnits', -1, 'must be a whole number from 1 to 100.', 12],
+    ['offer.maxUnits', 0, 'must be at least offer.minUnits.', 1],
+    ['offer.shippingMinor', -1, 'must be a whole amount in minor units from 0 to 2147483647.', 0],
+    ['offer.cadenceDays', [0], 'must be a list with only whole numbers of days from 1 to 3660, at least one.', [offer.defaultCadenceDays]],
+    ['purchase.contact.acquisitionSource', ' ', 'must be at most 100 characters that are not all blank.', 'site'],
+    ['purchase.tax.legalBasis', '\t', 'must be 1 to 200 characters, not counting whitespace at either end.', 'basis'],
+    ['legal.revision', '\tr1', 'must be 1 to 64 characters without whitespace at either end.', 'r1'],
+    ['theme.accent', 'red', 'must be # followed by six of the characters 0-9, a-f and A-F, such as #1a2b3c.', '#1a2b3c'],
+    ['purchase.tax.category', 'tax\u0661', 'must be characters from a-z, 0-9 and _, starting with a-z.', 'tax1'],
+    ['purchase.sandbox.recoveryUrlPath', '/', 'must be a / followed by one or more of the characters a-z, A-Z, 0-9, -, _ and /, such as /recovery.', '/recovery'],
+    ['purchase.stock.staleAfter', 'soon', 'must be a date that Node.js can read, with or without a time, such as 2030-01-31T12:00:00.000Z.', purchase.stock.staleAfter],
+    ['purchase.stock.staleAfter', purchase.stock.collectedAt, 'must be later than purchase.stock.collectedAt.', purchase.stock.staleAfter],
+    ['market.timezone', 'CET', 'must be UTC or an IANA time zone name with a slash that Node.js knows, such as America/New_York. Each part must start with a capital letter, a part of four or more capital letters only is refused, and so is a name that differs only in letter case from the name that Node.js returns for it.', 'UTC'],
+    ['market.locales', [], 'must be a list with at least one language, each named once.', [store.market.defaultLocale]],
+    ['market.locales', 'en', 'must be a list with at least one language, each named once.', [store.market.defaultLocale]],
+    ['market.locales', Array(1), 'must have only the languages en and pl.', [store.market.defaultLocale]],
+    ['market.defaultLocale', 'de', `must be one of the values in market.locales: ${store.market.locales.join(' or ')}.`, store.market.defaultLocale],
+  ] as const) {
+    assert.equal(refusal([path, value])?.guidance?.fix, `${path} ${rule}`);
+    assert.doesNotThrow(() => assertConfig(changed([path, accepted])), path);
+  }
+  assert.ok(refusal(['purchase.stock.quantities', { ...store.purchase.stock.quantities, 'A\nB': 1 }])?.guidance?.fix === 'purchase.stock.quantities must be an object with only the SKUs from offer.products as its keys. "A\\nB" is not one of them.');
+  // Two broken rules are named one after the other.
+  assert.equal(refusal(['offer.shippingMinor', 0], ['offer.minUnits', 0])?.guidance?.path, 'offer.minUnits');
+  for (const edit of [['offer.subscriptionDiscountBps', 10000], ['offer.subscriptionRoundingQuantumMinor', 2147483648],
+    ['offer.products.0.unitPrice.amountMinor', 1]] as [string, unknown][]) {
+    assert.deepEqual(refusal(edit)?.guidance, { path: 'offer.products[0].unitPrice.amountMinor',
+      fix: `The price of ${products[0]!.sku} must be a whole amount in minor units from 1 to 2147483647 after offer.subscriptionDiscountBps and offer.subscriptionRoundingQuantumMinor. It is 0.` });
+  }
+  // A long unsupported language still has a code that the refusal catalogue knows.
+  for (const [name, reported] of [['a'.repeat(33), 'invalid'], ['a'.repeat(32), 'a'.repeat(32)], ['de\n', 'invalid'], ['', 'invalid'], [7, '7']] as const) {
+    assert.equal(refusal(['market.locales', ['en', name]])?.code, `starter_locale_unsupported: ${reported}`);
+  }
+  // A bundle names the entry that breaks the rule, and a native bundle also accepts an omitted tax basis.
+  const sku = products[0]!.sku, groups = 'offer.bundleOffers[0].contents.groups[1]';
+  const bundle = (contents: unknown, nativeVersions?: string[]): [string, unknown] => ['offer.bundleOffers', [{
+    code: 'box', title: { en: 'Box', pl: 'Box' }, permittedPurchaseModes: ['one_time'], contents, ...(nativeVersions && { nativeVersions }) }]];
+  for (const [group, field] of [[{ quantity: 1, skus: [] }, 'skus'], [{ quantity: 0, skus: [sku] }, 'quantity']] as const) {
+    assert.equal(refusal(bundle({ pricing: 'fixed', groups: [{ quantity: 1, skus: [sku] }, group] }))?.guidance?.path, `${groups}.${field}`);
+  }
+  assert.equal(refusal(bundle([{ sku, quantity: 0 }]))?.guidance?.fix, `offer.bundleOffers[0].contents[0].quantity must be a whole number from 1 to ${Number.MAX_SAFE_INTEGER}.`);
+  const two: [string, unknown][] = [['offer.products', [products[0], { ...products[0]!, sku: 'SECOND', slug: 'second' }]],
+    ['purchase.stock.quantities', { [sku]: 1, SECOND: 1 }]];
+  assert.equal(refusal(...two, bundle({ pricing: 'fixed', groups: [{ quantity: 1, skus: [sku, 'SECOND', sku] }] }))?.guidance?.path,
+    'offer.bundleOffers[0].contents.groups[0].skus[2]');
+  // An empty slot was accepted before and stays accepted.
+  assert.doesNotThrow(() => assertConfig(changed(bundle(Object.assign(Array(2), { 1: { sku, quantity: 1 } })))));
+  assert.doesNotThrow(() => assertConfig(changed(bundle({ pricing: 'fixed', groups: Object.assign(Array(2), { 1: { quantity: 1, skus: [sku] } }) }))));
+  const native = [bundle({ pricing: 'fixed', groups: [{ quantity: 1, skus: [sku] }] }, ['version']), ['offer.purchaseSelectionVersion', 2],
+    ['features.acquisition', false], ['quote.acquisition.enabled', false]] as [string, unknown][];
+  // A frozen SKU list of its own class was accepted before and stays accepted.
+  class FrozenList<T> extends Array<T> { constructor(...items: T[]) { super(...items); Object.freeze(this); } }
+  assert.doesNotThrow(() => assertConfig(changed(bundle({ pricing: 'fixed', groups: [{ quantity: 1, skus: new FrozenList(sku) }] }))));
+  // An indexed entry that enumeration skips is still checked.
+  assert.equal(refusal(bundle({ pricing: 'fixed', groups: [{ quantity: 1, skus: Object.defineProperty([sku], 1, { value: 'NO\u2028' }) }] }))?.guidance?.fix,
+    'offer.bundleOffers[0].contents.groups[0].skus[1] must be a SKU from offer.products. "NO\\u{2028}" is not one of them.');
+  assert.equal(refusal(bundle({ pricing: 'fixed', groups: Object.defineProperty([{ quantity: 1, skus: [sku] }], 1, { value: { quantity: 0, skus: [sku] } }) }))?.guidance?.path,
+    'offer.bundleOffers[0].contents.groups[1].quantity');
+  for (const versions of [['version', 'BAD VERSION'], ['version', 'version']]) {
+    assert.equal(refusal(bundle({ pricing: 'fixed', groups: [{ quantity: 1, skus: [sku] }] }, versions), ...native.slice(1))?.guidance?.path,
+      'offer.bundleOffers[0].nativeVersions[1]');
+  }
+  // One empty version slot was accepted before and stays accepted; two were refused and stay refused.
+  const slots = (count: number) => bundle({ pricing: 'fixed', groups: [{ quantity: 1, skus: [sku] }] }, Array(count));
+  assert.doesNotThrow(() => assertConfig(changed(slots(1), ...native.slice(1))));
+  assert.equal(refusal(slots(2), ...native.slice(1))?.guidance?.path, 'offer.bundleOffers[0].nativeVersions');
+  assert.equal(refusal(bundle({ pricing: 'fixed', groups: [{ quantity: 1, skus: [undefined] }] }))?.code, 'starter_product_invalid');
+  assert.equal(refusal(...native, ['purchase.taxBasis', 'tax_exclusive'])?.guidance?.fix,
+    'purchase.taxBasis must be tax_inclusive or omitted because offer.bundleOffers[0].nativeVersions is set.');
+  assert.doesNotThrow(() => assertConfig(changed(...native, ['purchase.taxBasis', undefined])));
+  // An empty slot in the cadence list was accepted before and stays accepted.
+  assert.doesNotThrow(() => assertConfig(changed(['offer.cadenceDays', Object.assign(Array(2), { 1: 30 })], ['offer.defaultCadenceDays', 30])));
+  // Naming the field must not change what is accepted.
+  assert.doesNotThrow(() => assertConfig(changed(['offer.subscriptionRoundingQuantumMinor', 2147483648],
+    ['offer.products', products.map(product => ({ ...product, permittedPurchaseModes: ['one_time'] }))])));
+  // Every other rule: the code, the field and the whole message.
+  const max = Number.MAX_SAFE_INTEGER, fixed = { pricing: 'fixed', groups: [{ quantity: 1, skus: [sku] }] };
+  const card = { code: 'box', title: { en: 'Box', pl: 'Box' }, permittedPurchaseModes: ['one_time'], contents: fixed };
+  const cards = (...edits: object[]): [string, unknown] => ['offer.bundleOffers', edits.map(edit => ({ ...card, ...edit }))];
+  const second = (edit: object): [string, unknown] => ['offer.products', [products[0], { ...products[0]!, sku: 'SECOND', slug: 'second', ...edit }]];
+  const box = 'offer.bundleOffers[0]', because = `because ${box}.nativeVersions is set.`, modes = 'a list with one_time, subscription or both.';
+  const reference = 'a reference that is not blank.', templateSlug = 'one or more of the characters a-z, 0-9 and -.';
+  const configuration = 'starter_configuration_invalid', offerCode = 'starter_offer_invalid', purchaseCode = 'starter_purchase_configuration_invalid', productCode = 'starter_product_invalid';
+  const rules: [code: string, path: string, rule: string, ...edits: [path: string, value: unknown][]][] = [
+    ['inventory_renewal_protection_policy_invalid', 'inventory.renewalProtection', 'an object with only revision and renewalProtectionDays.', ['inventory.renewalProtection.extra', 1]],
+    [configuration, 'brand.name', 'text that is not blank.', ['brand.name', ' ']],
+    [offerCode, 'offer.subscriptionDiscountBps', 'a whole number from 0 to 10000.', ['offer.subscriptionDiscountBps', -1]],
+    [offerCode, 'offer.subscriptionDiscountBps', 'a whole number from 0 to 10000.', ['offer.subscriptionDiscountBps', 10001]],
+    [offerCode, 'offer.subscriptionRoundingQuantumMinor', `a whole number of minor units from 1 to ${max}.`, ['offer.subscriptionRoundingQuantumMinor', 0]],
+    [offerCode, 'offer.freeShippingFromMinor', 'a whole amount in minor units from 0 to 2147483647.', ['offer.freeShippingFromMinor', 2147483648]],
+    [offerCode, 'offer.savedCartDays', 'a whole number from 0 to 365, or omitted.', ['offer.savedCartDays', 366]],
+    [purchaseCode, 'purchase.deliveryAlignment', 'auto_align, or omitted.', ['purchase.deliveryAlignment', 'manual']],
+    [purchaseCode, 'purchase.responseFloorMs', `a whole number of milliseconds from 0 to ${max}.`, ['purchase.responseFloorMs', -1]],
+    [purchaseCode, 'purchase.contact.lifecycleStage', 'lead, customer or inactive.', ['purchase.contact.lifecycleStage', 'other']],
+    [purchaseCode, 'purchase.attemptLimits.maxPerEmail', `a whole number from 1 to ${max}.`, ['purchase.attemptLimits.maxPerEmail', 0]],
+    [purchaseCode, 'purchase.attemptLimits.retentionMs', 'at least purchase.attemptLimits.windowMs.', ['purchase.attemptLimits.windowMs', 2], ['purchase.attemptLimits.retentionMs', 1]],
+    ...Object.entries({ text: 200, postalCode: 32, email: 160, name: 80, phone: 64 }).flatMap(([key, limit]) => [0, limit + 1].map((value): typeof rules[number] =>
+      [purchaseCode, `purchase.inputLimits.${key}`, `a whole number from 1 to ${limit}.`, [`purchase.inputLimits.${key}`, value]])),
+    [purchaseCode, 'purchase.reservationMinutes', `a whole number from 1 to ${max}.`, ['purchase.reservationMinutes', 0]],
+    [purchaseCode, 'purchase.stock.providerRef', reference, ['purchase.stock.providerRef', ' ']],
+    [purchaseCode, 'purchase.stock.syncRunId', reference, ['purchase.stock.syncRunId', ' ']],
+    [purchaseCode, 'purchase.stock.collectedAt', 'a date that Node.js can read, with or without a time, such as 2030-01-31T12:00:00.000Z.', ['purchase.stock.collectedAt', 'soon']],
+    [purchaseCode, 'purchase.sandbox.dunningTemplateSlug', templateSlug, ['purchase.sandbox.dunningTemplateSlug', 'A']],
+    [purchaseCode, 'purchase.sandbox.recoveryTemplateSlug', templateSlug, ['purchase.sandbox.recoveryTemplateSlug', 'A']],
+    ...[-1, 2147483648].map((value): typeof rules[number] =>
+      [purchaseCode, `purchase.stock.quantities.${sku}`, 'a whole number from 0 to 2147483647.', [`purchase.stock.quantities.${sku}`, value]]),
+    [productCode, 'offer.products[1].slug', 'a slug that no earlier product uses.', second({ slug: products[0]!.slug })],
+    [productCode, 'offer.products[1].sku', '1 to 80 of the characters A-Z, 0-9 and -.', second({ sku: 'bad' })],
+    [productCode, 'offer.products[1].slug', '1 to 80 of the characters a-z, 0-9 and -.', second({ slug: 'BAD' })],
+    [productCode, 'offer.products[1].unitPrice.amountMinor', 'a whole amount in minor units from 1 to 2147483647.', second({ unitPrice: { ...products[0]!.unitPrice, amountMinor: 0 } })],
+    [productCode, 'offer.products[1].unitPrice.amountMinor', 'a whole amount in minor units from 1 to 2147483647.', second({ unitPrice: { ...products[0]!.unitPrice, amountMinor: 2147483648 } })],
+    [productCode, 'offer.products[1].unitPrice.currency', `${store.market.currency}, the value of market.currency.`, second({ unitPrice: { amountMinor: 1, currency: store.market.currency === 'USD' ? 'EUR' : 'USD' } })],
+    [productCode, 'offer.products[1].permittedPurchaseModes', modes, second({ permittedPurchaseModes: [] })],
+    [productCode, `${box}.code`, '1 to 128 of the characters a-z, A-Z, 0-9, ., _, : and -.', cards({ code: 'a b' })],
+    [productCode, 'offer.bundleOffers[1].code', 'a code that no earlier offer or version uses.', cards({}, {})],
+    [productCode, `${box}.contents.groups`, 'a list with at least one entry.', cards({ contents: { ...fixed, groups: [] } })],
+    [productCode, `${box}.contents.groups`, 'entries with a total quantity up to 20, the value of offer.maxUnits.', cards({ contents: { ...fixed, groups: [{ quantity: 21, skus: [sku] }] } })],
+    [productCode, `${box}.permittedPurchaseModes`, modes, cards({ permittedPurchaseModes: ['other'] })],
+    [productCode, `${box}.fixtureTargetMinor`, `a whole amount in minor units from 1 to ${max}, or omitted.`, cards({ fixtureTargetMinor: 0 })],
+    [productCode, `${box}.nativeVersions`, 'a list with at least one version code, or omitted.', cards({ nativeVersions: [] })],
+    [productCode, `${box}.contents`, `an object with groups ${because}`, cards({ contents: [{ sku, quantity: 1 }], nativeVersions: ['v'] })],
+    [productCode, 'offer.purchaseSelectionVersion', `2 ${because}`, ...native, ['offer.purchaseSelectionVersion', undefined]],
+    [productCode, 'features.acquisition', `false ${because}`, ...native, ['features.acquisition', true]],
+    [productCode, 'quote.acquisition.enabled', `false ${because}`, ...native, ['quote.acquisition.enabled', true]],
+    [productCode, 'offer.bundleOffers[1].nativeVersions[0]', 'a code that no earlier offer or version uses.', ...native.slice(1), cards({}, { code: 'other', nativeVersions: ['box'] })],
+  ];
+  for (const [code, path, rule, ...edits] of rules) {
+    const refused = refusal(...edits);
+    assert.deepEqual([refused?.code, refused?.guidance], [code, { path, fix: `${path} must be ${rule}` }]);
+  }
+  // The edges of every rule: the values that it accepts and the values that it refuses, each with that field named.
+  const int32 = 2147483647, text = (length: number) => 'a'.repeat(length);
+  const one = 'offer.products.0', group = 'offer.bundleOffers.0.contents.groups.0', box1 = cards({}), native1 = 'offer.bundleOffers.0.nativeVersions';
+  const edges: [path: string, accepted: unknown[], refused: unknown[], ...edits: [path: string, value: unknown][]][] = [
+    ['inventory.renewalProtection', [], [undefined]],
+    ['inventory.renewalProtection.revision', ['r'], [7, '']],
+    ['inventory.renewalProtection.renewalProtectionDays', [1, 3660], [0, 1.5, 3661]],
+    ['subscriptionCreation.editWindowHours', [1, 720], [0, 1.5, 721]],
+    ['policyAuthority', [undefined, 'repo', 'database'], ['other']],
+    ['demoDiagnostics', [undefined, true, false], ['true', 1, null]],
+    ['market.country', ['US'], [7, 'USA', '1US', 'US1']],
+    ['market.currency', [], [['USD'], 'US', '1USD', 'USD1']],
+    ['market.timezone', ['UTC'], [undefined, ['UTC']]],
+    ['market.locales', [], ['en', [store.market.defaultLocale, store.market.defaultLocale]]],
+    ['legal.revision', ['r', text(64)], [7, '', text(65)]],
+    ['theme.accent', ['#ABCDEF'], ['a#abcdef', '#abcdef0']],
+    ['offer.minUnits', [1, 100], [0, 1.5, 101], ['offer.maxUnits', 100]],
+    ['offer.maxUnits', [1, 100], [1.5, 101]],
+    ...['offer.shippingMinor', 'offer.freeShippingFromMinor'].map((path): typeof edges[number] => [path, [0, int32], [-1, 1.5, int32 + 1]]),
+    ['offer.subscriptionDiscountBps', [0], [1.5]],
+    ['offer.subscriptionRoundingQuantumMinor', [1], [0, 1.5]],
+    ['offer.savedCartDays', [undefined, 0, 365], [-1, 1.5, 366]],
+    ['offer.cadenceDays', [[1, 30], [30, 3660]], [[30, 0], [30, 1.5], [30, 3661]]],
+    ['offer.defaultCadenceDays', [], [0, 1.5], ['offer.cadenceDays', [0, 1.5, 30]]],
+    ...['offer.independentRenewals', 'offer.bundleSales'].map((path): typeof edges[number] => [path, [undefined, true, false], ['yes']]),
+    ['purchase.deliveryAlignment', [undefined, 'auto_align'], ['manual']],
+    ['purchase.responseFloorMs', [0], [-1, 1.5]],
+    ['purchase.contact.acquisitionSource', [text(100)], [' ', text(101)]],
+    ...Object.keys(purchase.attemptLimits).map((key): typeof edges[number] => [`purchase.attemptLimits.${key}`, key === 'retentionMs' ? [purchase.attemptLimits.windowMs] : [1], [0, 1.5]]),
+    ...Object.entries({ text: 200, postalCode: 32, email: 160, name: 80, phone: 64 }).map(([key, limit]): typeof edges[number] =>
+      [`purchase.inputLimits.${key}`, [1, limit], [0, 1.5, limit + 1]]),
+    ['purchase.reservationMinutes', [1], [0, 1.5]],
+    ['purchase.tax.vatRateBps', [0, 10000], [-1, 1.5, 10001]],
+    ['purchase.tax.category', ['a'], ['1a', 'a-']],
+    ['purchase.tax.legalBasis', [text(200)], [' ', text(201)]],
+    ...['purchase.sandbox.dunningTemplateSlug', 'purchase.sandbox.recoveryTemplateSlug'].map((path): typeof edges[number] => [path, ['a-1'], ['Aa', 'aA']]),
+    ['purchase.sandbox.recoveryUrlPath', ['/a'], ['a/a', '/a?']],
+    [`purchase.stock.quantities.${sku}`, [0, int32], [-1, 1.5, int32 + 1]],
+    [`${one}.slug`, [text(80)], ['', text(81), 'Aa', 'aA']],
+    [`${one}.unitPrice.amountMinor`, [int32], [0, 1.5, int32 + 1]],
+    [`${one}.permittedPurchaseModes`, [['one_time'], ['subscription']], [[], ['one_time', 'other']]],
+    ['offer.bundleOffers.0.code', [text(128)], ['', text(129)], box1],
+    [`${group}.quantity`, [1, 20], [0, 1.5], box1],
+    ['offer.bundleOffers.0.permittedPurchaseModes', [['subscription']], [[], ['one_time', 'other']], box1],
+    ['offer.bundleOffers.0.fixtureTargetMinor', [undefined, 1], [0, 1.5], box1],
+    [native1, [[text(120)]], ['v', []], ...native],
+    [`${native1}.0`, ['v'], [['v'], '', text(121)], ...native],
+  ];
+  for (const [path, accepted, refused, ...edits] of edges) {
+    for (const value of accepted) assert.doesNotThrow(() => assertConfig(changed(...structuredClone(edits), [path, value])), `${path} ${JSON.stringify(value)}`);
+    const named = path.replace(/\.(\d+)/gu, '[$1]');
+    for (const value of refused) assert.equal(refusal(...structuredClone(edits), [path, value])?.guidance?.path, named, `${path} ${JSON.stringify(value)}`);
+  }
+  for (const [value, valid] of [['A', true], ['A'.repeat(80), true], ['A'.repeat(81), false], ['aA', false], ['Aa', false]] as const) {
+    assert.equal(refusal([`${one}.sku`, value], ['purchase.stock.quantities', { [value]: 1 }])?.guidance?.path, valid ? undefined : 'offer.products[0].sku');
+  }
 });

@@ -18,14 +18,22 @@ export function isPolish(locale: PlatformLocale): boolean {
 }
 
 export function assertLocaleMarket(market: LocaleMarket): void {
-  if (!Array.isArray(market.locales) || !market.locales.length
-    || new Set(market.locales).size !== market.locales.length) throw starterDiagnostic('starter_locales_invalid');
+  if (!Array.isArray(market.locales) || !market.locales.length || new Set(market.locales).size !== market.locales.length) {
+    throw starterDiagnostic('starter_locales_invalid', undefined, { path: 'market.locales',
+      fix: 'market.locales must be a list with at least one language, each named once.' });
+  }
   for (const locale of market.locales) {
     if (!supportedLocales.some(supported => supported === locale)) {
-      throw starterDiagnostic(`starter_locale_unsupported: ${String(locale)}`);
+      // The refusal catalogue knows only short names.
+      const name = /^[A-Za-z0-9_-]{1,32}$/u.test(String(locale)) ? locale : 'invalid';
+      throw starterDiagnostic(`starter_locale_unsupported: ${name}`, undefined, { path: 'market.locales',
+        fix: `market.locales must have only the languages ${supportedLocales.join(' and ')}.` });
     }
   }
-  if (!market.locales.includes(market.defaultLocale)) throw starterDiagnostic('starter_default_locale_invalid');
+  if (!market.locales.includes(market.defaultLocale)) {
+    throw starterDiagnostic('starter_default_locale_invalid', undefined, { path: 'market.defaultLocale',
+      fix: `market.defaultLocale must be one of the values in market.locales: ${market.locales.join(' or ')}.` });
+  }
 }
 
 export function isConfiguredLocale(value: unknown, market: Pick<LocaleMarket, 'locales'>): value is Locale {
