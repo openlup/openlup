@@ -4,8 +4,25 @@ import { execFileSync } from "node:child_process";
 // The slowest file, test/extract.test.ts, took 319-471 s in passing hosted runs and over 500 s in a
 // timed-out one. test/changed-store.test.ts runs a whole created store's suite and took 63-223 s
 // locally. The bound stops one hung file; install-starter also has its own 20-minute limit
-// and took 17 minutes in a slow passing run.
+// and took 17 minutes in a slow passing run before it was split in parts.
 export const STARTER_SOURCE_TEST_BOUND_MS = 720_000;
+
+// The hosted proof runs these parts on separate runners. `extract` and `stores` are the two slowest source test
+// files alone; `application` is every other source test file and the installed application. No part means all.
+const PART_TESTS = Object.freeze({ extract: "test/extract.test.ts", stores: "test/changed-store.test.ts" });
+export const STARTER_PROOF_PARTS = Object.freeze([...Object.keys(PART_TESTS), "application"]);
+
+/**
+ * @param {string[]} files
+ * @param {string} [part]
+ * @returns {string[]}
+ */
+export function starterPartSourceTests(files, part) {
+  if (part === undefined) return files;
+  if (!STARTER_PROOF_PARTS.includes(part)) throw new Error(`Unknown starter proof part ${part}; use ${STARTER_PROOF_PARTS.join(", ")}`);
+  for (const file of Object.values(PART_TESTS)) if (!files.includes(file)) throw new Error(`Starter proof part ${part} needs ${file}`);
+  return files.filter(file => (Object.entries(PART_TESTS).find(([, test]) => test === file)?.[0] ?? "application") === part);
+}
 
 /**
  * @param {string} starter

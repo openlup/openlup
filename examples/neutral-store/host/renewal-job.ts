@@ -4,7 +4,7 @@ import { createSubscriptionContribution } from '@openlup/platform/composition';
 import { createPostgresPlatformJobRunLedger } from '@openlup/platform/job-ledger';
 import { createNativeSubscriptionBinding, createPostgresSubscriptionCommands } from '@openlup/platform/subscriptions';
 import { assertRenewalConfig, type RenewalConfig } from '../shared/renewal-config.ts';
-import { renewalPolicy, type RenewalPolicy } from '../owned/renewal-policy.ts';
+import type { RenewalPolicy } from '../owned/renewal-policy.ts';
 
 type NativeInput = Parameters<typeof createNativeSubscriptionBinding>[0];
 type Executor = NativeInput['executor'];
@@ -62,7 +62,7 @@ export function createRenewalJob(input: {
           try {
             await input.beforeRun();
             value = await work();
-            await (input.afterRun ?? renewalPolicy)({ db, result: value, createCommands: createPostgresSubscriptionCommands,
+            await (input.afterRun ?? (await import('../owned/renewal-policy.ts')).renewalPolicy)({ db, result: value, createCommands: createPostgresSubscriptionCommands,
               async withTransaction(policyWork) {
                 await db.query('BEGIN');
                 try { const result = await policyWork(db); await db.query('COMMIT'); return result; }

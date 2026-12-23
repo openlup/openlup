@@ -87,6 +87,29 @@ it("keeps missing-shipment protection and cycle-insert refusals for both paid ch
   })));
 });
 
+it("settles both unsent-order holds from the first parcel's arrival, each by its own cadence", async () => {
+  const { order, short, long, first, second } = await activate(await paidGroupOrder(env));
+  for (const [id, due] of [[short, first], [long, second]] as const) expect(await admit(id, due)).toMatchObject({ allowed: false, state: "manual_review" });
+  const delivered = later(second, 3);
+  await arrive(await parcel(order), delivered);
+  const expected = [later(delivered, 28), later(delivered, 56)];
+  expect(await dates(order)).toEqual(expected);
+  expect(await cases(order)).toMatchObject(expected.map(aligned_next_cycle_at => ({ shipment_id: null, state: "aligned", aligned_next_cycle_at })));
+  expect(await admit(short, first)).toMatchObject({ allowed: false, reason: "stale_next_cycle_at" });
+  expect(await admit(short, expected[0]!)).toMatchObject({ allowed: true });
+});
+
+it("lets only the service role release a hold for an order without a parcel, one subscription at a time", async () => {
+  const { order, short, long, first, second } = await activate(await paidGroupOrder(env));
+  for (const [id, due] of [[short, first], [long, second]] as const) await admit(id, due);
+  const [held] = await cases(order);
+  const sql = "SELECT public.subscription_delivery_alignment_resolve_case($1,'operator_confirmed','the order cannot be sent') AS result";
+  await expect(env.actor(randomUUID(), db => db.query(sql, [held.id]))).rejects.toMatchObject({ code: "42501" });
+  expect((await env.runtime.query(sql, [held.id])).rows[0].result).toMatchObject({ state: "released", resolved: true });
+  expect(await admit(short, first)).toMatchObject({ allowed: true, state: "released" });
+  expect(await admit(long, second)).toMatchObject({ allowed: false, state: "manual_review" });
+});
+
 it("reconciles an arrival recorded before activation repair without requiring another webhook", async () => {
   const input = await paidGroupOrder(env);
   const shipment = await parcel(input.orderId);
