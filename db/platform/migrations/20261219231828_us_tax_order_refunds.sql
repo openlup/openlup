@@ -1,6 +1,12 @@
 -- Send refunds of tax-exclusive orders from the operator panel. The refund is
 -- reserved only when the sale is recorded at the tax provider. After the signed
 -- refund event its tax reversal is posted, and it stays listed until it is.
+-- A payout for a return is decided under the same lock that reserves the money.
+
+-- The refund that paid for a received return. Only a reservation, an operator's
+-- confirmation and the backfill below write it. A refused refund counts as none.
+ALTER TABLE public.commerce_return_receipts ADD COLUMN refund_id uuid;
+
 -- Read how the tax of one order follows its refund, and whether it can now.
 -- NULL means that the store sends no refund for this order from the panel.
 CREATE FUNCTION public.payment_order_refund_tax(p_order uuid)
@@ -217,6 +223,240 @@ BEGIN
 END;
 $$;
 
+-- Say what the store can pay for one return now. The panel, both refund commands,
+-- the queue and the buyer's notice all read this answer. Only a stored link closes
+-- a return, never a similar amount. A whole order that is fully refunded is the
+-- one exception, because nothing is left to pay.
+CREATE FUNCTION public.payment_return_refund(p_order uuid, p_return uuid)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  approval public.commerce_return_requests;
+  receipt public.commerce_return_receipts;
+  balance jsonb;
+  own jsonb;
+  split boolean;
+  whole boolean;
+  linked record;
+  matched boolean;
+  candidates jsonb := '[]';
+  answer text;
+  target jsonb;
+BEGIN
+  SELECT * INTO approval FROM public.commerce_return_requests WHERE id=p_return AND order_id=p_order;
+  IF approval.status IS DISTINCT FROM 'approved' OR approval.refund_mode IS NULL OR approval.refund_mode='none' THEN
+    RETURN '{"state":"return_open"}';
+  END IF;
+  SELECT * INTO receipt FROM public.commerce_return_receipts WHERE return_request_id=p_return;
+  IF receipt.return_request_id IS NULL THEN RETURN '{"state":"return_waiting"}'; END IF;
+  balance := public.payment_order_refund_balance(p_order);
+  SELECT r.id,r.status,r.amount_minor INTO linked FROM (
+    SELECT id,status,amount_minor FROM public.payment_order_refund_requests
+    UNION ALL SELECT id,'settled',amount_minor FROM public.payment_simulator_refunds
+  ) r WHERE r.id=receipt.refund_id;
+  -- Units by paid line. A line that was sold at several prices names no price
+  -- for a part of it.
+  SELECT jsonb_object_agg(x.ordinal,x.units),bool_or(x.items>1 AND x.units<x.paid),bool_and(x.units=x.paid)
+    INTO own,split,whole FROM (
+      SELECT coalesce(i.source_line_ordinal,i.line_ordinal) AS ordinal,count(*) AS items,sum(i.quantity) AS paid,
+        coalesce(sum((receipt.quantities->>i.id::text)::int),0) AS units
+      FROM public.commerce_order_items i WHERE i.order_id=p_order GROUP BY 1
+    ) x;
+
+  IF receipt.refund_id IS NOT NULL AND linked.status IS DISTINCT FROM 'refused' THEN
+    answer := CASE WHEN linked.status IN ('pending','unknown') THEN linked.status
+      WHEN linked.status='settled' AND balance->>'status'='confirmed' THEN 'refunded' ELSE 'review' END;
+  ELSIF whole AND approval.refund_mode='full' THEN
+    answer := CASE WHEN balance IS NULL THEN 'payable' WHEN balance->>'status' IS DISTINCT FROM 'confirmed' THEN 'review'
+      WHEN balance->'remainingMinor'='0'::jsonb THEN 'refunded' ELSE 'payable' END;
+    target := '{"kind":"remaining"}';
+  ELSE
+    -- Look at each refund by itself. When it covers more units of a returned line
+    -- than the returns linked to it, only an operator can say what it paid for.
+    WITH refund AS (
+      SELECT r.* FROM (
+        SELECT id,intent_id,status,amount_minor,positions,created_at FROM public.payment_order_refund_requests
+        UNION ALL SELECT id,intent_id,'settled',amount_minor,positions,created_at FROM public.payment_simulator_refunds
+      ) r JOIN public.commerce_settlement_intents i ON i.id=r.intent_id WHERE i.order_id=p_order AND r.status<>'refused'
+    ), spare AS (
+      SELECT r.id,r.status,r.amount_minor,r.created_at,line.units::int AS needed,
+        coalesce((SELECT sum((p->>'quantity')::int) FROM jsonb_array_elements(r.positions) p WHERE p->>'sourceOrdinal'=line.ordinal),0)
+        -coalesce((SELECT sum((h.quantities->>i.id::text)::int) FROM public.commerce_return_receipts h
+          JOIN public.commerce_order_items i ON h.quantities ? i.id::text
+          WHERE h.refund_id=r.id AND i.order_id=p_order AND coalesce(i.source_line_ordinal,i.line_ordinal)::text=line.ordinal),0) AS units
+      FROM refund r CROSS JOIN jsonb_each_text(own) line(ordinal,units) WHERE line.units<>'0'
+    ), found AS (
+      SELECT id,status,amount_minor,created_at,bool_and(units>=needed) AS covers FROM spare GROUP BY 1,2,3,4 HAVING bool_or(units>0)
+    )
+    SELECT count(*)>0,coalesce(jsonb_agg(jsonb_build_object('refundId',id,'amountMinor',amount_minor,'createdAt',created_at)
+      ORDER BY created_at,id) FILTER (WHERE covers AND status='settled'),'[]') INTO matched,candidates FROM found;
+    answer := CASE WHEN matched THEN 'return_refund_found' WHEN split THEN 'return_items' ELSE 'payable' END;
+    SELECT jsonb_build_object('kind','lines','lines',jsonb_agg(jsonb_build_object('sourceOrdinal',key::int,'quantity',value) ORDER BY key::int))
+      INTO target FROM jsonb_each(own) WHERE value<>'0';
+  END IF;
+  RETURN jsonb_strip_nulls(jsonb_build_object('state',answer,'target',CASE WHEN answer='payable' THEN target END,
+    'approvedMinor',CASE WHEN approval.refund_mode='partial' THEN approval.refund_amount_minor END,'refundId',receipt.refund_id,
+    'refundedMinor',CASE WHEN linked.status='settled' THEN linked.amount_minor END,'refunds',candidates));
+END;
+$$;
+
+-- The caller names the return. The documented key of a return names it as well,
+-- so an earlier host and an adopter's own command get the same decision.
+CREATE FUNCTION public.payment_return_refund_named(p_order uuid, p_key text, p_target jsonb)
+RETURNS uuid LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT coalesce((p_target->>'returnRequestId')::uuid,(SELECT r.id FROM public.commerce_return_requests r
+    WHERE r.order_id=p_order AND r.id::text=substring(lower(p_key) from '^return:([0-9a-f-]{36})(?::[0-9]+)?$')))
+$$;
+
+-- Decide a new payout. The caller holds the order lock, so this statement reads
+-- every earlier decision. It returns the refused refund that the new one replaces.
+CREATE FUNCTION public.payment_return_refund_claim(p_order uuid, p_return uuid, p_target jsonb, p_amount bigint)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  decision jsonb;
+BEGIN
+  decision := public.payment_return_refund(p_order,p_return);
+  IF decision->>'state'<>'payable' THEN
+    RAISE EXCEPTION 'payment_refund_return_%',regexp_replace(decision->>'state','^return_','') USING ERRCODE='22023';
+  ELSIF decision->'target' IS DISTINCT FROM p_target THEN
+    RAISE EXCEPTION 'payment_refund_return_items' USING ERRCODE='22023';
+  ELSIF (decision->>'approvedMinor')::bigint<>p_amount THEN
+    RAISE EXCEPTION 'payment_refund_return_amount' USING ERRCODE='22023';
+  END IF;
+  RETURN (decision->>'refundId')::uuid;
+END;
+$$;
+
+CREATE FUNCTION public.payment_return_refund_store(p_return uuid, p_before uuid, p_refund uuid)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  -- Another level would decide on rows from before the order lock.
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'payment_return_refund_requires_read_committed';
+  END IF;
+  UPDATE public.commerce_return_receipts SET refund_id=p_refund
+    WHERE return_request_id=p_return AND refund_id IS NOT DISTINCT FROM p_before;
+  IF NOT FOUND THEN RAISE EXCEPTION 'payment_refund_return_changed' USING ERRCODE='22023'; END IF;
+END;
+$$;
+
+-- An operator confirms that a settled refund paid for this return. No money moves.
+CREATE FUNCTION public.payment_return_refund_link(p_return uuid, p_refund uuid)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  parent uuid;
+  decision jsonb;
+  replay boolean;
+BEGIN
+  SELECT o.id INTO parent FROM public.commerce_return_requests r JOIN public.commerce_orders o ON o.id=r.order_id
+    WHERE r.id=p_return FOR UPDATE OF o;
+  decision := public.payment_return_refund(parent,p_return);
+  replay := decision ? 'refundedMinor' AND decision->>'refundId'=p_refund::text;
+  IF NOT replay THEN
+    IF decision->>'state'<>'return_refund_found' THEN
+      RAISE EXCEPTION 'payment_refund_return_%',regexp_replace(decision->>'state','^return_','') USING ERRCODE='22023';
+    ELSIF NOT EXISTS (SELECT FROM jsonb_array_elements(decision->'refunds') f WHERE f->>'refundId'=p_refund::text) THEN
+      RAISE EXCEPTION 'payment_refund_return_not_covered' USING ERRCODE='22023';
+    END IF;
+    PERFORM public.payment_return_refund_store(p_return,(decision->>'refundId')::uuid,p_refund);
+    decision := public.payment_return_refund(parent,p_return);
+  END IF;
+  RETURN jsonb_build_object('orderId',parent,'refundId',p_refund,'amountMinor',decision->'refundedMinor',
+    'approvedMinor',decision->'approvedMinor','replayed',replay);
+END;
+$$;
+
+-- A simulated refund follows the same decision. The rest of this function is unchanged.
+CREATE OR REPLACE FUNCTION public.payment_simulator_refund_request(
+  p_order uuid, p_key text, p_target jsonb, p_refunded_minor bigint, p_amount_minor bigint
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  purchase public.commerce_orders;
+  intent public.commerce_settlement_intents;
+  receipt public.payment_simulator_refunds;
+  held record;
+  parts jsonb;
+  returned bigint;
+  amount bigint;
+  at_time timestamptz;
+  replay boolean := true;
+  return_ref uuid;
+  replaced uuid;
+BEGIN
+  IF nullif(btrim(p_key),'') IS NULL OR length(p_key) NOT BETWEEN 8 AND 256 THEN
+    RAISE EXCEPTION 'payment_refund_invalid_request' USING ERRCODE='22023';
+  END IF;
+  SELECT * INTO purchase FROM public.commerce_orders WHERE id=p_order FOR UPDATE;
+  SELECT * INTO intent FROM public.commerce_settlement_intents WHERE order_id=p_order AND status='settled' FOR UPDATE;
+  IF jsonb_typeof(p_target)='object' THEN
+    return_ref := public.payment_return_refund_named(p_order,p_key,p_target);
+    p_target := p_target-'returnRequestId';
+  END IF;
+  SELECT * INTO receipt FROM public.payment_simulator_refunds WHERE intent_id=intent.id AND idempotency_key=p_key;
+  IF receipt.id IS NOT NULL THEN
+    IF receipt.target IS DISTINCT FROM p_target THEN
+      RAISE EXCEPTION 'payment_refund_idempotency_conflict' USING ERRCODE='23505';
+    ELSIF return_ref IS NOT NULL AND NOT EXISTS (SELECT FROM public.commerce_return_receipts h
+      WHERE h.return_request_id=return_ref AND h.refund_id=receipt.id) THEN
+      RAISE EXCEPTION 'payment_refund_return_refund_found' USING ERRCODE='22023';
+    END IF;
+  ELSE
+    replay := false;
+    IF intent.id IS NULL OR intent.channel_key<>'sandbox'
+      OR (intent.amount_minor,intent.currency_code) IS DISTINCT FROM (purchase.total_amount_minor,purchase.currency_code)
+      OR EXISTS (SELECT FROM public.payment_provider_states s WHERE s.id=intent.id)
+      OR NOT EXISTS (SELECT FROM public.payment_simulator_attempts a JOIN public.payment_simulator_observations e
+        ON e.id=a.last_observation_id AND e.attempt_id=a.id WHERE a.settlement_intent_id=intent.id
+          AND a.is_active AND a.state='captured' AND e.outcome='captured') THEN
+      RAISE EXCEPTION 'payment_refund_capture_unproven' USING ERRCODE='22023';
+    END IF;
+    -- A purchase group that waits for activation or has its own refund keeps
+    -- its own owner.
+    IF purchase.status NOT IN ('paid','fulfillment_pending','fulfilled') OR purchase.renewal_operation_id IS NOT NULL
+      OR EXISTS (SELECT FROM public.subscription_purchase_groups g WHERE g.order_id=p_order
+        AND (g.status<>'active' OR g.sandbox_refund IS NOT NULL)) THEN
+      RAISE EXCEPTION 'payment_refund_reconciliation_required' USING ERRCODE='22023';
+    END IF;
+    SELECT coalesce(sum(r.amount_minor),0) INTO returned FROM public.payment_simulator_refunds r WHERE r.intent_id=intent.id;
+    parts := public.payment_order_refund_positions(p_order,p_target);
+    SELECT sum((p->>'amountMinor')::bigint) INTO amount FROM jsonb_array_elements(parts) p;
+    IF coalesce(amount,0)<=0 OR returned+amount>intent.amount_minor
+      OR (p_target->>'kind'='remaining' AND returned+amount<>intent.amount_minor) THEN
+      RAISE EXCEPTION 'payment_refund_balance_exceeded' USING ERRCODE='22023';
+    END IF;
+    -- The operator confirmed this amount on top of this earlier total.
+    IF (returned,amount) IS DISTINCT FROM (p_refunded_minor,p_amount_minor) THEN
+      RAISE EXCEPTION 'payment_refund_amount_changed' USING ERRCODE='22023';
+    END IF;
+    IF return_ref IS NOT NULL THEN
+      replaced := public.payment_return_refund_claim(p_order,return_ref,p_target,amount);
+    END IF;
+    INSERT INTO public.payment_simulator_refunds(intent_id,idempotency_key,target,from_minor,amount_minor,positions)
+      VALUES(intent.id,p_key,p_target,returned,amount,parts) RETURNING * INTO receipt;
+    IF return_ref IS NOT NULL THEN PERFORM public.payment_return_refund_store(return_ref,replaced,receipt.id); END IF;
+    IF returned+amount=intent.amount_minor THEN
+      at_time := receipt.created_at;
+      UPDATE public.commerce_orders SET status='refunded',refunded_at=at_time,updated_at=at_time WHERE id=p_order;
+      -- As for a provider refund: goods that have not left are free again.
+      FOR held IN SELECT id FROM public.fulfillment_inventory_reservations
+        WHERE purchase_order_id=p_order AND status IN ('held','committed') ORDER BY id FOR UPDATE LOOP
+        PERFORM public.fulfillment_release_purchase_reservation('payment-refund:'||held.id,held.id,
+          CASE WHEN purchase.subscription_cycle_id IS NULL THEN 'one_time_order_refunded' ELSE 'subscription_activation_refunded' END,
+          '{}'::jsonb,at_time);
+      END LOOP;
+    END IF;
+  END IF;
+  RETURN jsonb_build_object('id',receipt.id,'status','settled','amountMinor',receipt.amount_minor,
+    'fromMinor',receipt.from_minor,'currency',intent.currency_code,'positions',receipt.positions,'replayed',replay);
+END;
+$$;
+
+-- Whether the tax calculation of an order decided that its sale is not reported.
+CREATE FUNCTION public.tax_calculation_order_exempt(p_order uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT EXISTS (SELECT FROM public.commerce_orders o JOIN public.tax_calculations t ON t.calculation_id=o.tax_calculation_id
+    WHERE o.id=p_order AND public.tax_calculation_terminal_v1(t)->>'disposition'='skip')
+$$;
+
 CREATE OR REPLACE FUNCTION public.payment_order_refund(
   p_order_id uuid, p_key text, p_provider text, p_action text, p_target jsonb,
   p_event text, p_ref text, p_currencies text[]
@@ -239,10 +479,12 @@ DECLARE
   dispatch boolean := false;
   replay boolean := false;
   taxed boolean := p_action='reserve-taxed';
+  return_ref uuid;
+  replaced uuid;
 BEGIN
   IF taxed THEN p_action := 'reserve'; END IF;
   SELECT * INTO intent FROM public.commerce_settlement_intents WHERE order_id=p_order_id;
-  IF intent.id IS NULL OR p_action IS NULL OR p_action NOT IN ('reserve','accept','refuse','absent','reconcile','external')
+  IF intent.id IS NULL OR p_action IS NULL OR p_action NOT IN ('reserve','accept','refuse','fail','absent','reconcile','external')
     OR nullif(btrim(p_key),'') IS NULL OR length(p_key) NOT BETWEEN 8 AND 256 THEN
     RAISE EXCEPTION 'payment_refund_invalid_request' USING ERRCODE='22023';
   END IF;
@@ -267,9 +509,18 @@ BEGIN
       AND d.payload->'providerAccountRef'=purchase.metadata#>'{quoteSnapshot,quote,context,paymentScope,accountRef}') THEN
     RAISE EXCEPTION 'payment_refund_capture_unproven' USING ERRCODE='22023';
   END IF;
+  IF p_action='reserve' AND jsonb_typeof(p_target)='object' THEN
+    return_ref := public.payment_return_refund_named(p_order_id,p_key,p_target);
+    p_target := p_target-'returnRequestId';
+  END IF;
   SELECT * INTO request FROM public.payment_order_refund_requests WHERE intent_id=intent.id AND idempotency_key=p_key;
   IF request.id IS NOT NULL AND p_action IN ('reserve','external') AND request.target IS DISTINCT FROM p_target THEN
     RAISE EXCEPTION 'payment_refund_idempotency_conflict' USING ERRCODE='23505';
+  END IF;
+  -- A refund that an earlier version sent for this return waits for the operator.
+  IF return_ref IS NOT NULL AND request.id IS NOT NULL AND request.status<>'refused' AND NOT EXISTS (
+    SELECT FROM public.commerce_return_receipts h WHERE h.return_request_id=return_ref AND h.refund_id=request.id) THEN
+    RAISE EXCEPTION 'payment_refund_return_refund_found' USING ERRCODE='22023';
   END IF;
   IF p_action IN ('external','reconcile') THEN
     SELECT r.* INTO event FROM public.payment_refund_evidence r
@@ -321,6 +572,20 @@ BEGIN
     IF request.status='unknown' THEN
       UPDATE public.payment_order_refund_requests SET status=CASE WHEN p_action='accept' THEN 'pending' ELSE 'refused' END,
         provider_ref=p_ref WHERE id=request.id RETURNING * INTO request;
+    END IF;
+  ELSIF p_action='fail' THEN
+    -- The provider accepted this refund and now reports that it failed. A signed
+    -- refund event that waits, or that no settled refund explains, keeps the hold.
+    IF request.id IS NULL OR nullif(btrim(p_ref),'') IS NULL THEN
+      RAISE EXCEPTION 'payment_refund_invalid_response' USING ERRCODE='22023';
+    END IF;
+    IF request.status='pending' AND request.provider_ref=p_ref
+      AND NOT EXISTS (SELECT FROM public.payment_provider_attempt_evidence e WHERE e.settlement_intent_id=intent.id
+        AND e.event_type='payment.refunded' AND e.signature_verified AND e.processing_status NOT IN ('processed','ignored'))
+      AND coalesce((public.payment_refund_readback(intent.id)->>'refundCents')::bigint,0)<=(SELECT coalesce(sum(r.amount_minor),0)
+        FROM public.payment_order_refund_requests r WHERE r.intent_id=intent.id AND r.status='settled') THEN
+      UPDATE public.payment_order_refund_requests SET status='refused',provider_ref='failed:'||p_ref
+        WHERE id=request.id RETURNING * INTO request;
     END IF;
   ELSIF p_action='absent' THEN
     -- A lookup that finds nothing can precede a dispatch that is still under
@@ -398,10 +663,14 @@ BEGIN
     IF p_action='external' AND (request.amount_minor<>increase OR recorded+increase>observed) THEN
       RAISE EXCEPTION 'payment_refund_evidence_mismatch' USING ERRCODE='22023';
     END IF;
+    IF return_ref IS NOT NULL THEN
+      replaced := public.payment_return_refund_claim(p_order_id,return_ref,p_target,request.amount_minor);
+    END IF;
     INSERT INTO public.payment_order_refund_requests(intent_id,idempotency_key,target,status,from_minor,amount_minor,positions,evidence_id,provider_ref)
       VALUES(intent.id,p_key,p_target,CASE WHEN dispatch THEN 'unknown' ELSE 'settled' END,recorded,request.amount_minor,parts,event.id,
         CASE WHEN event.observation_kind='event-delta' THEN operation END)
       RETURNING * INTO request;
+    IF return_ref IS NOT NULL THEN PERFORM public.payment_return_refund_store(return_ref,replaced,request.id); END IF;
   END IF;
   -- Verified event deltas are classified individually. When allocation of the
   -- last delta exactly exhausts capture, close through the existing aggregate
@@ -524,21 +793,69 @@ BEGIN
 END;
 $$;
 
+-- Link the pairs that the previous release already showed as settled: one received
+-- return with a partial approval and one settled refund of the same units and amount.
+-- An operator confirms every other earlier refund.
+UPDATE public.commerce_return_receipts h SET refund_id=pair.refund_id FROM (
+  SELECT r.id AS return_id,count(*) OVER (PARTITION BY r.order_id,r.refund_amount_minor,line.units) AS returns,
+    (SELECT CASE WHEN count(*)=1 THEN (array_agg(f.id))[1] END FROM (
+      SELECT id,intent_id,amount_minor,positions FROM public.payment_order_refund_requests WHERE status='settled'
+      UNION ALL SELECT id,intent_id,amount_minor,positions FROM public.payment_simulator_refunds
+    ) f JOIN public.commerce_settlement_intents i ON i.id=f.intent_id
+      WHERE i.order_id=r.order_id AND i.currency_code=o.currency_code AND f.amount_minor=r.refund_amount_minor
+        AND line.units=(SELECT jsonb_object_agg(p->>'sourceOrdinal',p->'quantity') FROM jsonb_array_elements(f.positions) p)) AS refund_id
+  FROM public.commerce_return_requests r JOIN public.commerce_orders o ON o.id=r.order_id
+  JOIN public.commerce_return_receipts got ON got.return_request_id=r.id
+  CROSS JOIN LATERAL (SELECT CASE WHEN bool_and(x.items=1 OR x.units=x.paid) THEN jsonb_object_agg(x.ordinal,x.units) END AS units FROM (
+    SELECT coalesce(i.source_line_ordinal,i.line_ordinal) AS ordinal,count(*) AS items,sum(i.quantity) AS paid,
+      sum((got.quantities->>i.id::text)::int) AS units
+    FROM public.commerce_order_items i WHERE i.order_id=r.order_id GROUP BY 1 HAVING count(got.quantities->i.id::text)>0) x) line
+  WHERE r.status='approved' AND r.refund_mode='partial'
+) pair WHERE h.return_request_id=pair.return_id AND pair.returns=1 AND pair.refund_id IS NOT NULL
+  AND public.payment_order_refund_balance((SELECT order_id FROM public.commerce_return_requests WHERE id=pair.return_id))->>'status'='confirmed';
+
 REVOKE ALL ON FUNCTION public.payment_order_refund_tax(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.payment_order_refund_corrections(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.payment_return_refund(uuid,uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.payment_return_refund_named(uuid,text,jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.payment_return_refund_claim(uuid,uuid,jsonb,bigint) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.payment_return_refund_store(uuid,uuid,uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.payment_return_refund_link(uuid,uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.tax_calculation_order_exempt(uuid) FROM PUBLIC;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN
   EXECUTE 'REVOKE ALL ON FUNCTION public.payment_order_refund_tax(uuid),
-    public.payment_order_refund_corrections(uuid) FROM anon';
+    public.payment_order_refund_corrections(uuid),
+    public.payment_return_refund(uuid,uuid),
+    public.payment_return_refund_named(uuid,text,jsonb),
+    public.payment_return_refund_claim(uuid,uuid,jsonb,bigint),
+    public.payment_return_refund_store(uuid,uuid,uuid),
+    public.payment_return_refund_link(uuid,uuid),
+    public.tax_calculation_order_exempt(uuid) FROM anon';
 END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN
   EXECUTE 'REVOKE ALL ON FUNCTION public.payment_order_refund_tax(uuid),
-    public.payment_order_refund_corrections(uuid) FROM authenticated';
+    public.payment_order_refund_corrections(uuid),
+    public.payment_return_refund(uuid,uuid),
+    public.payment_return_refund_named(uuid,text,jsonb),
+    public.payment_return_refund_claim(uuid,uuid,jsonb,bigint),
+    public.payment_return_refund_store(uuid,uuid,uuid),
+    public.payment_return_refund_link(uuid,uuid),
+    public.tax_calculation_order_exempt(uuid) FROM authenticated';
 END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN
   EXECUTE 'REVOKE ALL ON FUNCTION public.payment_order_refund_tax(uuid),
-    public.payment_order_refund_corrections(uuid) FROM service_role';
+    public.payment_order_refund_corrections(uuid),
+    public.payment_return_refund(uuid,uuid),
+    public.payment_return_refund_named(uuid,text,jsonb),
+    public.payment_return_refund_claim(uuid,uuid,jsonb,bigint),
+    public.payment_return_refund_store(uuid,uuid,uuid),
+    public.payment_return_refund_link(uuid,uuid),
+    public.tax_calculation_order_exempt(uuid) FROM service_role';
 END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN
   EXECUTE 'GRANT EXECUTE ON FUNCTION public.payment_order_refund_tax(uuid),
-    public.payment_order_refund_corrections(uuid) TO service_role';
+    public.payment_order_refund_corrections(uuid),
+    public.payment_return_refund(uuid,uuid),
+    public.payment_return_refund_link(uuid,uuid),
+    public.tax_calculation_order_exempt(uuid) TO service_role';
 END IF; END; $$;

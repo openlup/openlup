@@ -2994,6 +2994,60 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await row.getByRole('link', { name: returnId }).click();
   await expect(page).toHaveURL(origin + '/admin?return=' + returnId + '#returns');
   await expect(row).toBeInViewport();
+  // Another refund may have paid this return. The operator names it, sees both amounts, and no money is sent.
+  const other = randomUUID(), paidBy = randomUUID(), links: unknown[] = [];
+  let answer: 'refused' | 'lost' | 'recorded' = 'refused';
+  const change = (operation: string, value: () => Record<string, unknown>) => page.route('**/api/actions/' + operation, async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    Object.assign(json.value, value());
+    await route.fulfill({ response, json });
+  });
+  const createdAt = new Date().toISOString();
+  await change('operator.returnInspect', () => ({ status: 'approved', receivedAt: createdAt }));
+  await change('operator.refundPreview', () => links.length ? { blocked: 'refunded', offer: null, approvedMinor: 500 }
+    : { blocked: 'return_refund_found', offer: null, approvedMinor: 500,
+      found: [{ refundId: other, amountMinor: 1500, createdAt }, { refundId: paidBy, amountMinor: 1000, createdAt }] });
+  await page.route('**/api/actions/operator.returnLinkRefund', async route => {
+    if (answer === 'refused') return route.fulfill({ json: { ok: false, code: 'order_refund_return_changed' } });
+    if (answer === 'lost') return route.abort('connectionreset');
+    links.push(route.request().postDataJSON());
+    await route.fulfill({ json: { ok: true, value: { returnRequestId: returnId, refundId: paidBy, amountMinor: 1000, approvedMinor: 500 } } });
+  });
+  await returns.getByRole('button', { name: 'Refresh' }).click();
+  await row.getByRole('button', { name: 'Refund', exact: true }).click();
+  const payout = row.getByTestId('refund-form'), record = payout.getByRole('button', { name: 'Record this refund' });
+  await expect(payout).toHaveAttribute('data-refund-blocked', 'return_refund_found');
+  await expect(payout).toContainText('Nothing was sent');
+  const choices = payout.getByRole('radio'), agree = payout.getByRole('checkbox');
+  await expect(choices).toHaveCount(2);
+  await expect(agree).toHaveCount(0);
+  await expect(record).toBeDisabled();
+  await choices.last().check();
+  await expect(payout).toContainText(/the refund of .*10[.,]00.* paid for this return, although .*5[.,]00.* was approved/u);
+  await agree.check();
+  // Another choice needs its own confirmation.
+  await choices.first().check();
+  await expect(agree).not.toBeChecked();
+  await expect(record).toBeDisabled();
+  // A refusal recorded nothing. A lost reply says only that the state below decides.
+  for (const [reply, message] of [['refused', 'Nothing was recorded'], ['lost', 'The store did not confirm the result']] as const) {
+    answer = reply;
+    await choices.last().check();
+    await agree.check();
+    await record.click();
+    await expect(payout.getByTestId('refund-status')).toContainText(message);
+    await expect(payout).toHaveAttribute('data-refund-blocked', 'return_refund_found');
+    await expect(agree).toHaveCount(0);
+  }
+  answer = 'recorded';
+  await choices.last().check();
+  await agree.check();
+  await record.click();
+  await expect(payout).toHaveAttribute('data-refund-blocked', 'refunded');
+  await expect(record).toHaveCount(0);
+  expect(links).toMatchObject([{ returnRef: returnId, refundRef: paidBy, confirmed: true }]);
+  for (const operation of ['returnInspect', 'refundPreview', 'returnLinkRefund']) await page.unroute('**/api/actions/operator.' + operation);
   await stubFirst(page, '**/api/actions/operator.returnInspect', async route => {
     const response = await route.fetch();
     const json = await response.json();

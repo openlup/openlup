@@ -837,7 +837,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     return success({ orderId: String(payload.orderRef), currency: fxCurrency, paidMinor: fxUnitMinor, refundedMinor: fxRefundedMinor,
       lines: [{ sourceOrdinal: 1, sku: null, title: 'Sample item', paidQuantity: 1, refundableQuantity: left ? 1 : 0 }],
       blocked: left ? null : 'refunded', offer: left ? { target, amountMinor: left, refundedMinor: fxRefundedMinor } : null,
-      simulated: true, wholeOnly: false, subscription: false });
+      simulated: true, wholeOnly: false, subscription: false, approvedMinor: null, found: [] });
   };
   actions['operator.refundOrder'] = async payload => {
     if (payload.refundedMinor !== fxRefundedMinor) return refused('order_refund_amount_changed');
@@ -845,6 +845,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     return success({ orderId: String(payload.orderRef), status: 'settled', amountMinor: Number(payload.amountMinor), currency: fxCurrency });
   };
   actions['operator.refundCheck'] = async payload => success({ orderId: String(payload.orderRef), status: null, tax: null });
+  actions['operator.returnLinkRefund'] = async () => refused('order_refund_return_open');
   actions['operator.returnIssueRefund'] = async payload => { fxReturnStatus = 'refund_recorded'; return success({ returnRequestId: String(payload.returnRef), status: 'refund_recorded', refundedAmountMinor: Number(payload.amountMinor ?? fxUnitMinor) }); };
 
   actions['operator.commsHistory'] = async () => success({ items: [] });

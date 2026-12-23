@@ -58,9 +58,12 @@ function nextSteps(blocked: Block, pl: boolean): readonly string[] {
     review: ['Zapisy płatności i zwrotów tego zamówienia nie zgadzają się.', 'Porównaj je z panelem dostawcy płatności. Nie wysyłaj zwrotu, dopóki ich nie wyjaśnisz.'],
     return_open: ['Ten zwrot towaru nie jest zatwierdzony do wypłaty.', 'Zatwierdź go z pełną refundacją.'],
     return_waiting: ['Towar jeszcze nie dotarł.', 'Potwierdź odbiór pozycji, a potem zwróć pieniądze.'],
-    return_items: ['Jedna z tych pozycji ma kilka cen, więc sama ilość nie wskazuje kwoty.', 'Otwórz zamówienie i zwróć pozycje tam.'],
+    return_items: ['Jedna z tych pozycji ma kilka cen, więc sama ilość nie wskazuje kwoty.', 'Otwórz zamówienie i zwróć pozycje tam. Potem wróć tutaj i wskaż ten zwrot.'],
     return_amount: ['Zatwierdzona kwota różni się od zapłaconej ceny zwróconych sztuk. Sklep zwraca całe sztuki po zapłaconej cenie.',
-      'Zwróć inną kwotę w panelu dostawcy płatności albo otwórz zamówienie i zwróć pozycje po cenie zapłaconej.'],
+      'Zwróć inną kwotę w panelu dostawcy płatności albo otwórz zamówienie i zwróć pozycje po cenie zapłaconej. Potem wróć tutaj i wskaż ten zwrot.'],
+    return_refund_found: ['Zwrot z tego zamówienia obejmuje już takie sztuki. Sklep nie wie, czy zapłacił za ten zwrot towaru. Nic nie wysłano.',
+      '1. Jeśli zapłacił, wskaż go poniżej. Sklep zapisze to i nie wyśle pieniędzy.',
+      '2. Jeśli nie, na przykład był to gest dobrej woli, otwórz zamówienie i zwróć przyjęte sztuki. Potem wróć tutaj i wskaż ten nowy zwrot.'],
   } : {
     pending: ['The refund was sent. It waits for the payment provider’s signed confirmation.', 'Choose “Check the outcome”. Do not send a second refund.'],
     unknown: ['The provider did not answer, so the outcome is unknown.', 'Choose “Check the outcome”. The store looks for this refund at the provider and sends no second one.',
@@ -100,9 +103,12 @@ function nextSteps(blocked: Block, pl: boolean): readonly string[] {
     review: ['The payment and refund records of this order do not match.', 'Compare them with the payment provider’s dashboard. Do not send a refund until they are explained.'],
     return_open: ['This return is not approved for a refund.', 'Approve it for a full refund.'],
     return_waiting: ['The goods have not arrived.', 'Confirm receipt of the items, then refund.'],
-    return_items: ['One of these items was sold at more than one price, so its quantity alone does not give the amount.', 'Open the order and refund the items there.'],
+    return_items: ['One of these items was sold at more than one price, so its quantity alone does not give the amount.', 'Open the order and refund the items there. Then come back and choose that refund here.'],
     return_amount: ['The approved amount differs from the price paid for the returned units. The store refunds whole units at the price paid.',
-      'Refund a different amount in the payment provider’s dashboard, or open the order and refund the items at the price paid.'],
+      'Refund a different amount in the payment provider’s dashboard, or open the order and refund the items at the price paid. Then come back and choose that refund here.'],
+    return_refund_found: ['A refund of this order already covers units like these. The store cannot tell whether it paid for this return. Nothing was sent.',
+      '1. If it did, choose it below. The store records this and sends no money.',
+      '2. If it did not, for example because it was a goodwill refund, open the order and refund the received units. Then come back and choose that new refund here.'],
   };
   return steps[blocked];
 }
@@ -122,6 +128,7 @@ export function RefundForm({ orderId, returnId, locale, disabled = false, onDone
   const [units, setUnits] = useState<Record<number, number>>({});
   const [reason, setReason] = useState('');
   const [confirmed, setConfirmed] = useState(false);
+  const [chosen, setChosen] = useState('');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   // The key belongs to the confirmed refund. A second click or a lost reply repeats that refund.
@@ -134,6 +141,7 @@ export function RefundForm({ orderId, returnId, locale, disabled = false, onDone
   const load = useCallback(async (target?: Target) => {
     const turn = ++read.current;
     setConfirmed(false);
+    setChosen('');
     setPreview(current => current && { ...current, offer: null });
     const result = await callAdminOp('operator.refundPreview', { orderRef: orderId, ...(returnId ? { returnRef: returnId } : {}),
       ...(target ? { target } : {}), locale });
@@ -214,13 +222,40 @@ export function RefundForm({ orderId, returnId, locale, disabled = false, onDone
     if (mounted.current) await load();
   }
 
+  async function link(event: FormEvent) {
+    event.preventDefault();
+    if (busy || disabled || !returnId || !chosen || !confirmed) return;
+    setBusy(true);
+    const result = await callAdminOp('operator.returnLinkRefund', { returnRef: returnId, refundRef: chosen, confirmed: true, locale });
+    if (!mounted.current) return;
+    setBusy(false);
+    if (!result.ok && result.code === 'operator_required') onUnauthorized?.();
+    setStatus(result.ok ? (pl ? 'Zapisano, że ten zwrot pieniędzy zapłacił za zwrot towaru. Nie wysłano pieniędzy.' : 'Recorded that this refund paid the return. No money was sent.')
+      : uncertainAction(result) ? (pl ? 'Sklep nie potwierdził wyniku. Stan poniżej pokazuje, czy powiązanie jest zapisane. Nie wysłano pieniędzy.' : 'The store did not confirm the result. The state below shows whether this refund is recorded. No money was sent.')
+      : pl ? 'Nic nie zapisano. Sprawdź stan poniżej.' : 'Nothing was recorded. Check the state below.');
+    // Reloading the list closes this form, so a message about a missing result would be lost.
+    if (result.ok) await onDone();
+    if (mounted.current) await load();
+  }
+
   const title = h('h4', null, pl ? 'Zwrot pieniędzy' : 'Refund');
   const answer = status && h('p', { role: 'status', 'data-testid': 'refund-status' }, status);
   if (!preview) return h('section', { 'data-testid': 'refund-form' }, title, answer);
+  const found = preview.found.find(refund => refund.refundId === chosen);
   if (preview.blocked && !unanswered) return h('section', { 'data-testid': 'refund-form', 'data-refund-blocked': preview.blocked }, title, answer,
     nextSteps(preview.blocked, pl).map((step, index) => h('p', { key: index }, step)),
     ['pending', 'unknown', 'tax_sale', 'tax_correction'].includes(preview.blocked) && h('button', { type: 'button', disabled: busy || disabled, onClick: () => void check() },
-      pl ? 'Sprawdź wynik' : 'Check the outcome'));
+      pl ? 'Sprawdź wynik' : 'Check the outcome'),
+    returnId && preview.found.length > 0 && h('form', { onSubmit: link, 'data-testid': 'return-link-form' },
+      h('fieldset', { disabled: busy || disabled }, h('legend', null, pl ? 'Który zwrot pieniędzy zapłacił za ten zwrot towaru?' : 'Which refund paid for this return?'),
+        preview.found.map(({ refundId, amountMinor, createdAt }) => h('label', { key: refundId }, h('input', { type: 'radio', name: 'return-refund-' + returnId,
+          value: refundId, checked: chosen === refundId, onChange: () => { setChosen(refundId); setConfirmed(false); } }),
+        ` ${money(amountMinor)} · `, h('time', { dateTime: createdAt }, new Date(createdAt).toLocaleString(locale)))),
+        found && h('label', null, h('input', { type: 'checkbox', required: true, checked: confirmed, onChange: event => setConfirmed(event.currentTarget.checked) }), ' ',
+          pl ? `Potwierdzam, że zwrot ${money(found.amountMinor)} zapłacił za ten zwrot towaru` : `I confirm that the refund of ${money(found.amountMinor)} paid for this return`,
+          preview.approvedMinor !== null && preview.approvedMinor !== found.amountMinor
+            && (pl ? `, choć zatwierdzono ${money(preview.approvedMinor)}` : `, although ${money(preview.approvedMinor)} was approved`))),
+      h('button', { type: 'submit', disabled: busy || disabled || !found || !confirmed }, pl ? 'Zapisz powiązanie' : 'Record this refund')));
   const { offer } = preview;
   return h('form', { onSubmit: submit, 'data-testid': 'refund-form' }, title,
     h('p', null, pl ? 'Zapłacono ' : 'Paid ', money(preview.paidMinor), ' · ', pl ? 'Zwrócono ' : 'Refunded ', money(preview.refundedMinor)),

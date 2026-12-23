@@ -20,7 +20,8 @@ export const referenceSignatureHeader = `${referenceCardProvider}-signature`;
 export { createStripeWebhookVerifyPort, stripePaymentCapabilities };
 
 type Options = { scopedCard?: boolean; paidShipping?: boolean; repeatedSku?: boolean; quantity?: number;
-  /** One-time items without a purchase selection. */ plain?: boolean };
+  /** One-time items without a purchase selection. */ plain?: boolean;
+  /** The seller acknowledged that it is not registered here, so its sale is not reported. */ unregistered?: boolean };
 
 export async function usMixedQuote(env: UsMixedInstallation, options: Options = {}) {
   const { owner, runtime, lane } = env;
@@ -55,7 +56,8 @@ export async function usMixedQuote(env: UsMixedInstallation, options: Options = 
   const rule = { jurisdiction: cell.jurisdiction, taxKind: cell.taxKind, effective };
   const coverage = await applyTaxCoverageRevision(owner, { expectedHead: null, document: {
     installationRef, accountRef, actorRef: "operator-a", coverage: { schemaVersion: 1, accountRef, revision: "revision-a",
-      declarations: [{ ...rule, status: "registered", actorRef: "operator-a", recordedAt: effective.from }] },
+      declarations: [{ ...rule, actorRef: "operator-a", recordedAt: effective.from,
+        ...(options.unregistered ? { status: "not_registered_acknowledged" as const, acknowledgementRef: "ack-a" } : { status: "registered" as const }) }] },
   } });
   if (!("coverageDigest" in coverage)) throw new Error("Missing test tax coverage");
   const providerKey = options.scopedCard ? referenceCardProvider : "card_gateway";
@@ -94,7 +96,7 @@ export async function usMixedQuote(env: UsMixedInstallation, options: Options = 
     exclusive: { scope, recovery: null, isDefinitive: () => true, readCoverage: async () => coverage,
       adapter: localRateTable({ scope, market, currency, rounding: "half_up_largest_remainder",
         calculationLifetimeMs: 300000, validityWindowMs: 2000, now: () => new Date().toISOString(),
-        registrations: [{ ...rule, state: "active", evidenceRef: "registration" }],
+        registrations: [{ ...rule, state: options.unregistered ? "inactive" : "active", evidenceRef: "registration" }],
         rules: [{ ...rule, kind: "rate", taxClass: "standard", ratePercent: "7.25", ruleRef: "CA", legalBasisRef: "fixture" }] }),
       async readTaxFacts() {
         return { market, shipFromRef: "origin-a", policyRevision: "policy-a", required: [

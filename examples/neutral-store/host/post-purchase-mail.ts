@@ -13,7 +13,6 @@ import { isPolish, resolveLocale } from '../shared/locales.ts';
 import type { StoreEmailDelivery } from './email-delivery.ts';
 import { checkoutContact, contactOrder, signedBody, type OrderMailKind } from './order-mail.ts';
 import type { PrivateCapture } from './private-capture.ts';
-import { returnQuantities } from './return-inspection.ts';
 import { isUuid } from './recurring-fence.ts';
 
 // Only the financial event may bind the refund handler. The order status
@@ -44,8 +43,9 @@ interface Dependencies {
   emailPort: TransactionalEmailPort<Locale>;
 }
 
-// Settlement positions carry no return ID. Require exactly one matching
-// request and settlement pair before naming a return. Full refunds are cumulative.
+// Name a return only when its own refund is stored with it, settled and equal to
+// the approved amount. One refund that paid two returns names neither. Full
+// refunds are cumulative.
 export async function confirmedRefund(db: SqlExecutor, orderId: string, payload: OutboxEventRow['payload']) {
   const request = payload.returnRequestId;
   if (payload.refundEvidenceVersion !== 'provider-refund.v2' || !Number.isSafeInteger(payload.refundCents)
@@ -58,17 +58,10 @@ export async function confirmedRefund(db: SqlExecutor, orderId: string, payload:
       AND CASE WHEN $4::uuid IS NULL THEN o.status='refunded' AND o.total_amount_minor=$3
         AND public.commerce_order_provider_refund_evidence(o.id) @> jsonb_build_object(
           'currency',o.currency_code,'refundCents',$3::bigint,'refundEvidenceVersion','provider-refund.v2')
-      ELSE public.payment_order_refund_balance(o.id)->>'status'='confirmed' AND (
-        SELECT array_agg(r.id)=ARRAY[$4::uuid]
-        FROM public.commerce_return_requests r
-        CROSS JOIN LATERAL public.commerce_return_contents(r.id) contents
-        CROSS JOIN LATERAL jsonb_array_elements(public.payment_order_refunds(o.id)) f
-        WHERE r.order_id=o.id AND r.requested_by=o.client_id AND r.status='approved'
-          AND r.refund_mode='partial' AND r.refund_amount_minor=$3
-          AND f->>'status'='settled' AND (f->>'amountMinor')::bigint=$3 AND f->>'currency'=o.currency_code
-          AND (SELECT jsonb_object_agg(p->>'sourceOrdinal',p->'quantity') FROM jsonb_array_elements(f->'positions') p)
-            = ${returnQuantities}
-      ) END`, [orderId, payload.currency, payload.refundCents, request ?? null]);
+      ELSE EXISTS (SELECT FROM public.commerce_return_requests r
+        CROSS JOIN LATERAL public.payment_return_refund(o.id,r.id) decision
+        WHERE r.id=$4 AND r.requested_by=o.client_id AND r.refund_mode='partial' AND r.refund_amount_minor=$3
+          AND decision->>'state'='refunded' AND (decision->>'refundedMinor')::bigint=$3) END`, [orderId, payload.currency, payload.refundCents, request ?? null]);
   return rows.length === 1;
 }
 

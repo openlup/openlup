@@ -650,6 +650,7 @@ type RefundInput = Parameters<TaxTransactionWebhookProcessor['onPaymentRefunded'
 /** Paid orders whose sale is not posted yet: one order, or all of them. A fully refunded order needs no posting.
  * An order cancelled after its payment does, until the money is returned.
  * A mixed or grouped order does, because the operator refund procedure corrects its posted sale position by position.
+ * A sale that its own tax calculation decided not to report has nothing to post and nothing to reverse.
  * The settled payment event names the capture, so every repeat sends the same request. */
 async function unpostedSales(db: PgQueryExecutor, orderId: string | null) {
   const { rows } = await db.query(
@@ -663,7 +664,7 @@ async function unpostedSales(db: PgQueryExecutor, orderId: string | null) {
      WHERE o.tax_calculation_id IS NOT NULL AND (o.status IN ('paid','fulfillment_pending','fulfilled','refunded')
          OR (o.status='cancelled' AND truth.source_event_id IS NOT NULL))
        AND coalesce(public.tax_transaction_read(o.id)->>'status','pending')='pending'
-       AND ($1::uuid IS NULL OR o.id=$1::uuid)
+       AND ($1::uuid IS NULL OR o.id=$1::uuid) AND NOT public.tax_calculation_order_exempt(o.id)
      ORDER BY o.paid_at, o.id`,
     [orderId],
   );
@@ -677,7 +678,7 @@ async function unreversedRefunds(db: PgQueryExecutor) {
   const { rows } = await db.query(
     `SELECT o.id, o.metadata, public.tax_transaction_read(o.id)->>'status' AS tax FROM public.commerce_orders o
      WHERE o.tax_calculation_id IS NOT NULL AND o.status='refunded'
-       AND public.tax_transaction_read(o.id)->>'status' IS DISTINCT FROM 'reversed'
+       AND public.tax_transaction_read(o.id)->>'status' IS DISTINCT FROM 'reversed' AND NOT public.tax_calculation_order_exempt(o.id)
      ORDER BY o.paid_at, o.id`, []);
   return (rows as unknown as (Pick<OrderTaxRow, 'metadata'> & { id: string; tax: string | null })[]).filter(order => !usesRefundPositions(order))
     .map(({ id, tax }) => ({ orderRef: id, reason: tax === 'committed' ? 'tax_reversal_missing' : 'tax_sale_unconfirmed' }));
@@ -694,7 +695,7 @@ async function storeCorrections(db: PgQueryExecutor, orderId: string | null) {
 
 const refusedCommit = 'tax_transaction_commit_failed:';
 /** Refusals. The other failures leave open whether the tax provider holds the sale. */
-const notTaken = new Set(['payment_truth_event_not_found', 'tax_transaction_accepted_quote_missing',
+const notTaken = new Set(['payment_truth_event_not_found', 'tax_transaction_accepted_quote_missing', 'tax_sale_not_postable',
   'tax_transaction_capture_time_invalid',
   ...['tax_invalid_input', 'tax_scope_mismatch', 'tax_class_missing', 'tax_rule_missing', 'tax_coverage_undeclared',
     'tax_coverage_inconsistent', 'tax_breakdown_incomplete', 'tax_amount_out_of_range', 'tax_calculation_unusable', 'tax_calculation_expired',
@@ -738,6 +739,8 @@ export function createTaxPosting({ pool, taxLifecycle, includeSubscriptions }: {
     const { action } = await processor.onPaymentSucceeded({
       orderId, captureEvidenceRef: `capture:${sale.source_event_id}`, occurredAt: sale.occurred_at.toISOString(),
     });
+    // The sale carries tax that this adapter cannot report, such as a fee. Someone records it at the tax provider by hand.
+    if (action === 'skipped_non_reportable') throw new Error('tax_sale_not_postable');
     return action === 'committed' ? 1 : 0;
   });
 

@@ -1319,6 +1319,12 @@ it('routes post-purchase mail by parcel and paid component and requires independ
       };
       await refuseRefund(await request('approved', 'none'));
       await refuseRefund(await request('approved', 'partial', item.amount + 1));
+      // An equal amount does not name the return. The operator confirms which refund paid it.
+      await refuseRefund(returnRequestId);
+      await expect(enqueuePartialRefund(runtime, returnRequestId)).rejects.toThrow('starter_refund_unconfirmed');
+      const { rows: [{ linked }] } = await runtime.query(`SELECT public.payment_return_refund_link($1,
+        (public.payment_return_refund($2,$1)#>>'{refunds,0,refundId}')::uuid) AS linked`, [returnRequestId, orderId]);
+      expect(linked).toMatchObject({ orderId, amountMinor: item.amount, approvedMinor: item.amount, replayed: false });
       const partialId = await enqueuePartialRefund(runtime, returnRequestId.toUpperCase());
       expect(await enqueuePartialRefund(runtime, returnRequestId)).toBe(partialId);
       const partial = await persisted(refund.event_type, orderId);
@@ -1339,10 +1345,11 @@ it('routes post-purchase mail by parcel and paid component and requires independ
         { entityId: invoiceId, invoiceOrderRef: orderId, status: 'forwarded' }] } });
       expect((await runtime.query('SELECT id,status FROM public.accounting_documents WHERE order_id=$1', [orderId])).rows)
         .toEqual([{ id: invoiceId, status: 'issued' }]);
-      // A second compatible approval makes the one settlement ambiguous for both requests.
-      await refuseRefund(await request('approved'));
-      await refuseRefund(returnRequestId);
-      await expect(enqueuePartialRefund(runtime, returnRequestId)).rejects.toThrow('starter_refund_unconfirmed');
+      // A second equal approval has no refund of its own, and it cannot take the one of the first.
+      const equal = await request('approved');
+      await refuseRefund(equal);
+      await expect(enqueuePartialRefund(runtime, equal)).rejects.toThrow('starter_refund_unconfirmed');
+      expect(await enqueuePartialRefund(runtime, returnRequestId)).toBe(partialId);
       await payment.refund('refunded', 7799 - item.amount, 'last');
       const [full] = (await owner.query(`SELECT * FROM public.outbox_events
         WHERE aggregate_id=$1 AND event_type='commerce.order.refund_processed' AND NOT payload ? 'returnRequestId'`, [orderId])).rows;

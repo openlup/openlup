@@ -730,7 +730,7 @@ test('managed dispatch retains the original ordered names and admission', async 
   'operator.dunningList', 'operator.dunningRetry',
   'operator.support', 'operator.adminList', 'operator.adminInvite', 'operator.adminRemove', 'operator.workspaceMetadata',
   'operator.returnsList', 'operator.returnInspect', 'operator.returnRecordReceipt', 'operator.returnDecideStock',
-  'operator.refundPreview', 'operator.refundOrder', 'operator.refundCheck', 'operator.returnIssueRefund',
+  'operator.refundPreview', 'operator.refundOrder', 'operator.refundCheck', 'operator.returnLinkRefund', 'operator.returnIssueRefund',
   'operator.commsHistory', 'operator.commsCopy', 'operator.commsPreview', 'operator.commsOutboxList', 'operator.commsOutboxReplay',
   'operator.privacyListRequests', 'operator.privacyApproveExport', 'operator.privacyExecuteErasure',
   'operator.settingsRead', 'operator.catalogStockList', 'operator.stockCount', 'operator.systemDiagnostics',
@@ -1171,6 +1171,7 @@ test('all declared managed wire contracts are enforced', async t => {
     'operator.refundPreview': { orderRef: reference },
     'operator.refundOrder': { orderRef: reference, target: { kind: 'remaining' }, amountMinor: 100, refundedMinor: 0, reason: 'refund', confirmed: true },
     'operator.refundCheck': { orderRef: reference },
+    'operator.returnLinkRefund': { returnRef: reference, refundRef: reference, confirmed: true },
     'operator.commsHistory': { scope: 'order', reference },
     'operator.commsCopy': { messageId: reference, reason: 'customer_request', confirmed: true },
     'operator.commsPreview': { templateKey: 'order.paid' },
@@ -1186,7 +1187,7 @@ test('all declared managed wire contracts are enforced', async t => {
   };
   const atBinding = operations.filter(name => managedOperations[name].request === null);
   const limits = Object.keys(operationLimits);
-  assert.equal(operations.length, 128);
+  assert.equal(operations.length, 129);
   assert.deepEqual([...Object.keys(samples), ...limits, ...atBinding].sort(), [...operations].sort());
   t.mock.method(console, 'error', () => {});
   for (const operation of operations) {

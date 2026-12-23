@@ -478,6 +478,9 @@ reportable sale that is still unposted, even with renewals turned off. Schedule
 that command with the runtime connection for the configuration that charges tax.
 Without the option it runs the default configuration. Its `taxPosting`
 result gives the number `posted` and lists `unposted` orders with a fixed reason.
+A sale whose tax calculation requires no report is never listed. `tax_sale_not_postable`
+means that the sale carries tax that this connection cannot report, for example a
+fee. Record it by hand in the tax provider's dashboard. It stays listed.
 The same run repeats a tax reversal that is missing after a refund from the
 operator panel. `corrected` counts those orders and `uncorrected` lists the ones
 that still wait. `unreversed` lists fully refunded ordinary orders without a tax reversal. If the command itself
@@ -541,6 +544,10 @@ amount from the original prices. One confirmation sends the refund.
   at the provider and never sends a second one. If the provider lists no such
   refund, the same check releases the amount after one hour.
 
+If the provider reports later that an accepted refund failed, **Check the
+outcome** releases its amount, and you can start again. A signed refund event
+that arrived first keeps the refund settled.
+
 The refund appears in the order and in the customer's account. It does not
 end a subscription. A refund made this way does not stop price changes once
 it is settled.
@@ -572,6 +579,42 @@ For any other order with sales tax, refund the amount in the
 provider's dashboard and correct the tax with the procedure below.
 A refund made in the provider's dashboard leaves the order under review
 until its records are reconciled. The panel then offers no second refund.
+
+### Match a refund to the return that it paid
+
+The store records which refund paid each received return. Only that refund
+closes the return, never one of the same amount. The panel refunds exactly the
+received units, up to the approved amount, and once.
+
+A return waits when a refund of the order covers more units of a returned item
+than the returns that it already paid. This happens when you refunded the item
+from the order, in the provider's dashboard, or as goodwill. Neither that return
+nor another return of the same item is then paid. Open the return and decide:
+
+- If the refund paid for this return, choose it, confirm and select **Record
+  this refund**. No money moves. The order note names the refund. When the
+  approved amount differs, the form and the note show both.
+- If it did not, open the order and refund the received units there. Then come
+  back and choose the new refund.
+
+The refund that you choose must cover all units of the return. A return that was
+paid by two smaller refunds stays open. Compare both with the approved amount
+and send nothing more.
+
+One refund can pay for several returns. Record it on each of them. The store
+then sends no return-specific refund notice, because the amount is not the one
+approved for a single return. A return stays closed when its refund fails at
+the provider after the signed event. Look for that in the provider's dashboard.
+
+After the upgrade, refunds made by an earlier version need this step once. The
+migration records only a partial return that the earlier version already showed
+as settled: one settled refund with the same units and amount, and no other
+return like it. Look through the open returns under **Finance** before you send
+a new refund.
+
+To go back, start the previous host again. The column stays and changes nothing
+for it. The database still refuses a second payout of a return under its
+documented key.
 
 ### Let an order from a test account pass the price check
 
@@ -627,7 +670,9 @@ return covering every original item and quantity can request the remaining
 balance including paid delivery. Review partial returns, explicit amounts,
 renewals, disputes and unmatched captures manually. The server uses
 `return:<canonical return UUID>` as the order refund command key. After a
-refusal, which moved no money, the next request adds `:2`, `:3` and so on. Never
+refusal, which moved no money, the next request adds `:2`, `:3` and so on. The
+database recognizes this key and applies the decision for that return. With
+another key, pass the return as `returnRequestId`. Never
 substitute a new key after a timeout. A pending or unknown result needs the
 original provider evidence and reconciliation described above. An order with
 separate sales tax follows the same conditions as in the operator panel.

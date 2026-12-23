@@ -45,7 +45,7 @@ export function composeReturnRefunds(pool: Pool, rail?: RefundRail, reporting?: 
       if (row.exclusive && (mode !== 'test' || !await taxPosting?.corrects(row.order_id))) return review;
       try {
         const receipt = await requestNextKey('return:' + row.id, idempotencyKey => refunds.request({ orderId: row.order_id, idempotencyKey,
-          target: { kind: 'remaining' }, taxFollows: row.exclusive === true }));
+          target: { kind: 'remaining' }, taxFollows: row.exclusive === true, returnRequestId: row.id }));
         if (receipt.status === 'unsupported') return review;
         if (receipt.status === 'settled') await taxPosting?.correct(row.order_id).catch(() => undefined);
         return { ok: true as const, status: receipt.status, replayed: receipt.replayed,

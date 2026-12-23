@@ -5,7 +5,6 @@ import { createPostgresOrderRefunds, previewOrderRefund, refundSimulatedOrder,
 import type { Pool } from 'pg';
 import type { OperationValue } from '../shared/api.ts';
 import { isRecord } from '../shared/offer.ts';
-import { inspectReturn } from './return-inspection.ts';
 import { usesRefundPositions, type createTaxPosting } from './tax-transactions.ts';
 
 type Preview = OperationValue<'operator.refundPreview'>;
@@ -16,10 +15,14 @@ type Refusal = { ok: false; code: string };
 
 const refusal = (error: unknown): Refusal => {
   if (error instanceof Error && error.message.startsWith('payment_refund_')) {
-    return { ok: false, code: error.message === 'payment_refund_amount_changed' ? 'order_refund_amount_changed' : 'order_refund_review_required' };
+    return { ok: false, code: error.message === 'payment_refund_amount_changed' || error.message.startsWith('payment_refund_return_')
+      ? error.message.replace('payment_', 'order_') : 'order_refund_review_required' };
   }
   throw error;
 };
+
+/** The database decides what one return can be paid, and every command asks it again. A target exists only when it is payable. */
+type ReturnDecision = { state: Blocked | 'payable'; target?: OrderRefundTarget; approvedMinor?: number; refunds?: Preview['found'] };
 
 export type RefundTax = Pick<ReturnType<typeof createTaxPosting>, 'corrects' | 'correct' | 'postPaidOrder'>;
 
@@ -98,35 +101,25 @@ export function composeOrderRefunds(pool: Pool, rail?: RefundRail, taxPosting?: 
   }
 
   /** A return names the whole order or its received items. The operator never types an ID or a quantity for it. */
-  async function readReturn(returnRef: string, orderId: string): Promise<{ target: OrderRefundTarget } | { blocked: Blocked }> {
-    const inspection = await inspectReturn(pool, returnRef, true);
-    if (!inspection?.approved || inspection.row.order_id !== orderId || inspection.decision === 'none') return { blocked: 'return_open' };
-    const { row } = inspection;
-    if (inspection.decision === 'awaiting_receipt') return { blocked: 'return_waiting' };
-    if (row.settled) return { blocked: 'refunded' };
-    if (row.refund_mode === 'full' && row.whole_order) return { target: { kind: 'remaining' } };
-    if (!row.quantities) return { blocked: 'return_items' };
-    return { target: { kind: 'lines', lines: Object.entries(row.quantities as Record<string, number>)
-      .map(([ordinal, quantity]) => ({ sourceOrdinal: Number(ordinal), quantity })).sort((a, b) => a.sourceOrdinal - b.sourceOrdinal) } };
-  }
+  const readReturn = async (returnRef: string, orderId: string): Promise<ReturnDecision> =>
+    (await pool.query('SELECT public.payment_return_refund($1::uuid,$2::uuid) AS decision', [orderId, returnRef])).rows[0].decision;
 
   return {
     async preview(input: { orderId: string; returnRef?: string; target?: OrderRefundTarget }): Promise<{ ok: true; value: Preview } | Refusal> {
       const order = await read(input.orderId);
       if (!order) return { ok: false, code: 'starter_order_not_found' };
       const { row, simulated, settled } = order;
-      const returned = order.blocked || !input.returnRef ? null : await readReturn(input.returnRef, row.id);
-      let blocked = order.blocked ?? (returned && 'blocked' in returned ? returned.blocked : null);
-      const target: OrderRefundTarget = returned && 'target' in returned ? returned.target : input.target ?? { kind: 'remaining' };
+      const returned = input.returnRef && (!order.blocked || order.blocked === 'refunded') ? await readReturn(input.returnRef, row.id) : null;
+      // Also when nothing is left to refund, the operator can still name the refund that paid this return.
+      let blocked = returned?.state === 'return_refund_found' ? returned.state
+        : order.blocked ?? (returned && returned.state !== 'payable' ? returned.state : null);
+      const target: OrderRefundTarget = returned?.target ?? input.target ?? { kind: 'remaining' };
       if (!blocked && order.wholeOnly && target.kind === 'lines') blocked = 'tax_part';
       let offer: Preview['offer'] = null;
       if (!blocked) {
         try {
           const { amountMinor, refundedMinor } = await previewOrderRefund(pool, { orderId: row.id, target });
-          const { rows: [approval] } = input.returnRef
-            ? await pool.query('SELECT refund_amount_minor::float8 AS amount FROM public.commerce_return_requests WHERE id=$1 AND refund_mode=$2',
-              [input.returnRef, 'partial']) : { rows: [] };
-          if (approval && approval.amount !== amountMinor) blocked = 'return_amount';
+          if (returned?.approvedMinor !== undefined && returned.approvedMinor !== amountMinor) blocked = 'return_amount';
           else if (amountMinor > 0) offer = { target: target as NonNullable<Preview['offer']>['target'], amountMinor, refundedMinor };
         } catch (error) {
           const { code } = refusal(error);
@@ -135,8 +128,8 @@ export function composeOrderRefunds(pool: Pool, rail?: RefundRail, taxPosting?: 
         }
       }
       return { ok: true, value: { orderId: row.id, currency: row.currency_code, paidMinor: row.total, refundedMinor: settled,
-        lines: row.lines, blocked, offer, simulated, wholeOnly: order.wholeOnly,
-        subscription: row.subscription } };
+        lines: row.lines, blocked, offer, simulated, wholeOnly: order.wholeOnly, subscription: row.subscription,
+        approvedMinor: returned?.approvedMinor ?? null, found: blocked === 'return_refund_found' ? returned?.refunds ?? [] : [] } };
     },
 
     async refund(input: { orderId: string; returnRef?: string; target: OrderRefundTarget; confirmed: OrderRefundConfirmation; commandKey: string }) {
@@ -147,15 +140,9 @@ export function composeOrderRefunds(pool: Pool, rail?: RefundRail, taxPosting?: 
         return { ok: false, code: 'order_refund_review_required' } satisfies Refusal;
       }
       const idempotencyKey = input.returnRef ? 'return:' + input.returnRef : 'order:' + input.commandKey;
-      const command = { orderId: order.row.id as string, idempotencyKey, target: input.target, confirmed: input.confirmed };
+      const command = { orderId: order.row.id as string, idempotencyKey, target: input.target, confirmed: input.confirmed,
+        ...(input.returnRef ? { returnRequestId: input.returnRef } : {}) };
       try {
-        if (input.returnRef && !order.blocked) {
-          const returned = await readReturn(input.returnRef, order.row.id);
-          if (JSON.stringify('target' in returned ? returned.target : null) !== JSON.stringify(input.target)
-            && !('blocked' in returned && returned.blocked === 'refunded')) {
-            return { ok: false, code: 'order_refund_review_required' } satisfies Refusal;
-          }
-        }
         const send = async (key: string) => order.simulated ? refundSimulatedOrder(pool, { ...command, idempotencyKey: key })
           : sends && refunds ? refunds.request({ ...command, idempotencyKey: key, taxFollows: order.taxFollows }) : { status: 'unsupported' as const };
         const receipt = await (input.returnRef ? requestNextKey(idempotencyKey, send) : send(idempotencyKey));
@@ -167,7 +154,17 @@ export function composeOrderRefunds(pool: Pool, rail?: RefundRail, taxPosting?: 
       } catch (error) { return refusal(error); }
     },
 
-    /** Ask the provider about an unanswered refund, match an applied event and finish its tax. Sends no money. */
+    /** The operator confirms that this settled refund paid the return. No money moves. */
+    async linkReturn(input: { returnRef: string; refundRef: string }) {
+      try {
+        const { rows: [{ link }] } = await pool.query('SELECT public.payment_return_refund_link($1::uuid,$2::uuid) AS link', [input.returnRef, input.refundRef]);
+        return { ok: true as const, replayed: link.replayed === true, orderId: String(link.orderId),
+          value: { returnRequestId: input.returnRef, refundId: input.refundRef, amountMinor: Number(link.amountMinor),
+            approvedMinor: link.approvedMinor === undefined || link.approvedMinor === null ? null : Number(link.approvedMinor) } };
+      } catch (error) { return refusal(error); }
+    },
+
+    /** Ask the provider about an unanswered refund or one that failed later, match an applied event and finish its tax. Sends no money. */
     async check(orderId: string) {
       try {
         const before = await read(orderId);

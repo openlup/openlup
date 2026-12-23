@@ -1,13 +1,15 @@
 import { readAccountRenewal } from "../../examples/neutral-store/host/account-renewal.ts";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PaymentAdapter, PaymentRefundLookupResult } from "@openlup/platform/payments/contracts";
 import { createStripeWebhookVerifyPort, referenceSignatureHeader, stripePaymentCapabilities } from "./checkoutUsMixedFixture.js";
 import { composeOrderRefunds, settleRefundWebhook } from "../../examples/neutral-store/host/order-refund.ts";
+import { inspectReturn } from "../../examples/neutral-store/host/return-inspection.ts";
 import * as operatorSchemas from "../../examples/neutral-store/shared/operator-operation-schemas.ts";
-import { createPostgresOrderRefunds, createPostgresProviderPaymentControlPort, createPostgresProviderPaymentRail, createPostgresPaymentWebhookControlPort, createPostgresSandboxPaymentSimulator, createVerifiedPaymentIngress } from "@openlup/platform/payments";
+import { createPostgresOrderRefunds, refundSimulatedOrder, createPostgresProviderPaymentControlPort, createPostgresProviderPaymentRail, createPostgresPaymentWebhookControlPort, createPostgresSandboxPaymentSimulator, createVerifiedPaymentIngress } from "@openlup/platform/payments";
 import { createPostgresDestinationPort } from "@openlup/platform/commerce/server/destinations";
 import { createPostgresFulfillmentStockSyncPort } from "@openlup/platform/fulfillment";
 import { createPostgresPromotionSchedule } from "@openlup/platform/promotions";
@@ -95,6 +97,8 @@ interface PurchaseOptions {
   reviewedSelection?: boolean;
   reviewedCode?: string;
   derived?: { quantity: number; unit: number; discount: number; facts: CatalogFactsProvenance };
+  /** Another product in the same order. */
+  second?: { quantity: number; unit: number };
 }
 async function purchaseDraft(store: typeof f, options: PurchaseOptions = {}) {
   const { mode = "one_time", threshold = 500, shipping = 0 } = options;
@@ -117,6 +121,17 @@ async function purchaseDraft(store: typeof f, options: PurchaseOptions = {}) {
     Object.assign(line, { quantity, unitPriceGross: money(unit), lineSubtotalGross: subtotal, catalogFacts: facts });
     Object.assign(line.tax, { netAmount: subtotal, grossAmount: subtotal });
     quote.subtotalGross = subtotal;
+  }
+  if (options.second) {
+    const id = randomUUID(), sku = "SECOND-" + id, { quantity, unit } = options.second, subtotal = money(unit * quantity);
+    await store.owner.query("INSERT INTO public.catalog_products(id,slug,name) VALUES($1,$2,'Second item')", [id, sku.toLowerCase()]);
+    await store.owner.query("INSERT INTO public.catalog_skus(id,product_id,sku,title,sellable_in_subscription) VALUES($1,$1,$2,'Second item',true)", [id, sku]);
+    await store.owner.query("INSERT INTO public.price_entries(price_list_id,variant_id,unit_price_minor) VALUES($1,$2,$3)", [store.list, id, unit]);
+    const { catalogFacts: _facts, ...copy } = structuredClone(line) as typeof line & { catalogFacts?: unknown };
+    Object.assign(copy, { sku, productSlug: sku.toLowerCase(), quantity, unitPriceGross: money(unit), lineSubtotalGross: subtotal });
+    Object.assign(copy.tax, { netAmount: subtotal, grossAmount: subtotal });
+    (quote.lines as unknown[]).push(copy);
+    quote.subtotalGross = money(quote.subtotalGross.amountMinor + subtotal.amountMinor);
   }
   quote.discounts = promotionIds.map(promotionId => ({ promotionId, appliesTo: "order_total", amountOffMinor: discount, reasonCode: "example" }));
   if (options.reviewedCode) {
@@ -608,8 +623,13 @@ async function cardPurchase(work: (shop: {
   sends: string[];
   provider: { reply: "ok" | "lost" | "never" | "refused"; complete: boolean; early: boolean };
   refunds: ReturnType<typeof composeOrderRefunds>;
-  deliver: () => Promise<{ status: number }>;
-}) => Promise<void>, options: Parameters<typeof purchaseDraft>[1] = { threshold: 1001, shipping: 50 }) {
+  /** The signed refund event. Its running total covers every refund unless one is given. */
+  deliver: (total?: number) => Promise<{ status: number }>;
+  /** The refund ledger without the panel in front of it. */
+  ledger: ReturnType<typeof createPostgresOrderRefunds>;
+  /** The signed payment event. Without an amount the provider names none. */
+  pay: (captured?: number) => Promise<{ status: number }>;
+}) => Promise<void>, options: Parameters<typeof purchaseDraft>[1] = { threshold: 1001, shipping: 50 }, paid = true) {
   const order = await purchaseDraft(f, options);
   const { id: orderId, clientId, at } = order;
   const account = "acct_fixture", amountMinor = order.quote.totalGross.amountMinor, provider = stripePaymentCapabilities.providerKind;
@@ -656,12 +676,15 @@ async function cardPurchase(work: (shop: {
     const signature = createHmac("sha256", secret).update(`${created}.`).update(rawBody).digest("hex");
     return ingress.receive({ rawBody, headers: { [referenceSignatureHeader]: `t=${created},v1=${signature}` }, receivedAt: new Date(created * 1000).toISOString() });
   };
-  const deliver = () => receive("charge.refunded", { id: charge, payment_intent: payment, amount_refunded: held.reduce((sum, item) => sum + item.money.amountMinor, 0) });
-  expect(await receive("payment_intent.succeeded", { id: payment, amount_received: amountMinor, latest_charge: charge, payment_method_types: ["card"] }))
-    .toMatchObject({ status: 200 });
+  const deliver = (refunded = held.reduce((sum, item) => sum + (item.status === "failed" ? 0 : item.money.amountMinor), 0)) =>
+    receive("charge.refunded", { id: charge, payment_intent: payment, amount_refunded: refunded });
+  const pay = (captured?: number) => receive("payment_intent.succeeded", { id: payment, latest_charge: charge, payment_method_types: ["card"],
+    ...(captured === undefined ? {} : { amount_received: captured }) });
+  if (paid) expect(await pay(amountMinor)).toMatchObject({ status: 200 });
   await f.owner.query("INSERT INTO public.payment_capture_time_test_qualification VALUES(true,now(),$1,'signed_webhook',$2)", [provider,account]);
   try {
-    await work({ orderId, clientId, total: amountMinor, held, sends, provider: state, deliver, refunds: composeOrderRefunds(f.runtime, { provider, mode: "test", adapter }) });
+    await work({ orderId, clientId, total: amountMinor, held, sends, provider: state, deliver, pay,
+      ledger: createPostgresOrderRefunds({ db: f.runtime, adapter }), refunds: composeOrderRefunds(f.runtime, { provider, mode: "test", adapter }) });
   } finally { await f.owner.query("DELETE FROM public.payment_capture_time_test_qualification WHERE singleton"); }
 }
 
@@ -780,6 +803,361 @@ it("refunds a return after a changed amount and after a released attempt, still 
     expect(sends).toHaveLength(2);
     expect(await refunds.preview({ orderId, returnRef })).toMatchObject({ value: { blocked: "refunded" } });
     await assertReadyOrder();
+  });
+});
+
+it.each([["no", undefined, 503], ["zero", 0, 409], ["a lower", 1049, 409], ["a higher", 1051, 409]] as const)(
+  "refunds nothing after %s captured amount, and the whole payment once it is confirmed", async (_label, captured, status) => {
+  await cardPurchase(async ({ orderId, refunds, ledger, sends, pay }) => {
+    const whole = { orderId, target: refundRest, confirmed: { amountMinor: 1050, refundedMinor: 0 } };
+    expect(await pay(captured)).toMatchObject({ status });
+    expect(await refunds.preview({ orderId })).toMatchObject({ ok: true, value: { blocked: "unpaid", offer: null } });
+    expect(await refunds.refund({ ...whole, commandKey: randomUUID() })).toEqual({ ok: false, code: "order_refund_review_required" });
+    await expect(ledger.request({ ...whole, idempotencyKey: randomUUID() })).rejects.toThrow("payment_refund_capture_unproven");
+    expect(sends).toHaveLength(0);
+    expect(await pay(1050)).toMatchObject({ status: 200 });
+    expect(await refunds.refund({ ...whole, commandKey: randomUUID() })).toMatchObject({ ok: true, value: { status: "pending", amountMinor: 1050 } });
+    expect(sends).toHaveLength(1);
+  }, undefined, false);
+});
+
+const bothRefunds = (["simulator", "card"] as const).flatMap(rail => (["one unit", "the rest"] as const).flatMap(chosen =>
+  (["order", "return"] as const).map(first => [rail, chosen, first] as const)));
+it.each(bothRefunds)("pays once when an order refund and a return refund meet (%s, %s, %s first)", async (rail, chosen, first) => {
+  const work = async ({ orderId, clientId, refunds, sends, deliver }: Pick<Parameters<Parameters<typeof cardPurchase>[0]>[0],
+    "orderId" | "clientId" | "refunds" | "sends"> & { deliver?: () => Promise<{ status: number }> }) => {
+    const returnRef = await receivedReturn(orderId, clientId, ref => refunds.preview({ orderId, returnRef: ref }));
+    const line = chosen === "one unit", orderKey = randomUUID(), returnKey = randomUUID();
+    const order = () => refunds.refund({ orderId, target: line ? refundLine : refundRest, confirmed: { amountMinor: line ? 1000 : 1050, refundedMinor: 0 }, commandKey: orderKey });
+    const goods = () => refunds.refund({ orderId, returnRef, target: refundLine, confirmed: { amountMinor: 1000, refundedMinor: 0 }, commandKey: returnKey });
+    const answers = await Promise.all(first === "order" ? [order(), goods()] : [goods(), order()]);
+    const paid = answers.flatMap(answer => answer.ok ? [answer.value.amountMinor] : []);
+    expect(paid).toHaveLength(1);
+    if (deliver) expect(await deliver()).toMatchObject({ status: 200 });
+    // Both operators try again.
+    await order();
+    await goods();
+    expect(await val(f.owner, "SELECT jsonb_agg(jsonb_build_array(r->'status',r->'amountMinor')) AS value FROM jsonb_array_elements(public.payment_order_refunds($1)) r", [orderId]))
+      .toEqual([["settled", paid[0]]]);
+    expect(sends).toHaveLength(rail === "card" ? 1 : 0);
+  };
+  if (rail === "card") return cardPurchase(work);
+  const { id: orderId, clientId } = await startPurchase(f, { threshold: 1001, shipping: 50 });
+  await work({ orderId, clientId, refunds: composeOrderRefunds(f.runtime), sends: [] });
+});
+
+/** Approve a return of these units and receive it. Without `received` the approval still waits for the goods. */
+async function approvedReturn(orderId: string, clientId: string, items: Record<number, number>, approvedMinor?: number, received = true) {
+  const returnRef = randomUUID(), actor = randomUUID();
+  await f.owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'Operator')", [actor]);
+  await f.owner.query(`INSERT INTO public.commerce_return_requests(id,order_id,requested_by,reason_code,status,refund_mode)
+    VALUES ($1,$2,$3,'other','requested','full')`, [returnRef,orderId,clientId]);
+  await f.owner.query(`INSERT INTO public.commerce_return_lines(return_request_id,order_item_id,quantity,restock_disposition,sku)
+    SELECT $1,id,($3::jsonb->>line_ordinal::text)::int,'quarantine','ignored' FROM public.commerce_order_items
+    WHERE order_id=$2 AND $3::jsonb ? line_ordinal::text`, [returnRef,orderId,JSON.stringify(items)]);
+  await f.runtime.query("SELECT public.commerce_return_approve($1,$2,$3,$4,$5,NULL)",
+    [randomUUID(),returnRef,actor,approvedMinor === undefined ? "full" : "partial",approvedMinor ?? null]);
+  if (received) await f.runtime.query(`SELECT public.commerce_return_receive($1,$2,'intact',
+    (SELECT jsonb_object_agg(line->>'orderItemId',line->'quantity')
+     FROM jsonb_array_elements(public.commerce_return_contents($1)->'lines') line),$3)`, [returnRef,actor,randomUUID()]);
+  return returnRef;
+}
+const units = (quantity: number, shipping = 0, second?: { quantity: number; unit: number }): PurchaseOptions =>
+  ({ threshold: shipping ? 50000 : 500, shipping, derived: { quantity, unit: 1000, discount: 0, facts: undefined as never }, ...(second && { second }) });
+const lineItems = (items: Record<number, number>) => ({ kind: "lines" as const,
+  lines: Object.entries(items).map(([ordinal, quantity]) => ({ sourceOrdinal: Number(ordinal), quantity })) });
+type RefundTarget = Parameters<ReturnType<typeof composeOrderRefunds>["refund"]>[0]["target"];
+/** One paid order on the simulator or on a card. `pay` confirms what the panel would show now. */
+function returnShop(rail: "simulator" | "card", options: PurchaseOptions, work: (shop: {
+  orderId: string;
+  refunds: ReturnType<typeof composeOrderRefunds>;
+  received: (items: Record<number, number>, approvedMinor?: number, received?: boolean) => Promise<string>;
+  pay: (target: RefundTarget, amountMinor: number, returnRef?: string) => Promise<string>;
+  /** The refund command without the panel, under the documented key of a return. */
+  direct: (returnRef: string, target: RefundTarget, amountMinor: number) => Promise<string>;
+  link: (returnRef: string) => Promise<string>;
+  shown: (returnRef: string) => Promise<unknown>;
+  /** What left the store, by the order's own refund records. */
+  paid: () => Promise<number>;
+  found: (returnRef: string) => Promise<string[]>;
+}) => Promise<void>) {
+  const open = async (orderId: string, clientId: string, refunds: ReturnType<typeof composeOrderRefunds>, settle: () => Promise<unknown>,
+    request: (input: Parameters<typeof refundSimulatedOrder>[1]) => Promise<unknown>) => {
+    const preview = async (returnRef: string) => {
+      const result = await refunds.preview({ orderId, returnRef });
+      if (!result.ok) throw new Error(result.code);
+      return operatorSchemas.refundPreviewResult.parse(result.value);
+    };
+    const paid = async () => ((await val(f.owner, "SELECT public.payment_order_refunds($1) AS value", [orderId]) ?? []) as { status: string; amountMinor: number }[])
+      .filter(refund => refund.status !== "refused").reduce((sum, refund) => sum + refund.amountMinor, 0);
+    const found = async (returnRef: string) => (await preview(returnRef)).found.map(refund => refund.refundId);
+    await work({ orderId, refunds, paid, found,
+      received: (items, approvedMinor, received) => approvedReturn(orderId, clientId, items, approvedMinor, received),
+      async pay(target, amountMinor, returnRef) {
+        const answer = await refunds.refund({ orderId, ...(returnRef ? { returnRef } : {}), target, commandKey: randomUUID(),
+          confirmed: { amountMinor, refundedMinor: await paid() } });
+        await settle();
+        return answer.ok ? "paid" : answer.code;
+      },
+      direct: async (returnRef, target, amountMinor) => request({ orderId, idempotencyKey: "return:" + returnRef, target,
+        confirmed: { amountMinor, refundedMinor: await paid() } }).then(() => settle()).then(() => "paid", (error: Error) => error.message),
+      async link(returnRef) {
+        const answer = await refunds.linkReturn({ returnRef, refundRef: (await found(returnRef))[0] ?? randomUUID() });
+        return answer.ok ? "linked" : answer.code;
+      },
+      async shown(returnRef) {
+        const { blocked, offer } = await preview(returnRef);
+        return [blocked ?? offer?.amountMinor, (await inspectReturn(f.runtime as Pool, returnRef, true))?.decision];
+      } });
+  };
+  if (rail === "card") return cardPurchase(({ orderId, clientId, refunds, ledger, held, deliver }) => open(orderId, clientId, refunds,
+    async () => { if (held.length) expect(await deliver()).toMatchObject({ status: 200 }); }, input => ledger.request(input)), options);
+  return startPurchase(f, options).then(({ id, clientId }) => open(id, clientId, composeOrderRefunds(f.runtime), async () => {},
+    input => refundSimulatedOrder(f.runtime, input)));
+}
+const closed = ["refunded", "settled"], undecided = ["return_refund_found", "review"];
+
+describe.each(["simulator", "card"] as const)("a received return on the %s rail", rail => {
+  it("is paid only for its own items, up to the approved amount and after receipt", async () => {
+    await returnShop(rail, units(2, 50), async ({ received, pay, direct, shown, paid }) => {
+      const cheaper = await received({ 1: 1 }, 500), waiting = await received({ 1: 1 }, undefined, false);
+      expect(await shown(cheaper)).toEqual(["return_amount", "review"]);
+      expect(await pay(refundLine, 1000, cheaper)).toBe("order_refund_return_amount");
+      expect(await direct(cheaper, refundLine, 1000)).toBe("payment_refund_return_amount");
+      expect(await direct(cheaper, refundRest, 2050)).toBe("payment_refund_return_items");
+      expect(await pay(refundLine, 1000, waiting)).toBe("order_refund_return_waiting");
+      expect(await direct(waiting, refundLine, 1000)).toBe("payment_refund_return_waiting");
+      expect(await paid()).toBe(0);
+    });
+  });
+
+  it.each([["two full approvals", undefined, undefined], ["a full and a partial approval", undefined, 1000], ["two equal partial approvals", 1000, 1000]] as const)(
+    "is closed only by its own payout (%s)", async (_label, one, other) => {
+    await returnShop(rail, units(2, 50), async ({ received, pay, direct, shown, paid }) => {
+      const [first, second] = [await received({ 1: 1 }, one), await received({ 1: 1 }, other)];
+      expect(await pay(refundLine, 1000, first)).toBe("paid");
+      expect(await shown(first)).toEqual(closed);
+      expect(await shown(second)).toEqual([1000, "review"]);
+      // Neither the delivery nor another unit is left to a paid return.
+      expect(await pay(refundRest, 1050, first)).toBe("order_refund_review_required");
+      expect(await paid()).toBe(1000);
+      // An earlier host sends only the documented key. It gets the same decision, and a repeat pays nothing.
+      expect(await direct(second, refundLine, 1000)).toBe("paid");
+      expect(await direct(second, refundLine, 1000)).toBe("paid");
+      expect(await shown(second)).toEqual(closed);
+      expect(await paid()).toBe(2000);
+    });
+  });
+
+  it.each([["before", undefined], ["before", 1000], ["after", undefined], ["after", 1000]] as const)(
+    "waits for the operator when an order refund came %s its approval (partial: %s)", async (when, approvedMinor) => {
+    await returnShop(rail, units(3, 50), async ({ received, pay, direct, link, shown, found, paid }) => {
+      if (when === "before") expect(await pay(refundLine, 1000)).toBe("paid");
+      const returnRef = await received({ 1: 1 }, approvedMinor);
+      if (when === "after") expect(await pay(refundLine, 1000)).toBe("paid");
+      expect(await shown(returnRef)).toEqual(undecided);
+      expect(await pay(refundLine, 1000, returnRef)).toBe("order_refund_return_refund_found");
+      expect(await pay(refundRest, 2050, returnRef)).toBe("order_refund_return_refund_found");
+      expect(await direct(returnRef, refundLine, 1000)).toBe("payment_refund_return_refund_found");
+      expect(await paid()).toBe(1000);
+      // It was goodwill, so the operator refunds the received unit from the order and names that refund.
+      expect(await pay(refundLine, 1000)).toBe("paid");
+      expect(await found(returnRef)).toHaveLength(2);
+      expect(await link(returnRef)).toBe("linked");
+      expect(await shown(returnRef)).toEqual(closed);
+      expect(await paid()).toBe(2000);
+    });
+  });
+
+  it.each([["all items", 0], ["a part of the order", 50]] as const)("is closed with another one by a single refund of both (%s)", async (_label, shipping) => {
+    await returnShop(rail, units(1, shipping, { quantity: 1, unit: 500 }), async ({ orderId, refunds, received, pay, link, shown, found, paid }) => {
+      const returns = [await received({ 1: 1 }), await received({ 2: 1 })] as const;
+      expect(await pay(lineItems({ 1: 1, 2: 1 }), 1500)).toBe("paid");
+      for (const returnRef of returns) expect(await shown(returnRef)).toEqual(undecided);
+      for (const returnRef of returns) expect(await link(returnRef)).toBe("linked");
+      for (const returnRef of returns) expect(await shown(returnRef)).toEqual(closed);
+      // A repeated confirmation answers the same, and another refund cannot replace it.
+      const [refundRef] = (await f.owner.query("SELECT refund_id FROM public.commerce_return_receipts WHERE return_request_id=$1", [returns[0]])).rows.map(row => row.refund_id);
+      expect(await refunds.linkReturn({ returnRef: returns[0], refundRef })).toEqual({ ok: true, replayed: true, orderId,
+        value: { returnRequestId: returns[0], refundId: refundRef, amountMinor: 1500, approvedMinor: null } });
+      expect(await refunds.linkReturn({ returnRef: returns[0], refundRef: randomUUID() })).toEqual({ ok: false, code: "order_refund_return_refunded" });
+      expect(await found(returns[0])).toEqual([]);
+      expect(await paid()).toBe(1500);
+    });
+  });
+
+  it.each([
+    ["two equal returns and an earlier goodwill refund", 3, [{ 1: 1 }, { 1: 1 }], [undefined, undefined], true],
+    ["a smaller return paid from the order", 4, [{ 1: 2 }, { 1: 1 }], [undefined, undefined], false],
+    ["returns with different approvals", 3, [{ 1: 1 }, { 1: 1 }], [500, undefined], false],
+  ] as const)("offers nothing until the operator decides between %s", async (_label, quantity, items, amounts, goodwill) => {
+    await returnShop(rail, units(quantity, 50), async ({ received, pay, link, shown, paid }) => {
+      if (goodwill) expect(await pay(refundLine, 1000)).toBe("paid");
+      const first = await received(items[0], amounts[0]), second = await received(items[1], amounts[1]);
+      if (!goodwill) expect(await pay(refundLine, 1000)).toBe("paid");
+      const owed = 1000 * items[0][1];
+      expect([await shown(first), await shown(second)]).toEqual([undecided, undecided]);
+      expect(await pay(lineItems(items[0]), owed, first)).toBe("order_refund_return_refund_found");
+      expect(await pay(lineItems(items[1]), 1000, second)).toBe("order_refund_return_refund_found");
+      expect(await paid()).toBe(1000);
+      expect(await link(second)).toBe("linked");
+      expect(await shown(second)).toEqual(closed);
+      // The other return is now payable for its own items, but never above its approval.
+      expect(await shown(first)).toEqual([amounts[0] === undefined ? owed : "return_amount", "review"]);
+      expect(await pay(lineItems(items[0]), owed, first)).toBe(amounts[0] === undefined ? "paid" : "order_refund_return_amount");
+      expect(await paid()).toBe(amounts[0] === undefined ? 1000 + owed : 1000);
+    });
+  });
+
+  it("is paid for a whole order, with the delivery only under a full approval", async () => {
+    await returnShop(rail, units(2, 50), async ({ received, pay, shown, paid }) => {
+      const returnRef = await received({ 1: 2 }, 2000);
+      expect(await shown(returnRef)).toEqual([2000, "review"]);
+      expect(await pay(refundRest, 2050, returnRef)).toBe("order_refund_return_items");
+      expect(await pay(lineItems({ 1: 2 }), 2000, returnRef)).toBe("paid");
+      expect(await shown(returnRef)).toEqual(closed);
+      expect(await paid()).toBe(2000);
+    });
+    for (const earlier of [false, true]) await returnShop(rail, units(2, 50), async ({ received, pay, shown, paid }) => {
+      if (earlier) expect(await pay(refundLine, 1000)).toBe("paid");
+      const returnRef = await received({ 1: 2 }), rest = earlier ? 1050 : 2050;
+      expect(await shown(returnRef)).toEqual([rest, earlier ? "review" : "request_remaining"]);
+      expect(await pay(refundRest, rest, returnRef)).toBe("paid");
+      expect(await shown(returnRef)).toEqual(closed);
+      expect(await paid()).toBe(2050);
+    });
+  });
+
+  it("refuses a refund that does not cover it, belongs to another order or is already used", async () => {
+    await returnShop(rail, units(4, 50), async ({ received, pay, refunds, link, found, paid }) => {
+      const larger = await received({ 1: 2 }), smaller = await received({ 1: 1 }), equal = await received({ 1: 1 });
+      const refundRef = await val(f.owner, "SELECT id AS value FROM public.payment_simulator_refunds LIMIT 1") ?? randomUUID();
+      expect(await refunds.linkReturn({ returnRef: smaller, refundRef })).toEqual({ ok: false, code: "order_refund_return_payable" });
+      expect(await pay(refundLine, 1000)).toBe("paid");
+      expect(await found(larger)).toEqual([]);
+      const [own] = await found(smaller);
+      for (const [returnRef, ref] of [[larger, own!], [smaller, refundRef]] as const)
+        expect(await refunds.linkReturn({ returnRef, refundRef: ref })).toEqual({ ok: false, code: "order_refund_return_not_covered" });
+      // Two tabs name the same refund for two returns. It has units for one.
+      const answers = await Promise.all([smaller, equal].map(returnRef => refunds.linkReturn({ returnRef, refundRef: own! })));
+      expect(answers.map(answer => answer.ok).sort()).toEqual([false, true]);
+      expect(await link(randomUUID())).toBe("order_refund_return_open");
+      expect(await paid()).toBe(1000);
+    });
+  });
+});
+
+it("lets one of a payout and a confirmation decide a return", async () => {
+  await returnShop("simulator", units(3, 50), async ({ orderId, refunds, received, pay, found, shown, paid }) => {
+    expect(await pay(refundLine, 1000)).toBe("paid");
+    const returnRef = await received({ 1: 1 }), [refundRef] = await found(returnRef);
+    const payout = () => refunds.refund({ orderId, returnRef, target: refundLine, confirmed: { amountMinor: 1000, refundedMinor: 1000 }, commandKey: randomUUID() });
+    const answers = await Promise.all([payout(), refunds.linkReturn({ returnRef, refundRef: refundRef! }), payout()]);
+    expect(answers.map(answer => answer.ok)).toEqual([false, true, false]);
+    expect(await shown(returnRef)).toEqual(closed);
+    expect(await paid()).toBe(1000);
+  });
+});
+
+it("keeps the stored payout of a return out of reach of the runtime role and of another isolation level", async () => {
+  await returnShop("simulator", units(3, 50), async ({ received, pay, found, shown }) => {
+    expect(await pay(refundLine, 1000)).toBe("paid");
+    const returnRef = await received({ 1: 1 }), [refundRef] = await found(returnRef);
+    await expect(f.runtime.query("UPDATE public.commerce_return_receipts SET refund_id=$2 WHERE return_request_id=$1", [returnRef, refundRef]))
+      .rejects.toMatchObject({ code: "42501" });
+    for (const [name, args] of [["store", [returnRef, null, refundRef]], ["claim", [randomUUID(), returnRef, "{}", 1]], ["named", [randomUUID(), "return:x", "{}"]]] as const)
+      await expect(f.runtime.query(`SELECT public.payment_return_refund_${name}(${args.map((_, index) => "$" + (index + 1)).join()})`, [...args]))
+        .rejects.toMatchObject({ code: "42501" });
+    for (const level of ["REPEATABLE READ", "SERIALIZABLE"]) {
+      const db = await f.runtime.connect();
+      try {
+        await db.query("BEGIN ISOLATION LEVEL " + level);
+        await expect(db.query("SELECT public.payment_return_refund_link($1,$2)", [returnRef, refundRef]))
+          .rejects.toThrow("payment_return_refund_requires_read_committed");
+      } finally { await db.query("ROLLBACK"); db.release(); }
+    }
+    expect(await shown(returnRef)).toEqual(undecided);
+  });
+});
+
+it("links at the upgrade only the pairs that the earlier release showed as settled", async () => {
+  const migration = readFileSync(new URL("../../db/platform/migrations/20261219231828_us_tax_order_refunds.sql", import.meta.url), "utf8");
+  const upgrade = /UPDATE public\.commerce_return_receipts h[\s\S]+?;\n/u.exec(migration)![0];
+  const forget = () => f.owner.query("UPDATE public.commerce_return_receipts SET refund_id=NULL");
+  await returnShop("simulator", units(5, 50), async ({ received, pay, shown, paid }) => {
+    const partial = await received({ 1: 2 }, 2000), full = await received({ 1: 1 });
+    expect(await pay(lineItems({ 1: 2 }), 2000, partial)).toBe("paid");
+    expect(await pay(refundLine, 1000, full)).toBe("paid");
+    await forget();
+    expect(await shown(partial)).toEqual(undecided);
+    for (let run = 0; run < 2; run += 1) await f.owner.query(upgrade);
+    expect([await shown(partial), await shown(full)]).toEqual([closed, undecided]);
+    // Two equal approvals and one refund: the earlier release showed neither as settled.
+    const equal = [await received({ 1: 1 }, 1000), await received({ 1: 1 }, 1000)];
+    await forget();
+    await f.owner.query(upgrade);
+    for (const returnRef of equal) expect(await shown(returnRef)).toEqual(undecided);
+    expect(await paid()).toBe(3000);
+  });
+});
+
+it("pays a return by the next attempt after the provider refused the first", async () => {
+  await cardPurchase(async ({ orderId, clientId, refunds, provider, sends, deliver }) => {
+    const returnRef = await approvedReturn(orderId, clientId, { 1: 1 }, 1000);
+    const pay = () => refunds.refund({ orderId, returnRef, target: refundLine, confirmed: { amountMinor: 1000, refundedMinor: 0 }, commandKey: randomUUID() });
+    provider.reply = "refused";
+    expect(await pay()).toMatchObject({ ok: true, value: { status: "refused" } });
+    provider.reply = "ok";
+    expect(await pay()).toMatchObject({ ok: true, value: { status: "pending" } });
+    expect(await refunds.preview({ orderId, returnRef })).toMatchObject({ value: { blocked: "pending" } });
+    expect(await deliver()).toMatchObject({ status: 200 });
+    expect(await refunds.preview({ orderId, returnRef })).toMatchObject({ value: { blocked: "refunded", refundedMinor: 1000 } });
+    expect(sends).toHaveLength(2);
+  });
+});
+
+it("releases an accepted refund only after the provider reports that exactly this refund failed", async () => {
+  await cardPurchase(async ({ orderId, clientId, refunds, held, provider, sends, deliver }) => {
+    const returnRef = await approvedReturn(orderId, clientId, { 1: 1 }, 1000);
+    const pay = () => refunds.refund({ orderId, returnRef, target: refundLine, confirmed: { amountMinor: 1000, refundedMinor: 0 }, commandKey: randomUUID() });
+    const check = async () => { const answer = await refunds.check(orderId); return answer.ok ? answer.value.status : answer.code; };
+    expect(await pay()).toMatchObject({ ok: true, value: { status: "pending" } });
+    expect(await check()).toBe("pending");
+    const [sent] = held;
+    held.length = 0;
+    for (const complete of [false, true]) {
+      provider.complete = complete;
+      expect(await check()).toBe("pending");
+    }
+    held.push({ ...sent!, status: "failed", providerRefundRef: "re_other" });
+    expect(await check()).toBe("pending");
+    held[0] = { ...sent!, status: "failed" };
+    expect(await check()).toBe("refused");
+    expect(await check()).toBe(null);
+    expect(await refunds.preview({ orderId, returnRef })).toMatchObject({ value: { blocked: null, refundedMinor: 0, offer: { amountMinor: 1000 } } });
+    expect(await pay()).toMatchObject({ ok: true, value: { status: "pending" } });
+    expect(sends).toHaveLength(2);
+    expect(await deliver()).toMatchObject({ status: 200 });
+    expect(await refunds.preview({ orderId, returnRef })).toMatchObject({ value: { blocked: "refunded", refundedMinor: 1000 } });
+    await assertReadyOrder();
+  });
+});
+
+it.each(["event", "check", "both"] as const)("decides once between a signed refund event and a reported failure (%s first)", async first => {
+  await cardPurchase(async ({ orderId, refunds, held, sends, deliver }) => {
+    expect(await refunds.refund({ orderId, target: refundLine, confirmed: { amountMinor: 1000, refundedMinor: 0 }, commandKey: randomUUID() }))
+      .toMatchObject({ ok: true, value: { status: "pending" } });
+    held[0]!.status = "failed";
+    const event = () => deliver(1000), check = () => refunds.check(orderId);
+    if (first === "both") await Promise.all([event(), check()]);
+    else for (const step of first === "event" ? [event, check] : [check, event]) await step();
+    await check();
+    const settled = await val(f.owner, "SELECT public.payment_order_refunds($1)->0->>'status' AS value", [orderId]);
+    if (first !== "both") expect(settled).toBe(first === "event" ? "settled" : null);
+    // A signed event wins. After an earlier failure it leaves the order to the operator, and the money is never offered again.
+    expect(await refunds.preview({ orderId })).toMatchObject({ value: settled ? { blocked: null, refundedMinor: 1000, offer: { amountMinor: 50 } }
+      : { blocked: "observed", offer: null } });
+    expect(sends).toHaveLength(1);
   });
 });
 

@@ -226,10 +226,12 @@ order has several. If the case disappears, recheck the payment evidence.
 
 A handoff leaves the payment unchanged. Compare the approved lines,
 quantities and amount with payment evidence. Keep an unmatched or uncertain
-transfer open. When a discount splits one source line
-across paid items, a refund for part of that line cannot identify which
-item was returned. Finance keeps the case open and the store withholds the
-return-specific refund notice. **Refund** on a received return covers its
+transfer open. The case closes only when the store has recorded which refund
+paid the return. For a refund made from the order or outside the store,
+[match it to the return](customization.md#match-a-refund-to-the-return-that-it-paid).
+When a discount splits one source line across paid items, a refund for part of
+that line cannot identify which item was returned. Refund it from the order and
+match it. **Refund** on a received return covers its
 items or the whole order through the simulator or an adapter in test mode.
 **Request remaining order refund** is limited to an eligible whole-order
 return on a supported rail outside renewal.

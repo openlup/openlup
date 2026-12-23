@@ -2814,6 +2814,11 @@ tax provider and no earlier reversal is missing. `payment_order_refund_correctio
 lists settled store refunds until their reversal is recorded. A host must state with
 `taxFollows` that it reverses the tax. An older host is refused as before. The price guard is unchanged and
 still refuses every recent tax-exclusive order.
+The same migration stores in `commerce_return_receipts.refund_id` which refund paid a
+return. `payment_return_refund` alone decides whether a return is payable, and
+`payment_return_refund_link` records an operator's decision. A payout for a return is
+decided under the order lock that reserves its money. Both writers require
+`READ COMMITTED`. The backfill links only the pairs that 1.17.1 showed as settled.
 Trace each refund from its request through the signed
 event and transition to its item or shipping position and the remaining
 balance. A signed `full-reversal` qualifies only when its reason is `refund`

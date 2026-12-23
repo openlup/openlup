@@ -4,11 +4,11 @@
       "legacy": {
         "count": 311,
         "exactTailCount": 201,
-        "objectInventorySha256": "a986a2b6743f3448f4282a8408f85d8a628b4a47ffe1c642093907bcbd6bf0c2",
+        "objectInventorySha256": "8e7484edd9bfab61f4d93555ed6544146f3bb011e22d123f1d79d5a80bc89095",
         "tail": [
           {
             "file": "db/platform/migrations/20261219231828_us_tax_order_refunds.sql",
-            "sha256": "bf025611b8fae12f11d8683ecea90c49b92f5f8857ea481d1d4b93dd0246ff05"
+            "sha256": "d1311310440b3659d014f82f8419d30b438ef27b94da9ce59a1b3d67797ddcbe"
           },
           {
             "file": "db/platform/migrations/20261219231827_renewal_order_first_parcel.sql",
@@ -1255,11 +1255,11 @@
       "bootstrap": {
         "count": 317,
         "exactTailCount": 202,
-        "objectInventorySha256": "d4b7ab9bc706c25e4c7fce87e9ea4cf39b829a609574ad5e31183bd307311259",
+        "objectInventorySha256": "766280c61d84444959a91eaca22d210f8a8c40389dae84b178a5dab41d9cfa73",
         "tail": [
           {
             "file": "db/platform/migrations/20261219231828_us_tax_order_refunds.sql",
-            "sha256": "bf025611b8fae12f11d8683ecea90c49b92f5f8857ea481d1d4b93dd0246ff05"
+            "sha256": "d1311310440b3659d014f82f8419d30b438ef27b94da9ce59a1b3d67797ddcbe"
           },
           {
             "file": "db/platform/migrations/20261219231827_renewal_order_first_parcel.sql",
@@ -2530,11 +2530,11 @@
       "separate": {
         "count": 317,
         "exactTailCount": 202,
-        "objectInventorySha256": "b0e59588b6afdac37bc5266242c40de7e9f90df691bf24b1bf6014339b065bc4",
+        "objectInventorySha256": "85585287a3b11051a2616ddd0b203aa86ad202fc0d7bc117bf900cd142867ad1",
         "tail": [
           {
             "file": "db/platform/migrations/20261219231828_us_tax_order_refunds.sql",
-            "sha256": "bf025611b8fae12f11d8683ecea90c49b92f5f8857ea481d1d4b93dd0246ff05"
+            "sha256": "d1311310440b3659d014f82f8419d30b438ef27b94da9ce59a1b3d67797ddcbe"
           },
           {
             "file": "db/platform/migrations/20261219231827_renewal_order_first_parcel.sql",
@@ -3805,11 +3805,11 @@
       "admin-managed": {
         "count": 315,
         "exactTailCount": 201,
-        "objectInventorySha256": "d223e95bcfe123eb6b5527b54396a8278c645d45e4b416ea3929344be0b85078",
+        "objectInventorySha256": "b214417b230784791caef426b904eca7d9c3a2ecd3f05c4ccec8000ffc0b7128",
         "tail": [
           {
             "file": "db/platform/migrations/20261219231828_us_tax_order_refunds.sql",
-            "sha256": "bf025611b8fae12f11d8683ecea90c49b92f5f8857ea481d1d4b93dd0246ff05"
+            "sha256": "d1311310440b3659d014f82f8419d30b438ef27b94da9ce59a1b3d67797ddcbe"
           },
           {
             "file": "db/platform/migrations/20261219231827_renewal_order_first_parcel.sql",
@@ -5072,11 +5072,11 @@
       "admin-operator": {
         "count": 315,
         "exactTailCount": 201,
-        "objectInventorySha256": "66f54eaf8b12d403300d756a6dd4d7cb3b0e7b7a351fc0120de8233a13eab7c5",
+        "objectInventorySha256": "6064a463f326179d287f78e3e96d1e1221e5e54e9fad030ffcf7869e942cdb5a",
         "tail": [
           {
             "file": "db/platform/migrations/20261219231828_us_tax_order_refunds.sql",
-            "sha256": "bf025611b8fae12f11d8683ecea90c49b92f5f8857ea481d1d4b93dd0246ff05"
+            "sha256": "d1311310440b3659d014f82f8419d30b438ef27b94da9ce59a1b3d67797ddcbe"
           },
           {
             "file": "db/platform/migrations/20261219231827_renewal_order_first_parcel.sql",

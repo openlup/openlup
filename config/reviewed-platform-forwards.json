@@ -12305,6 +12305,11 @@
             "beforeSha256": "8bfda604b8537d2000afbb24aef8d71c685ea81f08c2ff0f73695175cbeb8fe5"
           },
           {
+            "signature": "public.payment_simulator_refund_request(uuid,text,jsonb,bigint,bigint)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "9ed412addf28bc11ca9d4929e926afcc7de8b6de4b61c7bf2405e93f41b501c0"
+          },
+          {
             "signature": "public.payment_order_refund(uuid,text,text,text,jsonb,text,text,text[])",
             "searchPath": "pg_catalog, pg_temp",
             "beforeSha256": "bbb82000e4e20eeccebb58a42709d66835804fd8d6525021fd4040e467bcc207"
@@ -12323,10 +12328,39 @@
           {
             "signature": "public.payment_order_refund_corrections(uuid)",
             "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.payment_return_refund(uuid,uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.payment_return_refund_named(uuid,text,jsonb)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.payment_return_refund_claim(uuid,uuid,jsonb,bigint)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.payment_return_refund_store(uuid,uuid,uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.payment_return_refund_link(uuid,uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.tax_calculation_order_exempt(uuid)",
+            "searchPath": "pg_catalog, pg_temp"
           }
         ],
         "grantOnlyFunctions": [],
-        "dataStatements": []
+        "dataStatements": [
+          "UPDATE public.commerce_return_receipts h SET refund_id=pair.refund_id FROM (\n  SELECT r.id AS return_id,count(*) OVER (PARTITION BY r.order_id,r.refund_amount_minor,line.units) AS returns,\n    (SELECT CASE WHEN count(*)=1 THEN (array_agg(f.id))[1] END FROM (\n      SELECT id,intent_id,amount_minor,positions FROM public.payment_order_refund_requests WHERE status='settled'\n      UNION ALL SELECT id,intent_id,amount_minor,positions FROM public.payment_simulator_refunds\n    ) f JOIN public.commerce_settlement_intents i ON i.id=f.intent_id\n      WHERE i.order_id=r.order_id AND i.currency_code=o.currency_code AND f.amount_minor=r.refund_amount_minor\n        AND line.units=(SELECT jsonb_object_agg(p->>'sourceOrdinal',p->'quantity') FROM jsonb_array_elements(f.positions) p)) AS refund_id\n  FROM public.commerce_return_requests r JOIN public.commerce_orders o ON o.id=r.order_id\n  JOIN public.commerce_return_receipts got ON got.return_request_id=r.id\n  CROSS JOIN LATERAL (SELECT CASE WHEN bool_and(x.items=1 OR x.units=x.paid) THEN jsonb_object_agg(x.ordinal,x.units) END AS units FROM (\n    SELECT coalesce(i.source_line_ordinal,i.line_ordinal) AS ordinal,count(*) AS items,sum(i.quantity) AS paid,\n      sum((got.quantities->>i.id::text)::int) AS units\n    FROM public.commerce_order_items i WHERE i.order_id=r.order_id GROUP BY 1 HAVING count(got.quantities->i.id::text)>0) x) line\n  WHERE r.status='approved' AND r.refund_mode='partial'\n) pair WHERE h.return_request_id=pair.return_id AND pair.returns=1 AND pair.refund_id IS NOT NULL\n  AND public.payment_order_refund_balance((SELECT order_id FROM public.commerce_return_requests WHERE id=pair.return_id))->>'status'='confirmed';"
+        ],
+        "existingTableStatements": [
+          "ALTER TABLE public.commerce_return_receipts ADD COLUMN refund_id uuid;"
+        ]
       }
     ]
   },
@@ -18936,7 +18970,7 @@
     },
     {
       "path": "db/platform/migrations/20261219231828_us_tax_order_refunds.sql",
-      "sha256": "bf025611b8fae12f11d8683ecea90c49b92f5f8857ea481d1d4b93dd0246ff05",
+      "sha256": "d1311310440b3659d014f82f8419d30b438ef27b94da9ce59a1b3d67797ddcbe",
       "functions": [
         {
           "signature": "public.payment_order_refund_positions_after(uuid,jsonb,jsonb)",
@@ -18944,9 +18978,14 @@
           "afterSha256": "4cf47b22bf6574e13ef3bfdc88cf4b600794d206b1195501fe2664986670c5cf"
         },
         {
+          "signature": "public.payment_simulator_refund_request(uuid,text,jsonb,bigint,bigint)",
+          "beforeSha256": "9ed412addf28bc11ca9d4929e926afcc7de8b6de4b61c7bf2405e93f41b501c0",
+          "afterSha256": "a16ea5e1d2cbf3ddbee250b98d3b8a0ebf6162db676d1d7d8085fa4e1c17a395"
+        },
+        {
           "signature": "public.payment_order_refund(uuid,text,text,text,jsonb,text,text,text[])",
           "beforeSha256": "bbb82000e4e20eeccebb58a42709d66835804fd8d6525021fd4040e467bcc207",
-          "afterSha256": "87554c35a4b004e283071432f271b56bbeedc75cd0cceb7aec638a1fbb9795d1"
+          "afterSha256": "a18c4e45baf2f1c5cfeb4aeb3b1488c7e747cdf6276b963d30fe6cb33e92965f"
         },
         {
           "signature": "public.payment_order_refund_balance(uuid)",
@@ -18962,6 +19001,36 @@
           "signature": "public.payment_order_refund_corrections(uuid)",
           "beforeSha256": null,
           "afterSha256": "b86f224d2432903bdacc8d0243883339642b52283adfa07616e14883b2a87472"
+        },
+        {
+          "signature": "public.payment_return_refund(uuid,uuid)",
+          "beforeSha256": null,
+          "afterSha256": "55287a909112ca65ff9cb3ab769f55b99c542bc5f3fa3f40b79ee0b182e6177b"
+        },
+        {
+          "signature": "public.payment_return_refund_named(uuid,text,jsonb)",
+          "beforeSha256": null,
+          "afterSha256": "7ce440d607c1ba5a211608a6aaa2c5de3c2873a4b2695265082aab44949b59fb"
+        },
+        {
+          "signature": "public.payment_return_refund_claim(uuid,uuid,jsonb,bigint)",
+          "beforeSha256": null,
+          "afterSha256": "c9f02c1fc555e3a78a0c609649ddff0ba8125afc6fc1684c2b6d0307d6335e92"
+        },
+        {
+          "signature": "public.payment_return_refund_store(uuid,uuid,uuid)",
+          "beforeSha256": null,
+          "afterSha256": "ab420c3e06e63b495d9f946a49897becd40ee8a1cf6848ec5659f8eb5db81b41"
+        },
+        {
+          "signature": "public.payment_return_refund_link(uuid,uuid)",
+          "beforeSha256": null,
+          "afterSha256": "b64480fff5f9b8037e7b4ffbfe4db9614826d49b28123a313924c997a93dc348"
+        },
+        {
+          "signature": "public.tax_calculation_order_exempt(uuid)",
+          "beforeSha256": null,
+          "afterSha256": "077698ea5de87aead1770ce17999bbe1e32c7126052a8c5721fc90a3b0051a4c"
         }
       ]
     }

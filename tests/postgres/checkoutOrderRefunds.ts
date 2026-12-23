@@ -1,6 +1,6 @@
 import type { PaymentProviderProfile } from "@openlup/platform/payments/contracts";
 import { createHash, createHmac, randomUUID } from "node:crypto";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createPostgresInvoiceStore } from "@openlup/platform/invoicing";
 import { createPostgresCustomerOrderHistoryReadStore, readCustomerOrderDetail, toOrderMoneyHeader, toOrderMoneyItem } from "@openlup/platform/account-support";
 import { createPostgresCommerceReconciliationReadPort } from "@openlup/platform/commerce/server/postgres";
@@ -16,7 +16,7 @@ import { configurations } from "../../examples/neutral-store/owned/store.config.
 import { composeOrderRefunds, settleRefundWebhook } from "../../examples/neutral-store/host/order-refund.ts";
 import { composeReturnRefunds } from "../../examples/neutral-store/host/return-refund.ts";
 import { paidOrderState } from "../../examples/neutral-store/host/acquisition-predecessors.ts";
-import { composeWebhookWithTaxLifecycle, createTaxPosting, reconcileStripeOrderRefund } from "../../examples/neutral-store/host/tax-transactions.ts";
+import { composeWebhookWithTaxLifecycle, createTaxPosting, postPendingSales, reconcileStripeOrderRefund } from "../../examples/neutral-store/host/tax-transactions.ts";
 import { orderRefunds } from "../../examples/neutral-store/shared/account-operation-schemas.ts";
 import { createStripeWebhookVerifyPort, stripePaymentCapabilities, referenceSignatureHeader, makeUsMixedOrder, type UsMixedInstallation } from "./checkoutUsMixedFixture.js";
 import { bundleFixture, makeBundleOrder } from "./checkoutBundleFixture.js";
@@ -114,7 +114,7 @@ async function refundBalance(env: LifecycleInstallation, orderId: string) {
 }
 
 type Compose = NonNullable<Parameters<typeof createPostgresProviderPaymentRail>[0]["composeWebhook"]>;
-async function scopedRefundFixture(env: UsMixedInstallation, { live = false, ...options }: { plain?: boolean; /** Capture the payment in live mode. */ live?: boolean } = {}, compose?: Compose) {
+async function scopedRefundFixture(env: UsMixedInstallation, { live = false, ...options }: { plain?: boolean; unregistered?: boolean; /** Capture the payment in live mode. */ live?: boolean } = {}, compose?: Compose) {
   const { orderId, clientId, total, paymentScope, taxPostingSnapshot: posted } =
     await makeUsMixedOrder(env, { scopedCard: true, paidShipping: true, quantity: 2, ...options });
   const created = Math.floor(Date.now() / 1000), at = new Date(created * 1000).toISOString();
@@ -170,7 +170,8 @@ function orderProjection(sku: string) {
   };
 }
 
-function returnActions(env: UsMixedInstallation, actor: string, refunds = composeReturnRefunds(env.runtime)) {
+function returnActions(env: UsMixedInstallation, actor: string,
+  refunds: Partial<Parameters<typeof composeAdminPortalActions>[0]> = composeReturnRefunds(env.runtime)) {
   const admin = composeAdminPortalActions({ pool: env.runtime, sessions: createSessions(false),
     authorizeOperator: async () => true, ...refunds });
   const context = { config: configurations.supplements!, commandKey: randomUUID(), actor: { operatorRef: actor, customerRef: null } };
@@ -178,6 +179,7 @@ function returnActions(env: UsMixedInstallation, actor: string, refunds = compos
     issue: (returnRef: string) => admin["operator.returnIssueRefund"]!({ returnRef, reason: "Approved return" }, context),
     inspect: (returnRef: string) => admin["operator.returnInspect"]!({ returnRef }, context),
     queue: (id: string) => admin["operator.exceptionsList"]!({ scope: { kind: "order", id } }, context),
+    link: (returnRef: string, refundRef: string) => admin["operator.returnLinkRefund"]!({ returnRef, refundRef, confirmed: true }, context),
   };
 }
 
@@ -431,6 +433,67 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
       expect(sends).toHaveLength(1);
       expect(await sale()).toMatchObject({ status: "reversed" });
     });
+  });
+
+  it.each((["worker", "check", "event"] as const).flatMap(first => [false, true].map(plain => [first, plain] as const)))(
+    "corrects the tax once when the worker, the operator's check and the event repeat it together (%s first, plain: %s)", async (first, plain) => {
+    await taxedPurchase(getEnv(), { plain }, async ({ orderId, total, refunds, sends, tax, deliver, worker, record }) => {
+      await record();
+      expect(await refunds.refund({ orderId, target: plain ? { kind: "remaining" } : { kind: "lines", lines: [{ sourceOrdinal: 2, quantity: 1 }] },
+        confirmed: { amountMinor: plain ? total : 537, refundedMinor: 0 }, commandKey: randomUUID() })).toMatchObject({ ok: true, value: { status: "pending" } });
+      tax.reply = "down";
+      expect(await deliver()).toMatchObject({ status: 503 });
+      tax.reply = "ok";
+      const calls = tax.calls.length;
+      let answer = () => {};
+      tax.hold = new Promise<void>(done => { answer = done; });
+      const paths = { worker: () => worker.postUnposted(), check: () => refunds.check(orderId), event: deliver };
+      const leading = paths[first]();
+      try {
+        await vi.waitFor(() => expect(tax.calls).toHaveLength(calls + 1));
+        await Promise.all(Object.entries(paths).filter(([name]) => name !== first).map(([, repeat]) => repeat()));
+        expect(tax.calls).toHaveLength(calls + 1);
+      } finally { answer(); }
+      await leading;
+      await Promise.all([worker.postUnposted(), refunds.check(orderId), deliver()]);
+      expect(new Set(tax.calls.map(call => call.reversalRef)).size).toBe(1);
+      expect(tax.reversed.size).toBe(1);
+      expect(sends).toHaveLength(1);
+      expect(await refundBalance(getEnv(), orderId)).toMatchObject({ status: "confirmed", remainingMinor: plain ? 0 : total - 537 });
+    });
+  });
+
+  it("asks for no tax record of a sale that is not reported, before and after its refund", async () => {
+    const env = getEnv(), commits: string[] = [];
+    const lifecycle = { offline: false, marketPack: { taxCodes: { standard: "txcd_99999999" } }, getCommitted: () => undefined, getPostingSnapshot: () => undefined,
+      hydratePostingSnapshot() {}, hydrateCommittedOriginal() {}, reserveReverse() {}, reserveCommit() {}, recordCommitted() {},
+      taxAdapter: { capabilities: () => ({ scope: null, posting: "provider", reversals: ["full", "lines"], recovery: ["commit", "reverse"] }),
+        async commit(request: { transactionRef: string }) {
+          commits.push(request.transactionRef);
+          return { kind: "unavailable", code: "tax_adapter_unavailable", effect: "unknown" };
+        } } } as unknown as Parameters<typeof createTaxPosting>[0]["taxLifecycle"];
+    /** What the background worker leaves open for one order, with its tax connection and without it. */
+    const open = async (orderId: string) => Promise.all([lifecycle, undefined].map(async connection => {
+      const pass = await postPendingSales(env.runtime as Parameters<typeof postPendingSales>[0], async () => connection);
+      return [pass.unposted, pass.uncorrected, pass.unreversed].flatMap(rows => rows.filter(row => row.orderRef === orderId).map(row => row.reason));
+    }));
+    const shipped = await scopedRefundFixture(env, { plain: true, unregistered: true });
+    expect(await open(shipped.orderId)).toEqual([[], []]);
+    expect(await shipped.refund({ providerEventId: randomUUID() }, shipped.total)).toMatchObject({ status: 200 });
+    expect((await env.runtime.query("SELECT status FROM public.commerce_orders WHERE id=$1", [shipped.orderId])).rows).toEqual([{ status: "refunded" }]);
+    expect(await open(shipped.orderId)).toEqual([[], []]);
+    expect(commits.filter(sale => sale.includes(shipped.orderId))).toEqual([]);
+
+    // A taxed sale stays listed, also when this connection cannot report it. It never reaches the provider then.
+    for (const plain of [true, false]) {
+      const { orderId } = await scopedRefundFixture(env, { plain });
+      expect(await open(orderId)).toEqual([["tax_transaction_commit_failed:tax_adapter_unavailable"], ["tax_adapter_unavailable"]]);
+      await env.owner.query(`UPDATE public.commerce_orders
+        SET metadata=jsonb_set(metadata,'{quoteSnapshot,quote,context,taxPostingSnapshot,reportable}','false') WHERE id=$1`, [orderId]);
+      const calls = () => commits.filter(sale => sale.includes(orderId)).length, before = calls();
+      expect((await open(orderId))[0]).toEqual(["tax_sale_not_postable"]);
+      expect([before, calls()]).toEqual([1, 1]);
+    }
   });
 
   it("sends no refund of a taxed order that was paid in live mode", async () => {
@@ -896,7 +959,7 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
       .toMatchObject({ reconciled: true, lines: [{ effectiveNet: quote.netTotal.amountMinor }] });
   });
 
-  it("keeps a partial return under review and withholds its notice when the refund covers a different paid split", async () => {
+  it.each(["the same", "another"])("keeps a partial return under review and withholds its notice until the operator names the refund of a different paid split (%s amount)", async approval => {
     const env = getEnv(), fixture = await bundleFixture(env, "XTS");
     const sku = await fixture.component();
     const code = await fixture.offer({ [sku]: 2 }, 7600);
@@ -914,14 +977,18 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
 
     const actor = randomUUID(), returnRef = randomUUID();
     await env.owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'Operator')", [actor]);
+    await env.owner.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES ($1,$2)", [actor, actor + "@example.invalid"]);
+    await env.owner.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+      VALUES ($1,'admin','active','legacy',now())`, [actor]);
     await env.owner.query(`INSERT INTO public.commerce_return_requests(id,order_id,requested_by,reason_code,status)
       VALUES ($1,$2,$3,'other','requested')`, [returnRef, orderId, fixture.clientId]);
     await env.owner.query(`INSERT INTO public.commerce_return_lines(return_request_id,order_item_id,quantity,restock_disposition,sku)
       VALUES ($1,$2,1,'quarantine',$3)`, [returnRef, second.id, sku]);
-    await env.runtime.query("SELECT public.commerce_return_approve($1,$2,$3,'partial',$4,NULL)", [randomUUID(), returnRef, actor, first.paid]);
+    await env.runtime.query("SELECT public.commerce_return_approve($1,$2,$3,'partial',$4,NULL)", [randomUUID(), returnRef, actor, approval === "the same" ? first.paid : second.paid]);
     await env.runtime.query("SELECT public.commerce_return_receive($1,$2,'intact',$3,$4)", [returnRef, actor, { [second.id]: 1 }, randomUUID()]);
 
-    const admin = returnActions(env, actor), reference = "refund:" + returnRef;
+    const orderRefunds = composeOrderRefunds(env.runtime as Parameters<typeof composeOrderRefunds>[0]);
+    const admin = returnActions(env, actor, { orderRefunds }), reference = "refund:" + returnRef;
     expect(await admin.inspect(returnRef)).toMatchObject({ ok: true, value: { review: {
       decision: "review", finance: { reference }, positions: [{ orderItemId: second.id }],
       balance: { status: "confirmed", remainingMinor: second.paid },
@@ -929,8 +996,21 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     expect(await admin.queue(orderId)).toMatchObject({ ok: true, value: { items: expect.arrayContaining([
       expect.objectContaining({ reference, team: "payments" }),
     ]) } });
-    expect(await confirmedRefund(env.runtime, orderId, { returnRequestId: returnRef,
-      refundEvidenceVersion: "provider-refund.v2", refundCents: first.paid, currency: "XTS" })).toBe(false);
+    const notice = { returnRequestId: returnRef, refundEvidenceVersion: "provider-refund.v2", refundCents: first.paid, currency: "XTS" };
+    expect(await confirmedRefund(env.runtime, orderId, notice)).toBe(false);
+
+    const { rows: [{ refundRef }] } = await env.runtime.query("SELECT public.payment_return_refund($1,$2)#>>'{refunds,0,refundId}' AS \"refundRef\"", [orderId, returnRef]);
+    const approvedMinor = approval === "the same" ? first.paid : second.paid;
+    const value = { returnRequestId: returnRef, refundId: refundRef, amountMinor: first.paid, approvedMinor };
+    expect(await admin.link(returnRef.toUpperCase(), refundRef)).toEqual({ ok: true, value });
+    expect(await admin.link(returnRef, refundRef)).toEqual({ ok: true, value, replayed: true });
+    expect((await env.owner.query("SELECT body AS note FROM public.commerce_order_notes WHERE order_id=$1", [orderId])).rows).toEqual([{
+      note: `Refund ${refundRef} of ${first.paid} minor units confirmed as the payment for return ${returnRef}`
+        + (approval === "the same" ? "" : ` · approved ${second.paid} minor units`) }]);
+    expect(await admin.inspect(returnRef)).toMatchObject({ ok: true, value: { review: { decision: "settled" } } });
+    expect(await admin.queue(orderId)).toMatchObject({ ok: true, value: { items: expect.not.arrayContaining([expect.objectContaining({ reference })]) } });
+    // The buyer hears of a return refund only when it equals the approval.
+    expect(await confirmedRefund(env.runtime, orderId, notice)).toBe(approval === "the same");
   });
 
   it("uses the same single-rate VAT cents from the discounted bundle quote through invoice and reversal", async () => {
@@ -963,8 +1043,9 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
 /** A paid US order over an in-memory card and tax provider. The tax reference decides whether a repeat has a second effect. */
 async function taxedPurchase(env: UsMixedInstallation, options: { plain?: boolean; live?: boolean }, work: (shop: {
   orderId: string; total: number; sends: string[]; provider: { early: boolean };
-  tax: { reply: "ok" | "lost" | "refused" | "down"; calls: TaxReverseRequestV1[]; reversed: Map<string, string> };
+  tax: { reply: "ok" | "lost" | "refused" | "down"; /** Each reversal waits for this before it is applied. */ hold?: Promise<void>; calls: TaxReverseRequestV1[]; reversed: Map<string, string> };
   refunds: ReturnType<typeof composeOrderRefunds>; /** The same store without its tax connection. */ untaxed: ReturnType<typeof composeOrderRefunds>; posting: ReturnType<typeof createTaxPosting>;
+  /** The same tax connection in the background worker. */ worker: ReturnType<typeof createTaxPosting>;
   deliver: () => Promise<{ status: number }>; record: () => Promise<unknown>; sale: () => Promise<unknown>;
   /** The direct request of a host that never states that it follows the tax. */ olderHost: (extra?: { taxFollows: true }) => Promise<unknown>;
   /** Receive a full return, then give its "Request remaining order refund" action. */
@@ -996,6 +1077,7 @@ async function taxedPurchase(env: UsMixedInstallation, options: { plain?: boolea
       capabilities: () => ({ scope: posted.scope, posting: "provider", reversals: ["full", "lines"], recovery: ["commit", "reverse"] }),
       async reverse(request: TaxReverseRequestV1) {
         tax.calls.push(taxReverseRequestV1Schema.parse(request));
+        await tax.hold;
         if (tax.reply === "down") return { kind: "unavailable", code: "tax_adapter_unavailable", effect: "unknown" };
         if (!tax.reversed.has(request.reversalRef)) {
           if (request.intent === "recover") return { kind: "unavailable", code: "tax_coverage_evidence_unavailable", effect: "unknown" };
@@ -1007,8 +1089,9 @@ async function taxedPurchase(env: UsMixedInstallation, options: { plain?: boolea
       },
     },
   } as unknown as Parameters<typeof createTaxPosting>[0]["taxLifecycle"];
-  const posting = wired.posting = createTaxPosting({ pool: env.runtime as Parameters<typeof createTaxPosting>[0]["pool"], taxLifecycle, includeSubscriptions: true });
-  await work({ orderId, total, sends, provider: state, tax, deliver, posting,
+  const compose = () => createTaxPosting({ pool: env.runtime as Parameters<typeof createTaxPosting>[0]["pool"], taxLifecycle, includeSubscriptions: true });
+  const posting = wired.posting = compose();
+  await work({ orderId, total, sends, provider: state, tax, deliver, posting, worker: compose(),
     olderHost: async extra => createPostgresOrderRefunds({ db: env.runtime, adapter }).request({ orderId, idempotencyKey: randomUUID(), target: { kind: "remaining" }, ...extra }),
     async receivedReturn(mode) {
       const { returnRef, receive } = await approvedReturn(env, orderId, clientId);
