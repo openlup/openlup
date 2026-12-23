@@ -141,13 +141,13 @@ purchase with `purchase_mode_unavailable` before an order exists. What only
 If the provider certainly received nothing, return `notDispatched`. With
 OpenLup's PostgreSQL payment rail the starter then expires the order and frees
 its stock, so the buyer can order again. If the database refuses that, or if your
-own rail does not pass on `expireUnsentOrder`, the order stays open. Another host asks for this with `expireUnsentOrder`
-when it calls `execute`, and `orderExpired` in the answer says that the order is
-closed.
+own rail does not pass on `expireUnsentOrder`, the order stays open. Another host
+asks for this with `expireUnsentOrder` when it calls `execute`, and `orderExpired`
+in the answer says that the order is closed.
 
-A signed money event with a saved method must name the store's `intentRef`. The starter
-finds the method's owner through it, and answers an event without it with an
-error so that the provider repeats it.
+A signed money event with a saved method must name the store's `intentRef`. The
+starter finds the method's owner through it, and answers an event without it with
+an error so that the provider repeats it.
 
 ### Card and wallet payment template
 
