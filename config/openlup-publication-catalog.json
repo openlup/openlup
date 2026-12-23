@@ -9390,6 +9390,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/payments/checkoutMethodFamily.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/payments/checkoutRecoveryPaymentResolver.ts",
       "class": "public-output"
     },
@@ -9459,6 +9463,10 @@
     },
     {
       "path": "packages/platform/src/payments/nativeInstant.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/payments/paymentAttemptMetadata.ts",
       "class": "public-output"
     },
     {

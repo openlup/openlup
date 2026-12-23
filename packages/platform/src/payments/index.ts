@@ -12,6 +12,8 @@ export type {
   PaymentWebhookProcessingPorts,
 } from "./verifiedIngress.js";
 export { brandTransientSecret } from "./transientSecret.js";
+export { PAYMENT_ATTEMPT_METADATA_KEY } from "./paymentAttemptMetadata.js";
+export { selectCheckoutMethodFamily } from "./checkoutMethodFamily.js";
 export {
   METHOD_SCHEME_SNAPSHOT_KEY,
   METHOD_LAST_DIGITS_SNAPSHOT_KEY,

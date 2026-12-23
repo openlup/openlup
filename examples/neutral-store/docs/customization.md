@@ -466,6 +466,42 @@ webhook verification and USD support. Use the same account in the worker.
 Keep the quote acceptance keyring and tax lifecycle available for recovery.
 Never enable `offlineMixedCard` for an external account.
 
+Tax posting never decides whether a paid subscription starts or renews. The
+webhook records the payment, starts or renews the subscription, and posts the
+sale last. If tax definitely refuses, the webhook returns 200 and the paid order
+keeps the pending sale. If the tax provider is unavailable, reports a conflicting
+reference, or its reply is lost, the
+webhook returns 503, so the payment provider delivers the event again. The
+subscription has started in both cases. Each run of
+`./lifecycle renewal --configuration "$CONFIGURATION"` posts every paid,
+reportable sale that is still unposted, even with renewals turned off. Schedule
+that command with the runtime connection for the configuration that charges tax.
+Without the option it runs the default configuration. Its `taxPosting`
+result gives the number `posted` and lists `unposted` orders with a fixed reason.
+`unreversed` lists fully refunded ordinary orders without a tax reversal. If the command itself
+fails after it has checked the database, it writes that result to standard error and still exits with an error.
+
+One tax call may take 30 seconds. After that it counts as a lost reply, and a
+repeat sends the same request. A store process waits for at most two such calls at a
+time. A call that never answers can stay open after its 30 seconds. A further sale or reversal, or one for an order that is being posted,
+returns 503 and is done when the event arrives again.
+
+The webhook records a full refund at once and then reverses the sale. If the
+reversal cannot run yet, it returns 503 and the repeated event does the reversal.
+In `unreversed`, `tax_reversal_missing` means that the sale is posted: deliver the
+refund event again, or reverse the sale at the tax provider.
+`tax_sale_unconfirmed` means that OpenLup never received a confirmation of the
+sale: check at the tax provider whether it exists, and reverse it there if it does.
+OpenLup cannot see that work, so the order stays listed. A refund that an operator
+records by hand stops a sale whose posting has not begun. It reverses no sale. If
+posting has begun, or the sale is posted, the order is listed. Mixed and grouped orders
+keep the refund procedure below.
+
+Four cases need a check at the tax provider: a full refund that an operator
+records by hand, a full refund that arrives during or after a posting whose reply
+is lost and before the next posting, a listed sale whose calculation expired,
+and a listed sale whose reply an earlier release lost.
+
 For an unattended renewal, the test transport passes recognized issuer
 advice and decline codes to the payment adapter only on a confirmed SDK
 card refusal. Advice takes precedence. For example, `do_not_try_again`

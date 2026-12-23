@@ -447,9 +447,13 @@ jobs:
         run: docker rm --force install-proof-postgres
 
   install-starter:
-    name: install-starter
+    name: install-starter (${{ matrix.part }})
     needs: [install-pack]
     if: ${{ !cancelled() && needs.install-pack.result == 'success' && needs.install-pack.outputs.run_package_gates != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [extract, stores, application]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     permissions:
@@ -478,7 +482,9 @@ jobs:
       - name: Build workspace package declarations for starter source tests
         run: node scripts/build-packages-incremental.mjs
       - name: Neutral starter cold-consumer and source-release proof
-        run: OPENLUP_PACK_MANIFEST="$RUNNER_TEMP/package-gates/packages-manifest.json" OPENLUP_PACK_COMMIT="$(git rev-parse HEAD)" node --experimental-strip-types scripts/packages/cold-consumer/harness.ts --starter-only
+        env:
+          STARTER_PART: ${{ matrix.part }}
+        run: OPENLUP_PACK_MANIFEST="$RUNNER_TEMP/package-gates/packages-manifest.json" OPENLUP_PACK_COMMIT="$(git rev-parse HEAD)" node --experimental-strip-types scripts/packages/cold-consumer/harness.ts --starter-only --part "$STARTER_PART"
 
   install-browser:
     name: install-browser (${{ matrix.groups }})

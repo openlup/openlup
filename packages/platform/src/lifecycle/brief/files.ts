@@ -2,7 +2,7 @@ import { lstat, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 export const MAX_IMAGE_BYTES = 5_000_000;
-/** Room for 500 products with every text at its longest. */
+/** Room for 500 products with every text at its longest in plain ASCII letters. Other text can take up to three times as many bytes. */
 export const MAX_TEXT_BYTES = 3_000_000;
 export type FileProblem = { code: string; observed: string; cause: string; fix: string };
 
@@ -24,7 +24,7 @@ export async function readInput(folder: string, name: string, maxBytes: number, 
   } catch (error) {
     const reason = (error as NodeJS.ErrnoException).code;
     return reason === "ENOENT" || reason === "ENOTDIR"
-      ? problem("brief_file_missing", "The file does not exist.", "The file must exist.", "Add the file or correct its name")
+      ? problem("brief_file_missing", "The file does not exist.", "The check reads the brief and each file that it names, from the folder of the brief.", "Add the file or correct its name")
       : problem("brief_file_unreadable", `The file cannot be read (${reason ?? "unknown error"}).`, "The operating system refused to read the file.", "Use a shorter file name, or check the file's permissions");
   }
 }

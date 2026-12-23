@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { proveNeutralStarterConsumer } from "./exact-set-qualification.mjs";
-import { runStarterSourceTests, STARTER_SOURCE_TEST_BOUND_MS } from "./starter-source-tests.mjs";
+import { runStarterSourceTests, STARTER_PROOF_PARTS, STARTER_SOURCE_TEST_BOUND_MS, starterPartSourceTests } from "./starter-source-tests.mjs";
 
 const output = () => vi.spyOn(process.stdout, "write").mockImplementation(() => true);
 
@@ -61,6 +61,41 @@ execFileSync("git", ["init", "--quiet", target]);`);
       for (const file of ["test/first.test.mjs", "test/second.test.mjs"]) {
         expect(printed).toMatch(new RegExp(`Starter source test ${file}: \\d+\\.\\d{3} s of ${STARTER_SOURCE_TEST_BOUND_MS / 1000} s bound\\n`));
       }
+    } finally { rmSync(checkout, { recursive: true, force: true }); }
+  });
+
+  it("runs every source test file in exactly one part", () => {
+    const files = ["test/a.test.ts", "test/changed-store.test.ts", "test/extract.test.ts", "test/skeleton-extract.test.ts"];
+    expect(starterPartSourceTests(files)).toEqual(files);
+    expect(starterPartSourceTests(files, "extract")).toEqual(["test/extract.test.ts"]);
+    expect(STARTER_PROOF_PARTS.flatMap(part => starterPartSourceTests(files, part)).sort()).toEqual(files);
+    expect(() => starterPartSourceTests(files, "unknown")).toThrow("Unknown starter proof part unknown; use extract, stores, application");
+    for (const part of STARTER_PROOF_PARTS) expect(() => starterPartSourceTests(["test/a.test.ts"], part)).toThrow(`Starter proof part ${part} needs test/extract.test.ts`);
+    expect(() => starterPartSourceTests(["test/extract.test.ts"], "application")).toThrow("Starter proof part application needs test/changed-store.test.ts");
+  });
+
+  it("runs only the selected part and installs an application only for the application part", () => {
+    const checkout = mkdtempSync(join(tmpdir(), "starter-source-part-")), starter = join(checkout, "examples/neutral-store");
+    const ran = join(checkout, "ran.txt");
+    try {
+      mkdirSync(join(starter, "test"), { recursive: true });
+      writeFileSync(join(starter, "ownership.json"), JSON.stringify({ owned: [], managed: [] }));
+      for (const name of ["changed-store", "extract", "other"]) {
+        writeFileSync(join(starter, `test/${name}.test.ts`), `import { appendFileSync } from "node:fs"; import { test } from "node:test";
+test("${name}", () => { appendFileSync(${JSON.stringify(ran)}, "${name}\\n"); });`);
+      }
+      writeFileSync(join(starter, "extract.mjs"), `import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(ran)}, "application\\n"); throw new Error("stop after extraction");`);
+      const taken = () => { const names = readFileSync(ran, "utf8").trim().split("\n"); rmSync(ran); return names; };
+      output();
+      proveNeutralStarterConsumer(checkout, new Map(), undefined, "extract");
+      expect(taken()).toEqual(["extract"]);
+      proveNeutralStarterConsumer(checkout, new Map(), undefined, "stores");
+      expect(taken()).toEqual(["changed-store"]);
+      expect(() => proveNeutralStarterConsumer(checkout, new Map(), undefined, "application")).toThrow("stop after extraction");
+      expect(taken()).toEqual(["other", "application"]);
+      expect(() => proveNeutralStarterConsumer(checkout, new Map())).toThrow("stop after extraction");
+      expect(taken()).toEqual(["changed-store", "extract", "other", "application"]);
     } finally { rmSync(checkout, { recursive: true, force: true }); }
   });
 

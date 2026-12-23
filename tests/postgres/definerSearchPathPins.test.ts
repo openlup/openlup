@@ -28,6 +28,8 @@ const runInContainerSlot = withContainerSlot(2);
 // Installed counts that the appended forward changes; the rest already carry their final value.
 const appendedChanges = { legacy: 392, bootstrap: 371, separate: 371, "admin-managed": 390, "admin-operator": 390 } as const;
 const pauseRecovery = "public.subscription_pause_close_recovery(uuid,text,uuid,timestamptz)";
+// A later forward grants the operator release to service_role where that role exists; nothing else about it may change.
+const operatorRelease = "public.subscription_delivery_alignment_resolve_case(uuid,text,text)";
 
 describe.concurrent("appended function search_path pin", () => {
   it.concurrent.each(profiles)(
@@ -94,8 +96,20 @@ describe.concurrent("appended function search_path pin", () => {
             prosrc: expect.stringContaining("PERFORM public.subscription_assert_pause_request_clock(s.id,p_requested_at);"),
           },
         });
+        const operatorReleaseIndex = appendedSignatures.indexOf(operatorRelease);
+        const expectedRelease = expected[operatorReleaseIndex]!;
+        const serviceRole = await owner.query("SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'service_role'");
+        expect(serviceRole.rowCount).toBe(profile === "legacy" ? 0 : 1);
+        const laterGrants = profile === "legacy" ? [] : [`service_role=X/${expectedRelease.owner}`];
+        expect(after.functions[operatorReleaseIndex]).toEqual({
+          ...expectedRelease,
+          record: {
+            ...expectedRelease.record,
+            proacl: [...expectedRelease.record.proacl, ...laterGrants],
+          },
+        });
         const unchangedIndices = appendedSignatures.flatMap((signature, index) =>
-          (index === pauseRecoveryIndex || laterReplacedByForward.has(signature) ? [] : [index]));
+          (index === pauseRecoveryIndex || index === operatorReleaseIndex || laterReplacedByForward.has(signature) ? [] : [index]));
         expect(unchangedIndices.map(index => after.functions[index])).toEqual(unchangedIndices.map(index => expected[index]));
         for (const [index, signature] of appendedSignatures.entries()) {
           if (!laterReplacedByForward.has(signature)) continue;
