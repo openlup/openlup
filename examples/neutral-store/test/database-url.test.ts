@@ -80,7 +80,7 @@ test('a missing or wrong database URL file is refused by name', { timeout: 60_00
     assert.ok(!run.stderr.includes(password));
   };
   refused(join(folder, 'missing'), 'starter_database_url_file_unreadable');
-  for (const [index, value] of ['', `mysql://starter_runtime:${password}@127.0.0.1/neutral_store`, 'postgresql://', 'postgresql:typo', 'postgresql:\t//db.example.test/neutral_store', 'postgresql://db.example.test/neutral_store\n?host=other.example.test', 'postgresql:///neutral_store?host=db.example.test&host=',
+  for (const [index, value] of ['', `mysql://starter_runtime:${password}@127.0.0.1/neutral_store`, 'postgresql://', 'postgresql:typo', 'postgresql:/neutral_store?host=db.example.test', '\vpostgresql://db.example.test/neutral_store', 'postgresql:\t//db.example.test/neutral_store', 'postgresql://db.example.test/neutral_store\n?host=other.example.test', 'postgresql:///neutral_store?host=db.example.test&host=',
     'postgresql:neutral_store?host=db.example.test', 'postgresql:///neutral_store?h%6fst=db.example.test&application_name=two words',
     'postgresql:///neutral_store?host=', 'postgresql:///neutral_store?host=#label',
     'postgresql:///neutral_store?h%6fst=db.example.test&application_name=percent%zz#?host=fake',
@@ -88,15 +88,15 @@ test('a missing or wrong database URL file is refused by name', { timeout: 60_00
     `postgresql://starter_runtime:${password}@127.0.0.1`].entries()) {
     const file = join(folder, String(index));
     writeFileSync(file, value);
-    if (value) refused(file, 'starter_runtime_connection_required', /Fix: Correct the (?:runtime connection string|sslrootcert, sslcert or sslkey path) in the private file/u);
+    if (value) refused(file, 'starter_runtime_connection_required', /Fix: Correct the runtime connection string in the private file/u);
     else refused(file, 'starter_database_url_file_unreadable');
   }
   // A URL is read once, as the driver reads it. A missing certificate is named, also when it hides a second mistake.
   for (const value of ['postgresql://db.example.test/neutral_store?sslmode=verify-full&sslrootcert=/missing/ca.pem',
-    'postgresql:///neutral_store?h%6fst=db.example.test&sslrootcert=/missing/review ca.pem']) {
+    'postgresql:///neutral_store?h%6fst=db.example.test&sslrootcert=/missing/review ca.pem', 'postgresql://db.example.test/neutral_store?sslrootcert=/missing/ca%00.pem']) {
     const file = join(folder, 'certificate');
     writeFileSync(file, value);
-    refused(file, 'starter_runtime_connection_required', /Observed: .+certificate or key file that cannot be read\.\n[\s\S]*Fix: .+sslrootcert/u);
+    refused(file, 'starter_runtime_connection_required', /Observed: .+or a certificate or key file that the URL names\.\n[\s\S]*Fix: .+sslrootcert/u);
   }
   // With the certificate in place the second mistake is found: the driver sees no server here.
   const file = join(folder, 'hidden'), authority = join(folder, 'review ca.pem');
@@ -108,8 +108,8 @@ test('a missing or wrong database URL file is refused by name', { timeout: 60_00
 test('a socket directory in the URL file names a server, and two connection options are refused', async t => {
   const { readDatabaseUrl } = await import('../host/database-url.ts');
   const file = join(directory(t), 'database-url');
-  for (const url of ['postgresql:///neutral_store?user=starter_runtime&host=/var/run/postgresql', 'postgresql://starter_runtime@/neutral_store?host=/var/run/postgresql',
-    'postgresql:/neutral_store?host=db.example.test', 'postgresql:///neutral_store?host=db.example.test&application_name=two words']) {
+  for (const url of ['POSTGRES://db.example.test/neutral_store', 'postgresql:///neutral_store?user=starter_runtime&host=/var/run/postgresql', 'postgresql://starter_runtime@/neutral_store?host=/var/run/postgresql',
+    'postgresql:///neutral_store?host=db.example.test&application_name=two words']) {
     writeFileSync(file, url);
     assert.equal(await readDatabaseUrl(file), url);
   }
@@ -124,8 +124,8 @@ test('an unreachable server is reported without the connection string', () => {
   try {
     const file = join(folder, 'database-url');
     writeFileSync(file, `postgresql://starter_runtime:${password}@127.0.0.1:1/neutral_store`);
-    for (const command of ['renewal', 'activation-gaps', 'order-evidence']) {
-      const run = spawnSync(process.execPath, ['--experimental-strip-types', 'lifecycle.mjs', command, ...(command === 'order-evidence' ? [order] : []), '--configuration', 'coffee',
+    for (const command of ['renewal', 'activation-gaps', 'order-evidence', 'repair-activation']) {
+      const run = spawnSync(process.execPath, ['--experimental-strip-types', 'lifecycle.mjs', command, ...(['order-evidence', 'repair-activation'].includes(command) ? [order] : []), '--configuration', 'coffee',
         '--database-url-file', file], { cwd: root, env: environment(), encoding: 'utf8' });
       assert.equal(run.status, 2, run.stderr);
       assert.ok(run.stderr.startsWith(`starter_database_command_failed\nObserved: The ${command} command stopped with ECONNREFUSED.\n`), run.stderr);

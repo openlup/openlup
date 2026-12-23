@@ -13,18 +13,15 @@ function fileRefusal(code: string, observed: string, cause: string, fix: string)
 }
 
 /** Whether the driver itself finds a server and a database here. Without a server it would connect to its default one. */
-function namesDatabase(url: string): boolean | 'certificate' {
-  // The driver ignores some control characters and encodes others, so the file must not hold any.
-  if (/\p{Cc}/u.test(url) || !/^postgres(?:ql)?:\//iu.test(url)) return false;
+function namesDatabase(url: string): boolean | 'unreadable' {
+  if (!/^postgres(?:ql)?:\/\//iu.test(url)) return false;
   const { parse } = createRequire(createRequire(import.meta.url).resolve('pg'))('pg-connection-string') as
     { parse(url: string): { host?: string | null; database?: string | null } };
+  // The driver also reads the certificate and key files that the URL names, so either can fail here.
   try {
     const { host, database } = parse(url);
     return Boolean(host?.trim() && database);
-  } catch (error) {
-    // While it parses, the driver also reads the certificate files that the URL names.
-    return (error as NodeJS.ErrnoException).syscall ? 'certificate' : false;
-  }
+  } catch { return 'unreadable'; }
 }
 
 /** Read a runtime connection string from a private file. The host also refuses a file that it would serve. */
@@ -36,21 +33,22 @@ export async function readDatabaseUrl(file: string, served: (path: string) => bo
       'Pass a private file outside the static root to --database-url-file.');
   }
   const info = path && await stat(path).catch(() => undefined);
-  const url = path && info && info.isFile() && (await readFile(path, 'utf8').catch(() => '')).trim();
+  const url = path && info && info.isFile() && (await readFile(path, 'utf8').catch(() => '')).replace(/^ +|[ \r\n]+$/gu, '');
   if (!url) {
     throw fileRefusal('starter_database_url_file_unreadable',
       'The database URL file is missing, unreadable or empty.', 'The command needs a connection string from the supplied file.',
       'Pass a readable private file containing the runtime connection string to --database-url-file.');
   }
-  const named = namesDatabase(url);
-  if (named === 'certificate') {
+  // The driver ignores some control characters and encodes others, so the file must not hold any.
+  const named = !/\p{Cc}/u.test(url) && namesDatabase(url);
+  if (named === 'unreadable') {
     throw fileRefusal('starter_runtime_connection_required',
-      'The database URL file names a certificate or key file that cannot be read.', 'The connection needs every certificate and key file that its URL names.',
-      'Correct the sslrootcert, sslcert or sslkey path in the private file, or make that file readable for this command.');
+      'The database driver cannot read the URL in the file, or a certificate or key file that the URL names.', 'The connection needs a valid URL and every file that it names.',
+      'Correct the runtime connection string in the private file. Check that each sslrootcert, sslcert and sslkey path in it names a file that this command can read.');
   }
   if (!named) {
     throw fileRefusal('starter_runtime_connection_required',
-      'The database URL file does not contain a PostgreSQL URL with a server and a database.', 'The command needs a PostgreSQL runtime connection.',
+      'The database URL file does not contain one PostgreSQL URL with a server and a database.', 'The command needs a PostgreSQL runtime connection.',
       'Correct the runtime connection string in the private file.');
   }
   return url;

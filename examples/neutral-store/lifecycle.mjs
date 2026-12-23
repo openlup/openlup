@@ -880,8 +880,8 @@ if (command === 'refusals') {
   } catch (error) {
     if (!runtimeMounted() && !privateFile && !repair && !gaps && !evidence) throw error;
     // The list of gaps names no order, so the advice for one order does not fit it.
-    const fallback = evidence && !privateFile ? 'starter_order_evidence_unavailable' : repair || (gaps && !privateFile) ? 'starter_activation_repair_failed'
-      : privateFile ? 'starter_database_command_failed' : 'starter_installation_failed';
+    const fallback = privateFile ? 'starter_database_command_failed' : evidence ? 'starter_order_evidence_unavailable'
+      : repair || gaps ? 'starter_activation_repair_failed' : 'starter_installation_failed';
     const code = runtimeFinding(error) ?? readStarterDiagnostic(error)?.code
       ?? (repair && starterGuidance(error?.message) ? error.message : fallback);
     // The original error can hold the connection string, so only its bounded code is reported.
