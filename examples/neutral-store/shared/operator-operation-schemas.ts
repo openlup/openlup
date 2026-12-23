@@ -441,7 +441,7 @@ export const workspaceMetadataResult = z.strictObject({
     settings: z.boolean(),
     diagnostics: z.boolean(),
   }),
-  backgroundWork: z.enum(['running', 'renewals_off', 'stopped']).optional(),
+  backgroundWork: z.array(z.enum(['stopped', 'renewals_off'])).optional(),
   storeAdminActions: z.array(storeAdminActionSchema),
 });
 
@@ -676,7 +676,7 @@ export const exceptionsResult = z.strictObject({
   }).optional(),
   items: z.array(exceptionPosition.extend({
     evidenceAt: date,
-    kind: z.enum(['payment', 'net_review', 'activation', 'delivery', 'stock', 'hold', 'refund', 'document']),
+    kind: z.enum(['payment', 'net_review', 'renewal_unconfirmed', 'activation', 'delivery', 'stock', 'hold', 'refund', 'document']),
     orderId: guid.nullable(), customerId: guid.nullable(), subscriptionId: guid.nullable(),
     team: z.enum(['payments', 'subscriptions', 'fulfillment', 'accounting']),
     priority: z.enum(['P1', 'P2']),

@@ -1,5 +1,5 @@
 import { enqueueReturnReceipt } from './post-purchase-mail.ts';
-import { backgroundNotice, type BackgroundWork } from './background-work.ts';
+import { backgroundNotices, type BackgroundWork } from './background-work.ts';
 import { inspectDispatch } from './dispatch-review.ts';
 import { inspectReceipt, inspectReturn } from './return-inspection.ts';
 import { decideStock, type ReturnStockBinding } from './return-stock.ts';
@@ -640,7 +640,7 @@ export function composeAdminPortalActions(input: {
           settings: input.capabilities?.settings ?? true,
           diagnostics: input.capabilities?.diagnostics ?? true,
         },
-        ...(input.backgroundWork ? { backgroundWork: backgroundNotice(input.backgroundWork(), context.config) } : {}),
+        ...(input.backgroundWork ? { backgroundWork: backgroundNotices(input.backgroundWork(), context.config) } : {}),
         storeAdminActions: [...(input.readStoreAdminActions?.() ?? [])],
       });
     },

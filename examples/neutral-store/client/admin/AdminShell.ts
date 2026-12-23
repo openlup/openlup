@@ -66,18 +66,35 @@ export function AdminShell({
   const [meta, setMeta] = useState<WorkspaceMeta | 'loading' | 'sign-in' | 'error'>('loading');
   const [tab, setTab] = useState<AdminTabId>(initialTab);
 
-  const refreshMetadata = useCallback(async (signal?: AbortSignal) => {
+  const refreshMetadata = useCallback(async (signal?: AbortSignal, background = false) => {
     const res = await callAdminOp('operator.workspaceMetadata', { locale }, { ...(signal ? { signal } : {}) });
     if (isAbortedResult(res, signal)) return;
-    if (!res.ok) setMeta(res.code === 'operator_required' ? 'sign-in' : 'error');
-    else setMeta(isOperationValue('operator.workspaceMetadata', res.value) ? res.value : 'error');
+    const next = !res.ok ? res.code === 'operator_required' ? 'sign-in' as const : 'error' as const
+      : isOperationValue('operator.workspaceMetadata', res.value) ? res.value : 'error' as const;
+    if (!background) { setMeta(next); return; }
+    // A refresh behind an open page keeps that page, and what is typed there, unless the sign-in ended or changed.
+    setMeta(shown => {
+      if (typeof shown === 'string' || next === 'error') return shown;
+      if (next === 'sign-in' || next.operator.principalId !== shown.operator.principalId) return 'sign-in';
+      return JSON.stringify(next) === JSON.stringify(shown) ? shown : next;
+    });
   }, [locale]);
+  // The views load their data again when this function changes, so it stays the same one.
+  const onUnauthorized = useCallback(() => { setTab(initialTab()); setMeta('sign-in'); }, []);
+  const open = typeof meta === 'object';
 
   useEffect(() => {
     const controller = new AbortController();
     void refreshMetadata(controller.signal);
     return () => controller.abort();
   }, [refreshMetadata]);
+
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    const timer = setInterval(() => void refreshMetadata(controller.signal, true), 60_000);
+    return () => { clearInterval(timer); controller.abort(); };
+  }, [open, refreshMetadata]);
 
   if (meta === 'error') {
     const pl = (locale as string) === 'pl';
@@ -109,7 +126,6 @@ export function AdminShell({
     ...(extensions.customTabs ?? []).map(ext => ({ id: `ext:${ext.id}` as AdminTabId, label: ext.label, visible: true })),
   ];
 
-  const onUnauthorized = () => { setTab(initialTab()); setMeta('sign-in'); };
   const customExt = tab.startsWith('ext:') ? (extensions.customTabs ?? []).find(e => `ext:${e.id}` === tab) : undefined;
 
   return h('div', { 'data-testid': 'admin-workspace-shell' },
@@ -117,8 +133,8 @@ export function AdminShell({
       h('strong', null, (locale as string) === 'pl' ? 'Panel Operacyjny OMS' : 'Admin OMS & Operations Portal'),
       h('span', null, ` · ${meta.operator.email ?? meta.operator.principalId} (${meta.operator.role})`),
     ),
-    meta.backgroundWork === 'renewals_off' || meta.backgroundWork === 'stopped'
-      ? h('p', { className: 'notice', role: 'note', 'data-testid': 'background-work-notice' }, backgroundWorkCopy[meta.backgroundWork][(locale as string) === 'pl' ? 'pl' : 'en']) : null,
+    meta.backgroundWork?.map(notice => h('p', { key: notice, className: 'notice', role: 'note', 'data-testid': 'background-work-notice' },
+      backgroundWorkCopy[notice][(locale as string) === 'pl' ? 'pl' : 'en'])),
     h('nav', { className: 'section-nav', role: 'tablist', 'aria-label': 'Admin Workspace' },
       tabs.filter(t => t.visible).map(item => h('button', {
         key: item.id,
@@ -126,7 +142,10 @@ export function AdminShell({
         role: 'tab',
         'aria-selected': tab === item.id,
         'data-testid': `admin-tab-${item.id}`,
-        onClick: () => { if (item.id !== tab) clearAdminTarget(); setTab(item.id); },
+        onClick: () => {
+          if (item.id !== tab) { clearAdminTarget(); void refreshMetadata(undefined, true); }
+          setTab(item.id);
+        },
       }, item.label)),
     ),
     tab === 'exceptions' ? h(ExceptionsView, { locale, onUnauthorized, canViewReturns: meta.capabilities.returns }) : null,

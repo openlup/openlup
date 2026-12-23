@@ -525,18 +525,36 @@ that option. The worker needs no other command or scheduler.
 A renewal charges a customer who is not present, so renewals are off until you
 set `enabled: true` in `owned/renewal.config.ts`. Until then the operator panel
 of a store that sells subscriptions says that no subscription is charged again.
-Order mail and tax posting do not wait for this setting.
+Order mail and tax posting do not wait for this setting. After you set it, the
+next start of the store charges due subscriptions without a further command.
+
+Each job repeats by itself, so a slow job delays no other job. The time counts
+from start to start. A job that takes longer than its interval starts again when
+it ends, and missed starts are not made up.
 
 You can start more than one host for the same store. One worker holds a lock in
-the database and works. The others stand by and take over when it stops. If the
-worker crashes, the host starts it again, after one second at first and at most
-one minute later. A renewal that the crash interrupted continues after its
-five-minute lease ends. It reads the first charge and makes no second one.
+the database and works. The others stand by and take over when it stops. The lock
+also works through a connection pooler in transaction mode. It occupies one
+connection while the worker runs. If the worker crashes, the host starts it again,
+after one second at first and at most one minute later.
+
+A crash can interrupt a renewal. The worker continues it after its five-minute
+lease ends and makes no second charge:
+
+- If the provider's reference for the payment was saved, the worker reads the
+  result at the provider and finishes the renewal.
+- If the crash came after the provider took the payment and before the reference
+  was saved, the worker cannot read the result. The renewal waits. The operator
+  sees **Renewal payment not confirmed** in
+  [Exceptions](support-exceptions.md#a-renewal-payment-is-not-confirmed).
 
 The operator panel shows the worker and the last result of each job under
-**Diagnostics**. If the worker does not run, the panel says so on every page. With
-`OPENLUP_EMAIL_MODE=test`, the worker sends mail to the approved test address
-without a further command.
+**Diagnostics**. Every page says when the worker does not run, and when renewals
+are off for a store that sells subscriptions. Both can apply at once. The panel
+reads this again every minute and when you change the tab. The output of the host
+shows a changed result or a failure of the worker as one line with a code. It
+contains no message, address or stack. With `OPENLUP_EMAIL_MODE=test`, the worker
+sends mail to the approved test address without a further command.
 
 To use your own scheduler, start the host without `--worker` and run
 `./lifecycle renewal`, `./lifecycle care` and `./lifecycle checkout-recovery`.

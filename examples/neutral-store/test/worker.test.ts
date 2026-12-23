@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
-import { backgroundNotice, noBackgroundWork, sellsSubscriptions, superviseWorker, type BackgroundWork } from '../host/background-work.ts';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { backgroundNotices, noBackgroundWork, sellsSubscriptions, superviseWorker, type BackgroundWork,
+  type WorkerMessage } from '../host/background-work.ts';
+import { runWorker, type WorkerJob } from '../host/worker.ts';
 import { configurations } from '../owned/store.config.ts';
 import { parseHostArguments, type StoreConfig } from '../shared/config.ts';
 
@@ -34,7 +39,7 @@ test('--worker is a host switch without a value, and every ordinary start comman
   assert.match(file('lifecycle.mjs'), /host\/server\.ts'\), \.\.\.args,[^;]*'--worker'/u);
 });
 
-test('the operator hears that work stopped, or that renewals are off for a store that sells subscriptions', () => {
+test('the operator hears that work stopped and that renewals are off for a store that sells subscriptions', () => {
   const working: BackgroundWork = { state: 'working', jobs: [] };
   const off = store(config => { config.renewal.enabled = false; });
   const on = store(config => { config.renewal.enabled = true; });
@@ -44,19 +49,20 @@ test('the operator hears that work stopped, or that renewals are off for a store
   });
   assert.equal(sellsSubscriptions(off), true);
   assert.equal(sellsSubscriptions(oneTime), false);
-  assert.equal(backgroundNotice(working, off), 'renewals_off');
-  assert.equal(backgroundNotice(working, on), 'running');
-  assert.equal(backgroundNotice({ state: 'standby', jobs: [] }, on), 'running');
-  assert.equal(backgroundNotice(working, oneTime), 'running');
-  assert.equal(backgroundNotice(noBackgroundWork(), on), 'stopped');
-  assert.equal(backgroundNotice({ state: 'restarting', jobs: [] }, on), 'stopped');
+  assert.deepEqual(backgroundNotices(working, off), ['renewals_off']);
+  assert.deepEqual(backgroundNotices(working, on), []);
+  assert.deepEqual(backgroundNotices({ state: 'standby', jobs: [] }, on), []);
+  assert.deepEqual(backgroundNotices(working, oneTime), []);
+  assert.deepEqual(backgroundNotices(noBackgroundWork(), on), ['stopped']);
+  assert.deepEqual(backgroundNotices({ state: 'restarting', jobs: [] }, off), ['stopped', 'renewals_off']);
 });
 
 test('a worker that ends starts again, gets the address over its private channel and keeps the last job results', async () => {
   await withEntry(`import { appendFileSync, readFileSync } from 'node:fs';
+    import { env } from 'node:process';
     process.once('message', start => {
       const log = new URL('./starts', import.meta.url);
-      appendFileSync(log, JSON.stringify({ start, seen: process.argv.concat(Object.values(process.env)).join(' ').includes(start.connectionString) }) + '\\n');
+      appendFileSync(log, JSON.stringify({ start, seen: process.argv.concat(Object.values(env)).join(' ').includes(start.connectionString) }) + '\\n');
       const first = readFileSync(log, 'utf8').split('\\n').length === 2;
       process.send({ state: 'working' });
       process.send({ report: { job: 'care', state: 'done', finishedAt: '2026-01-01T00:00:0' + (first ? 1 : 2) + '.000Z' } },
@@ -97,4 +103,95 @@ test('stop waits for the running job and ends a worker that does not answer', as
       await worker.stop(200);
       assert.ok(Date.now() - began < 5000);
     });
+});
+
+/** The database side of the lock: it grants the lock and records each statement. */
+function lockSession(t: TestContext) {
+  const statements: string[] = [];
+  t.mock.method(pg.Client.prototype, 'connect', async () => {});
+  t.mock.method(pg.Client.prototype, 'end', async () => {});
+  t.mock.method(pg.Client.prototype, 'query', async (text: string) => {
+    statements.push(text);
+    return { rows: [{ held: true }] };
+  });
+  return statements;
+}
+function running(jobs: WorkerJob[], pollMs = 100) {
+  const stop = new AbortController(), messages: WorkerMessage[] = [];
+  const done = runWorker({ connectionString: start.connectionString, configuration: 'example', jobs, signal: stop.signal, pollMs,
+    report: message => { messages.push(message); }, lost: () => assert.fail('The lock was lost.') });
+  return { done, stop: () => stop.abort(), messages,
+    reports: (name: string) => messages.flatMap(message => 'report' in message && message.report.job === name ? [message.report] : []) };
+}
+
+test('a stalled job holds back no other job and no check of the lock, and a stop waits for it', async t => {
+  const statements = lockSession(t);
+  let release = () => {}, stalled = 0, active = 0, overlapped = false;
+  const starts: number[] = [];
+  const worker = running([
+    { name: 'renewal', everySeconds: 1, run: () => { stalled += 1; return new Promise(done => { release = () => done({ state: 'done' }); }); } },
+    { name: 'care', everySeconds: 1, async run() {
+      starts.push(performance.now());
+      overlapped ||= active > 0;
+      active += 1; await wait(600); active -= 1;
+      return { state: 'done' };
+    } },
+  ]);
+  await until(() => starts.length === 4);
+  // The interval counts from start to start, so the 600 ms of work do not add up.
+  assert.ok(starts[3]! - starts[0]! < 4500, `three intervals took ${starts[3]! - starts[0]!} ms`);
+  assert.ok(starts[3]! - starts[0]! > 2900);
+  assert.equal(overlapped, false);
+  assert.equal(stalled, 1);
+  assert.deepEqual(worker.reports('renewal'), []);
+  assert.match(statements[0]!, /^BEGIN ISOLATION LEVEL READ COMMITTED$/u);
+  assert.match(statements[1]!, /idle_in_transaction_session_timeout/u);
+  assert.match(statements[2]!, /pg_try_advisory_xact_lock/u);
+  assert.ok(statements.length > 13 && statements.slice(3).every(text => text === 'SELECT 1'));
+
+  worker.stop();
+  let ended = false;
+  void worker.done.then(() => { ended = true; });
+  await wait(400);
+  assert.equal(ended, false, 'a stop waits for the running job');
+  release();
+  await worker.done;
+  assert.equal(worker.reports('renewal').length, 1);
+  assert.equal(starts.length, 4, 'nothing starts after a stop');
+});
+
+test('only a code of the starter itself is shown, and a failed job runs again', async t => {
+  lockSession(t);
+  const failures = ['privatetoken', 'private.example 10.0.0.1', 'starter_Private', 'starter_provider_not_ready'];
+  const worker = running([{ name: 'care', everySeconds: 0.02, async run() {
+    if (failures.length) throw new Error(failures.shift());
+    return { state: 'done' };
+  } }]);
+  await until(() => worker.reports('care').length > 4);
+  worker.stop();
+  await worker.done;
+  assert.deepEqual(worker.reports('care').slice(0, 5).map(({ state, code }) => code ?? state), ['starter_worker_job_failed',
+    'starter_worker_job_failed', 'starter_worker_job_failed', 'starter_provider_not_ready', 'done']);
+});
+
+/** Run the real worker file and return what it printed. */
+function realWorker(connectionString: string, setup = '') {
+  const parent = `import { spawn } from 'node:child_process';
+    const child = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', ...${JSON.stringify(setup ? ['--import', `data:text/javascript,${encodeURIComponent(setup)}`] : [])},
+      ${JSON.stringify(fileURLToPath(new URL('../host/worker.ts', import.meta.url)))}], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+    child.send(${JSON.stringify({ ...start, connectionString, configuration: Object.values(configurations)[0]!.id })});
+    child.once('exit', code => process.exit(code ?? 99));`;
+  const { status, stdout, stderr } = spawnSync(process.execPath, ['--input-type=module', '--eval', parent], { encoding: 'utf8', timeout: 30_000 });
+  return { status, stdout, stderr };
+}
+
+test('a worker that cannot go on prints one line with a code, and no address, message or stack', () => {
+  const refused = realWorker('postgresql://private-user:private-word@127.0.0.1:1/private-store');
+  assert.deepEqual(refused, { status: 1, stderr: '',
+    stdout: 'background work: {"state":"failed","code":"starter_worker_stopped","cause":"ECONNREFUSED"}\n' });
+  const line = 'background work: {"state":"failed","code":"starter_worker_stopped"}\n';
+  for (const raise of ["throw new Error('private-word')", "Promise.reject(new Error('private-word'))", "throw Object.assign(new Error('x'), { code: 'private-word' })"]) {
+    assert.deepEqual(realWorker('postgresql://127.0.0.1:1/store', `process.once('message', () => { setImmediate(() => { ${raise}; }); });`),
+      { status: 1, stderr: '', stdout: line });
+  }
 });

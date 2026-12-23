@@ -25,10 +25,12 @@ export function sellsSubscriptions(config: StoreConfig): boolean {
   return config.offer.products.some(product => product.permittedPurchaseModes?.includes('subscription') ?? true);
 }
 
-/** What an operator must know on every page: does the store's scheduled work run? */
-export function backgroundNotice(work: BackgroundWork, config: StoreConfig): 'running' | 'renewals_off' | 'stopped' {
-  if (work.state === 'off' || work.state === 'restarting') return 'stopped';
-  return config.renewal.enabled || !sellsSubscriptions(config) ? 'running' : 'renewals_off';
+/** What an operator must know on every page. The two notices are independent, so both can apply at once. */
+export function backgroundNotices(work: BackgroundWork, config: StoreConfig): ('stopped' | 'renewals_off')[] {
+  return [
+    ...(work.state === 'off' || work.state === 'restarting' ? ['stopped' as const] : []),
+    ...(!config.renewal.enabled && sellsSubscriptions(config) ? ['renewals_off' as const] : []),
+  ];
 }
 
 /** Keep one worker process alive beside the host. It ends with the host and starts again when it fails. */

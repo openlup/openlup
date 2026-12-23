@@ -9,15 +9,21 @@ type Outcome = Pick<BackgroundJobReport, 'state' | 'code'>;
 export interface WorkerJob { name: BackgroundJobName; everySeconds: number; run(): Promise<Outcome> }
 
 const outcome = (state: Outcome['state'], code?: string): Outcome => ({ state, ...(code ? { code } : {}) });
-/** Job errors carry a public code. Anything else could hold private text, so it gets one name. */
-function errorCode(error: unknown): string {
-  return error instanceof Error && /^[a-z][a-z0-9_]{2,79}$/u.test(error.message) ? error.message : 'starter_worker_job_failed';
+/** The starter's own codes are public. Any other text could be private, also a single word, so it gets one name. */
+const publicCode = (value: unknown): string =>
+  typeof value === 'string' && /^starter_[a-z0-9_]{1,80}$/u.test(value) ? value : 'starter_worker_job_failed';
+
+async function waitUntil(at: number, signal: AbortSignal) {
+  // One timer holds at most 2^31-1 ms, which is less than the longest permitted cadence.
+  for (let left = at - performance.now(); left > 0 && !signal.aborted; left = at - performance.now()) {
+    await wait(Math.min(left, 2 ** 31 - 1), undefined, { signal }).catch(() => {});
+  }
 }
 
 /**
- * Run each job at its own interval, one after another. The session lock lets one worker act for a store. Another
- * one waits and takes over when the first one ends. The lock only saves work: the claim of each renewal and message
- * is what keeps a payment or a message from happening twice.
+ * Hold one lock and run each job in its own loop, so that a stalled job delays neither another job nor the check of the
+ * lock. The lock lets one worker act for a store. Another one waits and takes over when the first one ends. The lock
+ * only saves work: the claim of each renewal and message is what keeps a payment or a message from happening twice.
  */
 export async function runWorker(input: {
   connectionString: string;
@@ -33,29 +39,49 @@ export async function runWorker(input: {
   const { signal, report } = input, pollMs = input.pollMs ?? 5000;
   const lock = new pg.Client({ connectionString: input.connectionString, application_name: 'starter-worker',
     keepAlive: true, connectionTimeoutMillis: 10_000, query_timeout: 10_000 });
-  let closing = false, held = false, state: 'working' | 'standby' | undefined;
-  const lost = () => { if (!closing) input.lost(); };
-  lock.on('error', lost);
-  lock.on('end', lost);
-  await lock.connect();
-  const due = new Map(input.jobs.map(job => [job.name, 0]));
-  try {
-    while (!signal.aborted) {
-      if (held) await lock.query('SELECT 1');
-      else held = (await lock.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS held', [`neutral-store-worker:${input.configuration}`])).rows[0]?.held === true;
-      const next = held ? 'working' as const : 'standby' as const;
-      if (next !== state) report({ state: state = next });
-      for (const job of held ? input.jobs : []) {
-        if (signal.aborted) break;
-        if (Date.now() < due.get(job.name)!) continue;
-        const result = await job.run().catch(error => outcome('failed', errorCode(error)));
-        due.set(job.name, Date.now() + job.everySeconds * 1000);
-        report({ report: { job: job.name, ...result, finishedAt: new Date().toISOString() } });
-      }
-      await wait(pollMs, undefined, { signal }).catch(() => {});
+  const finished = new AbortController();
+  const lost = () => { if (!finished.signal.aborted) input.lost(); };
+  /** The lock belongs to a transaction that stays open. A pooler that hands out a connection per transaction then keeps
+   * this one for the worker. With READ COMMITTED and no other statement than the check below, the open transaction
+   * holds no snapshot between checks, so it does not hold back the cleanup of old rows. */
+  async function acquire() {
+    await lock.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+    await lock.query("SELECT set_config(name,'0',true) FROM pg_settings WHERE name IN ('idle_in_transaction_session_timeout','transaction_timeout')");
+    const { rows } = await lock.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS held', [`neutral-store-worker:${input.configuration}`]);
+    if (rows[0]?.held === true) return true;
+    await lock.query('ROLLBACK');
+    return false;
+  }
+  async function checkLock() {
+    // The first check follows at once: it ends the statement with parameters above, which keeps its snapshot until then.
+    while (!finished.signal.aborted) {
+      await lock.query('SELECT 1');
+      await waitUntil(performance.now() + pollMs, finished.signal);
     }
+  }
+  /** The next start is one interval after the previous one. A run that takes longer delays it, and missed starts are not made up. */
+  async function repeat(job: WorkerJob) {
+    while (!signal.aborted) {
+      const next = performance.now() + job.everySeconds * 1000;
+      const result = await job.run().catch(error => outcome('failed', publicCode(error instanceof Error ? error.message : undefined)));
+      report({ report: { job: job.name, ...result, finishedAt: new Date().toISOString() } });
+      await waitUntil(next, signal);
+    }
+  }
+  try {
+    await lock.connect();
+    lock.on('error', lost);
+    lock.on('end', lost);
+    for (let waiting = false; !signal.aborted && !await acquire(); waiting = true) {
+      if (!waiting) report({ state: 'standby' });
+      await waitUntil(performance.now() + pollMs, signal);
+    }
+    if (signal.aborted) return;
+    report({ state: 'working' });
+    void checkLock().catch(lost);
+    await Promise.all(input.jobs.map(repeat));
   } finally {
-    closing = true;
+    finished.abort();
     await lock.end().catch(() => {});
   }
 }
@@ -65,9 +91,9 @@ export function storeWorkerJobs(connectionString: string, config: StoreConfig, p
   return [
     { name: 'renewal', everySeconds: config.renewal.cadenceSeconds, async run() {
       const { runScheduledRenewal } = await import('./scheduled-renewal.ts');
-      const result = await runScheduledRenewal(connectionString, config, { diagnostics: true, email: { env } });
+      const result = await runScheduledRenewal(connectionString, config, { diagnostics: true, publicOrigin, email: { env } });
       const renewals = result.diagnostics?.state;
-      if (renewals === 'refused') return outcome('failed', 'code' in result ? String(result.code) : undefined);
+      if (renewals === 'refused') return outcome('failed', publicCode('code' in result ? result.code : undefined));
       if (renewals === 'row_failure') return outcome('partial', 'renewal_row_error');
       if ('emailIssue' in result.paidMail && result.paidMail.emailIssue) return outcome('partial', 'order_mail_unavailable');
       if (result.paidMail.failures > 0) return outcome('partial', 'order_mail_failed');
@@ -78,6 +104,7 @@ export function storeWorkerJobs(connectionString: string, config: StoreConfig, p
       const { runScheduledCare } = await import('./scheduled-renewal.ts');
       const result = await runScheduledCare(connectionString, config, { publicOrigin, email: { env } });
       if ('kind' in result) return outcome(result.code === 'busy' ? 'busy' : 'disabled');
+      if (result.emailIssue) return outcome('partial', 'notice_mail_unavailable');
       return result.autoResume.failed || result.messages.failed || result.retention.failed
         ? outcome('partial', 'care_item_failed') : outcome('done');
     } },
@@ -88,11 +115,27 @@ export function storeWorkerJobs(connectionString: string, config: StoreConfig, p
       try {
         const delivery = await composeStoreEmail(connectionString, pool, { env });
         const result = await runCheckoutRecovery({ executor: pool, config, publicOrigin, delivery });
-        if (!('delivered' in result) || !result.delivered) return outcome('busy');
+        const { enqueued } = result;
+        if ('skipped' in enqueued && enqueued.skipped) {
+          if (enqueued.reason === 'lease_active') return outcome('busy');
+          return ['checkout_recovery_disabled', 'job_disabled'].includes(enqueued.reason ?? '')
+            ? outcome('disabled') : outcome('failed', 'checkout_recovery_not_claimed');
+        }
+        if (!('delivered' in result) || !result.delivered) return outcome('failed', 'checkout_recovery_enqueue_failed');
+        if (delivery.issue) return outcome('partial', 'checkout_mail_unavailable');
         return result.delivered.failures > 0 ? outcome('partial', 'checkout_mail_failed') : outcome('done');
       } finally { await pool.end(); }
     } },
   ];
+}
+
+/** The last line of a worker that cannot go on. The text of an error can hold an address or a credential, so only a
+ * short system or database code goes with it. */
+function fail(code: string, error?: unknown): never {
+  const cause = (error as { code?: unknown } | null | undefined)?.code;
+  process.stdout.write(`background work: ${JSON.stringify({ state: 'failed', code,
+    ...(typeof cause === 'string' && /^[A-Z0-9]{4,20}$/u.test(cause) ? { cause } : {}) })}\n`);
+  process.exit(1);
 }
 
 async function main() {
@@ -109,7 +152,7 @@ async function main() {
   const shown = new Map<BackgroundJobName, string>();
   await runWorker({ connectionString: start.connectionString, configuration: config.id, signal: stop.signal,
     jobs: storeWorkerJobs(start.connectionString, config, start.publicOrigin),
-    lost: () => process.exit(1),
+    lost: () => fail('starter_worker_lock_lost'),
     report(message) {
       process.send!(message);
       if (!('report' in message)) return;
@@ -120,4 +163,9 @@ async function main() {
   process.exit(0);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const stopped = (error: unknown) => fail('starter_worker_stopped', error);
+  process.on('uncaughtException', stopped);
+  process.on('unhandledRejection', stopped);
+  await main().catch(stopped);
+}

@@ -21,6 +21,7 @@ const labels = {
   overdue: ['Overdue', 'Po terminie'],
   payment: ['Payment uncertain', 'Niepewna płatność'],
   net_review: ['Review renewal tax and payment manually', 'Sprawdź ręcznie podatek i płatność odnowienia'],
+  renewal_unconfirmed: ['Renewal payment not confirmed', 'Niepotwierdzona płatność za odnowienie'],
   activation: ['Incomplete activation', 'Niepełna aktywacja'],
   delivery: ['Delivery failed', 'Nieudana dostawa'],
   stock: ['Waiting for stock', 'Brak towaru'],
@@ -108,6 +109,8 @@ function assignmentControls(row: Page['items'][number], staff: Page['staff'], pl
 const followUp = {
   payment: ['Reconcile the original attempt before retrying.', 'Uzgodnij wynik pierwotnej próby przed ponowieniem.'],
   net_review: ['Review the tax and payment evidence with finance.', 'Zweryfikuj podatek i płatność z działem finansowym.'],
+  renewal_unconfirmed: ['The payment may already have been taken. The store does not charge again by itself. Look for this payment at the payment provider before you do anything else.',
+    'Płatność mogła już zostać pobrana. Sklep sam nie pobierze jej ponownie. Zanim zrobisz cokolwiek innego, sprawdź tę płatność u dostawcy płatności.'],
   activation: ['Already paid. Check activation, renewal terms and any group refund.', 'Opłacono. Sprawdź aktywację, warunki odnowienia i ewentualny zwrot dla grupy.'],
   delivery: ['Check the latest parcel and its delivery evidence.', 'Sprawdź ostatnią przesyłkę i potwierdzenie dostawy.'],
   stock: ['Verify stock and the next cycle before promising dispatch.', 'Sprawdź stan i kolejny cykl przed obietnicą wysyłki.'],

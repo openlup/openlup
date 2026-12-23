@@ -22,6 +22,14 @@ ${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id
     jsonb_build_array(r.cycle_id,r.obligation_id,r.attempt_sequence,r.state)::text
   FROM cases r WHERE r.net_fixed
   UNION ALL
+  -- The run that asked for this payment ended before the provider's reference was saved on it. A later run takes a
+  -- new lease and cannot read the result, so the time of the attempt decides and not the current lease alone.
+  SELECT 'renewal_unconfirmed', op.id, op.attempt_prepared_at, i.order_id, s.client_id, op.subscription_id, op.id::text
+  FROM public.subscription_renewal_operations op JOIN public.subscriptions s ON s.id=op.subscription_id
+  LEFT JOIN public.commerce_settlement_intents i ON i.renewal_operation_id=op.id
+  WHERE op.state='attempt_prepared' AND (op.lease_expires_at<=now() OR op.attempt_prepared_at<op.claimed_at)
+    AND op.external_attempt_ref IS NULL
+  UNION ALL
   SELECT 'activation', o.id, coalesce(o.paid_at,o.created_at), o.id, NULL, NULL, o.id::text
   FROM public.commerce_orders o
   WHERE o.status IN ('paid','fulfillment_pending','fulfilled','refunded') AND (
@@ -62,14 +70,14 @@ ${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id
   SELECT f.kind, f.witness, date_trunc('milliseconds',f.opened) AS evidence, f.kind||':'||f.source AS reference, f.order_id AS "orderId",
     coalesce(f.client_id,o.client_id) AS "customerId", coalesce(f.subscription_id,c.subscription_id,a.subscription_id) AS "subscriptionId",
     CASE WHEN f.order_id IS NULL THEN 'inspect_customer' ELSE 'inspect_order' END AS action,
-    CASE WHEN f.kind IN ('payment','net_review','refund') THEN 'payments' WHEN f.kind='activation' THEN 'subscriptions'
+    CASE WHEN f.kind IN ('payment','net_review','renewal_unconfirmed','refund') THEN 'payments' WHEN f.kind='activation' THEN 'subscriptions'
          WHEN f.kind='document' THEN 'accounting' ELSE 'fulfillment' END AS team,
     CASE WHEN urgent THEN 'P1' ELSE 'P2' END AS priority,
     date_trunc('milliseconds',opened) + CASE WHEN urgent THEN interval '1 hour' ELSE interval '4 hours' END AS due
   FROM faults f LEFT JOIN public.commerce_orders o ON o.id=f.order_id
   LEFT JOIN public.subscription_cycles c ON c.id=o.subscription_cycle_id
   LEFT JOIN public.subscription_activations a ON a.order_id=o.id
-  CROSS JOIN LATERAL (SELECT f.kind IN ('payment','net_review','refund','activation') AS urgent) policy
+  CROSS JOIN LATERAL (SELECT f.kind IN ('payment','net_review','renewal_unconfirmed','refund','activation') AS urgent) policy
 )`;
 
 // Rank by the live occurrence, before pagination. Fetch history only for the visible page.
