@@ -121,3 +121,19 @@ it("keeps the sign-in page when an answer arrives after the session ended", asyn
   await act(async () => { hold![0]!(workspace([])); });
   expect(host.querySelector('[data-testid="admin-workspace-shell"]')).toBeNull();
 });
+
+it("says only that the last run of a job ended or failed, and where mail and cases are shown", async () => {
+  await open(workspace([]));
+  const finishedAt = "2026-01-01T00:00:00.000Z";
+  vi.mocked(fetch).mockImplementation(async () => ({ ok: true, json: async () => ({ ok: true, value: {
+    checkedAt: finishedAt, pendingOutboxCount: 1, failedRenewalCount: 0, activeHoldsCount: 0, activeOperatorsCount: 1,
+    backgroundWork: { state: "working", jobs: [{ job: "renewal", state: "finished", finishedAt },
+      { job: "care", state: "failed", code: "starter_worker_job_failed", finishedAt }] },
+  } }) }) as never);
+  await act(async () => host.querySelector<HTMLElement>('[data-testid="admin-tab-diagnostics"]')!.click());
+  const section = host.querySelector('[data-testid="background-work"]')!;
+  expect([...section.querySelectorAll("li")].map(item => item.textContent)).toEqual([
+    `Order mail and renewals · last run ended · ${finishedAt}`,
+    `Subscription reminders · last run failed (starter_worker_job_failed) · ${finishedAt}`]);
+  expect(section.textContent).toContain("does not mean that all mail was sent or every case was solved. Communications shows mail. Exceptions and Dunning show cases.");
+});

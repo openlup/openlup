@@ -473,6 +473,7 @@ const backgroundJobs = {
   care: ['Subscription reminders', 'Przypomnienia o subskrypcjach'],
   'checkout-recovery': ['Unfinished checkouts', 'Niedokończone zakupy'],
 } as const;
+
 export function DiagnosticsAndActionsView({
   locale,
   workspace,
