@@ -1,5 +1,8 @@
-import { isPolish, type Locale } from './locales.ts';
+import type { Locale } from './locales.ts';
 import type { OfferQuote } from './offer.ts';
+
+// The external proof runner loads this file, so it must not import store configuration, as locales.ts does.
+const isPolish = (locale: string) => locale === 'pl';
 
 export const MAX_DISCLOSURE_BYTES = 65_536;
 export const ROSCA_DISCLOSURE_VERSION_PREFIX = 'rosca-arl-v1';

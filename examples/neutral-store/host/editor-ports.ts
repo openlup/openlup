@@ -10,6 +10,7 @@ import type { SizedCatalogFact, SizedHostPorts, SubscriptionQueryExecutor, Packa
 import type { StoreConfig } from '../shared/config.ts';
 import { bindRecurringVariants, isRecord, starterQuoteCatalogMaxItems } from '../shared/offer.ts';
 import type { EditorCandidate } from '../shared/subscription-edit.ts';
+import { databaseTime } from './bundle-cards.ts';
 import { readRecurringVariants } from './catalogue-storefront.ts';
 import { documentDigest, editorProducts, demoIdentifier, verifyProductDocument, verifySizedProductDocument } from './editor-catalogue.ts';
 
@@ -18,13 +19,19 @@ export function editorQuotePorts(db: SubscriptionQueryExecutor, config: StoreCon
     verifyDocument: async (value,envelope) => verifyProductDocument(value,envelope,config.quote.document.schemaId) });
   const taxProfile = { included: true as const,country: config.market.country,category: config.purchase.tax.category,
     vatRateBps: config.purchase.tax.vatRateBps,legalBasis: config.purchase.tax.legalBasis };
-  const quotePort = createDbBackedCommerceQuotePort<CreateQuoteRequest,CommerceQuoteCatalogItem,Record<string, never>,{ mode: 'one_time' | 'subscription'; promoCodes: string[]; cadenceDays: number | null }>({
+  const quoteAt = (atTime: string) => createDbBackedCommerceQuotePort<CreateQuoteRequest,CommerceQuoteCatalogItem,Record<string, never>,{ mode: 'one_time' | 'subscription'; promoCodes: string[]; cadenceDays: number | null }>({
     quoteCatalogReadPort,isStrictD1Quote: true,commercePriceAuthorityPort: createCommercePriceAuthorityPort(createPostgresCommercePriceAuthorityReadPort(db)),
     regionCode: config.market.country,currency: config.market.currency,taxProfile,supportedTaxProfiles: [taxProfile],hasPromotionCodePort: false,
+    now: () => atTime,
     lineContext: () => ({}),quoteContext: request => () => ({ mode: request.mode,promoCodes: [],cadenceDays: request.cadenceDays ?? null }),
     resolveAutomaticQuotePromotions: async () => ({ discounts: [],codeRejections: [] }),
     applyPromotionCodesV2: async () => ({ discounts: [],codeRejections: [],codeRejectionDetails: [] }),
   });
+  // The save stores this price without another catalogue check, so choose it at the database time.
+  const quotePort: ReturnType<typeof quoteAt> = {
+    createQuote: async (...input) => quoteAt(await databaseTime(db)).createQuote(...input),
+    createServerAuthoritativeQuote: async (...input) => quoteAt(await databaseTime(db)).createServerAuthoritativeQuote(...input),
+  };
   const constraintMapper: PackageEditConstraintMapper = {
     toCore: stored => ({ kind: 'starter:composition',version: 1,data: stored ?? {} }),
     fromCore: constraint => constraint.data,

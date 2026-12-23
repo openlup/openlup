@@ -251,7 +251,8 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
     }
     const presentation = 'renewal.subscriptionCare.retention.offerPresentation';
     for (const [overrides, expectedId, code, path, fix] of [
-      ['legal: { ...config.legal, demoOnly: false }', defaultConfigurationId, 'starter_configuration_invalid', 'owned/store.config.ts: mode, legal.demoOnly',
+      // An older owned configuration has no `mode`, so this case sets both fields.
+      ["mode: 'demo', legal: { ...config.legal, demoOnly: false }", defaultConfigurationId, 'starter_configuration_invalid', 'owned/store.config.ts: mode, legal.demoOnly',
         'Remove `legal.demoOnly` and keep `mode`.'],
       ["market: { ...config.market, currency: 'usd' }", defaultConfigurationId, 'starter_market_invalid', 'market.currency',
         'market.currency must be a currency code of three letters A-Z, such as USD.'],
