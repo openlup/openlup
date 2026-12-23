@@ -38,8 +38,8 @@ for provider test settings, replay rules and the producer inventory.
 
 Restart from the same directory with the same project name. For an independent
 demo choose a fresh directory, a unique `COMPOSE_PROJECT_NAME` and a free
-`OPENLUP_STARTER_PORT`: two directories with one project name share containers
-and volumes. See “Keep local stores separate” in the installed starter guide.
+`OPENLUP_STARTER_PORT`: the starter refuses a project that runs the store of
+another directory. See “Keep local stores separate” in the installed starter guide.
 
 With runtime database access, run
 `./lifecycle activation-gaps --configuration supplements` for the selected profile.

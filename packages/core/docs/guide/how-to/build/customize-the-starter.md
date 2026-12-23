@@ -175,14 +175,16 @@ owns their defaults. Stop with Ctrl-C before reusing the port. Use the
 ### Keep local stores separate
 
 Give each store its own directory, `COMPOSE_PROJECT_NAME` and free port. One
-project holds the containers and the data of one store directory. `up`, `down`,
-`operator` and `sign-in-code` refuse with `starter_runtime_project_other_store`
-while the project runs the store of another directory, and name that directory.
-This also happens when the shell still exports the name of another store. A value
-exported in the shell wins over `.env`.
+project holds the containers and the data of one store directory. If the
+containers of the project were started from another directory that still holds a
+store, `up`, `down`, `operator` and `sign-in-code` refuse with
+`starter_runtime_project_other_store` and name that directory. This also happens
+when the shell still exports the name of another store. A value exported in the
+shell wins over `.env`.
 
-To continue a store in a new directory, run `./lifecycle down` in the old one
-first. That keeps the data. A copied directory brings the project record of the
+To continue a store in a new directory, stop its containers first, with
+`./lifecycle down` in the old directory or with the command that the refusal
+prints. Both keep the data. A copied directory brings the project record of the
 original. For a second store, remove the record that the refusal names and choose
 a new name. After `down`, the starter can't tell to which directory the volumes
 belong. Before you use a name again, look for it in `docker volume ls`.
@@ -195,35 +197,37 @@ retry from the same directory.
 project uses them again. This also applies to a store that an earlier starter
 created, whether it runs or is stopped during the upgrade.
 
-Keep the `volumes` entries in `compose.yaml` unchanged. If the settings of an
-existing volume differ, Compose asks `Recreate (data will be lost)?`. Answer no
-and restore the earlier entries.
+Except for the case below, keep the `volumes` entries in `compose.yaml`
+unchanged. If the settings of an existing volume differ, Compose asks
+`Recreate (data will be lost)?`. Answer no and restore the earlier entries.
 
 Do not name another database volume in a Compose override. The installer would
 update the volume that the override names, but the application starts from
 `compose.yaml` and uses the original one. `up` refuses this with
-`starter_compose_storage_unsupported` before it changes anything. Other
-application settings in an override, such as `ports`, have no effect. An earlier
-starter did not refuse, so orders can be in either volume. To check, set `PROJECT`
-to the store's Compose project name:
+`starter_compose_storage_unsupported` before it changes anything, and names both
+volumes. Other application settings in an override, such as `ports`, have no
+effect.
+
+An earlier starter did not refuse, so your orders can be in either volume. Delete
+neither. If the store is running and shows your orders, this command prints the
+volume that holds them. Set `PROJECT` to the store's Compose project name:
 
 ```sh
 : "${PROJECT:?Set PROJECT to the existing Compose project name}"
 docker inspect --format '{{range .Mounts}}{{println .Name}}{{end}}' \
   "$(docker compose --project-name "$PROJECT" ps --all --quiet database)"
-docker compose --project-name "$PROJECT" config --no-env-resolution
 ```
 
-The first command prints the volume in use. The second prints the settings;
-read `volumes.database.name`. If the names differ, find your orders before you
-change anything:
+Then make both use this volume, and run `./lifecycle up`:
 
-- The running store shows your orders: they are in the volume in use. Remove the
-  `database` volume from the override and run `./lifecycle up` again. The
-  installer then updates the volume in use.
-- The store does not start or does not show your orders: they can be in the
-  volume that the override names. Keep the override and both volumes, and back
-  that volume up. Removing the entry would start an empty store.
+- **The volume of the override:** move the entry under `volumes` from the override
+  to `compose.yaml`, in place of `database:`. Keep it there after every upgrade.
+- **The volume of `compose.yaml`:** remove the entry from the override.
+
+If the store is stopped or does not show your orders, back up both volumes and
+take the first way. If your orders are not there, undo it and take the second.
+Neither way deletes a volume, but `up` can create an empty store in a volume that
+has none.
 
 ## Database login
 
@@ -385,13 +389,15 @@ the default name. Substitute the name selected for a custom project.
 
 ```sh
 PROJECT=neutral-store
-COMPOSE_PROJECT_NAME="$PROJECT" ./lifecycle down
-docker compose --project-name "$PROJECT" down --volumes
-COMPOSE_PROJECT_NAME="$PROJECT" ./lifecycle up
+COMPOSE_PROJECT_NAME="$PROJECT" ./lifecycle down &&
+  docker compose --project-name "$PROJECT" down --volumes &&
+  COMPOSE_PROJECT_NAME="$PROJECT" ./lifecycle up
 ```
 
-The volume removal destroys all data in that demonstration project. A fresh
-startup creates and marks a new demonstration database. Use this procedure
+If `./lifecycle down` refuses, the commands stop there. Do not remove the volumes
+yourself: the project can belong to another store. The volume removal destroys
+all data in that demonstration project. A fresh startup creates and marks a new
+demonstration database. Use this procedure
 only with the owner's approval for a disposable demonstration, including
 when correction of an invalid seed issuer changes its retained digest.
 

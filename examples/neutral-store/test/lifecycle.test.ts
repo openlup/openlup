@@ -1551,6 +1551,7 @@ test('operator and sign-in-code check the address first and add rosters only for
       import { env } from 'node:process';
       const line = process.argv.slice(2).join(' '), mode = env.OPERATOR_CASE;
       appendFileSync('io', line + '\\n');
+      if (line.includes(' config ')) { process.stdout.write(JSON.stringify({ name: env.COMPOSE_PROJECT_NAME })); process.exit(0); }
       if (line.includes(' exec ') && mode === 'stopped') { process.stderr.write('service "application" is not running\\n'); process.exit(1); }
       if (line.includes('psql')) { appendFileSync('sql', readFileSync(0)); process.stdout.write(mode === 'other' ? '0\\n' : '1\\n'); }
       else if (line.includes(' ps ')) process.stdout.write(JSON.stringify({ Publishers: [{ PublishedPort: 0 }, { PublishedPort: 4987 }] }) + '\\n');
@@ -1591,11 +1592,16 @@ test('up, down, operator and sign-in-code refuse a Compose project that another 
     // The stub answers for a project whose newest container carries the directory in `owner`.
     writeFileSync(join(app, 'docker'), `#!${process.execPath}
       import { appendFileSync, readFileSync } from 'node:fs';
+      import { env } from 'node:process';
       const args = process.argv.slice(2), line = args.join(' ');
       if (args[0] === 'version' || args[1] === 'version') process.exit(0);
       appendFileSync('io', line + '\\n');
-      if (line.includes('config')) process.stdout.write(JSON.stringify({ name: 'store-a' }));
-      else if (args[0] === 'ps') process.stdout.write(readFileSync('owner', 'utf8'));
+      const selected = env.COMPOSE_PROJECT_NAME ?? 'store-a';
+      if (line.includes('config')) {
+        // Compose refuses such a name here, but \`down --project-name\` would change it to lowercase.
+        if (selected !== selected.toLowerCase()) { process.stderr.write('invalid project name'); process.exit(1); }
+        process.stdout.write(JSON.stringify({ name: selected }));
+      } else if (args[0] === 'ps') process.stdout.write(readFileSync('owner', 'utf8'));
       else process.exit(70);
     `, { mode: 0o755 });
     const run = (args: string[], selected?: string) => {
@@ -1619,6 +1625,7 @@ test('up, down, operator and sign-in-code refuse a Compose project that another 
       assert.deepEqual(acted, []);
       const answer = result.stderr + result.stdout;
       assert.ok(answer.includes(other) && answer.includes('COMPOSE_PROJECT_NAME') && answer.includes('store-a'), answer);
+      assert.ok(answer.includes('docker compose --project-name store-a down'), answer);
       assert.equal(answer.includes('.context/compose-project'), recorded);
       assert.equal(existsSync(record), recorded);
     }
@@ -1630,6 +1637,18 @@ test('up, down, operator and sign-in-code refuse a Compose project that another 
       assert.equal(refused, false, `${JSON.stringify(owner)} ${command.join(' ')}: ${result.stderr}`);
       assert.notDeepEqual(acted, []);
     }
+    // A directory that this user cannot read is not a deleted one. The superuser can read every directory.
+    rmSync(record, { force: true });
+    if (process.getuid!() !== 0) {
+      const closed = join(app, 'closed');
+      mkdirSync(join(closed, 'store'), { recursive: true }); writeFileSync(join(closed, 'store/compose.yaml'), '');
+      writeFileSync(join(app, 'owner'), join(closed, 'store') + '\n');
+      chmodSync(closed, 0o000);
+      try { for (const command of commands) assert.deepEqual([run(command, 'store-a').refused, run(command, 'store-a').acted], [true, []]); }
+      finally { chmodSync(closed, 0o700); }
+    }
+    writeFileSync(join(app, 'owner'), '');
+    for (const command of commands) assert.deepEqual([run(command, 'Store-A').result.status, run(command, 'Store-A').acted], [2, []]);
   } finally { rmSync(app, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -1656,6 +1675,8 @@ test('up refuses a Compose override that gives the database another data volume,
       assert.equal(readFileSync(join(app, 'io'), 'utf8') === '', observed !== undefined);
       if (observed) {
         assert.ok(finding.observed.includes(observed) && finding.observed.includes('store-a_database'));
+        assert.match(finding.fix, /Delete neither/u);
+        assert.ok(finding.fix.includes(`in ${observed}, move`) && finding.fix.includes('in store-a_database, remove'), finding.fix);
         assert.equal(existsSync(join(app, '.context/compose-project')), false);
       }
     }

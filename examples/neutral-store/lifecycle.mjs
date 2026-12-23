@@ -290,6 +290,11 @@ function composeConfig(compose, files = []) {
     [...files, 'config', '--no-env-resolution', '--format', 'json']);
   return JSON.parse(stdout);
 }
+/** A path that this user may not read still exists. */
+function fileState(path) {
+  try { return statSync(path); }
+  catch (error) { return ['ENOENT', 'ENOTDIR'].includes(error.code) ? undefined : {}; }
+}
 /** Refuse a project that runs the store of another directory. A directory that was moved or deleted holds no store any more. */
 function assertProjectFolder(project, recorded) {
   const { status, stdout, stderr, error } = spawnSync('docker', ['ps', '--all', '--filter', `label=com.docker.compose.project=${project}`,
@@ -300,15 +305,17 @@ function assertProjectFolder(project, recorded) {
   }
   // Docker lists the newest container first.
   const folder = stdout.split('\n').find(Boolean);
-  if (!folder || !existsSync(resolve(folder, 'compose.yaml'))) return;
-  const [other, own] = [folder, root].map(path => statSync(path));
-  if (other.dev === own.dev && other.ino === own.ino) return;
+  if (!folder || !fileState(resolve(folder, 'compose.yaml'))) return;
+  const [other, own] = [folder, root].map(path => fileState(path) ?? {});
+  if (own.ino && other.dev === own.dev && other.ino === own.ino) return;
   const shown = folder.replace(/\p{C}/gu, '?');
-  throw refusal('starter_runtime_project_other_store', '/installation', `The Compose project \`${project}\` runs the store in ${shown}. Nothing was changed.`,
+  const observed = `The containers of the Compose project \`${project}\` were started from ${shown}.`;
+  // The advised command acts on this project only, also when another store now uses the old directory of a moved one.
+  throw refusal('starter_runtime_project_other_store', '/installation', `${observed} Nothing was changed.`,
     'One Compose project holds the containers and the data of one store directory.',
-    `The Compose project \`${project}\` runs the store in ${shown}. If you did not expect that store, check COMPOSE_PROJECT_NAME: a value exported in the shell wins over \`.env\`. Give each store its own name.`
-      + (recorded ? ' If this directory is a copy of that store, also remove `.context/compose-project` here.' : '')
-      + ' To continue that store in this directory, run `./lifecycle down` there first. That keeps the data.',
+    `${observed} If you did not expect that, check COMPOSE_PROJECT_NAME: a value exported in the shell wins over \`.env\`. Give each store its own name.`
+      + (recorded ? ' If this directory is a copy for a new store, also remove `.context/compose-project` here.' : '')
+      + ` If this directory should continue that store, stop its containers with \`docker compose --project-name ${project} down\`. That keeps the data.`,
     'Repeat the command.');
 }
 /** The volume or directory that holds the database in one resolved configuration. */
@@ -442,7 +449,7 @@ if (command === 'refusals') {
     if (used !== own) throw refusal('starter_compose_storage_unsupported', '/installation',
       `The installer would use the database in ${used ?? 'the container'}, and the application the one in ${own ?? 'the container'}.`,
       'A Compose override or COMPOSE_FILE gives the database another data volume. The application starts from compose.yaml only.',
-      'Before you change anything, find the volume that holds your orders with "Keep local stores separate" in the starter guide. Then remove the data volume from the override.');
+      `Delete neither. Find out where your orders are with "Keep local stores separate" in the starter guide. If they are in ${used ?? 'the container'}, move the volume entry from the override to compose.yaml. If they are in ${own ?? 'the container'}, remove the entry from the override.`);
     dataVolume = volumes?.database?.name ?? project + '_database';
     if (prepared) progress(await prepared.apply(volumeExists(dataVolume) ? dataVolume : undefined) ? 'wrote the store from the brief' : 'the brief is unchanged');
     if (prepared?.unconnected) progress(`not connected by this command: ${prepared.unconnected}`);
@@ -829,7 +836,7 @@ if (command === 'refusals') {
     if (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/iu.test(email) || email.length > 254) throw starterDiagnostic('starter_operator_email_invalid');
     checkDocker(dockerPrerequisites);
     const recorded = await recordedProject();
-    const project = recorded ?? (env.COMPOSE_PROJECT_NAME || composeConfig({ args: ['compose'], env }).name);
+    const project = recorded ?? composeConfig({ args: ['compose'], env }).name;
     assertProjectFolder(project, recorded);
     const compose = { args: ['compose', '--project-name', project], env };
     const notRunning = ({ stderr }) => /is not running|no such service|no container found/iu.test(stderr ?? '') ? 'starter_store_not_running' : undefined;
@@ -871,7 +878,7 @@ if (command === 'refusals') {
     unlock = await lockProjectOperation();
     const recorded = await recordedProject(), selected = env.COMPOSE_PROJECT_NAME;
     if (recorded && selected && recorded !== selected) throw starterDiagnostic('starter_runtime_project_mismatch');
-    const project = recorded || selected || composeConfig({ args: ['compose'], env }).name;
+    const project = recorded ?? composeConfig({ args: ['compose'], env }).name;
     assertProjectFolder(project, recorded);
     const result = composeRun({ args: ['compose', '--project-name', project], env }, ['down']);
     composeOutput(result.stdout + result.stderr);
