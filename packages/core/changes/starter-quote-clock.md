@@ -10,6 +10,8 @@ not in effect.
 
 The tax date of a new quote is the earlier of the database and application
 times, so tax can be posted after payment when the application clock is behind.
+The review time left for an introductory offer still counts on the application
+clock.
 
 Accept the managed host files together. No installed policy change is required.
 A quote now fails when PostgreSQL cannot return its time. Subscription changes

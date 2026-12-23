@@ -493,7 +493,7 @@ const retainedLabels = {
 
 function runQuoteProof({ configuration, multiSize, ownerUrl, runtimeUrl }: Awaited<ReturnType<typeof provisionQuoteCase>>) {
   const proofStarted = performance.now();
-  const script = String.raw`
+  const script = applicationClock + String.raw`
     import assert from 'node:assert/strict';
     import pg from 'pg';
     import {createHash} from 'node:crypto';
@@ -572,6 +572,14 @@ function runQuoteProof({ configuration, multiSize, ownerUrl, runtimeUrl }: Await
       const current = await quotes.quote(input,context);
       const projection = quotes.public(current);
       assert.ok(Date.parse(projection.validUntil)>Date.now());
+      // The buyer's browser checks this deadline. A different database time must not end or extend it.
+      const left=[];
+      for (const seconds of [-120,120]) {
+        clockShiftSeconds=seconds;
+        left.push(Date.parse(quotes.public(await quotes.quote(input,context)).validUntil)-Date.now());
+        clockShiftSeconds=0;
+      }
+      assert.ok(left.every(ms=>ms>0&&ms<=60_000),'introductory offer, ms left with the application clock behind, ahead: '+left);
       assert.equal(Object.hasOwn(projection.acquisitionTerms,'sourcePromotionId'),false);
       assert.equal(current.snapshot.quote.lines[0].unitPriceGross.amountMinor,1420);
       assert.equal(current.snapshot.quote.subtotalGross.amountMinor,4260);

@@ -153,6 +153,14 @@ function orderCoupon(rows: PromotionRow[], code: string): PromotionRow {
   return row;
 }
 
+/** The database time judges the offer. The buyer's clock follows the application, so the time left counts from there. */
+function introductoryFreshness(terms: ResolvedAcquisitionTerms, atTime: string) {
+  const judged = acquisitionProjectionFreshness(projectAcquisitionTerms(terms), atTime);
+  const now = Date.now();
+  return { ...judged, observedAt: new Date(now).toISOString(),
+    validUntil: new Date(now + Date.parse(judged.validUntil) - Date.parse(judged.observedAt)).toISOString() };
+}
+
 export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: AcquisitionPredecessors, keyring?: PromotionAcceptanceKeyring, exclusiveTax?: UsExclusiveQuoteBindings) {
   async function quote(payload: Record<string, unknown>, context: ActionContext & {
     bundleEdit?: { action: 'edit_checkout_bundle'; subscriptionId: string; expectedTemplateVersion: number; bundleLineKey: string; nextCycleAt: string | null };
@@ -541,7 +549,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       projected = inclusive;
     }
     const expires = !isInclusiveQuoteSnapshot(snap) && snap.quote.context?.reviewExpiresAt;
-    const freshness = observed.terms ? acquisitionProjectionFreshness(projectAcquisitionTerms(observed.terms), observed.atTime)
+    const freshness = observed.terms ? introductoryFreshness(observed.terms, observed.atTime)
       : typeof expires === 'string' ? { validUntil: expires } : undefined;
     const { taxMinor: rawTaxMinor, ...projectionWithoutTax } = observed.projection;
     const projectionBase = taxPendingAddress
