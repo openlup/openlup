@@ -14,9 +14,9 @@ limit per customer and `promotion-engine.v1`. Other existing codes are refused.
 
 A paid order with a discount code does not block price changes if it was paid
 through the sandbox and not refunded. Without purchase selection version 2, one
-successful payment through a qualified provider test account also passes. Other
-orders with a code, such as live payments and refunds, can block price changes
-for 24 hours.
+successful payment through a qualified provider test account also passes. It
+must be the only payment attempt for the order. Other orders with a code, such
+as live payments and refunds, can block price changes for 24 hours.
 
 The checkout can also show what the same items cost as a one-time purchase.
 
