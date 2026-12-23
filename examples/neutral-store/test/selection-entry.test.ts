@@ -52,17 +52,16 @@ for (const config of Object.values(configurations)) {
   test(`${config.id}: a built selection reads back as the same cart in every purchase mode the store offers`, () => {
     let modes = 0;
     for (const mode of ['one_time', 'subscription'] as const) {
-      const { classic } = config.subscriptionOffers;
-      const quantity = mode === 'one_time' ? config.offer.minUnits
-        : Math.max(config.offer.minUnits, classic.checkoutMinimumBaseUnits ?? classic.minimumBaseUnits);
+      const { minUnits, maxUnits } = config.offer;
+      const quantities = Array.from({ length: maxUnits - minUnits + 1 }, (_, index) => minUnits + index);
       const sold = config.offer.products.filter(({ permittedPurchaseModes }) => permittedPurchaseModes.includes(mode));
       if (!sold.length) continue;
       modes++;
-      const offered = sold.map(({ sku }): Cart => {
+      const offered = sold.flatMap(({ sku }) => quantities.map((quantity): Cart => {
         const lines = [{ sku, quantity }];
         return { schemaVersion: 1, configuration: config.id, mode,
           cadenceDays: mode === 'subscription' ? admissibleCadence(config, lines) : null, lines };
-      }).find(cart => validateCart(config, cart).ok);
+      })).find(cart => validateCart(config, cart).ok);
       assert.ok(offered, mode);
       const path = selectionEntryPath(locale, offered);
       assert.ok(path.startsWith(`${routes.cart[locale]}?`));

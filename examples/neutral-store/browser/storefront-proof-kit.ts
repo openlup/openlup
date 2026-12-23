@@ -307,15 +307,21 @@ async function buildShippedProofFromConfigurations(configurations: Record<string
   const id = Object.keys(configurations)[0]!;
   const config = configurations[id]!;
   const locale = config.market.defaultLocale;
-  const { admitsLine } = await import('../shared/subscription-offer.ts');
-  const { offer, subscriptionOffers: { classic } } = config;
-  // Each link opens a cart that checkout accepts: a product sold in that mode, at that mode's minimum.
+  const { validateCart } = await import('../shared/offer.ts');
+  const { products, minUnits, maxUnits, cadenceDays, defaultCadenceDays } = config.offer;
+  // Each link opens the first one-product cart that checkout accepts in that mode, at the default cadence if possible.
   const entry = (mode: 'one_time' | 'subscription') => {
-    const units = mode === 'one_time' ? offer.minUnits
-      : Math.max(offer.minUnits, classic.checkoutMinimumBaseUnits ?? classic.minimumBaseUnits);
-    const product = offer.products.find(({ sku, permittedPurchaseModes }) => permittedPurchaseModes.includes(mode)
-      && (mode === 'one_time' || admitsLine(classic, sku, offer.defaultCadenceDays, units))) ?? offer.products[0]!;
-    return buildSelectionEntryPath(locale, mode, product.sku, units);
+    for (const cadence of mode === 'one_time' ? [null] : [defaultCadenceDays, ...cadenceDays]) {
+      for (const { sku } of products) {
+        for (let quantity = minUnits; quantity <= maxUnits; quantity++) {
+          const cart = { schemaVersion: 1, configuration: id, mode, cadenceDays: cadence, lines: [{ sku, quantity }] };
+          if (!validateCart(config, cart).ok) continue;
+          const path = buildSelectionEntryPath(locale, mode, sku, quantity);
+          return cadence === null || cadence === defaultCadenceDays ? path : `${path}&cadence=${cadence}`;
+        }
+      }
+    }
+    return buildSelectionEntryPath(locale, mode, products[0]!.sku, minUnits);
   };
   return deepFreeze({
     formatVersion: 1 as const,
