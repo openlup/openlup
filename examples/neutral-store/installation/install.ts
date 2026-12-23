@@ -603,7 +603,6 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
   });
 }
 
-/** Called under the bootstrap lock after migration. Creation authority expires with this invocation. */
 /** Lets an operator prepare parcels by hand. A port that an operator changed stays as it is. */
 export async function installManualFulfillmentPort(createClient: () => import('pg').Client, progress: NodeJS.WritableStream) {
   const client = createClient();
@@ -619,6 +618,7 @@ export async function installManualFulfillmentPort(createClient: () => import('p
   }, () => client.end());
 }
 
+/** Called under the bootstrap lock after migration. Creation authority expires with this invocation. */
 export async function installDemonstrationAlignment(config: StoreConfig, created: boolean,
   createClient: () => import('pg').Client, progress: NodeJS.WritableStream) {
   if (config.purchase.deliveryAlignment !== 'auto_align') return;

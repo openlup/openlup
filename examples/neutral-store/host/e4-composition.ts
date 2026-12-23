@@ -261,8 +261,18 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
     try {
       await db.query('BEGIN ISOLATION LEVEL READ COMMITTED');
       const { rows } = await db.query(`SELECT id FROM public.subscription_delivery_alignment_cases
-        WHERE predecessor_order_id=$1 AND shipment_id IS NULL AND state <> 'shadow' ORDER BY subscription_id`, [orderRef]);
-      if (!rows.length) return refused('starter_renewal_hold_not_found');
+        WHERE predecessor_order_id=$1 AND shipment_id IS NULL AND state IN ('protected','manual_review') ORDER BY subscription_id`, [orderRef]);
+      if (!rows.length) {
+        // Nothing to end: a parcel is on its way, an earlier call ended the wait, or no renewal waits.
+        const { rows: [order] } = await db.query(`SELECT
+          EXISTS(SELECT 1 FROM public.commerce_orders o JOIN public.fulfillment_shipments s ON s.order_id=o.id
+            WHERE o.id=$1 AND o.subscription_cycle_id IS NOT NULL AND s.delivered_at IS NULL
+              AND NOT EXISTS(SELECT 1 FROM public.fulfillment_shipments r WHERE r.replaces_shipment_id=s.id)) AS undelivered,
+          EXISTS(SELECT 1 FROM public.subscription_delivery_alignment_cases
+            WHERE predecessor_order_id=$1 AND shipment_id IS NULL AND state='released') AS released`, [orderRef]);
+        if (order?.undelivered) return refused('starter_renewal_hold_parcel_undelivered');
+        if (!order?.released) return refused('starter_renewal_hold_not_found');
+      }
       let released = 0;
       for (const { id } of rows) {
         const result = await db.query("SELECT public.subscription_delivery_alignment_resolve_case($1,'operator_confirmed',$2) AS value",

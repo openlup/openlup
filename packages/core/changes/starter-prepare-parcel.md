@@ -2,8 +2,8 @@
 kind: feature
 audience: npm
 ---
-A starter operator can now prepare the first parcel of a paid order and record
-its delivery without a carrier integration. When a subscription renewal waits
+A starter operator can now prepare the first parcel of a paid order, also of a
+renewal, and record its delivery without a carrier integration. When a subscription renewal waits
 for an order that will never be sent, the operator can release it with a
 recorded reason. Before, a starter store with delivery alignment could not
 clear either wait. A prepared parcel of a subscription order cannot be

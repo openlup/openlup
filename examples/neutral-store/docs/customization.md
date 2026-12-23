@@ -1010,7 +1010,7 @@ An unchanged file-copy test alone is not upgrade acceptance.
 
 ## Prepare the first parcel or release its renewal
 
-A paid order has no parcel until an operator prepares one. In Orders, open
+A paid order, also one from a renewal, has no parcel until an operator prepares one. In Orders, open
 the order and choose **Prepare the first parcel**. The order tools send
 `operator.prepareShipment`. The action creates one parcel for the order's
 own destination on the manual port `starter-manual`, contacts no carrier and
@@ -1019,9 +1019,12 @@ label, the handoff and the delivery.
 
 With delivery alignment in `protect` or `auto_align`, a subscription renewal
 waits for that delivery. If the order will never be sent, choose **Release
-renewal** and record the reason. `operator.releaseRenewalHold` ends the wait
+renewal** once the renewal is due and waits, and record the reason. `operator.releaseRenewalHold` ends the wait
 for this order only, and the next renewal charges the customer. It is refused
-with `starter_renewal_hold_parcel_undelivered` after a parcel was prepared.
+with `starter_renewal_hold_parcel_undelivered` while a prepared parcel is not delivered, and
+with `starter_renewal_hold_not_found` when no renewal waits for the order. A
+refunded order without a parcel still holds the renewal, so its order tools
+show **Release renewal** too.
 A prepared parcel of a subscription order cannot be cancelled, because the
 starter cannot replace it. Deliver it, or end the subscription.
 

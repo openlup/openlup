@@ -705,7 +705,8 @@ demo installer adds a manual port, `starter-manual`, to
 in the progress output. It never enables a port that an operator turned off.
 In **Orders**, choose **Prepare the first parcel**, then record the label,
 the handoff and the delivery. No carrier is contacted. If the order will
-never be sent, choose **Release renewal** and record the reason. The next
+never be sent, choose **Release renewal** once the renewal is due and waits,
+and record the reason. The next
 renewal then charges the customer. In a database that the demo installer
 does not manage, register the port of your own fulfillment before you select
 `auto_align`.

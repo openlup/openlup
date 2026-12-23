@@ -679,11 +679,49 @@ it('gives an operator both ways out of a renewal held by an order without a parc
     expect((await action('operator.releaseRenewalHold', release)).body).toMatchObject({ ok: true, replayed: false, value: { orderRef: unsent.orderRef, released: 1 } });
     expect((await action('operator.releaseRenewalHold', release)).body).toMatchObject({ ok: true, replayed: true, value: { released: 0 } });
     expect(await admit(unsent.id, unsent.due)).toMatchObject({ allowed: true });
-    expect((await action('operator.releaseRenewalHold', { ...release, orderRef: await purchase(true) })).body.code).toBe('starter_renewal_hold_not_found');
+    const early = (await paid()).orderRef;
+    for (const orderRef of [early, await purchase(true)]) {
+      expect((await action('operator.releaseRenewalHold', { ...release, orderRef })).body.code).toBe('starter_renewal_hold_not_found');
+    }
+    // A delivered order holds nothing, and a parcel on its way is the reason to wait, whatever happened before it.
+    expect((await action('operator.releaseRenewalHold', { ...release, orderRef: sent.orderRef })).body.code).toBe('starter_renewal_hold_not_found');
+    for (const orderRef of [unsent.orderRef, early]) {
+      expect((await action('operator.prepareShipment', { orderRef, confirmed: true })).body.ok).toBe(true);
+      expect((await action('operator.releaseRenewalHold', { ...release, orderRef })).body.code).toBe('starter_renewal_hold_parcel_undelivered');
+    }
+
+    // The order of a real renewal takes the same way out, and its delivery lets the next one charge.
+    const { runScheduledRenewal } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/scheduled-renewal.ts')).href);
+    const config = structuredClone(configurations.supplements!);
+    Object.assign(config.renewal, { enabled: true });
+    config.renewal.sandbox.initial = 'succeeded';
+    await installer.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '900 days' WHERE id<>$1", [sent.id]);
+    const nextCycle = async () => (await installer.query('SELECT next_cycle_at AS due FROM public.subscriptions WHERE id=$1', [sent.id])).rows[0].due as Date;
+    let passes = 0;
+    const renew = async () => {
+      const due = await nextCycle();
+      // A held renewal is tried again later, so every pass runs a day after the one before.
+      await runScheduledRenewal(runtimeConnection, config, { now: () => new Date(due.getTime() + ++passes * 86_400_000).toISOString() });
+      return (await installer.query(`SELECT o.id FROM public.commerce_orders o JOIN public.subscription_cycles c ON c.id=o.subscription_cycle_id
+        WHERE c.subscription_id=$1 AND o.id<>$2 AND o.status='paid' AND c.status='paid'`, [sent.id, sent.orderRef])).rows.map(({ id }) => id as string);
+    };
+    const [renewed, ...others] = await renew();
+    expect(others).toEqual([]);
+    expect(renewed).toBeTruthy();
+    const waiting = await nextCycle();
+    expect(await renew(), 'the unsent renewal order holds the next one').toEqual([renewed]);
+    const next = (await action('operator.prepareShipment', { orderRef: renewed!, confirmed: true })).body;
+    expect(next, next.code).toMatchObject({ ok: true, replayed: false, value: { orderId: renewed } });
+    const second = { shipmentRef: next.value.fulfillmentOrderId, confirmed: true };
+    expect((await action('operator.label', { ...second, providerKind: 'carrier', providerTrackingId: randomUUID() })).body.ok).toBe(true);
+    expect((await action('operator.handoff', second)).body.ok).toBe(true);
+    expect((await action('operator.delivery', { ...second, status: 'delivered' })).body.ok).toBe(true);
+    expect((await nextCycle()).getTime()).toBeGreaterThanOrEqual(waiting.getTime());
+    expect(await renew()).toHaveLength(2);
   } finally {
     await installer.query('SELECT public.subscription_delivery_alignment_set_mode($1)', [mode]);
   }
-}, 60000);
+}, 100000);
 
 it('binds cancellation to the reviewed scope and replays the original outcome', async () => {
   const orderRef = await purchase(true, parcelCookie);

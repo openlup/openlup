@@ -2905,6 +2905,12 @@ for (const locale of market.locales) {
     await expect(form(panel, copy[locale].cancelFulfillment)).toHaveCount(0);
     expect((await runtime.query('SELECT status,port_key FROM public.fulfillment_shipments WHERE order_id=$1', [f.orderRef])).rows)
       .toEqual([{ status: 'created', port_key: 'starter-manual' }]);
+    // A refunded order will not be sent, so only the release stays.
+    const refunded = await purchase(page);
+    expect((await call(page, 'operator.externalRefund', { orderRef: refunded.orderRef, reason: 'Refunded outside', confirmed: true })).ok).toBe(true);
+    const after = await operatorDetail(page, refunded.orderRef, locale);
+    await expect(form(after, pl ? 'Zwolnij odnowienie' : 'Release renewal')).toBeVisible();
+    await expect(form(after, pl ? 'Przygotuj przesyłkę' : 'Prepare parcel')).toHaveCount(0);
   });
 
   test(`${locale}: portal operator replacement requires confirmation and retains in-flight alignment`, async ({ page }) => {
