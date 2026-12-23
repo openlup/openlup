@@ -4,6 +4,7 @@ import { dirname, join } from "node:path/posix";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPostgresProviderPaymentRail, createVerifiedPaymentIngress } from "@openlup/platform/payments";
+import { ATTEMPT_REASONS } from "../../src/payments/webhookFailureReason.js";
 import type { PaymentAdapter, VerifiedMethodEvidence, VerifiedPaymentEvidence } from "@openlup/platform/payments/contracts";
 import type { TaxRefusalCode, TaxUnavailable } from "@openlup/platform/tax/contracts";
 
@@ -541,7 +542,7 @@ describe("a verified webhook that ends in the generic 503", () => {
     // The managed database client reports the same refusal as a plain object, which can answer differently from an Error.
     for (const code of raised) for (const refused of [new Error(code), { code: "22023", message: code, details: null, hint: null }]) {
       const f = applyFails(refused);
-      if ((await f.receive()).status === 503 && f.recorded.mock.calls[0][0].details.reason !== reported(code)) unlisted.add(code);
+      if ((await f.receive()).status === 503 && f.recorded.mock.calls[0][0].details.reason !== reported(code) && !ATTEMPT_REASONS.has(code)) unlisted.add(code);
     }
     expect([...unlisted], "Add these codes to webhookFailureReason.ts").toEqual([]);
   });
@@ -564,6 +565,18 @@ describe("a verified webhook that ends in the generic 503", () => {
     const f = applyFails(new Error("commerce_webhook_confirm_failed", { cause: refused }));
     expect(await f.receive()).toEqual(FAILED);
     expect(f.recorded.mock.calls[0][0].details.reason).toBe(code);
+  });
+
+  it("keeps the webhook's own reason above a code of a payment attempt", async () => {
+    for (const [code, sqlState, own] of [["payment_control_provider_attempt_prepare_intent_not_found", "22023", "unclassified"],
+      ["payment_control_provider_attempt_prepare_idempotency_conflict", "23505", "database_constraint_refused"]] as const) {
+      const cause = Object.assign(new Error(code), { code: sqlState });
+      const alone = applyFails(cause), wrapped = applyFails(new Error("starter_renewal_attachment_pending", { cause }));
+      expect(await alone.receive()).toEqual(FAILED);
+      expect(await wrapped.receive()).toEqual(FAILED);
+      expect(alone.recorded.mock.calls[0][0].details.reason).toBe(own);
+      expect(wrapped.recorded.mock.calls[0][0].details.reason).toBe(own === "unclassified" ? "starter_renewal_attachment_pending" : own);
+    }
   });
 
   it("does not take a skipped code for an absent one", async () => {
@@ -616,7 +629,7 @@ describe("a verified webhook that ends in the generic 503", () => {
     const unlisted: string[] = [];
     for (const code of codes) {
       const f = applyFails(new Error(code));
-      if ((await f.receive()).status === 503 && f.recorded.mock.calls[0][0].details.reason !== code) unlisted.push(code);
+      if ((await f.receive()).status === 503 && f.recorded.mock.calls[0][0].details.reason !== code && !ATTEMPT_REASONS.has(code)) unlisted.push(code);
     }
     expect([...new Set(unlisted)], "Add these codes to webhookFailureReason.ts").toEqual([]);
   });

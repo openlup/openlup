@@ -32,17 +32,6 @@ const REASONS = new Set([
   "payment_truth_failure_class_invalid", "payment_truth_readback_invalid", "payment_truth_reconciliation_fingerprint_conflict",
   "payment_truth_reconciliation_invalid", "payment_truth_refusal_classification_required", "payment_truth_settlement_money_mismatch",
   "payment_truth_terminal_outcome_invalid",
-  // Preparing and finalizing an attempt.
-  "payment_control_inline_retry_context_mismatch", "payment_control_inline_retry_invalid_context",
-  "payment_control_inline_retry_order_not_payable", "payment_control_inline_retry_predecessor_mismatch",
-  "payment_control_provider_attempt_finalize_active_attempt_mismatch", "payment_control_provider_attempt_finalize_attempt_not_found",
-  "payment_control_provider_attempt_finalize_fingerprint_mismatch", "payment_control_provider_attempt_finalize_idempotency_conflict",
-  "payment_control_provider_attempt_finalize_intent_mismatch", "payment_control_provider_attempt_finalize_intent_not_found",
-  "payment_control_provider_attempt_finalize_intent_terminal", "payment_control_provider_attempt_finalize_invalid_input",
-  "payment_control_provider_attempt_finalize_invalid_next_action", "payment_control_provider_attempt_finalize_not_prepared",
-  "payment_control_provider_attempt_prepare_idempotency_conflict", "payment_control_provider_attempt_prepare_intent_not_found",
-  "payment_control_provider_attempt_prepare_intent_not_retryable", "payment_control_provider_attempt_prepare_invalid_flow",
-  "payment_control_provider_attempt_prepare_invalid_input", "payment_control_subscription_not_chargeable",
   // Stored methods.
   "payment_method_ref_active_requires_active_status", "payment_method_ref_expired_cannot_be_active", "payment_method_ref_invalid_input",
   "missing_provider_method_ref", "payment_method_cross_client", "payment_method_invalid", "payment_method_revoked",
@@ -235,12 +224,26 @@ const REASONS = new Set([
   ...TAX_CODES, ...TAX_CODES.flatMap(code => [`tax_transaction_commit_failed:${code}`, `tax_transaction_reverse_failed:${code}`]),
 ]);
 
+/** Preparing and finalizing an attempt. Only a failed payment start names these; webhook reasons stay as they were. */
+export const ATTEMPT_REASONS: ReadonlySet<string> = new Set([
+  "payment_control_inline_retry_context_mismatch", "payment_control_inline_retry_invalid_context",
+  "payment_control_inline_retry_order_not_payable", "payment_control_inline_retry_predecessor_mismatch",
+  "payment_control_provider_attempt_finalize_active_attempt_mismatch", "payment_control_provider_attempt_finalize_attempt_not_found",
+  "payment_control_provider_attempt_finalize_fingerprint_mismatch", "payment_control_provider_attempt_finalize_idempotency_conflict",
+  "payment_control_provider_attempt_finalize_intent_mismatch", "payment_control_provider_attempt_finalize_intent_not_found",
+  "payment_control_provider_attempt_finalize_intent_terminal", "payment_control_provider_attempt_finalize_invalid_input",
+  "payment_control_provider_attempt_finalize_invalid_next_action", "payment_control_provider_attempt_finalize_not_prepared",
+  "payment_control_provider_attempt_prepare_idempotency_conflict", "payment_control_provider_attempt_prepare_intent_not_found",
+  "payment_control_provider_attempt_prepare_intent_not_retryable", "payment_control_provider_attempt_prepare_invalid_flow",
+  "payment_control_provider_attempt_prepare_invalid_input", "payment_control_subscription_not_chargeable",
+]);
+
 /** Refusals that one provider's SQL or adapter raises behind its own name. The report replaces that name. */
 const PROVIDER_REASONS = new Set(["alias_guard_invalid_method", "alias_guard_subscription_mismatch", "method_ref_upsert_failed",
   "webhook_lookup_failed", "webhook_lookup_invalid"]);
 
-function listedReason(message: string): string | undefined {
-  if (REASONS.has(message)) return message;
+function listedReason(message: string, more?: ReadonlySet<string>): string | undefined {
+  if (REASONS.has(message) || more?.has(message)) return message;
   // Only a plain name can stand before the code. Any other text is context that somebody added.
   const name = message.indexOf("_"), own = message.slice(name + 1);
   return /^[A-Za-z0-9]+$/u.test(message.slice(0, Math.max(name, 0))) && PROVIDER_REASONS.has(own) ? `provider_${own}` : undefined;
@@ -284,8 +287,8 @@ export function readStoredField(error: unknown, key: "message" | "code" | "cause
 }
 
 /** A raised `code: detail` without a known database cause is reported by its listed code alone. */
-function ownReason(error: unknown, message: unknown): string {
-  const listed = typeof message === "string" ? listedReason(message) : undefined;
+function ownReason(error: unknown, message: unknown, more?: ReadonlySet<string>): string {
+  const listed = typeof message === "string" ? listedReason(message, more) : undefined;
   if (listed) return listed;
   const sqlState = readStoredField(error, "code");
   // A skipped code may name a database cause, so nothing weaker than a whole listed message may decide.
@@ -294,12 +297,13 @@ function ownReason(error: unknown, message: unknown): string {
   if ((sqlState == null || sqlState === "") && typeof message === "string" && CONNECTION_MESSAGES.has(message)) return "database_unavailable";
   const database = databaseReason(sqlState);
   const code = typeof message === "string" ? message.split(": ", 1)[0]! : "";
-  return database === "unclassified" ? listedReason(code) ?? database : database;
+  return database === "unclassified" ? listedReason(code, more) ?? database : database;
 }
 
 /** Returns only fixed text. An adapter that wraps a database error attaches it as `cause`, which names the failure better.
- * `raised` holds the message that the caller already read from `error`, so that both decide on the same text. */
-export function webhookFailureReason(error: unknown, raised?: { readonly message: unknown }): string {
+ * `raised` holds the message that the caller already read from `error`, so that both decide on the same text.
+ * `more` adds codes that only this caller may report. */
+export function webhookFailureReason(error: unknown, raised?: { readonly message: unknown }, more?: ReadonlySet<string>): string {
   let reason = "unclassified";
   // Nothing that a host changes in its runtime may turn a diagnosis into another response.
   try {
@@ -307,7 +311,7 @@ export function webhookFailureReason(error: unknown, raised?: { readonly message
     const seen = new Set<unknown>();
     for (let current = error; current != null && current !== SKIPPED && seen.size < 8 && !seen.has(current); current = readStoredField(current, "cause")) {
       seen.add(current);
-      const own = ownReason(current, current === error && raised ? raised.message : readStoredField(current, "message"));
+      const own = ownReason(current, current === error && raised ? raised.message : readStoredField(current, "message"), more);
       if (own !== "unclassified") reason = own;
     }
   } catch { return "unclassified"; }

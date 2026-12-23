@@ -1,5 +1,5 @@
 import { rowId, settleDiagnostic, writeDiagnosticLine } from "./operationalDiagnostic.js";
-import { readStoredField, webhookFailureReason } from "./webhookFailureReason.js";
+import { ATTEMPT_REASONS, readStoredField, webhookFailureReason } from "./webhookFailureReason.js";
 
 export type PaymentStartStage = "validate" | "scope" | "prepare" | "dispatch" | "finalize";
 type Recorder = (event: { name: string; domain: string; surface: string; details: Record<string, unknown> }) => void;
@@ -38,7 +38,7 @@ export function createPaymentStartFailureReporter(input: {
       const { stage } = failure;
       const reason = "execution" in failure ? declared(readStoredField(readStoredField(failure.execution, "diagnostics"), "diagnosticCode"))
         : ADAPTER_STAGES.has(stage) ? declared(readStoredField(failure.error, "message"))
-          : webhookFailureReason(failure.error);
+          : webhookFailureReason(failure.error, undefined, ATTEMPT_REASONS);
       const purpose = PURPOSES.find(known => known === failure.purpose) ?? null;
       const details = { stage, reason, purpose, attemptId: rowId(failure.attemptId) };
       if (!input.operationalEvents) return writeDiagnosticLine(NAME, details);
