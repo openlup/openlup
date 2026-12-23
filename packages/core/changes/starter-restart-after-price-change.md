@@ -9,8 +9,8 @@ follows the price-change receipts from the installed price to the current one.
 It never restores an earlier price, and it still refuses a price row that was
 closed or altered without a receipt.
 
-**Prices** on the operator page lists every product on sale for a price change,
-including the installed products that have no product draft.
+**Prices** on the operator page lists the products in the storefront for a price
+change, including the installed products that have no product draft.
 
 Migration: none. A store that already refuses to start needs only the managed
 files of this release and another `./lifecycle up`.

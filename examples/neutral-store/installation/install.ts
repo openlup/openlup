@@ -267,12 +267,16 @@ async function installExplicitPriceList(connection: InstallConnection, list: Ret
 
 /**
  * An operator's price change closes the seeded row and leaves a receipt that names both rows. Follow the receipts to the
- * price in effect. A row that was closed or changed in another way has no matching receipt and is refused.
+ * price in effect. A row that was closed or changed in another way has no matching receipt and is refused, and so is a
+ * replaced row that somebody opened again.
  */
 async function requireCurrentPrice(connection: InstallConnection, seeded: string) {
   for (let id = seeded; ;) {
-    const row = (await connection.query(`SELECT active, valid_to IS NULL AS open FROM public.price_entries WHERE id=$1`, [id])).rows[0];
-    if (row?.active === true && row.open === true) return;
+    const row = (await connection.query(`SELECT active, valid_to IS NULL AS open, EXISTS (SELECT 1
+      FROM public.catalog_price_setup_receipts r WHERE r.scope='catalog.price_setup.base' AND r.status='completed'
+        AND r.response_payload #>> '{receipt,previous,entryId}' = $1::uuid::text) AS replaced
+      FROM public.price_entries WHERE id=$1::uuid`, [id])).rows[0];
+    if (row?.active === true && row.open === true && row.replaced === false) return;
     // Each replacement starts when its predecessor ends, so this walk cannot return to an earlier row.
     const next = row?.active === false ? (await connection.query(`SELECT n.id FROM public.price_entries p
       JOIN public.catalog_price_setup_receipts r ON r.scope='catalog.price_setup.base' AND r.status='completed'

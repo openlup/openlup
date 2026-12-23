@@ -87,11 +87,12 @@ function agreements(t: Translate, impact: Impact) {
 }
 
 export async function reviewPrice(code: string, variantId: string, config: PageContext['config'], t: Translate, panel: HTMLElement,
-  next: (label: string, run: () => Promise<void>) => void, back: () => Promise<void>) {
+  next: (label: string, run: () => Promise<void>) => void, back: () => Promise<void>,
+  backLabel = t('Back to sizes', 'Wróć do rozmiarów')) {
   const heading = el('h3', {}, t('Change price', 'Zmień cenę'), ' · ', code);
   const details = el('div'), status = el('p', { role: 'status' });
-  const again = () => reviewPrice(code, variantId, config, t, panel, next, back);
-  const cancel = () => next(t('Back to sizes', 'Wróć do rozmiarów'), back);
+  const again = () => reviewPrice(code, variantId, config, t, panel, next, back, backLabel);
+  const cancel = () => next(backLabel, back);
   function restart(reason: string) {
     status.textContent = reason;
     panel.replaceChildren(heading, details, status);
@@ -206,7 +207,7 @@ export async function reviewPrice(code: string, variantId: string, config: PageC
   await preview();
 }
 
-/** Every SKU on sale, also the ones that the store was installed with and that have no draft. */
+/** Every SKU of the storefront, also the ones that the store was installed with and that have no draft. */
 export function productPrices(context: PageContext): HTMLElement {
   const t: Translate = (en, pl) => isPolish(context.locale) ? pl : en;
   const area = el('fieldset', { id: 'prices' }), body = el('div'), status = el('p', { role: 'status' });
@@ -226,10 +227,13 @@ export function productPrices(context: PageContext): HTMLElement {
       if (variantId) next(t('Change price', 'Zmień cenę') + ' · ' + sku, async () => {
         const panel = el('section', { 'data-price-review': sku });
         body.replaceChildren(panel);
-        await reviewPrice(sku, variantId, context.config, t, panel, (label, run) => next(label, run, panel), list);
+        await reviewPrice(sku, variantId, context.config, t, panel, (label, run) => next(label, run, panel), list,
+          t('Back to products', 'Wróć do produktów'));
       }, body);
     }
-    if (!body.childElementCount) status.textContent = t('No product is on sale.', 'Żaden produkt nie jest w sprzedaży.');
+    if (!body.childElementCount) status.textContent = response.value.items.length
+      ? t('Prices cannot be changed on this host.', 'Na tym hoście nie można zmieniać cen.')
+      : t('No product is on sale.', 'Żaden produkt nie jest w sprzedaży.');
   }
   area.append(el('legend', {}, t('Prices of products on sale', 'Ceny produktów w sprzedaży')));
   next(t('Show products', 'Pokaż produkty'), list, area);

@@ -1322,7 +1322,7 @@ sized boxes or change their contents.
 ### Change a price for new sales
 
 In the product panel choose **Change price** beside the active size. **Prices**
-lists every product on sale, including those that the store was installed with.
+lists the products in the storefront, including those that the store was installed with.
 A later `./lifecycle up` or upgrade keeps the new price.
 Check the price list name, gross price in minor currency units and effective
 time. **Price details** shows the entry, recurring discount and rounding rule.

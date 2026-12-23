@@ -11,7 +11,7 @@ import { createPostgresSessionStore } from '../../examples/neutral-store/host/se
 import { applyDemoSeed, demonstrationMarker } from '../../examples/neutral-store/installation/install.ts';
 import { buildDemoSeed } from '../../examples/neutral-store/owned/demo-seed.ts';
 import { selectConfiguration } from '../../examples/neutral-store/owned/store.config.ts';
-import { closePostgres, dockerAvailable, postgresTeardownTimeoutMs, runPostgresContainer,
+import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer,
   waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
 
 const config = structuredClone(selectConfiguration()), principalId = randomUUID();
@@ -41,7 +41,7 @@ beforeAll(async () => {
   await owner.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES ($1,'operator@example.test')", [principalId]);
   await owner.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
     VALUES ($1,'admin','active','legacy',now())`, [principalId]);
-}, 60_000);
+}, postgresSetupTimeoutMs);
 afterAll(async () => { await closePostgres(container, [owner, migration, runtime].filter(Boolean)); }, postgresTeardownTimeoutMs);
 
 const prices = async () => (await owner.query('SELECT to_jsonb(e) AS row FROM public.price_entries e ORDER BY id')).rows.map(entry => entry.row);
@@ -80,7 +80,7 @@ it('a restart keeps every price that an operator changed and never restores the 
   for (const [id, change] of [
     [seeded.id, 'unit_price_minor=unit_price_minor+1'], [seeded.id, "valid_to=valid_to-interval '1 microsecond'"],
     [second.entryId, 'unit_price_minor=unit_price_minor+1'], [third.entryId, 'unit_price_minor=unit_price_minor+1'],
-    [third.entryId, 'active=false'], [third.entryId, 'active=false,valid_to=now(),updated_at=now()'],
+    [seeded.id, 'active=true,valid_to=NULL'], [second.entryId, 'active=true,valid_to=NULL'], [third.entryId, 'active=false'], [third.entryId, 'active=false,valid_to=now(),updated_at=now()'],
   ] as const) {
     const before = (await owner.query('SELECT * FROM public.price_entries WHERE id=$1', [id])).rows[0];
     await owner.query(`UPDATE public.price_entries SET ${change} WHERE id=$1`, [id]);
@@ -113,6 +113,13 @@ it('a restart keeps the stock that an operator counted', async () => {
     expect(await bindings.actions['operator.catalogStockList']!({}, { config, commandKey: randomUUID(),
       actor: { operatorRef: principalId, customerRef: null, sessionToken: accessToken } })).toMatchObject({ ok: true,
       value: { items: expect.arrayContaining([expect.objectContaining({ sku, availableQuantity: 3, variantId: seed.skus.find(row => row.sku === sku)!.id })]) } });
+    await owner.query(`INSERT INTO public.catalog_skus(product_id,sku,title,status) SELECT product_id,'RESTART-DRAFT','Draft','draft'
+      FROM public.catalog_skus WHERE sku=$1`, [sku]);
+    const answer = await bindings.actions['operator.catalogStockList']!({ includeSku: 'RESTART-DRAFT' }, { config, commandKey: randomUUID(),
+      actor: { operatorRef: principalId, customerRef: null, sessionToken: accessToken } }) as { value: { items: { sku: string }[] } };
+    const draft = answer.value.items.find(row => row.sku === 'RESTART-DRAFT');
+    expect(draft).toBeDefined();
+    expect(draft).not.toHaveProperty('variantId');
     await start();
     expect((await owner.query('SELECT for_sale_quantity::int AS quantity FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=$2',
       [`starter-demo:${config.id}`, sku])).rows).toEqual([{ quantity: 3 }]);
