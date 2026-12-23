@@ -1,9 +1,9 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createQuoteSession, formatAmount, toDisplayAmount, toReportingNumber } from '@openlup/platform/storefront';
 import { fixtureQuote } from '../host/fixture-quote.ts';
 import { selectDemoConfiguration } from './fixtures/demo-store.ts';
-import { requestLiveQuote } from '../shared/transport.ts';
+import { act, requestLiveQuote } from '../shared/transport.ts';
 import { projectStarterQuoteView } from '../host/quote-view.ts';
 import { createNativeQuoteService } from '../host/quote-composition.ts';
 import { checkoutQuoteReview } from '../shared/operation-types.ts';
@@ -480,14 +480,98 @@ test('R-23: checkoutQuoteReview enforces bounded 15m TTL when validUntil omitted
   assert.equal(expired, undefined);
 });
 
-test('the time left on an offer comes from the host, so the clock of the buyer does not change it', t => {
-  const quote = (observedAt: string, validUntil: string) => checkoutQuoteReview({ totalMinor: 2500, currency: 'USD',
-    expectedTotal: { amountMinor: 2500, currency: 'USD' }, quoteAcceptance: null, observedAt, validUntil });
-  for (const minutes of [-60, 0, 60]) {
-    const device = Date.parse('2030-01-01T12:00:00.000Z') + minutes * 60_000;
-    t.mock.timers.enable({ apis: ['Date'], now: device });
-    assert.equal(quote('2030-01-01T12:00:00.000Z', '2030-01-01T12:05:00.000Z')?.validUntil, device + 5 * 60_000, String(minutes));
-    assert.equal(quote('2030-01-01T12:00:00.000Z', '2030-01-01T12:00:00.000Z'), undefined, String(minutes));
-    t.mock.timers.reset();
+/** The host reads its clock when the request reaches it, `delayMs` after the browser sent it. The buyer's clock is off by `offsetMs`. */
+function hostQuote(t: TestContext, options: { offsetMs: number; delayMs?: number; answerMs?: number; lifetimeMs: number; exclusive?: boolean; cart: Cart }) {
+  const hostTime = Date.parse('2030-01-01T12:00:00.000Z'), { cart, delayMs = 0, answerMs = 0 } = options;
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: hostTime + options.offsetMs });
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; t.mock.timers.reset(); });
+  globalThis.fetch = async () => {
+    t.mock.timers.tick(delayMs);
+    const at = Date.now() - options.offsetMs, validUntil = new Date(at + options.lifetimeMs).toISOString();
+    t.mock.timers.tick(answerMs);
+    const recurring = cart.mode === 'subscription';
+    const value = { mode: cart.mode, currency: 'USD', cadenceDays: cart.cadenceDays, totalMinor: 13500, subtotalMinor: 12000, discountMinor: 0,
+      modeDiscountMinor: 0, shippingMinor: 1500, taxIncluded: !options.exclusive, ...(recurring ? { secondTotalMinor: 13500 } : {}),
+      lines: [{ ...cart.lines[0]!, baseUnitMinor: 12000, unitMinor: 12000, lineMinor: 12000 }] };
+    return Response.json({ ok: true, value: { ...value, expectedTotal: { amountMinor: 13500, currency: 'USD' }, quoteAcceptance: null,
+      observedAt: new Date(at).toISOString(), validUntil, quoteView: sampleQuoteView({ ...value, validUntil }) } });
+  };
+}
+const minute = 60_000;
+
+for (const mode of ['one_time', 'subscription'] as const) for (const offsetMs of [-60 * minute, -2 * minute, 0, 2 * minute, 60 * minute]) {
+  test(`a fresh ${mode} offer keeps its own lifetime in the cart and the review with the buyer's clock ${offsetMs / minute} minutes off`, async t => {
+    const cart: Cart = { schemaVersion: 1, configuration: 'supplements', mode, cadenceDays: mode === 'subscription' ? 30 : null,
+      lines: [{ sku: 'ASTER-DAWN-60', quantity: 1 }] };
+    hostQuote(t, { offsetMs, delayMs: 3000, answerMs: 2000, lifetimeMs: minute, cart });
+    const session = createStarterQuoteSession();
+    t.after(() => session.dispose());
+    const sentAt = Date.now();
+    assert.equal((await session.refresh(cart)).status, 'current');
+    if (mode === 'subscription') assert.equal(session.setConsent(true).canSubmit, true);
+    // The 5 seconds on the way are gone: the offer ends 60 seconds after the browser sent the request, and its assent with it.
+    t.mock.timers.tick(minute - 5001);
+    assert.equal(session.checkExpiry().status, 'current');
+    t.mock.timers.tick(1);
+    assert.deepEqual([session.checkExpiry().status, session.getSnapshot().consentAccepted, session.getSnapshot().canSubmit], ['expired', false, false]);
+    assert.equal(Date.now(), sentAt + minute);
+    // A refresh reads a new offer with a new lifetime.
+    assert.equal((await session.refresh(cart)).status, 'current');
+    if (mode === 'subscription') return;
+    const review = await requestLiveQuote(cart, 'USD');
+    assert.ok(review.ok);
+    assert.equal(checkoutQuoteReview(review.quote)?.validUntil, Date.now() - 5000 + minute);
+  });
+}
+
+for (const offsetMs of [-60 * minute, 0, 60 * minute]) test(`an offer that ended on the way is not usable with the buyer's clock ${offsetMs / minute} minutes off`, async t => {
+  const cart: Cart = { schemaVersion: 1, configuration: 'supplements', mode: 'one_time', cadenceDays: null, lines: [{ sku: 'ASTER-DAWN-60', quantity: 1 }] };
+  hostQuote(t, { offsetMs, answerMs: 15_000, lifetimeMs: 14_000, cart });
+  const session = createStarterQuoteSession();
+  t.after(() => session.dispose());
+  assert.equal((await session.refresh(cart)).canSubmit, false);
+  const late = await requestLiveQuote(cart, 'USD');
+  assert.ok(late.ok);
+  assert.equal(checkoutQuoteReview(late.quote), undefined);
+});
+
+test('the end of an offer is moved to the device clock once and is no longer shown as a host time', async t => {
+  const cart: Cart = { schemaVersion: 1, configuration: 'supplements', mode: 'one_time', cadenceDays: null, lines: [{ sku: 'ASTER-DAWN-60', quantity: 1 }] };
+  hostQuote(t, { offsetMs: 2 * minute, delayMs: 3000, lifetimeMs: minute, cart });
+  const sentAt = Date.now();
+  const first = await act('offer.validate', { cart }, 'first');
+  assert.ok(first.ok);
+  const { observedAt, validUntil, quoteView } = first.value as { observedAt?: string; validUntil: string; quoteView: { validUntil: string } };
+  assert.equal(observedAt, undefined);
+  assert.deepEqual([validUntil, quoteView.validUntil], Array(2).fill(new Date(sentAt + minute).toISOString()));
+  // The converted answer goes through the transport again and stays as it is.
+  globalThis.fetch = async () => Response.json({ ok: true, value: first.value });
+  t.mock.timers.tick(7000);
+  assert.deepEqual(await act('offer.validate', { cart }, 'second'), first);
+});
+
+test('one offer check sends one request that no cache answers, also when the answer is lost', async t => {
+  const cart: Cart = { schemaVersion: 1, configuration: 'supplements', mode: 'one_time', cadenceDays: null, lines: [{ sku: 'ASTER-DAWN-60', quantity: 1 }] };
+  const sent: RequestInit[] = [];
+  const answers = [() => { throw new TypeError('Failed to fetch'); }, () => new Response('', { status: 503 }), () => Response.json({ ok: false, code: 'starter_quote_unavailable' }, { status: 503 })];
+  for (const answer of answers) {
+    t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => { sent.push(init); return answer(); });
+    assert.equal((await act('offer.validate', { cart }, 'offer')).ok, false);
   }
+  assert.deepEqual(sent.map(({ method, cache }) => ({ method, cache })), answers.map(() => ({ method: 'POST', cache: 'no-store' })));
+});
+
+test('an equal offer that ends at another time keeps the assent of the buyer', async t => {
+  const cart: Cart = { schemaVersion: 1, configuration: 'supplements', mode: 'subscription', cadenceDays: 30, lines: [{ sku: 'ASTER-DAWN-60', quantity: 1 }] };
+  hostQuote(t, { offsetMs: -2 * minute, delayMs: 3000, lifetimeMs: minute, cart });
+  const session = createStarterQuoteSession();
+  t.after(() => session.dispose());
+  await session.refresh(cart);
+  const before = session.setConsent(true);
+  assert.equal(before.canSubmit, true);
+  t.mock.timers.tick(1234);
+  const after = await session.refresh(cart, { force: true });
+  assert.notEqual(after.quote?.validUntil, before.quote?.validUntil);
+  assert.deepEqual([after.status, after.consentAccepted, after.canSubmit], ['current', true, true]);
 });

@@ -21,6 +21,7 @@ import type { OrderPaidLinesPort,
   OrderRecipientPort, TransactionalEmailPort } from '@openlup/platform/commerce';
 import type { CommerceEmailRuntime } from '@openlup/platform/commerce/server';
 import { resolveProp65Warning, type StoreConfig, type Locale } from '../shared/config.ts';
+import { databaseTime } from './bundle-cards.ts';
 import { purchaseReceipt } from './acquisition-predecessors.ts';
 import { purchaseLabel } from '../shared/offer.ts';
 import { assertRenewalConfig } from '../shared/renewal-config.ts';
@@ -341,11 +342,14 @@ export function checkoutRecoveryIsFinal(input: { reminderHours: number; stage?: 
 
 export async function runCheckoutRecovery(input: { executor: import('pg').Pool; config: StoreConfig; publicOrigin: string;
   capture?: PrivateCapture; now?: string; enabled?: boolean; delivery?: StoreEmailDelivery }) {
-  const { executor, config } = input, at = input.now ?? new Date().toISOString(), schedule = checkoutRecoverySchedule;
+  const { executor, config } = input, schedule = checkoutRecoverySchedule;
   const mode = input.delivery?.mode;
   if (mode === 'test' && !input.delivery?.testProfile) throw new Error('starter_checkout_mail_profile_required');
   const policy = { ...checkoutWavePolicy, profile: input.delivery?.testProfile ?? checkoutWavePolicy.profile };
   const enabled = input.enabled ?? schedule.enabled;
+  // Orders and holds carry database times, so a wrong clock of this machine must not end them early or keep them.
+  // A disabled pass does no database work.
+  const at = input.now ?? (enabled ? new Date(await databaseTime(executor)) : new Date()).toISOString();
   const reminders = enabled ? await reminderCapabilities(executor, config, policy) : undefined;
   const waves = createPostgresCheckoutRecoveryWaves(executor, policy);
   const capture = input.capture ?? createPrivateCapture();

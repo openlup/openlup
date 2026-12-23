@@ -1226,6 +1226,15 @@ it('reviews mixed US lines with separate CA tax, net renewals and no order or pa
   await expect(quotes.quote(onlyOnce, context, undefined, '1999-01-01T00:00:00.000Z')).rejects.toThrow('base_price_not_found');
   // The review ends at the time of the new quote. The application clock does not end it early or keep it open.
   const { validUntil } = quotes.public(original);
+  // The browser gets the database time that judges this end, also when the application clock is wrong.
+  for (const minutes of [-60, -2, 0, 2, 60]) {
+    const real = Date.now, wrong = vi.spyOn(Date, 'now').mockImplementation(() => real() + minutes * 60_000);
+    try {
+      const skewed = await quotes.quote(both, context), offer = quotes.public(skewed);
+      expect(offer.observedAt).toBe(new Date(skewed.atTime!).toISOString());
+      expect(Math.abs(Date.parse(offer.observedAt as string) - real())).toBeLessThan(30_000);
+    } finally { wrong.mockRestore(); }
+  }
   const late = await quotes.quote(both, context, undefined, validUntil);
   expect(() => quotes.verify(late, reviewed)).toThrow('starter_quote_refresh_required');
   // An exact retry works from the stored quote without a clock. Judging another review needs a time, and has none without it.

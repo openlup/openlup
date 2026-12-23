@@ -410,13 +410,17 @@ export function storeScenario(scenario: StorefrontScenario, config: StoreConfig 
     control: control.negates === 'quote_ready' ? { ...control, negates: 'consent_required' } : control };
 }
 
-/** A cart in a mode that the store does not sell. Its lines are the smallest cart of the mode it sells, so only the mode is wrong. */
+/**
+ * A cart in a mode that the store does not sell. It follows the line, quantity and interval rules of that mode, so only
+ * the mode is wrong. Where those rules admit no cart at all, one line at the plan's default interval still reaches the
+ * mode check, which hosts answer before the quantity and the minimum.
+ */
 export function unsoldModeCart(config: StoreConfig, mode: 'one_time' | 'subscription') {
-  const sold = mode === 'one_time' ? 'subscription' : 'one_time';
-  const lines = minimumCart(config.offer, config.subscriptionOffers.classic, sold)?.lines;
-  if (!lines) throw new Error(`The store has no valid ${sold} cart`);
-  return { schemaVersion: 1 as const, configuration: config.id, mode,
-    cadenceDays: mode === 'subscription' ? config.offer.defaultCadenceDays : null, lines };
+  const { classic } = config.subscriptionOffers;
+  const products = config.offer.products.map(product => ({ ...product, permittedPurchaseModes: [mode] }));
+  const { cadence, lines } = minimumCart({ ...config.offer, products }, classic, mode)
+    ?? { cadence: mode === 'subscription' ? classic.defaultDays : null, lines: [{ sku: products[0]!.sku, quantity: 1 }] };
+  return { schemaVersion: 1 as const, configuration: config.id, mode, cadenceDays: cadence, lines };
 }
 
 /** The purchase modes of the configuration under proof, as its store reports them. */

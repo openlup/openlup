@@ -11,8 +11,9 @@ import { basename, dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { request } from 'node:http';
 import { once } from 'node:events';
+import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import { storefrontAnchor } from '@openlup/platform/storefront';
-import { runStorefrontScenario, serializeStorefrontVerdict, storefrontFixtureStates, storefrontScenarios,
+import { createFixtureBindings, runStorefrontScenario, serializeStorefrontVerdict, storefrontFixtureStates, storefrontScenarios,
   type PageHandle, type StorefrontAdapter, type StorefrontCommandMatcher, type StorefrontScenario } from '@openlup/platform/storefront/testing';
 import { digestStorefrontFiles, parseStorefrontVerdict, storefrontFlows, storefrontSellStatus, verifyApp, type CheckoutGoal, type StorefrontVerdict } from '@openlup/platform/lifecycle';
 import {
@@ -26,11 +27,13 @@ import { operations, type Operation } from '../shared/api.ts';
 import { actionPath, act } from '../shared/transport.ts';
 import { sandboxOutcomeAttribute } from '../shared/storefront-bindings.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
-import { validateCart } from '../shared/offer.ts';
+import { validateCart, validateCheckoutCart } from '../shared/offer.ts';
+import { dispatchAction, type ApplicationBindings } from '../host/bindings.ts';
+import { fixtureActions } from '../host/fixture-actions.ts';
 import { minimumCart, sellsMode, set, type SubscriptionOffer } from '../shared/subscription-offer.ts';
 import { pick } from '../templates/configure-box.ts';
 import { routes } from '../shared/routes.ts';
-import type { StoreConfig } from '../shared/config.ts';
+import { assertConfig, type StoreConfig } from '../shared/config.ts';
 import { configurations } from '../owned/store.config.ts';
 import { demoStorefrontProof, selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { createVerificationInput } from '../verification-input.ts';
@@ -1643,19 +1646,51 @@ test('a store runs every scenario it can sell: one-time scenarios move to its su
   }
 });
 
-test('the cart for a mode the store does not sell is wrong only in its mode, also when a minimum needs several lines', () => {
-  for (const [sold, mode] of [['one_time', 'subscription'], ['subscription', 'one_time']] as const) for (const minUnits of [1, 100]) {
+const unsoldStores: [name: string, unsold: 'one_time' | 'subscription', admitted: boolean, change: (config: StoreConfig) => void][] = [
+  ['one unit', 'subscription', true, () => {}],
+  ['one unit', 'one_time', true, () => {}],
+  ['several lines for 100 units', 'subscription', true, ({ offer, subscriptionOffers: { classic } }) => {
+    Object.assign(offer, { minUnits: 100, maxUnits: 100 }); Object.assign(classic, { maximumUnits: 100 });
+  }],
+  ['several lines for 100 units', 'one_time', true, ({ offer, subscriptionOffers: { classic } }) => {
+    Object.assign(offer, { minUnits: 100, maxUnits: 100 }); Object.assign(classic, { maximumUnits: 100 });
+  }],
+  ['an interval other than the default', 'subscription', true, ({ offer, subscriptionOffers: { classic } }) => {
+    const days = offer.cadenceDays.find(day => day !== classic.defaultDays)!;
+    for (const [sku, rules] of Object.entries(classic.bySku)) Object.assign(classic.bySku, { [sku]: rules.map(rule => ({ ...rule, days: set(days) })) });
+  }],
+  // One line holds at most 99 units, so no subscription cart can reach 100.
+  ['100 units but one subscription line', 'subscription', false, ({ offer, subscriptionOffers: { classic } }) => {
+    Object.assign(offer, { minUnits: 100, maxUnits: 100 }); Object.assign(classic, { maximumBaseLines: 1 });
+  }],
+  ['no plan rule for a product', 'subscription', false, ({ subscriptionOffers: { classic } }) => { Object.assign(classic, { bySku: {} }); }],
+];
+for (const [name, unsold, admitted, change] of unsoldStores) {
+  test(`both hosts refuse the ${unsold} mode a store does not sell for that reason: ${name}`, async () => {
     const config = structuredClone(selectDemoConfiguration());
-    Object.assign(config.offer, { minUnits, maxUnits: 1000 });
-    for (const product of config.offer.products) Object.assign(product, { permittedPurchaseModes: [sold] });
-    if (sold === 'subscription' && minUnits > config.subscriptionOffers.classic.maximumUnits) continue;
-    const cart = unsoldModeCart(config, mode);
-    const issues = (store: StoreConfig) => { const result = validateCart(store, cart); return result.ok ? [] : result.issues.map(issue => issue.code); };
-    assert.deepEqual([...new Set(issues(config))], ['purchase_mode_unavailable'], `${mode} ${minUnits}`);
-    for (const product of config.offer.products) Object.assign(product, { permittedPurchaseModes: ['one_time', 'subscription'] });
-    assert.deepEqual(issues(config), [], `${mode} ${minUnits}`);
-  }
-});
+    change(config);
+    const permit = (...modes: string[]) => { for (const product of config.offer.products) Object.assign(product, { permittedPurchaseModes: modes }); };
+    permit(unsold === 'one_time' ? 'subscription' : 'one_time');
+    assertConfig(config);
+    const cart = unsoldModeCart(config, unsold);
+    const refused = validateCheckoutCart(config, cart);
+    assert.ok(!refused.ok);
+    assert.equal(refused.issues[0]!.code, 'purchase_mode_unavailable');
+    if (admitted) assert.deepEqual([...new Set(refused.issues.map(issue => issue.code))], ['purchase_mode_unavailable']);
+    const context = { config, actor: { customerRef: null, operatorRef: null }, commandKey: 'unsold-mode' };
+    const clock = Date.parse('2026-01-01T10:00:00Z');
+    const fixture = fixtureActions(createFixtureBindings({ state: 'browse.default', clock: { now: () => clock }, identifierSeed: 'unsold' }), 'unsold', config, clock, false).bindings;
+    const native: ApplicationBindings = { actions: { 'offer.validate': async () => assert.fail('a refused cart reached the native quote') },
+      authenticate: async () => context.actor, close: async () => {} };
+    for (const bindings of [fixture, native]) {
+      assert.deepEqual(await dispatchAction(bindings, 'offer.validate', { cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY }, context),
+        { ok: false, code: 'purchase_mode_unavailable' });
+    }
+    // The same cart is orderable once the store sells the mode, where its plan admits any cart.
+    permit('one_time', 'subscription');
+    assert.equal(validateCheckoutCart(config, cart).ok, admitted);
+  });
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // K12 and K12b: the sandbox outcome marker

@@ -605,18 +605,16 @@ const signedOffer = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/u;
 export function checkoutQuoteReview(quote: {
   totalMinor: number; currency: string; expectedTotal?: unknown; quoteAcceptance?: unknown;
   mode?: unknown; taxIncluded?: unknown; discountMinor?: unknown; renewalSchedule?: unknown; renewalNotice?: unknown;
-  checkoutScope?: unknown; acquisitionTerms?: unknown; validUntil?: unknown; observedAt?: unknown; secondTotalMinor?: unknown; purchaseSelection?: unknown;
+  checkoutScope?: unknown; acquisitionTerms?: unknown; validUntil?: unknown; secondTotalMinor?: unknown; purchaseSelection?: unknown;
 }) {
   const total = quote.expectedTotal;
   if (!isRecord(total) || total.amountMinor !== quote.totalMinor || total.currency !== quote.currency) return;
   const acceptance = quote.quoteAcceptance;
   const policy = quote.acquisitionTerms === undefined ? undefined : acquisitionTermsSchema.safeParse(quote.acquisitionTerms);
-  const now = Date.now();
-  const limit = typeof quote.validUntil === 'string' && quote.validUntil.trim() !== '' ? Date.parse(quote.validUntil) : now + 15 * 60_000;
-  // The host's own reading tells how long the offer still lives, so a wrong clock on the buyer's device changes nothing.
-  const observed = typeof quote.observedAt === 'string' ? Date.parse(quote.observedAt) : NaN;
-  const validUntil = typeof quote.validUntil === 'string' && Number.isFinite(observed) ? now + limit - observed : limit;
-  if (!Number.isFinite(validUntil) || validUntil <= now) return;
+  const validUntil = typeof quote.validUntil === 'string' && quote.validUntil.trim() !== ''
+    ? Date.parse(quote.validUntil)
+    : Date.now() + 15 * 60_000;
+  if (!Number.isFinite(validUntil) || validUntil <= Date.now()) return;
   if (policy) {
     if (!policy.success || typeof acceptance !== 'string' || !acceptance.trim()
       || typeof quote.secondTotalMinor !== 'number' || !Number.isSafeInteger(quote.secondTotalMinor) || quote.secondTotalMinor < 0) return;

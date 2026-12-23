@@ -1573,10 +1573,11 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarg
     });
 
     // The host prices each phase, including delivery, for the selection the buyer made.
-    const subReply = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
-      && response.request().postDataJSON().postalCode === '00-001');
     await page.evaluate(() => localStorage.clear());
     await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
+    // Wait only now, so that an answer to the page before cannot be taken.
+    const subReply = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
+      && response.request().postDataJSON().postalCode === '00-001');
     await page.locator(consentSelector).check();
     await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
     await fillCheckoutByKeyboard(page, `terms-sub-${randomUUID()}@example.test`);
@@ -1817,10 +1818,11 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarg
     });
     await assertRejectsControl(() => assertQuoteTermsPresented(page, boundedTerms));
 
-    const subReply = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
-      && response.request().postDataJSON().postalCode === '00-001');
     await page.evaluate(() => localStorage.clear());
     await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
+    // Wait only now, so that an answer to the page before cannot be taken.
+    const subReply = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
+      && response.request().postDataJSON().postalCode === '00-001');
     await page.locator(`[${attribute.field}="${field.terms_accepted}"]`).check();
     await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
     await fillCheckoutByKeyboard(page, `defect-sub-${randomUUID()}@example.test`);

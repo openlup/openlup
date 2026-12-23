@@ -555,7 +555,8 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     }
     const expires = !isInclusiveQuoteSnapshot(snap) && snap.quote.context?.reviewExpiresAt;
     const freshness = observed.terms ? introductoryFreshness(observed.terms, observed)
-      : typeof expires === 'string' ? { validUntil: expires } : undefined;
+      // Admission judges this end by the database time, so the browser gets that reading with it.
+      : typeof expires === 'string' ? { ...(observed.atTime ? { observedAt: new Date(observed.atTime).toISOString() } : {}), validUntil: expires } : undefined;
     const { taxMinor: rawTaxMinor, ...projectionWithoutTax } = observed.projection;
     const projectionBase = taxPendingAddress
       ? projectionWithoutTax
