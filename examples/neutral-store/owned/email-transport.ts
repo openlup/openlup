@@ -50,7 +50,18 @@ interface TestEmailSender {
 }
 
 /**
- * Replace the null default with your test sender. Send directly to message.to
+ * One setting chooses a ready test sender of the installed package. `null` chooses none.
+ * To choose one, return the import of its entry under `@openlup/platform/communications/`:
+ * `() => import('@openlup/platform/communications/<provider>')`. The entry must export
+ * `createTestEmailSender`. The OPENLUP_EMAIL_* settings of the process then supply the
+ * sender address, the one approved recipient and the key. The host adds its own policy.
+ */
+export const testEmailProvider: (() => Promise<{
+  createTestEmailSender(input: { settings: Readonly<Record<string, string | undefined>> }): TestEmailSender;
+}>) | null = null;
+
+/**
+ * Without a ready sender, replace the null default with your test sender. Send directly to message.to
  * with the decision credential and the message idempotency key. A transport
  * with its own recipient policy could redirect an approved message.
  */

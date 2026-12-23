@@ -45,7 +45,7 @@ import type { OwnedPaymentElement } from '../shared/payment-element.ts';
 import { assertReminderSchedule } from './checkout-reminders.ts';
 import { readCheckoutRecoveryReminderSchedule } from '@openlup/platform/commerce/server';
 import { createPostgresStockAvailability, readRenewalStockProtectionPolicy } from '@openlup/platform/inventory';
-import { createStoreEmailDelivery, type StoreEmailOptions } from './email-delivery.ts';
+import { createStoreEmailDelivery, testEmailTransport, type OwnedTestEmail, type StoreEmailOptions } from './email-delivery.ts';
 import { identityMail, signedBody } from './order-mail.ts';
 import { resolve } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
@@ -340,19 +340,18 @@ export async function loadOwnedTaxQuoteAdapter(): Promise<TaxCalculationPortV1 |
 
 export async function loadOwnedEmailModule() {
   const ownedEmail = new URL('../owned/email-transport.ts', import.meta.url);
-  return existsSync(ownedEmail) ? await import(ownedEmail.href) as {
+  return existsSync(ownedEmail) ? await import(ownedEmail.href) as OwnedTestEmail & {
     createOwnedEmailTransport?: (input?: { transport?: EmailTransport }) => {
       mode: 'sandbox' | 'provider';
       transport: EmailTransport;
     };
     readOwnedTestEmailStatus?: import('./email-status.ts').ReadEmailStatus;
-    createOwnedTestEmailTransport?: import('./email-delivery.ts').StoreEmailOptions['createTransport'];
   } : undefined;
 }
 
 export async function composeStoreEmail(connectionString: string, pool: pg.Pool, config: StoreConfig, options: StoreEmailOptions) {
   const createTransport = options.createTransport ?? (options.env.OPENLUP_EMAIL_MODE === 'test'
-    ? (await loadOwnedEmailModule())?.createOwnedTestEmailTransport : undefined);
+    ? await testEmailTransport(await loadOwnedEmailModule(), options.env) : undefined);
   const receipts = createPostgresTransactionalDeliveryStore({ connectionString }, { pool });
   return createStoreEmailDelivery({ env: options.env, receipts, signs: storeMailSigns(config),
     ...(createTransport ? { createTransport } : {}) });
