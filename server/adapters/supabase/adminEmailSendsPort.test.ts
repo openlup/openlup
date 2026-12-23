@@ -155,6 +155,22 @@ describe("admin email sends Supabase read port", () => {
     ).rejects.toThrow("admin_email_sends_stats_invalid_response");
   });
 
+  it("keeps the search text inside one quoted value in every filter", async () => {
+    const client = new FakeClient({ email_sends: [], email_events: [] });
+    await createAdminEmailSendsReadPort(client as never).getAdminEmailSends({
+      status: "all", template: "all", search: 'a, "b"', page: 0, pageSize: 20,
+    });
+    const filters = client.calls.flatMap(({ operations }) => operations.filter(([name]) => name === "or").map(([, filter]) => filter));
+    const clauses = (...columns: string[]) => columns.map((column) => `${column}.ilike."%a, \\"b\\"%"`).join(",");
+    expect(filters.sort()).toEqual([
+      clauses("first_name", "last_name", "email"),
+      clauses("first_name", "last_name", "email"),
+      clauses("template_slug", "source", "resend_id", "provider_error"),
+      clauses("aggregate_id", "provider_message_id", "last_error_code", "template_slug"),
+      clauses("order_number"),
+    ].sort());
+  });
+
   it("accepts an empty slug array and sorts complete results by JS UTF-16 code units", async () => {
     const request = { status: "all", template: "all", search: "", page: 0, pageSize: 20 };
     const client = new FakeClient(
