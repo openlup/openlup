@@ -67,15 +67,14 @@ const paidStatuses: readonly unknown[] = ['paid', 'fulfillment_pending', 'fulfil
  * this may still be creating, so abandon waits for it to stall. A code constant. */
 export const checkoutIncompleteAbandonMs = 60_000;
 const checkoutDigest = (document: unknown) => createHash('sha256').update(canonicalCatalogDraftJson(document), 'utf8').digest('hex');
-/** A repeat passes the acceptance digest stored with the first order; a fresh create hashes the presented one. */
+/** A repeat passes the acceptance digest stored with the first order. A fresh create passes one only for an acceptance it verified. */
 function originalSubmit(payload: Record<string, unknown>, context: ActionContext, clientId: string, key: string, email: string,
-  acceptanceTokenDigest?: string | null) {
-  const { quoteAcceptance, ...selection } = payload;
+  acceptanceTokenDigest: string | null) {
+  const { quoteAcceptance: _presented, ...selection } = payload;
   const scope = {
     schemaVersion: 1, ownerNamespace: source(context), clientId, lane: checkoutLane, requestKey: key,
     ...(context.actor.principalRef ? { actorRef: context.actor.principalRef } : {}),
-    acceptanceTokenDigest: acceptanceTokenDigest !== undefined ? acceptanceTokenDigest
-      : typeof quoteAcceptance === 'string' ? checkoutDigest(quoteAcceptance) : null,
+    acceptanceTokenDigest,
   };
   return { ...scope, submitDigest: checkoutDigest(['catalog.checkout-submit.v1', scope, { ...selection, email }]) };
 }
@@ -381,6 +380,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     const offerContext = checkoutOfferContext(offer.cart.mode);
     let observed;
     let expectedTotal: ExpectedTotal | undefined;
+    let acceptanceTokenDigest: string | null = null;
     let validatedDisclosure: ValidatedSubscriptionDisclosure | undefined;
     try {
       if (priorOrder) {
@@ -396,12 +396,13 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         }
         // A repeat admits nothing and never re-prices, so the stored acceptance stands for the same terms.
         // A different acceptance counts as the same intent only if it verifies against the stored snapshot.
-        let acceptanceDigest: string | null | undefined;
+        // An inclusive order that needed no acceptance ignores one here too, as its first request did.
+        let acceptanceDigest: string | null = null;
         const stored = isRecord(priorOrder.submit) ? priorOrder.submit : undefined;
         if (stored && (typeof stored.acceptanceTokenDigest === 'string' || stored.acceptanceTokenDigest === null)) {
           acceptanceDigest = stored.acceptanceTokenDigest;
           const presented = typeof payload.quoteAcceptance === 'string' ? checkoutDigest(payload.quoteAcceptance) : null;
-          if (presented !== acceptanceDigest) {
+          if (presented !== acceptanceDigest && !(acceptanceDigest === null && isInclusiveQuoteSnapshot(prior))) {
             try { boundQuotes.verify(await boundQuotes.quote(payload, context, prior), payload); }
             catch { acceptanceDigest = presented; }
           }
@@ -508,7 +509,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       if (!prior && payload.termsRevision !== context.config.legal.revision) return refused('starter_terms_required');
       if (!prior && payload.country !== context.config.market.country) return refused('starter_input_invalid');
       if (expectedTotal) {
-        boundQuotes.verify(observed, payload);
+        if (boundQuotes.verify(observed, payload)) acceptanceTokenDigest = checkoutDigest(payload.quoteAcceptance);
         const total = observed.snapshot.quote.totalGross;
         if (!matchesExpectedTotal(expectedTotal, total)) {
           report('draft_review', new Error('starter_quote_price_changed'));
@@ -599,7 +600,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     }
     const quote = observed.projection;
     const shipping = address(payload, context.config.market.country);
-    const submit = originalSubmit(payload, context, contact.clientId, key, email);
+    const submit = originalSubmit(payload, context, contact.clientId, key, email, acceptanceTokenDigest);
     // Bind the verified review to this submission before the native writer freezes
     // the same context in the quote, draft, receipt and creation event.
     if (!priorOrder && expectedTotal && offer.selection && offer.cart.mode === 'one_time'

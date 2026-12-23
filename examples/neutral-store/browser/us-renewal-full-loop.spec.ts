@@ -745,7 +745,10 @@ for (const width of [0, 390, 1440]) test(width ? `US mixed order renews only the
       locale: primaryLocale,
       configuration: usConfig.id,
       country: 'US',
+      line1: '100 Market St',
+      city: 'San Francisco',
       subdivisionCode: 'CA',
+      postalCode: '94105',
       termsRevision: usConfig.legal.revision,
       cart: { schemaVersion: 1, configuration: usConfig.id, mode: 'one_time', cadenceDays: null, lines: [{ sku: primarySku, quantity: 1 }] },
     });
