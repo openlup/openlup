@@ -6,9 +6,9 @@ import type {
 } from '@starter/shared/checkout-flow';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
 import { Prop65Warnings } from './storefront-views';
-import { createBrowserCart, lineCadence, quoteLineLabel, purchaseLabel, selectionCadence, selectionMode, supportsDiscountCode } from '@starter/shared/cart-draft';
+import { createBrowserCart, lineCadence, lineProductLabel, quoteLineLabel, purchaseLabel, selectionCadence, selectionMode, supportsDiscountCode } from '@starter/shared/cart-draft';
 import { decideSelectionEntry, selectionEntryCopy, withoutSelectionEntry } from '@starter/shared/selection-entry';
-import { validateCheckoutCart, type CheckoutSelection } from '@starter/shared/offer';
+import { postalCodePattern, shortageText, validateCheckoutCart, type CheckoutSelection } from '@starter/shared/offer';
 import { SelectionIssues } from './cart';
 import { isPolish, routes } from '@starter/shared/routes';
 import type { StoreConfig } from '@starter/shared/config';
@@ -62,7 +62,7 @@ function buyerFields(config: StoreConfig) {
     { name: 'city', label: 'City', autoComplete: 'address-level2', anchor: field.city, maxLength: limits.text },
     ...(region ? [{ name: 'subdivisionCode', label: 'State or region', autoComplete: 'address-level1', anchor: field.address_region,
       maxLength: 16, pattern: '^[A-Z0-9-]{1,16}$', optional: config.market.country !== 'US' }] : []),
-    { name: 'postalCode', label: 'Postal code', autoComplete: 'postal-code', anchor: field.postal_code, maxLength: limits.postalCode },
+    { name: 'postalCode', label: 'Postal code', autoComplete: 'postal-code', anchor: field.postal_code, maxLength: limits.postalCode, pattern: postalCodePattern(config) },
   ] as const;
 }
 
@@ -131,6 +131,10 @@ function Summary({ quote, products, locale, cadenceDays }: {
       {regular && <div data-regular-charge=""><dt>{pl ? 'Od trzeciej dostawy' : 'From delivery 3'}</dt>
         <dd>{money(schedule.regularTotalMinor)}{taxNote}</dd></div>}
     </dl>
+    {quote.stock?.map(({ sku, available }) => <p key={sku} className="refusal" data-stock-shortage={sku}>
+      {lineProductLabel(products, sku, locale)}: {shortageText(available, products.find(item => item.sku === sku)?.minQuantity ?? 1, locale)}{' '}
+      <a href={routes.cart[locale]}>{pl ? 'Zmień koszyk' : 'Change your cart'}</a>
+    </p>)}
     {quote.oneTimeSubtotalMinor !== undefined && <p data-one-time-subtotal="">{pl
       ? `Przy zakupie jednorazowym te produkty kosztują ${money(quote.oneTimeSubtotalMinor)} przed rabatami i doliczeniem dostawy.`
       : `A one-time purchase of these items costs ${money(quote.oneTimeSubtotalMinor)} before shipping and promotions.`}</p>}
@@ -148,7 +152,7 @@ function Review({ review, displayQuote, products, locale, cadenceDays }: {
     case 'refresh_required': shown = <p>{copy.refresh}</p>; break;
     case 'unavailable': shown = <p data-refusal-code={review.code}>{review.code === 'starter_promotion_codes_unsupported'
           ? (isPolish(locale) ? 'Kod nie działa w tym koszyku. Zmień go lub usuń.' : 'This code does not apply to your cart. Change or remove it.')
-          : copy.unavailable}</p>; break;
+          : review.explanation ?? copy.unavailable}</p>; break;
     case 'estimate': shown = <>{review.quote && <Summary quote={review.quote} products={products} locale={locale} cadenceDays={cadenceDays} />}
       <p>Checkout requires the installed store host.</p></>; break;
     case 'ready': shown = review.quote && <Summary quote={review.quote} products={products} locale={locale} cadenceDays={cadenceDays} />; break;
@@ -429,6 +433,8 @@ function CheckoutForm({ config, products, locale, cart, sandboxPayments, layout 
         </div>
         <div className="action-result" role="status" aria-live="polite">
           <Output output={view.output} text={text} answer={lines => <OrderLines lines={lines} withLink={false} text={text} locale={locale} />} />
+          {'issues' in view.output && view.output.issues?.some(issue => issue.code === 'insufficient_stock')
+            && <a href={routes.cart[locale]}>{pl ? 'Zmień koszyk' : 'Change your cart'}</a>}
         </div>
       </form>
     </div>

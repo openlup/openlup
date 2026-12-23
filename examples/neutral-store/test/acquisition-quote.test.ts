@@ -762,7 +762,8 @@ test('a same-price removal and reissue after the catalogue read rolls back the f
     return { ok: true, value: { products: publishedOffer.quoteProducts }, recurringRevisions: publishedOffer.recurringRevisions };
   } });
   assert.deepEqual(result, { ok: false, code: 'starter_quote_refresh_required' });
-  assert.deepEqual(events, ['page read', 'BEGIN ISOLATION LEVEL READ COMMITTED', 'draft locked', 'starter-classic-v1', 'classic', 'ROLLBACK']);
+  const stockRead = ["BEGIN READ ONLY; SET LOCAL statement_timeout = '1s'", 'SELECT clock_timestamp() AS at', 'ROLLBACK'];
+  assert.deepEqual(events, ['page read', ...stockRead, 'BEGIN ISOLATION LEVEL READ COMMITTED', 'draft locked', 'starter-classic-v1', 'classic', 'ROLLBACK']);
 });
 
 test('published renewal review keeps the quoted edit deadline and distinguishes one-time merchandise from payable totals', async () => {
@@ -1120,7 +1121,8 @@ test('fresh checkout compensates a rejected stock write before reading or reserv
   const input = { ...payload, cart: oneTimeCart };
   const quote = await createNativeQuoteService(db, unavailable).quote(input, { ...context, actor });
   const result = await actions['checkout.create']!({ ...input, expectedTotal: quote.snapshot.quote.totalGross }, { ...context, actor });
-  assert.deepEqual(never, []);
+  // Only the stock read before the draft, whose failure does not stop the checkout.
+  assert.deepEqual(never, ["BEGIN READ ONLY; SET LOCAL statement_timeout = '1s'", 'ROLLBACK']);
   assert.deepEqual(result, { ok: false, code: 'starter_command_conflict' });
   assert.deepEqual(effects, ['create', 'destination', 'stock', 'compensation']);
   assert.equal(compensation.length, 1);

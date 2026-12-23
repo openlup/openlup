@@ -1,14 +1,14 @@
 /** What a created store publishes about an offer must agree with the price, the stock and the minimum that it sells by.
  * Each store is a real copy with its own built client. Its host answers over HTTP on real PostgreSQL. */
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { Pool } from 'pg';
-import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
 import { applyChangedStore } from '../../examples/neutral-store/test/fixtures/changed-store.ts';
 import { demonstrationMarker } from '../../examples/neutral-store/installation/install.ts';
+import { createStarterStore } from '../helpers/createdStarterStore.js';
 import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer,
   waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
 
@@ -28,28 +28,6 @@ const url = (database: string, user = 'postgres') => {
   Object.assign(value, { username: user, password, pathname: `/${database}` });
   return value.toString();
 };
-
-/** The files that a created store has, its scaffolded client and that client's builds. */
-async function createStore(name: string, change?: (store: string) => void) {
-  const store = join(work, name);
-  const { owned, managed, sourceMappings } = JSON.parse(readFileSync(join(starter, 'ownership.json'), 'utf8')) as
-    { owned: string[]; managed: string[]; sourceMappings: Record<string, string> };
-  for (const file of [...owned.filter(path => !path.startsWith('owned/')), ...managed]) {
-    const source = [file, sourceMappings[file]].find(path => path && existsSync(join(starter, path)));
-    if (!source) continue;
-    mkdirSync(dirname(join(store, file)), { recursive: true });
-    copyFileSync(join(starter, source), join(store, file));
-  }
-  cpSync(join(starter, 'owned'), join(store, 'owned'), { recursive: true, filter: path => path !== join(starter, 'owned/client') });
-  change?.(store);
-  rmSync(join(store, 'owned/storefront-proof.json'), { force: true });
-  execFileSync(process.execPath, ['lifecycle.mjs', 'scaffold', 'client'], { cwd: store, stdio: 'pipe' });
-  const client = join(store, 'owned/client'), shared = { alias: { '@starter/shared': join(store, 'shared') } };
-  await build({ root: store, logLevel: 'silent' });
-  await build({ root: client, base: '/_owned-client/', resolve: shared, logLevel: 'silent' });
-  await build({ root: client, resolve: shared, build: { ssr: 'src/entry-server.tsx', outDir: 'dist-server' }, logLevel: 'silent' });
-  return store;
-}
 
 /** Installs one store in its own database and returns what `scenario` saw. */
 async function observe<Seen>(store: string, database: string, scenario: string): Promise<Seen> {
@@ -90,6 +68,7 @@ const host = String.raw`
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { argv } from 'node:process';
 import pg from 'pg';
 import { catalogInternalGtin } from '@openlup/platform/catalog';
 import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
@@ -115,7 +94,7 @@ const owner = new pg.Pool({ connectionString: fixture.ownerUrl }), runtime = new
 const server = createServer().listen(0, '127.0.0.1');
 await once(server, 'listening');
 const port = server.address().port, base = 'http://127.0.0.1:' + port, seen = {};
-process.argv.push('--port', String(port));
+argv.push('--port', String(port));
 const { createApplication } = await import('./host/server.ts');
 let bindings, config;
 async function mount(next) {
@@ -236,7 +215,7 @@ describe('a created store', () => {
     reads: Record<string, { skus: string[][]; state: State }>; unpriced: { page: Page; catalogue: unknown }; busy: { quote: Quote; pages: Page[] };
     links: Record<string, { offers: Offer[]; links: (Link & { besideOtherCart: string })[]; button: Link[] }> };
   beforeAll(async () => {
-    seen = await observe(await createStore('demo'), 'offers_demo', String.raw`
+    seen = await observe(await createStarterStore(join(work, 'demo')), 'offers_demo', String.raw`
   const base0 = structuredClone(selectConfiguration()), [dawn, noon, dusk] = base0.offer.products;
   base0.purchase.stock.quantities[dusk.sku] = 0; // Its goods arrive after the installation.
   await install(base0);
@@ -501,7 +480,7 @@ describe('every offer that the quote accepts stays published, at its price', () 
     expect(seen[50]).toEqual(seen[3]);
   }, 95_000);
   it('a tax-exclusive store', async () => {
-    const store = await createStore('harbor', target => { applyChangedStore(target); });
+    const store = await createStarterStore(join(work, 'harbor'), target => { applyChangedStore(target); });
     const seen = await observe<{ rows: Row[]; sold: Page }>(store, 'offers_harbor', String.raw`
   await install(structuredClone(selectConfiguration()));
   seen.rows = await parity();

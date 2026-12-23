@@ -21,6 +21,7 @@ import {
 import { cardOnlyPaymentElementOptions, createCardPaymentElementBinding } from '../shared/payment-element.ts';
 import { visiblePurchase } from '../client/purchase.ts';
 import { selectDemoConfiguration } from './fixtures/demo-store.ts';
+import { isPolish } from '../shared/locales.ts';
 import type { StoreConfig } from '../shared/config.ts';
 
 async function loopbackPort(): Promise<number> {
@@ -1162,7 +1163,11 @@ test('createUsTaxLifecycleBridge evicts least-recently-used entries at maxCacheE
     assert.notEqual(res.ok ? undefined : res.code, 'starter_attempt_limited');
   }
   const limited = await actions['offer.validate']!({ cart: null }, ctx);
-  assert.deepEqual(limited, { ok: false, code: 'starter_attempt_limited' });
+  const minutes = Math.ceil(exclusive.purchase.attemptLimits.windowMs / 60_000);
+  const refusal = { ok: false, code: 'starter_attempt_limited', fix: `Try again in ${minutes} min.`,
+    message: isPolish(exclusive.market.defaultLocale) ? `Zbyt wiele zapytań o cenę. Spróbuj ponownie za ${minutes} min.`
+      : `Too many price requests. Try again in ${minutes} min.` };
+  assert.deepEqual(limited, refusal);
 
   const inclusive = baseConfig();
   inclusive.purchase.attemptLimits = { ...inclusive.purchase.attemptLimits, maxPerRequester: 1, maxEntries: 256 };
@@ -1172,7 +1177,7 @@ test('createUsTaxLifecycleBridge evicts least-recently-used entries at maxCacheE
     assert.notEqual(res.ok ? undefined : res.code, 'starter_attempt_limited');
   }
   const inclusiveLimited = await actions['offer.validate']!({ cart: null }, inclusiveCtx);
-  assert.deepEqual(inclusiveLimited, { ok: false, code: 'starter_attempt_limited' });
+  assert.deepEqual(inclusiveLimited, refusal);
 });
 
 test('two busy orders hold two connections, and a third fails at once instead of waiting', async () => {

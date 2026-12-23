@@ -218,7 +218,27 @@ export interface RenewalSchedule {
   readonly regularCadenceDays: number;
 }
 
+/** A product of a quote that a new buyer cannot reserve in full. `wanted` is the sum over all of its lines. */
+export interface StockShortage { readonly sku: string; readonly wanted: number; readonly available: number }
+
+/** What the buyer can do about a shortage. `minimum` is the smallest quantity that the store sells of the product. */
+export function shortageText(available: number, minimum: number, locale: Parameters<typeof isPolish>[0]): string {
+  const pl = isPolish(locale);
+  if (available < Math.max(1, minimum)) return pl ? 'Brak w magazynie. Usuń produkt.' : 'Out of stock. Remove the product.';
+  return pl ? `Dostępne sztuki: ${available}. Zmniejsz ilość do ${available} lub usuń produkt.`
+    : `Only ${available} left. Lower the quantity to ${available} or remove the product.`;
+}
+
+/** A US postal code: five digits, or nine with an optional hyphen. Spaces do not count. Browsers read it as a field's `pattern`. */
+export const usPostalCodePattern = String.raw`\s*(\d\s*){5}(-?\s*(\d\s*){4})?`;
+/** The field pattern for the store's market, or undefined where the starter knows no format. */
+export const postalCodePattern = (config: StoreConfig) => config.market.country === 'US' ? usPostalCodePattern : undefined;
+export const usablePostalCode = (config: StoreConfig, value: string) =>
+  config.market.country !== 'US' || new RegExp(`^(?:${usPostalCodePattern})$`, 'u').test(value);
+
 export interface OfferEstimate {
+  /** Only the products that are short, and only from an installed host. The price stays; the checkout refuses the order. */
+  stock?: readonly StockShortage[] | undefined;
   /** Gross one-time merchandise only, before shipping and promotions. */
   oneTimeSubtotalMinor?: number | undefined;
   purchaseSelection?: PurchaseSelection;

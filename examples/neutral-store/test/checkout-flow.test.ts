@@ -8,7 +8,7 @@ import { completionHandoffPath, createCredentialStore, handoffToCompletion, purc
 import { receiptAccountPath } from '../shared/checkout-browser.ts';
 import { sameCart, supportsDiscountCode } from '../shared/cart-draft.ts';
 import { routes } from '../shared/routes.ts';
-import { checkoutRecordKey } from '../shared/storefront-bindings.ts';
+import { checkoutPending, checkoutRecordKey } from '../shared/storefront-bindings.ts';
 import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { isOfferQuoteView } from '../client/live-quote.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
@@ -130,6 +130,29 @@ async function reviewed(flow: CheckoutFlow, input: ReviewInput = { cart, buyer }
 
 const creates = (calls: Call[]) => calls.filter(call => call.operation === 'checkout.create');
 
+test('a shortage shows in the review and the refusal, but not while an order from this tab is open', async t => {
+  const stock = [{ sku: quote.lines[0]!.sku, wanted: 2, available: 1 }], message = 'Only 1 left.';
+  const issues = [{ path: 'cart.lines.0.quantity', code: 'insufficient_stock', subject: stock[0]!.sku, message }];
+  const { flow, tab } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' }, replies: {
+    'offer.validate': [{ ok: true, value: { ...quote, stock } }],
+    'checkout.create': [{ ok: false, code: 'quantity_invalid', issues }, { ok: true, value: pending('order-1') }],
+  } });
+  const pendingHere = () => checkoutPending(() => ({ getItem: key => tab.get(key) ?? null }) as Storage, config.id);
+  flow.begin();
+  await reviewed(flow);
+  assert.deepEqual(flow.getSnapshot().review.quote?.stock, stock);
+  await flow.placeOrder();
+  await settle();
+  assert.deepEqual(flow.getSnapshot().checkout!.output, { kind: 'refusal', code: 'quantity_invalid', explanation: message, issues });
+  assert.deepEqual([pendingHere(), flow.getSnapshot().checkout!.submitDisabled], [false, false]);
+  await flow.placeOrder();
+  await settle();
+  assert.equal(pendingHere(), true);
+  await flow.updateReview({ cart, buyer });
+  await settle();
+  assert.equal(flow.getSnapshot().review.quote?.stock, undefined);
+});
+
 test('a one-time create sends the reviewed body under the stored key, written before dispatch with its scope', async t => {
   const { flow, calls, tab } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' }, replies: {
     'offer.validate': [{ ok: true, value: quote }], 'checkout.create': [{ ok: true, value: pending('order-1') }],
@@ -139,7 +162,7 @@ test('a one-time create sends the reviewed body under the stored key, written be
   // The review reads the normalized buyer input in sorted order, bound to the checkout scope.
   assert.deepEqual(JSON.parse(calls[0]!.body), { acquisitionCapability: 'subscription-acquisition.v1', cart, checkoutScope: true,
     city: 'City', configuration: config.id, country: config.market.country, email: 'buyer@example.test', firstName: 'Ada',
-    lastName: 'Buyer', line1: 'Street 1', line2: '', phone: '+48500100200', postalCode: '00-001', termsRevision: config.legal.revision });
+    lastName: 'Buyer', line1: 'Street 1', line2: '', locale, phone: '+48500100200', postalCode: '00-001', termsRevision: config.legal.revision });
   await flow.placeOrder();
   await settle();
   const [create] = creates(calls);

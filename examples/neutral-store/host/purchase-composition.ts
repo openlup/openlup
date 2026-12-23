@@ -1,10 +1,10 @@
-import { assertRecurringRevisions, automaticAlignmentAvailable } from './catalogue-storefront.ts';
+import { assertRecurringRevisions, automaticAlignmentAvailable, stockShortages } from './catalogue-storefront.ts';
 import { checkCareRevision, CareRefusal } from './account-renewal.ts';
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { operationTypes } from '../shared/operation-types.ts';
 import { isConfiguredLocale, type Locale } from '../shared/locales.ts';
 import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
-import { routes } from '../shared/routes.ts';
+import { isPolish, routes } from '../shared/routes.ts';
 import { mintSandboxContinuation, sandboxDisabledRefusal } from './checkout-recovery.ts';
 import { isInitialCheckoutOrder, sameUuid } from './recurring-fence.ts';
 import { createHash } from 'node:crypto';
@@ -31,14 +31,39 @@ import { createPostgresSandboxPaymentSimulator, type PostgresProviderPaymentRail
 import { recordPendingTaxTransaction } from './tax-transactions.ts';
 import { ACQUISITION_TERMS_CAPABILITY, type CreateQuoteResponse } from '@openlup/platform/pricing';
 import { unsupportedSelection, type ApplicationBindings, type ActionContext } from './bindings.ts';
-import { bindCatalogueOffers, checkoutOfferContext, parseCheckoutCart, selectionPaymentRestriction, isRecord, matchesExpectedTotal, type ExpectedTotal } from '../shared/offer.ts';
+import { bindCatalogueOffers, checkoutOfferContext, parseCheckoutCart, selectionPaymentRestriction, isRecord, matchesExpectedTotal, shortageText, usablePostalCode, type ExpectedTotal, type StockShortage } from '../shared/offer.ts';
 import { catalogAdmissionRefusal, generateCheckoutRecoveryToken } from '@openlup/platform/commerce/server';
 import { readCheckoutGuidance } from './checkout-recovery.ts';
 import type { PurchaseRecovery } from './checkout-recovery.ts';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
 import { checkoutLateCreateMs } from '../shared/api.ts';
+import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 
 const refused = (code: string) => code === governedCheckoutRefusal.code ? governedCheckoutRefusal : { ok: false as const, code };
+/** The buyer's language for a message on a refusal. */
+const messageLocale = (payload: Record<string, unknown>, { config }: ActionContext): Locale =>
+  isConfiguredLocale(payload.locale, config.market) ? payload.locale : config.market.defaultLocale;
+/** An impossible postal code is refused before a price or an order exists. An estimate may leave it out. */
+function postalRefusal(payload: Record<string, unknown>, context: ActionContext) {
+  const { postalCode } = payload;
+  if (typeof postalCode !== 'string' || !postalCode.trim() || usablePostalCode(context.config, postalCode)) return;
+  return { ...refused('starter_input_invalid'), fix: 'Send a US postal code with five digits, or nine as 12345-6789.',
+    issues: [{ path: 'postalCode', code: 'postal_code_invalid', message: isPolish(messageLocale(payload, context))
+      ? 'Podaj kod pocztowy USA z pięciu cyfr, na przykład 10001.' : 'Enter a US postal code with five digits, for example 10001.' }] };
+}
+function shortageRefusal(short: readonly StockShortage[], cartLines: readonly object[], payload: Record<string, unknown>, context: ActionContext) {
+  const products: readonly StarterCatalogueItem[] = context.quoteProducts ?? context.config.offer.products, locale = messageLocale(payload, context);
+  const minimum = (sku: string) => products.find(item => item.sku === sku)?.minQuantity ?? 1;
+  const issues = short.map(({ sku, available }) => {
+    const product = products.find(item => item.sku === sku), index = cartLines.findIndex(line => 'sku' in line && line.sku === sku);
+    return { path: index < 0 ? 'cart.lines' : `cart.lines.${index}.quantity`, code: 'insufficient_stock', subject: sku,
+      message: `${product?.name[locale] ?? sku}: ${shortageText(available, minimum(sku), locale)}` };
+  });
+  const lowerable = short.some(({ sku, available }) => available >= Math.max(1, minimum(sku)));
+  return { ...refused('quantity_invalid'), issues, fix: (lowerable ? 'Lower the quantity of each named product to what is left, or remove it' : 'Remove each named product')
+    + ', and review the price again. '
+    + 'If you already sent this order, repeat it with the same Idempotency-Key.' };
+}
 const success = (value: unknown) => ({ ok: true as const, value });
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const uuid = (value: unknown): value is string => typeof value === 'string'
@@ -276,7 +301,8 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
   });
   const actions: ApplicationBindings['actions'] = {};
   const offerValidateBuckets = new Map<string, { count: number; resetAt: number }>();
-  const admitOfferValidate = (context: ActionContext): boolean => {
+  /** Admits a price call with null, or answers the milliseconds until the next one is admitted. */
+  const admitOfferValidate = (context: ActionContext): number | null => {
     const now = Date.now(), windowMs = context.config.purchase.attemptLimits.windowMs;
     const isTaxExclusive = context.config.purchase.taxBasis === 'tax_exclusive' || Boolean(context.config.purchase.taxExclusive);
     const maxRequests = isTaxExclusive
@@ -286,11 +312,11 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     const key = context.actor.requesterKey ?? context.actor.customerRef ?? 'anonymous';
     const current = offerValidateBuckets.get(key);
     if (current && current.resetAt > now) {
-      if (current.count >= maxRequests) return false;
+      if (current.count >= maxRequests) return current.resetAt - now;
       current.count += 1;
       offerValidateBuckets.delete(key);
       offerValidateBuckets.set(key, current);
-      return true;
+      return null;
     }
     if (current) offerValidateBuckets.delete(key);
     for (const [bucketKey, bucket] of offerValidateBuckets) {
@@ -298,7 +324,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       else break;
     }
     offerValidateBuckets.set(key, { count: 1, resetAt: now + windowMs });
-    return true;
+    return null;
   };
   const report = (stage: Parameters<typeof quoteDiagnostic>[1], error: unknown) => {
     try {
@@ -306,7 +332,14 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     } catch { /* Diagnostics cannot change a buyer response or interrupt compensation. */ }
   };
   actions['offer.validate'] = async (payload, context) => {
-    if (!admitOfferValidate(context)) return refused('starter_attempt_limited');
+    const waitMs = admitOfferValidate(context);
+    if (waitMs !== null) {
+      const minutes = Math.ceil(waitMs / 60_000), locale = messageLocale(payload, context);
+      return { ...refused('starter_attempt_limited'), fix: `Try again in ${minutes} min.`,
+        message: isPolish(locale) ? `Zbyt wiele zapytań o cenę. Spróbuj ponownie za ${minutes} min.` : `Too many price requests. Try again in ${minutes} min.` };
+    }
+    const postal = postalRefusal(payload, context);
+    if (postal) return postal;
     try {
       const parsed = parseCheckoutCart(context.config.id, payload.cart);
       if (parsed.ok && parsed.cart.mode === 'subscription' && context.config.purchase.deliveryAlignment === 'auto_align'
@@ -316,7 +349,9 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         return refused('purchase_mode_unavailable');
       }
       const quote = quotes.public(await quotes.quote(payload, context));
-      return success(payload.checkoutScope === true ? { ...quote, checkoutScope: checkoutScope(context) } : quote);
+      // Added after signing: a shortage changes neither the price nor the acceptance.
+      const short = await stockShortages(() => db.connect(), context.config, quote.lines);
+      return success({ ...quote, ...(short.length && { stock: short }), ...(payload.checkoutScope === true && { checkoutScope: checkoutScope(context) }) });
     } catch (error) { report('offer', error); return refused(quoteFailure(error)); }
   };
   actions['checkout.create'] = async (payload, context) => {
@@ -434,6 +469,8 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           return refused('purchase_mode_unavailable');
         }
         if (payload.termsAccepted !== true) return refused('starter_terms_required');
+        const postal = postalRefusal(payload, context);
+        if (postal) return postal;
         if (offer.cart.mode === 'subscription') {
           if (context.config.purchase.taxBasis === 'tax_exclusive') {
             assertGovernedSubscriptionOffer({
@@ -543,6 +580,11 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         });
       }
       if (observed.terms) renewal.assertAvailable(observed.snapshot);
+      // Nothing is written yet. The reservation still decides between two buyers of the last unit.
+      if (!priorOrder) {
+        const short = await stockShortages(async () => ({ query: heldSession.query.bind(heldSession) }), context.config, observed.projection.lines);
+        if (short.length) return shortageRefusal(short, (offer.selection ?? offer.cart).lines, payload, context);
+      }
     } catch (error) {
       report('draft_review', error);
       const reason = catalogAdmissionRefusal(error);

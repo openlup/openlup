@@ -75,3 +75,28 @@ exact payload and command key.
 
 Once checkout admits an attempt, a refusal still counts toward the attempt
 limit. This includes a price change detected by the draft writer.
+
+## Stock and US postal codes before the order
+
+An installed host names each product that is short in the `stock` list of an
+`offer.validate` answer: `sku`, the `wanted` units over all cart lines, and the
+units `available` to a new buyer. The price and its acceptance stay the same. An
+answer without `stock` means that nothing is known to be short.
+
+A new `checkout.create` for more units than are left answers `quantity_invalid`
+and creates no order. Each issue has the code `insufficient_stock`, the SKU in
+`subject` and the first cart line of that product in `path`. Lower the quantity,
+review the price again and send it under the same command key. A repeat of an
+order that already exists returns that order. A cart with a box answers
+`purchase_mode_unavailable` at the price step instead.
+
+If the stock cannot be read within a second, the price has no `stock` list and
+checkout continues to the reservation. Two buyers can still race for the last
+unit. The one who loses gets `starter_purchase_unavailable`.
+
+A store whose market country is `US` accepts a postal code of five digits, or of
+nine with an optional hyphen. Other codes answer `starter_input_invalid` with the
+issue path `postalCode`. Checkout does not compare the code with the state.
+
+When an `offer.validate` call exceeds its limit, `fix` says in how many minutes
+the next one is accepted.

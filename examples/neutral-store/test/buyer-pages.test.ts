@@ -55,6 +55,8 @@ class FakeNode {
     if (type === 'input' || type === 'change') this.parent?.fire(type, target);
   }
   reportValidity() { return true; }
+  /** Every required input has a value. */
+  checkValidity() { return this.all().every(node => node.tagName !== 'INPUT' || !node.hasAttribute('required') || node.value !== ''); }
   setCustomValidity() {}
   contains(node: FakeNode | null) { return node !== null && this.all().includes(node); }
   closest(): FakeNode | null { return this.tagName === 'FIELDSET' && this.className === 'lock' ? this : this.parent?.closest() ?? null; }
@@ -1973,9 +1975,10 @@ for (const locale of store.market.locales) test(`${locale}: checkout shows the h
   for (const [name, value] of Object.entries({ firstName: 'Example', lastName: 'Buyer', email: 'buyer@example.test', phone: '2125550101' })) await type(name, value);
   for (const [name, value] of Object.entries(address)) {
     assert.deepEqual([shown('data-tax-pending-address'), shown('data-quote-tax')], [1, 0], `before ${name}`);
+    assert.equal(reviews.length, 1, `no price call before ${name}`);
     await type(name, value);
-    assert.equal(reviews.at(-1)![name], value);
   }
+  assert.equal(reviews.length, 2, 'the complete address asks once');
   assert.partialDeepStrictEqual(reviews.at(-1), address);
   assert.deepEqual([shown('data-tax-pending-address'), shown('data-quote-tax')], [0, 1], 'the complete address has its tax');
   const consent = page.all().find(node => node.name === 'termsAccepted')!;

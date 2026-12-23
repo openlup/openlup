@@ -1,0 +1,33 @@
+---
+kind: fix
+audience: npm
+---
+A starter store now tells a buyer that a product is short, or that a US postal
+code is impossible, before an order exists. Before, checkout accepted both. A
+shortage left a cancelled order behind, and a wrong postal code an unpaid order.
+
+- `offer.validate` adds `stock` when a product is short, with the units wanted
+  and left. The price does not change.
+- `checkout.create` refuses a new order for more units than are left with
+  `quantity_invalid`. The issue names the cart line, the SKU and the units left.
+- A store with the market country `US` accepts five digits, or nine with an
+  optional hyphen. The quote and a new order refuse other codes with
+  `starter_input_invalid`.
+- The built-in checkout asks for a price when the form is complete, not after
+  each field. The limit on price requests stays. A refused request now says in how
+  many minutes to try again.
+
+Migration: run `./lifecycle upgrade`. No data changes. The checkout of an existing
+store then refuses a short product and says how many are left. The earlier
+notice is in the store's own `owned/client/src`, so an existing store adds it
+itself; `templates/owned-client/unit/src` shows it:
+
+- In `cart.tsx`, `onAnswer` of `createStarterQuoteSession` gives the products
+  that are short, and `shortageText` the sentence next to the quantity.
+- In `checkout.tsx`, the summary shows `quote.stock`, the postal code field takes
+  `postalCodePattern(config)`, and an unavailable total shows `review.explanation`.
+
+A client that adds up its own refusal texts gets two new issue codes:
+`insufficient_stock` and `postal_code_invalid`. An unpaid US order with an
+impossible postal code from before the upgrade keeps its payment link, but the
+form cannot send it again.

@@ -1,7 +1,7 @@
 import { supportsDiscountCode } from '../../shared/cart-draft.ts';
 import { createReviewRenderer } from '../quote-acceptance.ts';
 import type { PageContext } from '../context.ts';
-import { validateCheckoutCart } from '../../shared/offer.ts';
+import { postalCodePattern, validateCheckoutCart } from '../../shared/offer.ts';
 import { isPolish, routes } from '../../shared/routes.ts';
 import { append, el, link, button } from '../dom.ts';
 import { buyerCopy, statusText } from '../buyer-view.ts';
@@ -94,7 +94,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
           demo: context.config.purchase.taxExclusive?.registeredSubdivisions[0] ?? 'NY',
           required: context.config.market.country === 'US' }]
       : []),
-    { name: 'postalCode', anchor: checkoutFieldAnchors.postalCode, maxLength: context.config.purchase.inputLimits.postalCode, label: 'postalCode', demo: '10001' },
+    { name: 'postalCode', anchor: checkoutFieldAnchors.postalCode, maxLength: context.config.purchase.inputLimits.postalCode, label: 'postalCode', demo: '10001', pattern: postalCodePattern(context.config) },
     ...(cart && supportsDiscountCode(cart, context.config)
       && !document.querySelector('[data-openlup-fixture-banner]') ? [{
       name: 'promoCode', label: { label: pl ? 'Kod rabatowy (opcjonalnie)' : 'Discount code (optional)' },
@@ -135,7 +135,8 @@ export function checkoutPage(context: PageContext): HTMLElement {
       flow.setConsent(flow.getSnapshot().review.revision, consent()?.checked === true);
       return;
     }
-    void flow.updateReview(reviewInput());
+    // Each price call counts, so the page asks once the details are complete.
+    void flow.updateReview(reviewInput(), form.checkValidity() ? undefined : { refresh: false });
   });
   form.addEventListener('submit', event => {
     event.preventDefault();
@@ -190,7 +191,8 @@ export function checkoutPage(context: PageContext): HTMLElement {
     switch (shown.kind) {
       case 'none': return [];
       case 'loading': return [el('p', {}, context.t('loading'))];
-      case 'refusal': return [refusal(context, shown.code, shown.text ? text(shown.text) : shown.explanation), ...issues];
+      case 'refusal': return [refusal(context, shown.code, shown.text ? text(shown.text) : issues.length ? undefined : shown.explanation), ...issues,
+        ...('issues' in shown && shown.issues?.some(issue => issue.code === 'insufficient_stock') ? [link(context.t('cart'), routes.cart[context.locale])] : [])];
       case 'answer': return [lines(shown.lines, false), ...issues];
       case 'storage_refused':
         return [el('div', { class: 'refusal' }, el('strong', {}, context.t('refusal')), el('code', {}, shown.code), el('p', {}, text(shown.text)))];
@@ -220,7 +222,8 @@ export function checkoutPage(context: PageContext): HTMLElement {
     switch (value.kind) {
       case 'loading': review.show({ kind: 'loading' }); break;
       case 'refresh_required': review.show({ kind: 'refresh' }); break;
-      case 'unavailable': review.show({ kind: 'unavailable', ...(value.code === undefined ? {} : { code: value.code }) }); break;
+      case 'unavailable': review.show({ kind: 'unavailable', ...(value.code === undefined ? {} : { code: value.code }),
+        ...(value.explanation && { explanation: value.explanation }) }); break;
       case 'estimate': review.show({ kind: 'estimate', quote: value.quote! }); break;
       case 'ready':
         review.show({ kind: 'ready', revision: value.revision, quote: value.quote!, disclosure: value.disclosure });

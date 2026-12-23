@@ -394,6 +394,12 @@ export interface CheckoutBindingOptions {
  * - A `getItem` that throws reads as no record. The controller then mints a new identity, and its write may replace
  *   the unreadable record before its read-back refuses to send.
  */
+/** An order from this tab exists or may still arrive, so its own reservation can explain a shortage. */
+const pendingRecord = (record: StoredRecord | null) => record?.sentAt !== undefined || record?.ordered === true;
+export function checkoutPending(storage: () => CheckoutStorage, configuration: string): boolean {
+  try { return pendingRecord(parseRecord(storage().getItem(checkoutRecordKey(configuration)))); } catch { return false; }
+}
+
 export function createCheckoutBindings(options: CheckoutBindingOptions) {
   const name = checkoutRecordKey(options.configuration);
   checkoutCreates.begin(options.now());
@@ -615,7 +621,7 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
   return {
     bindings,
     /** The record shows an order or a create that may still arrive, so the continuation panel shows on load. */
-    pending(): boolean { const record = stored(); return record?.sentAt !== undefined || record?.ordered === true; },
+    pending: (): boolean => pendingRecord(stored()),
     /**
      * Migrates a record written before the bindings: one without a fingerprint takes `reviewed`, keeping its
      * identity and host fields. Call it right before each submit. A throwing write propagates.

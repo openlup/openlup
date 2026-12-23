@@ -97,6 +97,7 @@ const offerRequest = z.object({ ...offerInput.shape, cart: requestCart, promoCod
   checkoutScope: z.unknown().optional(), acquisitionCapability: z.unknown().optional() });
 
 const quoteEstimate = z.object({
+  stock: z.array(z.strictObject({ sku: id, wanted: count, available: minor })).optional(),
   oneTimeSubtotalMinor: minor.optional(),
   purchaseSelection: selectionV2.optional(),
   lines: z.array(selectionLine.extend({ lineKey: id.optional(), mode: mode.optional(),
