@@ -11,6 +11,4 @@ that tax is calculated later. Before, it showed a tax of zero or no price.
 
 Migration: Existing stores need no change to `owned/` files. A browser test that
 submits one of these pages on a database host must now type the buyer's details,
-as a buyer does. If you own `owned/client/src/checkout.tsx`, its `estimate` view
-now also shows a total whose tax waits for the address. Copy the condition from
-the template, so that this view does not ask for the installed store host.
+as a buyer does.

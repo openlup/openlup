@@ -766,21 +766,25 @@ test('main.ts wraps route rendering and startup failures in an actionable error 
   assert.match(mainSource, /location\.reload\(\)/);
 });
 
-for (const [label, waiting] of Object.entries({
-  'one-time': { ...exclusiveOneTime, taxMinor: undefined, totalMinor: 90 },
-  'subscription with a schedule and no notice yet': { ...quote, taxIncluded: false, renewalSchedule: { nextTotalMinor: 95 } },
-})) test(`${label}: separate tax that waits for the address is an estimate until the tax is known`, async t => {
-  const { review, reply, views, states, requests } = headless(t);
-  const empty = review.refresh(input);
-  reply(0, JSON.parse(JSON.stringify(waiting)));
-  assert.equal(await empty, false);
-  assert.equal(views.at(-1)?.kind, 'estimate');
-  assert.equal(states.at(-1)?.quoteRendered, false);
-  // It is no reviewed total: an order is not prepared from it.
-  assert.equal(await review.prepare(input, waiting.mode as 'one_time' | 'subscription'), null);
-  assert.equal(requests.length, 1);
-  const addressed = review.refresh({ ...input, subdivisionCode: 'NY' });
-  reply(1, exclusiveOneTime);
-  assert.equal(await addressed, true);
-  assert.equal(views.at(-1)?.kind, 'ready');
-});
+const waitingOneTime = { ...oneTime, taxIncluded: false };
+const waitingSubscription = { ...quote, taxIncluded: false, renewalSchedule: { version: 1, revision: 'a'.repeat(64), changesAfterSecond: false,
+  nextTotalMinor: 95, regularTotalMinor: 95, nextShippingMinor: 0, regularShippingMinor: 0, regularCadenceDays: 28 } };
+for (const [label, waiting] of [['one-time', waitingOneTime], ['subscription with a schedule and no notice yet', waitingSubscription]] as const)
+  test(`${label}: separate tax that waits for the address is an estimate until the tax is known`, async t => {
+    const { review, reply, views, states, requests, disclosure } = headless(t);
+    const empty = review.refresh(input);
+    reply(0, waiting);
+    assert.equal(await empty, false);
+    assert.equal(views.at(-1)?.kind, 'estimate');
+    assert.equal(states.at(-1)?.quoteRendered, false);
+    // It is no reviewed total: an order is not prepared from it.
+    assert.equal(await review.prepare(input, waiting.mode as 'one_time' | 'subscription'), null);
+    assert.equal(requests.length, 1);
+    // The same cart, now with an address: tax is added to the payable total.
+    const taxed = { ...waiting, taxMinor: 5, totalMinor: 95, expectedTotal: { ...waiting.expectedTotal, amountMinor: 95 } };
+    const { disclosureVersion, renderedDisclosure } = buildRoscaDisclosure({ ...disclosure, quote: waiting.mode === 'subscription' ? taxed as never : quote });
+    const addressed = review.refresh({ ...input, subdivisionCode: 'NY' });
+    reply(1, waiting.mode === 'subscription' ? { ...taxed, renewalNotice: { disclosureVersion, renderedDisclosure } } : taxed);
+    assert.equal(await addressed, true);
+    assert.equal(views.at(-1)?.kind, 'ready');
+  });
