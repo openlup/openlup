@@ -40,13 +40,21 @@ describe("the ready test sender", () => {
     ["a production tag", {}, { environmentTag: "production" }],
     ["a decision without a reason", {}, { reason: undefined }],
     ["a decision without a credential", {}, { credential: undefined }],
+    ["no decision", {}, null],
     ["two addresses in one", { to: `${approved},buyer@example.test` }, {}],
   ] as const)("makes no request for %s", async (_name, changedMessage, changedDecision) => {
     const request = accepted();
     const result = await createTestEmailSender({ settings, fetch: request })
-      .sendTest({ ...message, ...changedMessage }, { ...decision, ...changedDecision } as EmailEgressContext);
+      .sendTest({ ...message, ...changedMessage }, (changedDecision && { ...decision, ...changedDecision }) as EmailEgressContext);
     expect(result.outcome.ok).toBe(false);
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it("sends the request key of a message that computes it", async () => {
+    const request = accepted();
+    class Keyed { from = message.from; to = message.to; subject = message.subject; html = message.html; get idempotencyKey() { return "computed-key"; } }
+    expect((await createTestEmailSender({ settings, fetch: request }).sendTest(new Keyed(), decision)).outcome.ok).toBe(true);
+    expect(new Headers(request.mock.calls[0]![1]!.headers).get("idempotency-key")).toBe("computed-key");
   });
 
   it("sends what it checked when the caller changes both objects before the request", async () => {

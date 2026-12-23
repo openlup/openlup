@@ -21,8 +21,8 @@ export function createResendTransport(input: {
 
 /** One plain ASCII address. Encoded and other reserved domain labels are refused, because a wrong one cannot be told apart safely. */
 const mailbox = (value: string) => value.length <= 254
-  && /^(?=[^@]{1,64}@)[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:(?!..--)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$/u.test(value);
-const mailboxCause = "Test mode sends real email, so it needs one plain address here, without an encoded international domain.";
+  && /^(?=[^@]{1,64}@)[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:(?!..--)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{1,63}$/u.test(value);
+const mailboxCause = "Test mode sends real email, so it needs one plain address here, without a domain label that has hyphens in positions 3 and 4, such as an encoded international name.";
 
 /**
  * Ready sender for a store's test mode. It reaches one approved mailbox and nobody else.
@@ -52,10 +52,13 @@ function testSender(approved: string | null, request: typeof fetch | undefined):
     providerKind: "resend",
     async sendTest(callerMessage, callerDecision) {
       // The caller still owns both objects. Check and send one copy, so that no later change can reach the request.
-      const message = { ...callerMessage, ...(callerMessage.attachments
-        ? { attachments: callerMessage.attachments.map(attachment => ({ ...attachment })) } : {}) };
+      const { from, to, subject, html, text, replyTo, idempotencyKey, attachments, signal } = callerMessage;
+      const message: EmailMessage = { from, to, subject, html,
+        ...(text === undefined ? {} : { text }), ...(replyTo === undefined ? {} : { replyTo }),
+        ...(idempotencyKey === undefined ? {} : { idempotencyKey }), ...(signal === undefined ? {} : { signal }),
+        ...(attachments ? { attachments: attachments.map(({ filename, content }) => ({ filename, content })) } : {}) };
       // Named fields only: any other property of the caller's object could still act when the policy result is awaited.
-      const { mode, reason, intendedRecipient, recipient, credential, environmentTag } = callerDecision;
+      const { mode, reason, intendedRecipient, recipient, credential, environmentTag }: Partial<EmailEgressContext> = callerDecision ?? {};
       const decision: EmailEgressContext = { mode, reason, intendedRecipient, recipient, credential, environmentTag };
       const permitted = approved !== null && typeof reason === "string" && typeof credential === "string"
         && !withoutKey(reason, credential).includes(REDACTED) && decision.mode === "sandbox_direct" && decision.environmentTag === "non_production"
