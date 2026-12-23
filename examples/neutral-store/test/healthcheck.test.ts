@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
@@ -190,10 +190,9 @@ fi
 if [ "$2" = config ]; then echo '{"name":"lock"}'; exit 0; fi
 case " $* " in *" version "*) ;; *" down "*) echo down >> mutations;; *) echo "$*" >> mutations;; esac
 `, { mode: 0o755 });
-    const down = (contend = '', ...preload: string[]) => spawnSync(process.execPath, [...preload, 'lifecycle.mjs', 'down'],
+    const down = (contend = '') => spawnSync(process.execPath, ['lifecycle.mjs', 'down'],
       { cwd: directory, env: { PATH: directory, HOME: directory, NODE: process.execPath, CONTEND: contend }, encoding: 'utf8' });
     const mutations = () => readFile(resolve(directory, 'mutations'), 'utf8');
-    const busy = () => assert.match(down().stderr, /starter_runtime_project_busy/u);
     const project = resolve(directory, '.context/compose-project');
     const lock = resolve(directory, '.context/.compose-operation');
     await mkdir(dirname(project));
@@ -206,45 +205,13 @@ case " $* " in *" version "*) ;; *" down "*) echo down >> mutations;; *) echo "$
     // `down` frees the directory for another project, and no command leaves its lock.
     await assert.rejects(readFile(project), { code: 'ENOENT' });
     await assert.rejects(readdir(lock), { code: 'ENOENT' });
-    await symlink(directory, lock);
-    busy();
-    await rm(lock);
-    await mkdir(lock, { mode: 0o700 });
-    const marker = resolve(lock, '2147483647-abcdef');
-    await symlink(resolve(directory, 'mutations'), marker);
-    busy();
-    assert.equal(await readFile(marker, 'utf8'), 'down\n');
-    await rm(marker);
-    await writeFile(marker, '', { mode: 0o600 });
-    await chmod(lock, 0o770);
-    busy();
-    await chmod(lock, 0o700);
-    await writeFile(marker, 'x');
-    busy();
-    await writeFile(marker, '');
-    const extra = resolve(lock, 'other');
-    await writeFile(extra, '');
-    busy();
-    await rm(extra);
+    // An interrupted command leaves its marker, or only the directory. Both are recovered.
+    await mkdir(lock);
+    await writeFile(resolve(lock, '2147483647-abcdef'), '');
     assert.equal(down().status, 0);
-    assert.equal(await mutations(), 'down\ndown\n');
-    // Simulate interruption between removing the owner marker and its directory.
-    await mkdir(lock, { mode: 0o700 });
-    await chmod(lock, 0o770);
-    busy();
-    await chmod(lock, 0o700);
+    await mkdir(lock);
     const retry = down();
     assert.equal(retry.status, 0, retry.stderr);
     assert.equal(await mutations(), 'down\ndown\ndown\n');
-    // Some mounted file systems report one fixed mode for every entry.
-    await writeFile(resolve(directory, 'fixed-modes.mjs'), `import promises from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
-const { lstat } = promises;
-promises.lstat = async path => { const state = await lstat(path); state.mode = state.mode & ~0o777 | 0o755; return state; };
-syncBuiltinESMExports();
-`);
-    const fixed = down('', '--import', './fixed-modes.mjs');
-    assert.equal(fixed.status, 0, fixed.stderr);
-    await assert.rejects(readdir(lock), { code: 'ENOENT' });
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

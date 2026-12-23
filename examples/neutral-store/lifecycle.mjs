@@ -197,49 +197,24 @@ async function recordedProject() {
   }
 }
 async function lockProjectOperation() {
-  const uid = process.getuid();
-  const busy = () => starterDiagnostic('starter_runtime_project_busy', undefined, {
-    fix: 'Wait for other lifecycle commands using this directory to finish. If this persists, check lock ownership before retrying.',
-  });
-  async function checkDirectory(path) {
-    const state = await lstat(path);
-    if (!state.isDirectory() || state.uid !== uid || (state.mode & 0o777) !== (own.mode & 0o777)) throw busy();
-  }
   const lock = resolve(dirname(projectFile), '.compose-operation');
-  const prefix = join(dirname(lock), '.pending-');
-  const pending = await mkdtemp(prefix);
+  const pending = await mkdtemp(lock + '-');
   // Publish only a complete lock. The unique owner entry lets one retry reclaim it.
-  const owner = process.pid + '-' + pending.slice(prefix.length);
+  const owner = process.pid + pending.slice(lock.length);
   await writeFile(resolve(pending, owner), '', { mode: 0o600 });
-  // Expect 0700 and 0600, or what a file system with fixed modes gives instead.
-  const [own, ownMarker] = await Promise.all([pending, resolve(pending, owner)].map(path => lstat(path)));
   async function release(name) {
-    await checkDirectory(lock);
-    const path = resolve(lock, name);
-    const marker = await lstat(path);
-    if (!marker.isFile() || marker.uid !== uid || marker.nlink !== 1 || marker.size !== 0
-      || (marker.mode & 0o777) !== (ownMarker.mode & 0o777)) throw busy();
-    await unlink(path);
+    await unlink(resolve(lock, name));
     try { await rmdir(lock); }
     catch (error) { if (!['ENOENT', 'ENOTEMPTY'].includes(error.code)) throw error; }
   }
   try {
     while (true) {
-      let entries;
-      try {
-        await checkDirectory(lock);
-        entries = await readdir(lock);
-      } catch (error) { if (error.code !== 'ENOENT') throw error; }
-      // A release can stop after unlinking its marker. POSIX rename also
-      // replaces an empty directory atomically, but never another owner.
-      if (!entries?.length) {
-        try { await rename(pending, lock); return () => release(owner); }
-        catch (error) { if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error; }
-        continue;
-      }
-      const [name] = entries;
-      const pid = Number(/^([1-9][0-9]*)-[a-zA-Z0-9]{6}$/u.exec(name)?.[1]);
-      if (entries.length !== 1 || !(pid > 0 && pid <= 2147483647)) throw busy();
+      try { await rename(pending, lock); return () => release(owner); }
+      catch (error) { if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error; }
+      const [name] = await readdir(lock).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error));
+      if (!name) continue;
+      const pid = Number(/^([0-9]+)-[a-zA-Z0-9]+$/u.exec(name)?.[1]);
+      if (!(pid > 0)) throw starterDiagnostic('starter_runtime_project_busy');
       try { process.kill(pid, 0); }
       catch (error) {
         if (error.code === 'ESRCH') {
@@ -248,7 +223,7 @@ async function lockProjectOperation() {
         }
         if (error.code !== 'EPERM') throw error;
       }
-      throw busy();
+      throw starterDiagnostic('starter_runtime_project_busy');
     }
   } finally { await rm(pending, { recursive: true, force: true }); }
 }

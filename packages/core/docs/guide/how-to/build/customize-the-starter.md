@@ -177,9 +177,20 @@ Keep the `volumes` entries in `compose.yaml` unchanged. If the settings of an
 existing volume differ, Compose asks `Recreate (data will be lost)?`. Answer no
 and restore the earlier entries.
 
-Do not name another database volume in a Compose override. The installer would
-use that volume, but the application starts from `compose.yaml` and would use
-the original one.
+Do not name another database volume in a Compose override. The installer updates
+the volume that the override names, but the application starts from
+`compose.yaml` and uses the original one. After an upgrade, the application may
+then run on a database without the new migrations. To check, start the store and
+compare the volume in use with `volumes.database.name` in the Compose settings:
+
+```sh
+docker inspect --format '{{range .Mounts}}{{println .Name}}{{end}}' "$(docker compose ps --quiet database)"
+docker compose config
+```
+
+If the names differ, the visible store is the one in the volume in use. Remove
+the `database` volume from the override and run `./lifecycle up` again. The
+installer then updates the volume in use, and the other volume stays unchanged.
 
 ## Database login
 
