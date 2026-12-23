@@ -449,6 +449,7 @@ test('tax transaction lifecycle: pending -> idempotent commit -> partial refund 
         }
         return { rows: [] };
       }
+      if (sql.includes('taxSalePositions')) return { rows: [] };
       throw new Error(`Unexpected SQL: ${sql}`);
     },
   };
@@ -634,6 +635,33 @@ test('checkout.read TOCTOU recheck refuses concurrently revoked or expired token
   });
 });
 
+test('a sale keeps one posting time whatever the host clock says, and waits for a capture that lies ahead', async () => {
+  const config = makeUsConfig();
+  const captured = '2026-12-01T15:00:00.700Z';
+  const snapshot = {
+    scope: { adapter: 'fixture', adapterVersion: '1', accountRef: 'acct_test', mode: 'test' as const },
+    calculationRef: 'calc_clock', evidenceDigest: 'd'.repeat(64), taxDate: '2026-12-01T14:55:00.000Z', calculatedAt: '2026-12-01T14:55:00.000Z',
+    expiresAt: '2026-12-01T16:00:00.000Z', currency: 'USD', payableMinor: 100, reportable: true, lines: [],
+  };
+  const order = { id: randomUUID(), status: 'paid', currency_code: 'USD', total_amount_minor: 100, tax_calculation_id: randomUUID(),
+    subscription_cycle_id: null, metadata: { quoteSnapshot: { quote: { context: { mode: 'one_time', taxEvidenceDigest: snapshot.evidenceDigest } } } } };
+  const post = async (clock: string) => {
+    const requests: unknown[] = [];
+    const base = createUsTaxLifecycleBridge({ config, now: () => new Date(clock) });
+    const taxLifecycle = { ...base, getPostingSnapshot: () => snapshot, reserveCommit: () => undefined,
+      taxAdapter: { ...base.taxAdapter, async commit(request: unknown) { requests.push(request); return { kind: 'refused', code: 'tax_adapter_unavailable' }; } } };
+    const db = { async query(sql: string) { return { rows: sql.includes('tax_transaction_read') ? [{ row: null }] : [order] }; } };
+    await assert.rejects(createTaxTransactionWebhookProcessor({ db, taxLifecycle: taxLifecycle as never, now: () => new Date(clock) })
+      .onPaymentSucceeded({ orderId: order.id, captureEvidenceRef: 'capture:evt', occurredAt: captured }),
+    clock < '2026-12-01T14:59' ? /^Error: tax_transaction_posting_not_due$/u : /tax_adapter_unavailable/u);
+    return requests;
+  };
+  const [early] = await post('2026-12-01T14:59:59.400Z'), [late] = await post('2026-12-01T15:50:00.000Z');
+  assert.ok(early);
+  assert.deepEqual(early, late);
+  assert.deepEqual(await post('2026-12-01T14:58:00.000Z'), []);
+});
+
 test('mixed card webhooks retain posted IDs and wait for an explicit allocation even at the full charge total', async () => {
   const config = makeUsConfig();
   const now = new Date('2026-12-01T15:00:00.000Z');
@@ -751,6 +779,7 @@ test('tax transaction commit and full-refund reversal succeed across brand-new e
   const taxCalcUuid = randomUUID();
   const storeSealDigest = 'a'.repeat(64);
   const txRows = new Map<string, TaxTransactionRecord>();
+  const salePositions = new Map<string, { originalPositionRef: string; postedPositionRef: string }[]>();
 
   const mockDb = {
     async query(sql: string, params?: unknown[]) {
@@ -795,6 +824,7 @@ test('tax transaction commit and full-refund reversal succeed across brand-new e
               id: checkoutOrderId, status: 'paid', currency_code: 'USD', total_amount_minor: quoted.money.payableMinor,
               tax_calculation_id: taxCalcUuid, subscription_cycle_id: null,
               metadata: {
+                ...(salePositions.has(oid) ? { taxSalePositions: salePositions.get(oid) } : {}),
                 quoteSnapshot: {
                   quote: {
                     taxTotal: taxTotalOf(postingSnapshot),
@@ -829,6 +859,7 @@ test('tax transaction commit and full-refund reversal succeed across brand-new e
         }
         return { rows: [] };
       }
+      if (sql.includes('taxSalePositions')) { salePositions.set(String(params?.[0]), JSON.parse(String(params?.[1]))); return { rows: [] }; }
       throw new Error(`Unexpected SQL: ${sql}`);
     },
   };
@@ -854,6 +885,13 @@ test('tax transaction commit and full-refund reversal succeed across brand-new e
   assert.equal(reversed.action, 'reversed');
   assert.equal(txRows.get(checkoutOrderId)?.status, 'reversed');
   assert.equal(reverseBridge.stats().reversals, 1);
+  // The refund names the lines that the provider posted, although this process never saw that posting.
+  const posted = salePositions.get(checkoutOrderId)!;
+  assert.ok(posted.length > 0);
+  assert.deepEqual(reverseBridge.getCommitted(checkoutOrderId)?.units.map(({ originalPositionRef, postedPositionRef }) =>
+    ({ originalPositionRef, postedPositionRef })).sort((x, y) => x.originalPositionRef.localeCompare(y.originalPositionRef)),
+  posted.map(({ originalPositionRef, postedPositionRef }) => ({ originalPositionRef, postedPositionRef }))
+    .sort((x, y) => x.originalPositionRef.localeCompare(y.originalPositionRef)));
 
   // Commit renewal order (snapshot stored under cycleSnapshot.pricingSnapshot) on a third brand-new empty bridge.
   await recordPendingTaxTransaction(mockDb, renewalOrderId, taxCalcUuid);

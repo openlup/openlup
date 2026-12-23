@@ -466,6 +466,20 @@ webhook verification and USD support. Use the same account in the worker.
 Keep the quote acceptance keyring and tax lifecycle available for recovery.
 Never enable `offlineMixedCard` for an external account.
 
+Tax posting never decides whether a paid subscription starts or renews. The
+webhook records the payment, starts or renews the subscription, and posts the
+sale last. If tax refuses, the webhook returns 200 and the paid order keeps the
+pending sale. If the tax provider's reply is lost, the webhook returns 503, so
+the payment provider delivers the event again. The subscription has started in
+both cases. Each run of `./lifecycle renewal` posts every paid sale that is
+still unposted, even with renewals turned off. Schedule that command in every
+store with a tax adapter. Its `taxPosting` result gives the number `posted` and
+lists `unposted` orders with a fixed reason.
+
+A full refund waits for a posting that is under way and then reverses it. Two
+cases need a check at the tax provider: a full refund that arrives after a lost
+reply and before the next posting, and a listed sale whose calculation expired.
+
 For an unattended renewal, the test transport passes recognized issuer
 advice and decline codes to the payment adapter only on a confirmed SDK
 card refusal. Advice takes precedence. For example, `do_not_try_again`
