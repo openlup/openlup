@@ -653,6 +653,21 @@ despite historical account payment messages. The starter's saved-address
 selector is a separate port, outside this action vocabulary. No skip-count
 limit is introduced.
 
+## Sell only subscriptions or only one-time purchases
+
+Set `permittedPurchaseModes` on every product in `owned/store.config.ts` to the
+one mode you sell. The cart then starts in that mode, and the storefront offers
+no other for these products. A product published from the database catalogue also
+permits one-time purchases. A saved cart in the other mode stays until the buyer
+changes or removes it.
+
+A store that sells both modes starts the cart with one-time purchases. An empty
+cart takes the mode of the first product when that product permits no one-time
+purchase.
+
+No other setting is needed. In particular, a store that sells only subscriptions
+does not need `purchase.deliveryAlignment`.
+
 ## Require automatic delivery alignment for new purchases
 
 In the source starter, add `deliveryAlignment: 'auto_align'` to `purchase` in

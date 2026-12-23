@@ -106,7 +106,7 @@ export function parseSelectionEntry(config: StoreConfig, query: URLSearchParams)
     const parsed = parseCheckoutCart(config.id, withPlan(config, keyed, cadence === undefined ? null : Number(cadence)));
     return parsed.ok && parsed.selection ? { kind: 'read_per_line', candidate: parsed.selection, ignored } : invalid;
   }
-  const mode = modes[0] ?? 'one_time';
+  const mode = modes[0] ?? emptyCart(config).mode;
   if (mode !== 'one_time' && mode !== 'subscription') return invalid;
   let cadenceDays: number | null = null;
   if (mode === 'subscription') {
