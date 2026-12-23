@@ -3,6 +3,8 @@ import { renewalNoticeCopy } from './renewal-copy.ts';
 import { market } from './market.config.ts';
 import { choice } from '../shared/policy.ts';
 
+/** `enabled` is off on purpose: a renewal charges a customer who is not present. Set it to true when the store may do that.
+ * The host then renews due subscriptions every `cadenceSeconds` without another command. */
 export function demoRenewalConfig(configuration: string): RenewalConfig {
   return { subscriptionCare: demoSubscriptionCare(), enabled: false, retryBackoffHours: [24, 48, 72], population: `demo:${configuration}`, cadenceSeconds: 90,
     batchLimit: 10, leaseSeconds: 180, sandbox: { initial: 'declined', retry: 'succeeded' },

@@ -395,7 +395,7 @@ const managedHeaderFixtures = [
   ['client/style.css', '', `/* ${managedHint} */`, '@charset "UTF-8";\n:root {}\n'],
 ] as const;
 
-const ordinaryPackageHash = 'b797ec6f329b67a98d16ef3d47bec66534bcd20cd49264f421251232587467dd';
+const ordinaryPackageHash = '3ed5dbfd080225e56e1a4724d4b9c6a6bfdc7f0f23aa5920c0c6ad4e3ebd4db4';
 
 for (const layout of ['full', 'skeleton']) test(`capabilities identify account owners and invalid declarations in ${layout}`, async t => {
   await mkdir(dirname(scratch), { recursive: true });

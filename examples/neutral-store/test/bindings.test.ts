@@ -394,6 +394,8 @@ test('mapped action inputs pass the database composition’s request checks', as
         'operator.delivery': withExtra(operatorSchemas.deliveryInput, { ...parcel, status: 'delivered' }),
         'operator.replacement': withExtra(operatorSchemas.replacementInput, { ...confirmed, reason: 'lost' }, 'commerce_oms_request_replacement_shipment'),
         'operator.cancelFulfillment': withExtra(operatorSchemas.cancelFulfillmentInput, { ...parcel, reason: 'operator request' }, 'fulfillment_operator_cancel_order'),
+        'operator.prepareShipment': withExtra(operatorSchemas.prepareShipmentInput, { orderRef: reference, confirmed: true }, 'fulfillment_operator_create_order'),
+        'operator.releaseRenewalHold': withExtra(operatorSchemas.releaseRenewalHoldInput, { orderRef: reference, confirmed: true, note: 'never sent' }, 'FROM public.subscription_delivery_alignment_cases'),
         'operator.paymentLink': withExtra(operatorSchemas.paymentLinkInput, { orderRef: reference, delivery: 'copy' }, 'FROM public.commerce_orders o JOIN'),
         'operator.returnApprove': withExtra(operatorSchemas.returnApproveInput, { returnRef: reference }, 'oms_control_resolve_operator'),
         'operator.returnReject': withExtra(operatorSchemas.returnRejectInput, { returnRef: reference }, 'oms_control_resolve_operator'),
@@ -710,7 +712,7 @@ test('managed dispatch retains the original ordered names and admission', async 
     'checkout.tokenPay', 'checkout.inlineRetry', 'checkout.payment', 'checkout.paymentSimulate', 'checkout.paymentLink',
   'checkout.recovery', 'checkout.recoverySimulate', 'checkout.create', 'checkout.continuation', 'checkout.read', 'payment.simulate', 'payment.recover',
   'account.billing', 'account.defaults', 'account.addresses', 'account.paymentPreference', 'account.deliveryPreference', 'subscription.savedAddress',
-  'account.profile', 'account.support', 'account.invoiceCorrection', 'checkout.recoveryStart', 'operator.paymentLink', 'operator.replacement', 'operator.cancelFulfillment',
+  'account.profile', 'account.support', 'account.invoiceCorrection', 'checkout.recoveryStart', 'operator.paymentLink', 'operator.replacement', 'operator.cancelFulfillment', 'operator.prepareShipment', 'operator.releaseRenewalHold',
   'account.read', 'account.orders', 'account.orderDetail', 'account.paymentMethods', 'account.paymentMethodSetup', 'account.deliveryAlignmentConfirm', 'account.invoice', 'account.consent',
   'subscription.cancelDirect', 'subscription.cancelFeedback', 'subscription.acceptSaveOffer',
   'subscription.command', 'subscription.preview', 'subscription.catalog', 'subscription.address', 'return.request',
@@ -1184,7 +1186,7 @@ test('all declared managed wire contracts are enforced', async t => {
   };
   const atBinding = operations.filter(name => managedOperations[name].request === null);
   const limits = Object.keys(operationLimits);
-  assert.equal(operations.length, 126);
+  assert.equal(operations.length, 128);
   assert.deepEqual([...Object.keys(samples), ...limits, ...atBinding].sort(), [...operations].sort());
   t.mock.method(console, 'error', () => {});
   for (const operation of operations) {
@@ -2337,13 +2339,13 @@ test('communications outbox is read-only even for older operator clients', async
 
 test('sale eligibility can be empty without invalidating the shell or changing editor products', async () => {
   const store = structuredClone(config);
-  let mode = 'protect', reads = 0;
+  let mode = 'protect', parcels = true, reads = 0;
   const catalogue = composeCatalogueStorefront({ async run(work) {
     return work({ async query(sql) {
       if (sql.includes('subscription_delivery_alignment_get_mode')) {
         reads++;
         if (mode === 'failed') throw new Error('test failure');
-        return { rows: mode ? [{ mode }] : [] };
+        return { rows: [{ mode: mode || null, parcels }] };
       }
       assert.match(sql, /FROM public\.catalog_skus/u);
       return { rows: [{ count: 0 }] };
@@ -2370,6 +2372,9 @@ test('sale eligibility can be empty without invalidating the shell or changing e
   }
   mode = 'auto_align';
   assert.deepEqual(await sale(), { ok: true, value: { products: store.offer.products } });
+  parcels = false;
+  assert.deepEqual(await sale(), { ok: true, value: { products: [{ ...store.offer.products[0], permittedPurchaseModes: ['one_time'] }] } },
+    'a store that cannot prepare a parcel sells no subscription that waits for one');
   mode = 'failed';
   assert.equal((await sale()).ok, false);
   assertConfig(store);

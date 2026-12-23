@@ -376,11 +376,12 @@ describe("release:bump", () => {
       [...readFileSync(page, "utf8").matchAll(/https:\/\/github\.com\/openlup\/openlup\/(?:blob|tree)\/openlup-core-v[0-9A-Za-z.+-]+\/([^\s)>"'`#?]+)/gu)].map((match) => decodeURIComponent(match[1]!).replace(/\/$/u, ""))));
     expect(linked.size).toBeGreaterThan(0);
     // Region inputs: release gates, package sources (configuration keys, command-line help), API
-    // reports (exports, refusal codes), SQL manifests, the platform manifest and the neutrality scanner.
+    // reports (exports, refusal codes), SQL manifests, managed migrations (refusal codes), the platform
+    // manifest and the neutrality scanner.
     const regionInputs = ["core", "outbox", "platform"].flatMap((name) => ["release-gates.json", "src", "api", "sql"].map((part) => `packages/${name}/${part}`))
       .filter((path) => existsSync(resolve(path)));
     const entryPoints = ["core", "outbox", "platform"].flatMap((name) => ["AGENTS.md", "README.md"].map((file) => `packages/${name}/${file}`));
-    const copyPaths = [...new Set(["packages/core/docs/guide", "config/openlup-packages.json", "config/documentation-guide-allowlist.json", "config/environment-variables.json", "packages/core/package.json", "packages/outbox/package.json", "packages/platform/package.json", "packages/ui/smoke/neutrality.ts", ...regionInputs, ...linked, ...entryPoints])];
+    const copyPaths = [...new Set(["packages/core/docs/guide", "config/openlup-packages.json", "config/documentation-guide-allowlist.json", "config/environment-variables.json", "supabase/migrations", "packages/core/package.json", "packages/outbox/package.json", "packages/platform/package.json", "packages/ui/smoke/neutrality.ts", ...regionInputs, ...linked, ...entryPoints])];
     // A recursive parent copy already includes every linked path beneath it.
     for (const path of copyPaths.filter((path) => !copyPaths.some((parent) => path.startsWith(`${parent}/`)))) {
       mkdirSync(dirname(join(root, path)), { recursive: true }); cpSync(resolve(path), join(root, path), { recursive: true });

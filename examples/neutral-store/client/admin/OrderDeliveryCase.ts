@@ -30,7 +30,11 @@ export function OrderDeliveryCase({ detail, locale, disabled, lock, finish }: {
   const t = copy[locale];
   const orderRef = detail.orderId;
   const shipmentRef = parcel?.id ?? detail.fulfillment.fulfillmentOrderId;
-  if (!shipmentRef) return null;
+  const refunded = detail.status === 'refunded';
+  if (!shipmentRef) return refunded || ['paid', 'fulfillment_pending'].includes(detail.status)
+    ? h('section', { 'data-testid': 'oms-delivery-case' }, h('h4', null, t.shipments),
+      h('a', { href: '?orderTools=' + orderRef + '#orders' }, refunded ? pl ? 'Zwolnij odnowienie' : 'Release its renewal'
+        : pl ? 'Przygotuj pierwszą przesyłkę' : 'Prepare the first parcel')) : null;
   const held = detail.activeHoldCount > 0;
   const permissions = detail.actionEligibility;
   const choices: [Action, string, boolean][] = [

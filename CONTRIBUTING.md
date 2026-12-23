@@ -1,6 +1,6 @@
 # Contributing to OpenLup
 
-OpenLup, the open-source AI commerce engine, has a 1.x [stable compatibility contract](packages/core/docs/guide/reference/stability.md#public-api).
+OpenLup, the commerce engine agents build on, has a 1.x [stable compatibility contract](packages/core/docs/guide/reference/stability.md#public-api).
 Contributions preserve that contract and the [support policy](.github/INSTALL_SUPPORT_POLICY.md);
 a source checkout alone is not a supported installation.
 
@@ -374,30 +374,30 @@ is outside those grants, continue independent checks and raise only the gap.
    includes the repository-wide invariant tests and the publication policy
    check, and automatically narrows `hosted tests` to high-signal local tests
    with a `WARN` when transitive fan-out exceeds the local budget (150 files,
-   25 PostgreSQL files, or 10 min estimated wall time). Require exit 0: fix
-   every `FAIL`, and explain each actionable `WARN` (`test removals`, skipped
-   cases) in the task record. A budget-cap `WARN hosted tests` is expected and
-   passing — record the narrowed scope in the task record, confirm every owning
-   real-PostgreSQL witness for money, subscriptions, authorization, durable
-   state, or SQL/migrations ran locally (auto-narrowing does **not** waive
-   mandatory local real-PG witnesses), and defer the remaining transitive files
-   to required hosted 10-shard CI. **Never** expand locally with
-   `--full-affected`, `test:scoped`, bare `npm test`, or `verify-local.mjs` to
-   turn a budget-cap `WARN` into `PASS`. Full local verification is optional.
+   25 PostgreSQL files, or 10 min estimated wall time). Require exit 0 or use
+   the host-limit proof below: fix every other `FAIL`, and explain each actionable
+   `WARN` (`test removals`, skipped cases) in the task record. A budget-cap
+   `WARN hosted tests` is passing: record the narrowed scope, confirm every
+   owning real-PostgreSQL witness for money, subscriptions, authorization,
+   durable state, or SQL/migrations ran locally (auto-narrowing does **not**
+   waive them), and defer the remaining transitive files to required hosted
+   10-shard CI. **Never** expand locally with `--full-affected`, `test:scoped`,
+   bare `npm test`, or `verify-local.mjs` to turn a budget-cap `WARN` into `PASS`.
 
    **Failure remediation, anti-loop and anomaly stop rule.** After a cheap-check
    `FAIL`, fix and re-verify that cheap check first. After a `hosted tests`
    `FAIL`, reproduce and fix **only** the failing file(s) with
    `npm run test:hosted -- <failing-files>` before committing and running one
-   final gate on the new `HEAD`. Never repeat the same heavy command
-   back-to-back on the same commit; after a host, Docker or timeout failure,
-   diagnose and clear the fault before at most one bounded retry, then stop and
-   report a host fault if it recurs. **Hard stop rule:** never raise command,
-   Vitest, or resource-broker timeouts to push through a slow local run — any
-   local preflight exceeding 10–15 minutes is a process anomaly to stop and
-   diagnose, not wait out.
-   Before review, the writer checks that every changed branch has a test, that
-   CI selection covers the changed inputs and that each suite is registered with its runner.
+   final gate on the new `HEAD`. Never repeat a heavy command back-to-back on
+   the same commit. **Host-limit proof:** if preflight fails only on host, Docker
+   or time limits, with no failed assertion, run the mandatory local PostgreSQL
+   witnesses alone on that commit. Once they pass, push, name the timed-out files
+   in the PR and promote it. Only a complete green hosted CI run on that exact head
+   then replaces preflight; request auto-merge after it. **Hard stop rule:** never
+   raise command, Vitest or resource-broker timeouts to push through a slow local
+   run; stop and diagnose any local preflight over 10–15 minutes.
+   Before review, the writer checks that every changed branch has a test, that CI
+   selection covers the changed inputs and that each suite is registered with its runner.
 
    A PR that adds or changes a starter-owned file or its owned-file contract must
    include the packaged starter migration in a Core fragment and matching steps
