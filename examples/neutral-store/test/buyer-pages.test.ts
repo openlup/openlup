@@ -81,7 +81,9 @@ const orderRef = '00000000-0000-4000-8000-0000000000a1', documentRef = '00000000
 const addressId = '00000000-0000-4000-8000-0000000000a3', profileId = '00000000-0000-4000-8000-0000000000a4';
 const subscriptionId = '00000000-0000-4000-8000-0000000000a5', attemptRef = '00000000-0000-4000-8000-0000000000a6';
 const correctionRef = '00000000-0000-4000-8000-0000000000a7';
-const store = Object.values(configurations)[0]!;
+// A store may opt in to the diagnostics. Each test sets them itself.
+const store = structuredClone(Object.values(configurations)[0]!);
+delete store.demoDiagnostics;
 /** A store in the US offers no saved address for a subscription. A generated store changes `store`, so each case sets its own country. */
 const choosing = { ...store, market: { ...store.market, country: 'DE' }, purchase: { ...store.purchase, taxBasis: 'tax_inclusive' } } as typeof store;
 const salesTax = { ...store, market: { ...store.market, country: 'US' } } as typeof store;
@@ -334,7 +336,7 @@ test('demo diagnostics restore the raw answers and the named limits', async t =>
 });
 
 test('demo diagnostics are off unless the store configuration says true, and accept only a boolean', () => {
-  assert.equal(store.demoDiagnostics, undefined);
+  assert.doesNotThrow(() => assertConfig(structuredClone(store)));
   for (const demoDiagnostics of [true, false]) assert.doesNotThrow(() => assertConfig({ ...structuredClone(store), demoDiagnostics }));
   for (const demoDiagnostics of ['true', 1, null])
     assert.throws(() => assertConfig({ ...structuredClone(store), demoDiagnostics } as never), /starter_configuration_invalid/u);
@@ -743,6 +745,34 @@ for (const locale of store.market.locales) {
     formOf(page, copy[locale].submitReview).fire('input');
     assert.deepEqual(details(), []);
     assert.ok(!page.textContent.includes(thanks));
+  });
+
+  test(`${locale}: a reference stays on the page while the buyer edits or sends the form again`, async t => {
+    const pages = { ...await import('../client/pages/destinations.ts'), ...await import('../client/pages/participation.ts') };
+    const changed: Record<string, unknown> = {};
+    install(t, changed);
+    for (const [name, build, operation, first, next, failed] of [
+      ['returns', pages.returnsPage, 'return.request', { returnRequestId: documentRef, status: 'requested', replayed: false }, { returnRequestId: correctionRef, status: 'requested', replayed: false }, 'Outcome unknown|Nie znamy wyniku'],
+      ['partners', pages.partnersPage, 'partners.submit', { caseRef }, { caseRef: 'acquisition-case:00000000-0000-4000-8000-0000000000a2' }, 'starter_transport_unavailable'],
+    ] as const) {
+      const page = show(build(pageContext({ config: store, locale, key: name }))), sent = held();
+      changed[operation] = sent.send;
+      const form = page.all().find(node => node.tagName === 'FORM')!, reference = Object.values(first)[0]!, later = Object.values(next)[0]!;
+      for (const item of form.all()) if (['orderRef', 'orderItemId'].includes(item.getAttribute('name') ?? '')) item.value = orderRef;
+      for (const item of form.all()) if (item.getAttribute('name') === 'reasonCode') item.value = store.returns.reasons[0]!.code;
+      for (const item of form.all()) if (item.getAttribute('name') === 'quantity') item.value = '1';
+      const send = async (end: (call: typeof sent.calls[number]) => void) => { form.fire('submit'); await settle(); end(sent.calls.at(-1)!); await settle(); };
+      await send(call => call.answer(first));
+      assert.ok(page.textContent.includes(reference), `${name}: ${page.textContent}`);
+      form.fire('input');
+      assert.ok(page.textContent.includes(reference), `${name}: an edit`);
+      await send(call => call.answer(first));
+      assert.equal(page.textContent.split(reference).length, 2, `${name}: a repeated answer is shown once`);
+      await send(call => call.lose());
+      assert.ok(page.textContent.includes(reference) && new RegExp(failed, 'u').test(page.textContent), `${name}: ${page.textContent}`);
+      await send(call => call.answer(next));
+      assert.ok(page.textContent.includes(reference) && page.textContent.includes(later) && !new RegExp(failed, 'u').test(page.textContent), `${name}: ${page.textContent}`);
+    }
   });
 
   test(`${locale}: a download is confirmed only when it starts`, async t => {
@@ -1159,6 +1189,8 @@ for (const locale of store.market.locales) {
       const page = await open(purchase, reply);
       assert.ok(page.textContent.includes(copied), `${name}: ${page.textContent}`);
       assert.ok(values(page).includes(shown), `${name}: ${page.textContent}`);
+      assert.ok(!page.textContent.includes('amountMinor'), `${name}: ${page.textContent}`);
+      if (name === 'paid') assert.match(page.textContent, /123[.,]45/u);
     }
     // The answer of a payment action stays under its form until the next status read.
     const page = await open({ orderRef }, { 'checkout.payment': idle, 'payment.simulate': { orderRef, status: 'paid', total } });

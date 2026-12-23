@@ -52,6 +52,8 @@ interface ActionFormBase {
   resultMessage?: (value: unknown) => CopyKey | undefined;
   /** The buyer's success message when `resultMessage` gives none. */
   success?: BuyerText;
+  /** A success gives a reference that the buyer needs later, so only a new action removes it. */
+  keep?: true;
   /** A live region outside the form for a success, when that redraws the form. The next edit or send empties it. */
   receipt?: HTMLElement;
   /** A `storefrontAnchor.action` value, rendered as `data-openlup-action` on the submit button. */
@@ -136,6 +138,7 @@ export async function oneAtATime<T>(at: HTMLFieldSetElement | HTMLButtonElement,
 export function actionForm(context: PageContext, options: ActionFormOptions): HTMLElement {
   const form = el('form', { class: 'action-form' });
   const output = el('div', { class: 'action-result', role: 'status', 'aria-live': 'polite' });
+  const kept: HTMLElement[] = [], show = (...nodes: Parameters<typeof output.replaceChildren>) => output.replaceChildren(...kept, ...nodes);
   // An operator can edit a form while its request runs, and then the late answer is not shown.
   const operator = !isBuyerPage(context), own = lockGroup();
   const controls: Array<{ spec: FieldSpec; control: ReturnType<typeof field>['control'] }> = [];
@@ -160,7 +163,7 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
     ++generation;
     commandKey = undefined;
     priorInput = null;
-    uncertain = undefined;
+    uncertain = undefined; kept.length = 0;
     for (const answer of [output, options.receipt]) answer?.replaceChildren();
   }, 'secondary');
   append(own, send ? null : el('p', { class: 'muted small' }, context.t('idempotency')),
@@ -182,7 +185,7 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
     };
     const showLocalRefusal = (code: string) => {
       if (!current()) return;
-      output.replaceChildren(refusal(context, code));
+      show(refusal(context, code));
       focusFailure();
     };
     // This check starts no request, so it does not turn the controls off.
@@ -218,7 +221,7 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
       }
       if (!current() || options.continuationKey?.() !== keyBefore) return;
       form.setAttribute('aria-busy', 'true');
-      output.replaceChildren(el('p', {}, context.t('loading')));
+      show(el('p', {}, context.t('loading')));
       try {
         let result: ActionResult | null;
         if (send) result = await send({ reviewed: JSON.stringify(reviewed), body: values });
@@ -231,7 +234,7 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
           result = await act(options.operation, values, key);
         }
         if (result === null) {
-          if (current()) output.replaceChildren(...[options.answerView?.(null) ?? []].flat());
+          if (current()) show(...[options.answerView?.(null) ?? []].flat());
           return;
         }
         const key = options.continuationKey?.();
@@ -241,15 +244,17 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
         if (!result.ok && !uncertain) options.onRefusal?.(result.code);
         if (!current()) return;
         const custom = options.answerView?.(result);
-        if (custom === null) { output.replaceChildren(); return; }
+        if (custom === null) { show(); return; }
         const limit = options.operation === undefined ? undefined : operationLimits[options.operation];
         const shown = custom ?? (result.ok
           ? successView(context, options, result.value)
           : refusal(context, result.code, limit?.code === result.code ? limit.explanation[context.locale] : undefined));
-        output.replaceChildren();
-        append(result.ok && options.receipt || output, shown, result.ok ? null : issuesView(context, result.issues));
+        const keep = options.keep && result.ok && !custom;
+        if (keep && !kept.some(item => item.textContent === shown.textContent)) kept.push(shown);
+        show();
+        if (!keep) append(result.ok && options.receipt || output, shown, result.ok ? null : issuesView(context, result.issues));
         // The answer belongs to the sent values, so the next edit removes it.
-        if (result.ok && !custom && !operator) form.addEventListener('input', () => shown.remove(), { once: true });
+        if (result.ok && !custom && !operator && !keep) form.addEventListener('input', () => shown.remove(), { once: true });
         if (result.ok) {
           for (const { spec, control } of controls) if (spec.type === 'password') control.value = '';
           const redrawn = options.onSuccess?.(result.value);

@@ -24,7 +24,7 @@ export function returnForm(context: PageContext, position?: { orderRef: string; 
   const references: FieldSpec[] = position ? [] : [
     { name: 'orderRef', label: 'orderRef' }, { name: 'orderItemId', label: 'orderItemRef' },
   ];
-  const form = actionForm(context, { submit: 'requestReturn', success: 'returnSent',
+  const form = actionForm(context, { submit: 'requestReturn', success: 'returnSent', keep: true,
     fields: [...references, { name: 'reasonCode', label: 'reasonCode', type: 'select', options: context.config.returns.reasons.map(choice =>
       ({ value: choice.code, text: choice.label[context.locale] })) },
     { name: 'quantity', label: 'quantity', type: 'number', min: 1, ...(position ? { max: position.quantity, value: '1' } : {}) },
