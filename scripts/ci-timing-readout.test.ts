@@ -196,6 +196,17 @@ describe("ci-timing-readout", () => {
     expect(formatTimingReadoutMarkdown(result)).toContain("cancelled runs:** 1.00");
   });
 
+  it("counts a shard timeout before an aggregate failure and requires its completion time", () => {
+    const run = { event: "merge_group", createdAt: "2099-01-01T10:00:00Z", conclusion: "failure" };
+    const shard = { name: "test-full-shard (1/10)", conclusion: "timed_out" };
+    const aggregate = { name: "test", conclusion: "failure", completedAt: "2099-01-01T10:11:00Z" };
+    const result = computeTimingReadout([
+      { ...run, jobs: [aggregate, { ...shard, completedAt: "2099-01-01T10:10:00Z" }] },
+      { ...run, jobs: [aggregate, shard] },
+    ]);
+    expect(result.samples.map(sample => sample.firstFailureMs)).toEqual([600000, null]);
+  });
+
   it("parses CLI arguments and executes offline from --input and stdin", () => {
     expect(parseTimingReadoutArgs(["--runs", "10", "--event", "merge_group", "--json", "--offline"])).toEqual({
       runs: 10,

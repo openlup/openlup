@@ -589,7 +589,8 @@ maintainer actions.
 For a read-only Published Tree CI sample, run
 `node scripts/ci-timing-readout.mjs --event pull_request --runs 20 --json`.
 Each sample identifies the run, head and attempt when available. Times start at
-run creation. First failure covers visible failed jobs. Required success covers
+run creation. First failure covers visible jobs that failed or timed out.
+Required success covers
 successful runs with exactly one successful result per required job, including
 native review on PRs and merge groups. Missing or ambiguous elapsed times are
 null. Count missing durations separately. Cancelled run minutes include completed

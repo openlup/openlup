@@ -48,7 +48,7 @@ function runSample(run, jobs) {
     const ms = Date.parse(job?.completedAt ?? "") - start;
     return ms >= 0 ? ms : null;
   };
-  const failed = jobs.filter((job) => job?.conclusion === "failure").map(elapsed);
+  const failed = jobs.filter((job) => ["failure", "timed_out"].includes(job?.conclusion)).map(elapsed);
   const event = run?.event;
   const required = event === "push" ? REQUIRED_CONTEXTS : [...REQUIRED_CONTEXTS, "native-review"];
   const ends = required.map((name) => {

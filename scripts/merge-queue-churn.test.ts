@@ -39,6 +39,19 @@ describe('merge queue churn', () => {
     expect(report.timeline.removals).not.toHaveProperty('conflict');
   });
 
+  it('distinguishes the ninth and tenth ranked queue latencies at p90 and p95', () => {
+    const events = Array.from({ length: 10 }, (_, index) => ({
+      id: `entry-${index}`, pr: index + 1, kind: 'added', createdAt: time(index + 1),
+    }));
+    const head = 'a'.repeat(40);
+    const entries = events.map(({ id, pr }) => ({
+      eventId: id, pr, head, intent: { id: `command-${pr}`, kind: 'request', head, authorizedAt: time(0) },
+    }));
+    const report = buildQueueChurnReport({ since, until, coverage, events, attempts: [],
+      attestations: { ...attestation, entries } });
+    expect(report.latency.unknown.intentToEntry).toMatchObject({ samples: 10, p90Seconds: 9, p95Seconds: 10 });
+  });
+
   it('charges successful siblings to the failed attempt and identifies the underlying shard', () => {
     const job = (id: string, name: string, conclusion: string, startedAt: string, completedAt: string) =>
       ({ id, name, conclusion, startedAt, completedAt });
