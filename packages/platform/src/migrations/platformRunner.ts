@@ -87,6 +87,14 @@ async function canonicalCatalogProjectionPayload(client: PoolClient): Promise<st
   return selectedCatalogProjectionPayload(await readSelectedCatalogProjection(client));
 }
 
+/** Refuse an unsupported server before the first migration; an existing ledger keeps its behaviour. */
+async function assertNewInstallationVersion(client: PoolClient, applied: readonly unknown[]): Promise<void> {
+  if (applied.length > 0) return;
+  const { rows } = await client.query<{ server_version: string }>("SHOW server_version");
+  const version = rows[0]?.server_version ?? "unknown";
+  if (Number.parseInt(version, 10) !== 16) throw new Error(`PostgreSQL 16 is supported for a new platform schema; this server runs ${version}. Nothing was installed.`);
+}
+
 export function createPlatformPostgresMigrationRunner(
   env: PostgresMigrationRunnerEnv,
   options: PlatformPostgresMigrationRunnerOptions,
@@ -115,6 +123,9 @@ function configuredPlatformMigrationRunner(env: PostgresMigrationRunnerEnv, opti
   if (installation.generation === "qualified-v2") assertQualifiedPostgresSelection(installation);
   if (installation.generation === "qualified-admin") assertQualifiedAdminPostgresSelection(installation);
   const source = platformMigrationSource(installation, options.catalog);
+  // The pinned inventory is a PostgreSQL 16 schema. The qualified profiles already refuse other
+  // versions here; without this, a new legacy installation learns it only after every migration.
+  if (installation.generation === "legacy" && !options.catalogProjectionPayload) source.assertSession = assertNewInstallationVersion;
   return createBoundPostgresMigrationRunner(env, {
     lockName: MIGRATION_LOCK_NAME,
     source,
