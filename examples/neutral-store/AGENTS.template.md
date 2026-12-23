@@ -78,6 +78,9 @@ To create the owner's store from a description, write one brief and run
 example. When the command refuses the brief, correct what each finding
 names and run it again. Ask the owner for missing facts, such as prices. Do not
 invent health claims.
+The command writes `owned/brief.ts`, so change the brief instead of that file.
+In the full layout `owned/brief-store.ts` turns it into the configuration, in the
+skeleton `owned/store.config.ts` does.
 
 Read `mode` in `owned/store.config.ts` first. It sets the limits below. It gives
 no permission of its own: deploying still needs the owner's request.

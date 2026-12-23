@@ -1,6 +1,6 @@
 # Start a store from a brief
 
-Requires starter 1.18.0 or later; check `.starter-origin.json`.
+No 1.17 starter has this command. It needs a later minor version; check `.starter-origin.json`.
 
 One JSON file can describe a new store: its brand, products, prices, delivery
 intervals and mode. One command checks the file and starts the store on its own
@@ -75,9 +75,10 @@ The last line gives the address of the store. Add `--json` for a report on stdou
 
 ## Keep the generated files
 
-The command writes `owned/brief.ts` and the images in `public/media/`. The first
-start also points `owned/storefront-proof.json` at the new store. Commit them.
-Change the brief and repeat the command instead of editing `owned/brief.ts`.
-`owned/brief-store.ts` turns the brief into the configuration. Edit it for a
-setting that the brief does not have. Before you use the store with customers,
+The command writes its copy of the brief to `owned/` and the images to
+`public/media/`. The first start also points the browser proof at the new store.
+Commit these changes. Change the brief and repeat the command instead of editing
+the copy. Another file in `owned/` turns the copy into the configuration. Edit it
+for a setting that the brief does not have. The `AGENTS.md` of the full starter
+names both files. Before you use the store with customers,
 replace the test texts and terms in `owned/copy.ts`.

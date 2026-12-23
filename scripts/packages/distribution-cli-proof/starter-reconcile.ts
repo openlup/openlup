@@ -56,7 +56,7 @@ export const starterOptionalOwnedFiles: ReadonlySet<string> = new Set([
   "owned/operation-types.ts",
 ]);
 
-/** `owned/store.config.ts` imports the first two, so they move with it. */
+/** The new `owned/store.config.ts`, `owned/market.config.ts` and `owned/copy.ts` import these files, so they move with them. */
 export const starterBriefFiles = ["owned/brief.ts", "owned/brief-store.ts", "public/media/product.svg"];
 
 export const starterSettingsHost = "owned/settings-host.ts";
@@ -248,6 +248,12 @@ const legacyStarterPhysical = /\{ netWeightG: (\d+), unitGtin: '([0-9]+)', issue
 const settingsHeading = "\n## Change a business setting\n";
 export const starterAgentGuide = "AGENTS.md";
 
+/** Adds the brief files that a store does not have yet. */
+export function addStarterBriefFiles(app: string, target: string): void {
+  for (const file of starterBriefFiles)
+    if (existsSync(join(target, file)) && !existsSync(join(app, file))) writeFileSync(join(app, file), readFileSync(join(target, file)));
+}
+
 export function migrateStarterPhysical(app: string, target: string, pristine: boolean): Buffer {
   const path = join(app, starterStoreConfig);
   const previous = readFileSync(path, "utf8");
@@ -255,7 +261,7 @@ export function migrateStarterPhysical(app: string, target: string, pristine: bo
     (_, grams, gtin, issuer) => `{ netContent: { dimension: 'mass', unit: 'openlup:g', unscaled: '${grams}', scale: 0 }, primaryUnitIdentifier: { scheme: 'gs1:gtin', issuer: '${issuer}', value: '${gtin}' } }`);
   assert(next !== previous && !/\bnetWeightG:/u.test(next), "starter_physical_upgrade_manual_reconciliation_required");
   const bytes = Buffer.from(next);
-  if (pristine) for (const file of starterBriefFiles) if (existsSync(join(target, file))) writeFileSync(join(app, file), readFileSync(join(target, file)));
+  if (pristine) addStarterBriefFiles(app, target);
   writeFileSync(path, bytes);
   return bytes;
 }
