@@ -314,7 +314,10 @@ describe("a verified webhook that ends in the generic 503", () => {
     let checks = 0, reads = 0;
     const once = new Proxy(new Error("tax_transaction_not_found"), { getPrototypeOf(target) { if (checks++) throw new Error("second check"); return Reflect.getPrototypeOf(target); } });
     const late = Object.defineProperty(new Error(), "message", { get: () => reads++ ? "tax_transaction_not_found" : undefined });
-    for (const [error, reason] of [[once, "tax_transaction_not_found"], [late, "unclassified"]] as const) {
+    let loops = 0;
+    const loop = Object.defineProperty(new Error(), "message", { get: () => loops++ ? "tax_transaction_not_found" : undefined });
+    loop.cause = loop;
+    for (const [error, reason] of [[once, "tax_transaction_not_found"], [late, "unclassified"], [loop, "unclassified"]] as const) {
       const f = applyFails(error);
       expect(await f.receive()).toEqual(FAILED);
       expect(f.recorded.mock.calls).toEqual([[failureEvent({ reason })]]);
