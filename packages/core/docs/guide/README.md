@@ -7,6 +7,19 @@ themselves. Protocol adapters for buying agents are planned, not shipped; see th
 sell physical products. This guide explains how to install,
 compose, extend, operate and upgrade the `@openlup/*` packages.
 
+## Build a new store
+
+Do not assemble the store from the packages. This command creates a working
+store with shop, guest checkout, subscriptions, customer panel and operator
+panel:
+
+```sh
+npx @openlup/platform create my-store
+```
+
+Then [customize the starter store](how-to/build/customize-the-starter.md). The
+pages on composing single services are for an application that already exists.
+
 **Status: stable 1.x.** Read the [API stability policy](reference/stability.md#public-api),
 [generated subpath classifications](reference/maturity.md) and
 [installation support boundary](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/.github/INSTALL_SUPPORT_POLICY.md).
