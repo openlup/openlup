@@ -9,8 +9,10 @@ subscription, without signing in.
 
 ## Write the brief
 
-[Prepare the application](../how-to/build/customize-the-starter.md#prepare-the-application) in a new directory first and
-run `npm ci`. Then write `brief.json` in that directory:
+Create the store first with `npx @openlup/platform create northleaf`. It also
+installs the packages.
+[Prepare the application](../how-to/build/customize-the-starter.md#prepare-the-application)
+lists what it needs. Then write `brief.json` in the new directory:
 
 ```json
 {
