@@ -453,8 +453,10 @@ test('local V2 quotes preserve extras and intervals without promising a payment 
 });
 
 test('a refused configuration names the rejected field and keeps its code', () => {
+  // The rules hold for every store, so this uses whichever configuration the owner has.
+  const store = Object.values(configurations)[0]!;
   const changed = (...edits: [path: string, value: unknown][]) => {
-    const config = structuredClone(configurations.supplements!);
+    const config = structuredClone(store);
     for (const [path, value] of edits) {
       const keys = path.split('.'), last = keys.pop()!;
       const target = keys.reduce((node, key) => Reflect.get(node, key) as object, config as object);
@@ -462,7 +464,7 @@ test('a refused configuration names the rejected field and keeps its code', () =
     }
     return config;
   };
-  const { products } = configurations.supplements!.offer;
+  const { products } = store.offer;
   const cases: [code: string, path: string, ...edits: [path: string, value: unknown][]][] = [
     ['starter_configuration_invalid', 'policyAuthority', ['policyAuthority', 'file']],
     ['starter_configuration_invalid', 'id', ['id', 'Bad Id']],
@@ -490,7 +492,7 @@ test('a refused configuration names the rejected field and keeps its code', () =
     ['starter_units_above_representation', 'offer.maxUnits', ['offer.maxUnits', 101], ['offer.shippingMinor', 2147483648]],
     ['starter_purchase_configuration_invalid', 'purchase.tax.vatRateBps', ['purchase.tax.vatRateBps', 10001]],
     ['starter_purchase_configuration_invalid', 'purchase.inputLimits.text', ['purchase.inputLimits.text', 201]],
-    ['starter_purchase_configuration_invalid', 'purchase.stock.staleAfter', ['purchase.stock.staleAfter', configurations.supplements!.purchase.stock.collectedAt]],
+    ['starter_purchase_configuration_invalid', 'purchase.stock.staleAfter', ['purchase.stock.staleAfter', store.purchase.stock.collectedAt]],
     ['starter_purchase_configuration_invalid', 'purchase.stock.quantities', ['purchase.stock.quantities.OTHER', 1]],
     ['starter_catalog_empty', 'offer.products', ['offer.products', []]],
     ['starter_product_invalid', 'offer.products[1].media', ['offer.products.1.media', 'x.svg']],
@@ -516,7 +518,7 @@ test('a refused configuration names the rejected field and keeps its code', () =
     return undefined;
   };
   // Each message quotes its rule. A value that follows the rule, and any rule that links it to another field, is accepted.
-  const { offer, purchase } = configurations.supplements!;
+  const { offer, purchase } = store;
   for (const [path, value, rule, accepted] of [
     ['offer.minUnits', 101, 'must be a whole number from 1 to 100.', 12],
     ['offer.minUnits', -1, 'must be a whole number from 1 to 100.', 12],
@@ -532,14 +534,14 @@ test('a refused configuration names the rejected field and keeps its code', () =
     ['purchase.stock.staleAfter', 'soon', 'must be a date that Node.js can read, with or without a time, such as 2030-01-31T12:00:00.000Z.', purchase.stock.staleAfter],
     ['purchase.stock.staleAfter', purchase.stock.collectedAt, 'must be later than purchase.stock.collectedAt.', purchase.stock.staleAfter],
     ['market.timezone', 'CET', 'must be UTC or an IANA time zone name with a slash that Node.js knows, such as America/New_York. Each part must start with a capital letter, a part of four or more capital letters only is refused, and so is a name that differs only in letter case from the name that Node.js returns for it.', 'UTC'],
-    ['market.locales', [], 'must be a list with at least one language, each named once.', ['en']],
-    ['market.locales', Array(1), 'must have only the languages en and pl.', ['en']],
-    ['market.defaultLocale', 'de', `must be one of the values in market.locales: ${configurations.supplements!.market.locales.join(' or ')}.`, 'en'],
+    ['market.locales', [], 'must be a list with at least one language, each named once.', [store.market.defaultLocale]],
+    ['market.locales', Array(1), 'must have only the languages en and pl.', [store.market.defaultLocale]],
+    ['market.defaultLocale', 'de', `must be one of the values in market.locales: ${store.market.locales.join(' or ')}.`, store.market.defaultLocale],
   ] as const) {
     assert.equal(refusal([path, value])?.guidance?.fix, `${path} ${rule}`);
     assert.doesNotThrow(() => assertConfig(changed([path, accepted])), path);
   }
-  assert.ok(refusal(['purchase.stock.quantities', { ...configurations.supplements!.purchase.stock.quantities, 'A\nB': 1 }])?.guidance?.fix === 'purchase.stock.quantities must be an object with only the SKUs from offer.products as its keys. "A\\nB" is not one of them.');
+  assert.ok(refusal(['purchase.stock.quantities', { ...store.purchase.stock.quantities, 'A\nB': 1 }])?.guidance?.fix === 'purchase.stock.quantities must be an object with only the SKUs from offer.products as its keys. "A\\nB" is not one of them.');
   // Two broken rules are named one after the other.
   assert.equal(refusal(['offer.shippingMinor', 0], ['offer.minUnits', 0])?.guidance?.path, 'offer.minUnits');
   for (const edit of [['offer.subscriptionDiscountBps', 10000], ['offer.subscriptionRoundingQuantumMinor', 2147483648],
@@ -558,8 +560,8 @@ test('a refused configuration names the rejected field and keeps its code', () =
     assert.equal(refusal(bundle({ pricing: 'fixed', groups: [{ quantity: 1, skus: [sku] }, group] }))?.guidance?.path, `${groups}.${field}`);
   }
   assert.equal(refusal(bundle([{ sku, quantity: 0 }]))?.guidance?.fix, `offer.bundleOffers[0].contents[0].quantity must be a whole number from 1 to ${Number.MAX_SAFE_INTEGER}.`);
-  assert.equal(refusal(bundle({ pricing: 'fixed', groups: [{ quantity: 1, skus: [sku, products[1]!.sku, sku] }] }))?.guidance?.path,
-    'offer.bundleOffers[0].contents.groups[0].skus[2]');
+  assert.equal(refusal(bundle({ pricing: 'fixed', groups: [{ quantity: 1, skus: [sku, sku] }] }))?.guidance?.path,
+    'offer.bundleOffers[0].contents.groups[0].skus[1]');
   // An empty slot was accepted before and stays accepted.
   assert.doesNotThrow(() => assertConfig(changed(bundle(Object.assign(Array(2), { 1: { sku, quantity: 1 } })))));
   assert.doesNotThrow(() => assertConfig(changed(bundle({ pricing: 'fixed', groups: Object.assign(Array(2), { 1: { quantity: 1, skus: [sku] } }) }))));
@@ -571,7 +573,7 @@ test('a refused configuration names the rejected field and keeps its code', () =
   // An indexed entry that enumeration skips is still checked.
   assert.equal(refusal(bundle({ pricing: 'fixed', groups: [{ quantity: 1, skus: Object.defineProperty([sku], 1, { value: 'NO\u2028' }) }] }))?.guidance?.fix,
     'offer.bundleOffers[0].contents.groups[0].skus[1] must be a SKU from offer.products. "NO\\u{2028}" is not one of them.');
-  assert.equal(refusal(bundle({ pricing: 'fixed', groups: Object.defineProperty([{ quantity: 1, skus: [sku] }], 1, { value: { quantity: 0, skus: [products[1]!.sku] } }) }))?.guidance?.path,
+  assert.equal(refusal(bundle({ pricing: 'fixed', groups: Object.defineProperty([{ quantity: 1, skus: [sku] }], 1, { value: { quantity: 0, skus: [sku] } }) }))?.guidance?.path,
     'offer.bundleOffers[0].contents.groups[1].quantity');
   for (const versions of [['version', 'BAD VERSION'], ['version', 'version']]) {
     assert.equal(refusal(bundle({ pricing: 'fixed', groups: [{ quantity: 1, skus: [sku] }] }, versions), ...native.slice(1))?.guidance?.path,
