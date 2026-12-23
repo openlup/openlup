@@ -178,8 +178,8 @@ names an account saves nothing when the store does not know its own, so declare
 the reference, ingests the event and applies it in one transaction, so a fault leaves no
 reference: the answer is 503, and the provider must send the event again. A success
 needs its captured amount and a provider time. An event that was recorded with a null link stays
-without effect when it arrives again. A failure without a saved reference has
-no effect: it gets 200, and the renewal waits.
+without effect when it arrives again. A failure without a saved reference
+keeps its earlier answer and has no effect: the renewal waits.
 
 This needs `ingestPaymentEvent` on the control that the rail's `controlFor(executor)`
 returns. `createPostgresProviderPaymentRail` supplies it. A rail that you write without

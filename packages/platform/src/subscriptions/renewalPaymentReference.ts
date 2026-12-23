@@ -37,10 +37,13 @@ export async function readRenewalPayment(db: SubscriptionQueryExecutor, intentId
     accountRef: text(record(request.paymentScope).accountRef) };
 }
 
+/** The longest reference that `commerce_acknowledge_subscription_renewal_attempt` saves, in characters. */
+export const RENEWAL_REFERENCE_MAX = 240;
+
 /** True when the reference is saved on this renewal already, or can be saved on it. With several attempts nothing says
  * which of them the payment belongs to. */
 export function acceptsRenewalReference(row: RenewalPaymentRow, provider: string, reference: string): boolean {
-  return row.state === "attempt_prepared" && row.attempts === 1 && !row.retried && row.attemptId !== null && row.provider === provider
+  return reference.trim() !== "" && [...reference].length <= RENEWAL_REFERENCE_MAX && row.state === "attempt_prepared" && row.attempts === 1 && !row.retried && row.attemptId !== null && row.provider === provider
     && (row.attemptRef ? row.attemptRef === reference : row.attemptStatus === "created" && row.intentStatus === "created")
     && (!row.operationRef || row.operationRef === reference);
 }

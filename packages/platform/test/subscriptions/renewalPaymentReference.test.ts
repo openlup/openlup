@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptsRenewalReference, type RenewalPaymentRow } from "../../src/subscriptions/renewalPaymentReference.js";
+import { acceptsRenewalReference, RENEWAL_REFERENCE_MAX, type RenewalPaymentRow } from "../../src/subscriptions/renewalPaymentReference.js";
 
 const row: RenewalPaymentRow = { operationId: "operation", fingerprint: "fingerprint", state: "attempt_prepared",
   operationRef: null, retried: false, attempts: 1, intentId: "intent", intentStatus: "created",
@@ -27,5 +27,9 @@ describe("acceptsRenewalReference", () => {
     [{ operationRef: "pi_2" }, false],
   ] as const)("%j gives %s", (change, accepted) => {
     expect(acceptsRenewalReference({ ...row, ...change }, "gateway", "pi_1")).toBe(accepted);
+  });
+  it("counts the length of a reference in characters, as the database does", () => {
+    const longest = "😀".repeat(RENEWAL_REFERENCE_MAX);
+    expect([longest, longest + "x", " "].map(reference => acceptsRenewalReference(row, "gateway", reference))).toEqual([true, false, false]);
   });
 });

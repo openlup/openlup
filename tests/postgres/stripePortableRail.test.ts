@@ -757,12 +757,12 @@ describe("reviewed native execution boundaries", () => {
   let local: ReturnType<typeof createPostgresProviderPaymentRail>, selected: ReturnType<typeof compose>;
   let primary: string;
   const namedRefusals: string[] = [];
-  function compose(paymentRail = local, withTransaction = transaction) {
+  function compose(paymentRail = local, withTransaction = transaction, executor: Pick<typeof env.runtime, "query"> = env.runtime) {
     const dialect = { ...codec, decode: (wire: Record<string, unknown>) => ({ ...wire, cycle: f.snapshot.cycle,
       pricingSnapshot: { pricingMode: "gross_fixed" }, settlementChannelKey: rail.provider }) as unknown as ReturnType<typeof codec.decode>,
       readback: (wire: Record<string, unknown>) => ({ ...wire,
         cycleSnapshot: { pricingSnapshot: { totalAmountMinor: 200, currency: "XXX" } } }) as unknown as ReturnType<typeof codec.readback> };
-    return createPostgresProviderRenewalBinding({ enabled: true, channelKey: rail.provider, executor: env.runtime,
+    return createPostgresProviderRenewalBinding({ enabled: true, channelKey: rail.provider, executor,
       withTransaction, paymentRail, codec: dialect, truth, now: () => time,
       settlement: db => createPostgresRenewalSettlementPort(db, dialect, transaction), search: async () => [] });
   }
@@ -1252,9 +1252,24 @@ describe("reviewed native execution boundaries", () => {
     it("keeps the earlier behaviour in a host whose rail has no transaction port", async () => {
       await leaseEnds();
       const before = await state();
-      selected = compose({ ...local, controlFor: executor => ({ ...local.controlFor(executor), ingestPaymentEvent: undefined }) });
+      // The database role of such a host may not run a function that only a late event needs.
+      const role = { query: (sql: string, values?: unknown[]) => sql.includes("commerce_checkout_payment_guidance_snapshot")
+        ? Promise.reject(Object.assign(new Error("permission denied for function"), { code: "42501" })) : env.runtime.query(sql, values) };
+      selected = compose({ ...local, controlFor: executor => ({ ...local.controlFor(executor), ingestPaymentEvent: undefined }) }, transaction, role as typeof env.runtime);
       expect(await local.ingress.receive(event)).toMatchObject({ status: 200, data: { skipped: "result_attempt_mismatch" } });
       expect(await state()).toEqual(before);
+    });
+    it("turns away a reference that the database never saves, at the same length as the database", async () => {
+      await leaseEnds();
+      // Both sides of the limit run here against the database function and against the event, so the two cannot drift apart.
+      const before = await state(), longest = `pi_${"x".repeat(237)}`;
+      const acknowledge = (reference: string) => env.owner.query("SELECT public.commerce_acknowledge_subscription_renewal_attempt($1,$2,$3)", [f.operation, f.fingerprint, reference]);
+      await expect(acknowledge(longest + "x")).rejects.toThrow("commerce_renewal_attempt_ack_invalid_input");
+      const success = (id: string) => signed("payment_intent.succeeded", { id, amount: 200, amount_received: 200, currency: "xxx", metadata: { paymentIntentId: prepared.settlementIntentId } });
+      for (let repeat = 0; repeat < 2; repeat += 1) expect(await local.ingress.receive(success(longest + "x"))).toMatchObject({ status: 200, data: { skipped: "result_attempt_mismatch" } });
+      expect(await state()).toEqual(before);
+      expect(await local.ingress.receive(success(longest))).toMatchObject({ status: 200 });
+      expect((await state())[0]).toMatchObject({ status: "settled" }); expect(await references()).toEqual({ operation: longest, attempts: [longest] });
     });
     it("does not choose between several attempts", async () => {
       await leaseEnds();

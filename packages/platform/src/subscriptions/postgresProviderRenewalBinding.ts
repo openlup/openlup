@@ -475,6 +475,8 @@ export function createPostgresProviderRenewalBinding(input: {
         && event.amountMinor === row.amountMinor && event.currency === row.currency
         && !(event.paymentAttemptId && UUID.test(event.paymentAttemptId) && event.paymentAttemptId.toLowerCase() !== row.attemptId) ? row : null;
     };
+    // A rail without this member keeps its earlier behaviour, so nothing new is read for it.
+    if (!payments.controlFor(db).ingestPaymentEvent) return null;
     if (!late(await readRenewalPayment(db, intent))) return null;
     try {
       return await input.withTransaction(async tx => {
