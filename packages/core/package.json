@@ -1,6 +1,6 @@
 {
   "name": "@openlup/core",
-  "version": "1.17.0",
+  "version": "1.17.1",
   "description": "Contracts and pure TypeScript engines of the OpenLup AI commerce engine: subscriptions, renewals, dunning schedules, bundles, pricing and fulfilment, plus the offline guide and agent context tool.",
   "keywords": [
     "openlup",

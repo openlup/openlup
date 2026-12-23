@@ -1,6 +1,6 @@
 {
   "name": "@openlup/platform",
-  "version": "1.17.0",
+  "version": "1.17.1",
   "private": false,
   "description": "Node.js and PostgreSQL runtime of the OpenLup AI commerce engine: checkout, subscriptions, renewals, dunning, payments, fulfilment, invoicing, catalogue, tax and migrations.",
   "keywords": [
@@ -67,7 +67,7 @@
     "api:update": "npm run build && node --experimental-strip-types ../core/scripts/api-contract.ts --package . --update"
   },
   "peerDependencies": {
-    "@openlup/core": "1.17.0",
+    "@openlup/core": "1.17.1",
     "pg": "^8.22.0",
     "@aws-sdk/client-s3": "^3.1144.0",
     "@aws-sdk/s3-request-presigner": "^3.1144.0",
@@ -600,6 +600,10 @@
     },
     "1.17.0": {
       "snapshot": "8d64571447c403f2aee842f025b2053c645c497a4bf028c5c9630037d35151c9",
+      "rules": "4008a7af3cbb67ea4aed5a6e03904e03144a4480e279cfb52becf9de1c929a1a"
+    },
+    "1.17.1": {
+      "snapshot": "a8dff5957e9d1b4c426a43a53e053ec7aff42b4eb6c9bac3b13a795f6fe4b2a1",
       "rules": "4008a7af3cbb67ea4aed5a6e03904e03144a4480e279cfb52becf9de1c929a1a"
     },
     "1.2.0": {
