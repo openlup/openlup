@@ -604,6 +604,20 @@ for (const locale of store.market.locales) {
     formOf(page, copy[locale].submitReview).fire('submit');
     await settle();
     assert.ok(details().includes('About second'));
+    // A refusal stays while the buyer corrects the form.
+    formOf(page, copy[locale].submitReview).fire('input');
+    assert.ok(page.textContent.includes('starter_example_refused'));
+    // A sent review also belongs to its grant, and so does its message.
+    delete changed['review.submit'];
+    formOf(page, copy[locale].submitReview).fire('submit');
+    await settle();
+    const thanks = pl ? 'Dziękujemy za opinię.' : 'Thank you for your review.';
+    assert.ok(details().length && page.textContent.includes(thanks), page.textContent);
+    grant.value = 'third';
+    grant.fire('input');
+    formOf(page, copy[locale].submitReview).fire('input');
+    assert.deepEqual(details(), []);
+    assert.ok(!page.textContent.includes(thanks));
   });
 
   test(`${locale}: an invoice lookup leaves nothing of the earlier order`, async t => {

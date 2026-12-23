@@ -74,8 +74,7 @@ export function reviewPage(context: PageContext): HTMLElement {
     el('p', {}, context.t('reviewBody')),
     lockGroup(saved, actionForm(context, {
       operation: 'review.submit', submit: 'submitReview', success: 'reviewSent',
-      // The form shows the new review. What was read before it is older.
-      onSuccess: clear,
+      onSuccess: clear, // The form shows the new review. What was read before it is older.
       fields: [
         { name: 'grant', label: 'reviewGrant', value: reference.grant, maxLength: 1024, onEdit: value => { reference.grant = value; clear(); } },
         { name: 'rating', label: 'rating', type: 'number', min: 1, max: 5, value: '5' },

@@ -248,6 +248,8 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
         const issues = result.ok ? null : issuesView(context, result.issues);
         output.replaceChildren();
         (result.ok && options.receipt || output).replaceChildren(shown, ...(issues ? [issues] : []));
+        // The answer belongs to the sent values, so the next edit removes it.
+        if (result.ok && !custom && !operator) form.addEventListener('input', () => shown.remove(), { once: true });
         if (result.ok) {
           for (const { spec, control } of controls) if (spec.type === 'password') control.value = '';
           const redrawn = options.onSuccess?.(result.value);
@@ -278,8 +280,7 @@ export function successView(context: PageContext, options: Pick<ActionFormBase, 
 
 /** The codes and messages under a refusal. The field paths and other details are for a developer. */
 export function issuesView(context: PageContext, issues: Extract<ActionResult, { ok: false }>['issues']): HTMLElement | null {
-  if (!issues?.length) return null;
-  return showsDiagnostics(context) ? renderValue(issues)
+  return !issues?.length ? null : showsDiagnostics(context) ? renderValue(issues)
     : el('ul', {}, ...issues.map(issue => el('li', {}, el('code', {}, issue.code), issue.message ? ` ${issue.message}` : null)));
 }
 
