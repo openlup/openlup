@@ -2303,7 +2303,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         const bookContext = () => ({ ...fresh(), config: configurations.supplements! });
         const writeBook = async (line1: string, addressId?: string) => {
           const result = await bindings.actions['account.addresses']({ action: 'upsert', kind: 'shipping',
-            ...(addressId && { addressId }), line1, city: 'Example City', postalCode: 'AB1234', country: 'ZZ' }, bookContext());
+            ...(addressId && { addressId }), line1, city: 'Example City', postalCode: '10001', country: 'ZZ' }, bookContext());
           expect(result).toMatchObject({ ok: true });
           return result.value.addresses[0];
         };
