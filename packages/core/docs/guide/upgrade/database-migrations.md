@@ -753,7 +753,7 @@ Run its usual `./lifecycle up` once before the first restore.
 ./lifecycle backup
 ```
 
-The shop keeps running. The command writes one new file to `.context/backups`,
+The shop keeps running. The command writes one new file in the store's directory,
 reads it back and prints its path. It never replaces an earlier file. The file
 holds the database and the catalogue builds, with the store name, configuration,
 OpenLup version and time. **It contains customer data.** Only your user account
