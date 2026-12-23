@@ -697,8 +697,8 @@ it('gives an operator both ways out of a renewal held by an order without a parc
     // A delivered order holds nothing, and a parcel on its way is the reason to wait, whatever happened before it.
     expect((await action('operator.releaseRenewalHold', { ...release, orderRef: sent.orderRef })).body.code).toBe('starter_renewal_hold_not_found');
     // A delivery that could not move the renewal date leaves a wait for the operator.
-    expect((await installer.query(`UPDATE public.subscription_delivery_alignment_cases SET state='manual_review', manual_review_reason='open_dunning'
-      WHERE predecessor_order_id=$1 AND shipment_id=$2`, [sent.orderRef, shipmentRef])).rowCount).toBe(1);
+    expect((await installer.query(`UPDATE public.subscription_delivery_alignment_cases SET state='manual_review', manual_review_reason='open_dunning', shipment_id=$2
+      WHERE predecessor_order_id=$1`, [sent.orderRef, shipmentRef])).rowCount).toBe(1);
     expect((await action('operator.releaseRenewalHold', { ...release, orderRef: sent.orderRef })).body).toMatchObject({ ok: true, replayed: false, value: { released: 1 } });
     // A paid order whose subscription has not started yet becomes the reason to wait as soon as it starts.
     const pending = await purchase(false, parcelCookie, parcelEmail);
@@ -737,6 +737,9 @@ it('gives an operator both ways out of a renewal held by an order without a parc
     const next = (await action('operator.prepareShipment', { orderRef: renewed!, confirmed: true })).body;
     expect(next, next.code).toMatchObject({ ok: true, replayed: false, value: { orderId: renewed } });
     const second = { shipmentRef: next.value.fulfillmentOrderId, confirmed: true };
+    const parcels = (await action('operator.shipments', { page: 1, pageSize: 100 })).body;
+    expect(parcels, parcels.code).toMatchObject({ ok: true });
+    expect(parcels.value.orders.find((parcel: { id: string }) => parcel.id === second.shipmentRef).lines[0].sku).toBeTruthy();
     expect((await action('operator.label', { ...second, providerKind: 'carrier', providerTrackingId: randomUUID() })).body.ok).toBe(true);
     expect((await action('operator.handoff', second)).body.ok).toBe(true);
     expect((await action('operator.delivery', { ...second, status: 'delivered' })).body.ok).toBe(true);
