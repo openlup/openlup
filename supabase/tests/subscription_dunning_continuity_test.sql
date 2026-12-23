@@ -20,6 +20,8 @@ BEGIN
   INSERT INTO public.commerce_payment_attempts(payment_intent_id,payment_id,provider,idempotency_key,status,amount_cents,currency)
     SELECT id,payment_id,'example','fixture-failure:'||cycle||':'||rung,'failed',amount_cents,currency
       FROM public.commerce_payment_intents WHERE id=intent RETURNING id INTO attempt;
+  UPDATE public.commerce_payment_attempts SET failure_class='soft_retryable' WHERE id=attempt;
+  UPDATE public.commerce_payment_intents SET active_attempt_id=attempt,status='failed' WHERE id=intent;
   INSERT INTO public.subscription_events(subscription_id,cycle_id,event_type,payload)
     SELECT subscription_id,id,CASE WHEN next_retry_at IS NULL THEN 'subscription.payment_failed' ELSE 'subscription.retry_scheduled' END,
       jsonb_build_object('paymentIntentId',intent,'paymentAttemptId',attempt,'retryAttempt',rung,'source','payment.control.v0')

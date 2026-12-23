@@ -129,7 +129,9 @@ export function createPostgresProviderPaymentRail(input: {
         providerSessionId,
         attemptStatus: execution.outcome.kind === "attempt" ? execution.outcome.status : "processing",
         nextActionKind, requestPayload: mergedRequestPayload,
-        responsePayload: kindUnknown ? { ...responsePayload, nextActionKindReplaced: true } : responsePayload });
+        responsePayload: { ...responsePayload,
+          ...(execution.outcome.kind === "decline" ? { refusal: execution.outcome.refusal } : {}),
+          ...(kindUnknown ? { nextActionKindReplaced: true } : {}) } });
       return { execution, attempt };
     },
     ingress: createVerifiedPaymentIngress({ provider, verifyPort: input.adapter.verifyPort, paymentControlPort: webhook,

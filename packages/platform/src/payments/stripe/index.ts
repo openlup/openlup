@@ -1,3 +1,4 @@
+import { stripeFailureEvidence } from "./stripeFailureEvidence.js";
 import { stripePaymentProviderProfile } from "./providerProfile.js";
 import { createHash } from "node:crypto";
 import { classifyPaymentFailure, isPaymentRetryAdviceCode, type PaymentMethodLifecycleEvent } from "@openlup/core/payment";
@@ -195,7 +196,15 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
       const handoff: PaymentMethodHandoff | undefined = activeClientAction && clientSecret
         ? { kind: "client-confirmed" as const, payload: brandTransientSecret(clientSecret) }
         : undefined;
-      return readback(base, status, ownAccountRef, handoff, input.includeDiagnostic);
+      const result = readback(base, status, ownAccountRef, handoff, input.includeDiagnostic);
+      if (result.kind !== "failed") return result;
+      const evidence = intent.diagnosticFailureEvidence ?? stripeFailureEvidence(intent, { source: "readback" });
+      if (evidence?.disposition === "unreadable") return unknownReadback(base);
+      return evidence?.refusalVerified ? { ...result, refusal: neutralDecline({
+        code: evidence.code ?? "provider_declined", mandateUnsupported: false,
+        neutralReasonHints: declineCodeHints(evidence.declineCode ?? undefined),
+        adviceCode: evidence.adviceCode ?? undefined,
+      }) } : result;
     } catch { return { ...base, kind: "unknown", reason: "indeterminate" }; }
   };
   const refunds = createStripeRefunds(config.client);
@@ -385,14 +394,14 @@ function mapVerifiedStripeEvent(raw: Record<string, unknown>, ownAccountRef?: st
       ? { amountMinor: normalized.amountMinor!, currency: normalized.currency } : null;
     const snapshot = normalized.rawPayload.stripeRefundSnapshot as { chargeId: string; amountRefundedMinor: number } | undefined;
     if (outcome === "refunded" && (!snapshot || !money)) return refusal("malformed");
+    const failure = outcome === "failed" && object.last_payment_error
+      ? stripeFailureEvidence(object, { source: "webhook", confirmedFailureEvent: true }) : null;
     result = { ...identity, ...(normalized.reusableMethod ? { reusableMethod: registrationFacts(normalized.reusableMethod) } : {}), kind: "money", providerPaymentRef: normalized.providerPaymentId, intentRef, attemptRef: null, outcome, money,
       ...(snapshot && money ? { refund: { kind: "cumulative-snapshot" as const, operationId: snapshot.chargeId,
         originalPaymentMoney: money, refundedMoney: { amountMinor: snapshot.amountRefundedMinor, currency: money.currency } } } : {}),
-      ...(outcome === "failed" && object.last_payment_error && typeof object.last_payment_error === "object"
-        ? { refusal: neutralDecline({ code: "provider_declined", mandateUnsupported: false,
-          neutralReasonHints: declineCodeHints((object.last_payment_error as { decline_code?: string }).decline_code),
-          adviceCode: typeof (object.last_payment_error as { advice_code?: unknown }).advice_code === "string"
-            ? (object.last_payment_error as { advice_code: string }).advice_code : undefined }) } : {}),
+      ...(failure ? { refusal: neutralDecline({ code: "provider_declined", mandateUnsupported: false,
+        neutralReasonHints: declineCodeHints(failure.declineCode ?? undefined),
+        adviceCode: failure.adviceCode ?? undefined }) } : {}),
     };
   }
   // The old Stripe receipt preferred the requested amount. This alternate

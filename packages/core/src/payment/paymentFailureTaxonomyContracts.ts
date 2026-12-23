@@ -31,7 +31,7 @@ export const PAYMENT_FAILURE_CLASSES = [
   "soft_retry_delayed",
   /** Transient: insufficient funds, a processing error, an unreachable issuer, or an explicit try-again-later verdict. A scheduled retry is the correct response. */
   "soft_retryable",
-  /** Unclassifiable from the evidence supplied. Treated as soft with the default schedule, which is the conservative choice only because the retry ladder is bounded elsewhere. */
+  /** Unclassifiable from the evidence supplied. No automatic retry is authorized. */
   "indeterminate",
 ] as const;
 /** @beta */
@@ -147,8 +147,8 @@ const DECISIONS: Readonly<Record<PaymentFailureClass, PaymentFailureDecision>> =
     methodReplacementRequired: false,
   }),
   indeterminate: Object.freeze({
-    retryAllowed: true,
-    retryProfile: "standard",
+    retryAllowed: false,
+    retryProfile: "none",
     customerActionRequired: false,
     methodReplacementRequired: false,
   }),

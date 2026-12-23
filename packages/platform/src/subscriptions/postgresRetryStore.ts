@@ -131,11 +131,17 @@ export function createPostgresRetryLifecycleBinding(options: NativeRetryLifecycl
   return {
     failureHandoff: {
       async handoffFailure(input) {
+        const proposed = nextRetryAttemptAt(input.occurredAt, input.retryAttempt,
+          cadence ?? DEFAULT_CYCLE_RETRY_CADENCE, input.failureClass);
+        const promised = input.nextRetryAt;
+        const nextRetryAt = proposed && promised && Number.isFinite(Date.parse(promised))
+          ? Date.parse(promised) > Date.parse(proposed) ? promised : proposed
+          : null;
         const result = await options.executor.query(`SELECT public.dunning_lifecycle_open_case(
           $1::text,$2::uuid,$3::uuid,$4::uuid,$5::integer,$6::timestamptz,$7::text,$8::text,
           $9::timestamptz,$10::bigint,$11::text,$12::text,$13::text) AS response`,
         [input.idempotencyKey, input.subscriptionId, input.cycleId, input.clientId, input.retryAttempt,
-          cadence ? nextRetryAttemptAt(input.occurredAt, input.retryAttempt, { ...DEFAULT_CYCLE_RETRY_CADENCE, backoffHours: cadence.backoffHours }, input.failureClass) : input.nextRetryAt, input.failureClass, input.failureReason, input.occurredAt, input.amountMinor,
+          nextRetryAt, input.failureClass, input.failureReason, input.occurredAt, input.amountMinor,
           input.currency, options.failureTemplate, options.recoveryPath]);
         const row = subscriptionRecord(result.rows[0]?.response);
         return { caseId: String(row.caseId), replayed: row.replayed === true };
@@ -195,7 +201,8 @@ export function createPostgresRetryLifecycleBinding(options: NativeRetryLifecycl
           // The original handoff owns cadence, including a deliberate null.
           const linked = await executor.query(`UPDATE public.subscription_retry_obligations SET case_id=$2::uuid,
             next_retry_at=CASE WHEN attempt_sequence=0 AND retry_attempt=1 AND state='waiting'
-              THEN $3::timestamptz ELSE next_retry_at END
+              THEN CASE WHEN $3::timestamptz IS NULL OR next_retry_at IS NULL THEN NULL
+                ELSE greatest(next_retry_at,$3::timestamptz) END ELSE next_retry_at END
             WHERE renewal_operation_id=$1::uuid AND (case_id IS NULL OR case_id=$2::uuid) RETURNING case_id`,
           [input.operationId, handoff.case_id, handoff.next_retry_at]);
           if (linked.rows.length !== 1) throw new Error("subscription_retry_initial_case_conflict");

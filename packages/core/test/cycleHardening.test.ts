@@ -11,7 +11,7 @@ import { PAYMENT_FAILURE_CLASSES, failureClassDecision } from "../src/payment/in
 describe("cycle hardening", () => {
   it.each([[1, "2026-06-04T12:00:00.000Z"], [2, "2026-06-06T12:00:00.000Z"], [3, "2026-06-10T12:00:00.000Z"]])(
     "maps retry %i to the configured backoff",
-    (attempt, expected) => expect(nextRetryAttemptAt("2026-06-03T12:00:00.000Z", attempt)).toBe(expected),
+    (attempt, expected) => expect(nextRetryAttemptAt("2026-06-03T12:00:00.000Z", attempt, undefined, "soft_retryable")).toBe(expected),
   );
 
   it("terminates past the ladder end and rejects invalid inputs", () => {
@@ -25,7 +25,7 @@ describe("cycle hardening", () => {
   });
 
   it("schedules only failed cycles within the retry budget", () => {
-    expect(shouldScheduleRetry("payment_failed", 1)).toBe(true);
+    expect(shouldScheduleRetry("payment_failed", 1, undefined, "soft_retryable")).toBe(true);
     expect(shouldScheduleRetry("planned", 1)).toBe(false);
     expect(shouldScheduleRetry("payment_failed", 0)).toBe(false);
     expect(shouldScheduleRetry("payment_failed", maxRetryAttempts() + 1)).toBe(false);
@@ -34,7 +34,7 @@ describe("cycle hardening", () => {
 
   it("takes an injected cadence and ships an immutable default", () => {
     const cadence = { backoffHours: [1, 2] } as const;
-    expect(nextRetryAttemptAt("2026-06-03T12:00:00.000Z", 1, cadence)).toBe("2026-06-03T13:00:00.000Z");
+    expect(nextRetryAttemptAt("2026-06-03T12:00:00.000Z", 1, cadence, "soft_retryable")).toBe("2026-06-03T13:00:00.000Z");
     expect(nextRetryAttemptAt("2026-06-03T12:00:00.000Z", 3, cadence)).toBeNull();
     expect(maxRetryAttempts(cadence)).toBe(2);
     expect(shouldScheduleRetry("payment_failed", 3, cadence)).toBe(false);
@@ -48,29 +48,17 @@ describe("cycle hardening", () => {
 describe("the reason for a refusal, not only the rung it reached", () => {
   const FAILED_AT = "2026-06-03T12:00:00.000Z";
 
-  it("ships exactly ONE terminating class, and every other class keeps its ladder", () => {
-    // The set was empty while the seam was being threaded; W9 filled it with the
-    // single class whose meaning is that the issuer refused the instrument. The
-    // list is asserted exactly rather than by membership, so a second class
-    // cannot be added here without this line moving.
-    expect(DEFAULT_CYCLE_RETRY_CADENCE.terminatingFailureClasses).toEqual(["hard_do_not_retry"]);
-    expect(Object.isFrozen(DEFAULT_CYCLE_RETRY_CADENCE.terminatingFailureClasses)).toBe(true);
-    for (const failureClass of PAYMENT_FAILURE_CLASSES) {
-      if (failureClass === "hard_do_not_retry") continue;
-      expect(ladderTerminatedByClass(failureClass)).toBe(false);
-      for (const attempt of [1, 2, 3, 4]) {
-        expect(nextRetryAttemptAt(FAILED_AT, attempt, DEFAULT_CYCLE_RETRY_CADENCE, failureClass))
-          .toBe(nextRetryAttemptAt(FAILED_AT, attempt));
-        expect(shouldScheduleRetry("payment_failed", attempt, DEFAULT_CYCLE_RETRY_CADENCE, failureClass))
-          .toBe(shouldScheduleRetry("payment_failed", attempt));
-      }
+  it.each([...PAYMENT_FAILURE_CLASSES, null, undefined, "", "unknown"])("requires unattended permission for %s", failureClass => {
+    const soft = failureClass === "soft_retryable" || failureClass === "soft_retry_delayed";
+    for (const attempt of [1, 2, 3, 4]) {
+      const expected = soft && attempt <= 3;
+      expect(shouldScheduleRetry("payment_failed", attempt, undefined, failureClass)).toBe(expected);
+      expect(nextRetryAttemptAt(FAILED_AT, attempt, undefined, failureClass) !== null).toBe(expected);
     }
+    expect(Object.isFrozen(DEFAULT_CYCLE_RETRY_CADENCE.terminatingFailureClasses)).toBe(true);
   });
 
   it("gives the one listed class no rung at any attempt", () => {
-    // The other half of the assertion above: the skip in that loop is a claim,
-    // and this is where it is paid for. Every rung, not only the first, because
-    // a refusal can arrive at any point in a ladder already under way.
     expect(ladderTerminatedByClass("hard_do_not_retry")).toBe(true);
     for (const attempt of [1, 2, 3, 4]) {
       expect(nextRetryAttemptAt(FAILED_AT, attempt, DEFAULT_CYCLE_RETRY_CADENCE, "hard_do_not_retry"))
@@ -80,21 +68,22 @@ describe("the reason for a refusal, not only the rung it reached", () => {
     }
   });
 
-  it("fails open on an absent, empty or unrecognised class", () => {
+  it("does not schedule on an absent, empty or unrecognised class", () => {
     for (const failureClass of [null, undefined, "", "not_a_class_at_all"]) {
       expect(ladderTerminatedByClass(failureClass)).toBe(false);
       expect(nextRetryAttemptAt(FAILED_AT, 1, DEFAULT_CYCLE_RETRY_CADENCE, failureClass))
-        .toBe(nextRetryAttemptAt(FAILED_AT, 1));
+        .toBeNull();
     }
   });
 
-  it("leaves a cadence that omits the field on the ladder it always had", () => {
+  it("prevents custom timing from granting permission or shortening a delay", () => {
     // An adopter's cadence written before this field existed, and the shape the
     // suite above already injects.
     const cadence = { backoffHours: [1, 2] } as const;
     expect(ladderTerminatedByClass("hard_do_not_retry", cadence)).toBe(false);
     expect(nextRetryAttemptAt(FAILED_AT, 1, cadence, "hard_do_not_retry"))
-      .toBe("2026-06-03T13:00:00.000Z");
+      .toBeNull();
+    expect(nextRetryAttemptAt(FAILED_AT, 1, cadence, "soft_retry_delayed")).toBe("2026-06-04T12:00:00.000Z");
   });
 
   it("terminates a listed class the decision table refuses, at every rung", () => {

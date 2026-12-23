@@ -13,9 +13,6 @@ import {
  * depends on arrives in {@link PaymentFailureEvidence}, so the same evidence
  * always produces the same class and a test can enumerate the whole surface.
  *
- * Nothing consumes this yet. It is the contract the adapter mappings and the
- * cadence branching are written against, landed first and on its own so the
- * table can be reviewed as a table rather than as a diff inside a scheduler.
  */
 
 /** Which rule produced the class. Published so a precedence conflict is assertable, not inferred from the class alone. */
@@ -122,21 +119,7 @@ function assertedHints(
 }
 
 /**
- * Precedence, strongest first:
- *
- * 1. `adviceCode` — the issuer's or network's own retry verdict. It outranks
- *    every local reading because it is the only evidence produced by the party
- *    that will refuse the next attempt. An unrecognized value decides nothing
- *    and falls through rather than being coerced.
- * 2. neutral hints — what the adapter is willing to assert, whether stated
- *    directly or reached through its own decline-code table. Several hints at
- *    once resolve in {@link PAYMENT_FAILURE_HINTS} order, strictest first, so a
- *    refusal that is both dead and merely slow is never scheduled for a
- *    background retry.
- * 3. `failureReasonKey` — the reason already persisted with the attempt. Weakest
- *    because it is our own summary of a refusal, written before anyone tried to
- *    classify it.
- * 4. `indeterminate` — nothing decided.
+ * A generic suggestion to try later cannot remove a specific restriction.
  */
 /** @beta */
 export function classifyPaymentFailure(
@@ -144,15 +127,22 @@ export function classifyPaymentFailure(
   options: PaymentFailureClassificationOptions = {},
 ): PaymentFailureClassification {
   const advised = ownValue(ADVICE_CLASSES, evidence.adviceCode);
-  if (advised !== undefined) return classified(advised, "advice_code");
-
-  const hints = assertedHints(evidence, options);
-  for (const hint of PAYMENT_FAILURE_HINTS) {
-    if (hints.has(hint)) return classified(HINT_CLASSES[hint], "neutral_hint");
-  }
-
   const byReason = ownValue(REASON_KEY_CLASSES, evidence.failureReasonKey);
-  if (byReason !== undefined) return classified(byReason, "failure_reason_key");
+  const hints = assertedHints(evidence, options);
+  if (advised === "hard_do_not_retry") return classified(advised, "advice_code");
+  if (evidence.failureReasonKey === "provider_execution_indeterminate") {
+    return classified("indeterminate", "failure_reason_key");
+  }
+  for (const hint of PAYMENT_FAILURE_HINTS) {
+    const code = HINT_CLASSES[hint];
+    if (code === "soft_retryable") break;
+    if (hints.has(hint)) return classified(code, "neutral_hint");
+    if (byReason === code) return classified(code, "failure_reason_key");
+    if (advised === code) return classified(code, "advice_code");
+  }
+  if (advised) return classified(advised, "advice_code");
+  if (hints.has("transient")) return classified("soft_retryable", "neutral_hint");
+  if (byReason) return classified(byReason, "failure_reason_key");
 
   return classified("indeterminate", "default");
 }

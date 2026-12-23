@@ -12294,6 +12294,45 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "retry-authority",
+        "path": "db/platform/migrations/20261219231828_retry_authority.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.subscription_retry_apply_failure(uuid,text,jsonb,jsonb)",
+            "beforeSha256": "443b49967f2b8b835db3c753ccc93ebe182355df1d17dab5c3bccfa4faf81237",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
+            "beforeSha256": "010e1f8c7b426e4cb34d7984ce733ac88d18532f11bdbb4f5f0bcafb2a397af5",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_try_schedule_recovery_retry(uuid,text,timestamptz,text)",
+            "beforeSha256": "fd65c8b5e86013589a743b69550ea3461d3aae10340cb03ad95becda0542b045",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_retry_schedule_recovery(uuid,text,uuid,timestamptz)",
+            "beforeSha256": "75d746438d1b3c2168fe0e0a0aeef66c513ef78c6f9ad853848ce0c8aeaabb9d",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.dunning_lifecycle_handle_failure(uuid,timestamptz,text,text,integer,timestamptz,text,text)",
+            "beforeSha256": "445578959cd43bf23bb5caa71a1e531533e678b334bced24f7eacac8be6e4df0",
+            "searchPath": "public, pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.payment_reconciliation_open_dunning_from_failed_result(text,uuid,text,text,timestamptz,text,uuid,text,text)",
+            "beforeSha256": "485d359ab53c4a5a200e8152a0f431366303acdbe3ce62109b5917da0cf7e0a8",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -18898,6 +18937,42 @@
           "signature": "public.fulfillment_operator_create_order(text,uuid,text,uuid,jsonb)",
           "beforeSha256": "090b7b1ff38398b32be5b47d6774c344f8a3350348ed088430db3362b009d04f",
           "afterSha256": "2db8011eacd1ea1b53ef00c3801022ac98f355e856e55e0605c3d0ac44f8e609"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231828_retry_authority.sql",
+      "sha256": "404d847b981b51e754a74aeec0e0551c54ca5d4c83269de4fea55d83e426e0fd",
+      "functions": [
+        {
+          "signature": "public.subscription_retry_apply_failure(uuid,text,jsonb,jsonb)",
+          "beforeSha256": "443b49967f2b8b835db3c753ccc93ebe182355df1d17dab5c3bccfa4faf81237",
+          "afterSha256": "55be06b430c4df0ba88d78f24c33dbd2eb6d6ca950d75fcfdf4113e352fb594c"
+        },
+        {
+          "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
+          "beforeSha256": "010e1f8c7b426e4cb34d7984ce733ac88d18532f11bdbb4f5f0bcafb2a397af5",
+          "afterSha256": "3bc3e70e4c8f5bd83096517b015bb57de61dbe25fc1d4b09934ce52591fe84b4"
+        },
+        {
+          "signature": "public.subscription_try_schedule_recovery_retry(uuid,text,timestamptz,text)",
+          "beforeSha256": "fd65c8b5e86013589a743b69550ea3461d3aae10340cb03ad95becda0542b045",
+          "afterSha256": "6c12e023e7b92dfa16986df8bdb6ef6f784a2cc6aed4a1d670787cee7409b9b1"
+        },
+        {
+          "signature": "public.subscription_retry_schedule_recovery(uuid,text,uuid,timestamptz)",
+          "beforeSha256": "75d746438d1b3c2168fe0e0a0aeef66c513ef78c6f9ad853848ce0c8aeaabb9d",
+          "afterSha256": "2942f5f26ac7e97194b3717287b7d386be244ee5b19d0c44d5aaf3b74e2ba35a"
+        },
+        {
+          "signature": "public.dunning_lifecycle_handle_failure(uuid,timestamptz,text,text,integer,timestamptz,text,text)",
+          "beforeSha256": "445578959cd43bf23bb5caa71a1e531533e678b334bced24f7eacac8be6e4df0",
+          "afterSha256": "ce3f1419c463ea724ee3ea1985fc18deba032b1b1672fceef783d4d104280ec3"
+        },
+        {
+          "signature": "public.payment_reconciliation_open_dunning_from_failed_result(text,uuid,text,text,timestamptz,text,uuid,text,text)",
+          "beforeSha256": "485d359ab53c4a5a200e8152a0f431366303acdbe3ce62109b5917da0cf7e0a8",
+          "afterSha256": "e45ddf96d90b93068d10269071cd9685c080e2f3c533fd7bdeabac3c9ebaab0c"
         }
       ]
     }

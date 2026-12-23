@@ -56,13 +56,7 @@ export interface CycleRetryCadence {
 /** @beta */
 export const DEFAULT_CYCLE_RETRY_CADENCE: CycleRetryCadence = Object.freeze({
   backoffHours: Object.freeze([24, 72, 168]) as readonly number[], // 1d, 3d, 7d
-  // ONE member. `hard_do_not_retry` is the taxonomy's statement that the issuer
-  // refused the INSTRUMENT rather than this charge, so no rung below can change
-  // the answer and three more attempts only promise the customer eleven days of
-  // charges that cannot land. Every other class keeps the full cadence. Its SQL
-  // twin is `v_terminating_classes` in the canonical apply body;
-  // scripts/retry-ladder-terminating-classes.test.ts reads that literal out of
-  // the latest declaring migration and fails if the two sets ever differ.
+  // Legacy early termination setting. Absence from this list grants no permission.
   terminatingFailureClasses: Object.freeze(["hard_do_not_retry"]) as readonly string[],
 });
 
@@ -80,16 +74,8 @@ export type CycleHandlerStatus =
  * Whether the class of a refusal, rather than the rung it reached, ends the
  * ladder.
  *
- * Fails OPEN in three separate ways, because a wrong `true` here withholds a
- * charge the customer expected while a wrong `false` merely retries as before:
- * an absent class does not terminate, a class the cadence does not list does not
- * terminate, and a listed class the taxonomy does not recognise does not
- * terminate. The last check is why a typo in configuration cannot stop a ladder.
- *
- * The final word belongs to {@link failureClassDecision}, not to the list: a
- * cadence that lists a class the decision table still permits retrying is
- * incoherent, and the table wins. That keeps the schedule from ever contradicting
- * the kernel that already ruled on whether the instrument may be charged again.
+ * This legacy configuration query does not establish automatic eligibility.
+ * Use shouldScheduleRetry or nextRetryAttemptAt for that decision.
  *
  * @beta
  */
@@ -103,6 +89,20 @@ export function ladderTerminatedByClass(
   return !failureClassDecision(failureClass as PaymentFailureClass).retryAllowed;
 }
 
+// A cadence describes timing. Only a positive unattended decision grants a rung.
+function retryHours(attempt: number, cadence: CycleRetryCadence, code?: string | null): number | null {
+  if (!Number.isInteger(attempt) || attempt < 1 || !code ||
+      !(PAYMENT_FAILURE_CLASSES as readonly string[]).includes(code)) return null;
+  const decision = failureClassDecision(code as PaymentFailureClass);
+  if (!decision.retryAllowed || decision.customerActionRequired || decision.methodReplacementRequired ||
+      (decision.retryProfile !== "standard" && decision.retryProfile !== "delayed")) return null;
+  const hours = cadence.backoffHours[attempt - 1];
+  if (hours === undefined || !Number.isFinite(hours) || hours <= 0) return null;
+  return decision.retryProfile === "delayed"
+    ? Math.max(hours, DEFAULT_CYCLE_RETRY_CADENCE.backoffHours[attempt - 1] ?? hours)
+    : hours;
+}
+
 /** @beta */
 export function nextRetryAttemptAt(
   failedAtIso: string,
@@ -110,15 +110,12 @@ export function nextRetryAttemptAt(
   cadence: CycleRetryCadence = DEFAULT_CYCLE_RETRY_CADENCE,
   failureClass?: string | null,
 ): string | null {
-  if (ladderTerminatedByClass(failureClass, cadence)) return null;
-  const hours = cadence.backoffHours[attemptNumber - 1];
-  // Covers both ends at once: an attempt below 1 and an attempt past the last
-  // ladder slot are equally "no next charge is due".
-  if (attemptNumber < 1 || hours === undefined) return null;
+  const hours = retryHours(attemptNumber, cadence, failureClass);
+  if (hours === null) return null;
   const failedAt = new Date(failedAtIso);
   if (Number.isNaN(failedAt.getTime())) return null;
   const next = new Date(failedAt.getTime() + hours * 60 * 60 * 1000);
-  return next.toISOString();
+  return Number.isFinite(next.getTime()) ? next.toISOString() : null;
 }
 
 /** @beta */
@@ -128,12 +125,7 @@ export function shouldScheduleRetry(
   cadence: CycleRetryCadence = DEFAULT_CYCLE_RETRY_CADENCE,
   failureClass?: string | null,
 ): boolean {
-  if (cycleStatus !== "payment_failed") return false;
-  if (attemptNumber < 1) return false;
-  // Asked and answered by the same predicate the schedule uses, so this helper
-  // cannot say "schedule one" about a refusal for which the ladder answers none.
-  if (ladderTerminatedByClass(failureClass, cadence)) return false;
-  return attemptNumber <= maxRetryAttempts(cadence);
+  return cycleStatus === "payment_failed" && retryHours(attemptNumber, cadence, failureClass) !== null;
 }
 
 /** @beta */

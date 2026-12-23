@@ -292,7 +292,7 @@ describe("retained renewal pricing characterization", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it.each(["hard_do_not_retry", "mandate_dead", "sca_required", "fix_and_retry_customer_action", null])(
+  it.each(["hard_do_not_retry", "mandate_dead", "sca_required", "fix_and_retry_customer_action", "indeterminate", "unknown", null])(
     "does not dispatch %s on a predecessor without retry admission", async failureClass => {
       const codec = createNativeRenewalCodec();
       const snapshot = codec.freeze(row(), { subscriptionId: sub, scheduledAt: at, scheduledInstant: Date.parse(at) });

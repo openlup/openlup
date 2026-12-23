@@ -87,12 +87,19 @@ a failure past the last slot returns `null`, never the last slot again.
 `shouldScheduleRetry` accepts only `payment_failed` cycles within that budget.
 Use these helpers rather than adding a second attempt-limit check.
 
-The default `terminatingFailureClasses` contains `hard_do_not_retry`. Other
-shipped classes keep the ladder. A custom `CycleRetryCadence` may supply its
-own offsets and terminating list. `ladderTerminatedByClass` stops a listed class
-only if the payment taxonomy recognises it and `failureClassDecision` disallows
-retry. Missing, unlisted, unknown or still-retryable classes do not terminate
-the ladder, even if a custom list is mistaken.
+Reconcile an uncertain payment before recording a failure. For a confirmed
+refusal, pass the verified class as the fourth argument to
+`nextRetryAttemptAt(failedAt, retryAttempt, undefined, failureClass)`.
+Only `soft_retryable` and `soft_retry_delayed` permit automatic scheduling.
+The default intervals are 24, 72 and 168 hours. A delayed retry keeps at
+least the default wait for its rung. Respect later provider limits and dates
+already promised. Keep a stored null schedule even if the helper returns a date.
+
+Read `failureClassDecision(failureClass)` from `@openlup/core/payment` for
+`customerActionRequired`, `methodReplacementRequired` and `retryProfile`.
+An `on_session_only` action requires the customer to authenticate. An unknown
+class grants no permission. The legacy `ladderTerminatedByClass` query reports
+configured termination only. Never infer permission from a false result.
 
 No next retry means no automatic charge is scheduled. Early class termination
 is not exhaustion.

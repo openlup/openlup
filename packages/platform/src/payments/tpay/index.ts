@@ -368,7 +368,11 @@ export function createTpayPaymentAdapter(config: TpayPaymentAdapterConfig): Paym
           if ((observed.status === "succeeded" || (observed.status === "failed" && observed.amountMinor !== null && observed.amountMinor !== 0))
             && (observed.amountMinor !== input.expectedMoney.amountMinor
             || observed.currency !== input.expectedMoney.currency.toUpperCase())) return unknownReadback(base, input.includeDiagnostic && "money_mismatch");
-          return { ...base, kind: observed.status, observedMoney: { amountMinor: input.expectedMoney.amountMinor,
+          const adviceCode = observed.rawPayload?.adviceCode;
+          return { ...base, kind: observed.status,
+            ...(observed.status === "failed" && typeof adviceCode === "string" && isPaymentRetryAdviceCode(adviceCode)
+              ? { refusal: neutralDecline({ code: "provider_declined", mandateUnsupported: false, adviceCode }) } : {}),
+            observedMoney: { amountMinor: input.expectedMoney.amountMinor,
             currency: input.expectedMoney.currency.toUpperCase() },
             providerOccurredAt: observed.occurredAt,
             ...(observed.capturedAmountBasis ? { capturedAmountBasis: observed.capturedAmountBasis } : {}) };
@@ -379,7 +383,8 @@ export function createTpayPaymentAdapter(config: TpayPaymentAdapterConfig): Paym
 }
 
 function neutralDecline(decline: NonNullable<PaymentExecutionResult["providerDecline"]>): PaymentRefusalEnvelope {
-  const hints = decline.neutralReasonHints ?? [];
+  const hints = [...(decline.neutralReasonHints ?? [])];
+  if (decline.mandateUnsupported && !hints.includes("mandateUnsupported")) hints.push("mandateUnsupported");
   return { code: classifyPaymentFailure({ adviceCode: decline.adviceCode, neutralReasonHints: hints }).failureClass, hints,
     ...(decline.adviceCode && isPaymentRetryAdviceCode(decline.adviceCode) ? { adviceCode: decline.adviceCode } : {}) };
 }

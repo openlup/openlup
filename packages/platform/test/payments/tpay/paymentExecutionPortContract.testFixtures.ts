@@ -112,7 +112,7 @@ export function describeUnattendedChargeConformance<
       // identity the adapter emits would route renewals by the wrong rules.
       expect(result.provider).toBe(subject.capability.providerKind);
       expect(result.providerDecline?.code).toBeTruthy();
-      expect(result.providerDecline?.neutralReasonHints).toEqual(expect.arrayContaining([expect.any(String)]));
+      expect(result.providerDecline?.adviceCode).toBe("do_not_try_again");
       // Terminal transitions belong to the control plane, which reads the decline.
       expect(result.attemptStatus).toBe("processing");
     });

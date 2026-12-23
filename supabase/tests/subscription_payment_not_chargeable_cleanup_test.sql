@@ -119,7 +119,7 @@ INSERT INTO public.subscription_cycles (
 VALUES (
   'ac300000-0000-4000-8000-000000000002',
   'ac200000-0000-4000-8000-000000000002',
-  2, now(), 'retry_scheduled', 'not-chargeable-history-cycle', 1, now()
+  2, now(), 'retry_scheduled', 'not-chargeable-history-cycle', 0, now()
 );
 
 INSERT INTO public.commerce_orders (
@@ -156,6 +156,7 @@ SELECT public.commerce_payment_control_prepare_provider_attempt(
   '{}'::jsonb
 );
 
+UPDATE public.subscription_cycles SET retry_attempt=1 WHERE engine_idempotency_key='not-chargeable-history-cycle';
 UPDATE public.commerce_payment_attempts
    SET status = 'failed',
        failure_reason = 'historical_decline',

@@ -163,6 +163,21 @@ const reasonKeyCases: Case[] = [
 
 const precedenceCases: Case[] = [
   {
+    name: "encouragement cannot settle an ambiguous payment",
+    evidence: { adviceCode: "try_again_later", failureReasonKey: "provider_execution_indeterminate", neutralReasonHints: ["transient"] },
+    failureClass: "indeterminate", decidedBy: "failure_reason_key",
+  },
+  {
+    name: "issuer wait survives generic encouragement",
+    evidence: { adviceCode: "try_again_later", neutralReasonHints: ["limitExceeded"] },
+    failureClass: "soft_retry_delayed", decidedBy: "neutral_hint",
+  },
+  {
+    name: "a mandate restriction survives generic encouragement",
+    evidence: { adviceCode: "try_again_later", neutralReasonHints: ["mandateUnsupported"] },
+    failureClass: "mandate_dead", decidedBy: "neutral_hint",
+  },
+  {
     name: "advice outranks a contradicting hint and reason key",
     evidence: {
       adviceCode: "do_not_try_again",
@@ -173,11 +188,11 @@ const precedenceCases: Case[] = [
     decidedBy: "advice_code",
   },
   {
-    name: "advice outranks a hint reached through the caller's decline table",
+    name: "credential evidence overrides generic encouragement",
     evidence: { adviceCode: "try_again_later", declineCode: "code_alpha" },
     declineCodeHints: { code_alpha: ["credentialDead"] },
-    failureClass: "soft_retryable",
-    decidedBy: "advice_code",
+    failureClass: "hard_do_not_retry",
+    decidedBy: "neutral_hint",
   },
   {
     name: "an unrecognized advice value decides nothing and falls through",
@@ -186,10 +201,10 @@ const precedenceCases: Case[] = [
     decidedBy: "neutral_hint",
   },
   {
-    name: "a hint outranks a contradicting reason key",
+    name: "an explicit authentication requirement survives a data hint",
     evidence: { neutralReasonHints: ["dataInvalid"], failureReasonKey: "off_session_sca_required" },
-    failureClass: "fix_and_retry_customer_action",
-    decidedBy: "neutral_hint",
+    failureClass: "sca_required",
+    decidedBy: "failure_reason_key",
   },
   {
     name: "a decline code resolves through the caller's table and outranks the reason key",
@@ -372,8 +387,8 @@ const decisionTable: Array<[PaymentFailureClass, PaymentFailureDecision]> = [
   [
     "indeterminate",
     {
-      retryAllowed: true,
-      retryProfile: "standard",
+      retryAllowed: false,
+      retryProfile: "none",
       customerActionRequired: false,
       methodReplacementRequired: false,
     },

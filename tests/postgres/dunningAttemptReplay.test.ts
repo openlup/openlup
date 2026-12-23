@@ -66,6 +66,21 @@ async function fixture(run: (f: Fixture) => Promise<void>) {
     await pool.end(); await admin.query(`DROP DATABASE ${name}`);
   }
 }
+it("requires a verified soft class and fences stale managed renewal work", async () => {
+  await fixture(async f => {
+    const read = async () => (await f.a.query("SELECT status,retry_attempt,next_retry_at FROM public.subscription_cycles WHERE id=$1", [CYCLE])).rows[0];
+    expect(await read()).toMatchObject({ status: "retry_scheduled", retry_attempt: 1 });
+    await f.a.query(`SELECT public.commerce_payment_control_record_attempt('second:record',$1,'example',NULL,NULL,'processing',NULL,'{}','{}')`, [f.intent]);
+    await f.a.query(`SELECT public.commerce_payment_control_apply_result('second:apply',$1,NULL,'failed',now(),'declined','sca_required','test')`, [f.intent]);
+    expect(await read()).toEqual({ status: "payment_failed", retry_attempt: 2, next_retry_at: null });
+    await f.a.query("UPDATE public.subscription_cycles SET status='retry_scheduled',next_retry_at=now()-interval '1 hour' WHERE id=$1", [CYCLE]);
+    expect((await f.a.query("SELECT * FROM public.subscription_list_due_for_renewal(20,now()) WHERE subscription_id=$1", [SUB])).rows).toEqual([]);
+    await expect(f.a.query(`SELECT public.commerce_payment_control_prepare_provider_attempt(
+      'stale:prepare',$1,'example','stale:provider',repeat('a',64),'off_session_payment','synthetic-method','{}')`, [f.intent]))
+      .rejects.toThrow("payment_control_recovery_authority_invalid");
+    expect((await f.a.query("SELECT status FROM public.subscriptions WHERE id=$1", [SUB])).rows[0].status).toBe("active");
+  });
+});
 async function observe(f: Fixture, key: string, attempt: string | null, db = f.a, failureClass = "soft_retryable") {
   return (await db.query(`SELECT public.subscription_handle_payment_failure_dunning($1,$2,$3,$4,$5,
     (SELECT retry_attempt FROM public.subscription_cycles WHERE id=$2),

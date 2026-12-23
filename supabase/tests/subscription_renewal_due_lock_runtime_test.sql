@@ -14,6 +14,13 @@ SELECT extensions.dblink_connect('renewal_lock_b',
 SELECT extensions.dblink_exec('renewal_lock_a', $cleanup$
 DELETE FROM public.subscription_events WHERE subscription_id::text LIKE 'b7500000-%';
 DELETE FROM public.outbox_events WHERE aggregate_id IN ('b7500000-0000-4000-8000-000000000001','b7500000-0000-4000-8000-000000000002');
+DELETE FROM public.commerce_payment_state_transitions WHERE payment_intent_id IN (SELECT id FROM public.commerce_payment_intents WHERE subscription_cycle_id='b7600000-0000-4000-8000-000000000001');
+UPDATE public.commerce_payment_intents SET active_attempt_id=NULL WHERE subscription_cycle_id='b7600000-0000-4000-8000-000000000001';
+DELETE FROM public.commerce_payment_attempts WHERE payment_intent_id IN (SELECT id FROM public.commerce_payment_intents WHERE subscription_cycle_id='b7600000-0000-4000-8000-000000000001');
+DELETE FROM public.commerce_payment_intents WHERE subscription_cycle_id='b7600000-0000-4000-8000-000000000001';
+DELETE FROM public.commerce_payments WHERE order_id IN (SELECT id FROM public.commerce_orders WHERE subscription_cycle_id='b7600000-0000-4000-8000-000000000001');
+DELETE FROM public.commerce_orders WHERE subscription_cycle_id='b7600000-0000-4000-8000-000000000001';
+DELETE FROM public.commerce_idempotency_keys WHERE idempotency_key LIKE 'fixture-%:b7600000-0000-4000-8000-000000000001%';
 DELETE FROM public.subscription_cycles WHERE id='b7600000-0000-4000-8000-000000000001';
 DELETE FROM public.subscriptions WHERE id::text LIKE 'b7500000-%';
 DELETE FROM public.clients WHERE id::text LIKE 'b7400000-%';
@@ -27,6 +34,23 @@ INSERT INTO public.subscriptions(id,client_id,cadence_days,currency,status,next_
  ('b7500000-0000-4000-8000-000000000002','b7400000-0000-4000-8000-000000000002',28,'USD','active','2100-01-01');
 INSERT INTO public.subscription_cycles(id,subscription_id,cycle_number,scheduled_at,status,engine_idempotency_key,retry_attempt,next_retry_at) VALUES
  ('b7600000-0000-4000-8000-000000000001','b7500000-0000-4000-8000-000000000002',2,'2000-01-01','retry_scheduled','renewal-lock-retry',1,'2000-01-01');
+-- Supply a confirmed failure for each scheduled cycle. A timer alone is insufficient.
+DO $declines$
+DECLARE row record; intent uuid; order_id uuid;
+BEGIN
+ FOR row IN SELECT c.*,s.client_id,s.currency FROM public.subscription_cycles c
+   JOIN public.subscriptions s ON s.id=c.subscription_id WHERE c.id::text LIKE 'b7600000-%' LOOP
+   order_id:=gen_random_uuid();
+   INSERT INTO public.commerce_orders(id,client_id,currency,region_code,status,total_cents,subtotal_cents,mode,subscription_id,subscription_cycle_id)
+     VALUES(order_id,row.client_id,row.currency,'ZZ','draft',100,100,'subscription_cycle',row.subscription_id,row.id);
+   intent:=(public.commerce_payment_control_create_intent('fixture-create:'||row.id,'subscription_cycle',
+     order_id,row.subscription_id,row.id,100,row.currency,'{}')#>>'{paymentIntent,id}')::uuid;
+   UPDATE public.subscription_cycles SET retry_attempt=0,status='payment_failed',next_retry_at=NULL WHERE id=row.id;
+   PERFORM public.commerce_payment_control_record_attempt('fixture-attempt:'||row.id,intent,'example',NULL,NULL,'processing',NULL,'{}','{}');
+   PERFORM public.commerce_payment_control_apply_result('fixture-result:'||row.id,intent,NULL,'failed',
+     row.next_retry_at-interval '24 hours','declined','soft_retryable','neutral_hint');
+ END LOOP;
+END; $declines$;
 $setup$);
 SELECT extensions.dblink_exec('renewal_lock_a','BEGIN; SET LOCAL lock_timeout = ''2s''; SET LOCAL statement_timeout = ''10s''; SET LOCAL ROLE service_role');
 SELECT extensions.dblink_exec('renewal_lock_b','BEGIN; SET LOCAL lock_timeout = ''2s''; SET LOCAL statement_timeout = ''10s''; SET LOCAL ROLE service_role');
@@ -59,6 +83,13 @@ ROLLBACK TO SAVEPOINT raw_write;
 SELECT extensions.dblink_exec('renewal_lock_a', $cleanup$
 DELETE FROM public.subscription_events WHERE subscription_id::text LIKE 'b7500000-%';
 DELETE FROM public.outbox_events WHERE aggregate_id IN ('b7500000-0000-4000-8000-000000000001','b7500000-0000-4000-8000-000000000002');
+DELETE FROM public.commerce_payment_state_transitions WHERE payment_intent_id IN (SELECT id FROM public.commerce_payment_intents WHERE subscription_cycle_id='b7600000-0000-4000-8000-000000000001');
+UPDATE public.commerce_payment_intents SET active_attempt_id=NULL WHERE subscription_cycle_id='b7600000-0000-4000-8000-000000000001';
+DELETE FROM public.commerce_payment_attempts WHERE payment_intent_id IN (SELECT id FROM public.commerce_payment_intents WHERE subscription_cycle_id='b7600000-0000-4000-8000-000000000001');
+DELETE FROM public.commerce_payment_intents WHERE subscription_cycle_id='b7600000-0000-4000-8000-000000000001';
+DELETE FROM public.commerce_payments WHERE order_id IN (SELECT id FROM public.commerce_orders WHERE subscription_cycle_id='b7600000-0000-4000-8000-000000000001');
+DELETE FROM public.commerce_orders WHERE subscription_cycle_id='b7600000-0000-4000-8000-000000000001';
+DELETE FROM public.commerce_idempotency_keys WHERE idempotency_key LIKE 'fixture-%:b7600000-0000-4000-8000-000000000001%';
 DELETE FROM public.subscription_cycles WHERE id='b7600000-0000-4000-8000-000000000001';
 DELETE FROM public.subscriptions WHERE id::text LIKE 'b7500000-%';
 DELETE FROM public.clients WHERE id::text LIKE 'b7400000-%';

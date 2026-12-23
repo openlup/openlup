@@ -15,10 +15,10 @@ import {
 describe("declineCodeReading", () => {
   it.each<[string, PaymentFailureClass, string]>([
     ["101", "hard_do_not_retry", "advice_code"],
-    ["103", "soft_retryable", "neutral_hint"],
-    ["104", "soft_retryable", "neutral_hint"],
-    ["105", "mandate_dead", "neutral_hint"],
-    ["106", "soft_retry_delayed", "neutral_hint"],
+    ["103", "indeterminate", "default"],
+    ["104", "indeterminate", "default"],
+    ["105", "indeterminate", "default"],
+    ["106", "indeterminate", "default"],
     ["107", "hard_do_not_retry", "advice_code"],
   ])("%s resolves to %s by %s", (code, expectedClass, expectedSource) => {
     const reading = declineCodeReading(code);

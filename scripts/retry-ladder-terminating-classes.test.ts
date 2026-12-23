@@ -210,7 +210,7 @@ describe("the terminating set is one set with two spellings", () => {
   });
 });
 
-describe("the guard fails open", () => {
+describe("timing configuration grants no permission", () => {
   const failedAt = "2026-08-26T00:00:00.000Z";
 
   it("terminates nothing for an absent, unknown or unlisted class", () => {
@@ -223,9 +223,8 @@ describe("the guard fails open", () => {
     for (const failureClass of PAYMENT_FAILURE_CLASSES) {
       if (sqlSide.classes.includes(failureClass)) continue;
       expect(ladderTerminatedByClass(failureClass)).toBe(false);
-      expect(nextRetryAttemptAt(failedAt, 1, DEFAULT_CYCLE_RETRY_CADENCE, failureClass)).toBe(
-        nextRetryAttemptAt(failedAt, 1),
-      );
+      expect(nextRetryAttemptAt(failedAt, 1, DEFAULT_CYCLE_RETRY_CADENCE, failureClass) !== null)
+        .toBe(failureClass === "soft_retryable" || failureClass === "soft_retry_delayed");
     }
   });
 

@@ -131,9 +131,9 @@ it("renewal refused after creation resolves through readback", async () => {
   const fetch = vi.fn(async (url: string, _init?: Parameters<TpayPaymentAdapterConfig["http"]["fetchImpl"]>[1]) => {
     const response = url.endsWith("/oauth/auth") ? { access_token: "fixture", expires_in: 7200 }
       : url.endsWith("/transactions") ? { transactionId: "api-1", title: "TR-1", status: "pending", payments: {} }
-      : url.endsWith("/transactions/api-1") ? { transactionId: "api-1", title: "TR-1", status: "pending",
+      : url.endsWith("/transactions/api-1") ? { transactionId: "api-1", title: "TR-1", status: "failed",
         amount: "25.99", paidAmount: "0.00", currency: "PLN", payer,
-        payments: { attempts: [{ date: "12.08.2026 12:00", paymentErrorCode: "51",
+        payments: { attempts: [{ date: "12.08.2026 12:00", paymentErrorCode: "101",
           paymentErrorMessage: `${payer.email} ${payer.name} ${authorization}` }] } }
       : null;
     if (!response) throw new Error("unexpected dispatch");
@@ -153,6 +153,7 @@ it("renewal refused after creation resolves through readback", async () => {
     intentRef: input.intentRef, attemptRef: input.attemptRef };
   const result = await adapter.readbackPort.readPayment({ identity, expectedMoney: input.money, purpose: "recovery" });
   expect(result).toMatchObject({ kind: "failed", purpose: "recovery", observedMoney: input.money,
+    refusal: { code: "hard_do_not_retry", adviceCode: "do_not_try_again" },
     providerOccurredAt: "2026-08-12T10:00:00.000Z" });
   expect(result.identity).toBe(identity); expect(result.expectedMoney).toBe(input.money);
   expectRedacted(result);
@@ -633,7 +634,7 @@ it("never reports underpaid or overpaid succeeded readback with expected money (
 });
 it.each((["active_checkout", "recovery"] as const).flatMap(purpose => [
   { purpose, label: "unpaid pending", status: "pending", paidAmount: "0.00", amount: "25.99", payments: {}, kind: "pending", occurredAt: null },
-  { purpose, label: "dated refusal", status: "pending", paidAmount: "0.00", amount: "25.99",
+  { purpose, label: "dated refusal", status: "failed", paidAmount: "0.00", amount: "25.99",
     payments: { attempts: [{ date: "12.08.2026 12:00", paymentErrorCode: "51" }] }, kind: "failed", occurredAt: "2026-08-12T10:00:00.000Z" },
   { purpose, label: "paid", status: "correct", paidAmount: "25.99", amount: "25.99", payments: {}, kind: "succeeded", occurredAt: null },
   { purpose, label: "conflicting paid fields", status: "correct", paidAmount: "26.99", amount: "25.99",

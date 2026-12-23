@@ -20,7 +20,7 @@ const amounts = [
 ];
 const statuses = [
   { label: "pending", values: ["pending"], kind: "pending", payments: {}, occurredAt: null },
-  { label: "refused", values: ["pending"], kind: "failed",
+  { label: "refused", values: ["failed"], kind: "failed",
     payments: { attempts: [{ date: "12.08.2026 12:00", paymentErrorCode: "51" }] }, occurredAt: "2026-08-12T10:00:00.000Z" },
   { label: "paid/correct", values: ["paid", "correct"], kind: "succeeded", payments: {}, occurredAt: null },
   { label: "chargeback", values: ["chargeback"], kind: "unknown", payments: {}, occurredAt: null },

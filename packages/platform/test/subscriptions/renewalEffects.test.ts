@@ -86,7 +86,7 @@ describe('native renewal effect ordering through the P1 port',()=>{
   const f=effectsFixture();f.rail.execute=vi.fn(async()=>({status:'requires_action',externalAttemptRef:'ack'}));
   expect(await runOneAutomaticSubscriptionRenewal(f.deps,f.due)).toMatchObject({status:'refused'});
   expect(f.trace.slice(-2)).toEqual(['case','terminal']);
-  expect(f.deps.failureHandoff.handoffFailure).toHaveBeenCalledWith(expect.objectContaining({retryAttempt:1,nextRetryAt:'2026-10-23T12:00:00.000Z'}));
+  expect(f.deps.failureHandoff.handoffFailure).toHaveBeenCalledWith(expect.objectContaining({retryAttempt:1,failureClass:'sca_required',nextRetryAt:null}));
   expect(correlatedLogicalCycle(f.snapshot)).toBe(8);
   expect(()=>correlatedLogicalCycle({...f.snapshot,cycle:{status:'ambiguous',logicalCycleNumber:null,nativeRenewalCounter:4,activationCycleId:null,reason:'no evidence'}})).toThrow('correlation_required');
  });

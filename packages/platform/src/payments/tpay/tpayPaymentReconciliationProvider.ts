@@ -110,16 +110,13 @@ export function normalizeTpayTransaction(
 ): ProviderReconciliationStatus {
   const providerStatus = readStatus(transaction);
   const statusFromField = normalizeTpayStatus(providerStatus);
-  // This rail leaves its status field non-terminal when the bank refuses, reporting
-  // the reason beside it in TWO carriers instead — per attempt, and in an errors
-  // array — so reading only the status field left a refused charge polling forever
-  // (what stranded a renewal on 2026-08-12). Attempts win when both carry a code:
-  // being the dated carrier, they are the only one that can say which is current.
+  // An attempt can fail while the transaction remains payable. Only a
+  // terminal transaction can confirm a refusal for renewal recovery.
   const payments = record(transaction.payments);
-  const refusal = statusFromField !== "succeeded"
+  const refusal = statusFromField === "failed"
     ? lastRefusal(payments.attempts, "paymentErrorCode") ?? lastRefusal(payments.errors, "errorCode")
     : null;
-  const status = refusal ? "failed" as const : statusFromField;
+  const status = statusFromField;
   const evidence = status === "succeeded" ? readTransactionAmountEvidence(transaction, payments) : null;
   const amountEvidence = evidence ? [...evidence.configured, ...evidence.paid] : [];
   const validPaid = evidence?.paid.filter(field => "amountMinor" in field) ?? [];
@@ -300,14 +297,14 @@ function sanitizedTpayTransaction(
   amountMinor: number | null,
   refusal: AttemptRefusal | null = null,
 ): Record<string, unknown> {
+  const observation = refusal ? { code: refusal.code, disposition: "present" as const } : attemptDeclineObservation(transaction);
+  const confirmed = !!refusal || ["failed", "failure", "error", "false", "declined", "rejected"].includes(providerStatus.trim().toLowerCase());
+  const pendingAttempt = normalizeTpayStatus(providerStatus) === "pending" && observation.code !== null;
   return {
-    // Before this, the only record of why a charge failed was discarded on
-    // every poll.
     ...(refusal ? refusalCapture(refusal, `tpay_decline_${refusal.code}`) : {}),
-    ...failureEvidencePayload(refusal || ["failed", "failure", "error", "false", "declined", "rejected"].includes(providerStatus.trim().toLowerCase()) ? tpayFailureEvidence({
+    ...failureEvidencePayload(confirmed || pendingAttempt ? tpayFailureEvidence({
       source: "readback", providerPaymentId: readOptionalString(transaction, "transactionId"),
-      refusalVerified: true, flow: null,
-      observation: refusal ? { code: refusal.code, disposition: "present" } : attemptDeclineObservation(transaction), reading: refusal?.reading,
+      refusalVerified: confirmed, flow: null, observation, reading: refusal?.reading,
     }) : null),
     provider: "tpay",
     transactionId: readOptionalString(transaction, "transactionId") ?? readOptionalString(transaction, "id"),

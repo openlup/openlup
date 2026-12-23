@@ -313,7 +313,7 @@ SELECT public.commerce_payment_control_record_attempt(
   'processing', NULL, '{}'::jsonb, '{}'::jsonb);
 
 SELECT public.commerce_payment_control_apply_result(
-  'c3-apply-key-0001', (SELECT intent_id FROM _c3i), NULL, 'failed', '2026-06-01T12:00:00Z'::timestamptz, 'card_declined');
+  'c3-apply-key-0001', (SELECT intent_id FROM _c3i), NULL, 'failed', '2026-06-01T12:00:00Z'::timestamptz, 'card_declined', 'soft_retryable', 'neutral_hint');
 
 SELECT is((SELECT status FROM public.subscription_cycles WHERE id='5c000000-0000-0000-0000-0000000000c3'),
   'retry_scheduled', 'Regression: active renewal still schedules a dunning retry');
@@ -746,7 +746,7 @@ SELECT public.commerce_payment_control_record_attempt(
   'processing', NULL, '{}'::jsonb, '{}'::jsonb);
 SELECT public.commerce_payment_control_apply_result(
   'w0-apply-key-0002', (SELECT intent_id FROM _w0i), NULL, 'failed',
-  '2026-06-02T12:00:00Z'::timestamptz, 'card_declined');
+  '2026-06-02T12:00:00Z'::timestamptz, 'card_declined', 'soft_retryable', 'neutral_hint');
 
 SELECT is(
   (SELECT next_retry_at FROM public.subscription_cycles WHERE id = '7c000000-0000-4000-8000-00000000d001'),
@@ -766,7 +766,7 @@ SELECT public.commerce_payment_control_record_attempt(
   'processing', NULL, '{}'::jsonb, '{}'::jsonb);
 SELECT public.commerce_payment_control_apply_result(
   'w0-apply-key-0003', (SELECT intent_id FROM _w0i), NULL, 'failed',
-  '2026-06-05T12:00:00Z'::timestamptz, 'card_declined');
+  '2026-06-05T12:00:00Z'::timestamptz, 'card_declined', 'soft_retryable', 'neutral_hint');
 
 SELECT is(
   (SELECT next_retry_at FROM public.subscription_cycles WHERE id = '7c000000-0000-4000-8000-00000000d001'),
@@ -789,7 +789,7 @@ SELECT public.commerce_payment_control_record_attempt(
   'processing', NULL, '{}'::jsonb, '{}'::jsonb);
 SELECT public.commerce_payment_control_apply_result(
   'w0-apply-key-0004', (SELECT intent_id FROM _w0i), NULL, 'failed',
-  '2026-06-12T12:00:00Z'::timestamptz, 'card_declined');
+  '2026-06-12T12:00:00Z'::timestamptz, 'card_declined', 'soft_retryable', 'neutral_hint');
 
 SELECT is(
   (SELECT next_retry_at FROM public.subscription_cycles WHERE id = '7c000000-0000-4000-8000-00000000d001'),
@@ -905,16 +905,8 @@ SELECT is(
 --         NOT VALID declines to scan pre-existing rows; it does not decline to
 --         enforce, and that distinction is what this case pins.
 --
---   W8b-1/W8b-2 were added to this same fixture by 20260826180000, which DOES
---         reach the cadence: it threads the class into the apply body and gives
---         the ladder a guard that consults it. They reuse this fixture rather
---         than build another because the strongest class in the taxonomy is
---         already applied here, which was precisely the input a later wave would
---         make terminating. 20260829120000 is that wave. The two arms now pin
---         the guard's ASYMMETRY on this exact walk: the classified refusal above
---         gets no rung at all, while the unclassified one below still takes rung
---         two at the interval W0-A pins. W8b-2 staying byte-identical across that
---         activation is the fail-open proof.
+--   W8b-1/W8b-2 verify that neither issuer stops nor absent classifications
+--   can produce an automatic charge. W0-A covers the eligible soft cadence.
 --
 --   Fixture literals stay neutral for the same reason the W0 block's do, and one
 --   step further: the stamping writes read neither the attempt's provider, nor
@@ -987,9 +979,7 @@ SELECT is(
 --   flipped here: no schedule at all, and a cycle that lands payment_failed.
 --   The attempt number does NOT move — the refusal still happened and still
 --   counts — which is what separates terminating from never having tried.
---   Its fail-open control W8b-2 below is unchanged, and the end-to-end behaviour
---   this now describes is proved in
---   subscription_hard_do_not_retry_terminates_test.sql.
+--   See subscription_hard_do_not_retry_terminates_test.sql for the downstream case.
 SELECT is(
   (SELECT next_retry_at FROM public.subscription_cycles
     WHERE id = '7c000000-0000-4000-8000-00000000e001'),
@@ -1022,21 +1012,17 @@ SELECT is(
   'false',
   'W1-2: an unclassified apply adds no deciding-rule key to the response payload');
 
--- W8b-2 — the fail-open control for W8b-1. An apply that supplies NO class at all
---   must reach exactly the same ladder, from the rung the classified call left it
---   on. Together the two pin that the guard added by 20260826180000 is inert in
---   BOTH directions: it neither shortens a classified ladder nor lengthens an
---   unclassified one.
+-- A legacy unclassified refusal increments the count without granting permission.
 SELECT is(
   (SELECT next_retry_at FROM public.subscription_cycles
     WHERE id = '7c000000-0000-4000-8000-00000000e001'),
-  '2026-06-05T12:00:00Z'::timestamptz,
-  'W8b-2: an unclassified refusal walks on to rung two 72h out, unchanged by the class guard');
+  NULL::timestamptz,
+  'W8b-2: no automatic retry without a class');
 SELECT is(
   (SELECT retry_attempt::text || '|' || status
      FROM public.subscription_cycles WHERE id = '7c000000-0000-4000-8000-00000000e001'),
-  '2|retry_scheduled',
-  'W8b-2: the unclassified refusal records retry_attempt=2 and stays retry_scheduled');
+  '2|payment_failed',
+  'W8b-2: the unclassified refusal preserves the attempt count');
 
 SELECT public.subscription_handle_payment_failure_dunning(
   'w1-dunning-key-0002', '7c000000-0000-4000-8000-00000000e001',

@@ -1,11 +1,29 @@
 import { createHash } from "node:crypto";
-import type { PaymentFailureClass } from "@openlup/core/payment";
+import { classifyPaymentFailure, PAYMENT_FAILURE_CLASSES, PAYMENT_FAILURE_HINTS, type PaymentFailureClass } from "@openlup/core/payment";
 import { createPostgresRetryStore, type NativeRetryPreparation } from "./postgresRetryStore.js";
 import { nativeInstant } from "./nativeInstant.js";
 import { subscriptionRecord, type NativeRenewalCodec, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 import type { RenewalExecutionRequest, RenewalPaymentEvidence, RenewalPaymentRail, RenewalSettlementPort } from "./contracts/renewal.js";
 import type { RenewalFailureHandoffPort } from "./contracts/dunning.js";
 import type { NativeRetryDriverOptions } from "./nativeRetryDriver.js";
+
+// Keep the narrow port compatible with older implementations that have no refusal.
+function renewalRefusal(value: unknown) {
+  if (!value || typeof value !== "object" || !("code" in value)) return undefined;
+  const code = PAYMENT_FAILURE_CLASSES.find(item => item === value.code);
+  if (!code) return undefined;
+  const hints = "hints" in value && Array.isArray(value.hints) ? value.hints : [];
+  const adviceCode = "adviceCode" in value && typeof value.adviceCode === "string" ? value.adviceCode : undefined;
+  const neutralReasonHints = PAYMENT_FAILURE_HINTS.filter(hint => hints.includes(hint));
+  const derived = classifyPaymentFailure({ adviceCode, neutralReasonHints }).failureClass;
+  let failureClass = code;
+  if (code !== "hard_do_not_retry" && derived === "hard_do_not_retry") failureClass = derived;
+  else if (code === "soft_retryable" || code === "soft_retry_delayed") {
+    if (hints.length !== neutralReasonHints.length) failureClass = "indeterminate";
+    else if (derived !== "soft_retryable" && (adviceCode || hints.length)) failureClass = derived;
+  }
+  return { code: failureClass, hints: neutralReasonHints, adviceCode };
+}
 
 /** The subscription owner consumes only these injected payment facts. */
 export interface ProviderRenewalResultInput {
@@ -150,6 +168,20 @@ export function createPostgresProviderRenewalBinding(input: {
           || current?.payment_method_ref_id !== method.id || current?.provider_kind !== payments.provider
           || method.provider_customer_ref !== (request.customerRef ?? null)) throw new Error("payment_method_invalid");
       }
+      if (row.state === "refused") {
+        const admittedRetry = await db.query(`SELECT o.id FROM public.subscription_retry_obligations o
+          JOIN public.subscription_retry_receipts r ON r.obligation_id=o.id AND r.kind='prepare'
+            AND r.attempt_sequence=o.attempt_sequence
+          JOIN public.subscription_cycles c ON c.id=o.cycle_id AND c.status='payment_pending'
+          JOIN public.subscriptions s ON s.id=o.subscription_id AND s.status='active'
+          JOIN public.commerce_settlement_intents i ON i.id=o.settlement_intent_id AND i.status='failed'
+          WHERE o.renewal_operation_id=$1 AND o.state='prepared'
+            AND r.input->>'idempotencyKey'=$2 AND r.input->>'providerIdempotencyKey'=$3
+            AND r.input->>'paymentMethodRef'=$4 AND r.input->>'providerRequestFingerprint'=$5
+            AND public.subscription_retry_decision(o.id,$6::timestamptz,$4)->>'reconcileReason'='prepared'`,
+        [row.id, request.executionIdempotencyKey, request.externalIdempotencyKey, request.paymentMethodRef, request.requestFingerprint, input.now()]);
+        if (admittedRetry.rows.length !== 1) throw new Error("subscription_retry_recovery_not_authorized");
+      } else if (row.state !== "attempt_prepared") throw new Error("subscription_renewal_provider_result_required");
       const admitted = await payments.control.createIntent({ idempotencyKey: `${String(row.identity_key)}:provider-intent`,
         targetKind: "subscription_cycle", orderId: request.orderId, subscriptionId: String(row.subscription_id),
         subscriptionCycleId: String(row.subscription_cycle_id), amountMinor: request.amountMinor, currency: request.currency,
@@ -166,8 +198,13 @@ export function createPostgresProviderRenewalBinding(input: {
       // supplies local correlation, never authority to execute that remote object.
       if (row.state === "attempt_prepared") await base.acknowledgeExternalAttempt({ operationId: String(row.id), operationFingerprint: String(row.operation_fingerprint),
         externalAttemptRef: remote ?? attempt.paymentAttemptId, acknowledgedAt: input.now() });
+      if (execution.dispatch.kind === "unknown" && execution.outcome.kind === "decline"
+        && !(execution.persistence && "responsePayload" in execution.persistence
+          && subscriptionRecord(execution.persistence.responsePayload).providerDeclined === true)) {
+        return { status: "unknown", externalAttemptRef: remote };
+      }
       const failure: { reason: string; failureClass: PaymentFailureClass } | null = execution.outcome.kind === "decline"
-        ? { reason: execution.persistence?.declineReason ?? "provider_declined", failureClass: execution.outcome.refusal.code }
+        ? { reason: execution.persistence?.declineReason ?? "provider_declined", failureClass: renewalRefusal(execution.outcome.refusal)?.code ?? "indeterminate" }
         : execution.outcome.status === "requires_action" ? { reason: "off_session_sca_required", failureClass: "sca_required" } : null;
       if (failure) {
         await payments.control.applyPaymentResult({ idempotencyKey: `${request.executionIdempotencyKey}:result`,
@@ -316,7 +353,9 @@ export function createPostgresProviderRenewalBinding(input: {
     // A provider time remains nullable. Neither the clock nor checkedAt repairs it.
     const occurredAt = observed.providerOccurredAt ? nativeInstant(observed.providerOccurredAt) : null;
     // Retain the historical lookup key for exact completed readback replay.
-    const historicalPayload = { observedMoney: observed.observedMoney, providerOccurredAt: occurredAt };
+    const refusal = observed.kind === "failed" && "refusal" in observed ? renewalRefusal(observed.refusal) : undefined;
+    const historicalPayload = { observedMoney: observed.observedMoney, providerOccurredAt: occurredAt,
+      ...(refusal ? { refusal } : {}) };
     const key = `provider-read:${a.id}:${createHash("sha256").update(JSON.stringify({ checkedAt, ...historicalPayload, status: observed.kind })).digest("hex")}`;
     const payload = { ...historicalPayload, ...(observed.kind === "succeeded" && observed.capturedAmountBasis
       ? { capturedAmountBasis: observed.capturedAmountBasis,
@@ -338,7 +377,7 @@ export function createPostgresProviderRenewalBinding(input: {
           resultStatus: "failed",
           occurredAt,
           failureReason: "provider_failed",
-          failureClass: "indeterminate",
+          failureClass: refusal?.code ?? "indeterminate",
           failureClassDecidedBy: "reconciliation",
         });
       } else {
@@ -346,6 +385,7 @@ export function createPostgresProviderRenewalBinding(input: {
           idempotencyKey: `${key}:apply`, expectedOrderId: String(row.order_id), expectedPaymentIntentId: intent,
           expectedPaymentAttemptId: a.id, expectedPaymentId: a.paymentId, provider: payments.provider, providerPaymentId: remote,
           localStatus: a.status, providerStatus: observed.kind, resultStatus: observed.kind, occurredAt,
+          ...(refusal ? { failureClassification: { failureClass: refusal.code, decidedBy: "reconciliation" } } : {}),
           failureReason: observed.kind === "failed" ? "provider_failed" : null, checkedAt, payload,
         });
       }
@@ -433,6 +473,14 @@ export function createPostgresProviderRenewalBinding(input: {
     } } : {}), async applyPaymentResult(request) {
       const op = (await db.query(`SELECT op.*,i.order_id FROM public.commerce_settlement_intents i
         JOIN public.subscription_renewal_operations op ON op.id=i.renewal_operation_id WHERE i.id=$1::uuid`, [request.paymentIntentId])).rows[0];
+      if (op && request.resultStatus === "failed" && ingested?.paymentEventId === request.paymentEventId
+        && ingested?.paymentIntentId === request.paymentIntentId && ingested.paymentAttemptId) {
+        const accepted = event.rawPayload.openlupEvidence;
+        if (accepted && typeof accepted === "object" && "refusal" in accepted) {
+          const refusal = renewalRefusal(accepted.refusal);
+          if (refusal) request = { ...request, failureClass: refusal.code, failureClassDecidedBy: "webhook" };
+        }
+      }
       if (op && isNetFixedRow(op) && request.resultStatus === "failed") {
         // Suffixing the apply key preserves webhook idempotency and failure truth while preventing SQL webhook dunning handoff for net_fixed renewals.
         return control.applyPaymentResult!({ ...request, idempotencyKey: `${request.idempotencyKey}:no-dunning` });

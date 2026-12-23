@@ -374,7 +374,7 @@ describe("real SDK to reconciliation diagnostic continuity", () => {
     expect(result.rawPayload.providerAccountRef).toBe(options.ownAccountRef);
   });
 
-  it("retains fine codes without populating the legacy classifier input", async () => {
+  it("retains verified decline and advice codes for reconciliation", async () => {
     paymentIntentRetrieve.mockResolvedValueOnce({ id: "pi_real_shape", status: "requires_payment_method",
       amount: 4990, currency: "pln", latest_charge: "ch_current", payment_method_types: ["card"],
       last_payment_error: { type: "card_error", code: "card_declined", decline_code: "insufficient_funds",
@@ -382,10 +382,10 @@ describe("real SDK to reconciliation diagnostic continuity", () => {
     });
     const intent = await createStripeApiClient({ secretKey: "sk_test_dummy" }).retrievePaymentIntent("pi_real_shape");
     expect(paymentIntentRetrieve).toHaveBeenCalledWith("pi_real_shape");
-    expect(intent.last_payment_error).toEqual({ type: "card_error", code: "card_declined", message: "private payer@example.test" });
+    expect(intent.last_payment_error).toEqual({ type: "card_error", code: "card_declined", decline_code: "insufficient_funds", advice_code: "do_not_try_again", message: "private payer@example.test" });
     const reconciled = await normalizeStripeIntent(intent);
     expect(reconciled).toMatchObject({ status: "failed", failureReason: "stripe_card_declined",
-      rawPayload: { declineCode: null, adviceCode: null, failureClass: "indeterminate", failureClassDecidedBy: "default",
+      rawPayload: { declineCode: "insufficient_funds", adviceCode: "do_not_try_again", failureClass: "hard_do_not_retry", failureClassDecidedBy: "advice_code",
         failureEvidence: { declineCode: "insufficient_funds", adviceCode: "do_not_try_again", source: "readback",
           providerPaymentId: "pi_real_shape", providerChargeId: "ch_current", methodSource: "execution_contract" },
       },

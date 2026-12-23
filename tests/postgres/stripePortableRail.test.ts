@@ -865,10 +865,33 @@ describe("reviewed native execution boundaries", () => {
     return { before, remoteId, decision };
   }
 
+  it.each(["payment_intent.succeeded", "payment_intent.payment_failed"])(
+    "stops a prepared dispatch when %s arrives before execution", async eventType => {
+      const { before, remoteId } = await refuseRenewal("webhook", "insufficient_funds");
+      const store = createPostgresRetryStore(env.runtime);
+      const due = (await store.read(f.operation))!.nextRetryAt!;
+      const retry = { ...input(), executionIdempotencyKey: randomUUID(), externalIdempotencyKey: randomUUID() };
+      await store.prepare(f.operation, retry.executionIdempotencyKey, {
+        paymentIntentId: retry.paymentIntentId, orderRef: retry.orderRef, amountMinor: retry.amountMinor,
+        currency: retry.currency, idempotencyKey: retry.executionIdempotencyKey, providerIdempotencyKey: retry.externalIdempotencyKey,
+        providerRequestFingerprint: retry.requestFingerprint, paymentMethodRef: primary,
+      }, due);
+      const late = signed(eventType, { id: remoteId, amount: 200, currency: "xxx",
+        metadata: { paymentIntentId: prepared.settlementIntentId },
+        ...(eventType === "payment_intent.succeeded" ? { amount_received: 200 }
+          : { last_payment_error: { code: "card_declined", decline_code: "stolen_card" } }) });
+      expect(await local.ingress.receive(late)).toMatchObject({ status: 200 });
+      await expect(selected.retryPayments.execute(retry)).rejects.toThrow(/subscription_retry_recovery_not_authorized|subscription_renewal_provider_result_required/);
+      expect(requests).toHaveLength(before + 1);
+    },
+  );
+
   it.each([
-    ["direct", "unmapped_decline", "indeterminate", "unclassified", true],
-    ["webhook", "unmapped_decline", "indeterminate", "unclassified", true],
-    ["webhook", null, "indeterminate", "unclassified", true],
+    ["direct", "unmapped_decline", "indeterminate", "unclassified", false],
+    ["webhook", "unmapped_decline", "indeterminate", "unclassified", false],
+    ["webhook", null, "indeterminate", "unclassified", false],
+    ["direct", "insufficient_funds", "soft_retryable", "transient", true],
+    ["webhook", "insufficient_funds", "soft_retryable", "transient", true],
     ["direct", "authentication_required", "sca_required", "confirmation", false],
     ["webhook", "authentication_required", "sca_required", "confirmation", false],
     ["webhook", "incorrect_cvc", "fix_and_retry_customer_action", "method", false],
@@ -878,8 +901,13 @@ describe("reviewed native execution boundaries", () => {
     expect((await recoveryPage()).obligations.find(item => item.operationId === f.operation)?.cause).toBe(cause);
     const store = createPostgresRetryStore(env.runtime);
     const obligation = await store.read(f.operation);
-    expect(obligation).toMatchObject({ state: "waiting", nextRetryAt: expect.any(String) });
-    const due = Date.parse(obligation!.nextRetryAt!);
+    expect(obligation).toMatchObject({ state: "waiting", nextRetryAt: allowed ? expect.any(String) : null });
+    const due = Date.parse(obligation!.nextRetryAt ?? obligation!.occurredAt);
+    if (!allowed) {
+      // A stale timer from a previous installation cannot authorize a dispatch.
+      await env.owner.query("UPDATE public.subscription_retry_obligations SET next_retry_at=$2 WHERE renewal_operation_id=$1",
+        [f.operation, new Date(due).toISOString()]);
+    }
     const early = new Date(due - 1000).toISOString(), after = new Date(due + 1000).toISOString();
     const listed = async (at: string) => (await store.candidates(500, at)).some(item => item.operationId === f.operation);
     const retry = { ...input(), executionIdempotencyKey: randomUUID(), externalIdempotencyKey: randomUUID() };
@@ -900,7 +928,7 @@ describe("reviewed native execution boundaries", () => {
       expect(requests).toHaveLength(before + 1);
       return;
     }
-    // The refusal is definite even though its class is indeterminate.
+    // A verified, retryable refusal still permits exactly one preparation.
     const receipts = await Promise.all([prepare(after), prepare(after)]);
     expect(receipts).toEqual(expect.arrayContaining([
       expect.objectContaining({ execute: true, replayed: false, settlementIntentId: prepared.settlementIntentId }),

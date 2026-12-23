@@ -54,6 +54,9 @@ export function declineFromError(error: unknown): ExecutionDecline | null {
   // classifies the refusal without ever seeing an acquirer code.
   const neutralReasonHints = declineCodeHints(declineCode);
   const evidence = stripeFailureEvidence(raw, { source: "execution" });
+  if (evidence?.disposition === "unreadable" || intent?.status === "succeeded"
+    || intent?.status === "processing" || intent?.status === "requires_capture"
+    || (typeof intent?.amount_received === "number" && intent.amount_received > 0)) return null;
   return {
     ...(evidence ? { diagnosticFailureEvidence: evidence } : {}),
     decline: {

@@ -652,11 +652,11 @@ it("carries diagnostics to the existing atomic persistence input without changin
     replayed: true, correctionStatus: "ignored", paymentResult: { paymentIntentId: "intent", paymentAttemptId: "attempt",
       paymentId: "payment", orderId: "order", status: "failed", kind: "ignored_duplicate_terminal_failure", replayed: true },
   } } }));
-  const normalized = await normalizeTpayTransaction({ transactionId: "01HX", status: "pending", payments: { attempts: [{ paymentErrorCode: "105" }] } });
+  const normalized = await normalizeTpayTransaction({ transactionId: "01HX", status: "failed", payments: { attempts: [{ paymentErrorCode: "105" }] } });
   const result = await createPort({ rpc }).applyTerminalResult({
     idempotencyKey: "reconcile:attempt", expectedOrderId: "order", expectedPaymentIntentId: "intent",
     expectedPaymentAttemptId: "attempt", expectedPaymentId: "payment", provider: transactionProvider, providerPaymentId: "01HX",
-    localStatus: "processing", providerStatus: "pending", resultStatus: "failed", occurredAt: "2026-09-11T10:00:00Z",
+    localStatus: "processing", providerStatus: "failed", resultStatus: "failed", occurredAt: "2026-09-11T10:00:00Z",
     failureReason: normalized.failureReason, checkedAt: "2026-09-11T10:00:00Z", ...classificationOf("failed", normalized),
     payload: { providerPayload: normalized.rawPayload },
   });

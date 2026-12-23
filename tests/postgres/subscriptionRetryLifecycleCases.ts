@@ -4,7 +4,7 @@ import { expect,it } from 'vitest';
 import { postgresBackendPid,waitForPostgresBlocker } from './postgresLockWitness.js';
 import { AT,alignmentInvariant,call,failure,later,positive,prepareOriginal,sandboxRenewal as renewal,request,unchangedIdentity } from './subscriptionNativeFixture.js';
 export function registerRetryCases(h:{pool:Pool}) {
-async function declined(classification='temporary') {
+async function declined(classification='soft_retryable') {
  const f=await renewal(h.pool);const original=await prepareOriginal(h.pool,f);
  const input=failure(0,AT,classification),key=`failure-${f.operation}`;
  const row=await call(h.pool,'subscription_retry_apply_failure',[f.operation,key,input]);
@@ -21,8 +21,9 @@ async function sandboxPositive(f:Awaited<ReturnType<typeof declined>>,key?:strin
 }
 it('selects a fresh eligible retry before the limit and fences unconfirmed customer action at prepare', async () => {
  const stopped: Awaited<ReturnType<typeof declined>>[] = [];
- for (const code of ['hard_do_not_retry', 'sca_required', 'mandate_dead', 'fix_and_retry_customer_action']) {
+ for (const code of ['hard_do_not_retry', 'sca_required', 'mandate_dead', 'fix_and_retry_customer_action', 'indeterminate', 'temporary', '']) {
   const f = await declined(code);
+  expect(f.row.next_retry_at).toBeNull();
   stopped.push(f);
   // A stale due date (including an imported hard stop) cannot grant authority.
   await h.pool.query('UPDATE public.subscription_retry_obligations SET next_retry_at=$2 WHERE id=$1', [f.row.id, later(1)]);

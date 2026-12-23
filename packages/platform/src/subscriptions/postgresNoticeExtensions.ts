@@ -185,6 +185,8 @@ export async function paymentNoticeCurrent(db: SubscriptionQueryExecutor, row: R
   const decision = row.decision_installed === true ? "public.subscription_retry_decision(o.id,now())" : "'{\"route\":\"manual\"}'::jsonb";
   return (await db.query(`SELECT n.id, CASE WHEN o.id IS NOT NULL AND n.recipient_kind='customer' THEN
       n.notification_kind='payment_failed' AND decision.route='retry'
+        AND o.next_retry_at IS NOT NULL AND o.retry_attempt BETWEEN 1 AND 3
+        AND coalesce(o.failure_class IN ('soft_retryable','soft_retry_delayed'),false)
         AND coalesce(o.renewal_quarantined_until<=o.next_retry_at,true)
       END AS show_retry FROM public.subscription_dunning_notifications n
     JOIN public.subscription_dunning_cases c ON c.id=n.case_id AND c.subscription_id=n.subscription_id
@@ -210,8 +212,8 @@ export async function paymentNoticeCurrent(db: SubscriptionQueryExecutor, row: R
           AND (n.notification_kind<>'payment_expired' OR o.attempt_sequence=(
             SELECT min(r.attempt_sequence) FROM public.subscription_retry_receipts r
             WHERE r.obligation_id=o.id AND r.kind='failure' AND r.result->'next_retry_at'='null'::jsonb))
-          AND (n.notification_kind<>'payment_failed' OR (o.next_retry_at IS NOT NULL AND
-            (n.recipient_kind='operator' OR (n.payload->>'nextRetryAt')::timestamptz=o.next_retry_at)))
+          AND (n.notification_kind<>'payment_failed' OR ((o.next_retry_at IS NOT NULL OR o.failure_class IN ('sca_required','fix_and_retry_customer_action','mandate_dead','indeterminate'))
+            AND (n.recipient_kind='operator' OR (n.payload->>'nextRetryAt')::timestamptz IS NOT DISTINCT FROM o.next_retry_at)))
           AND (decision.route IN ('retry','customer','manual')
             OR (n.recipient_kind='operator' AND n.notification_kind='payment_failed' AND decision.route='reconcile'
               AND decision.reconcile_reason IN ('attempt_history_gap','legacy_carrier','refused_method_unknown')))))

@@ -31302,6 +31302,10 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/migrations/20261219231829_managed_retry_authority.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/abandoned_cart_tier_bounds_test.sql",
       "class": "public-output"
     },

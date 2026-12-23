@@ -365,26 +365,34 @@ describe("attempt refusal read", () => {
   const refused = Object.freeze({
     transactionId: "01KZTPM9SVY8C9C2R70FSA63AJ",
     title: "TR-7Y65-Z346CJX",
-    status: "pending",
+    status: "failed",
     date: { creation: "2026-08-12 12:00:02", realization: null },
     payments: { attempts: [{ date: "12.08.2026 12:00", paymentErrorCode: "103" }] },
   });
 
-  it("turns a per-attempt refusal into a terminal failure with a stable reason", () => {
+  it.each(["103", "104", "106"])("reconciles pending %s until a later success", async paymentErrorCode => {
+    let status = "pending";
+    const provider = createTpayPaymentReconciliationProvider({
+      getTransaction: async () => ({ ...refused, status, payments: { attempts: [{ paymentErrorCode }] },
+        transactionPaymentUrl: null, amount: 10, currency: "PLN", requestId: null }),
+    });
+    const read = () => provider.readPayment({ providerPaymentId: refused.transactionId });
+    const pending = await read();
+    expect(pending).toMatchObject({ status: "pending", failureReason: null });
+    expect(pending.rawPayload).not.toHaveProperty("failureClass");
+    expect(pending.rawPayload.failureEvidence).toMatchObject({
+      refusalVerified: false, declineCode: paymentErrorCode, adviceCode: null,
+    });
+    status = "correct";
+    expect(await read()).toMatchObject({ status: "succeeded", failureReason: null });
+  });
+
+  it("attributes a confirmed refusal to the dated attempt", () => {
     expect(normalize({ ...refused })).toMatchObject({
-      status: "failed",
-      providerStatus: "pending",
-      failureReason: declineReason("103"),
+      status: "failed", providerStatus: "failed", failureReason: declineReason("103"),
     });
   });
 
-  // A live read may now say it is being made for a checkout the buyer is still
-  // standing in, because on the card rail a never-confirmed intent looks exactly
-  // like an abandoned one and must not be closed under them. This rail has no
-  // such ambiguity - it never reports a non-terminal state as failed - so the
-  // hint changes nothing here, and a refusal it CAN see stays terminal. That
-  // matters: this rail emits no webhook for a decline, so the buyer-triggered
-  // readback is the only thing that learns of one before the reconciliation cron.
   it("ignores a live-checkout read purpose and still reports the refusal", async () => {
     const provider = createTpayPaymentReconciliationProvider({
       getTransaction: async () => ({
@@ -405,19 +413,16 @@ describe("attempt refusal read", () => {
   it("classifies through the shared seam and persists neutral evidence", () => {
     expect(normalize({ ...refused }).rawPayload).toMatchObject({
       declineCode: "103",
-      neutralReasonHints: ["transient"],
-      failureClass: "soft_retryable",
+      neutralReasonHints: [],
+      failureClass: "indeterminate",
     });
   });
 
-  // The abstention is one hint wide. Every other reading states something about
-  // the CHARGE, which this rail observed in full, so narrowing them would throw
-  // away evidence it actually holds. Pinned per code so a future widening of the
-  // funnel cannot pass unnoticed.
+  // Opaque codes cannot establish recurring permission.
   it.each([
-    ["103", ["transient"], "soft_retryable", "neutral_hint"],
-    ["104", ["transient"], "soft_retryable", "neutral_hint"],
-    ["106", ["limitExceeded"], "soft_retry_delayed", "neutral_hint"],
+    ["103", [], "indeterminate", "default"],
+    ["104", [], "indeterminate", "default"],
+    ["106", [], "indeterminate", "default"],
     ["101", [], "hard_do_not_retry", "advice_code"],
     ["107", [], "hard_do_not_retry", "advice_code"],
   ])("states its whole reading of %s, which claims nothing about the bank", (
@@ -468,7 +473,7 @@ describe("attempt refusal read", () => {
 
   it("leaves a charge with no refusal code non-terminal", () => {
     expect(normalize({
-      ...refused,
+      ...refused, status: "pending",
       payments: { attempts: [{ date: "12.08.2026 12:00" }] },
     })).toMatchObject({ status: "pending", failureReason: null });
   });
@@ -484,10 +489,7 @@ describe("attempt refusal read", () => {
   // closed that carrier, so a charge refused through it alone is now read as the
   // refusal it is, under the same flag and through the same decline-hint table.
   describe("a refusal reported in the errors array instead", () => {
-    // No attempts array at all, so nothing here restates what the attempt reader
-    // already covers. `105` is the code this adapter's own table reads as
-    // `mandateUnsupported` — the single most consequential reading it can make,
-    // and therefore the one whose blast radius is worth pinning per rail.
+    // A numeric refusal alone cannot establish loss of a mandate.
     const refusedThroughErrors = Object.freeze({
       ...refused,
       payments: { errors: [{ errorCode: "105", errorMessage: "refused", fieldName: null }] },
@@ -496,7 +498,7 @@ describe("attempt refusal read", () => {
     it("reads a refused charge as terminally failed", () => {
       expect(normalize({ ...refusedThroughErrors })).toMatchObject({
         status: "failed",
-        providerStatus: "pending",
+        providerStatus: "failed",
         failureReason: declineReason("105"),
       });
     });
@@ -548,7 +550,7 @@ describe("attempt refusal read", () => {
       // The fail-closed direction, restated for the second carrier: terminal only
       // from an explicit code, never from the array's mere presence.
       expect(normalize({
-        ...refused,
+        ...refused, status: "pending",
         payments: { errors: [{ errorCode: "", errorMessage: "noise", fieldName: null }] },
       })).toMatchObject({ status: "pending", failureReason: null });
     });
@@ -565,7 +567,7 @@ describe("attempt refusal read", () => {
 describe("local wall-clock timestamps become UTC instants", () => {
   const declinedAt = (date: string) => normalize({
     transactionId: "tr_wall_clock",
-    status: "pending",
+    status: "failed",
     payments: { attempts: [{ date, paymentErrorCode: "103" }] },
   }).occurredAt;
 

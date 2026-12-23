@@ -254,6 +254,8 @@ UPDATE public.commerce_payments SET status='pending',provider_payment_id='swu-pr
 SELECT is(pg_temp.swu_candidates('intent'),0,'payment provider reference excludes uncaptured graph');
 UPDATE public.commerce_payments SET provider_payment_id=NULL WHERE id=(SELECT payment_id FROM _swu WHERE name='intent');
 SELECT pg_temp.swu_refresh('intent');
+-- A concurrent first dispatch starts on a fresh payment cycle, outside the retry lane.
+UPDATE public.subscription_cycles SET retry_attempt=0, status='payment_pending' WHERE id=(SELECT cycle_id FROM _swu WHERE name='intent');
 SELECT public.commerce_payment_control_prepare_provider_attempt('swu-provider-prepare-intent',
  (SELECT id FROM public.commerce_payment_intents WHERE order_id=(SELECT order_id FROM _swu WHERE name='intent')),
  'example','swu-provider-key','swu-request-fingerprint','off_session_payment',
@@ -286,7 +288,7 @@ SELECT is(pg_temp.swu_candidates('eligibility'),0,'paid order excludes recovery 
 UPDATE public.commerce_orders SET status='pending_payment' WHERE id=(SELECT order_id FROM _swu WHERE name='eligibility');
 UPDATE public.subscription_cycles SET status='retry_scheduled',next_retry_at=now()-interval '1 hour' WHERE id=(SELECT cycle_id FROM _swu WHERE name='eligibility');
 SELECT is(pg_temp.swu_candidates('eligibility'),0,'retry lane is not taken over by stock recovery');
-SELECT is((SELECT count(*)::integer FROM public.subscription_stock_wait_normal_due(50,now()) candidate WHERE candidate->>'subscriptionId'=(SELECT subscription_id::text FROM _swu WHERE name='eligibility')),1,'ordinary retry semantics remain discoverable');
+SELECT is((SELECT count(*)::integer FROM public.subscription_stock_wait_normal_due(50,now()) candidate WHERE candidate->>'subscriptionId'=(SELECT subscription_id::text FROM _swu WHERE name='eligibility')),0,'a timer without failure evidence cannot move stock recovery into a charge');
 UPDATE public.subscriptions SET status='paused' WHERE id=(SELECT subscription_id FROM _swu WHERE name='eligibility');
 
 -- Poison provenance fails one row, keeps rotation and reaches existing quarantine.
