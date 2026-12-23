@@ -12,6 +12,11 @@ does not move, and a repeated payment event does not move the date of a running
 subscription. In an order with several delivery intervals, only the
 subscriptions with such a date move.
 
+Known limit: if the database itself hangs for about an hour while it commits the
+start, the renewal date can pass in that time. The next renewal run can then
+charge the buyer at once. A check of the date just before the charge will close
+this in a following change.
+
 The 1.17.0 upgrade guide says not to deliver a payment event again after the
 first renewal date. With this version you can, while the payment method is valid.
 

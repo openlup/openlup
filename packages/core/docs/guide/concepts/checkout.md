@@ -435,6 +435,8 @@ event that supplies it before running repair. Keep the original order and key.
   You can also repeat the command after a lost response.
 - If the repair starts the subscription and its first renewal date has passed or
   is less than an hour ahead, the first renewal counts from the day of the repair. The buyer is not charged at once.
+  Known limit: if the database hangs for about an hour while it commits the start, the date can pass in that time and
+  the next renewal run can charge at once. A check just before the charge will close this in a following change.
 - For `starter_activation_repair_refused`, check the original configuration,
   order and payment evidence. Only initial subscriptions paid through the
   sandbox or the controlled offline card test are eligible. Use the provider's

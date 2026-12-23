@@ -378,6 +378,33 @@ describe('a paid subscription that starts late', () => {
     }
   }, 60_000);
 
+  it('moves the date once when two tries of a start begin in the same microsecond', async () => {
+    const store = await host(), pool = new Pool({ connectionString: runtimeUrl, max: 2 });
+    try {
+      const { value } = await buy(store, 'subscription');
+      await interrupted(() => store.act('payment.simulate', { orderRef: value.orderRef, token: value.token, outcome: 'captured' }), 'subscription_renewal_terms');
+      let set: Date | undefined;
+      pool.on('connect', client => {
+        const query = client.query.bind(client) as (...args: unknown[]) => Promise<{ rows: { at: string }[] }>;
+        Object.assign(client, { query: async (...args: unknown[]) => {
+          if (!set && String(args[0]).includes('subscription_complete_renewal_attachment')) {
+            // This try has begun. The other one completes the start now, and its terms get this try's start time.
+            const at = (await query('SELECT now()::text AS at')).rows[0]!.at;
+            expect(await repairPaidActivation(runtime, config, value.orderRef)).toMatchObject({ renewalAttachment: 'complete' });
+            const [{ id }] = await dates(value.orderRef) as [{ id: string }];
+            expect((await asOwner('UPDATE public.subscription_renewal_terms SET created_at=$2 WHERE subscription_id=$1', [id, at])).rowCount).toBe(1);
+            await owner.query("UPDATE public.subscriptions SET next_cycle_at=now()+interval '59 minutes' WHERE id=$1", [id]);
+            set = (await dates(value.orderRef))[0]!.next_cycle_at;
+          }
+          return query(...args);
+        } });
+      });
+      expect(await repairPaidActivation(pool, config, value.orderRef)).toMatchObject({ renewalAttachment: 'complete' });
+      expect(set).toBeInstanceOf(Date);
+      expect((await dates(value.orderRef)).map(row => row.next_cycle_at)).toEqual([set]);
+    } finally { await pool.end(); await store.close(); }
+  }, 60_000);
+
   it('moves only the groups whose own date has passed, and never one that runs already', async () => {
     const grouped = structuredClone(config);
     Object.assign(grouped.offer, { purchaseSelectionVersion: 2, independentRenewals: true });
