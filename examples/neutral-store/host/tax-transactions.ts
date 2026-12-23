@@ -386,12 +386,20 @@ export async function reconcileStripeOrderRefund({ db, command, taxLifecycle }: 
   if (action !== 'apply' && action !== 'recover') throw new Error('tax_transaction_refund_unproven');
   const reserved = { ...request, intent: action };
   taxLifecycle.reserveReverse(reserved, original, new Date(Date.now() + 60_000).toISOString());
-  const result = await taxLifecycle.taxAdapter.reverse(reserved);
+  const result = await answerInTime(taxLifecycle.taxAdapter.reverse(reserved));
   if (result.kind !== 'reversed' || !isDeepStrictEqual(result.positions, request.positions)
     || !nonEmptyText(result.providerReversalRef) || (await advance(digest, result.providerReversalRef)).action !== 'posted') {
     throw new Error('tax_transaction_reverse_unconfirmed');
   }
   return receipt;
+}
+
+/** A tax call that takes longer counts as a lost reply, so a hanging provider holds no order for good. A repeat sends the same request. */
+async function answerInTime<T>(call: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('tax_call_timed_out')), 30_000); });
+  try { return await Promise.race([call, late]); }
+  finally { clearTimeout(timer); }
 }
 
 export interface TaxTransactionWebhookProcessor {
@@ -501,7 +509,7 @@ export function createTaxTransactionWebhookProcessor(deps: {
         sendBefore,
       );
 
-      const commitResult = await taxLifecycle.taxAdapter.commit(commitRequest);
+      const commitResult = await answerInTime(taxLifecycle.taxAdapter.commit(commitRequest));
       if (commitResult.kind !== 'committed') {
         throw new Error(`tax_transaction_commit_failed:${commitResult.code}`);
       }
@@ -593,7 +601,7 @@ export function createTaxTransactionWebhookProcessor(deps: {
       };
       taxLifecycle.reserveReverse(reverseRequest, original, sendBefore);
 
-      const reverseResult = await taxLifecycle.taxAdapter.reverse(reverseRequest);
+      const reverseResult = await answerInTime(taxLifecycle.taxAdapter.reverse(reverseRequest));
       if (reverseResult.kind !== 'reversed') {
         throw new Error(`tax_transaction_reverse_failed:${reverseResult.code}`);
       }
@@ -621,7 +629,6 @@ function refundOperationId(event: NormalizedProviderPaymentWebhook): string {
 
 type UnpostedSale = { id: string; source_event_id: string | null; occurred_at: Date | null };
 type RefundInput = Parameters<TaxTransactionWebhookProcessor['onPaymentRefunded']>[0];
-type ApplyPaymentResult = () => ReturnType<NonNullable<PaymentWebhookControlPort['applyPaymentResult']>>;
 
 /** Paid orders whose sale is not posted yet: one order, or all of them. A fully refunded order needs no posting.
  * An order cancelled after its payment does, until the money is returned.
@@ -647,6 +654,18 @@ async function unpostedSales(db: PgQueryExecutor, orderId: string | null) {
     .filter(sale => sale.status !== 'refunded' || usesRefundPositions(sale));
 }
 
+/** Fully refunded orders whose sale is posted, or was never confirmed, and has no reversal. The refund procedure for
+ * mixed and grouped orders lists its own corrections. */
+async function unreversedRefunds(db: PgQueryExecutor) {
+  const { rows } = await db.query(
+    `SELECT o.id, o.metadata, public.tax_transaction_read(o.id)->>'status' AS tax FROM public.commerce_orders o
+     WHERE o.tax_calculation_id IS NOT NULL AND o.status='refunded'
+       AND public.tax_transaction_read(o.id)->>'status' IS DISTINCT FROM 'reversed'
+     ORDER BY o.paid_at, o.id`, []);
+  return (rows as unknown as (Pick<OrderTaxRow, 'metadata'> & { id: string; tax: string | null })[]).filter(order => !usesRefundPositions(order))
+    .map(({ id, tax }) => ({ orderRef: id, reason: tax === 'committed' ? 'tax_reversal_missing' : 'tax_sale_unconfirmed' }));
+}
+
 const refusedCommit = 'tax_transaction_commit_failed:';
 /** Refusals. The other failures leave open whether the tax provider holds the sale. */
 const notTaken = new Set(['payment_truth_event_not_found', 'tax_transaction_accepted_quote_missing',
@@ -654,7 +673,7 @@ const notTaken = new Set(['payment_truth_event_not_found', 'tax_transaction_acce
   ...['tax_invalid_input', 'tax_scope_mismatch', 'tax_class_missing', 'tax_rule_missing', 'tax_coverage_undeclared',
     'tax_coverage_inconsistent', 'tax_breakdown_incomplete', 'tax_amount_out_of_range', 'tax_calculation_unusable', 'tax_calculation_expired',
     'tax_calculation_closed', 'tax_close_not_eligible', 'tax_operation_unsupported', 'tax_reversal_unsubstantiated'].map(code => refusedCommit + code)]);
-const uncertain = new Set(['tax_posting_in_progress', 'tax_transaction_posting_not_due', ...['tax_reference_conflict',
+const uncertain = new Set(['tax_posting_in_progress', 'tax_call_timed_out', 'tax_transaction_posting_not_due', ...['tax_reference_conflict',
   'tax_coverage_evidence_unavailable', 'tax_fiscal_validity_unavailable', 'tax_adapter_unavailable'].map(code => refusedCommit + code)]);
 
 /** Adapter exceptions can carry provider text, so only a known code leaves this module. */
@@ -669,29 +688,24 @@ export function createTaxPosting({ pool, taxLifecycle, includeSubscriptions }: {
 }) {
   // A holder keeps one connection while the tax provider answers. Two at most leave the rest of the pool to the store.
   let free = 2;
-  async function withOrder<T>(orderId: string, waitMs: number, work: (db: PoolClient, processor: TaxTransactionWebhookProcessor) => Promise<T>) {
-    const key = ['starter-tax-sale:' + orderId], deadline = Date.now() + waitMs;
-    for (;;) {
-      if (free > 0) {
-        free -= 1;
-        let broken: Error | undefined, db: PoolClient | undefined;
-        try {
-          db = await pool.connect();
-          if ((await db.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS held', key)).rows[0]?.held === true) {
-            try { return await work(db, createTaxTransactionWebhookProcessor({ db, taxLifecycle, includeSubscriptions })); }
-            finally {
-              await db.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', key).catch((error: Error) => { broken = error; });
-            }
-          }
-        } finally { free += 1; db?.release(broken); }
+  /** Never waits. A busy order, or a third order, fails here, and the repeated event or the next worker run does the work. */
+  async function withOrder<T>(orderId: string, work: (db: PoolClient, processor: TaxTransactionWebhookProcessor) => Promise<T>) {
+    if (free === 0) throw new Error('tax_posting_in_progress');
+    free -= 1;
+    const key = ['starter-tax-sale:' + orderId];
+    let broken: Error | undefined, db: PoolClient | undefined;
+    try {
+      db = await pool.connect();
+      if ((await db.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS held', key)).rows[0]?.held !== true) throw new Error('tax_posting_in_progress');
+      try { return await work(db, createTaxTransactionWebhookProcessor({ db, taxLifecycle, includeSubscriptions })); }
+      finally {
+        await db.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', key).catch((error: Error) => { broken = error; });
       }
-      if (Date.now() >= deadline) throw new Error('tax_posting_in_progress');
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
+    } finally { free += 1; db?.release(broken); }
   }
 
   /** Another process can have posted or refunded the order since it was listed, so read it again under the lock. */
-  const post = (orderId: string, waitMs: number) => withOrder(orderId, waitMs, async (db, processor) => {
+  const post = (orderId: string) => withOrder(orderId, async (db, processor) => {
     const [sale] = await unpostedSales(db, orderId);
     if (!sale) return 0;
     if (!sale.source_event_id || !sale.occurred_at) throw new Error('payment_truth_event_not_found');
@@ -709,7 +723,7 @@ export function createTaxPosting({ pool, taxLifecycle, includeSubscriptions }: {
       const { rows } = await pool.query('SELECT order_id FROM public.commerce_settlement_intents WHERE id=$1::uuid', [paymentIntentId]);
       const orderId: unknown = rows[0]?.order_id;
       if (typeof orderId !== 'string' || !(await unpostedSales(pool, orderId)).length) return;
-      try { await post(orderId, 10_000); }
+      try { await post(orderId); }
       catch (error) {
         const code = postingReason(error);
         if (!notTaken.has(code)) throw new Error(code);
@@ -721,22 +735,17 @@ export function createTaxPosting({ pool, taxLifecycle, includeSubscriptions }: {
       let posted = 0;
       const unposted: { orderRef: string; reason: string }[] = [];
       for (const { id } of await unpostedSales(pool, null)) {
-        try { posted += await post(id, 0); }
+        try { posted += await post(id); }
         catch (error) { unposted.push({ orderRef: id, reason: postingReason(error) }); }
       }
-      return { posted, unposted };
+      return { posted, unposted, unreversed: await unreversedRefunds(pool) };
     },
 
-    /** A full refund waits for a posting that is under way, is then recorded, and reverses the sale. No sale starts in between.
-     * If the posting takes too long, nothing is recorded and the event must come again. An order without tax never waits. */
-    async refund(input: RefundInput, record: ApplyPaymentResult): Promise<Awaited<ReturnType<ApplyPaymentResult>>> {
+    /** Reverse the sale of a full refund that is already recorded. It throws while the order is busy, so the event comes again. */
+    async refund(input: RefundInput) {
       const { rows } = await pool.query('SELECT tax_calculation_id FROM public.commerce_orders WHERE id=$1::uuid', [input.orderId]);
-      if (!rows[0]?.tax_calculation_id) return record();
-      return withOrder(input.orderId, 10_000, async (_db, processor) => {
-        const applied = await record();
-        if (applied.kind !== CAPTURE_REVIEW_RESULT_KIND && applied.kind !== PROTECTED_FAILURE_RESULT_KIND) await processor.onPaymentRefunded(input);
-        return applied;
-      });
+      if (input.refundKind !== 'full' || !rows[0]?.tax_calculation_id) return;
+      await withOrder(input.orderId, (_db, processor) => processor.onPaymentRefunded(input));
     },
   };
 }
@@ -744,9 +753,9 @@ export function createTaxPosting({ pool, taxLifecycle, includeSubscriptions }: {
 /** One worker pass that composes the tax adapter only for a pending sale, and lists such a sale when the adapter is missing. */
 export async function postPendingSales(pool: Pool, composeTax: () => Promise<UsTaxLifecycleBridge | undefined>) {
   const sales = await unpostedSales(pool, null);
-  if (!sales.length) return { posted: 0, unposted: [] };
+  if (!sales.length) return { posted: 0, unposted: [], unreversed: await unreversedRefunds(pool) };
   const taxLifecycle = await composeTax().catch(() => undefined);
-  if (!taxLifecycle) return { posted: 0, unposted: sales.map(({ id }) => ({ orderRef: id, reason: 'tax_adapter_unavailable' })) };
+  if (!taxLifecycle) return { posted: 0, unreversed: await unreversedRefunds(pool), unposted: sales.map(({ id }) => ({ orderRef: id, reason: 'tax_adapter_unavailable' })) };
   return createTaxPosting({ pool, taxLifecycle, includeSubscriptions: true }).postUnposted();
 }
 
@@ -762,24 +771,26 @@ export function composeWebhookWithTaxLifecycle(
     return {
       ...target,
       async applyPaymentResult(applyInput) {
-        const record: ApplyPaymentResult = () => target.applyPaymentResult!(applyInput);
+        const applied = await target.applyPaymentResult!(applyInput);
+        if (applied.kind === CAPTURE_REVIEW_RESULT_KIND || applied.kind === PROTECTED_FAILURE_RESULT_KIND) return applied;
         // A partial refund changes no posted sale here.
-        if (applyInput.resultStatus !== 'refunded') return record();
+        if (applyInput.resultStatus !== 'refunded') return applied;
         const { rows } = await db.query(
           'SELECT order_id FROM public.commerce_settlement_intents WHERE id = $1::uuid',
           [applyInput.paymentIntentId],
         );
         const orderId = typeof rows[0]?.order_id === 'string' ? rows[0].order_id : null;
-        if (!orderId) return record();
+        if (!orderId) return applied;
 
         const opId = refundOperationId(event);
-        return taxPosting.refund({
+        await taxPosting.refund({
           orderId,
           refundKind: 'full',
           operationId: opId,
           refundEvidenceRef: `refund:${opId}`,
           occurredAt: applyInput.occurredAt,
-        }, record);
+        });
+        return applied;
       },
     };
   };

@@ -475,13 +475,25 @@ subscription has started in both cases. Each run of
 `./lifecycle renewal --configuration "$CONFIGURATION"` posts every paid,
 reportable sale that is still unposted, even with renewals turned off. Schedule
 that command with the runtime connection for the configuration that charges tax.
-Without the option it runs the default configuration. Its `taxPosting` result gives the number `posted` and
-lists `unposted` orders with a fixed reason. If the command itself
+Without the option it runs the default configuration. Its `taxPosting`
+result gives the number `posted` and lists `unposted` orders with a fixed reason.
+`unreversed` lists fully refunded orders without a tax reversal. If the command itself
 fails, it writes that result to standard error and still exits with an error.
 
-A full refund of an ordinary order waits for a posting that is under way, is
-recorded, and then reverses the sale. If that posting takes more than 10 seconds,
-the webhook records nothing and returns 503, so the refund arrives again. Mixed and grouped orders keep the refund procedure below.
+One tax call may take 30 seconds. After that it counts as a lost reply, and a
+repeat sends the same request. A store process makes at most two such calls at a
+time. A further sale or reversal, or one for an order that is being posted,
+returns 503 and is done when the event arrives again.
+
+The webhook records a full refund at once and then reverses the sale. If the
+reversal cannot run yet, it returns 503 and the repeated event does the reversal.
+In `unreversed`, `tax_reversal_missing` means that the sale is posted: deliver the
+refund event again, or reverse the sale at the tax provider.
+`tax_sale_unconfirmed` means that OpenLup never received a confirmation of the
+sale: check at the tax provider whether it exists, and reverse it there if it does.
+OpenLup cannot see that work, so the order stays listed. Mixed and grouped orders
+keep the refund procedure below.
+
 Four cases need a check at the tax provider: a full refund that an operator
 records by hand, a full refund that arrives during or after a posting whose reply
 is lost and before the next posting, a listed sale whose calculation expired,

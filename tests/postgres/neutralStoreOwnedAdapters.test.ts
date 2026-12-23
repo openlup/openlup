@@ -2740,7 +2740,7 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     expect(await deliver(charge, 'evt_tax_first', at)).toBe(200);
     expect(worker().taxPosting.unposted).toContainEqual(refusal(orderId));
     tax('');
-    expect(worker().taxPosting).toEqual({ posted: 1, unposted: [] });
+    expect(worker().taxPosting).toMatchObject({ posted: 1, unposted: [] });
     expect(await state(orderId)).toMatchObject({ ...started, tax: 'committed' });
     const requests = sent(before);
     expect(requests.length).toBeGreaterThan(2);
@@ -2748,7 +2748,7 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     // The same evidence reference as in earlier releases, so a sale whose reply they lost repeats unchanged.
     expect(requests[0]).toMatchObject({ captureEvidenceRef: 'capture:evt_tax_first' });
     expect(await deliver(charge, 'evt_tax_first', at)).toBe(200);
-    expect(worker().taxPosting).toEqual(nothing);
+    expect(worker().taxPosting).toMatchObject(nothing);
     expect(sent(before)).toHaveLength(requests.length);
     // One paid-order email, however often the payment and the worker repeat.
     expect(await paidMail(orderId)).toEqual([{ status: 'processed', attempts: 1 }]);
@@ -2761,9 +2761,10 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     let before = commits();
     tax('slow');
     const runs = await Promise.all([direct({ renewal: false }), direct({ renewal: false }), deliver(shared.charge, 'evt_shared_again')]);
-    expect(runs[2]).toBe(200);
+    // The event comes again when a worker holds the order.
+    if (runs[2] !== 200) expect([runs[2], await deliver(shared.charge, 'evt_shared_after')]).toEqual([503, 200]);
     expect(commits()).toBe(before + 1);
-    for (const run of runs.slice(0, 2)) for (const row of run.taxPosting.unposted) {
+    for (const run of [runs[0], runs[1]]) for (const row of run.taxPosting.unposted) {
       expect(row).toEqual({ orderRef: shared.orderId, reason: 'tax_posting_in_progress' });
     }
     expect(await state(shared.orderId)).toMatchObject({ ...started, tax: 'committed' });
@@ -2787,9 +2788,9 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     tax('unsent');
     expect(await deliver(lost.charge, 'evt_lost', at)).toBe(503);
     tax('lost');
-    expect(worker().taxPosting).toEqual({ posted: 0, unposted: [{ orderRef: lost.orderId, reason: 'tax_posting_failed' }] });
+    expect(worker().taxPosting).toMatchObject({ posted: 0, unposted: [{ orderRef: lost.orderId, reason: 'tax_posting_failed' }] });
     tax('');
-    expect(worker().taxPosting).toEqual({ posted: 1, unposted: [] });
+    expect(worker().taxPosting).toMatchObject({ posted: 1, unposted: [] });
     const requests = sent(before);
     expect(requests).toHaveLength(4);
     for (const request of requests) expect(request).toEqual(requests[0]);
@@ -2813,7 +2814,7 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     expect(gaps.gaps).toContainEqual(expect.objectContaining({ orderRef: orderId, operation: 'activation', nextAction: 'escalate' }));
     const charged = log('execute').length;
     // The missing start does not hold back the sale.
-    expect(worker().taxPosting).toEqual({ posted: 1, unposted: [] });
+    expect(worker().taxPosting).toMatchObject({ posted: 1, unposted: [] });
     expect(await deliver(charge, 'evt_left', at)).toBe(200);
     expect(await state(orderId)).toMatchObject({ ...started, tax: 'committed' });
     expect(log('execute')).toHaveLength(charged);
@@ -2822,7 +2823,7 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
 
   it('reverses a sale that is posted while its full refund arrives, and posts none after a refund', async () => {
     const reversals = () => log('reverse').length;
-    const refund = (charge: Charge, id: string) => deliver(charge, id, undefined, 'payment.refunded');
+    const refund = (charge: Charge, id: string, at?: string) => deliver(charge, id, at, 'payment.refunded');
     // Tax refused, or its adapter failed before it sent anything. The refund leaves nothing to post or reverse.
     for (const fault of ['refuse', 'unsent'] as const) {
       tax(fault);
@@ -2832,7 +2833,7 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
       tax('');
       const counts = [commits(), reversals()];
       expect(await refund(unsent.charge, 'evt_none_refund_' + fault)).toBe(200);
-      expect(worker().taxPosting).toEqual(nothing);
+      expect(worker().taxPosting).toMatchObject(nothing);
       expect([commits(), reversals()]).toEqual(counts);
       expect(await state(unsent.orderId)).toMatchObject({ order: 'refunded', tax: 'pending' });
     }
@@ -2847,24 +2848,50 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     expect(await refund(cancelled[1]!.charge, 'evt_cancelled_refund')).toBe(200);
     expect(await deliver(cancelled[0]!.charge, 'evt_cancelled_' + cancelled[0]!.orderId, at)).toBe(200);
     expect(await state(cancelled[0]!.orderId)).toMatchObject({ order: 'cancelled', tax: 'committed' });
-    expect(worker().taxPosting).toEqual(nothing);
+    expect(worker().taxPosting).toMatchObject(nothing);
     expect(await state(cancelled[1]!.orderId)).toMatchObject({ order: 'refunded', tax: 'pending' });
-    // The refund arrives while a worker is posting. It waits, then reverses the posted sale and names its posted lines.
+    // The refund arrives while a worker is posting. It is recorded at once, and the repeated event reverses the posted sale.
     tax('refuse');
     const during = await start();
     expect(await deliver(during.charge, 'evt_during')).toBe(200);
     tax('slow');
-    const posted = commits(), reversed = reversals();
+    let posted = commits();
+    const reversed = reversals(), again = new Date().toISOString();
     const posting = direct({ renewal: false });
     await commitStarted(posted);
-    // It is recorded only after the sale is settled, so no sale is sent for an order that is already refunded.
-    const arriving = refund(during.charge, 'evt_during_refund');
-    await new Promise(resolve => setTimeout(resolve, 700));
-    expect(await state(during.orderId)).toMatchObject({ order: 'paid', tax: 'pending' });
-    expect(await arriving).toBe(200);
-    expect((await posting).taxPosting).toEqual({ posted: 1, unposted: [] });
+    expect(await refund(during.charge, 'evt_during_refund', again)).toBe(503);
+    expect(await state(during.orderId)).toMatchObject({ order: 'refunded', tax: 'pending' });
+    expect((await posting).taxPosting).toMatchObject({ posted: 1, unposted: [],
+      unreversed: expect.arrayContaining([{ orderRef: during.orderId, reason: 'tax_reversal_missing' }]) });
+    for (let repeat = 0; repeat < 2; repeat += 1) expect(await refund(during.charge, 'evt_during_refund', again)).toBe(200);
     expect([commits(), reversals()]).toEqual([posted + 1, reversed + 1]);
     expect(await state(during.orderId)).toMatchObject({ order: 'refunded', tax: 'reversed' });
+
+    // Two slow sales hold both places. The refund of a third order is still recorded at once and reversed by its next event.
+    tax('');
+    const [slowA, slowB, other] = [await start(), await start(), await start()];
+    expect(await deliver(other.charge, 'evt_other')).toBe(200);
+    tax('slow');
+    posted = commits();
+    const slow = [deliver(slowA.charge, 'evt_slow_a'), deliver(slowB.charge, 'evt_slow_b')];
+    for (let i = 0; commits() < posted + 2 && i < 40; i += 1) await new Promise(resolve => setTimeout(resolve, 50));
+    expect(commits()).toBe(posted + 2);
+    expect(await refund(other.charge, 'evt_other_refund', again)).toBe(503);
+    expect(await state(other.orderId)).toMatchObject({ order: 'refunded', tax: 'committed' });
+    expect(await Promise.all(slow)).toEqual([200, 200]);
+    expect(await refund(other.charge, 'evt_other_refund', again)).toBe(200);
+    expect(await state(other.orderId)).toMatchObject({ order: 'refunded', tax: 'reversed' });
+
+    // The reply to the sale is lost and nobody knows whether it is posted, so the worker names the refunded order.
+    tax('lost');
+    const lost = await start();
+    expect(await deliver(lost.charge, 'evt_refund_lost')).toBe(503);
+    expect(await refund(lost.charge, 'evt_refund_lost_refund')).toBe(200);
+    tax('');
+    const { unposted, unreversed } = worker().taxPosting;
+    expect(unposted).toEqual([]);
+    expect(unreversed).toContainEqual({ orderRef: lost.orderId, reason: 'tax_sale_unconfirmed' });
+    for (const orderRef of [during.orderId, other.orderId]) expect(unreversed).not.toContainEqual(expect.objectContaining({ orderRef }));
   }, 180_000);
 
   it('renews while tax refuses, by webhook and by status check, and posts each sale once', async () => {
@@ -2892,7 +2919,7 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     expect(await state(byWebhook)).toMatchObject({ ...renewed, tax: 'pending' });
     expect(await nextCycle()).toBeGreaterThan(Date.now());
     tax('');
-    expect(worker().taxPosting).toEqual({ posted: 1, unposted: [] });
+    expect(worker().taxPosting).toMatchObject({ posted: 1, unposted: [] });
     expect(await state(byWebhook)).toMatchObject({ ...renewed, tax: 'committed' });
 
     // Renewal by status check: no webhook ever arrives, so only the worker can post the sale.
@@ -2903,11 +2930,11 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     paidReadback(true);
     // The run that settles the renewal also reports its sale.
     const settled = await direct({ now: () => new Date(lease).toISOString() });
-    expect(settled.taxPosting).toEqual({ posted: 0, unposted: [refusal(byReadback)] });
+    expect(settled.taxPosting).toMatchObject({ posted: 0, unposted: [refusal(byReadback)] });
     paidReadback(false);
     expect(await state(byReadback)).toMatchObject({ ...renewed, tax: 'pending' });
     expect(await nextCycle()).toBeGreaterThan(Date.now());
-    expect(worker().taxPosting).toEqual({ posted: 0, unposted: [refusal(byReadback)] });
+    expect(worker().taxPosting).toMatchObject({ posted: 0, unposted: [refusal(byReadback)] });
     tax('');
     // A failed run still names the unposted sale, whether the renewals or their setup fail.
     tax('refuse');
@@ -2920,7 +2947,7 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
         const failed = spawnSync(process.execPath, ['lifecycle.mjs', 'renewal', '--configuration', 'us-owned', '--database-url', runtimeUrl],
           { cwd: app, encoding: 'utf8', env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' } });
         expect(failed.status).not.toBe(0);
-        expect(failed.stderr).toContain(JSON.stringify({ taxPosting: { posted: 0, unposted: [refusal(byReadback)] } }));
+        expect(failed.stderr).toContain(JSON.stringify({ taxPosting: { posted: 0, unposted: [refusal(byReadback)] } }).slice(0, -2));
       } finally { writeFileSync(path, source); }
     }
     tax('');

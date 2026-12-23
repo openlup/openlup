@@ -4,7 +4,6 @@ import { once } from 'node:events';
 import { connect, createServer } from 'node:net';
 import { test } from 'node:test';
 import { MAX_WEBHOOK_BODY_BYTES } from '@openlup/platform/http';
-import { PROTECTED_FAILURE_RESULT_KIND } from '@openlup/platform/payments';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { makeTaxQuoteRequest } from '@openlup/platform/tax';
 import { buildContentSecurityPolicy, createApplication } from '../host/server.ts';
@@ -637,7 +636,7 @@ test('checkout.read TOCTOU recheck refuses concurrently revoked or expired token
   });
 });
 
-test('a sale keeps one posting time whatever the host clock says, and waits for a capture that lies ahead', async () => {
+test('a sale keeps one posting time whatever the host clock says, and waits for a capture that lies ahead', async t => {
   const config = makeUsConfig();
   const captured = '2026-12-01T15:00:00.700Z';
   const snapshot = {
@@ -664,6 +663,16 @@ test('a sale keeps one posting time whatever the host clock says, and waits for 
   assert.deepEqual(early, late);
   assert.deepEqual(await post('2026-12-01T14:58:00.000Z'), []);
   assert.deepEqual(await post('2026-12-01T14:59:59.400Z', true), []);
+  // A provider that never answers counts as a lost reply after 30 seconds.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const base = createUsTaxLifecycleBridge({ config }), hanging = { ...base, getPostingSnapshot: () => snapshot, reserveCommit() {},
+    taxAdapter: { ...base.taxAdapter, commit: () => new Promise(() => {}) } };
+  const waiting = assert.rejects(createTaxTransactionWebhookProcessor({ taxLifecycle: hanging as never, now: () => new Date('2026-12-01T15:00:00.000Z'),
+    db: { async query(sql: string) { return { rows: sql.includes('tax_transaction_read') ? [{ row: null }] : [order] }; } } })
+    .onPaymentSucceeded({ orderId: order.id, captureEvidenceRef: 'capture:evt', occurredAt: captured }), /^Error: tax_call_timed_out$/u);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(30_000);
+  await waiting;
   // A full refund recorded just before the send leaves nothing to post.
   const refunded = { async query(sql: string) { return { rows: sql.includes('tax_transaction_read') ? [{ row: null }] : [{ ...order, status: 'refunded' }] }; } };
   assert.deepEqual(await createTaxTransactionWebhookProcessor({ db: refunded, taxLifecycle: createUsTaxLifecycleBridge({ config }) })
@@ -1156,41 +1165,22 @@ test('createUsTaxLifecycleBridge evicts least-recently-used entries at maxCacheE
   assert.deepEqual(inclusiveLimited, { ok: false, code: 'starter_attempt_limited' });
 });
 
-test('a refund is not recorded while a posting never ends, and an order without tax never waits', async t => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2031-01-01T00:00:00.000Z') });
-  let calculation: string | null = 'calculation', recorded = 0;
-  const pool = { query: async () => ({ rows: [{ tax_calculation_id: calculation }] }),
-    connect: async () => ({ query: async () => ({ rows: [{ held: false }] }), release() {} }) };
-  const posting = createTaxPosting({ pool: pool as never, taxLifecycle: {} as never, includeSubscriptions: true });
-  const refund = () => posting.refund({ orderId: 'a', refundKind: 'full', operationId: 'a', refundEvidenceRef: 'refund:a',
-    occurredAt: '2031-01-01T00:00:00.000Z' }, async () => { recorded += 1; return { kind: 'applied' } as never; });
-  const waiting = assert.rejects(refund(), /^Error: tax_posting_in_progress$/u);
-  await new Promise(resolve => setTimeout(resolve, 20));
-  t.mock.timers.tick(10_001);
-  await waiting;
-  assert.equal(recorded, 0);
-  calculation = null;
-  await refund();
-  assert.equal(recorded, 1);
-});
-
-test('slow tax calls hold at most two connections and record every waiting refund once', async () => {
-  let open = 0, most = 0, resume = () => {};
-  const settled = new Promise<void>(resolve => { resume = resolve; }), recorded: string[] = [];
+test('two busy orders hold two connections, and a third fails at once instead of waiting', async () => {
+  let open = 0, resume = () => {};
+  const settled = new Promise<void>(resolve => { resume = resolve; });
   const pool = { query: async () => ({ rows: [{ tax_calculation_id: 'calculation' }] }), async connect() {
-    most = Math.max(most, open += 1);
-    return { query: async () => ({ rows: [{ held: true }] }), release: () => { open -= 1; } };
+    open += 1;
+    return { query: async () => { await settled; return { rows: [{ held: false }] }; }, release: () => { open -= 1; } };
   } };
   const posting = createTaxPosting({ pool: pool as never, taxLifecycle: {} as never, includeSubscriptions: true });
-  const refunds = ['a', 'b', 'c', 'd'].map(orderId => posting.refund({ orderId, refundKind: 'full', operationId: orderId,
-    refundEvidenceRef: `refund:${orderId}`, occurredAt: '2031-01-01T00:00:00.000Z' }, async () => {
-    recorded.push(orderId);
-    await settled;
-    return { kind: PROTECTED_FAILURE_RESULT_KIND } as never;
-  }));
-  await new Promise(resolve => setTimeout(resolve, 250));
-  assert.deepEqual([open, recorded], [2, ['a', 'b']]);
+  const refund = (orderId: string) => assert.rejects(posting.refund({ orderId, refundKind: 'full', operationId: orderId,
+    refundEvidenceRef: `refund:${orderId}`, occurredAt: '2031-01-01T00:00:00.000Z' }), /^Error: tax_posting_in_progress$/u);
+  const busy = [refund('a'), refund('b')];
+  await new Promise(resolve => setImmediate(resolve));
+  await refund('c');
+  assert.equal(open, 2);
   resume();
-  await Promise.all(refunds);
-  assert.deepEqual([open, most, recorded.sort()], [0, 2, ['a', 'b', 'c', 'd']]);
+  await Promise.all(busy);
+  await refund('c');
+  assert.equal(open, 0);
 });
