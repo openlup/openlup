@@ -34591,7 +34591,7 @@
   "packageExecutionSurfaces": [
     {
       "path": "examples/neutral-store/package.json",
-      "digest": "sha256-470a56209613f0de2bb69c92065204cc17630215cb7b77b271279ee24726f34e"
+      "digest": "sha256-f2a795ddf51cecc71b02715f5a76533034c2404c90388dd1881237348b2955c6"
     },
     {
       "path": "examples/neutral-store/test/fixtures/client-unit/package.json",

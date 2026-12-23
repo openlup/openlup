@@ -730,7 +730,12 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
           const refused = site("mounted_job_count_refused", "mounted_job_count_refused", () => jobCount(name), { labels, exit: true });
           site("mounted_job_refusal_count", "mounted_job_refusal_count", () => assert(refused === beforePass), { labels });
         } else {
-          const completed = site("mounted_job_count_completed", "mounted_job_count_completed", () => jobCount(name, true), { labels, exit: true });
+          // The background worker of the running store may hold this job. Then its own pass is the one that completes.
+          const completed = site("mounted_job_count_completed", "mounted_job_count_completed", () => {
+            for (let turn = 0; turn < 30 && jobCount(name, true) <= beforePass; turn += 1)
+              Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+            return jobCount(name, true);
+          }, { labels, exit: true });
           site("mounted_job_claim", "mounted_job_claim", () => assert(!(completed <= beforePass)), { labels });
         }
       }

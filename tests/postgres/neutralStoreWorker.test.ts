@@ -98,7 +98,7 @@ async function buySubscription() {
   const value = async (operation: Parameters<typeof dispatchAction>[1], input: Record<string, unknown>) => {
     const answer = await dispatchAction(bindings, operation, input, context());
     if (!answer.ok) throw new Error(`${operation}: ${JSON.stringify(answer)}`);
-    return answer.value as Record<string, any>;
+    return answer.value as { expectedTotal?: unknown; renewalNotice?: object; quoteAcceptance?: string; orderRef?: string; token?: string };
   };
   const input = { locale: 'en', email: `${randomUUID()}@example.test`, configuration: config.id, country: config.market.country,
     termsAccepted: true, termsRevision: config.legal.revision, firstName: 'Example', lastName: 'Buyer', phone: '000000000',
