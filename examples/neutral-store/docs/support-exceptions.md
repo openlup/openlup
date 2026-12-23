@@ -143,7 +143,9 @@ a result.
    order for the same delivery.
 
 A search at the provider is not part of the starter. The renewal binding accepts
-one, but a reference that it finds does not finish the renewal without a result.
+one. A reference that it finds removes the case from this list, but it does not
+finish the renewal by itself. If you add a search, watch such renewals with
+`./lifecycle renewal --diagnostics`.
 
 ### A paid order has no tracking
 
