@@ -1,5 +1,5 @@
 import { installationFinding, isInstallationRefusal, refusal, up } from '../shared/refusals.ts';
-export { buildGuidance, buildRefusal, installationFinding, isInstallationRefusal, packBuildFilename, refusal,
+export { briefGuidance, buildGuidance, buildRefusal, installationFinding, isInstallationRefusal, packBuildFilename, refusal,
   rulesRecheck, up } from '../shared/refusals.ts';
 
 const upJson = 'Run `./lifecycle up --json`';

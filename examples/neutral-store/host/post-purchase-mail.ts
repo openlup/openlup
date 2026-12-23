@@ -218,7 +218,7 @@ export function postPurchaseHandlers(input: Dependencies): OutboxHandler[] {
       if (prior || await capture.read(messageKey) !== null)
         return { kind: 'processed', detail: { dedupe: 'email_already_sent' } };
       async function send(amount?: string | null): Promise<TransactionalEmailSendOutcome> {
-        const message = { messageKey, subject, body: signedBody(config, [...lines, ...(amount ? [amount] : [])].join('\n')),
+        const message = { messageKey, subject, body: signedBody(config, [...lines, ...(amount ? [amount] : [])].join('\n'), locale),
           templateReference: `template:${eventType}:${locale}`, recipient: recipient.email };
         const result = await delivery.send(message, () => capture.writeOnce(messageKey, message), signal);
         const ok = result.state === 'accepted' || result.state === 'captured';
