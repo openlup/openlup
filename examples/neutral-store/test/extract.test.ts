@@ -9,6 +9,7 @@ import { createServer } from 'node:net';
 import { z, type ZodType } from 'zod';
 import { runSettingsCommand } from '@openlup/platform/operations/server';
 import { savedAddressValidation } from '../owned/acquisition-policy.ts';
+import { fragments } from '../owned/fragments.ts';
 import { createSettingsBindings } from '../owned/settings-host.ts';
 import { configurations } from '../owned/store.config.ts';
 import { assertConfig, isValidMarketTimeZone } from '../shared/config.ts';
@@ -106,6 +107,26 @@ test('the shipped address policy checks ZIP codes and telephone numbers of the U
   assert.equal(phonePrefix, '1');
   for (const [value, valid] of [['10001', true], ['10001-1234', true], ['1000', false], ['AB1234', false]] as const) assert.equal(local.isValidPostalCode(value), valid, value);
   for (const [value, expected] of [['(212) 555-0100', '+12125550100'], ['+1 212 555 0100', '+12125550100'], ['555-0100', null]] as const) assert.equal(local.normalizePhone(value), expected, value);
+});
+
+// A store may change its order summary, and an upgrade keeps it. This checks the summary that the starter ships.
+test('the shipped order summary has a discount line only for an order with a discount', t => {
+  class Part {
+    parts: Part[] = [];
+    text: string;
+    constructor(text = '') { this.text = text; }
+    setAttribute() {}
+    appendChild(part: Part) { this.parts.push(part); }
+    get words(): string[] { return [this.text, ...this.parts.flatMap(part => part.words)].filter(Boolean); }
+  }
+  const browser = { Node: Part, document: { createElement: () => new Part(), createTextNode: (text: string) => new Part(text) } };
+  const previous = Object.keys(browser).map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+  t.after(() => { for (const [name, value] of previous) if (value) Object.defineProperty(globalThis, name, value); else Reflect.deleteProperty(globalThis, name); });
+  Object.assign(globalThis, browser);
+  const words = (discountMinor: number) => (fragments.checkoutSummary({ t: (key: string) => key, money: String } as never,
+    { subtotalMinor: 1000, discountMinor, shippingMinor: 500, totalMinor: 1500 - discountMinor } as never) as unknown as Part).words;
+  assert.deepEqual(words(0), ['boxSummary', 'subtotal', '1000', 'shipping', '500', 'total', '1500', 'authoritative']);
+  assert.deepEqual(words(250), ['boxSummary', 'subtotal', '1000', 'discount', '-250', 'shipping', '500', 'total', '1250', 'authoritative']);
 });
 
 // test/store-brief.test.ts checks this guidance only when the settings file has it, because an upgrade keeps an older file.

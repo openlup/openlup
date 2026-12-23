@@ -33,7 +33,7 @@ export function refusal(code: string, path: string, observed: string, causeText:
   return error;
 }
 
-const databaseFix = 'Use the database that belongs to this configuration. For a local store, start it under a separate Compose project name, or reset a disposable demonstration with the installed starter guide.';
+const databaseFix = 'Use the database that belongs to this configuration. For a local store, start it under a separate Compose project name, or reset a disposable demonstration with the installed starter guide. If you did not expect that database, check COMPOSE_PROJECT_NAME: a value exported in the shell wins over `.env`.';
 /** Shared by the errors and by the refusal catalogue of the lifecycle command. */
 export const storeGuidance = {
   store_marker_missing: {

@@ -68,8 +68,8 @@ starter. If you use an older starter, including 1.5.1, upgrade the starter first
 
 | Code | Cause | Fix |
 | --- | --- | --- |
-| `store_marker_missing` | The database has no marker of a known store. | Use the database that belongs to this configuration, or reset a disposable local store. See [store modes](how-to/build/customize-the-starter.md#choose-the-store-mode). |
-| `store_mode_mismatch` | The database belongs to another mode or another store, or a demo tool was started for a test store. | Use the database that belongs to this configuration. For a local store, use a separate Compose project name. |
+| `store_marker_missing` | The database has no marker of a known store. | Use the database that belongs to this configuration, or reset a disposable local store. See [store modes](how-to/build/customize-the-starter.md#choose-the-store-mode). If you did not expect that database, check COMPOSE_PROJECT_NAME: a value exported in the shell wins over `.env`. |
+| `store_mode_mismatch` | The database belongs to another mode or another store, or a demo tool was started for a test store. | Use the database that belongs to this configuration. For a local store, use a separate Compose project name. If you did not expect that database, check COMPOSE_PROJECT_NAME: a value exported in the shell wins over `.env`. |
 | `store_live_not_available` | The configuration selects `mode: 'live'`. | Use the configuration of a demo or a test store. |
 | `payment_test_key_required` | A store with `mode` mounts a payment adapter or a live payment mode. | Remove the adapter and use the payment simulator. |
 | `starter_client_declaration_invalid` | The declared unit or its commands are invalid. | Correct `host.client` in the proof file. In application mode use `vite build` and an optional `vite` development command. |
