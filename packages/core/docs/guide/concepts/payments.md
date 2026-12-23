@@ -148,11 +148,10 @@ opened no payment. A decline of a payment that exists at the provider, and a
 repeat of an attempt that is already running, are not recorded.
 
 A verified payment can also match no order, name another attempt, or arrive
-after the order is closed. The webhook then returns 200 and no order changes.
-It returns 503, and the provider repeats the event, when your lookup of a saved
-method's owner fails or your recorder throws.
-An event without the provider's time is only stored; no line points to it.
-Without a recorder, the server error log gets one line with the event's name,
+after the order is closed. The webhook then normally returns 200 and no order
+changes.
+If the event of a known order has no provider time, it is only stored.
+Otherwise, without a recorder, the server error log gets one line with the event's name,
 its type and `evidenceId`, the row in `payment_provider_attempt_evidence`. That
 row holds the provider's payment id. Check there whether to refund the payment.
 A recorder does not receive a payment held for manual review; read those from the

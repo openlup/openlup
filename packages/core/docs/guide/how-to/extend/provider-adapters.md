@@ -125,8 +125,8 @@ List your adapter's own refusal codes in `refusalCodes`, for example
 `["MISSING_CUSTOMER_REF"]`. If a payment cannot start, the operator then sees the
 code instead of `unclassified`. Throw it as the whole error message or after the
 last `: `, or return it as `diagnostics.diagnosticCode` with `notDispatched`. The
-rail prints only listed codes: letters, digits and underscores, 3 to 80
-characters, at most 200 codes. See
+rail prints only listed codes: a letter first, then letters, digits and
+underscores, 3 to 80 characters, at most 200 codes. See
 [a payment that could not start](../../concepts/payments.md#a-payment-that-could-not-start).
 
 `selectCheckoutMethodFamily(capabilities, orderMode)` names the method family

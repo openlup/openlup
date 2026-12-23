@@ -9,7 +9,6 @@ import { createPostgresPaymentProviderReconciliationPort } from "./postgresPayme
 import { createPostgresPaymentWebhookControlPort } from "./postgresProviderWebhook.js";
 import { createPaymentStartFailureReporter, type PaymentStartStage } from "./paymentStartFailure.js";
 import { consumePostgresPaymentMethodDelivery, createPostgresPaymentWebhookMethodRefPort } from "./postgresPaymentMethods.js";
-import { readStoredField } from "./webhookFailureReason.js";
 import { createVerifiedPaymentIngress, type PaymentWebhookControlPort, type NormalizedProviderPaymentWebhook } from "./verifiedIngress.js";
 
 export interface PostgresProviderAttemptSnapshot {
@@ -76,12 +75,12 @@ export function createPostgresProviderPaymentRail(input: {
       return snapshot.parse(value);
     },
     async execute(supplied: Parameters<PaymentAttemptPort["validateInput"]>[0]) {
-      let stage: PaymentStartStage | null = "validate", attemptId: string | null = null;
-      // Read once: the caller may change its object while the payment runs.
-      const purpose = readStoredField(supplied, "purpose");
+      let stage: PaymentStartStage | null = "validate", attemptId: string | null = null, purpose: unknown = null;
       try {
         // Only the prepared row names the attempt; a caller's own value never reaches the adapter.
         const { attemptId: _callerAttemptId, ...own } = supplied as Parameters<PaymentAttemptPort["execute"]>[0];
+        // From the copy: the caller may change its object while the payment runs.
+        purpose = own.purpose;
         // Admission and dispatch must see the same scoped request across the database await.
         const request = own.paymentScope ? structuredClone(own) : own;
         input.adapter.attemptPort.validateInput(request);

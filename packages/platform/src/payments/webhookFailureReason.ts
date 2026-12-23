@@ -273,7 +273,7 @@ function databaseReason(code: unknown): string {
 const SKIPPED = Symbol("skipped");
 
 /** Reads a stored field of a value or its class. An accessor or a proxy belongs to the host: running it could start work. */
-export function readStoredField(error: unknown, key: "message" | "code" | "cause" | "diagnostics" | "diagnosticCode" | "purpose" | "paymentEventId"): unknown {
+export function readStoredField(error: unknown, key: "message" | "code" | "cause" | "diagnostics" | "diagnosticCode" | "paymentEventId"): unknown {
   let holder = error;
   while (holder != null && !types.isProxy(holder)) {
     const field = Object.getOwnPropertyDescriptor(holder, key);
