@@ -126,6 +126,10 @@ that a checkout page can show for your declared `captureFlows`: `card`, then
 `wallet`, then `bank-redirect` for one-time orders. It returns null if no flow
 hands over a redirect or a client confirmation.
 
+A signed money event with a saved method must name the store's `intentRef`. The
+starter finds the method's owner through it, and answers an event without it with
+an error so that the provider repeats it.
+
 ### Card and wallet payment template
 
 Construct `createStripePaymentAdapter` from the card/wallet protocol entry listed
@@ -139,7 +143,8 @@ card/wallet flow. Construction performs no provider I/O.
 
 The adapter copies and freezes your currency list; the exported descriptor's
 list is empty. Cancellation is available only when your client implements it.
-Exact absence, refund creation and separate authorization/capture are
+Refund creation is available only when your client has `createRefund` and
+`listRefunds`. Exact absence of a payment and separate authorization/capture are
 unavailable. Establish account-specific readiness before live use.
 
 For portable PostgreSQL, the 0.42.0 source example
@@ -173,10 +178,10 @@ refusal; the provider must send it again. `recordProviderPayment` on the binding
 payment that an operator found at the provider. It needs readback, never takes the
 result from the caller and starts no charge. Return the local intent from the
 provider's payment in readback checks: two renewals can have the same price. The
-Stripe adapter compares `metadata.paymentIntentId` in a recovery read when your
+packaged card adapter compares `metadata.paymentIntentId` in a recovery read when your
 client returns `metadata`. A result needs a provider time. When readback has no
 `providerOccurredAt`, the binding uses the time of the signed event for the same
-result, or `providerChargedAt`; the Stripe adapter reports it when your client
+result, or `providerChargedAt`; the packaged card adapter reports it when your client
 returns `latest_charge_created`. Pass ingestion through the composed control before applying
 its result, so the renewal binding consumes the native ingestion receipt on each
 delivery rather than inferring attribution from provider metadata.

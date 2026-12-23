@@ -15,6 +15,7 @@ import {
   checkoutQuotaJourney,
   checkoutQuotaWitness,
   managedPauseSettingsTarget,
+  addStarterBriefFiles,
   migrateStarterOwned,
   migrateStarterPhysical,
   proveStarterDisposableProofOptions,
@@ -450,6 +451,7 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     const copy = pair.pristine ? target : mergeStarterCareFile(workspace, predecessorCopy, readFileSync(copyPath), target);
     assert.doesNotMatch(copy.toString(), /\b(?:careGuidance|confirmCancel):/u);
     writeFileSync(copyPath, copy); owned[careCopy] = copy;
+    addStarterBriefFiles(app, pair.to);
     if (predecessorSettings) {
       const target = readFileSync(targetSettings);
       const merged = pair.pristine ? target : mergeStarterCareFile(workspace, predecessorSettings, readFileSync(settingsHost), target);

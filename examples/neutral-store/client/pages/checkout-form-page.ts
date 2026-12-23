@@ -81,20 +81,20 @@ export function checkoutPage(context: PageContext): HTMLElement {
   const output = el('div', { class: 'action-result', role: 'status', 'aria-live': 'polite' });
   const newAction = button(context.t('newAction'), () => { flow.resetCheckout(); }, 'secondary');
   const fields: FieldSpec[] = [
-    { name: 'firstName', anchor: checkoutFieldAnchors.firstName, maxLength: context.config.purchase.inputLimits.name, label: 'firstName', value: context.t('demoFirstName') },
-    { name: 'lastName', anchor: checkoutFieldAnchors.lastName, maxLength: context.config.purchase.inputLimits.name, label: 'lastName', value: context.t('demoCustomer') },
-    { name: 'email', anchor: checkoutFieldAnchors.email, maxLength: context.config.purchase.inputLimits.email, label: 'email', type: 'email', value: 'customer@example.test' },
-    { name: 'phone', anchor: checkoutFieldAnchors.phone, maxLength: context.config.purchase.inputLimits.phone, label: 'phone', type: 'tel', value: '+48500100200' },
-    { name: 'line1', anchor: checkoutFieldAnchors.line1, maxLength: context.config.purchase.inputLimits.text, label: 'address', value: context.t('demoStreet') },
+    { name: 'firstName', anchor: checkoutFieldAnchors.firstName, maxLength: context.config.purchase.inputLimits.name, label: 'firstName', demo: context.t('demoFirstName') },
+    { name: 'lastName', anchor: checkoutFieldAnchors.lastName, maxLength: context.config.purchase.inputLimits.name, label: 'lastName', demo: context.t('demoCustomer') },
+    { name: 'email', anchor: checkoutFieldAnchors.email, maxLength: context.config.purchase.inputLimits.email, label: 'email', type: 'email', demo: 'customer@example.test' },
+    { name: 'phone', anchor: checkoutFieldAnchors.phone, maxLength: context.config.purchase.inputLimits.phone, label: 'phone', type: 'tel', demo: '+12025550143' },
+    { name: 'line1', anchor: checkoutFieldAnchors.line1, maxLength: context.config.purchase.inputLimits.text, label: 'address', demo: context.t('demoStreet') },
     { name: 'line2', anchor: checkoutFieldAnchors.line2, maxLength: context.config.purchase.inputLimits.text, label: 'address2', required: false },
-    { name: 'city', anchor: checkoutFieldAnchors.city, maxLength: context.config.purchase.inputLimits.text, label: 'city', value: context.t('demoCity') },
+    { name: 'city', anchor: checkoutFieldAnchors.city, maxLength: context.config.purchase.inputLimits.text, label: 'city', demo: context.t('demoCity') },
     ...(context.config.market.country === 'US' || context.config.purchase.taxBasis === 'tax_exclusive'
       ? [{ name: 'subdivisionCode', anchor: checkoutFieldAnchors.subdivisionCode, label: { label: pl ? 'Stan / region' : 'State' },
           maxLength: 16, pattern: '^[A-Z0-9-]{1,16}$',
-          value: context.config.purchase.taxExclusive?.registeredSubdivisions[0] ?? 'NY',
+          demo: context.config.purchase.taxExclusive?.registeredSubdivisions[0] ?? 'NY',
           required: context.config.market.country === 'US' }]
       : []),
-    { name: 'postalCode', anchor: checkoutFieldAnchors.postalCode, maxLength: context.config.purchase.inputLimits.postalCode, label: 'postalCode', value: context.config.market.country === 'US' ? '10001' : '00-001' },
+    { name: 'postalCode', anchor: checkoutFieldAnchors.postalCode, maxLength: context.config.purchase.inputLimits.postalCode, label: 'postalCode', demo: '10001' },
     ...(cart && supportsDiscountCode(cart, context.config)
       && !document.querySelector('[data-openlup-fixture-banner]') ? [{
       name: 'promoCode', label: { label: pl ? 'Kod rabatowy (opcjonalnie)' : 'Discount code (optional)' },

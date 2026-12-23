@@ -799,6 +799,11 @@
       "@starter",
       "tests/postgres/neutralStorePurchaseProof.ts"
     ],
+    "tests/postgres/neutralStoreReadyMail.test.ts": [
+      "@starter",
+      "tests/postgres/subscriptionPublicRenewal.worker.mjs",
+      "tests/postgres/subscriptionPublicRenewalFixture.ts"
+    ],
     "tests/postgres/neutralStoreRecovery.test.ts": [
       "@starter"
     ],
@@ -860,6 +865,7 @@
       "tests/postgres/operatorInvitationCatalogue.ts"
     ],
     "tests/postgres/operatorInvitationLifecycle.test.ts": [
+      "examples/neutral-store/installation/operator-roster.ts",
       "tests/postgres/operatorInvitationCatalogue.ts"
     ],
     "tests/postgres/operatorOrderCommands.test.ts": [
@@ -1085,6 +1091,9 @@
     ],
     "tests/postgres/starterGraduationCadence.test.ts": [
       "@managedCompat"
+    ],
+    "tests/postgres/starterStoreMode.test.ts": [
+      "@starter"
     ],
     "tests/postgres/storeJourneyAcceptance.test.ts": [],
     "tests/postgres/storeJourneyChallengeTransfer.test.ts": [],

@@ -4,7 +4,7 @@ import { access, cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { once } from 'node:events';
 import { createServer, connect } from 'node:net';
-import { configurations } from '../owned/store.config.ts';
+import { configurations } from './fixtures/demo-mode.ts';
 import { childScope, childTestTimeoutMs, type ChildScope } from './child-signal.ts';
 
 const root = new URL('../', import.meta.url).pathname;

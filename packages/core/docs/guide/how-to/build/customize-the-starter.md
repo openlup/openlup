@@ -4,17 +4,37 @@ Requires starter 1.4.0 or later; check `.starter-origin.json`.
 
 Change the starter's identity, presentation and offer rules in your application.
 Start with owned configuration and fragments. Own the client when the change
-reaches a page's structure or workflow.
+reaches a page's structure or workflow. To create a new store from a description,
+[start it from a brief](../../start/store-from-a-brief.md).
 
 ## Prepare the application
 
-For the version you chose, use its release source archive together with the
-original `manifest.json` and `package-lock.json`. Find the pair on the
-default branch under `examples/neutral-store/release-inputs/openlup-core-v<version>/`
-or in the retained `starter-carrier` artifact from the successful registry
-qualification run. See [adopting from npm](../../start/adopt-from-npm.md#select-the-packages)
-for the checks that extraction and `npm ci` run. If you start from the demo
-store, follow its README and check the package versions in its lockfile.
+Do not assemble the store from the packages. From the folder that will hold
+the store, run:
+
+```sh
+npx @openlup/platform create my-store
+```
+
+The command downloads the starter of the release you run, extracts it into its
+own Git repository and installs the packages from the release lockfile. It then
+prints the start command and the addresses of the shop, the customer panel and
+the operator panel. The directory must be new or empty. A release becomes
+available here some time after npm; until then the command names the newest
+release it can create, for use with `--release`.
+
+Use Node 24, npm 11.19.0, Git, tar and a running Docker daemon with
+Compose and Buildx. Check `docker compose version`, `docker buildx version`
+and `docker version` from the same shell. Check free disk space for the
+images and a writable npm cache. If the default cache is unavailable, choose
+a private writable directory with `npm_config_cache`.
+
+Open the new application directory. Follow its `AGENTS.md`. Change the
+example products and brand in `owned/`. Check the selected profile before
+the first local purchase. Run `./lifecycle up --configuration supplements`
+for a database-backed store. Use `npm run dev` for layout preview only.
+For structural UI changes, start with [your own client](own-the-client.md).
+You do not need to extract another store to change an existing one.
 
 The database-login, project-record, and lifecycle settings steps in this
 guide apply to starters extracted from this release or later. For the 1.1.0
@@ -24,15 +44,16 @@ In a starter extracted from a release after 1.4.0, `./lifecycle origin` prints
 the starter version the store was extracted from, read from
 `.starter-origin.json`. An upgraded store still reports its extraction version.
 
-### Create an independent store from a current release
+### Create the store by hand
 
-Use the full extraction as the starting point. The extractor creates a Git repository,
-a matching lockfile and a local checkout. Use Node 24, npm 11.19.0,
-Git, curl, tar and a running Docker daemon with
-Compose and Buildx. Check `docker compose version`, `docker buildx version`
-and `docker version` from the same shell. Check free disk space for the
-images and a writable npm cache. If the default cache is unavailable, choose
-a private writable directory with `npm_config_cache`.
+Use this alternative when you cannot run the command. For the version you
+chose, use its release source archive together with the
+original `manifest.json` and `package-lock.json`. Find the pair on the
+default branch under `examples/neutral-store/release-inputs/openlup-core-v<version>/`
+or in the retained `starter-carrier` artifact from the successful registry
+qualification run. See [adopting from npm](../../start/adopt-from-npm.md#select-the-packages)
+for the checks that extraction and `npm ci` run. If you start from the demo
+store, follow its README and check the package versions in its lockfile.
 
 Follow the [released starter instructions](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/examples/neutral-store/README.md#start-from-an-exact-source-archive)
 for the source archive, manifest and lock. Choose one supported version for
@@ -40,13 +61,6 @@ all three inputs. If an input is missing, choose a complete release or wait
 for its qualification inputs. Review the [adoption identity checks](../../start/adopt-from-npm.md#compare-at-first-adoption-and-upgrade)
 before running downloaded code. Configure your Git author before your first
 personal commit.
-
-Open the new application directory. Follow its `AGENTS.md`. Change the
-example products and brand in `owned/`. Check the selected profile before
-the first local purchase. Run `./lifecycle up --configuration supplements`
-for a database-backed store. Use `npm run dev` for layout preview only.
-For structural UI changes, start with [your own client](own-the-client.md).
-You do not need to extract another store to change an existing one.
 
 ### Historical extraction example
 
@@ -277,11 +291,85 @@ docker run --rm --network none \
 The command archives only the stale lock. Retry `./lifecycle up` for the same
 project, configuration, port, and volume. PostgreSQL replays its own recovery.
 
+## Choose the store mode
+
+Set `mode` in each configuration in `owned/store.config.ts`:
+
+| `mode` | Use it for | Database marker |
+| --- | --- | --- |
+| `demo` | A local demonstration with fictional data | One demo marker, shared by all demo configurations |
+| `test_store` | A separate store that takes no real payment | One marker for each configuration ID |
+| `live` | Not available in this version. Startup refuses with `store_live_not_available`. | None |
+
+A [store from a brief](../../start/store-from-a-brief.md) has its own marker in
+both modes. That marker also carries a digest of the products, prices, stock,
+plans and market, so such a store never shares a database.
+
+The marker is the comment of the database. Only the local installer writes it,
+when it creates the database. The host, the scheduled commands, the operator
+commands, connected settings and the installer compare it with the configuration
+before any other database statement. A difference stops the command with
+`store_marker_missing` or `store_mode_mismatch`. Use the database that belongs to
+the configuration. Do not edit the comment, and do not change `mode` to match a
+database.
+
+A demo database cannot become a test store. After a change from `demo` to
+`test_store`, start under a separate Compose project name, or
+[reset the disposable demo](#reset-an-interrupted-first-install). A restored
+database keeps its comment only with `pg_restore --create`, which uses the original
+database name. After any other restore the store refuses the database.
+
+In a `test_store`:
+
+- Each page and each e-mail starts with "Test store. No real payment is taken."
+  in the language of the page or message. Each response asks search engines not
+  to index it. A page without an explicit `<body>` tag is refused.
+- The payment simulator is the only payment method. An adapter in
+  `ownedPaymentAdapters` or `providerBindings.paymentAdapter`, or
+  `paymentRailMode: 'live'`, is refused with `payment_test_key_required`. The same
+  rule applies to `mode: 'demo'`.
+- `publicOrigin` needs HTTPS unless it is a loopback address.
+  `purchase.taxExclusive.mode` must be `test`.
+- `features.acquisition` must be `false`, because the fictional address list
+  belongs to a demo.
+- `./lifecycle proof postgres` creates its own database. It refuses
+  `--database-url` and `--target-url`. `./lifecycle browser` works only with
+  `demo` configurations.
+
+A local `test_store` from `./lifecycle up` is disposable. It uses the same seed
+as the demo, and its stock rows still use the `starter-demo:` source key.
+
+These checks prevent mistakes. They are not a security boundary against someone
+who can edit the application, own the database or change the process environment.
+These routes stay unchecked:
+
+- `npm run settings`, the packaged `openlup` command, with an address that you type
+- a host that you write around `composeNativeBindings` or `createApplication`
+- a payment adapter that such code passes directly to `composeNativeBindings` or
+  `runScheduledRenewal`
+
+With `npm run dev` and an owned client, the client's own development server sends
+the pages. The host cannot add the sign there.
+
+### Keep a store from an earlier release
+
+A configuration with `legal.demoOnly: true` and no `mode` keeps working. The host
+and the scheduled, operator and settings commands print one line that starts with
+`warning:` when the database has no marker, or when the store mounts a payment
+adapter. With `./lifecycle up`, read it in the log of the application container.
+The store is warned, not protected.
+
+Set `mode: 'demo'` and remove `legal.demoOnly` only when the local installer
+created the database and no payment adapter is mounted. The checks are then
+strict. This version has no supported move for other stores. A configuration
+with both fields is refused.
+
 ## Reset an interrupted first install
 
 An interruption after database creation but before its demonstration marker is
 written leaves an unmarked database. Startup refuses with
-`starter_seed_demonstration_database_required` rather than adopting it.
+`starter_seed_demonstration_database_required` rather than adopting it. For a
+`test_store` the code is `store_marker_missing`.
 From its application directory, set `PROJECT` to the exact name selected for
 the failed startup. Read the project record if it exists. The example uses
 the default name. Substitute the name selected for a custom project.
@@ -382,7 +470,9 @@ A fresh marked demo passes Publish readiness when both jobs provide current
 evidence. A price refusal on a retained demo can mask a sweep or watchdog
 refusal. Recheck after repairing the price list.
 
-For an unmarked installation, the owner can register the non-human watchdog
+This recipe is for a configuration from an earlier release, with
+`legal.demoOnly: true`. A configuration with `mode` does not start on an unmarked
+database. For an unmarked installation, the owner can register the non-human watchdog
 principal from the installed starter using the authenticated installer
 `psql` connection. Set `configuration` to the owned configuration ID.
 
@@ -446,9 +536,9 @@ project name and set `CONFIGURATION` to the matching owned ID.
 | `starter-checkout:<id>` | `docker compose --project-name "$PROJECT" exec -T application ./lifecycle checkout-recovery --configuration "$CONFIGURATION"` |
 | `promotion-claim-sweep`, `platform-watchdog` | Wait for the next scheduled tick on the database-backed host. A restart starts an initial tick. |
 
-For a nondefault local port, add `--port "$OPENLUP_STARTER_PORT"` to `care`
-and `checkout-recovery` so locally generated links use that port. A configured
-`publicOrigin` takes precedence.
+For a nondefault local port, add `--port "$OPENLUP_STARTER_PORT"` to `renewal`,
+`care` and `checkout-recovery` so locally generated links use that port. A
+configured `publicOrigin` takes precedence.
 
 Run an auxiliary job still in use until its latest ledger status is
 `success`. Ask the job owner to identify failures with no reported name or
@@ -598,9 +688,10 @@ bounds with a named error code.
 
 For saved-address formats in the 1.2.0 starter, edit
 `savedAddressValidation` in `owned/acquisition-policy.ts`, already imported by
-the host. Its `local` callbacks accept fictional postal codes with two letters
-followed by four digits and phones with eight digits for the configured country
-(`ZZ` in the demonstration).
+the host. Its `local` callbacks accept a United States ZIP code or ZIP+4 and a
+ten-digit phone for the configured country (`ZZ` in the demonstration). A store
+created from 1.2.0 keeps postal codes with two letters followed by four digits
+and eight-digit phones until you change that file.
 Keep those algorithms outside `StoreConfig`; the platform retains country
 aliases, length bounds, foreign formats and field messages. Callback throws
 refuse the affected field. See [saved-address policy and defaults](../../concepts/starter-ownership.md#saved-addresses-billing-and-preferences).
@@ -1298,9 +1389,9 @@ per-customer caps and fixture checkout refuse with
 
 The server checks eligibility again on submission and reserves capacity
 against the promotion ID. Cancellation releases an outstanding reservation.
-Payment redeems it. A refund leaves the redemption in place. Use a v2
-purchase selection for refund allocation from the actual discounted amounts.
-Handle v1 refunds manually. Never treat a displayed saving as a reservation.
+Payment redeems it. A refund leaves the redemption in place. The
+**Refund** section of the order allocates a refund from the actual discounted
+amounts, with or without a v2 purchase selection. Never treat a displayed saving as a reservation.
 
 Replace the fictional `starter:item@1` registry and content validator in
 `owned/catalogue.ts` for your application. Draft payloads cannot install
@@ -1404,31 +1495,31 @@ Run `npm run --silent catalogue:check:source` to check the pack fixtures offline
 
 Both apply variants require an interactive terminal, a running marked demo and
 verified administrator sign-in. Start the demo with `./lifecycle up`. On a fresh
-demo, use the same Compose project and a trusted terminal to run
-[first-administrator bootstrap](../../concepts/identity.md#first-administrator-bootstrap).
+demo, create the first administrator from the starter directory:
 
 ```sh
-docker compose --project-name "$PROJECT" exec -T --user node application node --input-type=module -e '
-  import { runtimeConnectionString } from "./host/runtime-database.ts";
-  import { createPostgresOperatorIdentityStore } from "@openlup/platform/identity";
-  const operators = createPostgresOperatorIdentityStore({ connectionString: await runtimeConnectionString() });
-  try { await operators.bootstrapFirstAdministrator({ email: process.argv[1] }); }
-  finally { await operators.close(); }
-' operator@example.test
+./lifecycle operator operator@example.test
 ```
+
+The command runs the
+[first-administrator bootstrap](../../concepts/identity.md#first-administrator-bootstrap)
+as the runtime login. As the database owner it then adds the Commerce and
+communications roster entries for that one invited or active administrator. Run
+it again for an administrator whom you invited later. It refuses with
+`starter_operator_exists` when the store has administrators and none has this address.
 
 Bootstrap creates the invitation. Normal mailbox sign-in activates it and
 creates the session. On an initialized demo, use an existing administrator or
 the [invitation recovery procedure](../../concepts/identity.md#first-administrator-bootstrap).
 
 Run the selected apply command below with the same `--configuration` as the
-running host when using a nondefault configuration. Apply checks the demo marker
-before requesting a challenge. Enter the email for the active administrator
-account or its current invitation. After requesting a token, re-read the
-mailbox from a separate private terminal in the same Compose project.
+running host when using a nondefault configuration. Apply checks that the database
+belongs to the configuration before requesting a challenge. Enter the email for the active administrator
+account or its current invitation. After requesting a token, read it in a
+separate private terminal from the same directory:
 
 ```sh
-docker compose --project-name "$PROJECT" exec -T --user node --workdir /application/.context application cat captured-messages/identity.jsonl
+./lifecycle sign-in-code operator@example.test
 ```
 
 If a new matching message appears, enter its token at the hidden prompt within
@@ -1941,9 +2032,16 @@ qualification.
 
 ## Provision operator rosters
 
+For the first administrator of a local starter, run
+`./lifecycle operator <e-mail>`: it creates the invitation and both roster
+entries below. Request a code on `/admin`, then read it with
+`./lifecycle sign-in-code <e-mail>`. The steps below serve every other
+administrator and every store that does not run the starter's Compose project.
+
 Activate an invited native human administrator through the operator sign-in
-page first. Request a challenge with the invited email, read its token privately
-from the demonstration mailbox, then redeem it in the operator token form.
+page first. Request a code with the invited email, read it privately
+from the demonstration mailbox, then enter it on the page. A host that sends
+no six-digit codes shows the token form instead.
 The host provides no public operator bootstrap or roster writer.
 Before each shift, open **Diagnostics** in each administrator's own session.
 Verify the principal and check Commerce access for notes and holds separately
@@ -2031,8 +2129,9 @@ extracted application for transfer, acceptance and recovery steps.
 
 While the store runs, its background worker repeats these passes for the served
 configuration. It stands by when another worker holds the lock, and it restarts
-after a crash. Its state is in the operator panel under **Diagnostics**. Use a
-command below for one pass at once, for another configuration, or when the host
+after a crash. The output of the host shows one line when the result of a job changes, when the worker stops and when a pass does not end. Give the host
+a direct database connection or a pooler in session mode, because these jobs hold
+session locks. Use a command below for one pass at once, for another configuration, or when the host
 runs without `--worker`.
 
 From the application directory, load the recorded project name and set
@@ -2044,9 +2143,9 @@ From the application directory, load the recorded project name and set
 | `docker compose --project-name "$PROJECT" exec -T application ./lifecycle care --configuration "$CONFIGURATION"` | Check staffed exceptions. Run auto-resume, subscription notices and winback when care is enabled. |
 | `docker compose --project-name "$PROJECT" exec -T application ./lifecycle checkout-recovery --configuration "$CONFIGURATION"` | Reconcile reminders, enqueue eligible waves, expire checkouts and process reminders, initial declines, expiry and cancellation mail. |
 
-For a nondefault local port, add `--port "$OPENLUP_STARTER_PORT"` to `care`
-and `checkout-recovery` so locally generated links use that port. A configured
-`publicOrigin` takes precedence.
+For a nondefault local port, add `--port "$OPENLUP_STARTER_PORT"` to `renewal`,
+`care` and `checkout-recovery` so locally generated links use that port. A
+configured `publicOrigin` takes precedence.
 
 These commands change the demonstration database and private message captures.
 If the host runs without `--worker`, a standalone scheduler can invoke `./lifecycle renewal|care|checkout-recovery`
@@ -2076,11 +2175,16 @@ From the application directory, find the owned switch with
 `npm run settings -- list --goal 'enable scheduled sandbox subscription renewal' --json`.
 Use `npm run settings -- show renewal.enabled --json` to check the selected
 configuration. Set `enabled: true` in the selected configuration's
-`owned/renewal.config.ts` and start the store again.
+`owned/renewal.config.ts`, or in `owned/store.config.ts` in the skeleton layout, and
+start the store again.
 
 After that start, the background worker charges due subscriptions without a further
 command, in the sandbox or with the connected payment provider. If you start the
-host without `--worker`, only the renewal command above does this. A purchase must
+host without `--worker`, only the renewal command above does this. If the process
+ends before the store saved the payment reference, that renewal waits. It is not
+charged again. The provider's signed event finishes it. If none comes, look for the
+payment at the provider and record it with `./lifecycle renewal-result`. The case is
+under Exceptions in the operator panel until then. A purchase must
 complete payment and reach its scheduled cycle before it is eligible.
 Use an isolated demonstration and a successful sandbox outcome to read back
 one paid renewal and its later cycle date. Running the pass again before that

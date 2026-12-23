@@ -28,11 +28,13 @@ import { ensureStarterRenewalEvidence } from './acquisition-predecessors.ts';
 import { createRenewalJob, renewalLedgerReady, summarizeRenewalRun } from './renewal-job.ts';
 import { retryHours } from './renewal-review.ts';
 import { composeRenewalSandbox } from './renewal-sandbox.ts';
-import { createStoreEmailDelivery, type StoreEmailOptions } from './email-delivery.ts';
+import { createStoreEmailDelivery, testEmailTransport, type StoreEmailOptions } from './email-delivery.ts';
 import { createPaidMailHost } from './paid-mail.ts';
 import {
-  createStarterPersonalDataRegistry, loadOwnedEmailModule, loadOwnedPaymentRailModule, loadOwnedTaxQuoteAdapter, resolveOwnedPaymentComposition,
+  assertNoMountedPayment, createStarterPersonalDataRegistry, loadOwnedEmailModule, loadOwnedPaymentRailModule, loadOwnedTaxQuoteAdapter, resolveOwnedPaymentComposition,
 } from './native-composition.ts';
+import { assertStoreDatabase } from './demonstration-marker.ts';
+import { storeMailSigns } from '../shared/store-sign.ts';
 import { composePortablePaymentRail } from './portable-rail-composition.ts';
 import { referenceCardProvider, createUsRenewalDynamicTaxPort, createUsTaxLifecycleBridge, matchesMixedPaymentScope, mixedPaymentScope, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 import { postPendingSales } from './tax-transactions.ts';
@@ -108,11 +110,11 @@ const retryNextStep = {
   retry_row_failed: 'inspect_renewal_job_error',
 } satisfies Record<NativeRetryDiagnosticReason, string>;
 
-async function scheduledEmail(receipts: ReturnType<typeof createPostgresTransactionalDeliveryStore>, email?: StoreEmailOptions) {
+async function scheduledEmail(receipts: ReturnType<typeof createPostgresTransactionalDeliveryStore>, config: StoreConfig, email?: StoreEmailOptions) {
   const env = email?.env ?? {};
   const createTransport = email?.createTransport ?? (env.OPENLUP_EMAIL_MODE === 'test'
-    ? (await loadOwnedEmailModule().catch(() => undefined))?.createOwnedTestEmailTransport : undefined);
-  return createStoreEmailDelivery({ env, receipts, ...(createTransport ? { createTransport } : {}) });
+    ? await testEmailTransport(await loadOwnedEmailModule().catch(() => undefined), env) : undefined);
+  return createStoreEmailDelivery({ env, receipts, signs: storeMailSigns(config), ...(createTransport ? { createTransport } : {}) });
 }
 
 /** One invocation from the existing lifecycle command; construction starts no scheduler. */
@@ -143,6 +145,11 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
   const receipts = createPostgresTransactionalDeliveryStore({ connectionString });
   let postTaxAfterFailure: (() => Promise<unknown>) | undefined;
   try {
+    await assertStoreDatabase(pool, config);
+    const { loadStoreMount } = await import('./store-operations.ts');
+    const loadSlot = async () => (await loadStoreMount()).providerBindings;
+    // An adapter that the caller passes replaces every adapter that this function would load.
+    if (!options.paymentAdapter) await assertNoMountedPayment(config, loadSlot);
     const role = (await pool.query(`SELECT session_user AS login,current_user AS role,rolsuper,rolbypassrls
       FROM pg_roles WHERE rolname=current_user`)).rows[0];
     if (role?.login !== 'starter_runtime' || role.role !== 'starter_runtime'
@@ -150,7 +157,7 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
     const now = options.now ?? (() => new Date().toISOString());
     const publicOrigin = options.publicOrigin ?? config.publicOrigin;
     const composeTax = async () => {
-      const slot = (await (await import('./store-operations.ts')).loadStoreMount()).providerBindings;
+      const slot = await loadSlot();
       const ownedTaxAdapter = !options.dynamicTax && !options.taxLifecycle && config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive
         ? (slot?.taxAdapter as Awaited<ReturnType<typeof loadOwnedTaxQuoteAdapter>>)
           ?? await loadOwnedTaxQuoteAdapter()
@@ -164,7 +171,7 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
       ? postPendingSales(pool, async () => (await (tax ??= composeTax())).effectiveTaxLifecycle) : undefined;
     if (!recordPayment) postTaxAfterFailure = postTax;
     const sendPaidMail = async () => {
-      const delivery = await scheduledEmail(receipts, options.email);
+      const delivery = await scheduledEmail(receipts, config, options.email);
       const dispatch = await createPaidMailHost({
         delivery,
         executor: pool,
@@ -489,6 +496,8 @@ export async function loadDueProviderMethods(pool: Pick<pg.Pool, 'query'>, asOf:
 /** One bounded local scheduled invocation. No timer, HTTP mutation or settings seed. */
 export async function runScheduledCare(connectionString: string, config: StoreConfig, options: {
   publicOrigin?: string; now?: () => string; capture?: PrivateCapture; email?: StoreEmailOptions;
+  /** False writes no private summary of this pass. The worker repeats it every five minutes. Message evidence stays. */
+  summary?: boolean;
 } = {}) {
   assertSubscriptionCare(config.renewal.subscriptionCare);
   const pool = new pg.Pool({ connectionString, max: 4 });
@@ -502,15 +511,20 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
     catch (error) { await db.query('ROLLBACK'); throw error; }
   });
   try {
+    await assertStoreDatabase(pool, config);
     const role = (await pool.query(`SELECT session_user AS login,current_user AS role,rolsuper,rolbypassrls
       FROM pg_roles WHERE rolname=current_user`)).rows[0];
     if (role?.login !== 'starter_runtime' || role.role !== 'starter_runtime' || role.rolsuper !== false || role.rolbypassrls !== false) throw new Error('starter_runtime_connection_required');
     // A broken handoff roster must not stop scheduled buyer notices.
     const supportIssue = await reconcileSupportAssignments(pool, config.id, options.now?.())
       .then(() => null, () => 'support_assignment_unavailable');
+    const email = await scheduledEmail(receipts, config, options.email);
+    const emailState = { emailMode: email.mode, ...(email.issue ? { emailIssue: email.issue } : {}) };
+    // A run that does not start still names what is wrong with the mail settings.
+    const refused = (code: 'busy' | 'disabled') => ({ kind: 'refused' as const, code, ...(email.issue ? emailState : {}) });
     if (!config.renewal.subscriptionCare.enabled) {
       if (supportIssue) throw new Error(supportIssue);
-      return { kind: 'refused' as const, code: 'disabled' };
+      return refused('disabled');
     }
     if (!await renewalLedgerReady(pool)) throw new Error('starter_care_installation_required');
     const metadata = findPackageJSON('@openlup/platform/subscriptions', import.meta.url);
@@ -518,7 +532,6 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
     const version: unknown = JSON.parse(readFileSync(metadata, 'utf8')).version;
     if (typeof version !== 'string') throw new Error('starter_care_artifact_required');
     const publicOrigin = config.publicOrigin ?? options.publicOrigin ?? 'http://127.0.0.1:4319';
-    const email = await scheduledEmail(receipts, options.email);
     const local = createLifecycleNoticeHost({ config, publicOrigin, withTransaction, capture, receipts, email });
     const extra = createCareCapture({ config, publicOrigin, capture, receipts, email });
     const notices = createPostgresLifecycleMessages({ ...local, requireUpcomingCharge: true, bindOperator: extra.bindOperator,
@@ -533,20 +546,19 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
     const winback = createPostgresSubscriptionWinback({ withSession, bind: extra.bindWinback, delivery: extra.delivery });
     const outcome = await withSession(async db => {
       const name = `subscription-care:${config.id}`;
-      if ((await db.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS acquired', [name])).rows[0]?.acquired !== true) return { kind: 'refused' as const, code: 'busy' };
+      if ((await db.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS acquired', [name])).rows[0]?.acquired !== true) return refused('busy');
       try {
         const ledger = createPostgresPlatformJobRunLedger(db, { releaseCorrelation: () => ({ artifact: version }), defaultFailureReason: 'care_run_failed' });
         const invocation = { triggerKind: 'scheduler' as const, invocationSource: 'starter-lifecycle' };
         const claim = await ledger.claimJobRun(name, invocation, config.renewal.subscriptionCare.leaseSeconds);
-        if (!claim.acquired || !claim.runId) return { kind: 'refused' as const, code: 'busy' };
+        if (!claim.acquired || !claim.runId) return refused('busy');
         try {
           const autoResume = await createPostgresSubscriptionAutoResume(pool).run(config.renewal.subscriptionCare.batchLimit, options.now?.());
           const deferred = email.mode === 'disabled' || email.mode === 'unavailable';
           const messages = deferred ? { sent: 0, failed: 0, deferred: true } : await notices.run(config.renewal.subscriptionCare.batchLimit);
           const retention = await winback.run(config.renewal.subscriptionCare.batchLimit);
-          const result = { autoResume, messages, retention, emailMode: email.mode, ...(email.issue ? { emailIssue: email.issue } : {}) };
-          // The worker runs this often. A run without any work leaves no file.
-          if (email.issue || autoResume.scanned || messages.sent || messages.failed || retention.scanned) await capture.writeOnce(`subscription-care-run:${claim.runId}`, JSON.parse(JSON.stringify(result)));
+          const result = { autoResume, messages, retention, ...emailState };
+          if (options.summary !== false) await capture.writeOnce(`subscription-care-run:${claim.runId}`, JSON.parse(JSON.stringify(result)));
           if (!await ledger.finishJobRun(name, claim.runId, invocation, email.issue || autoResume.failed || messages.failed || retention.failed ? 'failed' : 'success', {
             checked: autoResume.scanned + retention.scanned, updated: autoResume.resumed + messages.sent + retention.sent,
             failures: autoResume.failed + messages.failed + retention.failed, skipped: false,

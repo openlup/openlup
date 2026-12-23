@@ -6,6 +6,9 @@ import type { StoreConfig } from '../shared/config.ts';
 import type { SubscriptionOffers } from '../shared/subscription-offer.ts';
 import { choices, set, range, type Numbers } from '../shared/policy.ts';
 import { subscriptionEditing } from './subscription-editing.ts';
+import { brief, briefKey } from './brief.ts';
+import { storeFromBrief } from './brief-store.ts';
+import type { StoreBrief } from '@openlup/platform/lifecycle';
 
 /** Explicit SKU expansion: new catalogue variants receive no commercial admission automatically. */
 function offers(days: Numbers, defaultDays: number, skus: readonly string[]): SubscriptionOffers {
@@ -14,10 +17,11 @@ function offers(days: Numbers, defaultDays: number, skus: readonly string[]): Su
   return { classic: { ...common, minimumBaseUnits: 6, checkoutMinimumBaseUnits: 1 }, sized: { ...common, minimumBaseUnits: 6 } };
 }
 
-/** Change this single input to personalize the running application. */
+/** The two shipped demos. Change them here, or replace them with one store from a brief: `./lifecycle up --brief <file>`. */
 const inputs = {
   supplements: {
     id: 'supplements',
+    mode: 'demo',
     inventory: { renewalProtection: { revision: 'starter-1', renewalProtectionDays: 14 } },
     checkoutRecoveryReminders: { revision: 'starter-1',
       abandonedCart: [{ stage: 'first', afterHours: 1 }, { stage: 'gentle', afterHours: 24 }, { stage: 'last', afterHours: 72 }],
@@ -120,11 +124,12 @@ const inputs = {
       { code: 'fulfillment_exception', label: { en: 'Fulfillment exception', pl: 'Wyjątek realizacji' } },
       { code: 'manual_support', label: { en: 'Manual support', pl: 'Obsługa ręczna' } },
     ] },
-    legal: { revision: 'demo-1', returnsDays: 14, demoOnly: true },
+    legal: { revision: 'demo-1', returnsDays: 14 },
     features: { reviews: true, acquisition: true, research: true, partners: true, risk: false, normalizedIngest: true },
   },
   coffee: {
     id: 'coffee',
+    mode: 'demo',
     inventory: { renewalProtection: { revision: 'starter-1', renewalProtectionDays: 14 } },
     checkoutRecoveryReminders: { revision: 'starter-1',
       abandonedCart: [{ stage: 'first', afterHours: 1 }, { stage: 'gentle', afterHours: 24 }, { stage: 'last', afterHours: 72 }],
@@ -220,21 +225,26 @@ const inputs = {
       { code: 'fulfillment_exception', label: { en: 'Fulfillment exception', pl: 'Wyjątek realizacji' } },
       { code: 'manual_support', label: { en: 'Manual support', pl: 'Obsługa ręczna' } },
     ] },
-    legal: { revision: 'demo-1', returnsDays: 14, demoOnly: true },
+    legal: { revision: 'demo-1', returnsDays: 14 },
     features: { reviews: true, acquisition: true, research: true, partners: true, risk: false, normalizedIngest: true },
   },
 } satisfies Record<string, Omit<StoreConfig, 'subscriptionEditing' | 'offer'> & { offer: Omit<StoreConfig['offer'], 'cadenceDays' | 'defaultCadenceDays'> }>;
 
-export const configurations: Record<string, StoreConfig> = Object.fromEntries(Object.entries(inputs)
-  .map(([id, config]) => {
-    const editing = subscriptionEditing(config.offer.products, config.subscriptionOffers);
-    return [id, { ...config, offer: { ...config.offer, cadenceDays: choices(config.subscriptionOffers.classic.checkoutDays ?? config.subscriptionOffers.classic.days),
-      defaultCadenceDays: config.subscriptionOffers.classic.defaultDays },
-      subscriptionEditing: editing }];
-  }));
+function configured<Input extends { subscriptionOffers: SubscriptionOffers; offer: object }>(config: Input) {
+  const { classic } = config.subscriptionOffers;
+  return { ...config, offer: { ...config.offer as Input['offer'], cadenceDays: choices(classic.checkoutDays ?? classic.days), defaultCadenceDays: classic.defaultDays } };
+}
+
+/** The store that a checked brief describes. The lifecycle command also calls it before it writes anything. */
+export const configurationFromBrief = (value: StoreBrief, key: string): StoreConfig => configured(storeFromBrief(value, key, inputs.supplements));
+
+/** With a brief, that store is the only configuration, so no demo product can reach its database. */
+export const configurations: Record<string, StoreConfig> = brief ? { [brief.store.id]: configurationFromBrief(brief, briefKey) }
+  : Object.fromEntries(Object.entries(inputs).map(([id, config]) =>
+    [id, { ...configured(config), subscriptionEditing: subscriptionEditing(config.offer.products, config.subscriptionOffers) }]));
 
 /** The application owns its default identity and registry, including additional brands. */
-export const defaultConfigurationId = 'supplements';
+export const defaultConfigurationId: string = brief?.store.id ?? 'supplements';
 
 export function selectConfiguration(id: string = defaultConfigurationId): StoreConfig {
   const config = Object.hasOwn(configurations, id) ? configurations[id] : undefined;

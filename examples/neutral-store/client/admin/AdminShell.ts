@@ -33,18 +33,10 @@ type AdminTabId =
   | 'diagnostics'
   | `ext:${string}`;
 
-type WorkspaceMeta = OperationValue<'operator.workspaceMetadata'>;
+/** `code` means signed out with the code form on screen; `token` leaves sign-in to the token form of the page. */
+export type OperatorAccess = 'open' | 'code' | 'token';
 
-const backgroundWorkCopy = {
-  renewals_off: {
-    en: 'Subscription renewals are off. Subscriptions are sold, but no renewal is charged or shipped. Order mail still goes out. To start renewals, set enabled to true in owned/renewal.config.ts and start the store again.',
-    pl: 'Odnowienia subskrypcji są wyłączone. Subskrypcje są sprzedawane, ale żadne odnowienie nie jest pobierane ani wysyłane. Maile o zamówieniach wychodzą normalnie. Aby włączyć odnowienia, ustaw enabled na true w owned/renewal.config.ts i uruchom sklep ponownie.',
-  },
-  stopped: {
-    en: 'The background worker of this store is not running. Order mail, reminders and renewals wait. Start the host with --worker, or read its output if it already has that option.',
-    pl: 'Proces działający w tle nie pracuje. Maile o zamówieniach, przypomnienia i odnowienia czekają. Uruchom sklep z opcją --worker, a jeśli już ją ma, sprawdź jego komunikaty.',
-  },
-} as const;
+type WorkspaceMeta = OperationValue<'operator.workspaceMetadata'>;
 
 function initialTab(): AdminTabId {
   const query = new URLSearchParams(location.search);
@@ -58,30 +50,22 @@ export function AdminShell({
   locale,
   config,
   extensions = defaultAdminExtensions,
+  onAccess,
 }: {
   readonly locale: Locale;
   readonly config: StoreConfig;
   readonly extensions?: AdminWorkspaceExtensions;
+  readonly onAccess?: (access: OperatorAccess) => void;
 }) {
   const [meta, setMeta] = useState<WorkspaceMeta | 'loading' | 'sign-in' | 'error'>('loading');
   const [tab, setTab] = useState<AdminTabId>(initialTab);
 
-  const refreshMetadata = useCallback(async (signal?: AbortSignal, background = false) => {
+  const refreshMetadata = useCallback(async (signal?: AbortSignal) => {
     const res = await callAdminOp('operator.workspaceMetadata', { locale }, { ...(signal ? { signal } : {}) });
     if (isAbortedResult(res, signal)) return;
-    const next = !res.ok ? res.code === 'operator_required' ? 'sign-in' as const : 'error' as const
-      : isOperationValue('operator.workspaceMetadata', res.value) ? res.value : 'error' as const;
-    if (!background) { setMeta(next); return; }
-    // A refresh behind an open page keeps that page, and what is typed there, unless the sign-in ended or changed.
-    setMeta(shown => {
-      if (typeof shown === 'string' || next === 'error') return shown;
-      if (next === 'sign-in' || next.operator.principalId !== shown.operator.principalId) return 'sign-in';
-      return JSON.stringify(next) === JSON.stringify(shown) ? shown : next;
-    });
+    if (!res.ok) setMeta(res.code === 'operator_required' ? 'sign-in' : 'error');
+    else setMeta(isOperationValue('operator.workspaceMetadata', res.value) ? res.value : 'error');
   }, [locale]);
-  // The views load their data again when this function changes, so it stays the same one.
-  const onUnauthorized = useCallback(() => { setTab(initialTab()); setMeta('sign-in'); }, []);
-  const open = typeof meta === 'object';
 
   useEffect(() => {
     const controller = new AbortController();
@@ -89,12 +73,9 @@ export function AdminShell({
     return () => controller.abort();
   }, [refreshMetadata]);
 
-  useEffect(() => {
-    if (!open) return;
-    const controller = new AbortController();
-    const timer = setInterval(() => void refreshMetadata(controller.signal, true), 60_000);
-    return () => { clearInterval(timer); controller.abort(); };
-  }, [open, refreshMetadata]);
+  const access = typeof meta === 'string' ? null : 'open';
+  useEffect(() => { if (access) onAccess?.(access); }, [access, onAccess]);
+  const onMethod = useCallback((code: boolean) => onAccess?.(code ? 'code' : 'token'), [onAccess]);
 
   if (meta === 'error') {
     const pl = (locale as string) === 'pl';
@@ -104,7 +85,7 @@ export function AdminShell({
         pl ? 'Spróbuj ponownie' : 'Try again'));
   }
   if (meta === 'sign-in') {
-    return h(OperatorAuthGate, { locale, onAuthenticated: () => { void refreshMetadata(); } });
+    return h(OperatorAuthGate, { locale, onMethod, onAuthenticated: () => { void refreshMetadata(); } });
   }
   if (meta === 'loading') {
     return h('section', { className: 'panel', 'data-testid': 'admin-workspace-loading' },
@@ -126,6 +107,7 @@ export function AdminShell({
     ...(extensions.customTabs ?? []).map(ext => ({ id: `ext:${ext.id}` as AdminTabId, label: ext.label, visible: true })),
   ];
 
+  const onUnauthorized = () => { setTab(initialTab()); setMeta('sign-in'); };
   const customExt = tab.startsWith('ext:') ? (extensions.customTabs ?? []).find(e => `ext:${e.id}` === tab) : undefined;
 
   return h('div', { 'data-testid': 'admin-workspace-shell' },
@@ -133,8 +115,6 @@ export function AdminShell({
       h('strong', null, (locale as string) === 'pl' ? 'Panel Operacyjny OMS' : 'Admin OMS & Operations Portal'),
       h('span', null, ` · ${meta.operator.email ?? meta.operator.principalId} (${meta.operator.role})`),
     ),
-    meta.backgroundWork?.map(notice => h('p', { key: notice, className: 'notice', role: 'note', 'data-testid': 'background-work-notice' },
-      backgroundWorkCopy[notice][(locale as string) === 'pl' ? 'pl' : 'en'])),
     h('nav', { className: 'section-nav', role: 'tablist', 'aria-label': 'Admin Workspace' },
       tabs.filter(t => t.visible).map(item => h('button', {
         key: item.id,
@@ -142,10 +122,7 @@ export function AdminShell({
         role: 'tab',
         'aria-selected': tab === item.id,
         'data-testid': `admin-tab-${item.id}`,
-        onClick: () => {
-          if (item.id !== tab) { clearAdminTarget(); void refreshMetadata(undefined, true); }
-          setTab(item.id);
-        },
+        onClick: () => { if (item.id !== tab) clearAdminTarget(); setTab(item.id); },
       }, item.label)),
     ),
     tab === 'exceptions' ? h(ExceptionsView, { locale, onUnauthorized, canViewReturns: meta.capabilities.returns }) : null,

@@ -1,4 +1,6 @@
 import { hostPortFix, starterDiagnostic } from './refusals.ts';
+import { configurationRefusal, storeMode } from './store-mode.ts';
+export { storeMode };
 import { isConfigurationId } from './route-table.ts';
 export { isConfigurationId };
 import type { CheckoutRecoveryReminderSchedule } from '@openlup/platform/commerce/contracts';
@@ -114,6 +116,10 @@ export function resolveProp65Warning(
 /** Application-owned data, shared without translation between browser and host. */
 export interface StoreConfig {
   id: string;
+  /** `demo` uses fictional local data; `test_store` is a separate store without real payments. `live` is reserved. Read it through `storeMode`. */
+  mode?: 'demo' | 'test_store' | 'live';
+  /** The database holds this store only: no demo promotion, and its marker carries this digest. `./lifecycle up --brief` sets it. */
+  soleStore?: string;
   inventory: { renewalProtection: RenewalStockProtectionPolicy };
   checkoutRecoveryReminders: CheckoutRecoveryReminderSchedule;
   subscriptionCreation: { editWindowHours: number };
@@ -200,7 +206,8 @@ export interface StoreConfig {
   legal: {
     revision: string;
     returnsDays: number;
-    demoOnly: true;
+    /** Earlier 1.x stores only, instead of `mode`. */
+    demoOnly?: true;
   };
   features: {
     reviews: boolean;
@@ -253,11 +260,10 @@ function* marketRules({ country, currency, timezone }: StoreConfig['market']): G
   yield [typeof timezone === 'string' && isValidMarketTimeZone(timezone), 'market.timezone', 'UTC or an IANA time zone name with a slash that Node.js knows, such as America/New_York. Each part must start with a capital letter, a part of four or more capital letters only is refused, and so is a name that differs only in letter case from the name that Node.js returns for it'];
 }
 
-function* demonstrationRules({ legal, brand, features }: StoreConfig): Generator<FieldRule> {
+function* identityRules({ legal, brand, features }: StoreConfig): Generator<FieldRule> {
   yield [typeof legal.revision === 'string' && legal.revision === legal.revision.trim() && legal.revision.length >= 1 && legal.revision.length <= 64,
     'legal.revision', '1 to 64 characters without whitespace at either end'];
   yield [Boolean(brand.name.trim()), 'brand.name', 'text that is not blank'];
-  yield [Boolean(legal.demoOnly), 'legal.demoOnly', 'true. This starter runs only as a demonstration'];
   yield [features.risk === false, 'features.risk', 'false. The starter has no risk service'];
 }
 
@@ -403,7 +409,8 @@ export function assertConfig(config: StoreConfig): void {
     'subscriptionCreation.editWindowHours', 'a whole number from 1 to 720']]);
   requireFields('starter_configuration_invalid', [[config.policyAuthority === undefined || config.policyAuthority === 'repo' || config.policyAuthority === 'database',
     'policyAuthority', 'repo or database, or omitted']]);
-  requireFields('starter_configuration_invalid', [[['undefined', 'boolean'].includes(typeof config.demoDiagnostics), 'demoDiagnostics', 'true or false, or omitted']]);
+  requireFields('starter_configuration_invalid', [[['undefined', 'boolean'].includes(typeof config.demoDiagnostics), 'demoDiagnostics', 'true or false, or omitted'],
+    [config.soleStore === undefined || /^[a-f0-9]{16}$/u.test(config.soleStore), 'soleStore', '16 hexadecimal digits, or omitted']]);
   assertRenewalConfig(config.renewal, config.market.locales);
   assertRetention(config.renewal.subscriptionCare);
   for (const offer of Object.values(config.subscriptionOffers)) assertSubscriptionOffer(offer, config.subscriptionEditing.catalogue.map(product => product.sku));
@@ -418,7 +425,8 @@ export function assertConfig(config: StoreConfig): void {
   try { new Intl.DateTimeFormat(config.market.defaultLocale, { timeZone: config.market.timezone }); }
   catch { requireFields('starter_market_invalid', [[false, 'market.defaultLocale', 'a locale that this Node.js supports, such as en']]); }
   assertConfigurationId(config.id);
-  requireFields('starter_configuration_invalid', demonstrationRules(config));
+  requireFields('starter_configuration_invalid', identityRules(config));
+  assertStoreMode(config);
   requireFields('starter_theme_invalid', Object.entries(config.theme).map(([name, token]): FieldRule =>
     [/^#[0-9a-f]{6}$/i.test(token), `theme.${name}`, '# followed by six of the characters 0-9, a-f and A-F, such as #1a2b3c']));
   requireFields('starter_offer_invalid', offerAmountRules(offer));
@@ -470,6 +478,21 @@ export function assertConfig(config: StoreConfig): void {
   }
   requireFields('starter_purchase_configuration_invalid', Object.keys(purchase.stock.quantities).map((sku): FieldRule =>
     [seen.has(sku), 'purchase.stock.quantities', `an object with only the SKUs from offer.products as its keys. ${quoted(sku)} is not one of them`]));
+}
+
+function assertStoreMode(config: StoreConfig): void {
+  const { mode, legacy } = storeMode(config);
+  if (!legacy && config.purchase?.taxExclusive && config.purchase.taxExclusive.mode !== 'test') {
+    throw configurationRefusal('purchase.taxExclusive.mode', 'The tax connection is not in test mode.', "Set `purchase.taxExclusive.mode` to 'test'.");
+  }
+  if (mode !== 'test_store') return;
+  if (config.features.acquisition) throw configurationRefusal('features.acquisition',
+    'The acquisition form is on, and a test store has no address list for it.', 'Set `features.acquisition` to false.');
+  if (config.publicOrigin === undefined) return;
+  // A test store never uses the insecure-origin opt-in. The complete origin rules already passed.
+  try { assertPublicOrigin({ publicOrigin: config.publicOrigin }); }
+  catch { throw configurationRefusal('publicOrigin', 'A test store has a non-loopback HTTP `publicOrigin`.',
+    'Use HTTPS in `publicOrigin`. `allowInsecurePublicOrigin` does not apply to a test store.', 'starter_public_origin_tls_required'); }
 }
 
 /** One validator for the optional public contact; no URL or HTML is accepted. */

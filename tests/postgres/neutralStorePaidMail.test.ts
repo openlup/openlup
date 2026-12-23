@@ -22,10 +22,17 @@ import { createPaidMailArtifacts, paidMailKey } from '../../examples/neutral-sto
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
 import { assertRenewalConfig } from '../../examples/neutral-store/shared/renewal-config.ts';
 import type { StoreConfig } from '../../examples/neutral-store/shared/config.ts';
+import { routes } from '../../examples/neutral-store/shared/routes.ts';
 import type { PaidMailArtifactV1 } from '../../examples/neutral-store/host/paid-mail-artifact.ts';
 import { createPostgresOutboxStore } from '@openlup/outbox/postgres';
+import type { OwnedTestEmail } from '../../examples/neutral-store/host/email-delivery.ts';
 import { closePostgres, dockerAvailable, postgresTeardownTimeoutMs, runPostgresContainer,
   waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
+
+// Only the owned value changes. The scheduled pass still loads the owned file itself.
+const owned = vi.hoisted(() => ({ testEmailProvider: null as unknown }));
+vi.mock('../../examples/neutral-store/owned/email-transport.ts', async original => ({ ...await original<object>(),
+  get testEmailProvider() { return owned.testEmailProvider; } }));
 
 let container: PostgresContainer | undefined;
 let owner: Pool, migration: Pool, runtime: Pool;
@@ -129,6 +136,9 @@ it.each([
     expect(artifact).toMatchObject({ kind: 'order_paid', recipient: f.email, recipientReference: `client:${f.clientId}`,
       orderId: `order_${f.orderId}`, locale: 'pl', subject: owned.renewal.notices.copy.pl.paid.subject });
     expect(artifact.body).toContain('Frozen item');
+    // The account page carries no token, and the order number stays out of the link.
+    const account = artifact.body.split('\n').find(line => line.startsWith('Twoje konto:'))!;
+    expect(account.slice(account.indexOf('http'))).toBe('http://127.0.0.1:4319' + routes.account.pl);
     const copy = owned.renewal.notices.copy.pl.paid;
     expect(artifact.body.split('\n')).toEqual(expect.arrayContaining([
       `${copy.subtotal}: ${subtotal}`, `${copy.discount}: −${discount}`, `${copy.total}: ${total}`,
@@ -324,6 +334,22 @@ it.each([
   });
 });
 
+it('renewal --port names the account page of that port in the first receipt', async () => {
+  await fixture('paid');
+  const target = new URL(runtimeUrl);
+  target.protocol = 'postgresql:';
+  target.password = '';
+  await local(async directory => {
+    await promisify(execFile)(process.execPath, [
+      fileURLToPath(new URL('../../examples/neutral-store/lifecycle.mjs', import.meta.url)),
+      'renewal', '--configuration', config().id, '--port', '4987', '--database-url', target.href,
+    ], { cwd: directory, env: { PGPASSWORD: 'synthetic-conformance' } });
+    const mailbox = join(directory, '.context/captured-messages'), [file] = await readdir(mailbox);
+    const { record } = JSON.parse(await readFile(join(mailbox, file!), 'utf8')) as { record: PaidMailArtifactV1 };
+    expect(record.body).toContain(`: http://127.0.0.1:4987${routes.account[record.locale as keyof typeof routes.account]}\n`);
+  });
+});
+
 it('the scheduled pass delivers to the approved address through the owned test sender', async () => {
   const { email } = await fixture('paid');
   const transport = createInMemoryEmailTransport();
@@ -338,6 +364,40 @@ it('the scheduled pass delivers to the approved address through the owned test s
       text: expect.stringContaining('Frozen item') }]);
     expect(await readdir(directory)).toEqual([]);
   });
+});
+
+it('the scheduled pass sends one message through the sender that the owned file chooses, and none while a setting is missing', async () => {
+  const { email, orderId } = await fixture('paid');
+  const inbox = createInMemoryEmailTransport();
+  const chosen: OwnedTestEmail['testEmailProvider'] = async () => ({
+    createTestEmailSender: () => ({ providerKind: 'synthetic', sendTest: message => inbox.send(message) }) });
+  owned.testEmailProvider = chosen;
+  try {
+    await local(async directory => {
+      const run = async (override: Record<string, string> = {}) => (await runScheduledRenewal(runtimeUrl, config(), { diagnostics: true,
+        capture: createPrivateCapture(directory),
+        email: { env: { ...testProfile, OPENLUP_EMAIL_TEST_RECIPIENT: email, ...override } } }))!.paidMail;
+      for (const [setting, code] of [['OPENLUP_EMAIL_API_KEY', 'missing_credential'], ['OPENLUP_EMAIL_FROM', 'invalid_sender']] as const) {
+        expect(await run({ [setting]: '' })).toMatchObject({ emailMode: 'unavailable', claimed: 0,
+          emailIssue: { code, fix: expect.stringContaining(setting) } });
+      }
+      expect((await owner.query(`SELECT attempts,status FROM public.outbox_events
+        WHERE aggregate_id=$1 AND event_type='commerce.order.paid.email'`, [orderId])).rows).toEqual([{ attempts: 0, status: 'pending' }]);
+      // The web host and the checkout recovery command compose their mail here.
+      const { composeStoreEmail } = await import('../../examples/neutral-store/host/native-composition.ts');
+      expect(await composeStoreEmail(runtimeUrl, runtime, config(), { env: testProfile })).toMatchObject({ mode: 'test' });
+      const { runCheckoutRecovery } = await import('../../examples/neutral-store/host/paid-mail.ts');
+      const delivery = await composeStoreEmail(runtimeUrl, runtime, config(), { env: { ...testProfile, OPENLUP_EMAIL_API_KEY: '' } });
+      expect(await runCheckoutRecovery({ executor: runtime, config: config(), publicOrigin: 'http://127.0.0.1:4319',
+        capture: createPrivateCapture(directory), delivery })).toMatchObject({ emailMode: 'unavailable', emailIssue: { code: 'missing_credential' } });
+      expect(await runCheckoutRecovery({ executor: runtime, config: config(), publicOrigin: 'http://127.0.0.1:4319', enabled: false,
+        capture: createPrivateCapture(directory), delivery })).toMatchObject({ enqueued: { skipped: true }, emailIssue: { code: 'missing_credential' } });
+      expect(await run()).toMatchObject({ emailMode: 'test', claimed: 1, processed: 1 });
+      expect(await run()).toMatchObject({ claimed: 0 });
+      expect(inbox.sent).toMatchObject([{ to: email, text: expect.stringContaining('Frozen item') }]);
+      expect(await readdir(directory)).toEqual([]);
+    });
+  } finally { owned.testEmailProvider = null; }
 });
 
 it('can inspect the paid queue from the CLI without any email configuration', async () => {

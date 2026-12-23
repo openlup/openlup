@@ -63,6 +63,17 @@ export function resolvePostAuthDestination(locale: Locale, returnTo: string | nu
 // The date picker supplies a calendar day. Both account views submit browser-local noon.
 export const renewalDateTarget = (day: string) => new Date(`${day}T12:00:00`).toISOString();
 
+const localDay = (at: Date) => [at.getFullYear(), at.getMonth() + 1, at.getDate()].map(part => String(part).padStart(2, '0')).join('-');
+/** The first and the last day whose noon lies inside the window that the store accepts for a new renewal date. */
+export function rescheduleDays(terms: { slideMinDays: number; slideMaxDays: number }, now = Date.now()) {
+  const day = 86400000, noon = (at: number, shift: number) => { const date = new Date(at); date.setDate(date.getDate() + shift); date.setHours(12, 0, 0, 0); return date; };
+  const lower = now + terms.slideMinDays * day, upper = now + terms.slideMaxDays * day;
+  // Two minutes leave the customer time to send the form.
+  const first = noon(lower, 0).getTime() < lower + 120000 ? noon(lower, 1) : noon(lower, 0);
+  const last = noon(upper, 0).getTime() > upper ? noon(upper, -1) : noon(upper, 0);
+  return { min: localDay(first), max: localDay(last) };
+}
+
 export function careTarget(row: PortalSubscription) {
   return { subscriptionRef: row.subscriptionId, ...(row.careRevision && { careRevision: row.careRevision }) };
 }
@@ -416,7 +427,8 @@ export function renewalFacts(sub: Pick<PortalSubscription, 'status' | 'editCutof
     : t('Estimate before any additional tax', 'Szacunkowo przed dodatkowym podatkiem'), price(charge, locale)].join(' — ')
     : t('Next amount unknown', 'Kwota jeszcze nieznana'));
   if (!frozen && charge?.regularAmountMinor !== undefined) rows.push([
-    t('Regular estimate before additional tax', 'Szacunkowa regularna kwota przed dodatkowym podatkiem'),
+    charge.taxStatus === 'included' ? t('Regular estimate including tax', 'Szacunkowa regularna kwota z podatkiem')
+      : t('Regular estimate before additional tax', 'Szacunkowa regularna kwota przed dodatkowym podatkiem'),
     price({ currency: charge.currency, amountMinor: charge.regularAmountMinor }, locale),
   ].join(' — '));
   if (sub.review) return [...rows, ...renewalGuidance(sub.review, locale)];

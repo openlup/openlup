@@ -1,8 +1,10 @@
 import { type FormEvent, createElement as h, useCallback, useEffect, useRef, useState } from 'react';
-import { isOperationValue, type OperationValue } from '../api.ts';
+import { act, createBrowserIdentifier, isOperationValue, uncertainAction, type OperationValue } from '../api.ts';
 import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions, StoreAdminActionDescriptor } from './admin-extensions.ts';
 import { refundFacts } from '../../shared/account-client.ts';
+import { RefundForm } from './RefundForm.ts';
+import { stockCountAdvice } from '../forms.ts';
 import { SupportRequests } from './SupportRequests.ts';
 import { adminTarget, callAdminOp, isAbortedResult } from './api.ts';
 
@@ -21,6 +23,7 @@ export function ReturnsView({ locale, onUnauthorized, canDecideStock, canRefund 
     opened: pl ? 'Otwarty' : 'Opened',
     damaged: pl ? 'Uszkodzony' : 'Damaged',
   };
+  const [refunding, setRefunding] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const mountedRef = useRef(true);
@@ -156,7 +159,6 @@ export function ReturnsView({ locale, onUnauthorized, canDecideStock, canRefund 
     h('button', { type: 'button', disabled: busy, onClick: () => { setMsg(null); void load(queue.page); } },
       pl ? 'Odśwież' : 'Refresh'),
     failure && h('p', { role: 'alert' }, pl ? 'Nie udało się sprawdzić zwrotu. ' : 'Could not verify return. ', failure),
-    !canRefund ? h('p', null, (locale as string) === 'pl' ? 'Nie skonfigurowano zwrotów pieniędzy.' : 'Refund settlement is not connected.') : null,
     msg ? h('p', { role: 'status' }, msg) : null,
     h('ul', null,
       queue.returns.map(r => h('li', { key: r.returnRequestId, 'data-return-id': r.returnRequestId },
@@ -209,7 +211,10 @@ export function ReturnsView({ locale, onUnauthorized, canDecideStock, canRefund 
               h('option', { value: 'damaged' }, conditionLabels.damaged))),
           h('button', { type: 'submit', disabled: busy }, pl ? 'Potwierdź odbiór wszystkich pozycji' : 'Confirm receipt of all listed items')) : null,
         canRefund && r.status === 'approved' && r.receivedAt && r.review?.decision === 'request_remaining'
-          ? h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnIssueRefund', r) }, pl ? 'Zleć zwrot salda zamówienia' : 'Request remaining order refund') : null,
+          ? h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnIssueRefund', r) }, pl ? 'Zleć zwrot salda zamówienia' : 'Request remaining order refund')
+          : r.status === 'approved' && r.receivedAt ? refunding === r.returnRequestId
+            ? h(RefundForm, { orderId: r.orderId, returnId: r.returnRequestId, locale, disabled: busy, onDone: () => load(queue.page), onUnauthorized })
+            : h('button', { type: 'button', disabled: busy, onClick: () => setRefunding(r.returnRequestId) }, pl ? 'Zwróć pieniądze' : 'Refund') : null,
       )),
     ),
     queue.page > 1 || queue.totalCount > queue.pageSize ? h('nav', { className: 'section-nav', 'aria-label': pl ? 'Strony zwrotów' : 'Return pages' },
@@ -395,6 +400,41 @@ export function PrivacyDsarView({ locale, onUnauthorized, canApprove, canErase }
   );
 }
 
+/** One count for one SKU. The key stays with the input, so a retry after a lost answer records nothing twice. */
+function StockCount({ locale, skus, onUnauthorized, onRecorded }: { readonly locale: Locale; readonly skus: readonly string[];
+  readonly onUnauthorized: () => void; readonly onRecorded: () => void }) {
+  const pl = (locale as string) === 'pl';
+  const [sku, setSku] = useState(''), [quantity, setQuantity] = useState('');
+  const [status, setStatus] = useState<string | null>(null), [busy, setBusy] = useState(false);
+  const attempt = useRef<{ input: string; key: string } | null>(null);
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const input = { sku: sku.trim(), quantity: Number(quantity), locale }, body = JSON.stringify(input);
+    if (attempt.current?.input !== body) {
+      const key = createBrowserIdentifier();
+      if (!key) { setStatus('starter_identifier_unavailable'); return; }
+      attempt.current = { input: body, key };
+    }
+    setBusy(true);
+    const result = await act('operator.stockCount', input, attempt.current.key);
+    setBusy(false);
+    if (!uncertainAction(result)) attempt.current = null;
+    if (result.ok) { setQuantity(''); setStatus(pl ? `Zapisano stan ${input.sku}: ${input.quantity}` : `Recorded ${input.sku}: ${input.quantity}`); onRecorded(); }
+    else if (result.code === 'operator_required') onUnauthorized();
+    else setStatus(result.code);
+  }
+  return h('form', { onSubmit: submit, 'data-testid': 'stock-count' },
+    h('h3', null, pl ? 'Zapisz policzony stan' : 'Record a stock count'),
+    h('p', null, stockCountAdvice(pl)),
+    h('label', null, 'SKU', h('input', { name: 'sku', list: 'stock-skus', required: true, maxLength: 160, value: sku,
+      onChange: (event: { target: { value: string } }) => setSku(event.target.value) })),
+    h('datalist', { id: 'stock-skus' }, skus.map(value => h('option', { key: value, value }))),
+    h('label', null, pl ? 'Sztuki' : 'Units', h('input', { name: 'quantity', type: 'number', min: 0, max: 1_000_000, step: 1, required: true, value: quantity,
+      onChange: (event: { target: { value: string } }) => setQuantity(event.target.value) })),
+    h('button', { type: 'submit', disabled: busy }, pl ? 'Zapisz stan' : 'Record stock'),
+    status ? h('p', { role: 'status' }, status) : null);
+}
+
 export function SettingsAndStockView({ locale, onUnauthorized }: { readonly locale: Locale; readonly onUnauthorized: () => void }) {
   const [settings, setSettings] = useState<{ configurationId: string; marketCountry: string; currency: string; defaultCadenceDays: number } | null>(null);
   const pl = (locale as string) === 'pl';
@@ -431,6 +471,7 @@ export function SettingsAndStockView({ locale, onUnauthorized }: { readonly loca
     failure ? h('p', { role: 'alert' }, failure, pl ? ' · Sprawdź dostęp do katalogu i magazynu.' : ' · Check catalogue and inventory access.') : null,
     waiting ? h('p', null, pl ? 'Ochrona odnowień (dni) · ' : 'Renewal protection (days) · ', waiting.protectionDays)
       : report && h('p', null, pl ? 'Brak danych o oczekujących odnowieniach.' : 'Waiting renewal data unavailable.'),
+    h(StockCount, { locale, skus: stock.map(s => s.sku), onUnauthorized, onRecorded: () => refresh(i => i + 1) }),
     h('ul', null, stock.map(s => h('li', { key: s.sku, id: 'stock-' + s.sku },
       h('strong', null, s.sku),
       s.allocation && h('p', null,
@@ -441,7 +482,7 @@ export function SettingsAndStockView({ locale, onUnauthorized }: { readonly loca
       `${s.availableQuantity ?? unknown} · ${pl ? 'Źródło' : 'Source'}: ${s.source ?? unknown} · ${pl ? 'Synchronizacja' : 'Last sync'}: ${s.updatedAt ?? unknown}`,
       s.stale ? h('strong', null, ` · ${pl ? 'Nieaktualne' : 'Stale'} (${s.ageSeconds == null ? unknown : s.ageSeconds + ' s'})`) : null))),
     stock.some(s => s.stale || s.availableQuantity == null) ? h('p', null,
-      pl ? 'Sprawdź synchronizację danego SKU i odśwież widok.' : 'Check the stock sync for the affected SKU and refresh.') : null,
+      pl ? 'Zapisz stan danego SKU albo sprawdź jego synchronizację z magazynem i odśwież widok.' : 'Record a count for the affected SKU, or check its warehouse sync and refresh.') : null,
     waiting && h('section', null,
       h('h3', null, pl ? 'Odnowienia oczekujące na towar · ' : 'Renewals waiting for stock · ', waiting.totalCount),
       waiting.cases.map(row => h('article', { key: row.id },
@@ -460,23 +501,6 @@ export function SettingsAndStockView({ locale, onUnauthorized }: { readonly loca
     h('button', { type: 'button', onClick: () => { setPage(1); refresh(i => i + 1); } }, pl ? 'Odśwież' : 'Refresh'),
   );
 }
-
-const backgroundStates = {
-  off: ['No worker was started with this host.', 'Ten host nie uruchomił procesu działającego w tle.'],
-  starting: ['The worker is starting.', 'Proces się uruchamia.'],
-  working: ['The worker is running.', 'Proces działa.'],
-  standby: ['Another host does the work. This one takes over if that worker ends.', 'Pracuje inny host. Ten przejmie pracę, gdy tamten proces się zakończy.'],
-  restarting: ['The worker ended and starts again. Read the host output for the cause.', 'Proces się zakończył i startuje ponownie. Przyczynę podają komunikaty hosta.'],
-} as const;
-const backgroundJobs = {
-  renewal: ['Order mail and renewals', 'Maile o zamówieniach i odnowienia'],
-  care: ['Subscription reminders', 'Przypomnienia o subskrypcjach'],
-  'checkout-recovery': ['Unfinished checkouts', 'Niedokończone zakupy'],
-} as const;
-const backgroundResults = {
-  done: ['done', 'wykonane'], partial: ['some items failed', 'część się nie udała'], busy: ['another run was active', 'trwał inny przebieg'],
-  disabled: ['off', 'wyłączone'], failed: ['failed', 'błąd'],
-} as const;
 
 export function DiagnosticsAndActionsView({
   locale,
@@ -549,11 +573,6 @@ export function DiagnosticsAndActionsView({
     diag
       ? h('p', null, `Outbox pending: ${diag.pendingOutboxCount} · Failed renewals: ${diag.failedRenewalCount} · Active holds: ${diag.activeHoldsCount} · Operators: ${diag.activeOperatorsCount}`)
       : null,
-    diag?.backgroundWork ? h('section', { 'data-testid': 'background-work' },
-      h('h3', null, pl ? 'Praca w tle' : 'Background work'),
-      h('p', null, backgroundStates[diag.backgroundWork.state][pl ? 1 : 0]),
-      h('ul', null, diag.backgroundWork.jobs.map(({ job, state, code, finishedAt }) => h('li', { key: job },
-        `${backgroundJobs[job][pl ? 1 : 0]} · ${job === 'renewal' && state === 'disabled' ? pl ? 'maile wykonane, odnowienia wyłączone' : 'mail done, renewals off' : backgroundResults[state][pl ? 1 : 0]}${code ? ` (${code})` : ''} · ${finishedAt}`)))) : null,
     diag?.access ? h('section', null,
       h('h3', null, pl ? 'Dostęp na zmianie' : 'Shift access'),
       h('p', null, pl ? 'Aktywne konto · ' : 'Active account · ', operator.email && operator.email + ' · ', operator.role, ' · ', operator.principalId, ' · ', diag.checkedAt),
@@ -581,10 +600,10 @@ export function DiagnosticsAndActionsView({
         ? 'Poproś administratora tożsamości o zaproszenie pracownika lub odebranie dostępu. Integrator sklepu może podłączyć panel Personel.'
         : 'Ask the identity administrator to invite staff or revoke access. The store integrator can connect Staff.') : null,
       h('p', null, pl ? 'Ponawianie płatności za odnowienie' : 'Renewal retry', ' · ', permission(capabilities.dunningRetry),
-        pl ? ' / Rozliczanie zwrotów' : ' / Refund settlement', ' · ', permission(capabilities.returnIssueRefund)),
-      !capabilities.dunningRetry || !capabilities.returnIssueRefund ? h('p', null, pl
-        ? 'Poproś integratora sklepu o podłączenie brakujących funkcji płatności.'
-        : 'Ask the store integrator to connect missing payment actions.') : null,
+        pl ? ' / Zwroty w trybie live' : ' / Live return refunds', ' · ', permission(capabilities.returnIssueRefund)),
+      !capabilities.dunningRetry ? h('p', null, pl
+        ? 'Poproś integratora sklepu o podłączenie ponawiania odnowień.'
+        : 'Ask the store integrator to connect renewal retry.') : null,
       h('p', null, pl
         ? 'Po zmianach odśwież stronę i otwórz Diagnostykę. Dostępność akcji sprawdź w konkretnej sprawie.'
         : 'After changes, reload and reopen Diagnostics. Check each case for eligible actions.')) : null,

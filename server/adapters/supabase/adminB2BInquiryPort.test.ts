@@ -28,12 +28,12 @@ describe("createAdminB2BInquiryPort", () => {
         ["order", "created_at", { ascending: false }],
         ["range", 50, 74],
         ["eq", "status", "new"],
-        ["or", "company.ilike.%acme%,business_email.ilike.%acme%,first_name.ilike.%acme%,last_name.ilike.%acme%"],
+        ["or", "company.ilike.\"%acme%\",business_email.ilike.\"%acme%\",first_name.ilike.\"%acme%\",last_name.ilike.\"%acme%\""],
       ],
       [
         ["select", "*", { count: "exact", head: true }],
         ["eq", "status", "new"],
-        ["or", "company.ilike.%acme%,business_email.ilike.%acme%,first_name.ilike.%acme%,last_name.ilike.%acme%"],
+        ["or", "company.ilike.\"%acme%\",business_email.ilike.\"%acme%\",first_name.ilike.\"%acme%\",last_name.ilike.\"%acme%\""],
       ],
       [
         ["select", "*", { count: "exact", head: true }],

@@ -1,12 +1,12 @@
 import { accountCartPanel } from '../account-cart.ts';
-import { appendQuoteTax } from '../quote-acceptance.ts';
+import { appendQuoteTax, taxPendingNote } from '../quote-acceptance.ts';
 import { isQuoteRefusalCode, quoteCopy, quoteRefusalCopy } from '../../owned/quote-copy.ts';
 import { quantityChoices } from '../../shared/subscription-offer.ts';
 import type { PageContext } from '../context.ts';
 import type { Cart, CheckoutSelection, OfferIssue, OfferResult } from '../../shared/offer.ts';
 import { addBundle, addProduct, saleBundleCards, cartModes, followsProductModes, staleSelection, bundleChoices, bundleSlots, editableCart, lineProductLabel, selectionLineLabel, lineActions, lineCadence, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan } from '../../shared/cart-draft.ts';
 import { bindCatalogueOffers, emptyCart, validateCart, validateCheckoutCart } from '../../shared/offer.ts';
-import { nativeUnitPrice, refreshLiveQuote, clearLiveQuote } from '../live-quote.ts';
+import { firstOrderNote, nativeUnitPrice, refreshLiveQuote, clearLiveQuote } from '../live-quote.ts';
 import { isPolish, productPath, routes } from '../../shared/routes.ts';
 import { resolveProp65Warning } from '../../shared/config.ts';
 import { selectCatalogueProduct } from '../../shared/catalogue-products.ts';
@@ -22,14 +22,12 @@ import {
 
 function fixtureQuoteSummary(context: PageContext, quote: Parameters<PageContext['fragments']['checkoutSummary']>[1]) {
   const summary = context.fragments.checkoutSummary(context, quote);
+  append(summary, firstOrderNote(context, quote));
   if (quote.taxIncluded === false && quote.taxMinor !== undefined && document.querySelector('[data-openlup-fixture-banner]')) {
     appendQuoteTax(context, summary, quote);
   }
-  if (quote.taxIncluded === false && quote.taxMinor === undefined) {
-    append(summary, el('p', { 'data-tax-pending-address': '' }, isPolish(context.locale)
-      ? 'Szacowana suma bez podatku. Podatek obliczymy po podaniu adresu.'
-      : 'Estimated total before tax. Tax is calculated after you enter your address.'));
-  }
+  const pending = taxPendingNote(context, quote);
+  if (pending) append(summary, pending);
   return summary;
 }
 

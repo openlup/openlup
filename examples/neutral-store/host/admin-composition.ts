@@ -1,15 +1,16 @@
 import { enqueueReturnReceipt } from './post-purchase-mail.ts';
-import { backgroundNotices, type BackgroundWork } from './background-work.ts';
 import { inspectDispatch } from './dispatch-review.ts';
 import { inspectReceipt, inspectReturn } from './return-inspection.ts';
 import { decideStock, type ReturnStockBinding } from './return-stock.ts';
 import { mailHistory, sendCopy, type MailTools } from './mail-history.ts';
 import { assignException } from './support-assignments.ts';
 import { readExceptions } from './support-exceptions.ts';
+import type { OrderRefunds } from './order-refund.ts';
 import { readRecoveryCase, readRecoveryPage, renewalReview, reviewFor, retryHours, type RecoveryReporting } from './renewal-review.ts';
 import { operatorSupport } from './support.ts';
 import type { OperatorInvitationStore } from '@openlup/platform/identity';
 import type { Pool } from 'pg';
+import { createPostgresFulfillmentStockSyncPort, FulfillmentStockReplayConflictError } from '@openlup/platform/fulfillment';
 import { createPostgresStockAvailability, readRenewalStockProtectionPolicy } from '@openlup/platform/inventory';
 import { createPostgresSubscriptionCommandStore, createPostgresStockWaitReads, stockWaitTimeline } from '@openlup/platform/subscriptions';
 import { CommerceOmsConflictError } from '@openlup/platform/commerce';
@@ -55,7 +56,6 @@ export type StoreAdminActionDescriptor = Readonly<OperationValue<'operator.works
 
 export function composeAdminPortalActions(input: {
   pool: Pool;
-  backgroundWork?: () => BackgroundWork;
   mail?: MailTools;
   sessions: SessionStore;
   authorizeOperator: (context: ActionContext) => Promise<boolean>;
@@ -72,6 +72,7 @@ export function composeAdminPortalActions(input: {
   // Only a binding that verifies the canonical return key may recover a lost reply.
   supportsReturnRefundReplay?: true;
   issueReturnRefund?: (input: { returnRef: string; reason: string; amountMinor?: number }) => Promise<{ ok: true; status: string; replayed?: boolean; refundedAmountMinor: number | null } | { ok: false; code: string }>;
+  orderRefunds?: OrderRefunds;
   approvePrivacyExport?: (input: { requestId: string; reason?: string; operatorPrincipalId: string }) => Promise<{ ok: true; status: string; completedAt: string } | { ok: false; code: string }>;
   executePrivacyErasure?: (input: { requestId: string; reason?: string; operatorPrincipalId: string }) => Promise<{ ok: true; status: string; completedAt: string } | { ok: false; code: string }>;
   capabilities?: {
@@ -640,7 +641,6 @@ export function composeAdminPortalActions(input: {
           settings: input.capabilities?.settings ?? true,
           diagnostics: input.capabilities?.diagnostics ?? true,
         },
-        ...(input.backgroundWork ? { backgroundWork: backgroundNotices(input.backgroundWork(), context.config) } : {}),
         storeAdminActions: [...(input.readStoreAdminActions?.() ?? [])],
       });
     },
@@ -752,6 +752,43 @@ export function composeAdminPortalActions(input: {
       if (!parsed.success) return refused('starter_input_invalid');
       if (!input.decideReturnStock) return refused('return_stock_owner_required');
       return decideStock(pool, input.decideReturnStock, actor, parsed.data);
+    },
+
+    'operator.refundPreview': async (payload, context) => {
+      if (!(await requireOp(context))) return refused('operator_required');
+      const parsed = operatorSchemas.refundPreviewInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      if (!input.orderRefunds) return refused('return_refund_settlement_rail_required');
+      const { orderRef, returnRef, target } = parsed.data;
+      return input.orderRefunds.preview({ orderId: orderRef.toLowerCase(), ...(returnRef ? { returnRef: returnRef.toLowerCase() } : {}),
+        ...(target ? { target } : {}) });
+    },
+
+    'operator.refundOrder': async (payload, context) => {
+      const actor = await resolveActor(context);
+      if (!actor?.commerceOperatorId) return refused('operator_required');
+      const parsed = operatorSchemas.refundOrderInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      if (!input.orderRefunds) return refused('return_refund_settlement_rail_required');
+      const { orderRef, returnRef, target, amountMinor, refundedMinor, reason } = parsed.data;
+      const result = await input.orderRefunds.refund({ orderId: orderRef.toLowerCase(), target,
+        ...(returnRef ? { returnRef: returnRef.toLowerCase() } : {}),
+        confirmed: { amountMinor, refundedMinor }, commandKey: context.commandKey });
+      if (!result.ok) return refused(result.code);
+      const { value, replayed, receiptId } = result;
+      // The refund stands without its note. A repeat writes a missing note once.
+      if (value.status !== 'refused') await oms.addNote({ orderId: value.orderId, actorUserId: actor.commerceOperatorId, idempotencyKey: 'refund-note:' + receiptId,
+        note: `Refund requested ${value.amountMinor} ${value.currency} minor units · ${reason}`,
+        metadata: { visibility: 'internal', source: 'order_refund' } }).catch(() => undefined);
+      return success(value, replayed);
+    },
+
+    'operator.refundCheck': async (payload, context) => {
+      if (!(await requireOp(context))) return refused('operator_required');
+      const parsed = operatorSchemas.refundCheckInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      if (!input.orderRefunds) return refused('return_refund_settlement_rail_required');
+      return input.orderRefunds.check(parsed.data.orderRef.toLowerCase());
     },
 
     'operator.returnIssueRefund': async (payload, context) => {
@@ -940,6 +977,33 @@ export function composeAdminPortalActions(input: {
       }).catch(() => refused('operator_stock_unavailable'));
     },
 
+    'operator.stockCount': async (payload, context) => {
+      const actorId = await requireOp(context);
+      if (!actorId) return refused('operator_required');
+      const parsed = operatorSchemas.stockCountInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      const { sku, quantity } = parsed.data, value = { sku, quantity };
+      const requestKey = `operator-stock:${actorId}:${context.commandKey}`, sourceKey = `starter-demo:${context.config.id}`;
+      const { providerRef, staleAfter } = context.config.purchase.stock, countedAt = new Date().toISOString();
+      if (Date.parse(staleAfter) <= Date.parse(countedAt)) return refused('operator_stock_policy_expired');
+      try {
+        const port = createPostgresFulfillmentStockSyncPort(pool, { sourceKey, readLocalInventoryStock: async () => [] });
+        const inventoryClass = (await port.readSkuInventoryClasses([sku])).get(sku) ?? null;
+        if (!inventoryClass) return refused('operator_stock_sku_unknown');
+        // This records an observation. It moves no goods and changes no reservation.
+        await port.recordProviderStockCurrent({ requestKey, snapshot: { providerRef, collectedAt: countedAt, sourceRevision: null,
+          revisionSource: 'collection', quantityKind: 'snapshot', skuRef: sku, totalQuantity: quantity, forSaleQuantity: quantity,
+          reservedOrUnavailableQuantity: 0, syncRunId: `operator:${actorId}` }, inventoryClass, lastSyncedAt: countedAt, staleAfter });
+        return success(value);
+      } catch (error) {
+        if (!(error instanceof FulfillmentStockReplayConflictError)) throw error;
+        // A repeat has a later time, so the database sees another request. It is the same count while that count still stands.
+        const { rows } = await pool.query(`SELECT 1 FROM public.fulfillment_stock_current
+          WHERE source_key=$1 AND sku=$2 AND idempotency_key=$3 AND for_sale_quantity=$4`, [sourceKey, sku, requestKey, quantity]);
+        return rows.length ? success(value, true) : refused('operator_stock_count_superseded');
+      }
+    },
+
     'operator.systemDiagnostics': async (payload, context) => {
       const actorId = await requireOp(context);
       if (!actorId) return refused('operator_required');
@@ -956,8 +1020,7 @@ export function composeAdminPortalActions(input: {
                     WHERE principal_id=$1 AND active)) AS access`, [actorId],
       ).catch(() => null);
       if (!result?.rows[0]) return refused('operator_diagnostics_unavailable');
-      return success({ checkedAt: new Date().toISOString(), ...result.rows[0],
-        ...(input.backgroundWork ? { backgroundWork: input.backgroundWork() } : {}) });
+      return success({ checkedAt: new Date().toISOString(), ...result.rows[0] });
     },
   };
 }

@@ -242,9 +242,7 @@ test('resolveProp65Warning and paid-mail host render sales tax and Prop 65 notic
   const firstProduct = config.offer.products[0]!;
   assert.match(resolveProp65Warning(firstProduct, locale) ?? '', /P65Warnings\.ca\.gov/);
   assert.equal(resolveProp65Warning({ attributes: { prop65Warning: 'Custom Prop 65 notice' } }, locale), 'Custom Prop 65 notice');
-  if (config.offer.products[1]) {
-    assert.equal(resolveProp65Warning(config.offer.products[1], locale), null);
-  }
+  assert.equal(resolveProp65Warning({ attributes: {} }, locale), null);
 
   const orderUuid = randomUUID();
   const clientId = randomUUID();
@@ -375,6 +373,33 @@ test('executeUsExclusiveQuote rejects non-string subdivisionCode on offer.valida
       /starter_input_invalid/,
     );
   }
+});
+
+test('a US quote asks for tax only with the whole address, and an order refuses a missing part', async () => {
+  const config = makeUsConfig();
+  const address = { line1: '1 Example Lane', city: 'Example City', subdivisionCode: 'NY', postalCode: '10001' };
+  const touched: string[] = [];
+  // The estimate reads prices only. Any use of the tax bindings is recorded.
+  const bindings = new Proxy({}, { get(_target, name) { touched.push(String(name)); throw new Error('tax_binding_used'); } }) as never;
+  const quote = (payload: Record<string, unknown>, requireDestination = false) => executeUsExclusiveQuote({
+    bindings, config, payload, requireDestination, products: [], actor: { customerRef: null },
+    db: { async query<Row>() {
+      return { rows: [{ line_key: 'line-1', price_entry_id: 'price', price_list_id: 'list', unit_price_minor: 1000 }] as unknown as Row[] };
+    } },
+    cart: { schemaVersion: 1, configuration: config.id, lines: [{ sku: 'ITEM', quantity: 1 }], mode: 'one_time', cadenceDays: null },
+    requestIdentity: 'a'.repeat(64), atTime: '2026-12-01T12:00:00.000Z',
+  });
+  const without = await quote({});
+  assert.equal(without.quote.context.taxCalculationId, undefined);
+  const incomplete = [{ subdivisionCode: 'NY' }, ...Object.keys(address).flatMap(name =>
+    [undefined, null, '', '  '].map(value => ({ ...address, [name]: value })))];
+  for (const payload of incomplete) {
+    assert.deepEqual(await quote(payload), without, JSON.stringify(payload));
+    await assert.rejects(quote(payload, true), /starter_input_invalid/, JSON.stringify(payload));
+  }
+  await assert.rejects(quote({ subdivisionCode: 'not a state' }), /starter_input_invalid/);
+  assert.deepEqual(touched, []);
+  await assert.rejects(quote(address), /tax_binding_used/);
 });
 
 test('US estimates rank product discounts with each candidate’s own shipping threshold', async () => {

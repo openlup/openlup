@@ -23,7 +23,8 @@ under **Provision operator rosters** in
 Verify both active administrators in [Diagnostics](customization.md#check-operator-access-and-stock).
 The [background worker](ownership.md#background-worker) runs the care job every
 five minutes. Refresh the case after the next run. If ownership is still unknown,
-check the result of `care` in Diagnostics before assigning.
+read the last line for `care` in the output of the host before assigning. It must say
+`ended`, not `failed`.
 
 1. Check the responsible operator and UTC deadline. The lead is responsible
    until an active administrator selects **Claim**.
@@ -129,9 +130,9 @@ the store's volume before adopting the query.
 ### A renewal payment is not confirmed
 
 **Renewal payment not confirmed** means that the run that asked for this payment
-ended and the store has no final result. The payment may already have been taken.
+ended or took longer than five minutes, and the store has no final result. The payment may already have been taken.
 Often the run ended before the store saved the provider's reference. A renewal
-that still runs does not appear here. The store does not charge this renewal
+in its first five minutes does not appear here. The store does not charge this renewal
 again by itself, and the case stays until the renewal has a final result.
 
 The case normally closes without you. The provider's signed event names the
@@ -292,8 +293,10 @@ quantities and amount with payment evidence. Keep an unmatched or uncertain
 transfer open. When a discount splits one source line
 across paid items, a refund for part of that line cannot identify which
 item was returned. Finance keeps the case open and the store withholds the
-return-specific refund notice. The built-in payment action is limited
-to an eligible whole-order return on a supported rail outside renewal.
+return-specific refund notice. **Refund** on a received return covers its
+items or the whole order through the simulator or an adapter in test mode.
+**Request remaining order refund** is limited to an eligible whole-order
+return on a supported rail outside renewal.
 A manual order status is never a payment receipt.
 
 Check tax reversal, correction document and delivery separately in the

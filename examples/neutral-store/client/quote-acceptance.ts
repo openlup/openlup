@@ -1,6 +1,6 @@
-import { isOfferQuoteView } from './live-quote.ts';
+import { firstOrderNote, isOfferQuoteView } from './live-quote.ts';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/contracts';
-import { createCheckoutReview, type CheckoutReviewState } from '../shared/checkout-review.ts';
+import { createCheckoutReview, taxPendingAddress, type CheckoutReviewState } from '../shared/checkout-review.ts';
 import type { LocaleCopy } from '../shared/locales.ts';
 import { resolveProp65Warning } from '../shared/config.ts';
 import type { OfferQuote } from '../shared/offer.ts';
@@ -106,7 +106,8 @@ export function createReviewRenderer(context: PageContext, summary: HTMLElement,
           break;
         case 'estimate':
           setPreviewOnly(true);
-          summary.replaceChildren(context.fragments.checkoutSummary(context, view.quote), el('p', {}, installedHostRequired[context.locale]));
+          summary.replaceChildren(context.fragments.checkoutSummary(context, view.quote),
+            taxPendingNote(context, view.quote) ?? el('p', {}, installedHostRequired[context.locale]));
           break;
         case 'ready': {
           setPreviewOnly(false);
@@ -114,6 +115,8 @@ export function createReviewRenderer(context: PageContext, summary: HTMLElement,
           pricing = context.fragments.checkoutSummary(context, quote);
           productWarnings = decorateCheckoutSummary(context, pricing, quote);
           summary.replaceChildren(pricing);
+          const note = firstOrderNote(context, quote);
+          if (note) summary.append(note);
           const schedule = quote.renewalSchedule;
           const next = schedule?.nextTotalMinor ?? quote.secondTotalMinor;
           const pl = isPolish(context.locale);
@@ -223,6 +226,14 @@ export function createQuoteAcceptance(
     refused: (code: string) => review.refused(code, selectionMode(context.getCart()), values),
     prepare: (input: Parameters<typeof review.prepare>[0]) => review.prepare(input, selectionMode(context.getCart())),
   };
+}
+
+/** A quote with separate tax and no tax amount waits for the buyer's address. */
+export function taxPendingNote(context: Pick<PageContext, 'locale'>, quote: OfferQuote): HTMLElement | null {
+  if (!taxPendingAddress(quote)) return null;
+  return el('p', { 'data-tax-pending-address': '' }, isPolish(context.locale)
+    ? 'Szacowana suma bez podatku. Podatek obliczymy po podaniu adresu.'
+    : 'Estimated total before tax. Tax is calculated after you enter your address.');
 }
 
 export function appendQuoteTax(context: PageContext, summaryNode: HTMLElement, quote: OfferQuote) {

@@ -523,6 +523,34 @@ account or an unknown outcome requires investigation. Never create a second
 charge to recover the first. Keep the original account available after
 disabling new purchases.
 
+## Refund an order from the operator panel
+
+Apply `20261219231826_operator_order_refunds.sql` before updating the host.
+Open the order, or a received return in **Returns**, and choose **Refund**.
+Select everything that is left or single items. The store reads the exact
+amount from the original prices. One confirmation sends the refund.
+
+- A purchase paid through the built-in simulator is refunded at once. No real
+  money moves.
+- A purchase paid with the reference test card is sent to the provider once.
+  The signed `charge.refunded` event settles it. The client passed to
+  `createStripePaymentAdapter` needs `createRefund` and
+  `listRefunds`. The starter's client has both.
+- After a timeout choose **Check the outcome**. The store looks for the refund
+  at the provider and never sends a second one. If the provider lists no such
+  refund, the same check releases the amount after one hour.
+
+The refund appears in the order and in the customer's account. It does not
+end a subscription. A refund made this way does not stop price changes once
+it is settled.
+
+The panel sends no refund for a live payment, a renewal or an order with
+sales tax added to the price. It names the reason and the next steps before
+any confirmation. For an order with sales tax, refund the amount in the
+provider's dashboard and correct the tax with the procedure below.
+A refund made in the provider's dashboard leaves the order under review
+until its records are reconciled. The panel then offers no second refund.
+
 ## Reconcile a refund against the original order
 
 Apply `20261219231800_order_refund_balance.sql` before updating the host.
@@ -531,8 +559,12 @@ shows how much of the original payment remains after confirmed refunds.
 A held group's balance covers only that group's original items. Neither
 amount changes the subscription or earlier renewals.
 
+- **Refund** in the order, or on a received return, sends the money back in
+  full or by item. Read [Refund an order from the operator panel](#refund-an-order-from-the-operator-panel).
 - **Record completed external refund** marks the entire order in the OMS.
   This action moves no money and supplies no settlement or tax evidence.
+  Without that evidence price changes stay blocked until the order is
+  24 hours old.
 - For a separately qualified provider that supports creation and observation,
   use `createPostgresOrderRefunds` on an authorized server with an
   auto-committing executor. Call `request` once. Even an accepted response
@@ -540,8 +572,8 @@ amount changes the subscription or earlier renewals.
   ID and provider refund reference. Resolve an unknown response by matching
   the provider's idempotency key before any further payment.
 - Use `recordExternal` for a verified payment made outside the store.
-  It assigns the paid positions without requesting money. The reference
-  test card supports only this path. Its tax helper performs this step.
+  It assigns the paid positions without requesting money. An order with
+  separate sales tax supports only this path. Its tax helper performs this step.
 
 To enable **Request remaining order refund** in Returns, explicitly pass
 `returnRefunds: { pool, scope }` to `composeNativeBindings`. Use a separate
@@ -559,7 +591,7 @@ renewals, disputes and unmatched captures manually. The server uses
 substitute a new key after a timeout. A pending or unknown result needs the
 original provider evidence and reconciliation described above. A refused
 request requires review. Verify tax posting separately before reporting a
-correction. The reference test card remains external-only.
+correction. An order with separate sales tax remains external-only.
 
 For an externally refunded initial test-card order, call `reconcileStripeOrderRefund`
 in `host/tax-transactions.ts` with `db`, `taxLifecycle` and a command containing
@@ -595,7 +627,7 @@ that group. Escalate earlier sales without posted position IDs.
 
 Scripted checks do not qualify an external account. Verify browser confirmation,
 signed events, renewals and refunds separately with an authorized test account.
-Keep live sales and store-initiated provider refunds disabled. Escalate renewal
+Keep live sales and live store-initiated refunds disabled. Escalate renewal
 refunds for manual reconciliation. Cycle orders lack the initial order's
 position evidence and the host refuses automatic application.
 
@@ -1081,6 +1113,11 @@ and reopen the order. Read `operator.omsGetOrderDetail` with its `orderId`
 to verify notes in `order.operations` and active holds in `order.holds`
 before retrying an interrupted action.
 
+In the local starter, `./lifecycle operator <e-mail>` creates the first
+administrator with both roster entries, and `./lifecycle sign-in-code <e-mail>`
+shows the newest valid sign-in code from the private demonstration mailbox.
+Use the steps below for other administrators and other installations.
+
 1. Keep the installer free of operator accounts and grants. From a trusted
    host, use `createPostgresOperatorIdentityStore({ connectionString })` with
    the runtime connection and call `bootstrapFirstAdministrator({ email })`
@@ -1110,6 +1147,13 @@ and installed renewal protection. `operator.catalogStockList` reports the
 source key, last sync (`updatedAt`) and age in seconds at read time. A missing
 observation is unknown. A stale observation blocks new sales even if the last
 count was positive. Check the source sync and refresh before quoting again.
+To record a count by hand, enter the SKU and the units on the shelf in
+**Record stock**. Include units reserved for new orders. Leave out units that
+paid renewals still wait for, because a paid renewal has already released its
+reservation. Shipping does not lower the count either: record a new one after
+each parcel handover and each renewal, or the store can oversell.
+`operator.stockCount` writes it to the same source as the demonstration stock,
+so a connected warehouse sync should replace this form.
 For `operator_stock_unavailable`, check runtime database connectivity, grants
 and installed migrations. The fixture shows scripted quantities with no
 observation time.
@@ -1210,8 +1254,8 @@ run `npm run catalogue:apply -- --reprice`.
    **Confirm initial price**. If an entry already exists, read it back.
    Never overwrite a different entry to resume setup.
 3. Check the warehouse source, last sync time and available quantity for this
-   SKU. Have the warehouse operator sync the exact code if stock is missing,
-   stale or zero. Choose **Refresh stock** to reread the warehouse snapshot,
+   SKU. If stock is missing, stale or zero, enter a count in **Record stock**
+   or have the warehouse operator sync the exact code. Choose **Refresh stock** to reread the warehouse snapshot,
    publication and price. This does not start a sync or create inventory.
 4. Choose **Save activation draft**, then **Check publication** and
    **Review activation**. Check the price and the previous publication.

@@ -107,7 +107,7 @@ const amount = (value: unknown): number => {
   return result;
 };
 const refuse = async (): Promise<never> => { throw new Error('starter_paid_mail_method_not_selected'); };
-// A renewal receipt carries the account management link; a one-time receipt carries none.
+// A renewal receipt carries the account management link; a first receipt names only the account page.
 const isRenewalOrder = (metadata: Record<string, unknown>) =>
   metadata.source === 'subscription.renewal' || metadata.cycleSnapshot != null;
 const receiptKind = (metadata: Record<string, unknown>) => isRenewalOrder(metadata) ? 'renewal_receipt' : 'order_paid';
@@ -260,6 +260,8 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
           if (send.totals?.taxLabel != null) body.push(`${taxCopy}: ${send.totals.taxLabel}`);
           if (send.totals) body.push(`${copy.total}: ${send.totals.totalLabel}`);
           if (send.parcelNote) body.push(send.parcelNote);
+          // A plain address without a token or an order number, so a corrected address may still receive this notice.
+          body.push(`${isPolish(locale) ? 'Twoje konto: zaloguj się tym adresem e-mail' : 'Your account: sign in with this e-mail address'}: ${new URL(routes.account[locale], publicOrigin).href}`);
           for (const warning of warnings) body.push(warning);
           bodyText = body.join('\n');
         }
@@ -267,7 +269,7 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
         const message: PaidMailArtifactV1 = { schemaVersion: 1, kind: 'order_paid', messageKey: key,
           outboxEventId: send.outboxEventId, orderId: send.orderId, recipient: send.to,
           recipientReference: `client:${order.client_id}`, templateReference: `template:${OUTBOX_ORDER_PAID_TEMPLATE_SLUG}:${locale}`,
-          locale, subject, body: signedBody(config, bodyText) };
+          locale, subject, body: signedBody(config, bodyText, locale) };
         const write = () => artifacts.writeOnce(key, message);
         if (!input.delivery) await write();
         else {
@@ -353,8 +355,9 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
       releaseCorrelation: () => ({ artifact: 'local-candidate' }), defaultFailureReason: 'checkout_recovery_failed' }),
       enqueue: mode === 'disabled' || mode === 'unavailable'
         ? async () => ({ enqueued_1h: 0, enqueued_20h: 0 }) : waves.enqueue }; } });
+  const emailState = { ...(mode ? { emailMode: mode } : {}), ...(input.delivery?.issue ? { emailIssue: input.delivery.issue } : {}) };
   const enqueued = await job({ triggerKind: 'scheduler', invocationSource: 'local-demonstration' }, at);
-  if ('skipped' in enqueued && enqueued.skipped || !enqueued.ok) return { enqueued };
+  if ('skipped' in enqueued && enqueued.skipped || !enqueued.ok) return { enqueued, ...emailState };
   const expired = await waves.expire(schedule.batchSize, at);
   const initial = await waves.sweepInitial(schedule.batchSize, new Date(Date.parse(at) - schedule.initialTimeoutSeconds * 1000).toISOString(), at);
   const reconciled = await waves.reconcile(schedule.batchSize, at);
@@ -413,7 +416,7 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
         : final ? selected.checkoutFinalSubject : selected.checkoutFirstSubject;
     const body = signedBody(config, [subject, `${labels.paid.order}: ${send.orderId}`,
       `${labels.amount}: ${formatCurrencyMinor(amount(order.total_amount_minor), { currency: order.currency_code, locale: language })}`,
-      ...(send.recoveryToken ? [kind === 'checkout_expired' ? selected.checkoutExpiredBody : selected.checkoutMailBody, url.href] : [])].join('\n'));
+      ...(send.recoveryToken ? [kind === 'checkout_expired' ? selected.checkoutExpiredBody : selected.checkoutMailBody, url.href] : [])].join('\n'), language);
     const message = { schemaVersion: 1, kind, messageKey, outboxEventId: send.outboxEventId,
       templateReference: `template:${kind}:${language}`, orderId: send.orderId, recipient: send.to, locale: language,
       subject, body, recoveryUrl: send.recoveryToken ? url.href : null };
@@ -516,5 +519,5 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
       ? { allowed: false, reason: 'starter_checkout_mail_' + mode } : { allowed: true },
     knownEventTypes,
     config: { ...readOutboxDispatchConfig({}), batchSize: schedule.batchSize, softBudgetMs: schedule.softBudgetMs }, logger: { warn: () => {}, error: () => {} } });
-  return { enqueued, expired, initial, reconciled, delivered, reminders, ...(mode ? { emailMode: mode } : {}) };
+  return { enqueued, expired, initial, reconciled, delivered, reminders, ...emailState };
 }

@@ -1,12 +1,20 @@
 import { singleActivationPending } from './acquisition-predecessors.ts';
 import { receivedReturns } from './return-inspection.ts';
 import { renewalReview } from './renewal-review.ts';
-import type { Pool } from 'pg';
+import type { ClientBase, Pool } from 'pg';
 import type { OperationInput, OperationValue } from '../shared/api.ts';
 import { exceptionsResult } from '../shared/operator-operation-schemas.ts';
 
 type Page = OperationValue<'operator.exceptionsList'>;
 type Item = Page['items'][number];
+
+// The run that asked for this payment ended or took longer than its five minutes, and the renewal has no final result. A
+// saved reference is no result. A later run takes a new lease, so the time of the attempt decides and not that lease alone.
+const unconfirmedRenewal = "op.state='attempt_prepared' AND (op.lease_expires_at<=now() OR op.attempt_prepared_at<op.claimed_at)";
+
+/** How many cases of the kind `renewal_unconfirmed` this database has. */
+export const countUnconfirmedRenewals = async (db: Pick<ClientBase, 'query'>): Promise<number> =>
+  (await db.query(`SELECT count(*)::int AS n FROM public.subscription_renewal_operations op WHERE ${unconfirmedRenewal}`)).rows[0].n;
 
 // One snapshot, including the owner's refund reconciliation and grouped activation
 // decisions. Never read private provider or purchase-group tables directly.
@@ -22,12 +30,10 @@ ${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id
     jsonb_build_array(r.cycle_id,r.obligation_id,r.attempt_sequence,r.state)::text
   FROM cases r WHERE r.net_fixed
   UNION ALL
-  -- The run that asked for this payment ended and the renewal has no final result. A saved reference is no result, so
-  -- the case stays. A later run takes a new lease, so the time of the attempt decides and not the current lease alone.
   SELECT 'renewal_unconfirmed', op.id, op.attempt_prepared_at, i.order_id, s.client_id, op.subscription_id, op.id::text
   FROM public.subscription_renewal_operations op JOIN public.subscriptions s ON s.id=op.subscription_id
   LEFT JOIN public.commerce_settlement_intents i ON i.renewal_operation_id=op.id
-  WHERE op.state='attempt_prepared' AND (op.lease_expires_at<=now() OR op.attempt_prepared_at<op.claimed_at)
+  WHERE ${unconfirmedRenewal}
   UNION ALL
   SELECT 'activation', o.id, coalesce(o.paid_at,o.created_at), o.id, NULL, NULL, o.id::text
   FROM public.commerce_orders o

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { addFixtureBanner } from '../shared/fixture-banner.ts';
+import { addStoreSign, storeSign } from '../shared/store-sign.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { existsSync, realpathSync } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
@@ -16,7 +17,9 @@ import { applicationRoot, clientRefusal, isWithin, matchesClientPrefix, readClie
 import { fixtureBuildInputDigest, clientAssetCandidate, clientBuildHeader, clientForPath, inspectClientBuilds } from './client-builds.ts';
 import { addHostPolicy, readHostPolicy } from './content-policy.ts';
 import { readQuoteAcceptanceKeyring } from './quote-secret.ts';
+import { isInstallationRefusal } from '../shared/refusals.ts';
 import { runtimeConnectionString, runtimeMounted, runtimeTarget } from './runtime-database.ts';
+import { assertStoreDatabaseUrl } from './demonstration-marker.ts';
 import { checkoutScopeHeader, isOperation, isStoreOperation, operations } from '../shared/api.ts';
 import type { ActionResult } from '../shared/api.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
@@ -30,7 +33,7 @@ import { actionAdmissionDocs, createOriginPolicy, admitHost, admitRequest, previ
 import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
 import { handleAuthHttpRequest } from './auth-routes.ts';
 import type { createFixtureHost } from './fixture-mode.ts';
-import { noBackgroundWork, superviseWorker } from './background-work.ts';
+import { superviseWorker } from './background-work.ts';
 
 const paymentElementPath = '/api/payment-element.js';
 const fixturePaymentElement = '/assets/fixture-payment-element.js';
@@ -263,6 +266,23 @@ function checkCutover(expected: StarterCutover, jobs: ReturnType<typeof resolveS
   }
 }
 
+/** Names an unexpected failure for the operator's log. A database message can quote buyer data, so only a code-like message is written. */
+function unexpectedFailure(url: string | undefined, error: unknown): string {
+  const operation = /^\/api\/actions\/([\w.-]{1,200})(?:\?|$)/u.exec(url ?? '')?.[1] ?? 'another request';
+  if (!(error instanceof Error)) return `starter_dependency_unavailable: ${operation}, a value that is not an error\n`;
+  const { name, message } = error, stack = typeof error.stack === 'string' ? error.stack : '';
+  const parts = [operation, /^\w{1,60}$/u.test(name) ? name : 'Error'];
+  if ('code' in error && typeof error.code === 'string' && /^\w{1,60}$/u.test(error.code)) parts.push(`code ${error.code}`);
+  if (message.length <= 80 && /^[a-z\d]+(?:_[a-z\d]+)+$/iu.test(message)) parts.push(message);
+  // The stack repeats the message, which can hold lines that look like a frame. Only the text after it is the stack.
+  const start = stack.indexOf(message);
+  const frame = start < 0 ? undefined : stack.slice(start + message.length).split('\n')
+    .find(line => line.length <= 500 && line.startsWith('    at ') && !/node_modules|node:/u.test(line));
+  const place = /([\w.-]{1,80}\.[cm]?[jt]s:\d{1,7}):\d{1,7}\)?$/u.exec(frame ?? '')?.[1];
+  if (place) parts.push(`at ${place}`);
+  return `starter_dependency_unavailable: ${parts.join(', ')}\n`;
+}
+
 export function createApplication(bindings: ApplicationBindings = pendingBindings(), overrideConfig?: StoreConfig, overridePort?: number,
   mode: ApplicationMode = { dataMode: 'preview' }, mount: unknown = ownedStoreMount, viteDevSlot?: ViteDevSlot) {
   const activeConfig = overrideConfig ?? config;
@@ -312,7 +332,7 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   const server = createServer((request, response) => {
     void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode, storeOperations, modulePath, viteDevSlot?.current, providerWebhookRoutes, cronRoutes).catch((error: unknown) => {
       // Actionable host refusals reach the operator's log; the buyer only sees the dependency code.
-      if (error instanceof Error && error.message.startsWith('OPENLUP_E_')) process.stderr.write(`${error.message}\n`);
+      process.stderr.write(error instanceof Error && error.message.startsWith('OPENLUP_E_') ? `${error.message}\n` : unexpectedFailure(request.url, error));
       if (!response.headersSent) sendJson(response, 503, { ok: false, code: 'starter_dependency_unavailable' });
       else response.end();
     });
@@ -425,6 +445,17 @@ async function renderOwnedSsrDocument(url: URL, path: string, html: string, orig
   return { status: rendered.status, html: doc };
 }
 
+/** Label a page of a test store and of the fixture preview. Undefined when a required label has no safe place. */
+function labelPage(html: string, config: StoreConfig, path: string, owned: boolean, fixture: boolean): string | undefined {
+  const declared = owned ? /<html\b[^>]*\slang\s*=\s*["']?([a-z-]+)/iu.exec(html)?.[1] : undefined;
+  const sign = storeSign(config, declared ?? resolveRoute(path, config.market).locale);
+  const signed = sign === undefined ? html : addStoreSign(html, sign);
+  if (signed === undefined) process.stderr.write(`${hostOptionRefusal('starter_fixture_banner_unplaceable',
+    'A page of this test store has no safe place for the test store sign.', 'The host never sends a test store page without the sign.',
+    'Build the HTML with an explicit opening body tag.', 'Reload the page.').message}\n`);
+  return signed !== undefined && fixture ? addFixtureBanner(signed) : signed;
+}
+
 async function readWebhookBuffer(request: IncomingMessage, response: ServerResponse): Promise<Buffer | undefined> {
   if (request.method !== 'POST') {
     sendJson(response, 405, { ok: false, code: 'method_not_allowed' });
@@ -454,10 +485,9 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   response.setHeader('Referrer-Policy', 'no-referrer');
   if (mode.dataMode !== 'fixture' || !mode.fixture.frameAncestor) response.setHeader('X-Frame-Options', 'DENY');
   response.setHeader('Content-Security-Policy', activeCsp);
-  if (mode.dataMode === 'fixture') {
-    response.setHeader('X-OpenLup-Data-Mode', 'fixture');
-    response.setHeader('X-Robots-Tag', 'noindex, nofollow');
-  }
+  const testStore = storeSign(activeConfig, 'en') !== undefined;
+  if (mode.dataMode === 'fixture') response.setHeader('X-OpenLup-Data-Mode', 'fixture');
+  if (mode.dataMode === 'fixture' || testStore) response.setHeader('X-Robots-Tag', 'noindex, nofollow');
   const hostAdmission = admitHost(activeOriginPolicy, request.rawHeaders);
   if (!hostAdmission.ok) {
     sendJson(response, 403, hostAdmission);
@@ -717,7 +747,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     const transformed = await viteDev.transformIndexHtml(`${url.pathname}${url.search}`, rawHtml);
     const ssr = name === 'owned' ? await renderOwnedSsrDocument(url, path, transformed, hostOrigin, activeConfig, bindings, viteDev) : undefined;
     const htmlSource = ssr?.html ?? transformed;
-    const bytes = mode.dataMode === 'fixture' ? addFixtureBanner(htmlSource) : htmlSource;
+    const bytes = labelPage(htmlSource, activeConfig, path, name === 'owned', mode.dataMode === 'fixture');
     if (bytes === undefined) {
       sendJson(response, 500, { ok: false, code: 'starter_fixture_banner_unplaceable' });
       return;
@@ -754,7 +784,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   try {
     let statusCode = 200;
     let bytes: string | Buffer | undefined;
-    if (extname(target) === '.html') {
+    if (extname(target) === '.html' || (testStore && extname(target).toLowerCase() === '.html')) {
       const rawHtml = await readFile(resolvedAsset, 'utf8');
       const ssr = name === 'owned' && !isFixtureAsset ? await renderOwnedSsrDocument(url, path, rawHtml, hostOrigin, activeConfig, bindings) : undefined;
       if (ssr) statusCode = ssr.status;
@@ -762,7 +792,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
         && resolveRoute(path, activeConfig.market).key === 'notFound'
         && !isKnownNonSsrRoute) statusCode = 404;
       const htmlSource = ssr?.html ?? rawHtml;
-      bytes = mode.dataMode === 'fixture' ? addFixtureBanner(htmlSource) : htmlSource;
+      bytes = labelPage(htmlSource, activeConfig, path, name === 'owned', mode.dataMode === 'fixture');
     } else {
       bytes = await readFile(resolvedAsset);
     }
@@ -836,7 +866,7 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
   const started = performance.now();
   let bindings = pendingBindings();
   let mode: ApplicationMode;
-  let startWorker: (() => ReturnType<typeof superviseWorker>) | undefined;
+  let startWorker: ((publicOrigin: string) => ReturnType<typeof superviseWorker>) | undefined;
   let worker: ReturnType<typeof superviseWorker> | undefined;
   if (options.dataMode === 'fixture') {
     const { createFixtureHost } = await import('./fixture-mode.ts');
@@ -854,8 +884,14 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       ? runtimeConnectionString(options.databaseUrl) : await readDatabaseUrl(options.databaseUrlFile);
     if (cutover && !connectionString) throw new Error('starter_cutover_database_required');
     if (connectionString) {
-      const { composeNativeBindings, loadOwnedTaxQuoteAdapter } = await import('./native-composition.ts');
+      await assertStoreDatabaseUrl(connectionString, config).catch((error: unknown) => {
+        // Keep the publication login as the first reported failure of an unreachable database.
+        if (publicationPassword === undefined || isInstallationRefusal(error)) throw error;
+        throw new Error('starter_catalogue_publication_login_invalid');
+      });
+      const { assertNoMountedPayment, composeNativeBindings, loadOwnedTaxQuoteAdapter } = await import('./native-composition.ts');
       const slot = ownedStoreMount.providerBindings;
+      await assertNoMountedPayment(config, async () => slot);
       const configuredTaxAdapter = (slot?.taxAdapter as Awaited<ReturnType<typeof loadOwnedTaxQuoteAdapter>>)
         ?? (typeof loadOwnedTaxQuoteAdapter === 'function' ? await loadOwnedTaxQuoteAdapter() : undefined);
       const taxBindingOption = configuredTaxAdapter
@@ -873,11 +909,10 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       if (slot?.invoiceProvider !== undefined) slotOptions.invoiceProvider = slot.invoiceProvider;
       bindings = await composeNativeBindings(connectionString, originPolicy, config,
         options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined,
-        publicationPassword, { readinessJobs: true, backgroundWork: () => worker?.read() ?? noBackgroundWork(), ...slotOptions, ...taxBindingOption });
+        publicationPassword, { readinessJobs: true, ...slotOptions, ...taxBindingOption });
     }
     if (connectionString && options.worker) {
-      startWorker = () => superviseWorker({ connectionString, configuration: config.id,
-        publicOrigin: config.publicOrigin ?? `http://127.0.0.1:${configuredPort}` });
+      startWorker = publicOrigin => superviseWorker({ connectionString, configuration: config.id, publicOrigin });
     }
     mode = { dataMode: connectionString ? 'database' : 'preview', ...(cutover ? { cutover } : {}) };
   }
@@ -895,9 +930,10 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
     process.exit(1);
   });
   server.listen(configuredPort, host, () => {
-    worker = startWorker?.();
     const address = server.address();
     const port = address && typeof address !== 'string' ? address.port : configuredPort;
+    // The jobs get the origin that this host uses itself.
+    worker = startWorker?.(origins[0]?.origin ?? `http://127.0.0.1:${port}`);
     const addresses = options.publicOrigins ? origins.map(origin => origin.origin).join(', ') : `http://127.0.0.1:${port}`;
     if (mode.dataMode === 'fixture') {
       if (configuredPort === 0) process.stdout.write(`storefront proof phase host: ${Math.round(performance.now() - started)} ms\n`);

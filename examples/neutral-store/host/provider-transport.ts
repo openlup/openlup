@@ -25,6 +25,15 @@ export class ProviderUnavailable extends Error {
   constructor() { super('Provider transport is unavailable. Reconcile the original operation in the bound test account.'); }
 }
 
+/** The provider refused the refund before it moved money. */
+export class RefundRejection extends Error {
+  readonly code: string;
+  constructor(code: string) {
+    super('Check the original test payment in the bound account.');
+    this.code = code;
+  }
+}
+
 export class CardRejection extends Error {
   readonly code: ReturnType<typeof declineCode>;
   declare readonly decline_code?: string;
@@ -162,6 +171,8 @@ const inputShapes = {
   capture: fields({ amount_to_capture: 'integer' }),
   cancel: fields({}),
   charges: fields({}),
+  refund: fields({ payment_intent: 'text', amount: 'integer', metadata: 'metadata' }, 'payment_intent', 'amount'),
+  refunds: fields({}),
   calculation: fields({ currency: 'text', customer_details: fields({ address, address_source: 'text' }),
     ship_from_details: fields({ address }), expand: { vector: 'text' }, tax_date: 'integer',
     shipping_cost: fields(cost),
@@ -179,7 +190,7 @@ const inputShapes = {
   transactionLines: fields(paging),
 };
 type Operation = keyof typeof inputShapes;
-const targetOperations: ReadonlySet<Operation> = new Set(['confirm', 'retrieve', 'capture', 'cancel', 'charges',
+const targetOperations: ReadonlySet<Operation> = new Set(['confirm', 'retrieve', 'capture', 'cancel', 'charges', 'refunds',
   'calculationRead', 'calculationLines', 'transactionRead', 'transactionLines']);
 
 function matchesInput(input: unknown, shape: Input): boolean {
@@ -272,7 +283,9 @@ export async function openTestProvider(
     } catch (error) {
       if (error instanceof Sdk.errors.StripeError) {
         const rejected = readProviderError(error);
-        if (kind === 'card') {
+        if (operation === 'refund') {
+          if (rejected.httpCode === 400 && rejected.code !== undefined) throw new RefundRejection(rejected.code);
+        } else if (kind === 'card') {
           // The pinned SDK constructs a card error for every 402, even a contradictory error body.
           if (error instanceof Sdk.errors.StripeCardError && rejected.httpCode === 402 && rejected.rawKind === 'card_error'
             && (rejected.code === 'card_declined' || rejected.code === 'authentication_required')) {
@@ -306,6 +319,9 @@ export async function openTestProvider(
     cancel: (id: string, options: WriteOptions) =>
       call('card', 'cancel', {}, (body, bound) => sdk.paymentIntents.cancel(id, body, bound), id, { options }),
     charges: (id: string) => call('card', 'charges', {}, () => sdk.charges.list({ payment_intent: id, limit: 100 }), id),
+    refund: (parameters: ProviderSdk.RefundCreateParams, options: WriteOptions) =>
+      call('card', 'refund', parameters, (body, bound) => sdk.refunds.create(body, bound), undefined, { options }),
+    refunds: (id: string) => call('card', 'refunds', {}, () => sdk.refunds.list({ payment_intent: id, limit: 100 }), id),
   });
   const tax = Object.freeze({
     scope,
@@ -343,6 +359,10 @@ export function composeProviderTax(provider: VerifiedTestProvider, options: Omit
 
 export function composeProviderTaxClient(options: Options) {
   return createStripeTaxAdapter(options);
+}
+
+function refundFacts({ id, status, amount, currency, metadata }: ProviderSdk.Refund) {
+  return { id, status, amount, currency, metadata };
 }
 
 /**
@@ -426,6 +446,15 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
         latest_charge: typeof intent.latest_charge === 'string' ? intent.latest_charge : intent.latest_charge?.id ?? null,
         next_action: intent.next_action ? { type: intent.next_action.type ?? null } : null,
       };
+    },
+    async createRefund(input: { paymentIntent: string; amount: number; metadata: Record<string, string> },
+      options: { idempotencyKey: string }) {
+      return refundFacts(await provider.card.refund(
+        { payment_intent: input.paymentIntent, amount: input.amount, metadata: input.metadata }, options));
+    },
+    async listRefunds(paymentIntentId: string) {
+      const page = await provider.card.refunds(paymentIntentId);
+      return { refunds: page.data.map(refundFacts), complete: !page.has_more };
     },
     async ensureCustomer(input: { clientId: string; metadata: Record<string, string> }, options: { idempotencyKey: string }) {
       const customer = await provider.card.customer({ metadata: { ...input.metadata, clientId: input.clientId } }, options);

@@ -36,12 +36,16 @@ import { careTransaction, checkCareRevision, CareRefusal, readAccountRenewal } f
 import { composeOperatorRecovery } from './operator-recovery.ts';
 import { composeAuthenticatedRecovery, composeSandboxDunningRetry } from './authenticated-recovery.ts';
 import pg from 'pg';
-import type { StoreConfig } from '../shared/config.ts';
+import { storeMode, type StoreConfig } from '../shared/config.ts';
+import { storeRefusal } from '../shared/refusals.ts';
+import { storeMailSigns } from '../shared/store-sign.ts';
+import { warnLegacyStore } from './demonstration-marker.ts';
+import type { StoreProviderBindings } from './store-operations.ts';
 import type { OwnedPaymentElement } from '../shared/payment-element.ts';
 import { assertReminderSchedule } from './checkout-reminders.ts';
 import { readCheckoutRecoveryReminderSchedule } from '@openlup/platform/commerce/server';
 import { createPostgresStockAvailability, readRenewalStockProtectionPolicy } from '@openlup/platform/inventory';
-import { createStoreEmailDelivery, type StoreEmailOptions } from './email-delivery.ts';
+import { createStoreEmailDelivery, testEmailTransport, type OwnedTestEmail, type StoreEmailOptions } from './email-delivery.ts';
 import { identityMail, signedBody } from './order-mail.ts';
 import { resolve } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
@@ -65,6 +69,7 @@ import type { CreateQuoteResponse } from '@openlup/platform/pricing';
 import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, operatorPurchaseFacts, repairPaidActivation, singleActivationPending } from './acquisition-predecessors.ts';
 import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type VerifiedActor } from './bindings.ts';
 import { referenceCardProvider, createUsTaxLifecycleBridge, matchesMixedPaymentScope, type UsTaxLifecycleBridge, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
+import { composeOrderRefunds, settleRefundWebhook } from './order-refund.ts';
 import { composeReturnRefunds } from './return-refund.ts';
 import { composeWebhookWithTaxLifecycle, createTaxPosting, readOrderRefundDetail } from './tax-transactions.ts';
 import type { IncomingMessage } from 'node:http';
@@ -84,7 +89,6 @@ import { composeSubscriptionEditors, readEditorSubscriptions } from './subscript
 import { composeCatalogueStorefront } from './catalogue-storefront.ts';
 import { refuseUnusedProviderSeams } from './store-operations.ts';
 import { resolveBundleCards } from './bundle-cards.ts';
-import type { BackgroundWork } from './background-work.ts';
 import { catalogueWatchdogPrincipalId, startCatalogueReadinessJobs } from './catalogue-readiness-jobs.ts';
 import { operatorOrderInput } from '../shared/operator-operation-schemas.ts';
 
@@ -289,6 +293,25 @@ export async function loadOwnedPaymentRailModule(): Promise<OwnedPaymentRailModu
     : undefined;
 }
 
+/** The host cannot see the key of a ready-made adapter, so a store with an explicit mode uses the simulator only. */
+export async function assertNoMountedPayment(config: StoreConfig, loadSlot: () => Promise<StoreProviderBindings | undefined>): Promise<void> {
+  const { legacy } = storeMode(config);
+  const mounted: string[] = [];
+  try {
+    const slot = await loadSlot();
+    if ((await loadOwnedPaymentRailModule())?.ownedPaymentAdapters?.length) mounted.push('ownedPaymentAdapters');
+    if (slot?.paymentAdapter) mounted.push('providerBindings.paymentAdapter');
+    if (slot?.paymentRailMode === 'live') mounted.push('providerBindings.paymentRailMode');
+  } catch (error) {
+    // A legacy store meets the same load failure later, exactly where it did before this check.
+    if (!legacy) throw error;
+  }
+  if (!mounted.length) return;
+  const observed = `The store configures ${mounted.map(name => '`' + name + '`').join(' and ')}.`;
+  if (!legacy) throw storeRefusal('payment_test_key_required', mounted[0]!, observed);
+  warnLegacyStore('payment_test_key_required', observed);
+}
+
 /** Loads optional `owned/tax-adapter.ts` without static import coupling when absent in upgraded stores. */
 export async function loadOwnedTaxQuoteAdapter(): Promise<TaxCalculationPortV1 | undefined> {
   const ownedTax = new URL('../owned/tax-adapter.ts', import.meta.url);
@@ -318,21 +341,21 @@ export async function loadOwnedTaxQuoteAdapter(): Promise<TaxCalculationPortV1 |
 
 export async function loadOwnedEmailModule() {
   const ownedEmail = new URL('../owned/email-transport.ts', import.meta.url);
-  return existsSync(ownedEmail) ? await import(ownedEmail.href) as {
+  return existsSync(ownedEmail) ? await import(ownedEmail.href) as OwnedTestEmail & {
     createOwnedEmailTransport?: (input?: { transport?: EmailTransport }) => {
       mode: 'sandbox' | 'provider';
       transport: EmailTransport;
     };
     readOwnedTestEmailStatus?: import('./email-status.ts').ReadEmailStatus;
-    createOwnedTestEmailTransport?: import('./email-delivery.ts').StoreEmailOptions['createTransport'];
   } : undefined;
 }
 
-export async function composeStoreEmail(connectionString: string, pool: pg.Pool, options: StoreEmailOptions) {
+export async function composeStoreEmail(connectionString: string, pool: pg.Pool, config: StoreConfig, options: StoreEmailOptions) {
   const createTransport = options.createTransport ?? (options.env.OPENLUP_EMAIL_MODE === 'test'
-    ? (await loadOwnedEmailModule())?.createOwnedTestEmailTransport : undefined);
+    ? await testEmailTransport(await loadOwnedEmailModule(), options.env) : undefined);
   const receipts = createPostgresTransactionalDeliveryStore({ connectionString }, { pool });
-  return createStoreEmailDelivery({ env: options.env, receipts, ...(createTransport ? { createTransport } : {}) });
+  return createStoreEmailDelivery({ env: options.env, receipts, signs: storeMailSigns(config),
+    ...(createTransport ? { createTransport } : {}) });
 }
 
 /** Local demonstration only. Publication uses a private credential on the same database. */
@@ -340,8 +363,6 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   publicationPassword?: string, options?: {
     onQuoteDiagnostic?: import('./quote-composition.ts').QuoteDiagnosticSink;
     readinessJobs?: boolean;
-    /** Current state of the worker that this host supervises. */
-    backgroundWork?: () => BackgroundWork;
     savedCartPool?: pg.Pool;
     staff?: TrustedStaff;
     returnRefunds?: import('./renewal-review.ts').RecoveryReporting;
@@ -472,7 +493,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   const configuredCaptureDirectory = options?.captureDirectory?.trim();
   const captureDirectory = resolve(configuredCaptureDirectory || '.context/captured-messages');
   const privateCapture = configuredCaptureDirectory ? createPrivateCapture(captureDirectory) : undefined;
-  const delivery = await composeStoreEmail(connectionString, pool, options?.email ?? { env });
+  const delivery = await composeStoreEmail(connectionString, pool, config, options?.email ?? { env });
   const identity = identityMail(config, delivery, captureDirectory);
   const challenges = (actor: 'customer' | 'operator') => createCapturedCustomerChallengeDelivery(async message => {
     await identity.send(actor, message);
@@ -510,7 +531,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
           locale: input.locale, origin: admittedOrigin, channelKey };
         // Re-quote needs the original contact even when no email is sent. Never persist a test bearer.
         if (delivery.mode !== 'capture') await capture.writeOnce(messageKey, contact);
-        const body = signedBody(config, message.body);
+        const body = signedBody(config, message.body, input.locale);
         const result = await delivery.send({ messageKey, recipient: message.email, subject: message.subject,
           body, templateReference: 'template:checkout-recovery:' + input.locale },
         () => capture.writeOnce(messageKey, { ...message, ...contact, body }));
@@ -562,7 +583,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
           control: PaymentWebhookControlPort,
         ): PaymentWebhookControlPort => {
           const renewalInner = (ev: NormalizedProviderPaymentWebhook, ctrl: PaymentWebhookControlPort): PaymentWebhookControlPort =>
-            renewalRef.current ? renewalRef.current.composeWebhook(ev, ctrl) : ctrl;
+            settleRefundWebhook(pool, adapter, ev, renewalRef.current ? renewalRef.current.composeWebhook(ev, ctrl) : ctrl);
           return taxPosting
             ? composeWebhookWithTaxLifecycle(pool, taxPosting, renewalInner)(event, control)
             : renewalInner(event, control);
@@ -603,19 +624,9 @@ export async function composeNativeBindings(connectionString: string, origin: Or
               );
               if (rows[0]?.client_id) return { clientId: String(rows[0].client_id), subscriptionId: null };
             }
-            const providerPaymentRef = evidence.providerPaymentRef;
-            if (typeof providerPaymentRef === 'string' && providerPaymentRef.length > 0) {
-              const { rows } = await pool.query<{ client_id: string }>(
-                `SELECT o.client_id
-                 FROM public.payment_attempts a
-                 JOIN public.commerce_settlement_intents i ON i.id = a.payment_intent_id
-                 JOIN public.commerce_orders o ON o.id = i.order_id
-                 WHERE a.provider_attempt_id = $1 LIMIT 1`,
-                [providerPaymentRef],
-              );
-              if (rows[0]?.client_id) return { clientId: String(rows[0].client_id), subscriptionId: null };
-            }
-            return null;
+            // Only the store's intent names the owner. A saved method without one would leave a paid subscription without a card,
+            // so the event fails and the provider repeats it.
+            throw new Error('starter_payment_intent_missing');
           },
           composeWebhook: composeRenewalThenTax,
           afterProcessed: async ({ event, paymentIntentId, resultStatus }) => {
@@ -792,11 +803,11 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     return auth.ok && auth.principalId.toLowerCase() === context.actor.operatorRef?.toLowerCase();
   }, quoteAcceptanceKeyring));
   Object.assign(actions, composeAdminPortalActions({
-    ...(options?.backgroundWork ? { backgroundWork: options.backgroundWork } : {}),
     mail: { delivery, capture: privateCapture ?? createPrivateCapture() },
     ...(sandboxWrites && config.renewal.enabled ? { sandboxRetriesOnly: true, retryDunning: composeSandboxDunningRetry(pool, config) } : {}),
     ...(options?.staff ? staffBindings(options.staff) : {}),
     ...composeReturnRefunds(pool, activePaymentRail, options?.returnRefunds),
+    orderRefunds: composeOrderRefunds(pool, activePaymentRail),
     ...(options?.decideReturnStock ? { decideReturnStock: options.decideReturnStock } : {}),
     ...(options?.recoveryReporting ? { recoveryReporting: options.recoveryReporting } : {}),
     pool,

@@ -1,4 +1,5 @@
 import { isConfiguredLocale } from '../shared/locales.ts';
+import { signMail } from '../shared/store-sign.ts';
 import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
 import { createOperatorRecovery, createPostgresOperatorAuthority } from '@openlup/platform/account-support';
@@ -112,7 +113,7 @@ export function composeOperatorRecovery(pool: Pool, privateCapture?: PrivateCapt
         const copy = context.config.recovery ?? demoRecoveryConfiguration;
         const record: NoticeArtifactV1 = { schemaVersion: 1, kind: 'payment_recovery', messageKey: key, locale: language,
           noticeId: notice.id, subscriptionId: row.subscription_id, recipient: row.email, subject: copy.message.subject[language],
-          body: [copy.message.body[language], url.href, `${copy.message.expiryLabel[language]} ${row.expires_at}`].join('\n'),
+          body: signMail(context.config, [copy.message.body[language], url.href, `${copy.message.expiryLabel[language]} ${row.expires_at}`].join('\n'), language),
           recoveryUrl: url.href, token: raw, expiresAt: row.expires_at,
           clientId: row.client_id, orderId: row.order_id, caseId: row.case_id,
           operationId: row.operation_id, obligationId: row.obligation_id,

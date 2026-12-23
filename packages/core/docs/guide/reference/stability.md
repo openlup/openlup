@@ -138,8 +138,8 @@ Upgrade all `@openlup/*` packages together. Where ordered major upgrades are
 required, do not skip a major even if doing so appears to work.
 
 The [database upgrade guide](../upgrade/database-migrations.md#check-application-compatibility)
-owns schema evolution and code-rollback limits. Before upgrading, take a backup
-and test restoring it. Application rollback must not depend on a database down migration.
+owns schema evolution and code-rollback limits. Before upgrading,
+[take a backup and test restoring it](../upgrade/database-migrations.md#back-up-and-restore-the-database). Application rollback must not depend on a database down migration.
 
 ## Release policy
 

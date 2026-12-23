@@ -316,9 +316,9 @@ In starters with the email test adapter, `OPENLUP_EMAIL_MODE=test` can send
 real sign-in and order mail to one approved address. The renewal pass also
 selects parcel, return, confirmed refund and document availability notices.
 For the events that need simulation and the required test settings, see
-“Email delivery and preview” in the starter ownership guide. The factory
-defaults to no sender. Missing test settings or a missing sender pause these
-messages. Set `OPENLUP_EMAIL_MODE=disabled` to leave queued mail untouched.
+“Email delivery and preview” in the starter ownership guide. One owned setting,
+`testEmailProvider`, chooses a ready sender of the installed package. It defaults
+to none. Missing test settings or a missing sender pause these messages. Set `OPENLUP_EMAIL_MODE=disabled` to leave queued mail untouched.
 Subscription notices keep their separate local capture.
 
 Shipping fee and free-delivery threshold are owned offer values passed to the
@@ -515,9 +515,10 @@ callbacks in a supplied `local` refuse schema creation with
 `saved_address_policy_invalid`.
 
 The current starter host imports `savedAddressValidation` from
-`owned/acquisition-policy.ts`. Its fictional country uses postal codes with two
-letters followed by four digits, and eight phone digits normalized with `+999`;
-edit that owned algorithm outside
+`owned/acquisition-policy.ts`. It takes United States formats, a ZIP code or
+ZIP+4 and ten phone digits normalized with `+1`, also for the fictional country;
+a store created from an earlier release keeps the formats in its own file.
+Edit that owned algorithm outside
 `StoreConfig` for another local format. These formats do not establish a real
 country or phone jurisdiction.
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { attachPaymentElement, storefrontAnchor, type PaymentElementBinding, type PaymentElementView } from '@openlup/platform/storefront';
-import { checkoutStateCopy, continuationMessage, purchaseSummary, receiptAccountPath } from '@starter/shared/checkout-browser';
+import { checkoutStateCopy, continuationMessage, paymentConfirmingCopy, purchaseSummary, receiptAccountPath } from '@starter/shared/checkout-browser';
 import {
   sandboxOutcomeAttribute, type CardView, type CheckoutFlow, type FormOutput, type OrderAmount, type PaymentAction,
   type PaymentActionOutput, type PaymentMethodKey, type PaymentSnapshot, type SafeOrder, type SimulatedOutcome, type StateAnchor,
@@ -426,6 +426,7 @@ export function PaymentState({ flow, payment, locale, currency }: {
     }
     case 'attempt': {
       const hasPayable = payment.actions.some(item => payableActionKinds.has(item.kind));
+      if (payment.view === 'confirming') return <><p>{paymentConfirmingCopy[locale]}</p><Details value={payment.details} /></>;
       if (payment.view === 'recreated') return <>
         <OrderTotal order={payment.order} currency={currency} locale={locale} shown={hasPayable} />
         <Details value={payment.details} />{actions(payment.actions)}

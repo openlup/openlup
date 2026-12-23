@@ -25,9 +25,27 @@ export interface StripeWebhookVerifyPortConfig {
   ownAccountRef?: string;
 }
 
+/** The refund fields that this adapter reads. */
+export interface StripeRefundLike {
+  id: string;
+  status: string | null;
+  amount: number;
+  currency: string;
+  metadata?: Record<string, string> | null;
+}
+
+/** Optional refund calls of the host's client. The adapter offers store refunds only when both are present. */
+export interface StripeRefundClient {
+  createRefund(input: { paymentIntent: string; amount: number; metadata: Record<string, string> },
+    options: { idempotencyKey: string }): Promise<StripeRefundLike>;
+  /** The newest refunds of one PaymentIntent. `complete` is false when the provider has more of them. */
+  listRefunds(paymentIntentId: string): Promise<{ refunds: readonly StripeRefundLike[]; complete: boolean }>;
+}
+
 /** Host-owned client, credentials, SDK construction and mode policy. clock returns UTC seconds. */
 export interface StripePaymentAdapterConfig {
-  client: Omit<StripeSandboxClient, "createSetupIntent"> & Partial<Pick<StripeSandboxClient, "createSetupIntent">> & StripePaymentIntentReader;
+  client: Omit<StripeSandboxClient, "createSetupIntent"> & Partial<Pick<StripeSandboxClient, "createSetupIntent">> & StripePaymentIntentReader
+    & Partial<StripeRefundClient>;
   webhookSigningSecrets: readonly string[];
   mode: "live" | "test";
   supportedCurrencies: readonly string[];
@@ -188,9 +206,12 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
         ? { ...answer, providerChargedAt: new Date(charged! * 1000).toISOString() } : answer;
     } catch { return { ...base, kind: "unknown", reason: "indeterminate" }; }
   };
+  const refunds = createStripeRefunds(config.client);
   return {
     ...(ownAccountRef ? { accountScope: Object.freeze({ accountRef: ownAccountRef, mode: config.mode }) } : {}),
-    capabilities: { ...stripePaymentCapabilities, supportedCurrencies, close: config.client.cancelPaymentIntent ? "supported" : "unsupported" },
+    capabilities: { ...stripePaymentCapabilities, supportedCurrencies, close: config.client.cancelPaymentIntent ? "supported" : "unsupported",
+      refundCreate: refunds ? "supported" : "unsupported" },
+    ...refunds,
     attemptPort: {
       validateInput,
       async execute(input) {
@@ -243,6 +264,43 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
           return read(input);
         } catch { return { ...base, kind: "unknown", reason: "indeterminate" }; }
       } } : {}),
+    },
+  };
+}
+
+const refundRequestKey = "openlup_refund_request";
+// The provider answers these before it moves money. Every other error leaves the outcome unknown.
+const refundRefusals: ReadonlySet<unknown> = new Set(["charge_already_refunded", "charge_disputed", "refund_disputed_payment",
+  "amount_too_large"]);
+
+function createStripeRefunds(client: Partial<StripeRefundClient>): Required<Pick<PaymentAdapter, "createRefund" | "findRefund">> | null {
+  if (!client.createRefund || !client.listRefunds) return null;
+  const createRefund = client.createRefund.bind(client), listRefunds = client.listRefunds.bind(client);
+  const facts = (refund: StripeRefundLike) => ({ providerRefundRef: refund.id,
+    money: { amountMinor: refund.amount, currency: refund.currency.toUpperCase() } });
+  const refused = { kind: "refused", refusal: { code: "hard_do_not_retry", hints: [] } } as const;
+  return {
+    async createRefund({ providerPaymentRef, providerIdempotencyKey, money }) {
+      if (!providerPaymentRef.trim() || !providerIdempotencyKey.trim() || !Number.isSafeInteger(money.amountMinor) || money.amountMinor <= 0) {
+        throw new Error("Unsupported refund input");
+      }
+      let refund: StripeRefundLike;
+      try {
+        refund = await createRefund({ paymentIntent: providerPaymentRef, amount: money.amountMinor,
+          metadata: { [refundRequestKey]: providerIdempotencyKey } }, { idempotencyKey: providerIdempotencyKey });
+      } catch (error) {
+        if (error instanceof Error && "code" in error && refundRefusals.has(error.code)) return refused;
+        throw error;
+      }
+      if (refund.status === "failed" || refund.status === "canceled") return refused;
+      return { kind: "accepted", status: refund.status === "succeeded" ? "succeeded" : "pending", ...facts(refund) };
+    },
+    async findRefund({ providerPaymentRef, providerIdempotencyKey }) {
+      const { refunds, complete } = await listRefunds(providerPaymentRef);
+      const refund = refunds.find(item => item.metadata?.[refundRequestKey] === providerIdempotencyKey);
+      if (!refund) return { kind: complete ? "absent" : "unknown" };
+      return { kind: "found", status: refund.status === "succeeded" ? "succeeded"
+        : refund.status === "failed" || refund.status === "canceled" ? "failed" : "pending", ...facts(refund) };
     },
   };
 }

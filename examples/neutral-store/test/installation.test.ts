@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { env as processEnv } from 'node:process';
@@ -14,10 +14,10 @@ import { buildCatalogReleaseDraftV3, canonicalCatalogDraftJson, catalogPackManif
   type CatalogDefinitionInstallReceipt, type CatalogPackInput } from '@openlup/platform/catalog';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import { demoAcquisitionPromotion } from '../shared/quote-config.ts';
-import { configurations, selectConfiguration } from '../owned/store.config.ts';
+import { configurations, demoModeSource, selectConfiguration } from './fixtures/demo-mode.ts';
 import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { readStarterDiagnostic, starterDiagnosticCode, unusedSeamGuidance } from '../shared/refusals.ts';
-import { assertConfig } from '../shared/config.ts';
+import { assertConfig, storeMode } from '../shared/config.ts';
 import { catalogueConformance } from '../owned/catalogue.ts';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
 import { editorProducts, readStarterCatalogueRules, stagePackBuild, starterCatalogue, starterCataloguePack } from '../host/editor-catalogue.ts';
@@ -82,9 +82,20 @@ test('container demo startup privately creates a key once, reuses it, and refuse
       child.stderr.on('data', bytes => { output += String(bytes); });
       return { code: (await once(child, 'exit'))[0], output };
     }
+    const path = resolve(directory, '.context/quote-acceptance-keyring.json');
+    // The remaining cases cover a configuration of an earlier release, which an upgraded application can still have.
+    if (!storeMode(selectConfiguration()).legacy) {
+      const explicit = await start('customer-database');
+      assert.equal(explicit.code, 2);
+      assert.match(explicit.output, /^store_marker_missing\n/u);
+      await assert.rejects(readFile(path), { code: 'ENOENT' });
+      const ownedConfig = resolve(directory, 'owned/store.config.ts');
+      await writeFile(ownedConfig, await readFile(ownedConfig, 'utf8') + `
+for (const config of Object.values(configurations)) { delete config.mode; delete config.soleStore; config.legal.demoOnly = true; }
+`);
+    }
     const first = await start(demonstrationMarker);
     assert.equal(first.code, 0);
-    const path = resolve(directory, '.context/quote-acceptance-keyring.json');
     const bytes = await readFile(path, 'utf8');
     const keyring = JSON.parse(bytes);
     assert.deepEqual(Object.keys(keyring), ['current']);
@@ -602,6 +613,19 @@ function infrastructureCause(original: unknown) {
   };
 }
 
+test('an inventory mismatch names the changed database and the restore guide', async () => {
+  const mismatch = new Error('platform migration inventory rejected: platform migration manifest: object inventory SHA-256 mismatch');
+  await assert.rejects(installDemonstration(Object.values(configurations)[0]!, async () => { throw mismatch; }), (error: unknown) => {
+    assert.strictEqual((error as Error).cause, mismatch);
+    const report = installationReport(error) ?? '';
+    assert.equal(report.split('\n')[0], 'starter_installation_failed');
+    assert.match(report, /Observed: The database objects or permissions do not match/u);
+    assert.match(report, /Fix: If you restored this database, follow “Back up and restore the database”/u);
+    assert.doesNotMatch(report, /Check image dependencies/u);
+    return true;
+  });
+});
+
 test('rollback and close preserve the primary install failure and close-only errors are reported', async context => {
   const rules = readStarterCatalogueRules();
   if (!rules) return context.skip('This starter has kept its existing draft validator.');
@@ -911,12 +935,14 @@ test('lifecycle up, serve-demo, checkout-recovery and CLI delegation preserve na
       'host', 'shared', 'owned', 'installation']) {
       await cp(resolve(root, path), resolve(directory, path), { recursive: true });
     }
+    await appendFile(resolve(directory, 'owned/store.config.ts'), demoModeSource);
     await writeFile(resolve(directory, 'package.json'), '{"type":"module"}');
     await mkdir(resolve(directory, 'node_modules/pg'), { recursive: true });
     await writeFile(resolve(directory, 'node_modules/pg/package.json'), '{"type":"module","exports":"./index.js"}');
     await writeFile(resolve(directory, 'node_modules/pg/index.js'), `export default { Client: class {
       async connect() {} async end() {}
-      async query() { return { rows: [{ marker: ${JSON.stringify(demonstrationMarker)} }] }; }
+      async query(text, values) { return { rows: [{ marker: ${JSON.stringify(demonstrationMarker)}, allowed: true, n: 2,
+        yes: values?.[0] === 'neutral-store-worker:example' }] }; }
     }, Pool: class { async end() {} } };`);
     const reader = resolve(directory, 'host/runtime-database.ts');
     await writeFile(reader, (await readFile(reader, 'utf8')).replace("'/run/secrets/starter_runtime_password'",
@@ -933,6 +959,12 @@ test('lifecycle up, serve-demo, checkout-recovery and CLI delegation preserve na
     assert.equal(missing.code, 2);
     assert.equal(missing.stdout.trim(), 'starter_runtime_credential_read_failed');
     assert.equal(missing.stderr, '');
+    // `up` reads this in the container after the start. It prints the answer, or nothing when it cannot read.
+    assert.deepEqual(await invoke(['background-status', '--configuration', 'example'], true), { code: 2, stdout: '', stderr: '' });
+    await writeFile(resolve(directory, 'absent-password'), 'a'.repeat(64) + '\n', { mode: 0o444 });
+    assert.deepEqual(await invoke(['background-status', '--configuration', 'example'], true),
+      { code: 0, stdout: '{"worker":true,"unconfirmed":2}\n', stderr: '' });
+    await rm(resolve(directory, 'absent-password'));
 
     const usage = await invoke(['unknown-command']);
     assert.equal(usage.code, 2);

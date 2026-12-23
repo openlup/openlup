@@ -1,3 +1,4 @@
+import { containsPattern } from "./postgrestFilter.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import type {
@@ -216,7 +217,7 @@ async function fetchProductRows(
     .order("slug", { ascending: true });
   if (input.status !== "all") query = query.eq("status", input.status);
   if (input.query) {
-    const term = `%${input.query}%`;
+    const term = containsPattern(input.query);
     query = query.or(`slug.ilike.${term},name.ilike.${term}`);
   }
   const { data, error } = await query;

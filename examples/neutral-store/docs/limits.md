@@ -52,6 +52,8 @@ The native demonstration supports eligible one-time purchases of published
 SKUs. A changed price requires a new review. Remove withdrawn items from
 the cart before checking out. A quote marked `tax_calculated_at_address`
 lets the buyer enter an address and review the total with tax before ordering.
+`offer.validate` gives that estimate until the request holds the street
+(`line1`), city, state and postal code. A state alone gives no tax.
 See the [published catalogue limits](https://github.com/openlup/openlup/blob/main/packages/core/docs/guide/reference/limits.md#published-starter-catalogue-limits)
 for the scope of each demonstration.
 

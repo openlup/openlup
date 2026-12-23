@@ -1,5 +1,5 @@
 import { buildGuidance, infrastructure, rulesRecheck, up } from './installation/refusals.ts';
-import { hostPortFix, ownedClientImportGuidance, ownedClientImportRefusalCode, unusedSeamGuidance } from './shared/refusals.ts';
+import { briefGuidance, hostPortFix, ownedClientImportGuidance, ownedClientImportRefusalCode, storeGuidance, unusedSeamGuidance } from './shared/refusals.ts';
 import { seedPhysicalGuidance } from './shared/seed-physical.ts';
 
 const retryBrowser = 'Run `./lifecycle browser` again.';
@@ -83,7 +83,7 @@ const applyRefusals = {
   OPENLUP_E_CATALOGUE_CONFIRMATION_INVALID: ['The terminal did not receive the required confirmation.', 'Approval requires explicit confirmation of the displayed proposal.', 'Review the displayed proposal and type approve only if you intend it.', 'Rerun in an interactive terminal and check that the review prompt appears.'],
   starter_catalogue_sign_in_incomplete: ['The sign-in prompt closed before receiving input.', 'The command needs an operator email and token.', 'Restart catalogue apply in an interactive terminal and complete operator sign-in.', 'Check the private mailbox for the latest token.'],
   OPENLUP_E_CATALOGUE_APPLY_UNAVAILABLE: ['The starter operation is unavailable.', infrastructure.cause, 'Check the running demo, installed packages and migrations, connection and TLS, and scoped routine access.', applyAgain],
-  starter_seed_demonstration_database_required: ['The database or configuration did not match the marked demo.', 'Apply requires an admitted demonstration store.', 'Select the intended marked demo. Use the normal human operator workflow for another store.'],
+  starter_seed_demonstration_database_required: ['The database or configuration did not match the running store.', 'Apply requires the database that the local installer marked for this configuration.', 'Use the database that belongs to this configuration. Use the normal human operator workflow for another store.'],
   starter_auth_invalid: ['The sign-in token was refused.', 'The token may be expired, used or invalid.', 'Request a fresh challenge and enter the newest unused token within ten minutes.', 'Recheck by signing in.'],
   operator_required: ['The administrator session could not be verified for this run.', 'Apply requires an active human administrator and a consistent identity.', 'Have an active human store administrator sign in and review the saved proposal.'],
   starter_same_origin_required: ['The host refused the request origin.', 'Catalogue requests must use the configured origin.', 'Use the origin of the running starter for the selected configuration and rerun.'],
@@ -263,6 +263,8 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     recheck: 'Run `npm run proof:postgres` again.',
   },
   starter_storefront_surface_client_mismatch: browser('Align the surface route, host.client.paths and host.surfaceClients.'),
+  ...storeGuidance,
+  ...briefGuidance,
   starter_configuration_invalid: checkConfig,
   starter_configuration_unknown: { fix: 'Select an ID exported by owned/store.config.ts.', recheck: up },
   starter_customer_session_binding_required: { fix: 'Restore the native customer session binding for the starter runtime.', recheck: up },
@@ -488,6 +490,10 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_recovery_configuration_invalid: { fix: 'Supply all required recovery states and message fields in the owned recovery configuration.', recheck: up },
   starter_quote_acceptance_key_invalid: { fix: 'Restore the private demo quote-key directory and its required permissions.', recheck: up },
   starter_runtime_credential_source_invalid: { cause: 'The private project credential source could not be admitted.', fix: 'Restore access to the owner-only state and remove any extra hard links. Move an invalid entry aside in an exclusive maintenance window.', recheck: up },
+  starter_operator_email_invalid: { cause: 'The command received no usable e-mail address.', fix: 'Pass one e-mail address, for example `./lifecycle operator you@example.test`.', recheck: 'Repeat the command with that address.' },
+  starter_operator_exists: { cause: 'The store already has its first operator, or the invitation of this address expired.', fix: 'Sign in with the address of that operator, who can invite another one as the identity guide describes. If the first invitation expired unused, rebuild a disposable demo.', recheck: 'Repeat the command with the address of the first operator.' },
+  starter_sign_in_code_missing: { cause: 'The local mailbox holds no valid code for this address.', fix: 'Request a new code on the sign-in page. A store that sends real e-mail delivers the code to the inbox instead.', recheck: 'Repeat `./lifecycle sign-in-code <e-mail>` within ten minutes.' },
+  starter_store_not_running: { cause: 'The command found no running store in this directory.', fix: 'Start the store with `./lifecycle up`.', recheck: 'Repeat the command.' },
   starter_runtime_project_busy: { fix: 'Wait for the lifecycle command in this directory to finish, then retry.', recheck: up },
   starter_runtime_project_mismatch: { cause: 'This application directory is assigned to another Compose project.', fix: 'Unset COMPOSE_PROJECT_NAME and run `./lifecycle down` to stop the project in .context/compose-project and clear the record. Then start the new project.', recheck: up },
   starter_runtime_project_record_invalid: { fix: 'Restore the Compose project name in .context/compose-project, then retry.', recheck: up },

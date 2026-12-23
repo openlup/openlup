@@ -523,8 +523,9 @@ that option. The worker needs no other command or scheduler.
 | `checkout-recovery` | Every five minutes | Sends checkout reminders and closes expired checkouts. |
 
 A renewal charges a customer who is not present, so renewals are off until you
-set `enabled: true` in `owned/renewal.config.ts`. Until then the operator panel
-of a store that sells subscriptions says that no subscription is charged again.
+set `enabled: true` in `owned/renewal.config.ts`, or in `owned/store.config.ts` in
+the skeleton layout. Until then `./lifecycle up` says that no subscription is
+charged again.
 Order mail and tax posting do not wait for this setting. After you set it, the
 next start of the store charges due subscriptions without a further command.
 
@@ -533,33 +534,81 @@ from start to start. A job that takes longer than its interval starts again when
 it ends, and missed starts are not made up.
 
 You can start more than one host for the same store. One worker holds a lock in
-the database and works. The others stand by and take over when it stops. The lock
-also works through a connection pooler in transaction mode. It occupies one
-connection while the worker runs. If the worker crashes, the host starts it again,
+the database and works. The others stand by and take over when it stops. Each
+worker occupies one connection for that lock. If the worker crashes, the host starts it again,
 after one second at first and at most one minute later.
 
-A crash can interrupt a renewal. The worker continues it after its five-minute
-lease ends and makes no second charge:
+Give the host a direct database connection, or a pooler in session mode. The worker
+and its jobs hold session locks, and a pooler in transaction mode breaks them.
 
-- If the provider's reference for the payment was saved, the worker reads the
-  result at the provider and finishes the renewal.
-- If the crash came after the provider took the payment and before the reference
-  was saved, the worker cannot read the result. The renewal waits. The operator
-  sees **Renewal payment not confirmed** in
-  [Exceptions](support-exceptions.md#a-renewal-payment-is-not-confirmed).
+A crash can interrupt a renewal. The worker continues it when the leases of the
+interrupted run end, and makes no second charge. That takes about five minutes
+with the supplied settings, and longer with a larger `renewal.leaseSeconds`:
 
-The operator panel shows the worker and the last result of each job under
-**Diagnostics**. Every page says when the worker does not run, and when renewals
-are off for a store that sells subscriptions. Both can apply at once. The panel
-reads this again every minute and when you change the tab. The output of the host
-shows a changed result or a failure of the worker as one line with a code. It
-contains no message, address or stack. With `OPENLUP_EMAIL_MODE=test`, the worker
-sends mail to the approved test address without a further command.
+- If the store saved the provider's reference for the payment, the worker reads
+  the result at the provider. It finishes the renewal when the provider has a
+  result, and asks again later when it has none.
+- If the reference was not saved, the worker cannot know whether the provider took
+  the payment. The renewal waits, and the store does not charge it again. The
+  provider's signed event about the payment finishes it. If no event comes, a person
+  looks for the payment at the provider and records it with `./lifecycle renewal-result`.
+
+Until the renewal has a final result, the operator panel shows it under Exceptions as
+**Renewal payment not confirmed**. The [exceptions guide](support-exceptions.md) gives the steps.
+
+To see that the worker runs, read the output of the host. For the supplied
+container, use `docker logs` with the container's name, or
+`docker compose --project-name "$(cat .context/compose-project)" logs application`.
+The worker prints one line for a job when its result changes, and again after a
+message that a pass still runs:
+
+```text
+background work: {"job":"renewal","state":"ended","code":"disabled"}
+background work: {"job":"renewal","state":"ended","unconfirmed":2}
+background work: {"job":"care","state":"ended"}
+background work: {"job":"checkout-recovery","state":"failed","code":"starter_worker_job_failed"}
+```
+
+- `ended` says only that the pass ended. It does not mean that all mail was sent or
+  every renewal was paid. The code is the command's own reason for doing less, for
+  example `disabled`, `busy`, `lease_active` or `inactive_driver`.
+- `failed` means that the pass stopped on an error or that the command reported a
+  failure as a whole. The code is a diagnostic code of
+  the starter, or `starter_worker_job_failed` for every other error.
+- `unconfirmed` is the number of renewal payments without a final result, counted after
+  the pass over the whole database. They are the cases under Exceptions. The line has no
+  such field when there is none, and `"unknown"` when the count failed.
+
+A worker that stands by prints no job line. A worker that cannot go on prints one
+line without a job, with a code, and starts again. Two messages are in plain words:
+
+- `stopped (exit code 1). It starts again in 1 seconds.` The worker ended. The host
+  prints this line, also when the system killed the worker.
+- `the job care still runs since …` One pass runs longer than 15 minutes, or longer
+  than two of its intervals if that is more. Nothing stops it. If it does not end,
+  start the store again.
+
+`./lifecycle up` says after a start whether a worker runs for the configuration, and how
+many renewal payments have no final result if there are any.
+With `--json` it does not.
+
+None of these lines holds the text of an error, an order or a customer. Some
+jobs also write diagnostics of their own to the output, and those can name an order.
+For example, a failed renewal pass can list the tax sales that are not posted. For the
+full result or error of one pass, run its command by hand.
+
+The care command leaves a private summary of each pass in
+`.context/captured-messages`. The worker leaves none.
+The worker uses the mail settings of its host. With `OPENLUP_EMAIL_MODE=test` there, it
+sends mail to the approved test address without a further command. A wrong mail setting
+does not make a run `failed`. The care command by hand names it as `emailIssue`.
+The worker gives its jobs the origin that the host uses: the configured
+`publicOrigin`, or else the loopback address and port of the host. A checkout
+reminder keeps the origin that its checkout recorded.
 
 To use your own scheduler, start the host without `--worker` and run
 `./lifecycle renewal`, `./lifecycle care` and `./lifecycle checkout-recovery`.
-The panel then reports that background work is not running. The worker
-does not run `mail-reconcile`.
+The worker does not run `mail-reconcile`.
 
 ## Email delivery and preview
 
@@ -653,8 +702,35 @@ link, scheduled receipt, account sign-in and expired link across sessions.
 `OPENLUP_EMAIL_TEST_RECIPIENT` and a runtime secret in
 `OPENLUP_EMAIL_API_KEY`. Set these in the process running the command.
 
-In `owned/email-transport.ts`, replace the `null` default for `sender` in
-`createOwnedTestEmailTransport` with your test provider's `{ providerKind, sendTest }`.
+**Choose a ready sender.** One setting in `owned/email-transport.ts` is enough. Set
+`testEmailProvider` to the import of your provider's entry in the installed package:
+
+```ts
+export const testEmailProvider = () => import('@openlup/platform/communications/<provider>');
+```
+
+The entry must export `createTestEmailSender`. If your owned file comes from an
+earlier release, add this line to it. The settings above supply the rest, so
+you write no adapter code. The host checks each recipient before the sender does.
+
+Before the first test message, complete these steps in your provider account:
+
+1. Add your sending domain and publish the DNS records that the provider asks for.
+   Wait until the provider shows the domain as verified.
+2. Set `OPENLUP_EMAIL_FROM` to one plain address on that domain, without a display name.
+3. Create an API key that may only send, for that domain if the provider allows it.
+   Supply it as `OPENLUP_EMAIL_API_KEY` from your secret store.
+4. Set `OPENLUP_EMAIL_TEST_RECIPIENT` to a mailbox that you can open.
+
+Give the web host and any scheduled `renewal`, `care` and `checkout-recovery`
+command the same settings. The [background worker](#background-worker) uses those of its host. The supplied `compose.yaml` does not pass them to
+its web container, so mail from that container stays captured. The ready sender is experimental and supports test
+mode only. Its proof uses a local stand-in. It has not been qualified against a real
+provider account, and an accepted message is no proof of inbox delivery.
+
+**Write your own sender.** Leave `testEmailProvider` at `null` and replace the
+`null` default for `sender` in `createOwnedTestEmailTransport` with your test
+provider's `{ providerKind, sendTest }`.
 The factory binds the host policy with `createGuardedEmailTransport`.
 Your `sendTest(message, decision)` must use `message.to` unchanged,
 `decision.credential` and `message.idempotencyKey`. Return the provider's
@@ -663,13 +739,6 @@ to verify that denied requests never reach your sender. Do not substitute an
 existing transport with its own policy. It could redirect mail before the host
 can check the result.
 
-`@openlup/platform` also has a ready sender. Import `createTestEmailSender` from
-the package's email provider entry under `communications/`, pass it the process
-settings as `settings`, and use the result as that default instead of writing your
-own. It sends only to the address in `OPENLUP_EMAIL_TEST_RECIPIENT`. The entry is
-experimental, supports test mode only and has not been qualified against a real
-provider account.
-
 A configured adapter can send real email to the approved address. Other addresses
 are refused. There is no forwarding or production mode. Missing configuration
 in test mode or an unrecognized mode pauses the email workers before claiming work.
@@ -677,8 +746,12 @@ in test mode or an unrecognized mode pauses the email workers before claiming wo
 `paidMail.emailMode` in the result. If it is `unavailable`,
 `paidMail.emailIssue.code` identifies the first invalid binding and
 `paidMail.emailIssue.fix` names the setting or factory to correct. For example,
-`missing_credential` requires the runtime key and `adapter_unconfigured`
-means the factory still returns `null`.
+`missing_credential` requires the runtime key. `invalid_sender` requires the
+sender address. `provider_settings_invalid` names a setting that the chosen
+sender refuses, `provider_unavailable` means that `testEmailProvider` loads no
+ready sender, and `adapter_unconfigured` means that no sender is chosen.
+`care` and `checkout-recovery` report `emailMode` and `emailIssue` at the top level
+of their result.
 
 Set the mode to `disabled` to pause sign-in and order mail. Restore `capture` for new local
 receipts. Keep the private mailbox and database intact across changes.

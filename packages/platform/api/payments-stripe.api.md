@@ -178,9 +178,32 @@ export interface StripeWebhookVerifyPortConfig {
     clock?: () => number;
     ownAccountRef?: string;
 }
+/** The refund fields that this adapter reads. */
+export interface StripeRefundLike {
+    id: string;
+    status: string | null;
+    amount: number;
+    currency: string;
+    metadata?: Record<string, string> | null;
+}
+/** Optional refund calls of the host's client. The adapter offers store refunds only when both are present. */
+export interface StripeRefundClient {
+    createRefund(input: {
+        paymentIntent: string;
+        amount: number;
+        metadata: Record<string, string>;
+    }, options: {
+        idempotencyKey: string;
+    }): Promise<StripeRefundLike>;
+    /** The newest refunds of one PaymentIntent. `complete` is false when the provider has more of them. */
+    listRefunds(paymentIntentId: string): Promise<{
+        refunds: readonly StripeRefundLike[];
+        complete: boolean;
+    }>;
+}
 /** Host-owned client, credentials, SDK construction and mode policy. clock returns UTC seconds. */
 export interface StripePaymentAdapterConfig {
-    client: Omit<StripeSandboxClient, "createSetupIntent"> & Partial<Pick<StripeSandboxClient, "createSetupIntent">> & StripePaymentIntentReader;
+    client: Omit<StripeSandboxClient, "createSetupIntent"> & Partial<Pick<StripeSandboxClient, "createSetupIntent">> & StripePaymentIntentReader & Partial<StripeRefundClient>;
     webhookSigningSecrets: readonly string[];
     mode: "live" | "test";
     supportedCurrencies: readonly string[];

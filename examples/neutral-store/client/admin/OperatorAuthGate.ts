@@ -6,7 +6,9 @@ import { fetchHostAuthCapabilities, operatorOtp } from './api.ts';
 const copy = {
   heading: ['Operator Sign-In', 'Logowanie operatora'],
   subtitle: ['Sign in with a 6-digit operator code.', 'Zaloguj się 6-cyfrowym kodem operatora.'],
-  unavailable: ['Operator sign-in is unavailable. Contact your administrator.', 'Logowanie operatora jest niedostępne. Skontaktuj się z administratorem.'],
+  unavailable: ['This store sends no 6-digit codes. Sign in with the token form on this page.', 'Ten sklep nie wysyła 6-cyfrowych kodów. Zaloguj się formularzem tokenu na tej stronie.'],
+  local: ['On your computer: `./lifecycle operator <e-mail>` creates the first operator, and `./lifecycle sign-in-code <e-mail>` shows the code.',
+    'Na Twoim komputerze: `./lifecycle operator <e-mail>` tworzy pierwszego operatora, a `./lifecycle sign-in-code <e-mail>` pokazuje kod.'],
   emailLabel: ['Operator email', 'E-mail operatora'],
   codeLabel: ['6-digit verification code', '6-cyfrowy kod weryfikacyjny'],
   sendOtp: ['Send 6-digit operator code', 'Wyślij 6-cyfrowy kod'],
@@ -19,9 +21,11 @@ const t = (locale: Locale, key: keyof typeof copy) => copy[key][(locale as strin
 export function OperatorAuthGate({
   locale,
   onAuthenticated,
+  onMethod,
 }: {
   readonly locale: Locale;
   readonly onAuthenticated: () => void;
+  readonly onMethod?: (code: boolean) => void;
 }) {
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
@@ -32,10 +36,12 @@ export function OperatorAuthGate({
   useEffect(() => {
     let active = true;
     void fetchHostAuthCapabilities().then(caps => {
-      if (active) setAuthCaps(caps);
+      if (!active) return;
+      setAuthCaps(caps);
+      onMethod?.(caps?.operatorOtp === true);
     });
     return () => { active = false; };
-  }, []);
+  }, [onMethod]);
 
   async function handleRequest(event: FormEvent) {
     event.preventDefault();
@@ -68,6 +74,7 @@ export function OperatorAuthGate({
   return h('section', { className: 'panel', 'data-testid': 'operator-otp-auth' },
     h('h2', null, t(locale, 'heading')),
     h('p', null, t(locale, 'subtitle')),
+    ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) ? h('p', { className: 'small muted' }, t(locale, 'local')) : null,
     h('form', { onSubmit: handleRequest },
       h('label', null,
         t(locale, 'emailLabel'),

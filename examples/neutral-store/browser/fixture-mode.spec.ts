@@ -25,6 +25,7 @@ import { makeRenewalSchedule, renewalNotice } from '../host/quote-composition.ts
 import { selectConfiguration } from '../owned/store.config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { stubFirst } from './route-stub.ts';
+import { editorComponent, fixtureId } from './editor-component-fixtures.ts';
 import { captureState, writeStatesSheet } from './states-sheet.ts';
 
 test.skip(!existsSync(new URL('../owned/storefront-proof.json', import.meta.url)), 'Fixture journeys require the owned proof file.');
@@ -1731,7 +1732,7 @@ test.describe(() => {
           await form.getByLabel(managed ? 'Street and building' : 'Street address').fill('Main Street 2');
           await form.getByLabel('Postal code').fill('00-001');
           await form.getByLabel('City').fill('Example City');
-          await form.getByLabel('Phone').fill('+999123456789');
+          await form.getByLabel('Phone').fill('+12025550143');
           const save = form.getByRole('button', { name: managed ? 'Save' : 'Save address', exact: true });
           await save.click();
           const retryAddress = card.getByRole('button', { name: managed ? /Try again — Change subscription destination/ : 'Retry pending action — Update delivery address' });
@@ -2134,6 +2135,8 @@ test('account cart compares, checks the revision, quotes on load and clears the 
   const other = await context.newPage();
   // A new document after the feature was disabled must still invalidate older tabs.
   await other.route('**/api/config', route => route.fulfill({ json: { config } }));
+  // A signed-out page has no sign-out form. An unanswered account read keeps it.
+  await other.route('**/api/actions/account.read', route => route.fulfill({ status: 503, json: { ok: false, code: 'account_unavailable' } }));
   await other.goto(origin + '/account');
   await other.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect(quantity).toHaveValue('1');
@@ -2408,6 +2411,65 @@ test('Wave 0 & Wave 1 capabilities, 6-digit OTP session, paginated order history
   expect((await unknownOauth.json()).code).toBe('oauth_provider_unknown');
 });
 
+test('a package below the edit minimum can grow, and review waits for the minimum', async ({ page }) => {
+  const state = await editorComponent(page);
+  state.sub.lines = [{ ...state.sub.lines[0]!, qty: 1 }];
+  await page.goto(origin + routes.classicEdit.en + '?subscription=' + fixtureId(90));
+  await expect(page.getByTestId('minimum-banner')).toBeVisible();
+  await page.getByRole('button', { name: 'Increase quantity: Item 1', exact: true }).click();
+  await expect(page.locator(`[data-testid="editor-line-${fixtureId(1)}"] output`)).toHaveText('2');
+  await expect(page.getByTestId('minimum-banner')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Review changes', exact: true })).toBeDisabled();
+});
+
+test('a slow workspace says that it is loading', async ({ page }) => {
+  await page.goto(origin + '/api/fixtures/state/browse.default');
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/assets/mount-*.js', async route => { await held; await route.continue(); });
+  await page.goto(origin + '/admin');
+  const root = page.getByTestId('admin-workspace-root');
+  await expect(root).toHaveText('Loading…');
+  let answer = () => {};
+  const read = new Promise<void>(resolve => { answer = resolve; });
+  await page.route('**/api/actions/operator.workspaceMetadata', async route => { await read; await route.continue(); });
+  release();
+  await expect(page.getByTestId('admin-workspace-loading')).toBeVisible();
+  answer();
+  await expect(page.getByTestId('operator-otp-auth')).toBeVisible();
+  await expect(root).not.toContainText('Loading…');
+});
+
+test('a workspace that does not load shows one message and no operator tools', async ({ page }) => {
+  await page.goto(origin + '/api/fixtures/state/browse.default');
+  const chunk = /\/assets\/mount-[^/]+\.js$/u;
+  await page.route(chunk, route => route.abort());
+  await page.goto(origin + '/admin');
+  await expect(page.getByRole('alert')).toContainText('Could not load the operator workspace');
+  await expect(page.locator('#orders, #product-draft, #operator-sign-in:visible')).toHaveCount(0);
+  await page.unroute(chunk);
+  await page.getByRole('button', { name: 'Reload the page' }).click();
+  await expect(page.getByTestId('operator-otp-auth')).toBeVisible();
+});
+
+test('the account explains sign-in without a session and leads each order to its details with one', async ({ page }) => {
+  await page.goto(origin + '/api/fixtures/state/browse.default');
+  await page.goto(origin + '/account');
+  const signedOut = page.locator('[data-account-signed-out]');
+  await expect(signedOut).toContainText('Sign in with the e-mail address of your order');
+  await expect(signedOut.getByRole('link')).toHaveText(['Sign in', 'Contact support']);
+  await expect(page.locator('main form, main .refusal')).toHaveCount(0);
+  await page.goto(origin + '/api/fixtures/state/account.signed_in');
+  await page.goto(origin + '/account');
+  const detail = page.locator('[data-order-detail]').first();
+  await expect(detail).toHaveText('Order details and delivery');
+  await expect(signedOut).toHaveCount(0);
+  const position = (selector: string) => page.locator(selector).first().evaluate(node => node.getBoundingClientRect().top);
+  expect(await position('[data-order]')).toBeLessThan(await position('[data-care-state]'));
+  await detail.click();
+  await expect(page).toHaveURL(/\/account\?order=/u);
+});
+
 test('Admin metadata errors allow a recheck, and customer sign-in cannot unlock admin', async ({ page }) => {
   await page.goto(origin + '/api/fixtures/state/account.signed_in');
   await stubFirst(page, '**/api/actions/operator.workspaceMetadata', route => route.fulfill({
@@ -2425,9 +2487,16 @@ test('Admin metadata errors allow a recheck, and customer sign-in cannot unlock 
   await expect(page.getByTestId('operator-otp-auth')).toHaveCount(0);
   await page.getByRole('button', { name: 'Try again' }).click();
   const gate = page.getByTestId('operator-otp-auth');
-  await expect(gate).toContainText('Operator sign-in is unavailable');
+  await expect(gate).toContainText('This store sends no 6-digit codes');
   await expect(gate.locator('a, form')).toHaveCount(0);
   await expect(page.getByTestId('admin-workspace-shell')).toHaveCount(0);
+  await expect(page.locator('#orders, #product-draft, #prices')).toHaveCount(0);
+  // A redeemed token opens the session, so the workspace asks for its metadata again.
+  await page.route('**/api/actions/auth.operator', route => route.fulfill({ json: { ok: true, value: { expiresAt: new Date(Date.now() + 600_000).toISOString() } } }));
+  const again = page.waitForRequest('**/api/actions/operator.workspaceMetadata');
+  await page.getByLabel('Token from the private demonstration mailbox', { exact: true }).fill('x'.repeat(43));
+  await page.getByRole('button', { name: 'Sign in as operator', exact: true }).click();
+  await again;
 });
 
 test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP, manages orders/notes/customers/dunning/staff and P1 tabs', async ({ page }) => {
@@ -2522,6 +2591,37 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await drawer.getByTestId('oms-note-form').locator('input[type="text"]').fill('Confirmed courier pickup');
   await drawer.getByTestId('oms-note-form').getByRole('button', { name: 'Save note' }).click();
   await expect(drawer.getByTestId('oms-timeline')).toContainText('Internal: Confirmed courier pickup');
+  const refundForm = drawer.getByTestId('refund-form');
+  await expect(refundForm.getByTestId('refund-amount')).toBeVisible();
+  const refundAmount = (await refundForm.getByTestId('refund-amount').locator('strong').innerText()).trim();
+  const sendRefund = refundForm.getByRole('button', { name: 'Refund', exact: true });
+  await expect(sendRefund).toBeDisabled();
+  await refundForm.getByRole('textbox', { name: 'Reason' }).fill('Damaged in transit');
+  await refundForm.getByRole('checkbox', { name: 'I confirm the refund of ' + refundAmount }).check();
+  const refundKeys: (string | undefined)[] = [];
+  await page.route('**/api/actions/operator.refundOrder', async route => {
+    refundKeys.push(route.request().headers()['idempotency-key']);
+    if (refundKeys.length === 1) return route.abort();
+    const { orderRef, amountMinor } = route.request().postDataJSON() as { orderRef: string; amountMinor: number };
+    await route.fulfill({ json: { ok: true, value: { orderId: orderRef, status: 'settled', amountMinor, currency: 'EUR' } } });
+  });
+  // After the refund the store reports an order whose tax needs the reviewed procedure.
+  await sendRefund.click();
+  await expect(refundForm.getByTestId('refund-status')).toContainText('will not be sent twice');
+  await stubFirst(page, '**/api/actions/operator.refundPreview', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    Object.assign(json.value, { blocked: 'tax_items', offer: null });
+    await route.fulfill({ response, json });
+  });
+  await refundForm.getByRole('button', { name: 'Repeat the same request' }).click();
+  await expect(refundForm).toHaveAttribute('data-refund-blocked', 'tax_items');
+  await expect(refundForm.getByTestId('refund-status')).toContainText('Refund completed');
+  await expect(refundForm).toContainText('reconcileStripeOrderRefund');
+  await expect(refundForm.getByRole('button')).toHaveCount(0);
+  expect(refundKeys).toHaveLength(2);
+  expect(refundKeys[0]).toBeTruthy();
+  expect(refundKeys[1]).toBe(refundKeys[0]);
   const evidence = drawer.getByTestId('oms-evidence');
   await expect(evidence).toContainText('PAIR · set #1 — 1 × A — Every 28 days');
   await expect(evidence).toContainText('PAIR · set #1 — 1 × B — Every 28 days');
@@ -2835,7 +2935,7 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await page.getByTestId('admin-tab-diagnostics').click();
   const access = page.getByTestId('admin-diagnostics-view');
   await expect(access).toContainText('Invitations · yes / Access removal · yes');
-  await expect(access).toContainText('Renewal retry · yes / Refund settlement · yes');
+  await expect(access).toContainText('Renewal retry · yes / Live return refunds · yes');
   await expect(access).toContainText('Verify access in the PostgreSQL store.');
   const principal = checkedPrincipals[0]!;
   await expect(access).toContainText(principal);
@@ -2935,7 +3035,7 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
     const view = page.getByTestId(viewId);
     await expect(view).toBeVisible();
     if (tab === 'returns') {
-      await expect(view).toContainText('Refund settlement is not connected');
+      await expect(view).not.toContainText('Refund settlement is not connected');
       await expect(view.getByRole('button', { name: /Issue refund|Request remaining order refund/ })).toHaveCount(0);
     }
     if (tab === 'settings') {
@@ -2956,7 +3056,7 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
       await expect(view).toContainText('Failed renewals');
       await expect(view).toContainText('Scripted fixture · Order notes: yes · Email correction: yes');
       await expect(view).toContainText('Invitations · no / Access removal · no');
-      await expect(view).toContainText('Renewal retry · no / Refund settlement · no');
+      await expect(view).toContainText('Renewal retry · no / Live return refunds · no');
       // Workspace metadata came from a different administrator than the current session.
       await stubFirst(page, '**/api/actions/operator.workspaceMetadata', async route => {
         const response = await route.fetch();

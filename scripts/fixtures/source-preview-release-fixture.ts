@@ -141,7 +141,7 @@ export const SYNTHETIC_TREE: Record<string, string> = {
       dev: "node --experimental-strip-types dev.mjs",
       build: "node client-unit.mjs build",
       "build:fixture": "node client-unit.mjs build:fixture",
-      start: "node --experimental-strip-types host/server.ts",
+      start: "node --experimental-strip-types host/server.ts --worker",
       typecheck: "node client-unit.mjs typecheck",
       test: "node client-unit.mjs test",
       "pretest:browser": "npm run build && npm run build:fixture",

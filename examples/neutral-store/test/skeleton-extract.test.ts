@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { cp, mkdtemp, readdir, readFile, rm, symlink } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -26,7 +26,6 @@ const starterRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const repoNodeModules = resolve(starterRoot, '../../node_modules');
 
 async function installSkeletonTestModules(target: string): Promise<void> {
-  const { mkdir, writeFile } = await import('node:fs/promises');
   const targetModules = join(target, 'node_modules');
   await mkdir(targetModules, { recursive: true });
   const copiedTop = new Set(['react', 'react-dom', 'typescript', 'vite', '@types', '@openlup']);
@@ -54,7 +53,6 @@ async function installSkeletonTestModules(target: string): Promise<void> {
 }
 
 test('installed skeleton refuses a valid parent forward import before writing and keeps a clean sibling usable', async t => {
-  const { mkdir, writeFile } = await import('node:fs/promises');
   const scratch = await mkdtemp(join(tmpdir(), 'openlup-skeleton-order-'));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const parent = join(scratch, 'parent');
@@ -102,7 +100,6 @@ test('installed skeleton refuses a valid parent forward import before writing an
 });
 
 test('skeleton projects each bundle once and refuses unsupported transfers before writing', async t => {
-  const { mkdir, writeFile } = await import('node:fs/promises');
   const { prepareSkeleton } = skeletonModule;
   const scratch = await mkdtemp(join(tmpdir(), 'openlup-skeleton-transfer-'));
   t.after(() => rm(scratch, { recursive: true, force: true }));
@@ -198,7 +195,7 @@ test('skeleton projects each bundle once and refuses unsupported transfers befor
   assert.match(await readFile(join(target, 'owned/copy.ts'), 'utf8'), /Select a method/u);
 });
 
-test('extract.mjs --skeleton creates a thin skeleton with 8 owned files, _managed/ runtime, and retired vanilla-TS shopper pages', async t => {
+test('extract.mjs --skeleton creates a thin skeleton with 9 owned files, _managed/ runtime, and retired vanilla-TS shopper pages', async t => {
   const scratch = await mkdtemp(join(tmpdir(), 'openlup-skeleton-extract-'));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const target = join(scratch, 'store');
@@ -208,7 +205,7 @@ test('extract.mjs --skeleton creates a thin skeleton with 8 owned files, _manage
   const origin = JSON.parse(await readFile(join(target, '.starter-origin.json'), 'utf8'));
   assert.equal(origin.profile, 'skeleton');
 
-  // Exactly 8 merchant files directly under owned/ (excluding owned/client/ directory).
+  // Exactly 9 merchant files directly under owned/ (excluding owned/client/ directory).
   const ownedEntries = await readdir(join(target, 'owned'), { withFileTypes: true });
   const directOwnedFiles = ownedEntries.filter(entry => entry.isFile()).map(entry => `owned/${entry.name}`).sort();
   assert.deepEqual(directOwnedFiles, [...skeletonOwnedFiles].sort());
@@ -264,7 +261,6 @@ test('extract.mjs --skeleton creates a thin skeleton with 8 owned files, _manage
 
   // Materialize a real node_modules directory (copying the checked packages + @openlup/*, symlinking other deps).
   await installSkeletonTestModules(target);
-  const { writeFile } = await import('node:fs/promises');
 
   const typecheck = spawnSync(process.execPath, ['_managed/client-unit.mjs', 'typecheck'], { cwd: target, encoding: 'utf8' });
   assert.equal(typecheck.status, 0, typecheck.stderr + typecheck.stdout);
@@ -319,7 +315,7 @@ test('projectToSkeletonSnapshot upgrades _managed/ files with zero conflicts whi
   const toSnap = projectToSkeletonSnapshot({ version: '1.12.0', files: nextRaw, regions: { 'AGENTS.md': templateRegion } });
 
   // Customize merchant-owned package.json and owned/copy.ts
-  const { writeFile, realpath } = await import('node:fs/promises');
+  const { realpath } = await import('node:fs/promises');
   const merchantPkg = JSON.parse(await readFile(join(target, 'package.json'), 'utf8'));
   merchantPkg.dependencies = { ...merchantPkg.dependencies, 'merchant-ui-kit': '^1.0.0' };
   await writeFile(join(target, 'package.json'), JSON.stringify(merchantPkg, null, 2) + '\n');
@@ -457,7 +453,6 @@ test('extracted skeleton builds fixture and serves dev loop HTTP 200 on / and /a
 
 test('installed scaffold carries verified release identity and refuses inconsistent inputs before writing', async t => {
   const { createHash } = await import('node:crypto');
-  const { mkdir, writeFile } = await import('node:fs/promises');
   const scratch = await mkdtemp(join(tmpdir(), 'openlup-scaffold-origin-'));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const parent = join(scratch, 'parent');
@@ -678,4 +673,28 @@ test('installed scaffold carries verified release identity and refuses inconsist
   current.packages[0] = first;
   await write('templates/owned-client/manifest.json', {});
   refuse('drift');
+});
+
+test('a skeleton takes a store brief and reads it from its own file', async t => {
+  await mkdir(join(starterRoot, '.context'), { recursive: true });
+  const scratch = await mkdtemp(join(starterRoot, '.context/skeleton-brief-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const target = join(scratch, 'store');
+  execFileSync(process.execPath, [resolve(starterRoot, 'extract.mjs'), target, '--skeleton'], { stdio: 'pipe' });
+  // An upgraded skeleton has no brief file, so no managed file may depend on it.
+  assert.equal(existsSync(join(target, '_managed/owned/brief.ts')), false);
+  await writeFile(join(target, 'brief.json'), JSON.stringify({
+    format: 'openlup.brief/v1', store: { id: 'northleaf', mode: 'test_store' },
+    brand: { name: 'Northleaf', strapline: 'Text', description: 'Text', supportEmail: 'help@northleaf.example',
+      colors: { ink: '#14231b', paper: '#fbfaf6', accent: '#1f6b45', accentInk: '#ffffff', border: '#d9ddd3' }, hero: { alt: 'Text', title: 'Text', body: 'Text' } },
+    market: { country: 'US', currency: 'USD', locale: 'en', timezone: 'America/New_York' },
+    products: [{ slug: 'shaker', sku: 'SHAKER-1', name: 'Shaker', description: 'Text', details: 'Text', contents: '1 bottle', price: '12.00',
+      subscribable: false, stock: 4, netWeightG: 180 }],
+    shipping: { flat: '5.00' }, tax: { mode: 'not_calculated_test_only' },
+    providers: { payments: 'simulator', email: 'capture', tax: 'none', shipping: 'manual' }, target: { kind: 'local' },
+  }));
+  const node = (source: string) => execFileSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', source], { cwd: target, encoding: 'utf8' });
+  node("const { prepareBrief } = await import('./_managed/installation/brief.ts'); await (await prepareBrief('.', 'brief.json')).apply();");
+  assert.deepEqual(JSON.parse(node("const { configurations } = await import('./owned/store.config.ts'); process.stdout.write(JSON.stringify(Object.values(configurations).map(({ id, mode, offer }) => [id, mode, offer.products.map(item => item.sku)])));")),
+    [['northleaf', 'test_store', ['SHAKER-1']]]);
 });

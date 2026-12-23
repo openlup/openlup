@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { assertConfig, assertPublicOrigin } from '../shared/config.ts';
-import { configurations } from '../owned/store.config.ts';
+import { configurations } from './fixtures/demo-mode.ts';
 import { createOriginPolicy, admitRequest } from '../host/origin-policy.ts';
 
 const writeHeaders = (host: string, origin?: string) => ['Host', host,

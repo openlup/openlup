@@ -1,3 +1,4 @@
+import { containsPattern } from "./postgrestFilter.js";
 import {
   AUDIT_COLUMNS,
   BUNDLE_COLUMNS,
@@ -168,7 +169,8 @@ export function createManagedBundleCatalogStore(
       let query = client.from("catalog_bundles").select(BUNDLE_COLUMNS, { count: "exact" });
       if (input.status !== "all") query = query.eq("status", input.status);
       if (input.query) {
-        query = query.or(`code.ilike.%${input.query}%,title.ilike.%${input.query}%`);
+        const term = containsPattern(input.query);
+        query = query.or(`code.ilike.${term},title.ilike.${term}`);
       }
       const { rows, count } = await read<BundleRow>(
         query.order("code").range(input.offset, input.offset + input.limit - 1),
