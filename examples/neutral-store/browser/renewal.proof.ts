@@ -32,7 +32,7 @@ test('customer reads the next charge and renewal order after the scheduled run',
   await page.goto(routes.account[market.defaultLocale]);
   const locale = market.defaultLocale;
   const amount = (value: { amountMinor: number; currency: string }) => formatAmount(toDisplayAmount(value.amountMinor, value.currency), { locale });
-  const subscription = page.locator(`[data-subscription="${material.subscriptionId}"]`);
+  const subscription = page.locator(`[data-subscription="${material.subscriptionId}"]:visible`);
   // The card shows the formatted charge and its day; the raw minor units and timestamp are not on the page.
   await expect(subscription).toContainText(amount(material.nextCharge));
   await expect.soft(subscription.locator('[data-next-charge]')).toContainText(new Intl.DateTimeFormat(locale, { timeZone: Object.values(configurations)[0]!.market.timezone, dateStyle: 'long' })
