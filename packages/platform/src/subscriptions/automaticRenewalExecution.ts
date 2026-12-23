@@ -1,5 +1,5 @@
-import { nextRetryAttemptAt } from "@openlup/core/subscription";
 import type { RenewalDue, RenewalPaymentRail, RenewalReadback, RenewalSettlementPort, RenewalStorePort } from "./contracts/renewal.js";
+import { applyRefusal } from "./renewalRefusal.js";
 import type { AutomaticRenewalPolicy, AutomaticRenewalRunDeps, AutomaticRenewalRunResult, AutomaticRenewalRunStatus } from "./automaticRenewal.js";
 /** Recognizes the semantic busy details produced by this module's stock-wait store. */
 function isInventoryAdmissionBusy(error: unknown): boolean {
@@ -87,22 +87,7 @@ export async function refuseRenewalBeforePayment(input: { store: RenewalStorePor
   const refused = await input.store.refuseBeforePayment({ operationId: input.operation.operationId, claimToken: input.operation.claimToken, reason: input.reason, occurredAt: input.occurredAt });
   return automaticRenewalResult(refused, "refused", input.reason);
 }
-const HANDOFF_OPENS_AT_RETRY_ATTEMPT = 1;
 export async function handoffRefusal(deps: AutomaticRenewalRunDeps, operation: RenewalReadback, prepared: { cycleId: string; orderId: string; settlementIntentId: string }, externalAttemptRef: string | null, reason: string, failureClass: string, occurredAt: string): Promise<AutomaticRenewalRunResult> {
-  return applyRefusal(deps, operation, prepared, externalAttemptRef, reason, failureClass, occurredAt);
-}
-/** `handoffRefusal` with only the dependencies that a result needs. */
-export async function applyRefusal(deps: Pick<AutomaticRenewalRunDeps, "failureHandoff" | "settlement">, operation: RenewalReadback, prepared: { cycleId: string; orderId: string; settlementIntentId: string }, externalAttemptRef: string | null, reason: string, failureClass: string, occurredAt: string): Promise<AutomaticRenewalRunResult> {
-  if (operation.cycleSnapshot.pricingSnapshot.pricingMode !== "net_fixed") {
-    await deps.failureHandoff.handoffFailure({
-      idempotencyKey: `${operation.identityKey}:failure-handoff`, subscriptionId: operation.subscriptionId,
-      clientId: operation.cycleSnapshot.clientId, cycleId: prepared.cycleId, orderId: prepared.orderId,
-      paymentIntentId: prepared.settlementIntentId, retryAttempt: HANDOFF_OPENS_AT_RETRY_ATTEMPT,
-      failureClass, failureReason: reason,
-      nextRetryAt: nextRetryAttemptAt(occurredAt, HANDOFF_OPENS_AT_RETRY_ATTEMPT, undefined, failureClass),
-      occurredAt, amountMinor: operation.cycleSnapshot.pricingSnapshot.totalAmountMinor, currency: operation.cycleSnapshot.pricingSnapshot.currency,
-    });
-  }
-  await deps.settlement.recordTerminalOutcome({ operationId: operation.operationId, eventKey: `${operation.identityKey}:provider-refusal`, operationFingerprint: operation.operationFingerprint, outcome: "refused", externalRef: externalAttemptRef, reason, occurredAt });
+  await applyRefusal(deps, operation, prepared, externalAttemptRef, reason, failureClass, occurredAt);
   return automaticRenewalResult(operation, "refused", reason);
 }

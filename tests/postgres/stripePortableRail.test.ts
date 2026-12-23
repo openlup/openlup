@@ -1321,7 +1321,7 @@ describe("reviewed native execution boundaries", () => {
   });
 });
 
-it("never pays a renewal with a bank payment, because that provider's answer does not name the order", async () => {
+it.each(["succeeded", "failed"] as const)("never pays a renewal with a looked-up bank payment, whose answer does not name the order, and applies its signed event: %s", async outcome => {
   const remoteRef = `provider_${randomUUID()}`, foreignIntent = randomUUID();
   const adapter = createTpayPaymentAdapter({
     mode: "test", modelOActivationEnabled: true,
@@ -1361,18 +1361,19 @@ it("never pays a renewal with a bank payment, because that provider's answer doe
 
   // Its signed event names the order, so the event settles it. Without money it proves too little and saves nothing.
   const deliver = async (id: string, currency: string | null) => {
-    const event = { provider: paymentRail.provider, providerEventId: id, eventType: "payment.succeeded" as const, providerPaymentId: `TR-${remoteRef}`,
+    const event = { provider: paymentRail.provider, providerEventId: id, eventType: `payment.${outcome}` as const, providerPaymentId: `TR-${remoteRef}`,
       paymentIntentId: settlementIntentId, amountMinor: currency ? 200 : null, currency, occurredAt: AT, rawPayload: {},
-      ...(currency ? { capturedAmountBasis: "provider_capture_v1" as const } : {}) };
+      ...(currency && outcome === "succeeded" ? { capturedAmountBasis: "provider_capture_v1" as const } : {}) };
     const control = binding.composeWebhook(event, { ...paymentRail.control, ingestPaymentEvent: paymentRail.inTransaction!(env.runtime).ingestPaymentEvent });
     const ingested = await control.ingestPaymentEvent(event);
     if (ingested.paymentAttemptId) await control.applyPaymentResult({ idempotencyKey: `apply:${id}`, paymentIntentId: settlementIntentId,
-      paymentEventId: ingested.paymentEventId, resultStatus: "succeeded", occurredAt: AT, failureReason: null });
+      paymentEventId: ingested.paymentEventId, resultStatus: outcome, occurredAt: AT, failureReason: outcome === "failed" ? "provider_declined" : null });
     return (await env.owner.query(`SELECT i.status AS intent, op.state, op.external_attempt_ref AS reference FROM public.commerce_settlement_intents i
       JOIN public.subscription_renewal_operations op ON op.id=i.renewal_operation_id WHERE i.id=$1`, [settlementIntentId])).rows[0];
   };
   expect(await deliver(`TR-none-${remoteRef}`, null)).toEqual({ intent: "created", state: "attempt_prepared", reference: null });
-  expect(await deliver(`TR-paid-${remoteRef}`, "XXX")).toEqual({ intent: "settled", state: "succeeded", reference: `TR-${remoteRef}` });
+  expect(await deliver(`TR-paid-${remoteRef}`, "XXX")).toEqual({ intent: outcome === "failed" ? "failed" : "settled",
+    state: outcome === "failed" ? "refused" : "succeeded", reference: `TR-${remoteRef}` });
 });
 
 it("verifies signed webhooks through the adapter verify port and recovers active_checkout client_secret handoff on readback", async () => {
