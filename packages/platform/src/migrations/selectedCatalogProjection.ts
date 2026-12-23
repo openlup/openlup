@@ -55,6 +55,7 @@ const userSchemaPredicate = (column: string): string =>
 // Read a missing list as that default, so both forms give one inventory. The issued
 // inventories recorded the public relations below as missing a list. Keep them as issued;
 // a relation added later needs no entry, because its inventory is measured with this rule.
+// A migration that leaves only the owner's default on a listed relation must remove its name.
 const ISSUED_WITHOUT_GRANT_LIST = `
   accounting_document_deliveries accounting_document_delivery_attempts accounting_document_operations
   accounting_document_positions accounting_document_requests accounting_documents accounting_payout_batches

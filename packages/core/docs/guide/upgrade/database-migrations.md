@@ -696,7 +696,8 @@ transaction and preserves the connection's isolation setting.
 
 A backup is useful only when the restored database passes the runner's final
 check. That check compares owners and permissions too, so the login that
-restores matters. Rehearse on a separate database before you need it.
+restores matters. Rehearse on a separate database before you need it. The new
+server must run PostgreSQL 16, like the old one.
 
 `pg_dump` does not record who owns an extension. The migration login must own
 `pg_trgm`, so let that login create it before the restore. A PostgreSQL
@@ -714,7 +715,8 @@ superuser then restores everything else with its recorded owner.
    lines for a superuser that already exists there.
 3. Create an empty database owned by the migration login. Create the extension
    as the migration login, then restore as a superuser. In the commands below,
-   `store` and `migration_login` are your names, and the two `TARGET` URLs
+   `store` and `migration_login` are your names. `TARGET_SERVER_URL` is a
+   superuser on an existing database, such as `postgres`. The other two URLs
    point at the new database.
 
    ```sh
@@ -724,11 +726,7 @@ superuser then restores everything else with its recorded owner.
    ```
 
 4. Add what a plain dump leaves out: the database comment, database settings and
-   database grants. The demonstration store refuses to start without its comment:
-
-   ```sql
-   COMMENT ON DATABASE neutral_store IS 'openlup-neutral-store-demo-v1';
-   ```
+   database grants.
 
 5. Run `status()`. It must report no pending paths, or only those of a newer
    package. Then start the store and check a known order before you accept sales.
@@ -741,8 +739,26 @@ Use this table to choose the logins:
 | `qualified-v2` | `migrationLogin` | `migrationLogin`, which is a superuser, or another superuser |
 | `qualified-admin` | `migrationLogin` | A superuser. `migrationLogin` cannot restore objects of other owners |
 
-In the starter, `starter_install` does both. The other logins cannot reach the
-store database.
+### Back up and restore the starter
+
+The starter admits `starter_install` only to the store database and `postgres`
+only to the `postgres` database, so each step has its own login. Run these
+commands in the store's directory. They keep the old database under another name.
+
+```sh
+docker compose stop application
+docker compose exec -T database pg_dump -U starter_install -Fc neutral_store > store.dump
+docker compose exec -T database psql -U postgres -c 'ALTER DATABASE neutral_store RENAME TO neutral_store_before'
+docker compose exec -T database psql -U postgres -c 'CREATE DATABASE neutral_store OWNER starter_install'
+docker compose exec -T database pg_restore -U starter_install --exit-on-error -d neutral_store < store.dump
+docker compose exec -T database psql -U postgres -c "COMMENT ON DATABASE neutral_store IS 'openlup-neutral-store-demo-v1'"
+./lifecycle up
+```
+
+The starter refuses a database without that comment. To move to another server,
+also save the roles with
+`docker compose exec -T database pg_dumpall -U postgres --roles-only > roles.sql`
+and create them there before the database.
 
 ### Restore with 1.17.1 or earlier
 
