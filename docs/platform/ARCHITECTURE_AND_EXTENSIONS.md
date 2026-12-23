@@ -493,7 +493,8 @@ The opt-in Node `payments/stripe` example follows the same placement decision:
 it shares the platform package's release and maintenance owner and composes M07
 payment ports. The host injects a structural client, secrets and mode; no SDK
 import, dependency, environment policy, default binding or new npm lifecycle is
-added. Refund creation and authorization/capture separation are unsupported;
+added. Refund creation is offered only when the client has `createRefund` and
+`listRefunds`. Authorization/capture separation is unsupported;
 exact absence is omitted because the donor search cannot prove completeness.
 Cancellation is offered only when injected. Account readiness stays pending
 owner TEST evidence. See [the payment adapter contract](CANONICAL_CONTRACTS.md#opt-in-payment-example)

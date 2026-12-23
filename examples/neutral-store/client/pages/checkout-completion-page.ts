@@ -1,6 +1,7 @@
 import { purchaseSummary, receiptAccountPath } from '../../shared/checkout-browser.ts';
 import { authenticatedRepairPage } from '../recovery-page.ts';
 import type { PageContext } from '../context.ts';
+import { paymentConfirmingCopy } from '../../shared/limits.ts';
 import { routes } from '../../shared/routes.ts';
 import { append, button, el, link } from '../dom.ts';
 import { orderView } from '../buyer-view.ts';
@@ -186,6 +187,7 @@ export function completionPage(context: PageContext): HTMLElement {
           ...(payment.guidance ? [guidance()] : []), el('h2', {}, context.t('payment')), ...actionNodes(payment.actions));
         return;
       case 'attempt':
+        if (payment.view === 'confirming') { state.replaceChildren(el('p', {}, paymentConfirmingCopy[context.locale]), ...order(payment.details)); return; }
         if (payment.view === 'recreated') { state.replaceChildren(...order(payment.details), ...actionNodes(payment.actions)); return; }
         state.replaceChildren(el('p', {}, context.t('sandboxOnly')), ...order(payment.details),
           ...(payment.attempt.guidance ? [guidance()] : []), ...actionNodes(payment.actions));

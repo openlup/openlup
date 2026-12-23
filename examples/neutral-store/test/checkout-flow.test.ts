@@ -1197,6 +1197,245 @@ test('a recovery payment answer outside the inspected lineage is refused before 
   }
 });
 
+for (const mode of ['subscription', 'one-time'] as const) test(`a guest whose ${mode} payment settles during a status read sees the paid order`, async t => {
+  const dispatched = { orderRef: latest, attemptRef: attempt, state: 'dispatched', methodKey: 'primary', paymentBlocked: false, continuationAvailable: true };
+  const payable = recovery({ recoverable: true });
+  const paid = recovery({ recoverable: false, terminalStatus: 'paid', ...(mode === 'subscription' ? { activationPending: true } : {}) });
+  const paidKind = mode === 'subscription' ? 'paid_pending_activation' : 'paid';
+  const blocked = { ok: true as const, value: { ...dispatched, state: 'captured', paymentBlocked: true, continuationAvailable: false } };
+  const refused = { ok: false as const, code: 'starter_recovery_unavailable' };
+  const open = (st: TestContext, recoveries: readonly Reply[], payments: readonly Reply[], extra: Partial<Record<Operation, readonly Reply[]>> = {}) =>
+    harness(st, { entry: { kind: 'completion' }, credential: { orderRef: original, token: 'token-1' },
+      replies: { 'checkout.recovery': recoveries, 'checkout.payment': payments, ...extra } });
+  const orderAndPayment = ['checkout.recovery', 'checkout.payment'];
+  const shownKinds = (flow: CheckoutFlow) => {
+    const kinds = new Set<string>();
+    flow.subscribe(() => { kinds.add(flow.getSnapshot().payment.kind); });
+    return kinds;
+  };
+
+  // A refusal reads the order anew at once. A capture is no refusal: the page waits for the next reading.
+  for (const [name, answer, readings] of [['refused', refused, 1], ['blocked', blocked, 2]] as const) await t.test(`the payment read is ${name} after the order read payable`, async st => {
+    const { flow, tick } = open(st, [payable, payable, paid], [{ ok: true, value: dispatched }, answer]);
+    flow.begin();
+    await settle();
+    assert.equal(flow.getSnapshot().payment.kind, 'attempt');
+    for (let reading = 0; reading < readings; reading++) await tick();
+    assert.equal(flow.getSnapshot().payment.kind, paidKind);
+  });
+  await t.test('the capture is recorded before the order reads paid: the page confirms the payment and the reads go on', async st => {
+    const { flow, tick } = open(st, [payable, payable, payable, paid], [{ ok: true, value: dispatched }, blocked]);
+    flow.begin();
+    await settle();
+    for (let reading = 0; reading < 2; reading++) {
+      await tick();
+      const waiting = flow.getSnapshot().payment;
+      assert.deepEqual(waiting.kind === 'attempt' && [waiting.view, waiting.actions], ['confirming', []]);
+    }
+    await tick();
+    assert.equal(flow.getSnapshot().payment.kind, paidKind);
+  });
+  await t.test('a capture found while an action is in flight keeps its view, so the answer still applies', async st => {
+    let answer!: (result: ActionResult) => void;
+    const { flow, tick } = open(st, [payable, payable, payable, paid], [{ ok: true, value: dispatched }, blocked],
+      { 'checkout.paymentSimulate': [() => new Promise<ActionResult>(resolve => { answer = resolve; })] });
+    flow.begin();
+    await settle();
+    const shown = flow.getSnapshot().payment;
+    const simulate = 'actions' in shown ? shown.actions.find(action => action.kind === 'simulate') : undefined;
+    assert.ok(simulate);
+    void flow.performPaymentAction({ id: simulate.id, kind: 'simulate', outcome: 'captured' });
+    await settle();
+    await tick();
+    const kept = flow.getSnapshot().payment;
+    assert.equal(kept.kind === 'attempt' && kept.view, 'attempt');
+    answer({ ok: true, value: { orderRef: latest, attemptRef: attempt, state: 'captured' } });
+    await settle();
+    const confirming = flow.getSnapshot().payment;
+    assert.equal(confirming.kind === 'attempt' && confirming.view, 'confirming', 'the action read the status at once');
+    await tick();
+    assert.equal(flow.getSnapshot().payment.kind, paidKind);
+  });
+  await t.test('the payment is captured, then refused as the order turns paid: no refusal is ever shown', async st => {
+    const { flow, tick, ops } = open(st, [payable, payable, payable, paid], [{ ok: true, value: dispatched }, blocked, refused]);
+    const kinds = shownKinds(flow);
+    flow.begin();
+    await settle();
+    await tick();
+    await tick();
+    assert.equal(flow.getSnapshot().payment.kind, paidKind);
+    assert.equal(kinds.has('refused'), false);
+    assert.deepEqual(ops(), [...orderAndPayment, ...orderAndPayment, ...orderAndPayment, 'checkout.recovery']);
+  });
+  await t.test('a captured payment is still being confirmed after the last loop reading', async st => {
+    const { flow, tick, ops } = open(st, [payable], [blocked]);
+    const kinds = shownKinds(flow);
+    flow.begin();
+    await settle();
+    for (let reading = 0; reading < 60; reading++) await tick();
+    const reads = ops().length;
+    await tick();
+    assert.equal(ops().length, reads, 'the loop has ended');
+    const waiting = flow.getSnapshot().payment;
+    assert.equal(waiting.kind === 'attempt' && waiting.view, 'confirming');
+    assert.deepEqual([...kinds].filter(kind => kind !== 'loading'), ['attempt']);
+  });
+  await t.test('a page opened while the payment settles waits for its outcome, with no control, and then shows it', async st => {
+    const { flow, tick } = open(st, [payable, paid], [blocked]);
+    flow.begin();
+    await settle();
+    const waiting = flow.getSnapshot().payment;
+    assert.deepEqual(waiting.kind === 'attempt' && [waiting.anchor, waiting.actions], ['awaiting_authority', []]);
+    await tick();
+    assert.equal(flow.getSnapshot().payment.kind, paidKind);
+  });
+  for (const [name, answer] of [['refused', refused],
+    ['blocked without a payment on its way', { ok: true as const, value: { ...dispatched, state: 'expired', paymentBlocked: true } }]] as const) await t.test(`a payment read ${name}, then an order still open, ends in the refusal, with no further read`, async st => {
+    const { flow, tick, ops } = open(st, [payable], [{ ok: true, value: dispatched }, answer]);
+    flow.begin();
+    await settle();
+    await tick();
+    assert.equal(flow.getSnapshot().payment.kind, 'refused');
+    await tick();
+    assert.deepEqual(ops(), [...orderAndPayment, ...orderAndPayment, 'checkout.recovery']);
+  });
+  await t.test('a refused payment read, then a refused order read, ends in the refusal of the order read', async st => {
+    const { flow, tick, ops } = open(st, [payable, payable, { ok: false, code: 'starter_recovery_expired' }], [{ ok: true, value: dispatched }, refused]);
+    flow.begin();
+    await settle();
+    await tick();
+    const shown = flow.getSnapshot().payment;
+    assert.deepEqual(shown.kind === 'refused' && [shown.copy, shown.code], ['recoveryExpired', 'starter_recovery_expired']);
+    await tick();
+    assert.deepEqual(ops(), [...orderAndPayment, ...orderAndPayment, 'checkout.recovery']);
+  });
+  await t.test('a refused payment read of an expired order that can be recreated offers it at once', async st => {
+    const { flow, tick, ops } = open(st, [payable, recovery({ recoverable: true, recoveryKind: 'recreate_expired' })], [{ ok: true, value: dispatched }, refused]);
+    const kinds = shownKinds(flow);
+    flow.begin();
+    await settle();
+    await tick();
+    const shown = flow.getSnapshot().payment;
+    assert.equal(shown.kind === 'awaiting_payment' && shown.view, 'recreate');
+    assert.equal(kinds.has('refused'), false);
+    assert.deepEqual(ops(), [...orderAndPayment, ...orderAndPayment]);
+  });
+  // Both cases first leave a doubt: the payment read refuses, and the order read after it gets no answer.
+  const cut = { ok: false as const, code: 'starter_transport_unavailable' };
+  await t.test('a doubt about one payment is not applied after a new payment action', async st => {
+    const { flow, tick, ops } = open(st, [payable, payable, cut, payable], [{ ok: true, value: dispatched }, refused, { ok: true, value: dispatched }],
+      { 'checkout.paymentSimulate': [{ ok: true, value: { orderRef: latest, attemptRef: attempt, state: 'indeterminate' } }] });
+    const kinds = shownKinds(flow);
+    flow.begin();
+    await settle();
+    await tick();
+    const shown = flow.getSnapshot().payment;
+    const simulate = 'actions' in shown ? shown.actions.find(action => action.kind === 'simulate') : undefined;
+    assert.ok(simulate);
+    await flow.performPaymentAction({ id: simulate.id, kind: 'simulate', outcome: 'indeterminate' });
+    await settle();
+    assert.equal(flow.getSnapshot().payment.kind, 'attempt');
+    assert.equal(kinds.has('refused'), false);
+    assert.deepEqual(ops().slice(-3), ['checkout.paymentSimulate', ...orderAndPayment], 'the action reads the payment itself');
+  });
+  await t.test('a doubt about one order is not applied to another', async st => {
+    const other = native(9);
+    const { flow, tick, ops } = open(st, [payable, payable, cut, recovery({ recoverable: true, latestOrderRef: other })],
+      [{ ok: true, value: dispatched }, refused, { ok: true, value: { ...dispatched, orderRef: other } }]);
+    const kinds = shownKinds(flow);
+    flow.begin();
+    await settle();
+    await tick();
+    await tick();
+    const shown = flow.getSnapshot().payment;
+    assert.equal(shown.kind === 'attempt' && shown.attempt.orderRef, other);
+    assert.equal(kinds.has('refused'), false);
+    assert.deepEqual(ops().slice(-2), orderAndPayment);
+  });
+
+  // A host that takes `ms` for each request; a request that outlasts its timeout is cut without an answer.
+  const slow = (st: TestContext, ms: number, replies: readonly ActionResult[]): Reply[] => replies.map(reply => (_input, call) => {
+    const cut = call.timeoutMs !== undefined && call.timeoutMs < ms;
+    st.mock.timers.tick(cut ? call.timeoutMs! : ms);
+    return cut ? { ok: false, code: 'starter_transport_unavailable' } : reply;
+  });
+  await t.test('slow host: an expired order that can be recreated offers its control after two requests', async st => {
+    const { flow, ops } = open(st, slow(st, 800, [recovery({ recoverable: true, recoveryKind: 'recreate_expired' })]),
+      slow(st, 800, [{ ok: true, value: { ...dispatched, state: 'expired', paymentBlocked: true, continuationAvailable: false } }]));
+    flow.begin();
+    await settle();
+    const payment = flow.getSnapshot().payment;
+    assert.deepEqual('actions' in payment && payment.actions.map(action => action.kind), ['recreate']);
+    assert.deepEqual(ops(), ['checkout.recovery', 'checkout.payment']);
+  });
+  // At 800 ms the later order read fits the budget; at 1200 ms it is cut, and the next reading's order read settles it.
+  for (const [ms, readings] of [[800, 1], [1_200, 2]] as const) await t.test(`slow host, ${ms} ms: a refused payment read of an open order ends in the refusal, and stops`, async st => {
+    const { flow, tick, ops } = open(st, slow(st, ms, [payable]), slow(st, ms, [{ ok: true, value: dispatched }, refused]));
+    flow.begin();
+    await settle();
+    for (let reading = 1; reading <= readings; reading++) {
+      assert.equal(flow.getSnapshot().payment.kind, 'attempt');
+      await tick();
+    }
+    assert.equal(flow.getSnapshot().payment.kind, 'refused');
+    assert.equal(ops().filter(operation => operation === 'checkout.payment').length, 2, 'the refused payment is not read again');
+    const reads = ops().length;
+    await tick();
+    assert.equal(ops().length, reads);
+  });
+  // At 800 ms the second order read fits the budget; at 1200 ms it is cut, and the next reading finds the paid order.
+  for (const ms of [800, 1_200]) for (const [name, answer] of [['refused', refused], ['blocked', { ok: true as const, value: { ...dispatched, state: 'expired', paymentBlocked: true } }]] as const) {
+    await t.test(`slow host, ${ms} ms: a payment read ${name} as the payment settles ends on the paid order, never the refusal`, async st => {
+      const { flow, tick } = open(st, slow(st, ms, ms === 800 ? [payable, payable, paid] : [payable, payable, payable, paid]),
+        slow(st, ms, [{ ok: true, value: dispatched }, answer]));
+      const kinds = shownKinds(flow);
+      flow.begin();
+      await settle();
+      await tick();
+      await tick();
+      assert.equal(flow.getSnapshot().payment.kind, paidKind);
+      assert.equal(kinds.has('refused'), false);
+    });
+  }
+  // The host can read the order while its first cycle is attached: not recoverable, and not named paid yet.
+  await t.test('an order that is not recoverable without a named end is still read once more before a refusal', async st => {
+    const { flow, tick } = open(st, [payable, recovery({ recoverable: false, fallback: 'customer_account' }), paid], [{ ok: true, value: dispatched }, refused]);
+    const kinds = shownKinds(flow);
+    flow.begin();
+    await settle();
+    await tick();
+    assert.equal(flow.getSnapshot().payment.kind, paidKind);
+    assert.equal(kinds.has('refused'), false);
+  });
+
+  // The host's own order of events, as host/checkout-recovery.ts answers: the attempt is captured before request `captured`
+  // and the order is paid before request `paidAt`. A paid subscription order has a cycle, and its payment read is refused.
+  await t.test('wherever the settlement falls among the requests, the page ends paid and never shows a refusal', async st => {
+    for (const ms of [0, 100, 800]) for (let paidAt = 0; paidAt <= 9; paidAt++) for (let captured = 0; captured <= paidAt; captured++) {
+      await st.test(`${ms} ms, captured before request ${captured}, paid before request ${paidAt}`, async run => {
+        let request = 0;
+        const answering = (answer: (state: 'open' | 'captured' | 'paid') => ActionResult): Reply[] => [(_input, call) => {
+          const state = request >= paidAt ? 'paid' : request >= captured ? 'captured' : 'open';
+          request += 1;
+          const late = call.timeoutMs !== undefined && call.timeoutMs < ms;
+          run.mock.timers.tick(late ? call.timeoutMs! : ms);
+          return late ? cut : answer(state);
+        }];
+        const { flow, tick } = open(run, answering(state => state === 'paid' ? paid : payable),
+          answering(state => state === 'open' ? { ok: true, value: dispatched } : state === 'paid' && mode === 'subscription' ? refused : blocked),
+          { 'checkout.read': answering(state => ({ ok: true, value: { orderRef: original, status: state === 'paid' ? 'paid' : 'pending_payment',
+            ...(state === 'paid' && mode === 'subscription' ? { activationPending: true } : {}) } })) });
+        const kinds = shownKinds(flow);
+        flow.begin();
+        await settle();
+        for (let reading = 0; reading < 8; reading++) await tick();
+        assert.equal(flow.getSnapshot().payment.kind, paidKind);
+        assert.deepEqual([...kinds].filter(kind => !['loading', 'attempt', paidKind].includes(kind)), []);
+      });
+    }
+  });
+});
+
 test('an unresolved order simulation waits for authority and reads once more', async t => {
   const { flow, ops, timers } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, replies: {
     'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],

@@ -3,6 +3,7 @@ import { act, createBrowserIdentifier, isOperationValue, uncertainAction, type O
 import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions, StoreAdminActionDescriptor } from './admin-extensions.ts';
 import { refundFacts } from '../../shared/account-client.ts';
+import { RefundForm } from './RefundForm.ts';
 import { stockCountAdvice } from '../forms.ts';
 import { SupportRequests } from './SupportRequests.ts';
 import { adminTarget, callAdminOp, isAbortedResult } from './api.ts';
@@ -22,6 +23,7 @@ export function ReturnsView({ locale, onUnauthorized, canDecideStock, canRefund 
     opened: pl ? 'Otwarty' : 'Opened',
     damaged: pl ? 'Uszkodzony' : 'Damaged',
   };
+  const [refunding, setRefunding] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const mountedRef = useRef(true);
@@ -157,7 +159,6 @@ export function ReturnsView({ locale, onUnauthorized, canDecideStock, canRefund 
     h('button', { type: 'button', disabled: busy, onClick: () => { setMsg(null); void load(queue.page); } },
       pl ? 'Odśwież' : 'Refresh'),
     failure && h('p', { role: 'alert' }, pl ? 'Nie udało się sprawdzić zwrotu. ' : 'Could not verify return. ', failure),
-    !canRefund ? h('p', null, (locale as string) === 'pl' ? 'Nie skonfigurowano zwrotów pieniędzy.' : 'Refund settlement is not connected.') : null,
     msg ? h('p', { role: 'status' }, msg) : null,
     h('ul', null,
       queue.returns.map(r => h('li', { key: r.returnRequestId, 'data-return-id': r.returnRequestId },
@@ -210,7 +211,10 @@ export function ReturnsView({ locale, onUnauthorized, canDecideStock, canRefund 
               h('option', { value: 'damaged' }, conditionLabels.damaged))),
           h('button', { type: 'submit', disabled: busy }, pl ? 'Potwierdź odbiór wszystkich pozycji' : 'Confirm receipt of all listed items')) : null,
         canRefund && r.status === 'approved' && r.receivedAt && r.review?.decision === 'request_remaining'
-          ? h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnIssueRefund', r) }, pl ? 'Zleć zwrot salda zamówienia' : 'Request remaining order refund') : null,
+          ? h('button', { type: 'button', disabled: busy, onClick: () => void transition('operator.returnIssueRefund', r) }, pl ? 'Zleć zwrot salda zamówienia' : 'Request remaining order refund')
+          : r.status === 'approved' && r.receivedAt ? refunding === r.returnRequestId
+            ? h(RefundForm, { orderId: r.orderId, returnId: r.returnRequestId, locale, disabled: busy, onDone: () => load(queue.page), onUnauthorized })
+            : h('button', { type: 'button', disabled: busy, onClick: () => setRefunding(r.returnRequestId) }, pl ? 'Zwróć pieniądze' : 'Refund') : null,
       )),
     ),
     queue.page > 1 || queue.totalCount > queue.pageSize ? h('nav', { className: 'section-nav', 'aria-label': pl ? 'Strony zwrotów' : 'Return pages' },
@@ -596,10 +600,10 @@ export function DiagnosticsAndActionsView({
         ? 'Poproś administratora tożsamości o zaproszenie pracownika lub odebranie dostępu. Integrator sklepu może podłączyć panel Personel.'
         : 'Ask the identity administrator to invite staff or revoke access. The store integrator can connect Staff.') : null,
       h('p', null, pl ? 'Ponawianie płatności za odnowienie' : 'Renewal retry', ' · ', permission(capabilities.dunningRetry),
-        pl ? ' / Rozliczanie zwrotów' : ' / Refund settlement', ' · ', permission(capabilities.returnIssueRefund)),
-      !capabilities.dunningRetry || !capabilities.returnIssueRefund ? h('p', null, pl
-        ? 'Poproś integratora sklepu o podłączenie brakujących funkcji płatności.'
-        : 'Ask the store integrator to connect missing payment actions.') : null,
+        pl ? ' / Zwroty w trybie live' : ' / Live return refunds', ' · ', permission(capabilities.returnIssueRefund)),
+      !capabilities.dunningRetry ? h('p', null, pl
+        ? 'Poproś integratora sklepu o podłączenie ponawiania odnowień.'
+        : 'Ask the store integrator to connect renewal retry.') : null,
       h('p', null, pl
         ? 'Po zmianach odśwież stronę i otwórz Diagnostykę. Dostępność akcji sprawdź w konkretnej sprawie.'
         : 'After changes, reload and reopen Diagnostics. Check each case for eligible actions.')) : null,

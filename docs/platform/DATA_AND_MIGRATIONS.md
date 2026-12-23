@@ -2800,8 +2800,15 @@ through the payment owner before trying a new price. Never change account
 qualification to work around an unresolved payment.
 
 [Returned value](../../db/platform/migrations/20261219231822_refund_price_guard.sql)
-has a separate proof for an existing single-item gross test capture with
-frozen V2 positions. Trace each refund from its request through the signed
+has a separate proof for a gross test capture. The
+[operator refund migration](../../db/platform/migrations/20261219231826_operator_order_refunds.sql)
+extends it to several items, to orders without frozen V2 positions and to
+providers that report a running refund total. A running total qualifies only
+when it matches the reference of a refund that the store requested itself.
+The same migration keeps each simulator refund in `payment_simulator_refunds`.
+A refunded simulator order qualifies when these rows add up to its total and
+name its original positions. An order marked as refunded by hand never does.
+Trace each refund from its request through the signed
 event and transition to its item or shipping position and the remaining
 balance. A signed `full-reversal` qualifies only when its reason is `refund`
 and one settled request covers the entire original charge, including delivery.

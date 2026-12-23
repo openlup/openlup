@@ -690,3 +690,34 @@ test('createCardPaymentIntentClient pins card-only payment_method_types and auto
   assert.equal(new CardRejection('card_declined').type, 'StripeCardError');
   assert.equal(new CardRejection('payment_intent_unexpected_state').type, undefined);
 });
+
+test('a store refund is sent once with its request key and only a definite refusal releases it', async () => {
+  const writes: string[] = [];
+  let answer: [object, number?] = [{}];
+  const refund = { id: 're_test', status: 'succeeded', amount: 1000, currency: 'usd', metadata: { openlup_refund_request: 'request-1' } };
+  const client = createCardPaymentIntentClient(await open(async (...request) => {
+    if (!request[2].startsWith('/v1/refunds')) return health(...request);
+    if (request[3] !== 'POST') return reply({ object: 'list', data: [refund], has_more: true });
+    writes.push(String(request[5]));
+    return reply(...answer);
+  }));
+  const adapter = createStripePaymentAdapter({ client, mode: 'test', supportedCurrencies: ['USD'], webhookSigningSecrets: ['fixture'] });
+  assert.equal(adapter.capabilities.refundCreate, 'supported');
+  const send = (providerIdempotencyKey: string) => adapter.createRefund!({ providerPaymentRef: 'pi_test', providerIdempotencyKey,
+    money: { amountMinor: 1000, currency: 'USD' } });
+  answer = [refund];
+  assert.deepEqual(await send('request-1'), { kind: 'accepted', status: 'succeeded', providerRefundRef: 're_test',
+    money: { amountMinor: 1000, currency: 'USD' } });
+  assert.match(writes[0]!, /payment_intent=pi_test/u);
+  answer = [{ error: { type: 'invalid_request_error', code: 'charge_already_refunded', message: sentinel } }, 400];
+  assert.deepEqual(await send('request-2'), { kind: 'refused', refusal: { code: 'hard_do_not_retry', hints: [] } });
+  answer = [{ error: { type: 'api_error', code: 'charge_already_refunded', message: sentinel } }, 503];
+  await assert.rejects(send('request-3'), ProviderUnavailable);
+  assert.equal(writes.length, 3);
+  const find = (providerIdempotencyKey: string) => adapter.findRefund!({ providerPaymentRef: 'pi_test', providerIdempotencyKey });
+  assert.deepEqual(await find('request-1'), { kind: 'found', providerRefundRef: 're_test', status: 'succeeded',
+    money: { amountMinor: 1000, currency: 'USD' } });
+  // The provider has older refunds that this page does not show.
+  assert.deepEqual(await find('request-3'), { kind: 'unknown' });
+  assert.equal(writes.length, 3);
+});
