@@ -3238,6 +3238,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/fixtures/changed-store.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/fixtures/changed-store/market.config.ts.txt",
       "class": "public-output"
     },
@@ -5279,6 +5283,10 @@
     },
     {
       "path": "packages/platform/src/_internal/pgLoader.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/_internal/providerSettings.ts",
       "class": "public-output"
     },
     {
@@ -9378,6 +9386,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/payments/checkoutMethodFamily.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/payments/checkoutRecoveryPaymentResolver.ts",
       "class": "public-output"
     },
@@ -9447,6 +9459,10 @@
     },
     {
       "path": "packages/platform/src/payments/nativeInstant.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/payments/paymentAttemptMetadata.ts",
       "class": "public-output"
     },
     {
@@ -12119,6 +12135,10 @@
     },
     {
       "path": "packages/platform/test/communications/resend/protocol.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/communications/resend/testSender.test.ts",
       "class": "public-output"
     },
     {
@@ -15695,6 +15715,10 @@
     },
     {
       "path": "scripts/packages/fixtures/starter-settings.main.json",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/fresh-store-proof.ts",
       "class": "public-output"
     },
     {

@@ -41,6 +41,7 @@
     "packages/platform/test/lifecycle/jobsCli.test.ts",
     "packages/platform/test/lifecycle/recipeCli.test.ts",
     "packages/platform/test/lifecycle/recipeSeams.test.ts",
+    "packages/platform/test/lifecycle/storeBrief.test.ts",
     "packages/platform/test/lifecycle/storefrontGuardrails.test.ts",
     "packages/platform/test/marketing/validation.test.ts",
     "packages/platform/test/migrations/packagedCatalog.test.ts",

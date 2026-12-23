@@ -31,6 +31,7 @@ let rail: ReturnType<typeof createPostgresProviderPaymentRail>, renewal: ReturnT
 let binding: ReturnType<typeof createNativeSubscriptionBinding>;
 const codec = createNativeRenewalCodec();
 const requests: Record<string, unknown>[] = [];
+const dispatchedAttempts: { intent: string; attemptId: string | undefined }[] = [];
 let pauseNextDispatch: (() => Promise<void>) | undefined;
 const transaction = async <T>(work: (db: SubscriptionQueryExecutor) => Promise<T>) => {
   const db = await env.runtime.connect();
@@ -59,7 +60,7 @@ beforeAll(async () => {
   await createPostgresDestinationPort(env.runtime).registerOrder({ idempotencyKey: `destination:${orderId}`, orderId,
     address: { recipientName: "Synthetic recipient", line1: "Synthetic street 1", city: "Example", postalCode: "00000", country: "ZZ" }, now: AT });
   await call(env.runtime, "subscription_declare_provisional_activation", [`declare:${orderId}`, orderId, 28, AT]);
-  const adapter = createStripePaymentAdapter({ client: {
+  const reference = createStripePaymentAdapter({ client: {
     ownAccountRef,
     async createPaymentIntent(input, options) {
       requests.push({ ...input, key: options.idempotencyKey });
@@ -75,6 +76,10 @@ beforeAll(async () => {
     retrievePaymentIntent: () => fake.invoke("read"), createSetupIntent: () => fake.invoke("setup"),
     ensureCustomer: () => fake.invoke("customer"),
   }, mode: "test", supportedCurrencies: ["XXX"], webhookSigningSecrets: [secret], clock: () => Math.floor(Date.parse(time) / 1000) });
+  const adapter = { ...reference, attemptPort: { ...reference.attemptPort, execute(input: Parameters<typeof reference.attemptPort.execute>[0]) {
+    dispatchedAttempts.push({ intent: input.intentRef, attemptId: input.attemptId });
+    return reference.attemptPort.execute(input);
+  } } };
   rail = createPostgresProviderPaymentRail({ executor: env.runtime, adapter, mode: "test", truth,
     composeWebhook: (event, control) => renewal ? renewal.composeWebhook(event, control) : control,
     resolveSavedMethodOwner: async () => ({ clientId }), resolveMethodOwner: async () => ({ clientId, subscriptionId }) });
@@ -259,6 +264,11 @@ it("prepares a purchase before dispatch and preserves order, client, customer an
   expect(requests[0]).toMatchObject({ customer: "cus_primary", setupFutureUsage: "off_session", key: executionRequest().providerIdempotencyKey,
     metadata: { orderRef: orderId, clientId, paymentIntentId: intentId, mode: "subscription_cycle" } });
   const a = await rail.readAttempt(intentId);
+  // The adapter reports no next action beside a fresh client secret.
+  expect(result.execution.persistence?.nextActionKind).toBeNull();
+  expect((await env.owner.query("SELECT next_action_kind FROM public.payment_provider_attempts WHERE settlement_intent_id=$1", [intentId])).rows)
+    .toEqual([{ next_action_kind: "sca_required" }]);
+  expect(a?.responsePayload).not.toHaveProperty("nextActionKindReplaced");
   expect(a).toMatchObject({ requestPayload: { orderRef: orderId, clientId, customerRef: "cus_primary", saveForFutureUse: true } });
   expect(JSON.stringify(a)).not.toContain("transient_only");
   await expect(rail.execute(executionRequest())).rejects.toThrow("provider_attempt_in_flight");
@@ -405,6 +415,9 @@ it("recovers with the recorded replacement and retains committed accepted-event 
     WHERE o.subscription_id=$1 AND r.kind='prepare' ORDER BY r.attempt_sequence DESC LIMIT 1`, [subscriptionId])).rows[0].input;
   expect(requests.at(-1)).toMatchObject({ paymentMethod: "pm_replacement", key: dispatch.providerIdempotencyKey });
   const intent = (await env.owner.query("SELECT settlement_intent_id FROM public.subscription_retry_obligations WHERE subscription_id=$1", [subscriptionId])).rows[0].settlement_intent_id;
+  const retried = (await env.owner.query("SELECT id FROM public.payment_provider_attempts WHERE settlement_intent_id=$1 ORDER BY created_at,id", [intent])).rows;
+  expect(retried).toHaveLength(2);
+  expect(dispatchedAttempts.filter(item => item.intent === intent).map(item => item.attemptId).sort()).toEqual(retried.map(row => row.id).sort());
   const event = signed("payment_intent.succeeded", { ...remote, amount_received: 200,
     metadata: { paymentIntentId: intent, clientId, subscriptionId } });
   const interrupted = createPostgresProviderPaymentRail({ executor: env.runtime, adapter: rail.adapter, mode: rail.mode, truth,

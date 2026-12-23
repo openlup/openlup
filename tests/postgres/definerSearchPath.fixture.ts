@@ -152,7 +152,7 @@ export async function readLedger(client: Pool | PoolClient) {
 }
 
 export async function observe(owner: Pool | PoolClient, targets: readonly string[] = signatures, knownOids: readonly number[] = []) {
-  const functions = (await owner.query<{ owner: string; record: { oid: number; proconfig: string[]; prosecdef: boolean } }>(`
+  const functions = (await owner.query<{ owner: string; record: { oid: number; proacl: string[]; proconfig: string[]; prosecdef: boolean } }>(`
     SELECT r.rolname AS owner, pg_catalog.to_jsonb(p) AS record
     FROM ROWS FROM (pg_catalog.unnest($1::text[]), pg_catalog.unnest($2::oid[])) WITH ORDINALITY AS targets(signature, oid, ordinal)
     JOIN pg_catalog.pg_proc p ON p.oid = COALESCE(targets.oid, pg_catalog.to_regprocedure(targets.signature)::oid)

@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import {
   createPostgresPaymentProviderReconciliationPort, createPostgresPaymentWebhookControlPort,
   createPostgresProviderPaymentControlPort, createPostgresProviderPaymentRail,
-  createPostgresSandboxPaymentSimulator,
+  brandTransientSecret, createPostgresSandboxPaymentSimulator,
   runPaymentProviderReconciliationWorker, verifyPaymentAttemptNow,
 } from "@openlup/platform/payments";
 import type { PaymentAdapter, VerifiedPaymentEvidence } from "@openlup/platform/payments/contracts";
@@ -303,6 +303,61 @@ it("keeps missing selectors, absent orders, unpaid attempts and recorded-only de
     status: 200, data: { skipped: "result_manual_review" },
   });
   expect(await read(env.owner, review.order)).toMatchObject(hold("pending"));
+});
+
+it("lets only the exact payment id settle an event that carries the adapter's own text reference", async () => {
+  const f = await prepare(), other = await prepare();
+  const text = `checkout:${f.order}:attempt`;
+  const event = (change: object, suffix: string) => ({ ...signed(f), attemptRef: text,
+    providerEventId: `evt_${suffix}_${f.attempt}`, fingerprint: createHash("sha256").update(`${suffix}:${f.attempt}`).digest("hex"), ...change });
+  const settled = async (subject: Subject) => (await env.owner.query(`SELECT o.status AS order_status, i.status AS intent_status,
+    (SELECT count(*)::int FROM public.payment_truth_events t WHERE t.settlement_intent_id=i.id AND t.outcome='captured' AND t.state='settled') AS captures
+    FROM public.commerce_orders o JOIN public.commerce_settlement_intents i ON i.order_id=o.id WHERE o.id=$1`, [subject.order])).rows[0];
+  const open = { order_status: "pending_payment", intent_status: "created", captures: 0 };
+  expect(await settled(f)).toEqual(open);
+  await receive(env.runtime, f, event({ providerPaymentRef: "pi_unknown" }, "payment"));
+  // The right identifier does not stand in for the payment id.
+  await receive(env.runtime, f, event({ providerPaymentRef: "pi_unknown", attemptRef: f.attempt }, "identifier"));
+  await receive(env.runtime, f, event({ attemptRef: other.attempt }, "foreign"));
+  await receive(env.runtime, f, event({ intentRef: other.intent }, "intent"));
+  await receive(env.runtime, f, event({ money: { amountMinor: f.total + 1, currency } }, "amount"));
+  await receive(env.runtime, f, event({ money: { amountMinor: f.total, currency: "XTS" } }, "currency"));
+  expect(await settled(f)).toEqual(open);
+  expect(await settled(other)).toEqual(open);
+  const exact = event({}, "exact");
+  expect(await receive(env.runtime, f, exact)).toMatchObject({ status: 200, data: { replayed: false } });
+  expect(await receive(env.runtime, f, exact)).toMatchObject({ status: 200, data: { replayed: true } });
+  expect(await settled(f)).toEqual({ order_status: "paid", intent_status: "settled", captures: 1 });
+  expect(await settled(other)).toEqual(open);
+  expect((await env.owner.query(`SELECT payment_attempt_id, payload->'openlupEvidence'->>'attemptRef' AS reported
+    FROM public.payment_provider_attempt_evidence WHERE provider_event_id=$1`, [exact.providerEventId])).rows)
+    .toEqual([{ payment_attempt_id: f.attempt, reported: text }]);
+});
+
+it("keeps the buyer's handoff when an adapter reports a next action the database does not know", async () => {
+  const { order } = await draft(env.owner), remote = `session_${order}`;
+  const { id: intent } = await createPostgresProviderPaymentControlPort(env.runtime, options).createIntent({
+    idempotencyKey: `intent:${order}`, targetKind: "one_time_order", orderId: order, amountMinor: amount, currency,
+    channelKey: primaryProvider, metadata: {}, at: (await clock(env.owner)).occurred });
+  const base = rail(env.runtime, { provider: primaryProvider } as Subject, {} as VerifiedPaymentEvidence).adapter;
+  let attemptId: string | undefined;
+  const mounted = createPostgresProviderPaymentRail({ executor: env.runtime, mode: "test", truth: options,
+    resolveSavedMethodOwner: async () => null, resolveMethodOwner: async () => null,
+    adapter: { ...base, attemptPort: { validateInput() {}, async execute(input) {
+      attemptId = input.attemptId;
+      return { outcome: { kind: "attempt", status: "requires_action" }, dispatch: { kind: "dispatched", providerPaymentRef: remote },
+        handoff: { kind: "client-confirmed", payload: brandTransientSecret("transient-session") }, diagnostics: {},
+        persistence: { providerSessionId: remote, nextActionKind: "dropin_session", requestPayload: {}, responsePayload: { session: "open" } } };
+    } } } });
+  const { execution, attempt } = await mounted.execute({ attemptRef: `checkout:${order}:attempt`, intentRef: intent,
+    fingerprint: "a".repeat(64), providerIdempotencyKey: `provider:${order}`, money: { amountMinor: amount, currency },
+    mode: "test", purpose: "initial" });
+  expect(execution.handoff).toEqual({ kind: "client-confirmed", payload: "transient-session" });
+  expect(attempt.paymentAttemptId).toBe(attemptId);
+  expect((await env.owner.query(`SELECT id,status,next_action_kind,response_payload
+    FROM public.payment_provider_attempts WHERE settlement_intent_id=$1`, [intent])).rows).toEqual([{ id: attemptId,
+    status: "requires_action", next_action_kind: "sca_required",
+    response_payload: expect.objectContaining({ session: "open", nextActionKindReplaced: true }) }]);
 });
 
 it("does not expose a capture rolled back by its applying transaction", async () => {

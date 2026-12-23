@@ -403,6 +403,21 @@ job, retained for one day; private browser output is never uploaded. Each shard
 verifies all manifest hashes, the package inventory and the exact checkout commit
 before installing, then checks installed-package confinement. The zero-based
 `--groups` selections are `0`, `10`, `1`, `2,4`, `3,5`, `6`, `7,8` and `9`, covering every group once.
+
+The last proof in `install-packages` is
+[`fresh-store-proof.ts`](../../../scripts/packages/fresh-store-proof.ts). It shows that a
+fresh store survives a real change. From the packed candidates it creates a store and
+changes the brand, products, prices and market in owned files. It then adds two recipes
+from the public `openlup/recipes` repository. `openlup recipe verify` must accept both.
+The recipe with `.ts` imports must load in Node, and an owned file imports it. The recipe
+with `.js` imports must give the loading warning. The store's own test, type-check and
+build then run, and its host starts without a database and stops. No managed file may
+change. The step has an eight-minute limit.
+
+The workflow checks out the recipes at two exact commits. These are the only pins. To run
+the proof locally, set `OPENLUP_RECIPES_TS` and `OPENLUP_RECIPES_JS` to checkouts at those
+commits. A missing checkout is an error, not a skip.
+
 The separate `install-fixture` matrix extracts the starter from the same verified
 candidate set and runs without PostgreSQL across two parallel parts selected with
 `--fixture-part` (`managed` and `owned`; omitting `--fixture-part` runs `all`
