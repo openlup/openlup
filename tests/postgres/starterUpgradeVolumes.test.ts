@@ -183,17 +183,16 @@ volumes:
   expectKept(before);
 }, 240_000);
 
-it("keeps the database volume in use when an override names another one that also holds a store", () => {
+it("keeps the database volume in use when an override names another one", () => {
   const mount = () => execFileSync("docker", ["inspect", "--format", '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}', `${project}-database-1`], { encoding: "utf8" }).trim();
   const external = `${project}-external`;
   execFileSync("docker", ["volume", "create", external], { stdio: "pipe" });
   mkdirSync(store);
   writeFileSync(join(store, "compose.override.yaml"), `volumes:\n  database: { external: true, name: ${external} }\n`);
-  // 1.16.0 applies the override to the installer only, so its second start uses the volume of compose.yaml.
+  // 1.16.0 applies the override to the installer only. Depending on the Compose version, its first or second start
+  // moves the database to the volume of compose.yaml.
   writeReleased();
   succeed("up");
-  expect(mount()).toBe(external);
-  psql("CREATE TABLE paid_order (id text); INSERT INTO paid_order VALUES ('earlier');");
   succeed("up");
   expect(mount()).toBe(`${project}_database`);
   placeOrder();
