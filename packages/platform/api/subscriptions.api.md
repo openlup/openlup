@@ -1845,7 +1845,10 @@ export interface ProviderRenewalPaymentPorts {
             kind?: string;
         }>;
     };
-    controlFor(executor: SubscriptionQueryExecutor): ProviderRenewalPaymentPorts["control"];
+    /** With `ingestPaymentEvent`, a signed event can be stored on the caller's transaction. Without it, a late event keeps its unmatched result. */
+    controlFor(executor: SubscriptionQueryExecutor): ProviderRenewalPaymentPorts["control"] & {
+        ingestPaymentEvent?: ProviderRenewalWebhookIngest;
+    };
     readAttempt(intentId: string, attemptId?: string | null): Promise<ProviderRenewalAttempt | null>;
     execute(input: {
         attemptRef: string;
@@ -1892,10 +1895,6 @@ export interface ProviderRenewalPaymentPorts {
             };
         };
     }>;
-    /** Stores a signed event on the caller's transaction. Without it, a late event keeps its unmatched result. */
-    inTransaction?(executor: SubscriptionQueryExecutor): {
-        ingestPaymentEvent: ProviderRenewalWebhookIngest;
-    };
     adapter: {
         /** The store's own provider account. Without it, an event that names an account saves no lost reference. */
         accountScope?: {

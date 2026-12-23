@@ -8,8 +8,6 @@ export interface RenewalPaymentRow {
   /** A payment retry of this renewal exists. */
   retried: boolean;
   attempts: number;
-  /** The store holds the provider's signed success for this payment, applied or not, and it needs no review. */
-  successStored: boolean;
   intentId: string; intentStatus: string; amountMinor: number; currency: string;
   attemptId: string | null; provider: string | null; attemptStatus: string | null; attemptRef: string | null;
   providerKey: string | null; providerFingerprint: string | null;
@@ -37,7 +35,6 @@ export async function readRenewalPayment(db: SubscriptionQueryExecutor, intentId
   return { operationId: String(row.id), fingerprint: String(row.operation_fingerprint), state: String(row.state),
     operationRef: text(row.external_attempt_ref), running: row.running === true, retried: row.retried === true,
     attempts: Array.isArray(history.attempts) ? history.attempts.length : 0,
-    successStored: history.observedSuccess === true && read.captureReviewRequired !== true,
     intentId: String(row.intent_id), intentStatus: String(row.intent_status), amountMinor: Number(row.amount_minor), currency: String(row.currency_code),
     attemptId: text(attempt.id), provider: text(attempt.provider), attemptStatus: text(attempt.status), attemptRef: text(attempt.providerAttemptId),
     providerKey: text(request.providerIdempotencyKey), providerFingerprint: text(request.providerRequestFingerprint),
@@ -68,8 +65,8 @@ export async function saveRenewalReference(tx: SubscriptionQueryExecutor, row: R
   }
 }
 
-/** The database allows one attempt per provider payment. The failed transaction saved nothing. */
-export function referenceInUse(error: unknown): boolean {
+/** The payment belongs to another attempt, or a payment function refused the event. The failed transaction saved nothing. */
+export function referenceRefused(error: unknown): boolean {
   const { code, constraint } = record(error);
-  return code === "23505" && constraint === "payment_provider_attempts_provider_attempt_key";
+  return code === "22023" || (code === "23505" && constraint === "payment_provider_attempts_provider_attempt_key");
 }

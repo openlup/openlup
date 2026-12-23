@@ -1168,26 +1168,24 @@ describe("reviewed native execution boundaries", () => {
       expect(await createPostgresRetryStore(env.runtime).read(f.operation)).toMatchObject({ retryAttempt: 1, state: "waiting", caseId: expect.any(String) });
       expect((await env.owner.query("SELECT count(*)::int n FROM public.subscription_dunning_cases WHERE subscription_id=$1", [f.subscription])).rows[0].n).toBe(1);
     });
-    it("makes an earlier refusal wait while a success is stored and not applied yet, and then changes nothing", async () => {
+    it("applies the success with its reference, so a refusal right after it changes nothing", async () => {
       await leaseEnds();
-      const refused = refusal(), bound = selected, answers: unknown[] = [];
+      const refused = refusal(), bound = selected, between: unknown[] = [];
       selected = { ...bound, composeWebhook: ((delivery: never, control: never) => {
         const composed = bound.composeWebhook(delivery, control);
         return { ...composed, async applyPaymentResult(request: Parameters<typeof composed.applyPaymentResult>[0]) {
-          if (request.resultStatus === "succeeded" && !answers.length) answers.push((await local.ingress.receive(refused)).status);
+          if (request.resultStatus === "succeeded" && !between.length) {
+            const stored = await state();
+            between.push({ intent: stored[0].status, operation: stored[1].state }, (await local.ingress.receive(refused)).status);
+          }
           return composed.applyPaymentResult(request);
         } };
       }) as unknown as typeof bound.composeWebhook };
-      const log = vi.spyOn(console, "error").mockImplementation(() => {});
-      const paid = await local.ingress.receive(event), logged = log.mock.calls.flat().join(" ");
-      log.mockRestore();
+      expect(await local.ingress.receive(event)).toMatchObject({ status: 200 });
+      expect(between).toEqual([{ intent: "settled", operation: "succeeded" }, 200]);
       const settled = await state();
-      expect({ answers, paid: paid.status, intent: settled[0].status, operation: settled[1].state, retries: settled[4] })
-        .toEqual({ answers: [503], paid: 200, intent: "settled", operation: "succeeded", retries: null });
-      expect(logged).toContain("subscription_renewal_success_pending");
-      expect(await local.ingress.receive(refused)).toMatchObject({ status: 200 });
-      const later = await state(); expect({ intent: later[0], operation: later[1], attempts: later[2], retries: later[4] })
-        .toEqual({ intent: settled[0], operation: settled[1], attempts: settled[2], retries: null });
+      expect({ intent: settled[0].status, operation: settled[1].state, attempt: settled[2][0].status, retries: settled[4] })
+        .toEqual({ intent: "settled", operation: "succeeded", attempt: "succeeded", retries: null });
     });
     it("recovers the open retry once when the success comes after the refusal", async () => {
       await leaseEnds();
@@ -1196,13 +1194,6 @@ describe("reviewed native execution boundaries", () => {
       expect((await state())[0]).toMatchObject({ status: "settled" });
       expect(await createPostgresRetryStore(env.runtime).read(f.operation)).toMatchObject({ state: "recovered", retryAttempt: 1 });
       expect((await env.owner.query("SELECT count(*)::int n FROM public.payment_truth_events WHERE settlement_intent_id=$1 AND outcome='captured'", [prepared.settlementIntentId])).rows[0].n).toBe(1);
-    });
-    it("calls the transaction port on its own rail", async () => {
-      await leaseEnds();
-      class Own { bound = local.inTransaction!; inTransaction(tx: Parameters<NonNullable<typeof local.inTransaction>>[0]) { return this.bound(tx); } }
-      selected = compose(Object.assign(new Own(), { ...local, inTransaction: Own.prototype.inTransaction }) as unknown as typeof local);
-      expect(await local.ingress.receive(event)).toMatchObject({ status: 200 });
-      expect((await state())[0]).toMatchObject({ status: "settled" });
     });
     it.each([true, false])("keeps an earlier unlinked event without effect (asking run ended: %s)", async ended => {
       await (ended ? leaseEnds : leaseLives)();
@@ -1222,6 +1213,10 @@ describe("reviewed native execution boundaries", () => {
       const card = { amount: 200, amount_received: 200, currency: "xxx", payment_method_types: ["card"], metadata: { paymentIntentId: prepared.settlementIntentId } };
       const foreign = await local.ingress.receive(signed("payment_intent.succeeded", { ...card, id: `pi_foreign_${f.operation}` }, undefined, undefined, "acct_foreign_fixture"));
       expect(foreign.status).toBe(503); expect(await references()).toEqual(none);
+      const unnamed = { provider: rail.provider, providerEventId: `evt_unnamed_${f.operation}`, eventType: "payment.succeeded" as const, providerPaymentId: `pi_unnamed_${f.operation}`,
+        paymentIntentId: prepared.settlementIntentId, amountMinor: 200, currency: "XXX", occurredAt: time, rawPayload: { livemode: false, cardOnly: true } };
+      await expect(selected.composeWebhook(unnamed, createPostgresPaymentWebhookControlPort(env.runtime, truth)).ingestPaymentEvent!(unnamed)).rejects.toThrow("payment_provider_scope_mismatch");
+      expect(await references()).toEqual(none);
       const right = await local.ingress.receive(signed("payment_intent.succeeded", { ...card, id: `pi_early_${f.operation}` }));
       expect({ status: right.status, references: await references(), settled: (await state())[0].status })
         .toEqual({ status: 200, references: { operation: `pi_early_${f.operation}`, attempts: [`pi_early_${f.operation}`] }, settled: "settled" });
@@ -1243,8 +1238,8 @@ describe("reviewed native execution boundaries", () => {
     });
     it("keeps the earlier behaviour in a host whose rail has no transaction port", async () => {
       await leaseEnds();
-      const { inTransaction: _absent, ...plain } = local, before = await state();
-      selected = compose(plain as typeof local);
+      const before = await state();
+      selected = compose({ ...local, controlFor: executor => ({ ...local.controlFor(executor), ingestPaymentEvent: undefined }) });
       expect(await local.ingress.receive(event)).toMatchObject({ status: 200, data: { skipped: "result_attempt_mismatch" } });
       expect(await state()).toEqual(before);
     });
@@ -1303,19 +1298,22 @@ it.each(["succeeded", "failed"] as const)("closes a bank renewal without a saved
     withTransaction: transaction, paymentRail, codec: fixtureCodec, truth, now: () => AT,
     settlement: db => createPostgresRenewalSettlementPort(db, fixtureCodec, transaction), search: async () => [] });
 
-  // An event without an amount proves too little and saves nothing.
-  const deliver = async (id: string, currency: string | null) => {
-    const event = { provider: paymentRail.provider, providerEventId: id, eventType: `payment.${outcome}` as const, providerPaymentId: `TR-${remoteRef}`,
-      paymentIntentId: settlementIntentId, amountMinor: currency ? 200 : null, currency, occurredAt: AT, rawPayload: {},
-      ...(currency && outcome === "succeeded" ? { capturedAmountBasis: "provider_capture_v1" as const } : {}) };
-    const control = binding.composeWebhook(event, { ...paymentRail.control, ingestPaymentEvent: paymentRail.inTransaction!(env.runtime).ingestPaymentEvent });
+  // An event without an amount, a time or (for a success) the captured amount proves too little and saves nothing.
+  const deliver = async (id: string, currency: string | null, evidence: { reference?: string; captured?: false; rawPayload?: Record<string, unknown> } = {}) => {
+    const event = { provider: paymentRail.provider, providerEventId: id, eventType: `payment.${outcome}` as const, providerPaymentId: evidence.reference ?? `TR-${remoteRef}`,
+      paymentIntentId: settlementIntentId, amountMinor: currency ? 200 : null, currency, occurredAt: AT, rawPayload: evidence.rawPayload ?? {},
+      ...(currency && evidence.captured !== false && outcome === "succeeded" ? { capturedAmountBasis: "provider_capture_v1" as const } : {}) };
+    const control = binding.composeWebhook(event, { ...paymentRail.control, ingestPaymentEvent: paymentRail.controlFor(env.runtime).ingestPaymentEvent! });
     const ingested = await control.ingestPaymentEvent(event);
     if (ingested.paymentAttemptId) await control.applyPaymentResult({ idempotencyKey: `apply:${id}`, paymentIntentId: settlementIntentId,
       paymentEventId: ingested.paymentEventId, resultStatus: outcome, occurredAt: AT, failureReason: outcome === "failed" ? "provider_declined" : null });
     return (await env.owner.query(`SELECT i.status AS intent, op.state, op.external_attempt_ref AS reference FROM public.commerce_settlement_intents i
       JOIN public.subscription_renewal_operations op ON op.id=i.renewal_operation_id WHERE i.id=$1`, [settlementIntentId])).rows[0];
   };
-  expect(await deliver(`TR-none-${remoteRef}`, null)).toEqual({ intent: "created", state: "attempt_prepared", reference: null });
+  const waiting = { intent: "created", state: "attempt_prepared", reference: null };
+  expect(await deliver(`TR-none-${remoteRef}`, null)).toEqual(waiting);
+  expect(await deliver(`TR-untimed-${remoteRef}`, "XXX", { reference: `TR-other-${remoteRef}`, rawPayload: { openlupEvidence: { providerOccurredAt: null } } })).toEqual(waiting);
+  if (outcome === "succeeded") expect(await deliver(`TR-uncaptured-${remoteRef}`, "XXX", { reference: `TR-other-${remoteRef}`, captured: false })).toEqual(waiting);
   expect(await deliver(`TR-paid-${remoteRef}`, "XXX")).toEqual({ intent: outcome === "failed" ? "failed" : "settled",
     state: outcome === "failed" ? "refused" : "succeeded", reference: `TR-${remoteRef}` });
 });

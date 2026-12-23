@@ -20,10 +20,10 @@ export interface PostgresProviderAttemptSnapshot {
 export interface PostgresProviderPaymentRail {
   provider: string; mode: "live" | "test"; adapter: PaymentAdapter;
   control: ReturnType<typeof createPostgresProviderPaymentControlPort>;
-  controlFor(executor: PaymentProviderExecutor): ReturnType<typeof createPostgresProviderPaymentControlPort>;
+  /** `ingestPaymentEvent` stores a signed event on the caller's transaction. It never calls the provider. */
+  controlFor(executor: PaymentProviderExecutor): ReturnType<typeof createPostgresProviderPaymentControlPort>
+    & Partial<Pick<ReturnType<typeof createPostgresPaymentWebhookControlPort>, "ingestPaymentEvent">>;
   reconciliation: ReturnType<typeof createPostgresPaymentProviderReconciliationPort>;
-  /** Stores a signed event on the caller's transaction. It never calls the provider. */
-  inTransaction?(executor: PaymentProviderExecutor): Pick<ReturnType<typeof createPostgresPaymentWebhookControlPort>, "ingestPaymentEvent">;
   readAttempt(intentId: string, attemptId?: string | null): Promise<PostgresProviderAttemptSnapshot | null>;
   execute(request: Parameters<PaymentAttemptPort["validateInput"]>[0]): Promise<{ execution: PaymentExecutionEnvelope; attempt: PreparedAttemptPersistenceResult }>;
   ingress: PaymentIngressPort;
@@ -67,8 +67,8 @@ export function createPostgresProviderPaymentRail(input: {
   const reconciliation = createPostgresPaymentProviderReconciliationPort(input.executor, input.truth);
   return {
     provider, mode: input.mode, adapter: input.adapter, control, reconciliation,
-    controlFor: executor => createPostgresProviderPaymentControlPort(executor, input.truth),
-    inTransaction: executor => createPostgresPaymentWebhookControlPort(executor, input.truth),
+    controlFor: executor => ({ ...createPostgresProviderPaymentControlPort(executor, input.truth),
+      ingestPaymentEvent: createPostgresPaymentWebhookControlPort(executor, input.truth).ingestPaymentEvent }),
     async readAttempt(intentId: string, attemptId: string | null = null) {
       const value = (await input.executor.query("SELECT public.payment_provider_attempt_read($1::uuid,$2::uuid) AS response", [intentId, attemptId])).rows[0]?.response;
       if (value == null) return null;

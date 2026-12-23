@@ -171,20 +171,20 @@ provider's reference. The renewal binding then takes the reference from the firs
 signed success or failure that names the local intent, if the intent has exactly one
 attempt without a reference and the provider, account, amount and currency match. The
 account is the one that the purchase fixed, else `accountScope` of your adapter. An event
-that names no account is signed for your endpoint and counts as your own. An event that
+that names no account is signed for your endpoint and counts as your own, unless the
+purchase fixed an account: then the event must name it. An event that
 names an account saves nothing when the store does not know its own, so declare
 `accountScope` and pass it on in the binding's `paymentRail.adapter`. The binding saves
-the reference and ingests the event in one transaction, so an event that the
-database refuses leaves nothing. An event that was recorded with a null link stays
+the reference, ingests the event and applies a success in one transaction, so an event
+that the database refuses, or a success that it cannot apply, leaves no reference. An event that was recorded with a null link stays
 without effect when it arrives again. A failure that arrives while the renewal run
 still holds its lease gets 503, because the run knows the reason of the refusal;
-the provider must send it again. A failure also gets 503 while the signed success of
-the same payment is stored and not applied yet, so a late refusal never ends a paid
-renewal.
+the provider must send it again.
 
-This needs `inTransaction` on the payment rail, which `createPostgresProviderPaymentRail`
-supplies. A rail that you write without it keeps the earlier behaviour: a late event
-without a saved reference gets 200 and has no effect, and the renewal waits.
+This needs `ingestPaymentEvent` on the control that the rail's `controlFor(executor)`
+returns. `createPostgresProviderPaymentRail` supplies it. A rail that you write without
+it keeps the earlier behaviour: a late event without a saved reference gets 200 and has
+no effect, and the renewal waits.
 
 Pass ingestion through the composed control before applying
 its result, so the renewal binding consumes the native ingestion receipt on each

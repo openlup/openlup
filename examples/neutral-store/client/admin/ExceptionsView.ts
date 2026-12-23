@@ -109,8 +109,8 @@ function assignmentControls(row: Page['items'][number], staff: Page['staff'], pl
 const followUp = {
   payment: ['Reconcile the original attempt before retrying.', 'Uzgodnij wynik pierwotnej próby przed ponowieniem.'],
   net_review: ['Review the tax and payment evidence with finance.', 'Zweryfikuj podatek i płatność z działem finansowym.'],
-  renewal_unconfirmed: ['The payment may already have been taken. The store does not charge again by itself. Look for this payment at the payment provider before you do anything else. The case closes by itself when the provider sends its message about the payment. If no message comes, the case stays open. Nobody can close it from this panel yet.',
-    'Płatność mogła już zostać pobrana. Sklep sam nie pobierze jej ponownie. Zanim zrobisz cokolwiek innego, sprawdź tę płatność u dostawcy płatności. Sprawa zamknie się sama, gdy dostawca przyśle wiadomość o płatności. Jeśli wiadomość nie przyjdzie, sprawa pozostanie otwarta. Na razie nikt nie może jej zamknąć z tego panelu.'],
+  renewal_unconfirmed: ['The payment may already have been taken. The store does not charge again by itself. Look for this payment at the payment provider before you do anything else. The case normally closes when the provider sends its message about the payment. If it does not close, it stays open. Nobody can close it from this panel yet.',
+    'Płatność mogła już zostać pobrana. Sklep sam nie pobierze jej ponownie. Zanim zrobisz cokolwiek innego, sprawdź tę płatność u dostawcy płatności. Sprawa zwykle zamyka się, gdy dostawca przyśle wiadomość o płatności. Jeśli się nie zamknie, pozostanie otwarta. Na razie nikt nie może jej zamknąć z tego panelu.'],
   activation: ['Already paid. Check activation, renewal terms and any group refund.', 'Opłacono. Sprawdź aktywację, warunki odnowienia i ewentualny zwrot dla grupy.'],
   delivery: ['Check the latest parcel and its delivery evidence.', 'Sprawdź ostatnią przesyłkę i potwierdzenie dostawy.'],
   stock: ['Verify stock and the next cycle before promising dispatch.', 'Sprawdź stan i kolejny cykl przed obietnicą wysyłki.'],

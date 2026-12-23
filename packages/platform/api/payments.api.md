@@ -1208,10 +1208,9 @@ export interface PostgresProviderPaymentRail {
     mode: "live" | "test";
     adapter: PaymentAdapter;
     control: ReturnType<typeof createPostgresProviderPaymentControlPort>;
-    controlFor(executor: PaymentProviderExecutor): ReturnType<typeof createPostgresProviderPaymentControlPort>;
+    /** `ingestPaymentEvent` stores a signed event on the caller's transaction. It never calls the provider. */
+    controlFor(executor: PaymentProviderExecutor): ReturnType<typeof createPostgresProviderPaymentControlPort> & Partial<Pick<ReturnType<typeof createPostgresPaymentWebhookControlPort>, "ingestPaymentEvent">>;
     reconciliation: ReturnType<typeof createPostgresPaymentProviderReconciliationPort>;
-    /** Stores a signed event on the caller's transaction. It never calls the provider. */
-    inTransaction?(executor: PaymentProviderExecutor): Pick<ReturnType<typeof createPostgresPaymentWebhookControlPort>, "ingestPaymentEvent">;
     readAttempt(intentId: string, attemptId?: string | null): Promise<PostgresProviderAttemptSnapshot | null>;
     execute(request: Parameters<PaymentAttemptPort["validateInput"]>[0]): Promise<{
         execution: PaymentExecutionEnvelope;

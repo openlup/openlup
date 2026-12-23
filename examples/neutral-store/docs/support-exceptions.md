@@ -154,7 +154,6 @@ effect, also when the provider sends it again.
 A search at the provider is not part of the starter. The renewal binding accepts
 one. A reference that it finds does not finish the renewal by itself, so the case
 stays on this list until the provider's next event.
-If you add a search, watch such renewals with `./lifecycle renewal --diagnostics`.
 
 ### A paid order has no tracking
 
