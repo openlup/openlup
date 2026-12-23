@@ -20,6 +20,8 @@ export interface FieldSpec {
   label: CopyKey | { label: string };
   type?: 'text' | 'password' | 'email' | 'tel' | 'number' | 'date' | 'textarea' | 'checkbox' | 'select';
   value?: string;
+  /** A fictional value that only the preview without a database fills in. A buyer of a store starts with an empty field. */
+  demo?: string;
   required?: boolean;
   min?: number;
   max?: number;
@@ -90,18 +92,19 @@ export function field(context: PageContext, spec: FieldSpec): {
   control: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
 } {
   const id = `field-${++fieldCounter}`;
+  const value = spec.value ?? (document.querySelector('[data-openlup-fixture-banner]') ? spec.demo : undefined) ?? '';
   const attrs = {
     id, name: spec.name, required: spec.required ?? true,
     maxlength: spec.maxLength ?? 200, autocomplete: spec.autocomplete ?? 'off',
   };
   let control: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
   if (spec.type === 'textarea') {
-    control = el('textarea', { ...attrs, rows: 5, maxlength: spec.maxLength ?? 2000 }, spec.value ?? '');
+    control = el('textarea', { ...attrs, rows: 5, maxlength: spec.maxLength ?? 2000 }, value);
   } else if (spec.type === 'select') {
     control = el('select', attrs, ...(spec.options ?? []).map(option =>
       el('option', { value: option.value, selected: spec.value === option.value }, option.text)));
   } else {
-    control = el('input', { ...attrs, type: spec.type ?? 'text', value: spec.value ?? '',
+    control = el('input', { ...attrs, type: spec.type ?? 'text', value,
       pattern: spec.pattern, min: spec.min, max: spec.max, step: spec.type === 'number' ? 1 : undefined });
   }
   if (spec.onEdit) control.addEventListener('input', () => spec.onEdit!(control.value.trim()));

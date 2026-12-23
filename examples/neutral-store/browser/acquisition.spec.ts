@@ -41,6 +41,7 @@ import { sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
 import { checkoutStateCopy } from '../shared/limits.ts';
 import { publicationWire } from '../shared/operator-catalogue-operation-schemas.ts';
 import { isOperationValue, type TypedOperation } from '../shared/operation-types.ts';
+import { fillBuyer } from './buyer.ts';
 
 test('a discounted first-subscription purchase settled through the sandbox', async ({ page }) => {
   await page.goto(routes.builder[market.defaultLocale]);
@@ -48,6 +49,7 @@ test('a discounted first-subscription purchase settled through the sandbox', asy
   await page.getByLabel(copy[market.defaultLocale].purchaseMode, { exact: true }).selectOption('subscription');
   await page.getByRole('button', { name: copy[market.defaultLocale].addBox, exact: true }).click();
   await page.getByRole('button', { name: copy[market.defaultLocale].checkout, exact: true }).click();
+  await fillBuyer(page);
   await page.getByLabel(copy[market.defaultLocale].email, { exact: true }).fill(`acquisition-${crypto.randomUUID()}@example.test`);
   await page.getByLabel(copy[market.defaultLocale].email, { exact: true }).blur();
   await expect(page.locator('main')).toContainText(`${quoteCopy[market.defaultLocale].second}:`);
@@ -2786,6 +2788,7 @@ for (const locale of market.locales) {
     await page.getByRole('button', { name: copy[locale].addBox, exact: true }).click();
     await page.getByRole('button', { name: copy[locale].checkout, exact: true }).click();
     const buyerEmail = `delayed-${randomUUID()}@example.test`;
+    await fillBuyer(page);
     await page.getByLabel(copy[locale].email, { exact: true }).fill(buyerEmail);
     const quoted = page.waitForResponse(row => row.url().endsWith('/api/actions/offer.validate')
       && row.request().postDataJSON().email === buyerEmail);

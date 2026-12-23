@@ -1785,3 +1785,21 @@ test('a saved record shows every field of its answer that is not left out on pur
     assert.deepEqual([...missing].sort(), [...omittedFields[name]!].sort(), `${name}: add a label to \`labels\` in client/buyer-view.ts, or name the field in \`omittedFields\``);
   }
 });
+
+for (const preview of [false, true]) test(`contact fields ${preview ? 'hold fictional values in the preview without a database' : 'start empty in a store'}`, async t => {
+  install(t);
+  if (preview) (globalThis.document as unknown as { querySelector(selector: string): unknown }).querySelector =
+    selector => selector === '[data-openlup-fixture-banner]' ? {} : null;
+  const { checkoutPage } = await import('../client/pages/checkout.ts'), { authPage } = await import('../client/pages/account.ts');
+  const { acquisitionPage, partnersPage } = await import('../client/pages/participation.ts');
+  const pages = { checkout: checkoutPage, auth: authPage, acquisition: acquisitionPage, partners: partnersPage };
+  const typed = Object.fromEntries(Object.entries(pages).map(([key, build]) => {
+    const page = show(build(pageContext({ config: salesTax, locale: 'en', key, onDispose: run => { t.after(run); } })));
+    return [key, page.all().filter(node => ['INPUT', 'TEXTAREA'].includes(node.tagName) && node.value).map(node => node.name)];
+  }));
+  await settle();
+  assert.deepEqual(typed, preview ? {
+    checkout: ['firstName', 'lastName', 'email', 'phone', 'line1', 'city', 'subdivisionCode', 'postalCode'],
+    auth: ['email'], acquisition: ['email'], partners: ['company', 'firstName', 'lastName', 'email'],
+  } : { checkout: [], auth: [], acquisition: [], partners: [] });
+});
