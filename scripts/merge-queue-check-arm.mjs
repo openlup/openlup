@@ -13,6 +13,7 @@ const workflow = '.github/workflows/published-tree-ci.yml';
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/u.test(value);
 const id = value => Number.isSafeInteger(value) && value > 0;
 const failedRemoval = new Set(['failed_checks', 'checks_timed_out']);
+const removalEvidenceMs = 30 * 24 * 60 * 60 * 1000;
 
 async function livePull(read, number) {
   return graphRead(read, `isPrivate mergeCommitTitle mergeCommitMessage mergeQueue(branch:"main"){configuration{mergeMethod}}
@@ -20,7 +21,38 @@ async function livePull(read, number) {
       autoMergeRequest{enabledAt} mergeQueueEntry{id}}`);
 }
 
-async function removalGroups(read, number) {
+async function publishedRuns(read, event, filter) {
+  const pages = await read(['--paginate', '--slurp',
+    `${root}/actions/workflows/published-tree-ci.yml/runs?event=${event}&${filter}&per_page=100`]);
+  const runs = Array.isArray(pages) && pages.length <= 10 ? pages.flatMap(page => page?.workflow_runs) : [];
+  demand(Array.isArray(pages) && pages.length > 0 && pages.length <= 10 && pages.every(page => page?.total_count === runs.length) &&
+    new Set(runs.map(run => run?.id)).size === runs.length && runs.every(run => id(run?.id) && run.event === event &&
+      run.path === workflow && run.workflow_id === workflowId && run.repository?.id === repositoryId &&
+      timestamp(run.created_at) !== null), 'run history around a manual queue removal is incomplete');
+  return runs;
+}
+
+// GitHub links no commit when a person removes an entry that has no merge group.
+// The event does not name the removed head, so prove from run records that it was
+// another head: a head enters the queue only after its own source run, and a rerun
+// keeps `created_at`. A removal can also lack the commit although a group ran.
+async function demandUntestedOlderHead(read, { number, head, removal, events, now }) {
+  const removedAt = timestamp(removal.createdAt);
+  demand(removedAt !== null && now() - removedAt <= removalEvidenceMs,
+    'manual queue removal without a group commit is too old to explain');
+  const sources = await publishedRuns(read, 'pull_request', `head_sha=${head}`);
+  demand(sources.length > 0 && sources.every(run => run.head_sha === head && timestamp(run.created_at) > removedAt),
+    'manual queue removal may concern the head being armed');
+  const start = Math.max(...events.filter(event => event.kind === 'added')
+    .map(event => timestamp(event.createdAt) ?? Infinity).filter(at => at <= removedAt || at === Infinity));
+  demand(Number.isFinite(start), 'manual queue removal has no recorded queue entry');
+  const iso = at => new Date(at).toISOString().replace('.000Z', 'Z');
+  const groups = await publishedRuns(read, 'merge_group', `created=${iso(start)}..${iso(removedAt)}`);
+  demand(groups.every(run => typeof run.head_branch === 'string' && !run.head_branch.startsWith(`gh-readonly-queue/main/pr-${number}-`)),
+    'manual queue removal without a group commit had a merge-group run');
+}
+
+async function removalGroups(read, number, head, now) {
   const events = await observeTimeline(read, number, message => { throw new Error(message); }, { includeSignature: true });
   const removals = events.filter(event => event.kind === 'removed');
   demand(removals.length <= 20, 'queue removal history exceeded the inspection bound');
@@ -32,6 +64,10 @@ async function removalGroups(read, number) {
     // resolution went through landing:merge with its own review and receipt.
     if (event.beforeCommit === null && typeof event.reason === 'string'
       && event.reason.toLowerCase() === 'merge_conflict') continue;
+    if (event.beforeCommit === null && event.reason === 'manual') {
+      await demandUntestedOlderHead(read, { number, head, removal: event, events, now });
+      continue;
+    }
     demand(sha(event.beforeCommit) && typeof event.reason === 'string' && event.reason.length > 0,
       'queue removal lacks a synthetic commit or reason');
     demand(event.githubSigned === true, 'queue removal commit lacks a valid GitHub signature');
@@ -82,7 +118,7 @@ async function passingRetest(read, removal, number) {
   };
 }
 
-export async function checkQueueArm({ number, head, read = githubRead }) {
+export async function checkQueueArm({ number, head, read = githubRead, now = Date.now }) {
   demand(id(number) && sha(head), 'usage: node scripts/merge-queue-check-arm.mjs <PR-number> <reviewed-head>');
   const outcome = (status, reason, extra) => ({ status, pr: number, head, reason, ...extra });
   const sweep = async () => {
@@ -106,7 +142,7 @@ export async function checkQueueArm({ number, head, read = githubRead }) {
     'GitHub queue commit message configuration is unknown or unsupported');
     if (!SIGN_OFF.test(`${pr.title} (#${number})\n\n${pr.body}`)) return outcome('held', 'missing_synthetic_dco');
 
-    const removals = (await removalGroups(read, number)).filter(event => event.head === head);
+    const removals = (await removalGroups(read, number, head, now)).filter(event => event.head === head);
     if (removals.length >= 2) return outcome('held', 'repeated_same_head_removal');
     const removal = removals[0];
     const retest = removal && failedRemoval.has(removal.reason) ? await passingRetest(read, removal, number) : null;

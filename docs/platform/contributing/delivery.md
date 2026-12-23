@@ -621,6 +621,12 @@ the preflight requires a passing rerun of the removed merge-group commit with
 all required checks successful. A second removal of the same head stops routine
 re-arming. A conflict removal without a merge-group commit is not counted;
 the live mergeability check holds any conflict that remains on the head.
+A manual removal without a merge-group commit is not counted when GitHub's run
+records show that it concerned an older head: every source run of the head being
+armed was created after the removal, and the removed entry had no merge-group run.
+The preflight holds when it cannot show this, for example for the same head or for
+a removal older than 30 days. A new commit clears the same-head case. An older
+removal needs a new pull request.
 Diagnose any hold before considering further action. Missing or late
 receipts require a receipt fix. A timely
 valid receipt rejected without a conflict is a defect to diagnose.

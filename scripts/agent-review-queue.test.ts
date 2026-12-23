@@ -1653,6 +1653,8 @@ function armFixture() {
     jobs: [...REQUIRED_CONTEXTS, 'native-review'].map((name, index) => ({ name, id: index + 1, run_id: 1001,
       run_attempt: 2, head_sha: group, status: 'completed', conclusion: 'success' })),
     main: base, migration: false, peer: false, onLive: (_readCount: number) => {},
+    added: [] as { __typename: string; id: string; createdAt: string }[], now: Date.parse('2099-11-21T10:00:00Z'),
+    sourceRuns: [] as Record<string, unknown>[], groupRuns: [] as Record<string, unknown>[], missingRuns: 0,
   };
   let liveReads = 0;
   const read = vi.fn(async (args: string[]) => {
@@ -1661,7 +1663,7 @@ function armFixture() {
       let evidence;
       if (path.includes('timelineItems')) {
         evidence = { pullRequest: { number, baseRefName: 'main', timelineItems: {
-          totalCount: f.removals.length, nodes: f.removals, pageInfo: { hasPreviousPage: !f.historyComplete },
+          totalCount: f.removals.length + f.added.length, nodes: [...f.added, ...f.removals], pageInfo: { hasPreviousPage: !f.historyComplete },
         } } };
       } else if (path.includes('entries(first:')) {
         evidence = { mergeQueue: { entries: { pageInfo: { hasNextPage: false },
@@ -1678,11 +1680,16 @@ function armFixture() {
     if (path.includes('/commits/')) return { sha: path.split('/').at(-1), parents: [{ sha: base }, { sha: f.groupParent }],
       commit: { message: `${f.pr.title} (#${number})\n\n${f.pr.body}`, verification: { verified: f.groupVerified } } };
     if (path.includes('/jobs?')) return structuredClone([{ total_count: f.jobs.length, jobs: f.jobs }]);
+    if (args.includes('--slurp') && path.includes('/runs?')) {
+      const runs = path.includes(`event=pull_request&head_sha=${f.pr.headRefOid}&`) ? f.sourceRuns
+        : path.includes('event=merge_group&created=2099-11-20T09:30:00Z..2099-11-20T10:00:00Z&') ? f.groupRuns : null;
+      if (runs) return structuredClone([{ total_count: runs.length + f.missingRuns, workflow_runs: runs }]);
+    }
     if (path.includes('/runs?')) return structuredClone({ total_count: 1, workflow_runs: [f.run] });
     if (path.includes('/attempts/')) return structuredClone(f.run);
     throw new Error('unexpected read');
   });
-  return { f, head, removal, olderHead, read, check: (expected = head) => checkQueueArm({ number, head: expected, read }) };
+  return { f, head, removal, olderHead, read, check: (expected = head) => checkQueueArm({ number, head: expected, read, now: () => f.now }) };
 }
 
 describe('manual queue arm preflight', () => {
@@ -1737,6 +1744,68 @@ describe('manual queue arm preflight', () => {
     f.groupVerified = false;
     await expect(check()).resolves.toMatchObject({ status: 'held', reason: 'evidence_unknown',
       detail: expect.stringContaining('queue removal cannot be linked to an exact source head') });
+  });
+
+  describe('manual removal without a group commit', () => {
+    const manualFixture = () => {
+      const fixture = armFixture();
+      const { f, head, removal } = fixture;
+      const run = { ...f.run, id: 2001, event: 'pull_request', head_sha: head, head_branch: 'fix/example',
+        created_at: '2099-11-20T10:00:01Z' };
+      const manual = { ...removal, id: 'R_M', reason: 'manual', beforeCommit: null as unknown as typeof removal.beforeCommit };
+      f.added = [{ __typename: 'AddedToMergeQueueEvent', id: 'A_0', createdAt: '2099-11-20T08:00:00Z' },
+        { __typename: 'AddedToMergeQueueEvent', id: 'A_1', createdAt: '2099-11-20T09:30:00Z' }];
+      f.removals = [manual];
+      f.sourceRuns = [run];
+      f.groupRuns = [{ ...f.run, id: 3001, created_at: '2099-11-20T09:40:00Z', head_branch: `gh-readonly-queue/main/pr-381-${f.main}` }];
+      return { ...fixture, manual, run };
+    };
+    type Manual = ReturnType<typeof manualFixture>;
+
+    it('is explained when the armed head came later and the entry had no group', async () => {
+      const { check, f } = manualFixture();
+      await expect(check()).resolves.toMatchObject({ status: 'ready', reason: 'preflight_passed' });
+      f.now = Date.parse('2099-12-20T10:00:00Z');
+      await expect(check()).resolves.toMatchObject({ status: 'ready' });
+    });
+
+    it.each<[string, string, (fixture: Manual) => void]>([
+      ['the armed head already had a run', 'may concern the head', ({ f, run }) => {
+        f.sourceRuns = [run, { ...run, id: 2000, run_attempt: 3, created_at: '2099-11-20T09:00:00Z', run_started_at: '2099-11-20T11:00:00Z' }]; }],
+      ['a run of the armed head has the same second', 'may concern the head', ({ f, run }) => {
+        f.sourceRuns = [{ ...run, created_at: '2099-11-20T10:00:00Z' }]; }],
+      ['the armed head has no run', 'may concern the head', ({ f }) => { f.sourceRuns = []; }],
+      ['a listed run belongs to another head', 'may concern the head', ({ f, run }) => {
+        f.sourceRuns = [{ ...run, head_sha: 'd'.repeat(40) }]; }],
+      ['a second manual removal came after the run', 'may concern the head', ({ f, manual }) => {
+        f.removals = [manual, { ...manual, id: 'R_M2', createdAt: '2099-11-20T11:00:00Z' }]; }],
+      ['the run list is incomplete', 'run history', ({ f }) => { f.missingRuns = 1; }],
+      ['the run list repeats a run', 'run history', ({ f, run }) => { f.sourceRuns = [run, run]; }],
+      ['a run has another event', 'run history', ({ f, run }) => { f.sourceRuns = [{ ...run, event: 'push' }]; }],
+      ['a run has another workflow file', 'run history', ({ f, run }) => { f.sourceRuns = [{ ...run, path: '.github/workflows/other.yml' }]; }],
+      ['a run has another workflow', 'run history', ({ f, run }) => { f.sourceRuns = [{ ...run, workflow_id: 1 }]; }],
+      ['a run has another repository', 'run history', ({ f, run }) => { f.sourceRuns = [{ ...run, repository: { id: 1, private: false } }]; }],
+      ['a run has no creation time', 'run history', ({ f, run }) => { f.sourceRuns = [{ ...run, created_at: 'unavailable' }]; }],
+      ['the entry had a merge group', 'had a merge-group run', ({ f }) => {
+        f.groupRuns.push({ ...f.groupRuns[0], id: 3002, head_branch: `gh-readonly-queue/main/pr-38-${f.main}` }); }],
+      ['a group run has no branch', 'had a merge-group run', ({ f }) => { f.groupRuns[0].head_branch = null; }],
+      ['no queue entry is recorded', 'no recorded queue entry', ({ f }) => { f.added = []; }],
+      ['the entry started after the removal', 'no recorded queue entry', ({ f }) => { f.added = [{ ...f.added[1], createdAt: '2099-11-20T10:30:00Z' }]; }],
+      ['the removal is older than 30 days', 'too old to explain', ({ f }) => { f.now = Date.parse('2099-12-20T10:00:01Z'); }],
+      ['the reason is a failed check', 'lacks a synthetic commit or reason', ({ manual }) => { manual.reason = 'failed_checks'; }],
+      ['the reason is another word', 'lacks a synthetic commit or reason', ({ manual }) => { manual.reason = 'dequeued'; }],
+      ['the reason is missing', 'lacks a synthetic commit or reason', ({ manual }) => { manual.reason = null as unknown as string; }],
+    ])('holds when %s', async (_name, detail, change) => {
+      const fixture = manualFixture();
+      change(fixture);
+      await expect(fixture.check()).resolves.toMatchObject({ status: 'held', reason: 'evidence_unknown', detail: expect.stringContaining(detail) });
+    });
+
+    it('does not excuse a removal of the armed head that carries a group commit', async () => {
+      const { check, f, manual, removal } = manualFixture();
+      f.removals = [manual, { ...removal, reason: 'manual' }];
+      await expect(check()).resolves.toMatchObject({ status: 'held', reason: 'operator_diagnosis', removal: 'manual' });
+    });
   });
 
   it('distinguishes a prior exact source head from the current head', async () => {
