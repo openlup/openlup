@@ -1769,8 +1769,11 @@ describe('manual queue arm preflight', () => {
     type Manual = ReturnType<typeof manualFixture>;
 
     it('is explained when the armed head came later and the entry had no group', async () => {
-      const { check, f } = manualFixture();
+      const { check, f, read } = manualFixture();
       await expect(check()).resolves.toMatchObject({ status: 'ready', reason: 'preflight_passed' });
+      const windows = read.mock.calls.map(([args]) => args.at(-1) ?? '').filter(path => path.includes('event=merge_group&created='));
+      expect(windows.length).toBeGreaterThan(0);
+      for (const path of windows) expect(path).toContain('&created=2099-11-20T08:00:00Z..2099-11-20T10:00:00Z&');
       f.now = Date.parse('2099-12-20T10:00:00Z');
       await expect(check()).resolves.toMatchObject({ status: 'ready' });
     });
@@ -1794,6 +1797,9 @@ describe('manual queue arm preflight', () => {
       ['a run has no creation time', 'run history', ({ f, run }) => { f.sourceRuns = [{ ...run, created_at: 'unavailable' }]; }],
       ['the entry had a merge group', 'had a merge-group run', ({ f }) => {
         f.groupRuns.push({ ...f.groupRuns[0], id: 3002, head_branch: `gh-readonly-queue/main/pr-38-${f.main}` }); }],
+      ...['2099-11-20T08:00:00Z', '2099-11-20T10:00:00Z'].map((createdAt): [string, string, (fixture: Manual) => void] => [
+        `the group run was created at the window edge ${createdAt}`, 'had a merge-group run', ({ f }) => {
+          f.groupRuns = [{ ...f.groupRuns[0], created_at: createdAt, head_branch: `gh-readonly-queue/main/pr-38-${f.main}` }]; }]),
       ['a group run has no branch', 'had a merge-group run', ({ f }) => { f.groupRuns[0].head_branch = null; }],
       ['no queue entry is recorded', 'no recorded queue entry', ({ f }) => { f.added = []; }],
       ['the entry started after the removal', 'no recorded queue entry', ({ f }) => { f.added = [{ ...f.added[1], createdAt: '2099-11-20T10:30:00Z' }]; }],
