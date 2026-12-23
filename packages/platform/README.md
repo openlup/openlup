@@ -2,6 +2,14 @@
 
 The server runtime of OpenLup, the open-source AI commerce engine. `@openlup/platform` gives your Node.js and PostgreSQL application the services a recurring-order store needs: checkout, subscriptions with renewals and dunning, payments and recovery, fulfilment, invoicing, catalogue, pricing and tax, and customer self-service, plus HTTP/BFF dispatch, scheduled jobs and a packaged PostgreSQL migration catalogue. Imports never activate services or bind providers; your application owns composition, credentials, routes and policy. Part of the stable 1.x line; the maturity table below states each subpath's commitment.
 
+**Building a new store? Start here.** Do not assemble the store from the packages. From an empty folder, run:
+
+```sh
+npx @openlup/platform create my-store
+```
+
+It creates a working store with shop, guest checkout, subscriptions, customer panel and operator panel, then prints the command that starts it. Payments and email are simulated until you connect providers. Needs Node 24, npm, Git, tar and, to run the store, Docker. See [Customize the starter store](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/docs/guide/how-to/build/customize-the-starter.md).
+
 [![Node >=24](https://img.shields.io/badge/node-%3E%3D24-339933)](https://nodejs.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6)](https://www.typescriptlang.org)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/platform/LICENSE)

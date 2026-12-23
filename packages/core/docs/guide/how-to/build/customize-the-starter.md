@@ -8,13 +8,32 @@ reaches a page's structure or workflow.
 
 ## Prepare the application
 
-For the version you chose, use its release source archive together with the
-original `manifest.json` and `package-lock.json`. Find the pair on the
-default branch under `examples/neutral-store/release-inputs/openlup-core-v<version>/`
-or in the retained `starter-carrier` artifact from the successful registry
-qualification run. See [adopting from npm](../../start/adopt-from-npm.md#select-the-packages)
-for the checks that extraction and `npm ci` run. If you start from the demo
-store, follow its README and check the package versions in its lockfile.
+Do not assemble the store from the packages. From the folder that will hold
+the store, run:
+
+```sh
+npx @openlup/platform create my-store
+```
+
+The command downloads the starter of the release you run, extracts it into its
+own Git repository and installs the packages from the release lockfile. It then
+prints the start command and the addresses of the shop, the customer panel and
+the operator panel. The directory must be new or empty. A release becomes
+available here some time after npm; until then the command names the newest
+release it can create, for use with `--release`.
+
+Use Node 24, npm 11.19.0, Git, tar and a running Docker daemon with
+Compose and Buildx. Check `docker compose version`, `docker buildx version`
+and `docker version` from the same shell. Check free disk space for the
+images and a writable npm cache. If the default cache is unavailable, choose
+a private writable directory with `npm_config_cache`.
+
+Open the new application directory. Follow its `AGENTS.md`. Change the
+example products and brand in `owned/`. Check the selected profile before
+the first local purchase. Run `./lifecycle up --configuration supplements`
+for a database-backed store. Use `npm run dev` for layout preview only.
+For structural UI changes, start with [your own client](own-the-client.md).
+You do not need to extract another store to change an existing one.
 
 The database-login, project-record, and lifecycle settings steps in this
 guide apply to starters extracted from this release or later. For the 1.1.0
@@ -24,15 +43,16 @@ In a starter extracted from a release after 1.4.0, `./lifecycle origin` prints
 the starter version the store was extracted from, read from
 `.starter-origin.json`. An upgraded store still reports its extraction version.
 
-### Create an independent store from a current release
+### Create the store by hand
 
-Use the full extraction as the starting point. The extractor creates a Git repository,
-a matching lockfile and a local checkout. Use Node 24, npm 11.19.0,
-Git, curl, tar and a running Docker daemon with
-Compose and Buildx. Check `docker compose version`, `docker buildx version`
-and `docker version` from the same shell. Check free disk space for the
-images and a writable npm cache. If the default cache is unavailable, choose
-a private writable directory with `npm_config_cache`.
+Use this alternative when you cannot run the command. For the version you
+chose, use its release source archive together with the
+original `manifest.json` and `package-lock.json`. Find the pair on the
+default branch under `examples/neutral-store/release-inputs/openlup-core-v<version>/`
+or in the retained `starter-carrier` artifact from the successful registry
+qualification run. See [adopting from npm](../../start/adopt-from-npm.md#select-the-packages)
+for the checks that extraction and `npm ci` run. If you start from the demo
+store, follow its README and check the package versions in its lockfile.
 
 Follow the [released starter instructions](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/examples/neutral-store/README.md#start-from-an-exact-source-archive)
 for the source archive, manifest and lock. Choose one supported version for
@@ -40,13 +60,6 @@ all three inputs. If an input is missing, choose a complete release or wait
 for its qualification inputs. Review the [adoption identity checks](../../start/adopt-from-npm.md#compare-at-first-adoption-and-upgrade)
 before running downloaded code. Configure your Git author before your first
 personal commit.
-
-Open the new application directory. Follow its `AGENTS.md`. Change the
-example products and brand in `owned/`. Check the selected profile before
-the first local purchase. Run `./lifecycle up --configuration supplements`
-for a database-backed store. Use `npm run dev` for layout preview only.
-For structural UI changes, start with [your own client](own-the-client.md).
-You do not need to extract another store to change an existing one.
 
 ### Historical extraction example
 

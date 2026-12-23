@@ -25,7 +25,7 @@ limits](../../reference/limits.md) before choosing an installation path.
 - [ ] **Check schema and recovery.** Follow [Upgrade the database](../../upgrade/database-migrations.md)
   to inspect the complete selected catalogue, apply its pending suffix and
   confirm status. Check application compatibility with the resulting schema,
-  and [test restoring a backup](../../reference/stability.md#upgrades) before
+  and [test restoring a backup](../../upgrade/database-migrations.md#back-up-and-restore-the-database) before
   an upgrade; application rollback does not undo committed SQL.
 - [ ] **Check request security.** Follow [Harden a deployment](security-hardening.md)
   and [Identity](../../concepts/identity.md) to bind authentication,

@@ -126,6 +126,7 @@
     "Dockerfile",
     "README.md",
     "artifacts/README.md",
+    "browser/buyer.ts",
     "browser/fixture-mode.spec.ts",
     "browser/journey.spec.ts",
     "browser/native-acquisition.proof.ts",
