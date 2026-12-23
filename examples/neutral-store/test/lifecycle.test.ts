@@ -1584,6 +1584,30 @@ test('operator and sign-in-code check the address first and add rosters only for
   } finally { rmSync(app, { recursive: true, force: true }); }
 });
 
+test('jobs reads and releases in the installation container and passes its exit code on', () => {
+  const { app, io } = proofApplication('jobs-command-'), home = realpathSync(mkdtempSync(join(tmpdir(), 'jobs-home-')));
+  try {
+    writeFileSync(join(app, 'docker'), '#!/bin/sh\nprintf "%s\\n" "$*" >> io\ncase "$*" in *" run "*) echo answer; exit 1;; esac\n', { mode: 0o755 });
+    const run = (...args: string[]) => spawnSync(process.execPath, ['lifecycle.mjs', 'jobs', ...args], { cwd: app, encoding: 'utf8',
+      env: { PATH: [app, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter), HOME: home } });
+    for (const [code, ...args] of [['starter_argument_value_required', 'release'], ['starter_argument_value_required', 'release', '--accept-differences'],
+      ['starter_argument_unknown', '--accept-differences'], ['starter_argument_unknown', 'release', 'time', '--accept-differences', '--accept-differences']] as [string, ...string[]][]) {
+      const refused = run(...args);
+      assert.equal(refused.status, 2); assert.equal(refused.stderr.split('\n')[0], code); assert.match(refused.stderr, /Fix: Use `\.\/lifecycle jobs` to read/u);
+    }
+    assert.equal(io(), '');
+    assert.equal(run().stderr.split('\n')[0], 'starter_store_not_running');
+    assert.doesNotMatch(io(), / run /u);
+    mkdirSync(join(app, '.context'), { recursive: true });
+    writeFileSync(join(app, '.context/compose-project'), 'jobs-command\n');
+    for (const args of [[], ['release', '2026-01-02T03:04:05.000Z', '--accept-differences']]) {
+      const passed = run(...args);
+      assert.deepEqual([passed.status, passed.stdout], [1, 'answer\n'], passed.stderr);
+      assert.ok(io().endsWith(['compose --project-name jobs-command run --rm --no-deps -T installation node lifecycle.mjs jobs', ...args].join(' ') + '\n'));
+    }
+  } finally { for (const path of [app, home]) rmSync(path, { recursive: true, force: true }); }
+});
+
 test('fixture proof reports unsupported platforms before running the build', () => {
   const preload = `data:text/javascript,${encodeURIComponent("Object.defineProperty(process, 'platform', { value: 'win32' })")}`;
   const result = spawnSync(process.execPath, ['--import', preload, 'lifecycle.mjs', 'proof', 'fixture'], { cwd: root, encoding: 'utf8' });

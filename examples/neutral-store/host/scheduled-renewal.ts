@@ -111,7 +111,7 @@ export async function runScheduledRenewal(
       FROM pg_roles WHERE rolname=current_user`)).rows[0];
     if (role?.login !== 'starter_runtime' || role.role !== 'starter_runtime'
       || role.rolsuper !== false || role.rolbypassrls !== false) throw new Error('starter_runtime_connection_required');
-    const admission = await admitStoreJobs(pool, config, 'recurring');
+    const admission = await admitStoreJobs(pool);
     if (!admission.admitted) return { ...refusedJob(admission), paidMail: refusedMail(admission.code), taxPosting: undefined,
       ...(options.diagnostics ? { diagnostics: { state: 'refused' as const } } : {}) };
     const now = options.now ?? (() => new Date().toISOString());
@@ -464,7 +464,7 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
     const role = (await pool.query(`SELECT session_user AS login,current_user AS role,rolsuper,rolbypassrls
       FROM pg_roles WHERE rolname=current_user`)).rows[0];
     if (role?.login !== 'starter_runtime' || role.role !== 'starter_runtime' || role.rolsuper !== false || role.rolbypassrls !== false) throw new Error('starter_runtime_connection_required');
-    const admission = await admitStoreJobs(pool, config, 'recurring');
+    const admission = await admitStoreJobs(pool);
     if (!admission.admitted) return refusedJob(admission);
     // A broken handoff roster must not stop scheduled buyer notices.
     const supportIssue = await reconcileSupportAssignments(pool, config.id, options.now?.())

@@ -351,8 +351,8 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
   const policy = { ...checkoutWavePolicy, profile: input.delivery?.testProfile ?? checkoutWavePolicy.profile };
   const enabled = input.enabled ?? schedule.enabled;
   const emailState = { ...(mode ? { emailMode: mode } : {}), ...(input.delivery?.issue ? { emailIssue: input.delivery.issue } : {}) };
-  // A disabled pass asks nothing and does nothing. The installed schedule can belong to the other store, so ask first.
-  const admission = enabled ? await admitStoreJobs(executor, config, 'recurring') : { admitted: true as const };
+  // A disabled pass asks nothing and does nothing.
+  const admission = enabled ? await admitStoreJobs(executor) : { admitted: true as const };
   if (!admission.admitted) return { ...refusedJob(admission), enqueued: { ok: false as const, reason: admission.code }, ...emailState };
   const reminders = enabled ? await reminderCapabilities(executor, config, policy) : undefined;
   const waves = createPostgresCheckoutRecoveryWaves(executor, policy);

@@ -43,6 +43,7 @@ import { warnLegacyStore } from './demonstration-marker.ts';
 import type { StoreProviderBindings } from './store-operations.ts';
 import type { OwnedPaymentElement } from '../shared/payment-element.ts';
 import { assertReminderSchedule } from './checkout-reminders.ts';
+import { admitStoreJobs, upkeepJobs } from './job-admission.ts';
 import { readCheckoutRecoveryReminderSchedule } from '@openlup/platform/commerce/server';
 import { createPostgresStockAvailability, readRenewalStockProtectionPolicy } from '@openlup/platform/inventory';
 import { createStoreEmailDelivery, testEmailTransport, type OwnedTestEmail, type StoreEmailOptions } from './email-delivery.ts';
@@ -1297,6 +1298,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   return {
     personalData,
     authHandlers,
+    admitJob: async key => upkeepJobs.includes(key) ? { admitted: true } : admitStoreJobs(pool),
     ...(activePaymentRail ? {
       paymentWebhook: {
         path: `/api/webhooks/${activePaymentRail.provider}`,

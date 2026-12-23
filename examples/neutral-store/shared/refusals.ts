@@ -78,6 +78,25 @@ export const briefGuidance = {
   },
 };
 
+/** A restored database does not know what happened after its backup, so its jobs wait for the operator. */
+export const jobsHeldCode = 'starter_jobs_held';
+const holdGuide = '“Release held recurring jobs” in node_modules/@openlup/core/docs/guide/how-to/operate/background-jobs.md';
+export function jobsHeldGuidance(hold: { heldAt: string; reason: string } | 'unreadable') {
+  const stopped = 'No renewal, automatic resume, reminder, order mail or tax posting runs, also not for new orders.';
+  return hold === 'unreadable' ? { code: jobsHeldCode, observed: `Recurring jobs are held, because the record of the hold cannot be read. ${stopped}`,
+    fix: `Check the database. If the record is damaged, follow ${holdGuide}.` }
+    : { code: jobsHeldCode, observed: `Recurring jobs are held since ${hold.heldAt}. ${stopped}${hold.reason === 'replaced'
+      ? ' This store was to be replaced by a restore. If that restore never finished, nothing is missing here: release now. Otherwise, orders and changes of the restored store are not in it.' : ''}`,
+    fix: 'See `./lifecycle jobs`.' };
+}
+export const jobsReleaseGuidance = {
+  time: (heldAt: string) => ({ code: 'starter_jobs_release_time', observed: `The jobs are held since ${heldAt}, not since the given time. Nothing was released.`,
+    fix: 'Read `./lifecycle jobs` again. Then use the command that it shows.' }),
+  differences: (count: number) => ({ code: 'starter_jobs_release_differences',
+    observed: `${count} ${count === 1 ? 'case' : 'cases'} in a previous database can charge a customer wrongly here. Nothing was released.`,
+    fix: `For each case, follow ${holdGuide}. If you have checked every case, repeat the command with \`--accept-differences\`.` }),
+};
+
 export type StoreRefusalCode = keyof typeof storeGuidance;
 
 /** Carry all parts in the message too, so an uncaught error and the container log show the complete refusal. */
