@@ -91,7 +91,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
   type Pending = { operation: Write; input: ActionInput; key: string; running: boolean; interaction: Interaction | undefined };
   type Interaction = { generation: string | null; step: 'permission' | 'reading' | 'ready' | 'offer'; offer?: Offer; preset?: string };
   function makeCard(row: Row) {
-    const evidence = el('div'), actions = el('div', { class: 'actions' }), slot = el('div'), lock = lockGroup(evidence, actions, slot), receipt = el('div', { role: 'status' });
+    const evidence = el('div'), actions = el('div', { class: 'actions' }), slot = el('div'), receipt = el('div', { role: 'status' }), lock = lockGroup(evidence, actions, slot, receipt);
     evidence.addEventListener('input', () => { receipt.replaceChildren(); });
     const card = el('article', { class: 'panel', id: `subscription-${row.subscriptionId}`, tabindex: -1,
       'data-subscription': row.subscriptionId }, el('h3', {}, row.subscriptionId), lock);
@@ -148,7 +148,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       const card = cards.get(id)!;
       card.present = false; invalidateOffer(card);
       dropHelp(card, null);
-      if (card.pending.size || card.cancelKey || card.message?.textContent || card.lock.disabled) patchCard(card);
+      if (card.pending.size || card.cancelKey || card.message || card.receipt.textContent || card.lock.disabled) patchCard(card);
       else { card.card.remove(); cards.delete(id); }
     }
     notice.textContent = target && !cards.get(target)?.present ? context.t('careNotFound')
@@ -167,7 +167,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
   function confirm(card: ReturnType<typeof makeCard>, key?: CopyKey, value?: unknown) {
     card.receipt.replaceChildren(el('p', {}, key ? context.t(key) : buyerCopy.done[context.locale]),
       ...(raw && value !== undefined ? [el('h4', {}, context.t('response')), renderValue(value)] : []));
-    card.message = card.receipt;
+    card.message = undefined;
   }
   function patchCard(card: ReturnType<typeof makeCard>) {
     const { row, evidence, actions } = card, focused = card.card.contains(document.activeElement);
@@ -191,7 +191,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       // A card that no longer offers the replacement still shows its answer.
       if (next?.message && !(card.present && card.row.cardBinding)) card.message = el('p', { role: 'status' }, next.message);
       patchCard(card);
-    }, () => void refresh(undefined, true));
+    }, saved => void refresh(undefined, saved));
     if (change) {
       append(evidence, el('p', {}, change.hint));
       if (change.message) append(evidence, el('p', { role: 'status' }, change.message));
@@ -253,7 +253,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
   async function write(card: ReturnType<typeof makeCard>, operation: Write, input: ActionInput) {
     if (card.pending.has(operation)) return;
     const key = createBrowserIdentifier();
-    if (key === undefined) { card.message = careRefusal(browserIdentifierUnavailable); renderCare(card); return; }
+    if (key === undefined) { card.receipt.replaceChildren(); card.message = careRefusal(browserIdentifierUnavailable); renderCare(card); return; }
     if (operation === 'subscription.cancelDirect') invalidateOffer(card);
     const pending = { operation, input, key, running: false, interaction: card.interaction };
     card.pending.set(operation, pending);
@@ -264,6 +264,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     if (pending.running) return;
     const ownsInteraction = () => card.interaction === pending.interaction;
     pending.running = true;
+    card.receipt.replaceChildren();
     if (ownsInteraction()) card.message = undefined;
     renderCare(card);
     const result = await act(pending.operation, pending.input, pending.key);
@@ -311,7 +312,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     if (cancellable(card) && !pending.has('subscription.cancelDirect')) {
       append(slot, button(context.t('cancelSubscription'), () => {
         if (interaction || !row.saveOfferGeneration) return void write(card, 'subscription.cancelDirect', careTarget(row));
-        card.message = undefined;
+        card.message = undefined; card.receipt.replaceChildren();
         card.interaction = { generation: row.saveOfferGeneration, step: 'permission' };
         renderCare(card);
       }));
@@ -371,7 +372,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     const { row } = card;
     if (row.subscriptionId !== suggestion.entityId || row.nextCycleAt !== suggestion.nextCycleAt
       || !row.careRevision || careAvailability(row, 'slide', care)) {
-      card.message = careRefusal('starter_subscription_stale');
+      card.receipt.replaceChildren(); card.message = careRefusal('starter_subscription_stale');
       renderCare(card);
       return;
     }

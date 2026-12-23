@@ -1153,7 +1153,10 @@ for (const locale of store.market.locales) {
     await settle();
     for (const node of checkout.all()) if (node.tagName === 'BUTTON' && node.textContent === (pl ? 'Dokończ płatność za wcześniejsze zamówienie' : 'Complete payment for the earlier order')) node.fire('click');
     await settle();
-    assert.ok(checkout.all().some(node => node.className === 'continuation-answer' && node.textContent.includes(pl ? 'Oczekuje na płatność' : 'Waiting for payment')), checkout.textContent);
+    const earlier = checkout.all().find(node => node.className === 'continuation-answer')!;
+    assert.ok(earlier.textContent.includes(pl ? 'Oczekuje na płatność' : 'Waiting for payment'), checkout.textContent);
+    assert.ok(earlier.textContent.replace(/\s+/gu, ' ').includes(`${copy[locale].orderRef} : ${orderRef}`), earlier.textContent);
+    assert.match(earlier.textContent, pl ? /Razem\s+:\s+\d/u : /Total\s+:\s+\d/u);
   });
 
   test(`${locale}: ISO and PostgreSQL ISO dates show the day that is written`, async () => {
@@ -1320,21 +1323,25 @@ for (const locale of store.market.locales) {
       await settle();
       formOf(section, copy[locale].save).fire('submit');
       await settle();
+      const regions = section.all().filter(node => node.getAttribute('role') === 'status');
       const read = held();
       changed['account.read'] = next === 'gone' ? accountWith([]) : read.send;
       address.calls[0]!.answer(changedAddress);
       await settle();
-      if (next === 'unread') read.calls[0]!.refuse('customer_session_required');
+      // A refresh that the buyer starts takes over from the automatic one, before or after its answer.
+      const press = async () => { section.all().find(node => node.tagName === 'BUTTON' && node.textContent === copy[locale].careRead)!.fire('click'); await settle(); };
+      if (next === 'unread') await press();
+      for (const call of next === 'unread' ? read.calls : []) call.refuse('customer_session_required');
       await settle();
       assert.ok(announced(section).includes(copy[locale].addressNextParcel), next);
+      // A screen reader announces a change in a region that the page already had.
+      assert.ok(regions.some(node => node.isConnected && node.textContent.includes(copy[locale].addressNextParcel)), next);
       assert.ok(!section.textContent.includes(copy[locale].notSubmitted), next);
       if (next === 'gone') continue;
       const refused = section.all().find(node => node.className === 'refusal')!;
       assert.ok(refused.all().some(node => node.tagName === 'CODE' && node.textContent === 'customer_session_required'), 'the failed read keeps its code');
       assert.ok(refused.textContent.includes(pl ? 'Zaloguj się i wybierz' : 'Sign in and choose'), 'the failed read keeps its remedy');
       assert.ok(refused.textContent.includes(pl ? 'Nie udało się wczytać aktualnych danych.' : 'The page could not load the current details.'), 'the failed read says what it could not load');
-      // A refresh that the buyer starts takes over from the automatic one.
-      const press = async () => { section.all().find(node => node.tagName === 'BUTTON' && node.textContent === copy[locale].careRead)!.fire('click'); await settle(); };
       await press();
       read.calls.at(-1)!.refuse('customer_session_required');
       await settle();
@@ -1365,6 +1372,26 @@ for (const locale of store.market.locales) {
     setup.calls[0]!.answer({ status: 'replaced' });
     await settle();
     assert.ok(announced(section).includes(pl ? 'Karta została wymieniona.' : 'Card replaced.'), section.textContent);
+  });
+
+  test(`${locale}: an unavailable card replacement does not count as a recorded change`, async t => {
+    for (const status of ['unavailable', 'replaced'] as const) {
+      const setup = held(), read = held(), changed: Record<string, unknown> = {
+        'account.read': accountWith([{ ...liveRow, cardBinding: { kind: 'individual', methodId: addressId } }]), 'account.paymentMethodSetup': setup.send };
+      install(t, changed);
+      const { subscriptionPortal } = await import('../client/pages/account.ts');
+      const { readAccountData } = await import('../shared/account-client.ts');
+      const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account' }), readAccountData()));
+      await settle();
+      section.all().find(node => node.tagName === 'BUTTON' && node.textContent === (pl ? 'Wymień kartę' : 'Replace card'))!.fire('click');
+      await settle();
+      changed['account.read'] = read.send;
+      setup.calls[0]!.answer({ status });
+      await settle();
+      read.calls[0]!.refuse('customer_session_required');
+      await settle();
+      assert.equal(section.textContent.includes(copy[locale].notSubmitted), status === 'unavailable', status);
+    }
   });
 
   test(`${locale}: the default hints say which details are saved`, async t => {

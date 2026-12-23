@@ -448,7 +448,7 @@ export function savedMethodUsage(id: string, subscriptions: readonly CardSubscri
 
 /** Both account views keep handoff URLs in memory and require a separate confirmation. */
 export function cardReplacement(sub: CardSubscription, locale: Locale,
-  previous: CardChange | undefined, update: (next?: CardChange) => void, reload: () => void) {
+  previous: CardChange | undefined, update: (next?: CardChange) => void, reload: (saved: boolean) => void) {
   const t = (en: string, pl: string) => pick([en, pl], locale);
   const binding = sub.cardBinding;
   if (!binding) return;
@@ -484,7 +484,7 @@ export function cardReplacement(sub: CardSubscription, locale: Locale,
       ? t('Card replaced.', 'Karta została wymieniona.')
       : status === 'cancelled' ? t('Setup cancelled.', 'Anulowano konfigurację.')
         : t('Replacement unavailable. Review this agreement or contact support.', 'Wymiana niedostępna. Sprawdź umowę lub skontaktuj się z obsługą.') });
-    if (status !== 'cancelled') reload();
+    if (status !== 'cancelled') reload(status === 'replaced');
   };
   return {
     hint: label + t('Only future renewals of this subscription will change. No purchase now. Your default and other agreements stay unchanged. Replacement does not revoke the old card.',

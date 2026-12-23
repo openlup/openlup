@@ -4,7 +4,7 @@ import type { PageContext } from '../context.ts';
 import { validateCheckoutCart } from '../../shared/offer.ts';
 import { isPolish, routes } from '../../shared/routes.ts';
 import { append, el, link, button } from '../dom.ts';
-import { statusText } from '../buyer-view.ts';
+import { buyerCopy, statusText } from '../buyer-view.ts';
 import { field, issuesView, nativeActions, refusal, successView, type FieldSpec } from '../forms.ts';
 import { offerIssues, selectionForPage } from './storefront.ts';
 import { continuationMessage, type CheckoutContinuationText } from '../purchase.ts';
@@ -157,14 +157,14 @@ export function checkoutPage(context: PageContext): HTMLElement {
     if (view.text) shown.push(el('p', {}, text(view.text)));
     const order = view.order;
     if (order?.orderRef !== undefined) {
-      shown.push(el('p', { 'data-order-ref': '' }, order.orderRef));
+      shown.push(el('p', {}, context.t('orderRef'), ': ', el('span', { 'data-order-ref': '' }, order.orderRef)));
       if (order.status !== undefined) shown.push(el('p', {}, statusText(context, 'order', order.status)));
       const total = order.total;
       if (total) {
         const taxRow = cardTaxRow(context, order.tax);
         if (taxRow) shown.push(taxRow);
-        shown.push(el('p', { 'data-order-total': '' },
-          total.currency === context.config.market.currency ? context.money(total.amountMinor) : formatCardAmount(context, total)));
+        shown.push(el('p', {}, buyerCopy.total[context.locale], ': ', el('span', { 'data-order-total': '' },
+          total.currency === context.config.market.currency ? context.money(total.amountMinor) : formatCardAmount(context, total))));
       }
       // The order's own total comes before the way to pay it.
       if (withLink) shown.push(paymentLink());
