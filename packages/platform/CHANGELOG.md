@@ -55,7 +55,8 @@ dunning, an existing later cycle or unknown paid history still needs an operator
 Migration: Apply `20261219231824_alignment_missing_parcel_exit.sql`. It replaces
 two functions, lets the service role call
 `subscription_delivery_alignment_resolve_case` and changes no stored row. The
-modes `off` and `shadow` are not affected. A release does not move the date. It
+modes `off` and `shadow` open no new hold. An open hold keeps the mode it was
+opened in. A release does not move the date. It
 admits renewals until a later order is paid or a new parcel is created for the
 released order. The renewal then waits for that parcel. A release is refused
 while an active subscription has an undelivered parcel. A hold whose parcel was
