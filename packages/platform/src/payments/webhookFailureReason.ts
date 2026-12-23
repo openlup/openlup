@@ -249,7 +249,7 @@ function read(error: unknown, key: "message" | "code" | "cause"): unknown {
 }
 
 /** A raised `code: detail` without a known database cause is reported by its listed code alone. */
-function ownReason(error: unknown, message = read(error, "message")): string {
+function ownReason(error: unknown, message: unknown): string {
   if (typeof message === "string" && REASONS.has(message)) return message;
   const sqlState = read(error, "code");
   // A message names a connection failure only when the driver supplied no code.
@@ -260,12 +260,12 @@ function ownReason(error: unknown, message = read(error, "message")): string {
 }
 
 /** Returns only fixed text. An adapter that wraps a database error attaches it as `cause`, which names the failure better.
- * `readMessage` is the message that the caller already read from `error`, so that both decide on the same text. */
-export function webhookFailureReason(error: unknown, readMessage?: string): string {
+ * `raised` holds the message that the caller already read from `error`, so that both decide on the same text. */
+export function webhookFailureReason(error: unknown, raised?: { readonly message: unknown }): string {
   let reason = "unclassified";
   // The innermost named error wins. The limit ends a chain that refers to itself.
   for (let current = error, depth = 0; current != null && depth < 8; current = read(current, "cause"), depth += 1) {
-    const own = depth === 0 ? ownReason(current, readMessage) : ownReason(current);
+    const own = ownReason(current, depth === 0 && raised ? raised.message : read(current, "message"));
     if (own !== "unclassified") reason = own;
   }
   return reason;

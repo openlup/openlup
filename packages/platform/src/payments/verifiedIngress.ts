@@ -318,7 +318,8 @@ export function createVerifiedPaymentIngress({
         replayed: ingested.replayed,
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const raised = error instanceof Error ? { message: error.message } : undefined;
+      const message = raised ? raised.message : String(error);
       // A genuine idempotency conflict (same key, different payload) is a client
       // 409, not a transient 5xx — a 503 would make the provider retry a request
       // that can never succeed. The method-ref RPC raises this on a fingerprint
@@ -394,7 +395,7 @@ export function createVerifiedPaymentIngress({
       }
       sendBffError(res, "UPSTREAM_UNAVAILABLE", "Provider webhook processing failed");
       // Every value comes from a fixed list. Identifiers and configured names stay out: any of them can hold private data.
-      recordFailure({ eventType, stage, reason: webhookFailureReason(error, error instanceof Error ? message : undefined) });
+      recordFailure({ eventType, stage, reason: webhookFailureReason(error, raised) });
     }
     }
   } };
