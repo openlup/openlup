@@ -78,8 +78,14 @@ const runCommand = (file: string, args: string[], cwd = app, extraEnv: Record<st
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
+/** Ready-made adapters need a configuration of an earlier release. */
+function earlierConfiguration(): StoreConfig {
+  const { mode: _mode, ...config } = structuredClone(configurations.supplements!);
+  return { ...config, legal: { ...config.legal, demoOnly: true } };
+}
+
 function buildUsConfiguration(): StoreConfig {
-  const base = structuredClone(configurations.supplements!);
+  const base = earlierConfiguration();
   return {
     ...base,
     id: 'us-owned',
@@ -210,7 +216,11 @@ beforeAll(async () => {
   usConfig.subscriptionOffers.classic.checkoutDays = usConfig.subscriptionOffers.classic.days;
   const { subscriptionEditing: _editing, offer: { cadenceDays: _days, defaultCadenceDays: _default, ...offer }, ...store } = usConfig;
   const configPath = join(app, 'owned/store.config.ts');
-  writeFileSync(configPath, readFileSync(configPath, 'utf8').replace(
+  const shipped = readFileSync(configPath, 'utf8');
+  // The promotional purchase mounts the same adapter on the shipped configuration.
+  const earlier = shipped.replaceAll(/^ *mode: 'demo',\n/gmu, '').replaceAll('returnsDays: 14 }', 'returnsDays: 14, demoOnly: true }');
+  expect(earlier.match(/demoOnly: true/gu)).toHaveLength(2);
+  writeFileSync(configPath, earlier.replace(
     'const inputs = {', `const inputs = {\n  'us-owned': ${JSON.stringify({ ...store, offer })},`,
   ));
 
@@ -1246,7 +1256,7 @@ it('reviews mixed US lines with separate CA tax, net renewals and no order or pa
 it('retains the verified channel and one consent through a promotional purchase, restart and provider redelivery', async () => {
   // The US fixture bars acquisition discounts. The second local database keeps the
   // tax-inclusive catalogue and its scheduled population independent.
-  const promo = configurations.supplements!;
+  const promo = earlierConfiguration();
   promoContainer = await runPostgresContainer({
     name: `starter-owned-promo-${process.pid}`, database: 'neutral_store', password: 'synthetic-conformance',
   });

@@ -5,7 +5,9 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { escapeIdentifier } from 'pg';
 import { expect, it, vi } from 'vitest';
+import { demonstrationMarker } from '../../examples/neutral-store/host/demonstration-marker.ts';
 import type { OwnedTestEmail } from '../../examples/neutral-store/host/email-delivery.ts';
 import { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
@@ -59,6 +61,8 @@ it('a ready sender chosen by the owned setting sends one message each for a paid
   // The scheduled commands accept only the store's own runtime login. This file has its own database cluster.
   const password = randomBytes(24).toString('hex'), login = new URL(runtimeUrl);
   await admin.query(`CREATE ROLE starter_runtime LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${password}' IN ROLE service_role`);
+  // They also refuse a database without the marker of their store.
+  await admin.query(`COMMENT ON DATABASE ${escapeIdentifier(login.pathname.slice(1))} IS '${demonstrationMarker}'`);
   login.username = 'starter_runtime'; login.password = password; login.search = '';
   const storeUrl = login.toString();
   const { runScheduledCare, runScheduledRenewal } = await import('../../examples/neutral-store/host/scheduled-renewal.ts');

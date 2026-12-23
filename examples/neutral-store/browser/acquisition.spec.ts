@@ -38,7 +38,7 @@ import { clientBuildHeader } from '../host/client-builds.ts';
 import { checkoutScopeHeader } from '../shared/api.ts';
 import { purchaseRecordKey } from '../client/purchase.ts';
 import { sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
-import { checkoutStateCopy } from '../shared/limits.ts';
+import { checkoutStateCopy, paymentConfirmingCopy } from '../shared/limits.ts';
 import { publicationWire } from '../shared/operator-catalogue-operation-schemas.ts';
 import { isOperationValue, type TypedOperation } from '../shared/operation-types.ts';
 import { fillBuyer } from './buyer.ts';
@@ -726,6 +726,18 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     const owned = Boolean(readClientUnit());
     await expect(detail).toContainText(large);
     if (owned) await expect(recurringPrice).toHaveText(money.format(6170 / 100));
+    // An installed product has no draft, so only the price list reaches its price.
+    const listed = second.locator('#prices'), installed = config.offer.products[0]!;
+    await button(listed, /Show products|Pokaż produkty/u).click();
+    await button(listed, /Change price|Zmień cenę/u).filter({ hasText: installed.sku }).click();
+    const installedPrice = listed.locator(`[data-price-review="${installed.sku}"]`);
+    await expect(installedPrice).toContainText(new RegExp(`(Current price|Obecna cena) ${installed.unitPrice.amountMinor}\\b`, 'u'));
+    await installedPrice.locator('[name=unitPriceMinor]').fill(String(installed.unitPrice.amountMinor + 100));
+    await button(installedPrice, /Preview price change|Sprawdź zmianę ceny/u).click();
+    await expect(button(installedPrice, /Confirm price change|Zatwierdź zmianę ceny/u)).toBeVisible();
+    await expect(installedPrice).toContainText(/New one-time purchases and new subscriptions|Nowe zakupy jednorazowe i nowe subskrypcje/u);
+    await button(installedPrice, /Back to products|Wróć do produktów/u).click();
+    await expect(button(listed, /Change price|Zmień cenę/u).filter({ hasText: installed.sku })).toBeVisible();
     await button(panel, /Change price|Zmień cenę/u).filter({ hasText: large }).click();
     const card = panel.locator('[data-price-review]');
     await expect(card).toContainText(buildDemoSeed(config).priceLists[0]!.name);
@@ -4196,6 +4208,13 @@ for (const locale of market.locales) {
       await expect(page.getByRole('button', { name: copy[locale].simulatePaid, exact: true })).toBeVisible();
       await expect(page.locator('main code', { hasText: 'starter_continuation_required' })).toHaveCount(0);
     }
+    await page.unrouteAll();
+    // A captured payment whose order does not read paid yet is being confirmed, with no form that could start another one.
+    const captured = { ...owned.value, attemptRef: randomUUID(), state: 'captured', paymentBlocked: true };
+    await page.route('**/api/actions/checkout.payment', route => route.fulfill({ json: { ok: true, value: captured } }));
+    await page.goto(routes.completion[locale]);
+    await expect(page.locator('main p', { hasText: paymentConfirmingCopy[locale] })).toHaveCount(1);
+    await expect(page.locator('main form')).toHaveCount(0);
     await page.unrouteAll();
     expect(await attemptRows(f.orderRef)).toBe(0);
     // An attempt started elsewhere while the form shows: a new payment from the form is refused while its outcome is unknown.

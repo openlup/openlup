@@ -567,6 +567,7 @@ comment `openlup-neutral-store-demo-v1`. The applier reads that marker from
 PostgreSQL, checks both login and current role against the dedicated install
 identity, refuses either runtime identity and closes the connection after its
 transaction. It never marks an arbitrary existing database as a demo.
+A `test_store` configuration has its own comment, `openlup-store-v1:test_store:<id>`.
 `starter_installation_binding_required`, `starter_seed_runtime_role_forbidden`,
 `starter_seed_install_role_required` and
 `starter_seed_demonstration_database_required` name the refusal boundaries.

@@ -5,11 +5,12 @@ import { resolve } from 'node:path';
 import type { SqlExecutor } from '@openlup/core/readiness';
 import type { StoreConfig } from '../shared/config.ts';
 import { isPolish, resolveLocale } from '../shared/locales.ts';
+import { signMail } from '../shared/store-sign.ts';
 import type { StoreEmailDelivery } from './email-delivery.ts';
 import type { PrivateCapture } from './private-capture.ts';
 
-export function signedBody(config: StoreConfig, body: string) {
-  return [body, '', config.brand.name, ...(config.supportEmail ? [config.supportEmail] : [])].join('\n');
+export function signedBody(config: StoreConfig, body: string, locale: string) {
+  return [signMail(config, body, locale), '', config.brand.name, ...(config.supportEmail ? [config.supportEmail] : [])].join('\n');
 }
 
 type IdentityMessage = { email: string; expiresAt: string } & (
@@ -27,7 +28,7 @@ export function identityMail(config: StoreConfig, delivery: StoreEmailDelivery, 
         ? (pl ? 'Kod logowania operatora' : 'Operator sign-in code')
         : (pl ? 'Kod logowania' : 'Sign-in code');
       const code = 'token' in message ? message.token : message.code;
-      const body = signedBody(config, [subject, code, (pl ? 'Ważny do ' : 'Valid until ') + message.expiresAt].join('\n'));
+      const body = signedBody(config, [subject, code, (pl ? 'Ważny do ' : 'Valid until ') + message.expiresAt].join('\n'), locale);
       const result = await delivery.send({ messageKey: 'identity:' + randomUUID(), recipient: message.email,
         templateReference: `template:${actor}-sign-in:${locale}`, subject, body }, async () => {
         await mkdir(directory, { recursive: true, mode: 0o700 });
