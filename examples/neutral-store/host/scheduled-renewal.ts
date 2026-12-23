@@ -115,8 +115,9 @@ export async function runScheduledRenewal(
     }).run();
     const paidMail = options.diagnostics ? { ...dispatch, emailMode: delivery.mode,
       ...(delivery.issue ? { emailIssue: delivery.issue } : {}) } : dispatch;
-    const { loadStoreMount } = await import('./store-operations.ts');
-    const slot = (await loadStoreMount()).providerBindings;
+    // Without tax and renewals there is nothing to load, so a mount that needs the web host's settings stays out of this run.
+    const loadSlot = async () => (await (await import('./store-operations.ts')).loadStoreMount()).providerBindings;
+    const slot = config.renewal.enabled || config.purchase.taxBasis === 'tax_exclusive' ? await loadSlot() : undefined;
     const ownedTaxAdapter = !options.dynamicTax && !options.taxLifecycle && config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive
       ? (slot?.taxAdapter as Awaited<ReturnType<typeof loadOwnedTaxQuoteAdapter>>)
         ?? await loadOwnedTaxQuoteAdapter()
@@ -368,9 +369,13 @@ export async function runScheduledRenewal(
       },
     });
     // This run can settle renewals by readback, so sales post after it, also when it fails.
-    let taxPosting: Awaited<ReturnType<typeof postTax>>, result: Awaited<ReturnType<typeof binding.services.run>>;
-    try { result = await binding.services.run(); }
-    finally { taxPosting = await postTax(); }
+    const result = await binding.services.run().catch(async (error: unknown) => {
+      // The failure discards this run's result, so report the sales on their own.
+      const taxPosting = await postTax().catch(() => undefined);
+      if (taxPosting) console.error(JSON.stringify({ taxPosting }));
+      throw error;
+    });
+    const taxPosting = await postTax();
     if (!options.diagnostics) return { ...result, paidMail, taxPosting };
     if (result === null) return { paidMail, taxPosting, diagnostics: { state: 'busy' as const } };
     if ('kind' in result) return { ...result, paidMail, taxPosting, diagnostics: { state: 'refused' as const } };

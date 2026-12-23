@@ -1,5 +1,5 @@
 import { createHmac, randomUUID } from 'node:crypto';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -2776,14 +2776,18 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     const at = new Date().toISOString();
     expect(await deliver(lost.charge, 'evt_lost', at)).toBe(503);
     expect(await state(lost.orderId)).toMatchObject({ ...started, tax: 'pending' });
+    // An outage before the next send proves nothing about the first one.
+    tax('unsent');
+    expect(await deliver(lost.charge, 'evt_lost', at)).toBe(503);
+    tax('lost');
     expect(worker().taxPosting).toEqual({ posted: 0, unposted: [{ orderRef: lost.orderId, reason: 'tax_posting_failed' }] });
     tax('');
     expect(worker().taxPosting).toEqual({ posted: 1, unposted: [] });
     const requests = sent(before);
-    expect(requests).toHaveLength(3);
+    expect(requests).toHaveLength(4);
     for (const request of requests) expect(request).toEqual(requests[0]);
     expect(await deliver(lost.charge, 'evt_lost', at)).toBe(200);
-    expect(sent(before)).toHaveLength(3);
+    expect(sent(before)).toHaveLength(4);
   }, 180_000);
 
   it('finishes a purchase that an earlier release left without a subscription when its event is delivered again', async () => {
@@ -2816,7 +2820,8 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     for (const fault of ['refuse', 'unsent'] as const) {
       tax(fault);
       const unsent = await start();
-      expect(await deliver(unsent.charge, 'evt_none_' + fault)).toBe(200);
+      expect(await deliver(unsent.charge, 'evt_none_' + fault)).toBe(fault === 'refuse' ? 200 : 503);
+      expect(await state(unsent.orderId)).toMatchObject({ ...started, tax: 'pending' });
       tax('');
       const counts = [commits(), reversals()];
       expect(await refund(unsent.charge, 'evt_none_refund_' + fault)).toBe(200);
@@ -2880,9 +2885,30 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     expect(await nextCycle()).toBeGreaterThan(Date.now());
     expect(worker().taxPosting).toEqual({ posted: 0, unposted: [refusal(byReadback)] });
     tax('');
+    // A failed renewal run still names the unposted sale.
+    const policy = join(app, 'owned/renewal-policy.ts'), policySource = readFileSync(policy, 'utf8');
+    writeFileSync(policy, "export const renewalPolicy = async () => { throw new Error('fixture_policy_fault'); };\n");
+    tax('refuse');
+    try {
+      const failed = spawnSync(process.execPath, ['lifecycle.mjs', 'renewal', '--configuration', 'us-owned', '--database-url', runtimeUrl],
+        { cwd: app, encoding: 'utf8', env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' } });
+      expect(failed.status).not.toBe(0);
+      expect(failed.stderr).toContain(JSON.stringify({ taxPosting: { posted: 0, unposted: [refusal(byReadback)] } }));
+    } finally { writeFileSync(policy, policySource); }
+    tax('');
     // Turning renewals off must not strand a sale that is already paid.
     const disabled = await direct({ renewal: false });
     expect(disabled).toMatchObject({ code: 'disabled', taxPosting: { posted: 1, unposted: [] } });
     expect(await state(byReadback)).toMatchObject({ ...renewed, tax: 'committed' });
+    // A store without tax and renewals never loads its mount here, so a mount that needs the web host's settings cannot fail the run.
+    const mount = join(app, 'owned/host-mount.ts'), mountSource = readFileSync(mount, 'utf8');
+    writeFileSync(mount, "throw new Error('fixture_mount_fault');\n");
+    try {
+      const inclusive = { ...config, renewal: { ...config.renewal, enabled: false }, purchase: { ...config.purchase, taxBasis: 'tax_inclusive' } };
+      const plain = spawnSync(process.execPath, ['--input-type=module', '-e', `const { runScheduledRenewal } = await import('./host/scheduled-renewal.ts');
+        console.log((await runScheduledRenewal(process.argv[1], JSON.parse(process.argv[2]))).code);`, runtimeUrl, JSON.stringify(inclusive)],
+      { cwd: app, encoding: 'utf8', env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' } });
+      expect(plain.stdout.trim(), plain.stderr).toBe('disabled');
+    } finally { writeFileSync(mount, mountSource); }
   }, 240_000);
 });

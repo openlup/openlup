@@ -6,8 +6,9 @@ In starters with a tax adapter, a refused tax posting no longer stops a paid
 first subscription from starting. The payment webhook starts or renews the
 subscription and then posts the sale. A tax refusal answers 200. Each
 `./lifecycle renewal` run posts every paid sale that is still pending, and lists
-the others under `taxPosting.unposted`. If the tax provider's reply is lost, the
-webhook still answers 503, so the payment provider delivers the event again.
+the others under `taxPosting.unposted`. If the tax provider is unavailable or its
+reply is lost, the webhook still answers 503, so the payment provider delivers
+the event again.
 
 Migration: No database step is required. Schedule `./lifecycle renewal` in every
 store with a tax adapter, also when renewals are off. `./lifecycle upgrade`
@@ -22,4 +23,6 @@ deliver the original successful payment event again from your payment provider.
 The subscription then starts without a new charge, and the order leaves the
 list. If that date has passed, do not deliver the event again, because the first
 renewal would be due at once. Contact the buyer instead. In both cases the next
-`./lifecycle renewal` run posts the missing sale.
+`./lifecycle renewal` run posts the missing sale while its tax calculation is
+valid. A sale that stays under `taxPosting.unposted` needs a check at the tax
+provider.

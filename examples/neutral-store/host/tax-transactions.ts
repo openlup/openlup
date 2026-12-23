@@ -499,8 +499,7 @@ export function createTaxTransactionWebhookProcessor(deps: {
 
       const commitResult = await taxLifecycle.taxAdapter.commit(commitRequest);
       if (commitResult.kind !== 'committed') {
-        throw Object.assign(new Error(`tax_transaction_commit_failed:${commitResult.code}`),
-          { effect: 'effect' in commitResult ? commitResult.effect : undefined });
+        throw new Error(`tax_transaction_commit_failed:${commitResult.code}`);
       }
 
       // Keep the posted positions with the order. Another process can receive the refund and must name the same lines.
@@ -642,7 +641,7 @@ async function unpostedSales(db: PgQueryExecutor, orderId: string | null) {
 }
 
 const refusedCommit = 'tax_transaction_commit_failed:';
-/** Failures after which the tax provider certainly holds no new sale. */
+/** Refusals. The other failures leave open whether the tax provider holds the sale. */
 const notTaken = new Set(['payment_truth_event_not_found', 'tax_transaction_accepted_quote_missing',
   'tax_transaction_capture_time_invalid', 'tax_transaction_posting_not_due',
   ...['tax_invalid_input', 'tax_scope_mismatch', 'tax_class_missing', 'tax_rule_missing', 'tax_coverage_undeclared',
@@ -693,7 +692,8 @@ export function createTaxPosting({ pool, taxLifecycle, includeSubscriptions }: {
 
   return {
     /** Post the sale of one settled payment now. The paid order keeps a refused sale, and the worker posts it later.
-     * After a lost reply the provider can hold the sale, so this throws and the payment event is delivered again. */
+     * After a lost reply the provider can hold the sale. An outage cannot rule that out for an earlier attempt either.
+     * Both throw, so the payment event is delivered again. */
     async postPaidOrder(paymentIntentId: string): Promise<void> {
       const { rows } = await pool.query('SELECT order_id FROM public.commerce_settlement_intents WHERE id=$1::uuid', [paymentIntentId]);
       const orderId: unknown = rows[0]?.order_id;
@@ -701,7 +701,7 @@ export function createTaxPosting({ pool, taxLifecycle, includeSubscriptions }: {
       try { await post(orderId, 10_000); }
       catch (error) {
         const code = postingReason(error);
-        if (!notTaken.has(code) && !(error instanceof Error && 'effect' in error && error.effect === 'none')) throw new Error(code);
+        if (!notTaken.has(code)) throw new Error(code);
       }
     },
 
