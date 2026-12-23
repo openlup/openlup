@@ -3,8 +3,12 @@ import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { MAX_VITEST_STDERR_BYTES, TSC_TIMEOUT_MS, VITEST_TIMEOUT_MS } from "./constants.mjs";
+import { pathToFileURL } from "node:url";
+import { MAX_VITEST_STDERR_BYTES, NATIVE_LOAD_TIMEOUT_MS, TSC_TIMEOUT_MS, VITEST_TIMEOUT_MS } from "./constants.mjs";
 import { isContained, statOrNull } from "./fsUtils.mjs";
+
+export const VITEST_MISSING_MESSAGE = "Local vitest binary (node_modules/vitest/vitest.mjs) was not found in the workspace.";
+export const VITEST_MISSING_FIX = "Run `npm install --save-dev vitest` in the application, then retry.";
 
 function appendCappedBuffer(state, chunk, maxBytes) {
   if (state.truncated) return;
@@ -135,6 +139,8 @@ export async function runRecipeTypecheck(recipeDir, manifest, workspace) {
       esModuleInterop: true,
       resolveJsonModule: true,
       isolatedModules: true,
+      // Recipes import sibling files as `.ts` so Node can load them without a bundler.
+      allowImportingTsExtensions: true,
       jsx: "react-jsx",
       types: ["node"],
       typeRoots: [join(workspace.workspaceRoot, "node_modules", "@types")],
@@ -228,7 +234,8 @@ export async function runRecipeVitest(recipeDir, manifest, workspace) {
       durationMs: 0,
       failedTests: [],
       errorCode: "OPENLUP_E_RECIPE_VITEST_MISSING",
-      message: "Local vitest binary (node_modules/vitest/vitest.mjs) was not found in the workspace.",
+      message: VITEST_MISSING_MESSAGE,
+      fix: VITEST_MISSING_FIX,
     };
   }
 
@@ -404,4 +411,47 @@ export default {
   } finally {
     await fs.rm(scratchDir, { recursive: true, force: true }).catch(() => undefined);
   }
+}
+
+/**
+ * Load the server entry in plain Node from the directory where the command runs, normally the application root. Vitest maps `.js`
+ * imports to `.ts`, so its suites pass even when Node cannot resolve them. The result is advisory: a bundled
+ * application can still use the recipe. A failure returns what Node printed, without interpretation.
+ */
+export async function runRecipeNativeLoad(recipeDir, manifest, { applicationRoot, timeoutMs = NATIVE_LOAD_TIMEOUT_MS }) {
+  const serverEntry = manifest.files?.serverEntry ?? "server/index.ts";
+  const entryUrl = pathToFileURL(join(recipeDir, ...serverEntry.split("/"))).href;
+  // Only this line, reached after the import, marks success. An exit code cannot, because a recipe can exit early.
+  const program = `await import(${JSON.stringify(entryUrl)}); (await import("node:fs")).writeSync(3, "loaded"); process.exit(0);`;
+  const stderr = { chunks: [], total: 0, truncated: false };
+  let loaded = false;
+  const ending = await new Promise((resolveEnding) => {
+    const child = spawn(process.execPath, ["--experimental-strip-types", "--input-type=module", "--eval", program], {
+      cwd: applicationRoot,
+      env: {}, // Recipes may not read it, and a loader from the caller's NODE_OPTIONS would hide what the host sees.
+      stdio: ["ignore", "ignore", "pipe", "pipe"],
+    });
+    child.stderr.on("data", (chunk) => appendCappedBuffer(stderr, chunk, MAX_VITEST_STDERR_BYTES));
+    child.stdio[3].on("data", () => (loaded = true));
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      resolveEnding(`Loading did not finish within ${timeoutMs / 1000} seconds.`);
+    }, timeoutMs);
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      resolveEnding(`Node did not start: ${error.message}`);
+    });
+    child.on("close", (code, signal) => {
+      clearTimeout(timer);
+      resolveEnding(`Node stopped with ${signal ?? `exit code ${code}`} before the import finished.`);
+    });
+  });
+  if (loaded) return { state: "loads", serverEntry };
+  return {
+    state: "failed",
+    serverEntry,
+    reason: ending,
+    output: finalizeCappedText(stderr),
+    fix: "The starter host loads this entry in the same way. If the output names a missing relative file, check that the import uses the `.ts` name on disk. If it says that a package is missing, install it in the application.",
+  };
 }

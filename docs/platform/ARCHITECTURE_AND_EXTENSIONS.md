@@ -345,6 +345,7 @@ No recipe is listed as `verified` in `recipes/index.json` unless its test suite 
 - **Schema validation:** `@openlup/platform/recipe-guardrails` (`RECIPE_SCHEMA_V1` and `CSP_SCHEMA_V1`, mirrored in `openlup/recipes` `schema/`) validates manifests in recipe verification tests and `openlup recipe verify`.
 - **Strict TypeScript:** `openlup recipe verify` runs isolated `tsc --noEmit` on each installed recipe, and `openlup/recipes` CI runs strict TypeScript across the catalog; Vitest strips types and cannot substitute for it.
 - **Import boundaries & static guardrails:** `openlup/recipes` CI enforces import boundaries and static guardrails (`@openlup/*` public exports only, zero ambient env reads or ambient global `fetch`, and Node-free `browser/` surfaces), and `openlup recipe verify` re-checks static isolation in adopter applications.
+- **Native loading:** relative imports in a recipe use the `.ts` extension of the file on disk. The starter host runs TypeScript without a bundler, so Node must resolve every import. Vitest rewrites `.js` imports and cannot substitute for this check.
 - **Installed-version verification:** `openlup recipe verify` checks manifest parity, static isolation, isolated TypeScript typecheck, the installed platform range and Stages 1–3.
 
 ## Run an adapter conformance check
