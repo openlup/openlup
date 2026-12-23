@@ -430,7 +430,7 @@ Request a refund through the payment rail.
 Search terms include charge handling, settlement.
 
 - Owner **payments** · kind **cap** · runtime **read-only**
-- The current payment adapter contract has no funds-refund operation.
+- An operator refunds one order through its payment adapter. No setting turns refunds on or off.
 
 Show offline: `show payments.paymentRefunds --json`.
 

@@ -10,6 +10,7 @@ export function createManagedSurveyResponseSubmit(deps: ManagedSurveyResponseSub
     get fromEmail() { return deps.fromEmail; },
     get windowMinutes() { return deps.windowMinutes; },
     get maxPerIp() { return deps.maxPerIp; },
+    resolveClientIp: deps.resolveClientIp,
     now: deps.now,
     renderNotificationHtml: renderSurveyEmail,
     notificationSubject: (surveyType, now) => `[Interzoo Survey] New ${surveyType} response — ${now.toISOString().slice(0, 16).replace("T", " ")} UTC`,

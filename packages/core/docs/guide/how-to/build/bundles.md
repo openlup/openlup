@@ -196,8 +196,8 @@ the host route before invoking `request` or `recordExternal`; the port enforces
 order and receipt invariants but does not authenticate the HTTP caller.
 Use a provider-backed capture with a recorded payment state and an active
 attempt for that provider. A starter simulator capture has no such provider
-attempt. A provider with cumulative snapshots supports verified external
-reconciliation only. For a paid tax-inclusive native v2 order, call `request` with the order ID,
+attempt. Refund it with `refundSimulatedOrder`. A provider that reports a
+running total settles a refund after it returned its own refund reference. For a paid tax-inclusive native v2 order, call `request` with the order ID,
 a stable idempotency key and `target: { kind: "lines", lines: [{ sourceOrdinal: 1, quantity: 1 }] }`.
 Positions start at one. Use `{ kind: "remaining" }` to close the balance
 including any remaining delivery charge. The server uses paid shares after
@@ -208,8 +208,10 @@ outcome, keep the reservation. Reconcile only after verified provider
 ingress identifies the operation. For a lost response the provider audit
 payload must bind `refundIdempotencyKey` to the held receipt ID. Use
 `recordExternal` to assign a verified external refund before requesting
-another payout. If a dispatch never produces a verified event, leave
-the reservation in place and escalate to the payment operator with the
-receipt ID. There is no automatic timeout or customer retry that releases
-the funds. Only a settled receipt provides a tax correction. The host
+another payout. If a dispatch never produces a verified event, call
+`recheck`. With an adapter that has `findRefund` it looks the refund up and
+never sends another. It releases the amount when the provider lists no such
+refund after one hour. Without `findRefund`, leave the reservation in place
+and escalate to the payment operator with the receipt ID. No customer retry
+releases the funds. Only a settled receipt provides a tax correction. The host
 posts it once and confirms any physical return separately.

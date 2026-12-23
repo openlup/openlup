@@ -1273,6 +1273,11 @@ export interface ManagedSurveyResponseSubmitDeps {
     fromEmail: string;
     windowMinutes: number;
     maxPerIp: number;
+    /**
+     * Returns the address that the host trusts, or `null` when it is unknown. When omitted,
+     * the address comes from the request headers.
+     */
+    resolveClientIp?: (headers: Headers | undefined) => string | null;
     now?: () => Date;
 }
 export declare function createManagedSurveyResponseSubmit(deps: ManagedSurveyResponseSubmitDeps): (request: ResearchSurveySubmitRequest, headers?: Headers) => Promise<ResearchSurveySubmitResponse>;

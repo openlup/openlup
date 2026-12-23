@@ -71,7 +71,7 @@ describe("commerce checkout Tpay execution", () => {
         providerPayer: {
           email: "anna@example.com",
           name: "Anna Kowalska",
-          ip: "203.0.113.7",
+          ip: null,
           userAgent: "Vitest",
         },
       }),

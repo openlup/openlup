@@ -505,6 +505,29 @@ export const returnRecordReceiptResult = z.strictObject({
 });
 export const returnDecideStockInput = z.strictObject({ returnRef: guid, orderItemId: guid, disposition, locale });
 export const returnDecideStockResult = z.strictObject({ returnRequestId: uuid, orderItemId: uuid, quantity: count, disposition });
+const refundTarget = z.union([
+  z.strictObject({ kind: z.literal('remaining') }),
+  z.strictObject({ kind: z.literal('lines'), lines: z.array(z.strictObject({ sourceOrdinal: count, quantity: count })).min(1).max(50) }),
+]);
+const refundConfirmation = { target: refundTarget, amountMinor: count, refundedMinor: minor };
+/** Why the store does not send this refund itself. The panel turns each reason into the next step. */
+export const refundBlocks = ['pending', 'unknown', 'refunded', 'recorded', 'unpaid', 'renewal', 'renewal_simulator',
+  'tax_simulator', 'tax_items', 'tax_provider', 'observed', 'tax_items_observed', 'tax_provider_observed',
+  'provider', 'group', 'review', 'return_open', 'return_waiting', 'return_items', 'return_amount'] as const;
+export const refundPreviewInput = z.strictObject({ orderRef: guid, returnRef: guid.optional(), target: refundTarget.optional(), locale });
+export const refundPreviewResult = z.strictObject({
+  orderId: uuid, currency: text, paidMinor: minor, refundedMinor: minor,
+  lines: z.array(z.strictObject({ sourceOrdinal: count, sku: nullableText, title: nullableText, paidQuantity: count, refundableQuantity: minor })),
+  blocked: z.enum(refundBlocks).nullable(), offer: z.strictObject(refundConfirmation).nullable(),
+  /** The built-in simulator took this payment, so the refund moves no real money. */
+  simulated: z.boolean(), subscription: z.boolean(),
+});
+export const refundOrderInput = z.strictObject({ orderRef: guid, returnRef: guid.optional(), ...refundConfirmation,
+  reason: text.trim().min(1).max(500), confirmed: z.literal(true), locale });
+export const refundOrderResult = z.strictObject({ orderId: uuid, status: z.enum(['pending', 'unknown', 'settled', 'refused']),
+  amountMinor: count, currency: text });
+export const refundCheckInput = z.strictObject({ orderRef: guid, locale });
+export const refundCheckResult = z.strictObject({ orderId: uuid, status: refundOrderResult.shape.status.nullable() });
 export const returnIssueRefundInput = z.strictObject({
   returnRef: guid,
   amountMinor: minor.optional(),
@@ -613,6 +636,9 @@ export const catalogStockListResult = z.strictObject({
     updatedAt: date.nullable(),
   })),
 });
+export const stockCountInput = z.strictObject({ sku: text.trim().min(1).max(160).regex(/^[A-Za-z0-9._:-]+$/u),
+  quantity: minor.max(1_000_000), locale });
+export const stockCountResult = z.strictObject({ sku: text, quantity: minor });
 export const systemDiagnosticsInput = z.strictObject({ locale, expectedPrincipalId: uuid.optional() });
 export const systemDiagnosticsResult = z.strictObject({
   checkedAt: date,

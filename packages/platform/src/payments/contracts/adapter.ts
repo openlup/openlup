@@ -140,6 +140,12 @@ export type PaymentRefundCreateResult =
       kind: "unsupported";
     };
 
+/** What the provider holds for one earlier `createRefund` call. `absent` only when it lists every refund of the payment. */
+export type PaymentRefundLookupResult =
+  | { kind: "found"; providerRefundRef: string; status: "pending" | "succeeded" | "failed"; money: PaymentMoney }
+  | { kind: "absent" }
+  | { kind: "unknown" };
+
 /** Request to capture funds against an existing payment authorization. */
 export interface PaymentAuthorizationCaptureRequest {
   providerAuthorizationRef: string;
@@ -180,6 +186,8 @@ export interface PaymentAdapter {
   methodPort?: import("./repair.js").PaymentRepairMethodPort;
   /** Present when capabilities.refundCreate === "supported". */
   createRefund?(request: PaymentRefundCreateRequest): Promise<PaymentRefundCreateResult>;
+  /** Looks up an earlier `createRefund` call by its idempotency key after a lost reply. Reads only, never sends money. */
+  findRefund?(request: Pick<PaymentRefundCreateRequest, "providerPaymentRef" | "providerIdempotencyKey">): Promise<PaymentRefundLookupResult>;
   /** Present when capabilities.authorizationCaptureSplit === "supported". */
   captureAuthorization?(request: PaymentAuthorizationCaptureRequest): Promise<PaymentAuthorizationCaptureResult>;
 }

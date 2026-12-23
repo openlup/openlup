@@ -65,6 +65,7 @@ import type { CreateQuoteResponse } from '@openlup/platform/pricing';
 import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, operatorPurchaseFacts, repairPaidActivation, singleActivationPending } from './acquisition-predecessors.ts';
 import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type VerifiedActor } from './bindings.ts';
 import { referenceCardProvider, createUsTaxLifecycleBridge, matchesMixedPaymentScope, type UsTaxLifecycleBridge, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
+import { composeOrderRefunds, settleRefundWebhook } from './order-refund.ts';
 import { composeReturnRefunds } from './return-refund.ts';
 import { composeWebhookWithTaxLifecycle, createTaxPosting, readOrderRefundDetail } from './tax-transactions.ts';
 import type { IncomingMessage } from 'node:http';
@@ -558,7 +559,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
           control: PaymentWebhookControlPort,
         ): PaymentWebhookControlPort => {
           const renewalInner = (ev: NormalizedProviderPaymentWebhook, ctrl: PaymentWebhookControlPort): PaymentWebhookControlPort =>
-            renewalRef.current ? renewalRef.current.composeWebhook(ev, ctrl) : ctrl;
+            settleRefundWebhook(pool, adapter, ev, renewalRef.current ? renewalRef.current.composeWebhook(ev, ctrl) : ctrl);
           return taxPosting
             ? composeWebhookWithTaxLifecycle(pool, taxPosting, renewalInner)(event, control)
             : renewalInner(event, control);
@@ -599,19 +600,9 @@ export async function composeNativeBindings(connectionString: string, origin: Or
               );
               if (rows[0]?.client_id) return { clientId: String(rows[0].client_id), subscriptionId: null };
             }
-            const providerPaymentRef = evidence.providerPaymentRef;
-            if (typeof providerPaymentRef === 'string' && providerPaymentRef.length > 0) {
-              const { rows } = await pool.query<{ client_id: string }>(
-                `SELECT o.client_id
-                 FROM public.payment_attempts a
-                 JOIN public.commerce_settlement_intents i ON i.id = a.payment_intent_id
-                 JOIN public.commerce_orders o ON o.id = i.order_id
-                 WHERE a.provider_attempt_id = $1 LIMIT 1`,
-                [providerPaymentRef],
-              );
-              if (rows[0]?.client_id) return { clientId: String(rows[0].client_id), subscriptionId: null };
-            }
-            return null;
+            // Only the store's intent names the owner. A saved method without one would leave a paid subscription without a card,
+            // so the event fails and the provider repeats it.
+            throw new Error('starter_payment_intent_missing');
           },
           composeWebhook: composeRenewalThenTax,
           afterProcessed: async ({ event, paymentIntentId, resultStatus }) => {
@@ -791,6 +782,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     ...(sandboxWrites && config.renewal.enabled ? { sandboxRetriesOnly: true, retryDunning: composeSandboxDunningRetry(pool, config) } : {}),
     ...(options?.staff ? staffBindings(options.staff) : {}),
     ...composeReturnRefunds(pool, activePaymentRail, options?.returnRefunds),
+    orderRefunds: composeOrderRefunds(pool, activePaymentRail),
     ...(options?.decideReturnStock ? { decideReturnStock: options.decideReturnStock } : {}),
     ...(options?.recoveryReporting ? { recoveryReporting: options.recoveryReporting } : {}),
     pool,

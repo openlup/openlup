@@ -459,9 +459,9 @@ project name and set `CONFIGURATION` to the matching owned ID.
 | `starter-checkout:<id>` | `docker compose --project-name "$PROJECT" exec -T application ./lifecycle checkout-recovery --configuration "$CONFIGURATION"` |
 | `promotion-claim-sweep`, `platform-watchdog` | Wait for the next scheduled tick on the database-backed host. A restart starts an initial tick. |
 
-For a nondefault local port, add `--port "$OPENLUP_STARTER_PORT"` to `care`
-and `checkout-recovery` so locally generated links use that port. A configured
-`publicOrigin` takes precedence.
+For a nondefault local port, add `--port "$OPENLUP_STARTER_PORT"` to `renewal`,
+`care` and `checkout-recovery` so locally generated links use that port. A
+configured `publicOrigin` takes precedence.
 
 Run an auxiliary job still in use until its latest ledger status is
 `success`. Ask the job owner to identify failures with no reported name or
@@ -611,9 +611,10 @@ bounds with a named error code.
 
 For saved-address formats in the 1.2.0 starter, edit
 `savedAddressValidation` in `owned/acquisition-policy.ts`, already imported by
-the host. Its `local` callbacks accept fictional postal codes with two letters
-followed by four digits and phones with eight digits for the configured country
-(`ZZ` in the demonstration).
+the host. Its `local` callbacks accept a United States ZIP code or ZIP+4 and a
+ten-digit phone for the configured country (`ZZ` in the demonstration). A store
+created from 1.2.0 keeps postal codes with two letters followed by four digits
+and eight-digit phones until you change that file.
 Keep those algorithms outside `StoreConfig`; the platform retains country
 aliases, length bounds, foreign formats and field messages. Callback throws
 refuse the affected field. See [saved-address policy and defaults](../../concepts/starter-ownership.md#saved-addresses-billing-and-preferences).
@@ -1311,9 +1312,9 @@ per-customer caps and fixture checkout refuse with
 
 The server checks eligibility again on submission and reserves capacity
 against the promotion ID. Cancellation releases an outstanding reservation.
-Payment redeems it. A refund leaves the redemption in place. Use a v2
-purchase selection for refund allocation from the actual discounted amounts.
-Handle v1 refunds manually. Never treat a displayed saving as a reservation.
+Payment redeems it. A refund leaves the redemption in place. The
+**Refund** section of the order allocates a refund from the actual discounted
+amounts, with or without a v2 purchase selection. Never treat a displayed saving as a reservation.
 
 Replace the fictional `starter:item@1` registry and content validator in
 `owned/catalogue.ts` for your application. Draft payloads cannot install
@@ -1417,18 +1418,18 @@ Run `npm run --silent catalogue:check:source` to check the pack fixtures offline
 
 Both apply variants require an interactive terminal, a running marked demo and
 verified administrator sign-in. Start the demo with `./lifecycle up`. On a fresh
-demo, use the same Compose project and a trusted terminal to run
-[first-administrator bootstrap](../../concepts/identity.md#first-administrator-bootstrap).
+demo, create the first administrator from the starter directory:
 
 ```sh
-docker compose --project-name "$PROJECT" exec -T --user node application node --input-type=module -e '
-  import { runtimeConnectionString } from "./host/runtime-database.ts";
-  import { createPostgresOperatorIdentityStore } from "@openlup/platform/identity";
-  const operators = createPostgresOperatorIdentityStore({ connectionString: await runtimeConnectionString() });
-  try { await operators.bootstrapFirstAdministrator({ email: process.argv[1] }); }
-  finally { await operators.close(); }
-' operator@example.test
+./lifecycle operator operator@example.test
 ```
+
+The command runs the
+[first-administrator bootstrap](../../concepts/identity.md#first-administrator-bootstrap)
+as the runtime login. As the database owner it then adds the Commerce and
+communications roster entries for that one invited or active administrator. Run
+it again for an administrator whom you invited later. It refuses with
+`starter_operator_exists` when the store has administrators and none has this address.
 
 Bootstrap creates the invitation. Normal mailbox sign-in activates it and
 creates the session. On an initialized demo, use an existing administrator or
@@ -1437,11 +1438,11 @@ the [invitation recovery procedure](../../concepts/identity.md#first-administrat
 Run the selected apply command below with the same `--configuration` as the
 running host when using a nondefault configuration. Apply checks the demo marker
 before requesting a challenge. Enter the email for the active administrator
-account or its current invitation. After requesting a token, re-read the
-mailbox from a separate private terminal in the same Compose project.
+account or its current invitation. After requesting a token, read it in a
+separate private terminal from the same directory:
 
 ```sh
-docker compose --project-name "$PROJECT" exec -T --user node --workdir /application/.context application cat captured-messages/identity.jsonl
+./lifecycle sign-in-code operator@example.test
 ```
 
 If a new matching message appears, enter its token at the hidden prompt within
@@ -1954,9 +1955,16 @@ qualification.
 
 ## Provision operator rosters
 
+For the first administrator of a local starter, run
+`./lifecycle operator <e-mail>`: it creates the invitation and both roster
+entries below. Request a code on `/admin`, then read it with
+`./lifecycle sign-in-code <e-mail>`. The steps below serve every other
+administrator and every store that does not run the starter's Compose project.
+
 Activate an invited native human administrator through the operator sign-in
-page first. Request a challenge with the invited email, read its token privately
-from the demonstration mailbox, then redeem it in the operator token form.
+page first. Request a code with the invited email, read it privately
+from the demonstration mailbox, then enter it on the page. A host that sends
+no six-digit codes shows the token form instead.
 The host provides no public operator bootstrap or roster writer.
 Before each shift, open **Diagnostics** in each administrator's own session.
 Verify the principal and check Commerce access for notes and holds separately
@@ -2051,9 +2059,9 @@ From the application directory, load the recorded project name and set
 | `docker compose --project-name "$PROJECT" exec -T application ./lifecycle care --configuration "$CONFIGURATION"` | Check staffed exceptions. Run auto-resume, subscription notices and winback when care is enabled. |
 | `docker compose --project-name "$PROJECT" exec -T application ./lifecycle checkout-recovery --configuration "$CONFIGURATION"` | Reconcile reminders, enqueue eligible waves, expire checkouts and process reminders, initial declines, expiry and cancellation mail. |
 
-For a nondefault local port, add `--port "$OPENLUP_STARTER_PORT"` to `care`
-and `checkout-recovery` so locally generated links use that port. A configured
-`publicOrigin` takes precedence.
+For a nondefault local port, add `--port "$OPENLUP_STARTER_PORT"` to `renewal`,
+`care` and `checkout-recovery` so locally generated links use that port. A
+configured `publicOrigin` takes precedence.
 
 These commands change the demonstration database and private message captures.
 A standalone scheduler can invoke `./lifecycle renewal|care|checkout-recovery`

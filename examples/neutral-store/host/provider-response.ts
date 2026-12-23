@@ -49,7 +49,7 @@ export const readHttpResponse = (value: unknown) => field(value, 'statusCode', h
 export const readProviderError = (value: unknown) => ({
   httpCode: field(value, 'statusCode', httpStatus),
   code: field(value, 'code', literal('resource_missing', 'tax_calculation_expired', 'reference_already_exists', 'customer_tax_location_invalid',
-    'authentication_required', 'card_declined', 'payment_intent_unexpected_state')),
+    'authentication_required', 'card_declined', 'payment_intent_unexpected_state', 'charge_already_refunded', 'charge_disputed', 'refund_disputed_payment', 'amount_too_large')),
   parameter: field(value, 'param', literal('tax_date', 'posted_at')),
   rawKind: field(value, 'rawType', literal('idempotency_error', 'card_error')),
 });

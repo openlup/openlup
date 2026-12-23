@@ -13,6 +13,7 @@ import { composeAdminPortalActions } from "../../examples/neutral-store/host/adm
 import { confirmedRefund } from "../../examples/neutral-store/host/post-purchase-mail.ts";
 import { createSessions } from "../../examples/neutral-store/host/sessions.ts";
 import { configurations } from "../../examples/neutral-store/owned/store.config.ts";
+import { composeOrderRefunds } from "../../examples/neutral-store/host/order-refund.ts";
 import { composeReturnRefunds } from "../../examples/neutral-store/host/return-refund.ts";
 import { paidOrderState } from "../../examples/neutral-store/host/acquisition-predecessors.ts";
 import { reconcileStripeOrderRefund } from "../../examples/neutral-store/host/tax-transactions.ts";
@@ -280,6 +281,19 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     expect(await external().recordExternal(last)).toEqual({ ...final, replayed: true });
     expect(await external().forOperator({ orderId })).toHaveLength(3);
     await verifyScopedRefundTax(env, orderId, [first, second, last]);
+  });
+
+  it("sends no store refund for an order whose tax needs the reviewed procedure", async () => {
+    const env = getEnv();
+    const { orderId, total } = await scopedRefundFixture(env);
+    const { adapter, calls } = harness(env, orderId);
+    const provider = stripePaymentCapabilities.providerKind;
+    const refunds = composeOrderRefunds(env.runtime, { provider, mode: "test",
+      adapter: { ...adapter, capabilities: { ...adapter.capabilities, providerKind: provider } } });
+    expect(await refunds.preview({ orderId })).toMatchObject({ ok: true, value: { blocked: "tax_items", offer: null, paidMinor: total } });
+    expect(await refunds.refund({ orderId, target: { kind: "remaining" }, confirmed: { amountMinor: total, refundedMinor: 0 },
+      commandKey: randomUUID() })).toEqual({ ok: false, code: "order_refund_review_required" });
+    expect(calls).toEqual([]);
   });
 
   it("rechecks a signed dispute arriving after allocation but before the tax send", async () => {

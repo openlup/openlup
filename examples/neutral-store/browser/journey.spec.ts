@@ -7,6 +7,25 @@ import { quoteCopy, quoteRefusalCopy } from '../owned/quote-copy.ts';
 import { configurations } from '../owned/store.config.ts';
 import { deriveSubscriptionUnitPrice } from '@openlup/platform/pricing';
 import type { Page } from '@playwright/test';
+
+const WORKSPACE = {
+  operator: { principalId: '00000000-0000-4000-8000-000000000001', email: 'operator@example.test', role: 'admin' },
+  capabilities: Object.fromEntries(['returns', 'communications', 'privacyDsar', 'dunningRetry', 'returnDecideStock', 'returnIssueRefund',
+    'privacyApproveExport', 'privacyExecuteErasure', 'adminInvite', 'adminRemove', 'settings', 'diagnostics'].map(name => [name, false])),
+  storeAdminActions: [],
+};
+/** Stands for the host's sign-in answers. These tests read the forms, not the operator's authority. */
+async function operatorPage(page: Page, access: 'session' | 'token') {
+  await page.route('**/api/actions/operator.omsListOrders', route => route.fulfill({ status: 503, json: { ok: false, code: 'host_binding_required' } }));
+  await page.route('**/api/actions/operator.workspaceMetadata', route => route.fulfill(access === 'token'
+    ? { status: 409, json: { ok: false, code: 'operator_required' } }
+    : { json: { ok: true, value: WORKSPACE } }));
+  if (access === 'token') await page.route('**/api/config', async route => {
+    const response = await route.fetch(), { capabilities: _, ...data } = await response.json();
+    await route.fulfill({ response, json: data });
+  });
+}
+
 import { checkoutStateCopy } from '../shared/limits.ts';
 import { validateCart, type Cart } from '../shared/offer.ts';
 import { selectionEntryCopy, selectionEntryPath } from '../shared/selection-entry.ts';
@@ -86,6 +105,7 @@ for (const locale of market.locales) {
 
   for (const destination of messageDestinations) {
     test(`${locale}: follows ${destination.id}`, async ({ page }) => {
+      await operatorPage(page, 'session');
       await page.goto(routes.destinations[locale]);
       const row = page.getByRole('row').filter({ has: page.getByRole('rowheader', { name: destination.id, exact: true }) });
       await row.getByRole('link').nth(market.locales.indexOf(locale)).click();
@@ -99,7 +119,31 @@ for (const locale of market.locales) {
     });
   }
 
+  test(`${locale}: operator links from the workspace reach their filled form`, async ({ page }) => {
+    await operatorPage(page, 'session');
+    for (const [query, section, field] of [['shipment', 'shipments', 'shipmentRef'], ['support', 'customers', 'customerRef'], ['orderTools', 'orders', 'orderRef']]) {
+      const reference = '00000000-0000-4000-8000-000000000002';
+      await page.goto(`${routes.admin[locale]}?${query}=${reference}#${section}`);
+      await expect(page.locator(`#${section} [name=${field}]`).first()).toHaveValue(reference);
+      await expect(page.locator(`#${section} h2`).first()).toBeInViewport();
+    }
+  });
+
+  test(`${locale}: an operator signs out on the operator page`, async ({ page }) => {
+    await operatorPage(page, 'session');
+    await page.goto(routes.admin[locale]);
+    await expect(page.locator('#orders')).toBeVisible();
+    // The session is over, so the real host answers the next workspace read.
+    await page.unroute('**/api/actions/operator.workspaceMetadata');
+    const signedOut = page.waitForResponse('**/api/actions/auth.signOut');
+    await page.getByRole('button', { name: copy[locale].signOut, exact: true }).click();
+    expect((await (await signedOut).json()).ok).toBe(true);
+    await expect(page.getByTestId('operator-otp-auth')).toBeVisible();
+    await expect(page.locator('#orders, #product-draft')).toHaveCount(0);
+  });
+
   test(`${locale}: operator sign-in has separate localized email and private token forms`, async ({ page }) => {
+    await operatorPage(page, 'token');
     await page.goto(routes.admin[locale]);
     const forms = page.locator('#operator-sign-in form');
     await expect(forms).toHaveCount(2);
@@ -124,6 +168,7 @@ for (const locale of market.locales) {
   });
 
   test(`${locale}: operator choices translate labels and preserve submitted wire values`, async ({ page }) => {
+    await operatorPage(page, 'session');
     await page.goto(routes.admin[locale]);
     const cases = [
       { section: '#reviews', field: 'action', operation: 'operator.reviewModerate', reference: 'reviewRef',

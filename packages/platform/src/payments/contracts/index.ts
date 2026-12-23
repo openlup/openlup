@@ -18,6 +18,7 @@ export type {
   PaymentAdapterCapabilities,
   PaymentRefundCreateRequest,
   PaymentRefundCreateResult,
+  PaymentRefundLookupResult,
   PaymentAuthorizationCaptureRequest,
   PaymentAuthorizationCaptureResult,
   PaymentAdapter,

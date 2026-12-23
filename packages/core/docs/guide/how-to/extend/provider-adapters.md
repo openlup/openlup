@@ -126,6 +126,10 @@ that a checkout page can show for your declared `captureFlows`: `card`, then
 `wallet`, then `bank-redirect` for one-time orders. It returns null if no flow
 hands over a redirect or a client confirmation.
 
+A signed money event with a saved method must name the store's `intentRef`. The
+starter finds the method's owner through it, and answers an event without it with
+an error so that the provider repeats it.
+
 ### Card and wallet payment template
 
 Construct `createStripePaymentAdapter` from the card/wallet protocol entry listed
@@ -139,7 +143,8 @@ card/wallet flow. Construction performs no provider I/O.
 
 The adapter copies and freezes your currency list; the exported descriptor's
 list is empty. Cancellation is available only when your client implements it.
-Exact absence, refund creation and separate authorization/capture are
+Refund creation is available only when your client has `createRefund` and
+`listRefunds`. Exact absence of a payment and separate authorization/capture are
 unavailable. Establish account-specific readiness before live use.
 
 For portable PostgreSQL, the 0.42.0 source example

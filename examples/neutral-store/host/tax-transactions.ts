@@ -307,7 +307,7 @@ export async function readOrderRefundDetail(db: PgQueryExecutor, orderId: string
   };
 }
 
-function usesRefundPositions(order: Pick<OrderTaxRow, 'metadata'>) {
+export function usesRefundPositions(order: Pick<OrderTaxRow, 'metadata'>) {
   const snapshot = order.metadata?.quoteSnapshot;
   const quote = isRecord(snapshot) ? snapshot.quote : null;
   const context = isRecord(quote) ? quote.context : null;

@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { savedAddressValidation } from '../owned/acquisition-policy.ts';
 import assert from 'node:assert/strict';
 import pg from 'pg';
 import type { ZodType } from 'zod';
@@ -341,6 +342,8 @@ test('mapped action inputs pass the database composition’s request checks', as
       const reviewGrant = `review-grant:${reference}`;
       const partner = { company: 'Example', country: 'ZZ', firstName: 'Alex', lastName: 'Example', email: contact };
       const transition = { id: 'case', expectedVersion: 1, status: 'contacted' };
+      // The postal code follows the store's own address policy, which an upgrade does not replace.
+      const savedPostalCode = savedAddressValidation(config.market.country).local.isValidPostalCode('10001') ? '10001' : 'AB1234';
       const rows = {
         'account.read': withExtra(accountSchemas.nativeAccountReadInput, {}),
         'account.orders': { gate: accountSchemas.accountOrdersInput, admitted: {}, body: { orderRef: false }, lane: 'FROM owned_orders' },
@@ -351,7 +354,7 @@ test('mapped action inputs pass the database composition’s request checks', as
         'account.consent': { gate: accountSchemas.consentInput, admitted: {}, body: { purpose: false }, lane: 'connect', refusal: 'host_binding_required' },
         'account.billing': withExtra(accountSchemas.billingInput, { action: 'delete', profileId: reference }, 'customer_billing_profile_delete'),
         'account.addresses': withExtra(accountSchemas.addressesInput, { action: 'upsert', kind: 'shipping',
-          line1: 'Example', city: 'Example', postalCode: 'AB1234' }, 'customer_saved_address_upsert_atomic'),
+          line1: 'Example', city: 'Example', postalCode: savedPostalCode }, 'customer_saved_address_upsert_atomic'),
         'account.defaults': withExtra(accountSchemas.defaultsInput, { checkoutKind: 'one_time' }, 'customer_default_address_hints'),
         'account.paymentPreference': withExtra(accountSchemas.paymentPreferenceInput, { action: 'read' }, 'customer_preferences_read'),
         'account.deliveryPreference': withExtra(accountSchemas.deliveryPreferenceInput, { action: 'read' }, 'customer_preferences_read'),
@@ -627,6 +630,40 @@ test('a requester key replacement that is not a function refuses at composition 
     { requesterKey: 'peer' as never }), /OPENLUP_E_STARTER_REQUESTER_KEY_INVALID[\s\S]*Fix: /);
 });
 
+test('an unexpected failure names its operation and code in the log, without the text that can quote a buyer', async t => {
+  const written: string[] = [];
+  t.mock.method(process.stderr, 'write', (chunk: unknown) => { written.push(String(chunk)); return true; });
+  const bindings = pendingBindings();
+  const failures = [Object.assign(new Error('duplicate key: (email)=(buyer@example.test)\n    at buyer@example.test (x.ts:1:1)'), { code: '23505' }),
+    new Error('native_fulfillment_state_invalid'),
+    Object.assign(new Error('changed'), { name: 'X\nforged line buyer@example.test', message: 'private\n    at buyer.ts:1:1' }),
+    new Error('stock_backend_down')];
+  bindings.authenticate = () => Promise.reject(failures.shift()!);
+  const added = 'store.back_in-stock2.join';
+  const server = createApplication(bindings, config, undefined, { dataMode: 'preview' }, [{ name: added, admission: 'public',
+    parseInput: (value: unknown) => value, handler: () => ({ ok: true, value: null }) }]).listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    for (const operation of ['checkout.read', 'checkout.read', 'checkout.read', added]) await new Promise<void>((resolve, reject) => {
+      const outgoing = httpRequest({ host: '127.0.0.1', port: address.port, path: `/api/actions/${operation}?token=private`, method: 'POST',
+        headers: { Host: '127.0.0.1:4319', Origin: 'http://127.0.0.1:4319', 'X-Starter-Request': '1', 'Content-Type': 'application/json',
+          'Idempotency-Key': 'x'.repeat(24) } }, incoming => { incoming.resume(); incoming.on('end', () => {
+          try { assert.equal(incoming.statusCode, 503); resolve(); } catch (error) { reject(error as Error); } }); });
+      outgoing.on('error', reject);
+      outgoing.end('{}');
+    });
+  } finally { server.close(); }
+  const log = written.filter(line => line.startsWith('starter_dependency_unavailable'));
+  assert.equal(log.length, 4);
+  assert.match(log[3]!, /^starter_dependency_unavailable: store\.back_in-stock2\.join, Error, stock_backend_down, at bindings\.test\.ts:\d+\n$/u);
+  assert.match(log[0]!, /^starter_dependency_unavailable: checkout\.read, Error, code 23505, at bindings\.test\.ts:\d+\n$/u);
+  assert.match(log[2]!, /^starter_dependency_unavailable: checkout\.read, Error, at bindings\.test\.ts:\d+\n$/u);
+  assert.match(log[1]!, /^starter_dependency_unavailable: checkout\.read, Error, native_fulfillment_state_invalid, at bindings\.test\.ts:\d+\n$/u);
+  assert.doesNotMatch(written.join(''), /buyer|private/u);
+});
+
 test('a requester key replacement that returns a non-digest answers 503 and logs its code', async t => {
   const written: string[] = [];
   const write = process.stderr.write.bind(process.stderr);
@@ -690,10 +727,11 @@ test('managed dispatch retains the original ordered names and admission', async 
   'operator.subscriptionPause', 'operator.subscriptionResume', 'operator.subscriptionCancel', 'operator.subscriptionNextDate',
   'operator.dunningList', 'operator.dunningRetry',
   'operator.support', 'operator.adminList', 'operator.adminInvite', 'operator.adminRemove', 'operator.workspaceMetadata',
-  'operator.returnsList', 'operator.returnInspect', 'operator.returnRecordReceipt', 'operator.returnDecideStock', 'operator.returnIssueRefund',
+  'operator.returnsList', 'operator.returnInspect', 'operator.returnRecordReceipt', 'operator.returnDecideStock',
+  'operator.refundPreview', 'operator.refundOrder', 'operator.refundCheck', 'operator.returnIssueRefund',
   'operator.commsHistory', 'operator.commsCopy', 'operator.commsPreview', 'operator.commsOutboxList', 'operator.commsOutboxReplay',
   'operator.privacyListRequests', 'operator.privacyApproveExport', 'operator.privacyExecuteErasure',
-  'operator.settingsRead', 'operator.catalogStockList', 'operator.systemDiagnostics',
+  'operator.settingsRead', 'operator.catalogStockList', 'operator.stockCount', 'operator.systemDiagnostics',
   'review.read', 'review.submit', 'unsubscribe.apply',
   'tracking.read', 'acquisition.submit', 'research.submit', 'partners.submit',
   'ingest.submit', 'application.status', 'offer.validate', 'storefront.catalogue', 'catalogue.demoTarget', 'account.cart',
@@ -1128,6 +1166,9 @@ test('all declared managed wire contracts are enforced', async t => {
     'operator.returnRecordReceipt': { returnRef: reference, receivedCondition: 'opened', lines: [{ orderItemId: reference, quantity: 1 }] },
     'operator.returnDecideStock': { returnRef: reference, orderItemId: reference, disposition: 'quarantine' },
     'operator.returnIssueRefund': { returnRef: reference, reason: 'refund' },
+    'operator.refundPreview': { orderRef: reference },
+    'operator.refundOrder': { orderRef: reference, target: { kind: 'remaining' }, amountMinor: 100, refundedMinor: 0, reason: 'refund', confirmed: true },
+    'operator.refundCheck': { orderRef: reference },
     'operator.commsHistory': { scope: 'order', reference },
     'operator.commsCopy': { messageId: reference, reason: 'customer_request', confirmed: true },
     'operator.commsPreview': { templateKey: 'order.paid' },
@@ -1138,11 +1179,12 @@ test('all declared managed wire contracts are enforced', async t => {
     'operator.privacyExecuteErasure': { requestId: reference },
     'operator.settingsRead': {},
     'operator.catalogStockList': {},
+    'operator.stockCount': { sku: 'ONE', quantity: 0 },
     'operator.systemDiagnostics': {},
   };
   const atBinding = operations.filter(name => managedOperations[name].request === null);
   const limits = Object.keys(operationLimits);
-  assert.equal(operations.length, 122);
+  assert.equal(operations.length, 126);
   assert.deepEqual([...Object.keys(samples), ...limits, ...atBinding].sort(), [...operations].sort());
   t.mock.method(console, 'error', () => {});
   for (const operation of operations) {
@@ -1587,6 +1629,8 @@ test('admin commands refuse missing integrations before any lookup, mutation or 
   for (const [name, input, code] of [
     ['operator.dunningRetry', { operationId: reference }, 'dunning_retry_rail_required'],
     ['operator.returnIssueRefund', { returnRef: reference, reason: 'Damaged' }, 'return_refund_settlement_rail_required'],
+    ['operator.refundPreview', { orderRef: reference }, 'return_refund_settlement_rail_required'],
+    ['operator.refundCheck', { orderRef: reference }, 'return_refund_settlement_rail_required'],
     ['operator.privacyApproveExport', { requestId: reference }, 'privacy_dsar_export_approval_unavailable'],
     ['operator.privacyExecuteErasure', { requestId: reference }, 'privacy_dsar_erasure_execution_unavailable'],
     ['operator.adminInvite', { email: contact }, 'operator_invite_unavailable'],
