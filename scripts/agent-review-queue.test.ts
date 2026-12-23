@@ -1655,6 +1655,7 @@ function armFixture() {
     main: base, migration: false, peer: false, onLive: (_readCount: number) => {},
     added: [] as { __typename: string; id: string; createdAt: string }[], now: Date.parse('2099-11-21T10:00:00Z'),
     sourceRuns: [] as Record<string, unknown>[], groupRuns: [] as Record<string, unknown>[], missingRuns: 0,
+    sourcePages: null as unknown[] | null, groupPages: null as unknown[] | null,
   };
   let liveReads = 0;
   const read = vi.fn(async (args: string[]) => {
@@ -1681,9 +1682,11 @@ function armFixture() {
       commit: { message: `${f.pr.title} (#${number})\n\n${f.pr.body}`, verification: { verified: f.groupVerified } } };
     if (path.includes('/jobs?')) return structuredClone([{ total_count: f.jobs.length, jobs: f.jobs }]);
     if (args.includes('--slurp') && path.includes('/runs?')) {
+      const window = /event=merge_group&created=([^.&]+Z)\.\.([^.&]+Z)&/u.exec(path);
       const runs = path.includes(`event=pull_request&head_sha=${f.pr.headRefOid}&`) ? f.sourceRuns
-        : path.includes('event=merge_group&created=2099-11-20T09:30:00Z..2099-11-20T10:00:00Z&') ? f.groupRuns : null;
-      if (runs) return structuredClone([{ total_count: runs.length + f.missingRuns, workflow_runs: runs }]);
+        : window ? f.groupRuns.filter(run => String(run.created_at) >= window[1] && String(run.created_at) <= window[2]) : null;
+      if (runs) return structuredClone((window ? f.groupPages : f.sourcePages) ??
+        [{ total_count: runs.length + f.missingRuns, workflow_runs: runs }]);
     }
     if (path.includes('/runs?')) return structuredClone({ total_count: 1, workflow_runs: [f.run] });
     if (path.includes('/attempts/')) return structuredClone(f.run);
@@ -1758,8 +1761,11 @@ describe('manual queue arm preflight', () => {
       f.removals = [manual];
       f.sourceRuns = [run];
       f.groupRuns = [{ ...f.run, id: 3001, created_at: '2099-11-20T09:40:00Z', head_branch: `gh-readonly-queue/main/pr-381-${f.main}` }];
-      return { ...fixture, manual, run };
+      const ownGroup = { ...f.groupRuns[0], id: 3002, head_branch: `gh-readonly-queue/main/pr-38-${f.main}` };
+      return { ...fixture, manual, run, ownGroup };
     };
+    const pagesOf = (run: Record<string, unknown>, count: number) => Array.from({ length: count },
+      (_page, index) => ({ total_count: count, workflow_runs: [{ ...run, id: 2001 + index }] }));
     type Manual = ReturnType<typeof manualFixture>;
 
     it('is explained when the armed head came later and the entry had no group', async () => {
@@ -1791,6 +1797,24 @@ describe('manual queue arm preflight', () => {
       ['a group run has no branch', 'had a merge-group run', ({ f }) => { f.groupRuns[0].head_branch = null; }],
       ['no queue entry is recorded', 'no recorded queue entry', ({ f }) => { f.added = []; }],
       ['the entry started after the removal', 'no recorded queue entry', ({ f }) => { f.added = [{ ...f.added[1], createdAt: '2099-11-20T10:30:00Z' }]; }],
+      ['the entry was added again in the second of the removal', 'had a merge-group run', ({ f, ownGroup }) => {
+        f.added = [f.added[1], { ...f.added[1], id: 'A_2', createdAt: '2099-11-20T10:00:00Z' }]; f.groupRuns = [ownGroup]; }],
+      ['two additions have no removal between them', 'had a merge-group run', ({ f, ownGroup }) => {
+        f.groupRuns = [{ ...ownGroup, created_at: '2099-11-20T08:30:00Z' }]; }],
+      ['another removal has the same second', 'had a merge-group run', ({ f, manual, ownGroup }) => {
+        f.removals = [{ ...manual, id: 'R_C', reason: 'merge_conflict' }, manual]; f.groupRuns = [ownGroup]; }],
+      ['the only addition has the second of the removal', 'no recorded queue entry', ({ f }) => {
+        f.added = [{ ...f.added[1], createdAt: '2099-11-20T10:00:00Z' }]; }],
+      ['the only addition came before the preceding removal', 'no recorded queue entry', ({ f, manual }) => {
+        f.added = [f.added[0]]; f.removals = [{ ...manual, id: 'R_C', reason: 'merge_conflict', createdAt: '2099-11-20T09:00:00Z' }, manual]; }],
+      ['an addition has no readable time', 'missing timestamp', ({ f }) => { f.added[0].createdAt = 'unavailable'; }],
+      ['the commit field is missing', 'lacks a synthetic commit or reason', ({ manual }) => {
+        manual.beforeCommit = undefined as unknown as typeof manual.beforeCommit; }],
+      ['the commit is malformed', 'lacks a synthetic commit or reason', ({ manual, removal }) => {
+        manual.beforeCommit = { ...removal.beforeCommit, oid: 'unavailable' }; }],
+      ['the removal is dated in the future', 'dated in the future', ({ f }) => { f.now = Date.parse('2099-11-20T09:59:59Z'); }],
+      ['the run list has no page', 'run history', ({ f }) => { f.groupPages = []; }],
+      ['the run list has more than 10 pages', 'run history', ({ f, run }) => { f.sourcePages = pagesOf(run, 11); }],
       ['the removal is older than 30 days', 'too old to explain', ({ f }) => { f.now = Date.parse('2099-12-20T10:00:01Z'); }],
       ['the reason is a failed check', 'lacks a synthetic commit or reason', ({ manual }) => { manual.reason = 'failed_checks'; }],
       ['the reason is another word', 'lacks a synthetic commit or reason', ({ manual }) => { manual.reason = 'dequeued'; }],
@@ -1799,6 +1823,19 @@ describe('manual queue arm preflight', () => {
       const fixture = manualFixture();
       change(fixture);
       await expect(fixture.check()).resolves.toMatchObject({ status: 'held', reason: 'evidence_unknown', detail: expect.stringContaining(detail) });
+    });
+
+    it.each(['2099-11-20T09:00:00Z', '2099-11-20T09:30:00Z'])('does not count a group of an entry that ended at %s', async createdAt => {
+      const { check, f, manual, ownGroup } = manualFixture();
+      f.removals = [{ ...manual, id: 'R_C', reason: 'merge_conflict', createdAt }, manual];
+      f.groupRuns = [{ ...ownGroup, created_at: '2099-11-20T08:30:00Z' }];
+      await expect(check()).resolves.toMatchObject({ status: 'ready' });
+    });
+
+    it('reads a run list of 10 pages', async () => {
+      const { check, f, run } = manualFixture();
+      f.sourcePages = pagesOf(run, 10);
+      await expect(check()).resolves.toMatchObject({ status: 'ready' });
     });
 
     it('does not excuse a removal of the armed head that carries a group commit', async () => {

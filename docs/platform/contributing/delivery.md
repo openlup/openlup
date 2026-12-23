@@ -626,7 +626,7 @@ records show that it concerned an older head: every source run of the head being
 armed was created after the removal, and the removed entry had no merge-group run.
 The preflight holds when it cannot show this, for example for the same head or for
 a removal older than 30 days. A new commit clears the same-head case. An older
-removal needs a new pull request.
+removal, or an entry that had a merge-group run, needs a new pull request.
 Diagnose any hold before considering further action. Missing or late
 receipts require a receipt fix. A timely
 valid receipt rejected without a conflict is a defect to diagnose.

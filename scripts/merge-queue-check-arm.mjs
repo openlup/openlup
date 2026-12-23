@@ -24,11 +24,13 @@ async function livePull(read, number) {
 async function publishedRuns(read, event, filter) {
   const pages = await read(['--paginate', '--slurp',
     `${root}/actions/workflows/published-tree-ci.yml/runs?event=${event}&${filter}&per_page=100`]);
-  const runs = Array.isArray(pages) && pages.length <= 10 ? pages.flatMap(page => page?.workflow_runs) : [];
-  demand(Array.isArray(pages) && pages.length > 0 && pages.length <= 10 && pages.every(page => page?.total_count === runs.length) &&
+  const incomplete = 'run history around a manual queue removal is incomplete';
+  demand(Array.isArray(pages) && pages.length > 0 && pages.length <= 10, incomplete);
+  const runs = pages.flatMap(page => page?.workflow_runs);
+  demand(pages.every(page => page?.total_count === runs.length) &&
     new Set(runs.map(run => run?.id)).size === runs.length && runs.every(run => id(run?.id) && run.event === event &&
       run.path === workflow && run.workflow_id === workflowId && run.repository?.id === repositoryId &&
-      timestamp(run.created_at) !== null), 'run history around a manual queue removal is incomplete');
+      timestamp(run.created_at) !== null), incomplete);
   return runs;
 }
 
@@ -38,13 +40,18 @@ async function publishedRuns(read, event, filter) {
 // keeps `created_at`. A removal can also lack the commit although a group ran.
 async function demandUntestedOlderHead(read, { number, head, removal, events, now }) {
   const removedAt = timestamp(removal.createdAt);
-  demand(removedAt !== null && now() - removedAt <= removalEvidenceMs,
-    'manual queue removal without a group commit is too old to explain');
+  const age = now() - removedAt;
+  demand(removedAt !== null && age >= 0 && age <= removalEvidenceMs,
+    'manual queue removal without a group commit is too old to explain or dated in the future');
   const sources = await publishedRuns(read, 'pull_request', `head_sha=${head}`);
   demand(sources.length > 0 && sources.every(run => run.head_sha === head && timestamp(run.created_at) > removedAt),
     'manual queue removal may concern the head being armed');
-  const start = Math.max(...events.filter(event => event.kind === 'added')
-    .map(event => timestamp(event.createdAt) ?? Infinity).filter(at => at <= removedAt || at === Infinity));
+  // Take the widest window: events in one second have no known order, and an added
+  // event can repeat. observeTimeline already refused an event without a readable time.
+  const earlier = kind => events.filter(event => event.kind === kind)
+    .map(event => timestamp(event.createdAt)).filter(at => at < removedAt);
+  const precedingRemoval = Math.max(...earlier('removed'));
+  const start = Math.min(...earlier('added').filter(at => at >= precedingRemoval));
   demand(Number.isFinite(start), 'manual queue removal has no recorded queue entry');
   const iso = at => new Date(at).toISOString().replace('.000Z', 'Z');
   const groups = await publishedRuns(read, 'merge_group', `created=${iso(start)}..${iso(removedAt)}`);
@@ -64,7 +71,7 @@ async function removalGroups(read, number, head, now) {
     // resolution went through landing:merge with its own review and receipt.
     if (event.beforeCommit === null && typeof event.reason === 'string'
       && event.reason.toLowerCase() === 'merge_conflict') continue;
-    if (event.beforeCommit === null && event.reason === 'manual') {
+    if (event.noCommit && event.reason === 'manual') {
       await demandUntestedOlderHead(read, { number, head, removal: event, events, now });
       continue;
     }
