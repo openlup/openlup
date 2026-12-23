@@ -4,8 +4,8 @@ audience: npm
 ---
 In starters with a tax adapter, a refused tax posting no longer stops a paid
 first subscription from starting. The payment webhook starts or renews the
-subscription and then posts the sale. A tax refusal answers 200. Each
-`./lifecycle renewal` run posts every paid sale that is still pending, and lists
+subscription and then posts the sale. A definite tax refusal answers 200. Each
+`./lifecycle renewal` run posts every paid, reportable sale that is still pending, and lists
 the others under `taxPosting.unposted`. If the tax provider is unavailable or its
 reply is lost, the webhook still answers 503, so the payment provider delivers
 the event again.

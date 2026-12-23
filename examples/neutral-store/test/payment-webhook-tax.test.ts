@@ -645,21 +645,27 @@ test('a sale keeps one posting time whatever the host clock says, and waits for 
   };
   const order = { id: randomUUID(), status: 'paid', currency_code: 'USD', total_amount_minor: 100, tax_calculation_id: randomUUID(),
     subscription_cycle_id: null, metadata: { quoteSnapshot: { quote: { context: { mode: 'one_time', taxEvidenceDigest: snapshot.evidenceDigest } } } } };
-  const post = async (clock: string) => {
-    const requests: unknown[] = [];
+  const post = async (clock: string, stepsBack = false) => {
+    const requests: unknown[] = [], began = Date.now();
+    const running = () => new Date(Date.parse(clock) + (stepsBack ? -1 : 1) * (Date.now() - began));
     const base = createUsTaxLifecycleBridge({ config, now: () => new Date(clock) });
     const taxLifecycle = { ...base, getPostingSnapshot: () => snapshot, reserveCommit: () => undefined,
       taxAdapter: { ...base.taxAdapter, async commit(request: unknown) { requests.push(request); return { kind: 'refused', code: 'tax_adapter_unavailable' }; } } };
     const db = { async query(sql: string) { return { rows: sql.includes('tax_transaction_read') ? [{ row: null }] : [order] }; } };
-    await assert.rejects(createTaxTransactionWebhookProcessor({ db, taxLifecycle: taxLifecycle as never, now: () => new Date(clock) })
+    await assert.rejects(createTaxTransactionWebhookProcessor({ db, taxLifecycle: taxLifecycle as never, now: running })
       .onPaymentSucceeded({ orderId: order.id, captureEvidenceRef: 'capture:evt', occurredAt: captured }),
-    clock < '2026-12-01T14:59' ? /^Error: tax_transaction_posting_not_due$/u : /tax_adapter_unavailable/u);
+    stepsBack || clock < '2026-12-01T14:59' ? /^Error: tax_transaction_posting_not_due$/u : /tax_adapter_unavailable/u);
     return requests;
   };
   const [early] = await post('2026-12-01T14:59:59.400Z'), [late] = await post('2026-12-01T15:50:00.000Z');
   assert.ok(early);
   assert.deepEqual(early, late);
   assert.deepEqual(await post('2026-12-01T14:58:00.000Z'), []);
+  assert.deepEqual(await post('2026-12-01T14:59:59.400Z', true), []);
+  // A full refund recorded just before the send leaves nothing to post.
+  const refunded = { async query(sql: string) { return { rows: sql.includes('tax_transaction_read') ? [{ row: null }] : [{ ...order, status: 'refunded' }] }; } };
+  assert.deepEqual(await createTaxTransactionWebhookProcessor({ db: refunded, taxLifecycle: createUsTaxLifecycleBridge({ config }) })
+    .onPaymentSucceeded({ orderId: order.id, captureEvidenceRef: 'capture:evt', occurredAt: captured }), { action: 'skipped_refunded_order' });
 });
 
 test('mixed card webhooks retain posted IDs and wait for an explicit allocation even at the full charge total', async () => {

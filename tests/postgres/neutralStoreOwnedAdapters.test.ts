@@ -2895,6 +2895,7 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     // A failed run still names the unposted sale, whether the renewals or their setup fail.
     tax('refuse');
     for (const [file, fault] of [['owned/renewal-policy.ts', "export const renewalPolicy = async () => { throw new Error('fixture_policy_fault'); };\n"],
+      ['owned/renewal-policy.ts', "throw new Error('fixture_policy_import_fault');\n"],
       ['owned/payment-rail.ts', "throw new Error('fixture_rail_fault');\n"]] as const) {
       const path = join(app, file), source = readFileSync(path, 'utf8');
       writeFileSync(path, fault);

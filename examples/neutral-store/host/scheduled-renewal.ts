@@ -35,7 +35,6 @@ import {
 import { composePortablePaymentRail } from './portable-rail-composition.ts';
 import { referenceCardProvider, createUsRenewalDynamicTaxPort, createUsTaxLifecycleBridge, matchesMixedPaymentScope, mixedPaymentScope, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 import { postPendingSales } from './tax-transactions.ts';
-import { renewalPolicy } from '../owned/renewal-policy.ts';
 
 /** Structural contract satisfied by composePortablePaymentRail and direct provider bindings. */
 export interface ScheduledRenewalProviderRail {
@@ -340,7 +339,8 @@ export async function runScheduledRenewal(
         await sandbox.refresh();
         await refreshProviderMethods();
       },
-      afterRun: renewalPolicy,
+      // Loaded here, so that a module that cannot load holds no paid sale back.
+      afterRun: (await import('../owned/renewal-policy.ts')).renewalPolicy,
       native: {
         executor: pool,
         initialPurchaseIssue: subscriptionId => ensureStarterRenewalEvidence(pool, subscriptionId, offlineReady, acceptsStripe),

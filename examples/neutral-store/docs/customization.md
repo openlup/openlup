@@ -468,11 +468,11 @@ Never enable `offlineMixedCard` for an external account.
 
 Tax posting never decides whether a paid subscription starts or renews. The
 webhook records the payment, starts or renews the subscription, and posts the
-sale last. If tax refuses, the webhook returns 200 and the paid order keeps the
-pending sale. If the tax provider is unavailable or its reply is lost, the
-webhook returns 503, so the payment provider delivers the event again. The subscription has started in
-both cases. Each run of `./lifecycle renewal` posts every paid sale that is
-still unposted, even with renewals turned off. Schedule that command in every
+sale last. If tax definitely refuses, the webhook returns 200 and the paid order
+keeps the pending sale. If the tax provider is unavailable or its reply is lost, the
+webhook returns 503, so the payment provider delivers the event again. The
+subscription has started in both cases. Each run of `./lifecycle renewal` posts
+every paid, reportable sale that is still unposted, even with renewals turned off. Schedule that command in every
 store with a tax adapter. Its `taxPosting` result gives the number `posted` and
 lists `unposted` orders with a fixed reason. If the command itself
 fails, it writes that result to standard error and still exits with an error.
@@ -480,8 +480,8 @@ fails, it writes that result to standard error and still exits with an error.
 A full refund of an ordinary order waits for a posting that is under way and
 then reverses it. Mixed and grouped orders keep the refund procedure below.
 Four cases need a check at the tax provider: a full refund that an operator
-records by hand, a full refund that arrives after a
-lost reply and before the next posting, a listed sale whose calculation expired,
+records by hand, a full refund that arrives during or after a posting whose reply
+is lost and before the next posting, a listed sale whose calculation expired,
 and a listed sale whose reply an earlier release lost.
 
 For an unattended renewal, the test transport passes recognized issuer
