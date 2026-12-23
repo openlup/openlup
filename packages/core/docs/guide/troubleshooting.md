@@ -11,7 +11,7 @@ Find the refusal code below, read its cause and repair, then consult the [refusa
 | `OPENLUP_E_EVENT_DUPLICATE` | Vocabulary identities, producer owners or consumers are duplicated, or declared consumers do not match composed descriptors. | Declare each vocabulary identity once; use one non-kernel producer owner and one composed consumer per event, matching each declared consumer to exactly one descriptor. |
 | `OPENLUP_E_SCHEDULE_UNBOUND` | A runnable schedule is absent, or its declaration, cadence, callable and trigger binding do not agree. | Supply runnable schedules and bind each actual schedule with its declared cadence to one host trigger. |
 | `OPENLUP_E_SCHEMA_BEHIND` | Schema requirements are duplicated, the probe or timeout is invalid, observations are unavailable or incomplete, or database identity, migration identity or objects do not match. | Remove duplicate requirements; supply a bounded schema observation port and complete observations for the exact candidate database. Apply the named migration through your migration chain when the finding calls for it, and observe its version and objects. |
-| `OPENLUP_E_SET_MISMATCH` | Candidate observations or manifests are invalid or incomplete, or package versions, contributions, module selection, dependencies or ownership do not agree. | Supply complete valid observations and manifests; observe each loaded package once, including exactly one core kernel, and align package versions. Match each selected module to one contribution, satisfy its declared dependencies using the same or an earlier layer, and declare one module owner per schedule or route. |
+| `OPENLUP_E_SET_MISMATCH` | Invalid declarations or conflicting packages, contributions, module selections, dependencies or owners. Core also uses this code for incomplete inventory. The CLI reports the gap as `OPENLUP_E_APP_UNKNOWN` and lists any observed conflicts separately. | Supply complete valid observations and manifests. Observe each loaded package once, including exactly one core kernel, and align package versions. Match each selected module to one contribution, satisfy its declared dependencies using the same or an earlier layer, and declare one module owner per schedule or route. |
 | `OPENLUP_E_ENV_MISSING` | A required environment entry is absent or blank. | Supply the named environment variable without exposing its value. |
 | `registry_missing_referenced_version` | A live product binding has no matching code version/digest, or its catalogue observation is incomplete or unavailable. | Observe both catalogue tables through an owner or BYPASSRLS read role with SELECT and inactive row security. Keep every referenced type version in the composed registry with its installed digest, then observe the exact candidate database again. |
 
@@ -21,7 +21,27 @@ Find the refusal code below, read its cause and repair, then consult the [refusa
 | --- | --- | --- |
 | `OPENLUP_E_CLI_INPUT` | Invalid command or input syntax. | Use `openlup --help` and explicit input paths; check readable JSON snapshots and the schema ordinal. |
 | `OPENLUP_E_CLI_FAILURE` | Snapshot admission, a filesystem operation or trusted application loading failed. | Check the command, readable JSON snapshots and schema ordinal, or the trusted `--app` module and its read-only probe. After a partial upgrade, rerun identical snapshots under exclusive access. |
-| `OPENLUP_E_APP_UNKNOWN` | No application observations were loaded; the command does not discover or start application code implicitly. | Create an application-owned module exporting `createVerificationInput()` that returns your actual selected contributions, binding identities and read-only schema observer as a `ReadinessInput`; pass its path with `--app`. |
+| `OPENLUP_E_APP_UNKNOWN` | No application observations were loaded, or the host could not establish a complete package inventory. | Create an application-owned module exporting `createVerificationInput()` that returns your complete loaded package inventory, selected contributions, binding identities and read-only schema observer as a `ReadinessInput`. Pass its path with `--app`. |
+
+The starter's default `./lifecycle verify` checks local build evidence. Its
+dependency list cannot establish which packages and modules the host loaded.
+An incomplete inventory blocks readiness with exit 2, even if the CLI also
+reports a conflict. For example, a missing contribution for a selected dependency
+can mean the loader has only partial observations. A selection that explicitly
+excludes the dependency conflicts with the module that requires it.
+
+Before checking a package's schema, Core needs exactly one valid loader
+record that matches the contribution and its module selection. A duplicate
+record blocks that package's probe even if one copy looks correct. Core can
+still report conflicts from those records and check other eligible packages.
+If the loader returned a malformed list of packages or contributions, repair
+the list before expecting any schema checks.
+
+Use the host loader's actual `loadedPackages` and module selections. Set
+`inventoryComplete` to `true` only when the loader can account for every package.
+Rerun `openlup verify --app ./application-observations.mjs` with your module's
+path. With complete observations, unresolved conflicts exit 1. Only a ready
+report exits 0.
 
 ## Subscription engine codes
 
