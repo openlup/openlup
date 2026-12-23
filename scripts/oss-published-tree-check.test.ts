@@ -922,11 +922,13 @@ describe("complete public CI", () => {
       const recipes = [...job.matchAll(/^ {6}- name: Check out recipes with \.(ts|js) imports\n {8}if: needs\.install-pack\.outputs\.run_package_gates != 'false'\n {8}uses: actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n {8}with:\n {10}repository: openlup\/recipes\n {10}ref: [a-f0-9]{40}\n {10}path: \.context\/recipes-\1\n {10}persist-credentials: false\n/gmu)];
       expect(recipes.map(([, imports]) => imports)).toEqual(name === "install-packages" ? ["ts", "js"] : []);
       const withoutRecipes = recipes.reduce((text, [step]) => text.replace(step, ""), job);
-      expect(withoutRecipes.match(/uses: actions\/checkout@/gu)).toHaveLength(1);
+      // Quotes, flow maps and letter case must not hide a second checkout or another ref.
+      expect(withoutRecipes.match(/actions\/checkout/giu)).toHaveLength(1);
+      expect(withoutRecipes).not.toMatch(/(?:^|[\s{,"'])ref["']?\s*:/mu);
       const unconditionalPrGroup = withoutRecipes
         .replace(/^ {8}if: (?:needs\.scope-gate\.outputs\.run_install_pack != 'false'|needs\.install-pack\.outputs\.run_reference_build != 'false' \|\| needs\.install-pack\.outputs\.run_package_gates != 'false'|needs\.install-pack\.outputs\.run_(?:reference_build|package_gates) != 'false'|always\(\) && steps\.postgres\.outcome != 'skipped')\n/gmu, "")
         .replace(/( {6}- name: Upload shard Vitest duration telemetry\n) {8}if: always\(\)\n( {8}uses: actions\/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7\.0\.2\n {8}with:\n {10}name: vitest-durations-\$\{\{ matrix\.shard \}\}\n)/u, "$1$2");
-      expect(unconditionalPrGroup).not.toMatch(/^ {6}(?:- | {2})if:|^ {10}ref:|continue-on-error/mu);
+      expect(unconditionalPrGroup).not.toMatch(/^ {6}(?:- | {2})if:|continue-on-error/mu);
       expect(job.indexOf("      - name: Assert Node and npm contract\n")).toBeGreaterThan(0);
       expect(job.indexOf("      - run: npm ci")).toBeGreaterThan(job.indexOf("      - name: Assert Node and npm contract\n"));
     }
