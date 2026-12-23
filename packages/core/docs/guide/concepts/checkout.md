@@ -433,6 +433,8 @@ event that supplies it before running repair. Keep the original order and key.
   The pending flag should be absent.
 - For `pending`, resolve the interruption and run the same command again.
   You can also repeat the command after a lost response.
+- If the first renewal date has passed or is less than an hour ahead, the first
+  renewal counts from the day of the repair. The buyer is not charged at once.
 - For `starter_activation_repair_refused`, check the original configuration,
   order and payment evidence. Only initial subscriptions paid through the
   sandbox or the controlled offline card test are eligible. Use the provider's

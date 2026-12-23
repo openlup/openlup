@@ -88,7 +88,7 @@ export async function repairGroups(pool: Pool, orderId: string,
   }
   // With no visible attempt the worker may already have committed registration.
   // Resume first. Only the native precondition refusal permits registration.
-  const executor = state.sandbox ? pool : groupActivationExecutor(pool, orderId, intentId);
+  const executor = groupActivationExecutor(pool, orderId, state.sandbox ? null : intentId);
   try { await resumeNativePurchaseGroups(executor, orderId); }
   catch (error) {
     if (!state.register || !(error instanceof Error) || error.message !== 'subscription_purchase_groups_not_ready') throw error;

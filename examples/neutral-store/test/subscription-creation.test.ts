@@ -9,6 +9,10 @@ import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, retain
 import type { Pool } from 'pg';
 import type { CreateQuoteResponse } from '@openlup/platform/pricing';
 
+/** A stand-in database: a connection for a transaction answers like the pool. */
+const poolOf = (stub: { query: (sql: string, values?: unknown[]) => Promise<unknown> }) =>
+  ({ ...stub, async connect() { return { ...stub, release() {} }; } }) as unknown as Pool;
+
 for (const original of Object.values(configurations)) {
   test(`${original.id}: validates owned creation inputs independently of identity`, () => {
     const config = structuredClone(original);
@@ -27,13 +31,13 @@ for (const original of Object.values(configurations)) {
 
 for (const editWindowHours of [24, 72]) test(`ordinary and acquisition activation opt in with ${editWindowHours} hours`, async () => {
   const seen: { sql: string; values: unknown[] | undefined }[] = [];
-  const db = { async query(sql: string, values?: unknown[]) {
+  const db = poolOf({ async query(sql: string, values?: unknown[]) {
     seen.push({ sql, values });
     if (sql.includes('subscription_register_renewal_purchase')) throw new Error('synthetic_registration_unavailable');
     if (sql.includes('SELECT cadence_days')) return { rows: [{ cadence_days: 28 }] };
     if (sql.includes('SELECT i.channel_key')) return { rows: [{ channel_key: 'sandbox', client_id: clientId }] };
     return { rows: [{ response: {} }] };
-  } } as unknown as Pool;
+  } });
   let acquisitionHours: number | undefined;
   const activation = createInitialPurchaseActivation(db, { assertAvailable() {}, async activate(input) {
     acquisitionHours = input.editWindowHours; return 'complete';
@@ -77,14 +81,14 @@ function paidInput(promotion: boolean, channel = 'demo-provider') {
 
 test('delayed capture uses the accepted edit window for ordinary and introductory subscriptions', async () => {
   const hours: unknown[] = [];
-  const db = { async query(sql: string, values?: unknown[]) {
+  const db = poolOf({ async query(sql: string, values?: unknown[]) {
     if (sql.includes('SELECT cadence_days')) return { rows: [{ cadence_days: 56 }] };
     if (sql.includes('SELECT i.channel_key')) return { rows: [{ channel_key: 'sandbox', client_id: clientId }] };
     if (sql.includes('captured_payment_with_edit_window')) hours.push(values?.[3]);
     if (sql.includes('subscription_terms_acceptance_record')) return { rows: [{ row: { clientId, orderId, subscriptionId, ...disclosure } }] };
     if (sql.includes('SELECT sku.id')) return { rows: [] };
     return { rows: [{ response: { subscriptionId } }] };
-  } } as unknown as Pool;
+  } });
   const activation = createInitialPurchaseActivation(db);
   for (const promo of [false, true]) {
     const input = { ...paidInput(promo, 'sandbox'), editWindowHours: 24 };
@@ -101,7 +105,7 @@ for (const promo of [true, false]) for (const channel of ['demo-provider', 'sand
     const seen: string[] = [];
     let evidence: unknown[] | undefined;
     let facts: Record<string, unknown> | undefined;
-    const db = { async query(sql: string, values?: unknown[]) {
+    const db = poolOf({ async query(sql: string, values?: unknown[]) {
       if (sql.includes('SELECT cadence_days')) return { rows: [{ cadence_days: 56 }] };
       if (sql.includes('SELECT i.channel_key')) return { rows: [{ channel_key: channel, client_id: clientId }] };
       if (sql.includes('subscription_register_renewal_purchase')) {
@@ -117,7 +121,7 @@ for (const promo of [true, false]) for (const channel of ['demo-provider', 'sand
       if (sql.includes('subscription_complete_renewal_attachment')) seen.push('complete');
       if (sql.includes('SELECT sku.id')) return { rows: [] };
       return { rows: [{ response: { subscriptionId } }] };
-    } } as unknown as Pool;
+    } });
     const result = await createInitialPurchaseActivation(db).activateWithResult(paidInput(promo, channel));
     assert.equal(facts?.settlementChannelKey, channel);
     assert.equal(facts?.methodEvidenceRef, 'evidence');
@@ -129,11 +133,11 @@ for (const promo of [true, false]) for (const channel of ['demo-provider', 'sand
 }
 
 test('activation refuses a channel different from the one already settled before recording any fact', async () => {
-  const db = { async query(sql: string) {
+  const db = poolOf({ async query(sql: string) {
     if (sql.includes('SELECT cadence_days')) return { rows: [{ cadence_days: 56 }] };
     if (sql.includes('SELECT i.channel_key')) return { rows: [{ channel_key: 'demo-provider', client_id: clientId }] };
     assert.fail('must not write facts for a different channel');
-  } } as unknown as Pool;
+  } });
   await assert.rejects(createInitialPurchaseActivation(db).activate(paidInput(true, 'another-provider')),
     /starter_subscription_settlement_mismatch/);
 });
@@ -197,13 +201,13 @@ test('an older native installation cannot create a mixed US order with only the 
 test('a marked purchase cannot finish attaching without the correct accepted schedule', async () => {
   const calls: string[] = [];
   const marked = { renewalScheduleRevision: 'schedule', renewalLegalRevision: 'v1' };
-  const db = { async query(sql: string) {
+  const db = poolOf({ async query(sql: string) {
     if (sql.includes('SELECT cadence_days')) return { rows: [{ cadence_days: 56 }] };
     if (sql.includes('SELECT i.channel_key')) return { rows: [{ channel_key: 'demo-provider', client_id: clientId }] };
     if (sql.includes('subscription_terms_acceptance_record')) calls.push('record');
     if (sql.includes('subscription_complete_renewal_attachment')) calls.push('complete');
     return { rows: [{ response: { subscriptionId } }] };
-  } } as unknown as Pool;
+  } });
   for (const promotion of [true, false]) for (const termsDisclosure of [undefined, disclosure]) {
     const order = paidInput(promotion);
     const context = order.acceptedQuote.quote.context as { termsDisclosure?: unknown };
@@ -274,14 +278,14 @@ function acceptedMixedPurchase() {
 test('mixed activation uses only the accepted ordinal and re-evaluates the shipping threshold after a one-time unit leaves', async () => {
   const { purchase, selection, shippingTerms } = acceptedMixedPurchase();
   const registrations: unknown[] = [];
-  const db = { async query(sql: string, values?: unknown[]) {
+  const db = poolOf({ async query(sql: string, values?: unknown[]) {
     if (sql.includes('SELECT cadence_days')) return { rows: [{ cadence_days: 56 }] };
     if (sql.includes('SELECT i.channel_key')) return { rows: [{ channel_key: purchase.settlementChannelKey, client_id: clientId }] };
     if (sql.includes('subscription_register_renewal_purchase')) registrations.push(JSON.parse(String(values![1])));
     if (sql.includes('subscription_terms_acceptance_record')) return { rows: [{ row: { clientId, orderId, subscriptionId, ...disclosure } }] };
     if (sql.includes('SELECT sku.id')) return { rows: [] };
     return { rows: [{ response: { subscriptionId } }] };
-  } } as unknown as Pool;
+  } });
   assert.equal(isAcceptedSubscriptionPurchase(purchase.acceptedQuote), true);
   for (const freeThresholdMinor of [200, 100]) {
     shippingTerms.freeThresholdMinor = freeThresholdMinor;
@@ -309,14 +313,14 @@ test(`${marker} activation retains only the recurring net price and rejects anot
   Object.assign(quote, { taxIncluded: false });
   Object.assign(quote.context!, { paymentChannel: marker, termsDisclosure: terms });
   let registered;
-  const db = { async query(sql: string, values?: unknown[]) {
+  const db = poolOf({ async query(sql: string, values?: unknown[]) {
     if (sql.includes('SELECT cadence_days')) return { rows: [{ cadence_days: 56 }] };
     if (sql.includes('SELECT i.channel_key')) return { rows: [{ channel_key: purchase.settlementChannelKey, client_id: clientId }] };
     if (sql.includes('subscription_register_renewal_purchase')) registered = JSON.parse(String(values![1]));
     if (sql.includes('subscription_terms_acceptance_record')) return { rows: [{ row: { clientId, orderId, subscriptionId, ...terms } }] };
     if (sql.includes('SELECT sku.id')) return { rows: [] };
     return { rows: [{ response: { subscriptionId } }] };
-  } } as unknown as Pool;
+  } });
   assert.equal(await createInitialPurchaseActivation(db).activate(purchase), 'complete');
   assert.deepEqual(registered, {
     ...purchase.methodFacts, unattendedChargeAuthorizedAt: '1970-01-01T00:00:00.000000Z',
@@ -331,7 +335,7 @@ test(`${marker} activation retains only the recurring net price and rejects anot
 });
 
 test('both webhook detection and paid activation refuse inconsistent v2 snapshots before writing', async () => {
-  const db = { async query() { assert.fail('invalid selection must fail before persistence'); } } as unknown as Pool;
+  const db = poolOf({ async query() { assert.fail('invalid selection must fail before persistence'); } });
   for (const mismatch of ['cadence', 'quantity', 'lineKey', 'mode', 'version']) {
     const { purchase, selection } = acceptedMixedPurchase();
     if (mismatch === 'cadence') selection.subscription.cadenceDays = 28;
@@ -405,7 +409,7 @@ test('paid receipts keep each accepted interval even for repeated physical SKUs'
   selection.lines.push({ ...selection.lines[1]!, lineKey: 'component' });
   const renewalGroups = [{ cadenceDays: 28, lineKeys: ['component'] }, { cadenceDays: 56, lineKeys: ['recurring'] }];
   const quote = { context: { purchaseSelection: selection, renewalGroups }, lines: selection.lines };
-  const db = { async query(sql: string) {
+  const db = poolOf({ async query(sql: string) {
     if (sql.includes('invoicing_duty_readback')) return { rows: [{ response: { orderId, duties: [], captureFaults: [] } }] };
     if (sql.includes('customer_billing_buyer_read')) return { rows: [{ value: null }] };
     if (sql.includes('accounting_documents')) return { rows: [] };
@@ -413,7 +417,7 @@ test('paid receipts keep each accepted interval even for repeated physical SKUs'
     if (sql.includes('commerce_orders')) return { rows: [{ quote, principal_id: null, client_id: clientId, email: 'buyer@example.test',
       contact_id: orderId, currency_code: 'USD', total_amount_minor: 300, tax_minor: 0, shipping_minor: 0, metadata: { orderDraftSnapshot: quote } }] };
     return { rows: [] };
-  } } as unknown as Pool;
+  } });
   const receipt = await paidOrderState(db, orderId);
   assert.deepEqual(purchaseLines.parse(receipt.purchaseLines), [
     selection.lines[0], { ...selection.lines[1], cadenceDays: 56 }, { ...selection.lines[2], cadenceDays: 28 },
