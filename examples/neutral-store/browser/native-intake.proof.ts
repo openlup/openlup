@@ -92,7 +92,8 @@ test('native public intake, operator authority, quotas and restart persistence',
   await page.goto(routes.partners[market.defaultLocale]);
   const form = page.locator('main form');
   const partnerEmail = `partner-${randomUUID()}@example.test`;
-  await form.locator('[name=email]').fill(partnerEmail);
+  for (const [name, value] of Object.entries({ company: 'Fictional Studio', firstName: 'Alex', lastName: 'Example', email: partnerEmail }))
+    await form.locator(`[name=${name}]`).fill(value);
   const submission = page.waitForResponse(response => response.url().endsWith('/api/actions/partners.submit'));
   await form.getByRole('button', { name: copy[market.defaultLocale].sendInquiry, exact: true }).click();
   const receipt = await (await submission).json();

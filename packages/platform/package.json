@@ -2,7 +2,7 @@
   "name": "@openlup/platform",
   "version": "1.17.1",
   "private": false,
-  "description": "Node.js and PostgreSQL runtime of the OpenLup AI commerce engine: checkout, subscriptions, renewals, dunning, payments, fulfilment, invoicing, catalogue, tax and migrations.",
+  "description": "Start a store: npx @openlup/platform create my-store. Node.js and PostgreSQL runtime of OpenLup, the commerce engine agents build on: checkout, subscriptions, renewals, dunning, payments, fulfilment, invoicing, catalogue, tax and migrations.",
   "keywords": [
     "openlup",
     "ai-commerce",
