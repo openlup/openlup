@@ -188,7 +188,7 @@ export function invoiceView(context: PageContext, document: InvoiceDocument): HT
   const number = document.providerDocumentNumber?.trim();
   return fields([
     [documentLabels.role[context.locale], role === 'correction' || role === 'replacement' ? documentLabels[role][context.locale] : undefined],
-    [documentLabels.number[context.locale], number && number !== invoiceRef ? number : undefined],
+    [documentLabels.number[context.locale], number && number !== invoiceRef.trim() ? number : undefined],
     [documentLabels[issuedAt ? 'issuedAt' : 'createdAt'][context.locale], dateText(context, issuedAt ?? createdAt)],
     [buyerCopy.total[context.locale], totalGrossMinor === null ? undefined : price(context, { amountMinor: totalGrossMinor, currency })],
   ]);

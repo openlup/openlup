@@ -893,29 +893,34 @@ for (const locale of store.market.locales) {
     // A draft has no issue date and no total yet, and a number that repeats the reference is not shown twice.
     for (const providerDocumentNumber of ['INV-1', '   ', null])
       assert.deepEqual(rows({ ...known, role: base.role, providerDocumentNumber, issuedAt: null, totalGrossMinor: null }), [created, day(known.createdAt)]);
-    // Zero is a known total, and a date that the browser cannot hold stays as received.
-    assert.deepEqual(rows({ ...known, role: base.role, providerDocumentNumber: null, issuedAt: '275760-09-13 00:00:00-01', totalGrossMinor: 0 })
-      .map(text => text.replace(/\s/gu, ' ')), [issued, '275760-09-13 00:00:00-01', total, pl ? '0 JPY' : '¥0']);
+    assert.deepEqual(rows({ ...known, invoiceRef: ' INV-1 ', role: base.role, providerDocumentNumber: ' INV-1 ', issuedAt: null, totalGrossMinor: null }), [created, day(known.createdAt)]);
+    // Zero is a known total. A date that the browser cannot hold, or whose era the text would lose, stays as received.
+    for (const issuedAt of ['275760-09-13 00:00:00-01', '0000-01-03T12:00:00Z', '0001-01-01T00:00:00Z'])
+      assert.deepEqual(rows({ ...known, role: base.role, providerDocumentNumber: null, issuedAt, totalGrossMinor: 0 })
+        .map(text => text.replace(/\s/gu, ' ')), [issued, issuedAt, total, pl ? '0 JPY' : '¥0']);
   });
 
-  test(`${locale}: each invoice document on the page shows its own details`, async t => {
-    const documents = [['original', 'INV-1', null, 100], ['correction', 'INV-2', 'P-2', 200], ['replacement', 'INV-3', 'P-3', 300]].map(([role, invoiceRef, providerDocumentNumber, major], index) =>
-      ({ ...invoiceHistory.documents[0], role, invoiceRef, providerDocumentNumber, documentRef: `document-${index}`, totalGrossMinor: Number(major) * 100, currency: 'USD' }));
-    install(t, { 'account.read': accountWith([]), 'account.invoice': { ...invoiceHistory, documents } });
+  for (const entry of ['', `orderRef=${orderRef}`]) test(`${locale}: each invoice document shows its own details ${entry ? 'in the tasks of an order' : 'after a search'}`, async t => {
+    const documents = [
+      { role: 'original', invoiceRef: 'INV-1', providerDocumentNumber: null, issuedAt: '2030-01-03T12:00:00Z', totalGrossMinor: 10000, currency: 'USD' },
+      { role: 'correction', invoiceRef: 'INV-2', providerDocumentNumber: 'P-2', issuedAt: '2030-02-04T12:00:00Z', totalGrossMinor: 20000, currency: 'EUR' },
+      { role: 'replacement', invoiceRef: 'INV-3', providerDocumentNumber: 'P-3', issuedAt: null, createdAt: '2030-03-05T12:00:00Z', totalGrossMinor: 300, currency: 'JPY' },
+    ].map((document, index) => ({ ...invoiceHistory.documents[0]!, ...document, documentRef: `document-${index}` }));
+    install(t, { 'account.read': accountWith([]), 'account.invoice': { ...invoiceHistory, documents }, ...entry && { 'account.orders':
+      { order: { orderId: orderRef, status: 'paid', total, createdAt: '2030-01-02T12:00:00Z', recoverableCheckout: false, returns: [], items: [] } } } });
     const { invoicesPage } = await import('../client/pages/account.ts');
-    const page = show(invoicesPage(pageContext({ config: store, locale, key: 'invoices' })));
+    const page = show(invoicesPage(pageContext({ config: store, locale, key: 'invoices', query: entry })));
     await settle();
-    formOf(page, copy[locale].read).fire('submit');
+    if (!entry) formOf(page, copy[locale].read).fire('submit');
     await settle();
+    const day = (iso: string) => new Intl.DateTimeFormat(locale, { timeZone: store.market.timezone, dateStyle: 'long' }).format(new Date(iso));
+    const money = (amount: number, currency: string) => new Intl.NumberFormat(locale, { style: 'currency', currency }).format(amount);
     const panels = page.all().filter(node => node.tagName === 'DIV' && node.children[0]?.tagName === 'H3' && node.children[0].textContent.startsWith('INV-'));
-    const expected = [['INV-1', undefined, undefined, '100'], ['INV-2', pl ? 'Korekta' : 'Correction', 'P-2', '200'], ['INV-3', pl ? 'Dokument zastępczy' : 'Replacement', 'P-3', '300']];
-    assert.equal(panels.length, expected.length);
-    for (const [index, [reference, type, number, total]] of expected.entries()) {
-      const values = panels[index]!.all().filter(node => node.tagName === 'DD').map(node => node.textContent);
-      assert.ok(panels[index]!.children[0]!.textContent.startsWith(reference!));
-      assert.deepEqual(values.slice(0, -2), [type, number].filter(value => value !== undefined), reference);
-      assert.match(values.at(-1)!, new RegExp(`${total}[.,]00`, 'u'), reference);
-    }
+    assert.deepEqual(panels.map(panel => [panel.children[0]!.textContent.slice(0, 5), ...panel.all().filter(node => node.tagName === 'DD').map(node => node.textContent)]), [
+      ['INV-1', day('2030-01-03T12:00:00Z'), money(100, 'USD')],
+      ['INV-2', pl ? 'Korekta' : 'Correction', 'P-2', day('2030-02-04T12:00:00Z'), money(200, 'EUR')],
+      ['INV-3', pl ? 'Dokument zastępczy' : 'Replacement', 'P-3', day('2030-03-05T12:00:00Z'), money(300, 'JPY')],
+    ]);
   });
 
   test(`${locale}: an invoice keeps an ambiguous database date, and a correction shows its reference at once`, async t => {
