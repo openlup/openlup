@@ -1298,9 +1298,9 @@ per-customer caps and fixture checkout refuse with
 
 The server checks eligibility again on submission and reserves capacity
 against the promotion ID. Cancellation releases an outstanding reservation.
-Payment redeems it. A refund leaves the redemption in place. Use a v2
-purchase selection for refund allocation from the actual discounted amounts.
-Handle v1 refunds manually. Never treat a displayed saving as a reservation.
+Payment redeems it. A refund leaves the redemption in place. The
+**Refund** section of the order allocates a refund from the actual discounted
+amounts, with or without a v2 purchase selection. Never treat a displayed saving as a reservation.
 
 Replace the fictional `starter:item@1` registry and content validator in
 `owned/catalogue.ts` for your application. Draft payloads cannot install
