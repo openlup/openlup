@@ -131,8 +131,9 @@ the store's volume before adopting the query.
 
 **Renewal payment not confirmed** means that the run that asked for this payment
 ended or took longer than five minutes, and the store has no final result. The payment may already have been taken.
-Often the run ended before the store saved the provider's reference. A renewal
-in its first five minutes does not appear here. The store does not charge this renewal
+Often the run ended before the store saved the provider's reference. A payment that
+the provider still processes appears here too, from the end of the run until its event
+arrives. The store does not charge this renewal
 again by itself, and the case stays until the renewal has a final result.
 
 The case normally closes without you. The provider's signed event names the
@@ -140,8 +141,8 @@ payment, so the store saves the reference from that event and applies the result
 a payment that succeeded pays the order and moves the next delivery date once, and
 a refused payment is handled as any other refused renewal. If the event does not
 arrive, or an earlier release accepted it without effect, use the steps below.
-You can also let the provider send the event again. For an event that the store
-accepted before, the store asks the provider for the result of the payment.
+An event that an earlier release accepted without effect stays without effect, also
+when the provider sends it again.
 
 1. Open the linked order. Note its amount, its currency and the subscription ID.
 2. Look for that payment at the payment provider before you do anything else.
@@ -161,10 +162,13 @@ The command also accepts the whole case reference. In a deployed store, select t
 runtime database as for `./lifecycle renewal`. The command works while renewals are
 switched off. It never charges.
 
-The command asks the provider for the payment, so nobody can declare a renewal as
-paid. It saves the reference and prints the result: `succeeded`, `failed` or
+The command asks the provider for the payment once, so nobody can declare a renewal as
+paid. The provider must name the store's payment ID, and the amount, the currency and
+the account must match. It saves the reference and prints the result: `succeeded`, `failed` or
 `pending`. With `pending` the reference is saved and the case stays open. The
-next event or renewal run gives the result, or you repeat the command. A repeated
+next event or renewal run gives the result, or you repeat the command. If the
+provider gives no time for a payment that it completed, the store invents none and
+the case stays. The payment client must then return the time of the charge. A repeated
 command changes nothing after the renewal has a result. The store keeps the
 operator, the time, the reason, the reference and the provider's answer in
 `payment_provider_reconciliation_runs`.
@@ -180,11 +184,15 @@ A refusal ends with exit code 1, saves nothing and prints a `code` and a `fix`:
 | `run_active` | A renewal run still works on this payment. Wait five minutes. |
 | `provider_payment_absent` | The provider has no such payment. |
 | `provider_payment_mismatch` | The provider names another order for this payment. |
+| `provider_payment_unproven` | The provider does not say which order the payment belongs to. The packaged bank and code payment adapter always gets this answer. |
+| `provider_account_mismatch` | The payment is on another account of the provider. |
+| `renewal_changed` | The renewal changed while the provider was asked. Repeat the command. |
+| `payment_ambiguous` | The renewal has more than one payment attempt. Money may have been taken. Collect nothing else. The text names the order and what to look for at the provider. |
 | `provider_money_mismatch` | The amount or the currency is different. |
 | `provider_mismatch`, `payment_scope_mismatch`, `payment_rail_unavailable` | The selected configuration has another payment provider, account or mode. |
-| `readback_unsupported` | The payment adapter cannot read a payment. Let the provider send its event again. |
+| `readback_unsupported`, `payment_rail_unsupported` | The payment connection cannot read a payment, or cannot save this record. |
 | `provider_capture_review`, `provider_result_unknown` | The provider gave no result that the store can use. |
-| `payment_not_prepared`, `payment_ambiguous`, `input_invalid` | The renewal has no single open payment, or an option is not valid. |
+| `payment_not_prepared`, `input_invalid` | The renewal has no single open payment, or an option is not valid. |
 
 A search at the provider is not part of the starter. The renewal binding accepts
 one. A reference that it finds does not finish the renewal by itself, so the case

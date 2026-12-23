@@ -170,19 +170,33 @@ recorded as null. A renewal run can end after the charge and before it saves the
 provider's reference. The renewal binding then takes the reference from the first
 signed success or failure that names the local intent, if the intent has exactly one
 attempt without a reference and the provider, amount and currency match. It saves
-the reference before ingestion, so that event is linked. When an event that was
-recorded with a null link arrives again, the binding asks `readbackPort` for the
-result and leaves the stored event unchanged. A failure that arrives while the
-renewal run still holds its lease gets 503, because the run knows the reason of the
-refusal; the provider must send it again. `recordProviderPayment` on the binding does the same for a
-payment that an operator found at the provider. It needs readback, never takes the
-result from the caller and starts no charge. Return the local intent from the
-provider's payment in readback checks: two renewals can have the same price. The
-packaged card adapter compares `metadata.paymentIntentId` in a recovery read when your
-client returns `metadata`. A result needs a provider time. When readback has no
-`providerOccurredAt`, the binding uses the time of the signed event for the same
-result, or `providerChargedAt`; the packaged card adapter reports it when your client
-returns `latest_charge_created`. Pass ingestion through the composed control before applying
+the reference and ingests the event in one transaction, so an event that the
+database refuses leaves nothing. An event that was recorded with a null link stays
+without effect when it arrives again. A failure that arrives while the renewal run
+still holds its lease gets 503, because the run knows the reason of the refusal;
+the provider must send it again.
+
+`recordProviderPayment`, which `createPostgresProviderRenewalBinding` returns beside
+the binding, saves a payment that an operator found at the provider. It reads the
+payment once, before its transaction. The reference, the audit entry and the result
+of that one answer commit together. It never takes the result from the caller and
+starts no charge. Your readback must return `intentRef`: the local intent that the
+provider stored with the payment. Never copy it from the request, because two
+renewals can have the same price. Without it the command answers
+`provider_payment_unproven`. The packaged card adapter reads it from
+`metadata.paymentIntentId` when your client returns `metadata`; the packaged bank and
+code adapter cannot supply it. A payment whose reference the store saved earlier
+needs no `intentRef`.
+
+Both paths need `inTransaction` on the payment rail, which
+`createPostgresProviderPaymentRail` supplies. A rail that you write without it keeps
+the earlier behaviour: a late event without a saved reference gets 200 and has no
+effect, the renewal waits, and the command answers `payment_rail_unsupported`.
+
+A result needs a provider time. When an answer has no `providerOccurredAt`, the binding
+uses `providerChargedAt` of the same answer, never the time of another read. The
+packaged card adapter reports it when your client returns `latest_charge_created`.
+Without either time the renewal stays open. Pass ingestion through the composed control before applying
 its result, so the renewal binding consumes the native ingestion receipt on each
 delivery rather than inferring attribution from provider metadata.
 

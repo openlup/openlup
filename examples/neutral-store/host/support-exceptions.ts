@@ -9,8 +9,11 @@ type Page = OperationValue<'operator.exceptionsList'>;
 type Item = Page['items'][number];
 
 // The run that asked for this payment ended or took longer than its five minutes, and the renewal has no final result. A
-// saved reference is no result. A later run takes a new lease, so the time of the attempt decides and not that lease alone.
-const unconfirmedRenewal = "op.state='attempt_prepared' AND (op.lease_expires_at<=now() OR op.attempt_prepared_at<op.claimed_at)";
+// saved reference is no result. The job ledger says when the pass that asked ended. A later run takes a new lease, so the
+// time of the attempt decides and not that lease alone.
+const unconfirmedRenewal = `op.state='attempt_prepared' AND (op.lease_expires_at<=now() OR op.attempt_prepared_at<op.claimed_at
+  OR EXISTS (SELECT FROM public.platform_job_runs run WHERE run.job_name LIKE 'subscription-renewal:%'
+    AND run.started_at<=op.attempt_prepared_at AND run.finished_at>=op.attempt_prepared_at))`;
 
 /** How many cases of the kind `renewal_unconfirmed` this database has. */
 export const countUnconfirmedRenewals = async (db: Pick<ClientBase, 'query'>): Promise<number> =>

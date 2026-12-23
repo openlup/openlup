@@ -27,7 +27,7 @@ export { createPostgresSandboxRenewalRail, createSandboxRenewalPolicy } from "./
 export type { SandboxRenewalScenario } from "./sandboxRenewalRail.js";
 export { createNativeSubscriptionBinding } from "./nativeSubscriptionBinding.js";
 export { createPostgresProviderRenewalBinding } from "./postgresProviderRenewalBinding.js";
-export type { PostgresProviderRenewalBinding, ProviderRenewalPaymentPorts, ProviderRenewalResultInput } from "./postgresProviderRenewalBinding.js";
+export type { PostgresProviderRenewalBinding, ProviderRenewalPaymentPorts, ProviderRenewalPaymentRecorder, ProviderRenewalResultInput } from "./postgresProviderRenewalBinding.js";
 export { createNativeRetryDriver } from "./nativeRetryDriver.js";
 export type { NativeRetryDiagnosticReason, NativeRetryDriverOptions, NativeRetryPreparedEscalationAlert } from "./nativeRetryDriver.js";
 export { nativeSubscriptionSchema } from "./nativeSubscriptionSchema.js";

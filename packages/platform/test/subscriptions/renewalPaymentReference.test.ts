@@ -4,7 +4,7 @@ import { refuseRenewalReference, type RenewalPaymentRow } from "../../src/subscr
 const row: RenewalPaymentRow = { operationId: "operation", fingerprint: "fingerprint", identityKey: "identity", state: "attempt_prepared",
   operationRef: null, running: false, intentId: "intent", orderId: "order", cycleId: "cycle", amountMinor: 200, currency: "XXX",
   attemptId: "attempt", provider: "gateway", attemptStatus: "created", attemptRef: null, providerKey: "key", providerFingerprint: "print",
-  retried: false, intentStatus: "created" };
+  retried: false, retryOpen: false, attempts: 1, accountRef: null, intentStatus: "created" };
 const saved = { attemptStatus: "processing", attemptRef: "pi_1", operationRef: "pi_1" };
 
 describe("refuseRenewalReference", () => {
@@ -22,6 +22,11 @@ describe("refuseRenewalReference", () => {
     [{ intentStatus: "failed" }, "payment_not_prepared"],
     [{ ...saved, intentStatus: "settled" }, null],
     [{ retried: true }, "payment_ambiguous"],
+    [{ attempts: 2 }, "payment_ambiguous"],
+    [{ state: "refused", retried: true }, "already_settled"],
+    [{ state: "refused", retried: true, retryOpen: true }, "payment_ambiguous"],
+    [{ state: "succeeded", attempts: 2 }, "payment_ambiguous"],
+    [{ ...saved, state: "refused", retried: true, attempts: 2, intentStatus: "settled" }, "already_settled"],
     [{ provider: "other" }, "provider_mismatch"],
     [{ attemptRef: "pi_2" }, "another_reference_saved"],
     [{ operationRef: "pi_2" }, "another_reference_saved"],

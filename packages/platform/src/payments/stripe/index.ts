@@ -201,9 +201,10 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
         ? { kind: "client-confirmed" as const, payload: brandTransientSecret(clientSecret) }
         : undefined;
       const answer = readback(base, status, ownAccountRef, handoff, input.includeDiagnostic);
+      if (input.purpose !== "recovery" || !("observedMoney" in answer)) return answer;
       const charged = intent.latest_charge_created;
-      return input.purpose === "recovery" && (answer.kind === "succeeded" || answer.kind === "failed") && Number.isSafeInteger(charged) && charged! > 0
-        ? { ...answer, providerChargedAt: new Date(charged! * 1000).toISOString() } : answer;
+      return { ...answer, intentRef: named ?? null, ...(answer.kind !== "pending" && Number.isSafeInteger(charged) && charged! > 0
+        ? { providerChargedAt: new Date(charged! * 1000).toISOString() } : {}) };
     } catch { return { ...base, kind: "unknown", reason: "indeterminate" }; }
   };
   const refunds = createStripeRefunds(config.client);

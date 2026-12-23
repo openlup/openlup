@@ -118,7 +118,7 @@ export declare function refuseRenewalBeforePayment(input: {
     reason: string;
     occurredAt: string;
 }): Promise<AutomaticRenewalRunResult>;
-export declare function handoffRefusal(deps: Pick<AutomaticRenewalRunDeps, "settlement" | "failureHandoff">, operation: RenewalReadback, prepared: {
+export declare function handoffRefusal(deps: AutomaticRenewalRunDeps, operation: RenewalReadback, prepared: {
     cycleId: string;
     orderId: string;
     settlementIntentId: string;
@@ -870,7 +870,7 @@ export { createPostgresSandboxRenewalRail, createSandboxRenewalPolicy } from "./
 export type { SandboxRenewalScenario } from "./sandboxRenewalRail.js";
 export { createNativeSubscriptionBinding } from "./nativeSubscriptionBinding.js";
 export { createPostgresProviderRenewalBinding } from "./postgresProviderRenewalBinding.js";
-export type { PostgresProviderRenewalBinding, ProviderRenewalPaymentPorts, ProviderRenewalResultInput } from "./postgresProviderRenewalBinding.js";
+export type { PostgresProviderRenewalBinding, ProviderRenewalPaymentPorts, ProviderRenewalPaymentRecorder, ProviderRenewalResultInput } from "./postgresProviderRenewalBinding.js";
 export { createNativeRetryDriver } from "./nativeRetryDriver.js";
 export type { NativeRetryDiagnosticReason, NativeRetryDriverOptions, NativeRetryPreparedEscalationAlert } from "./nativeRetryDriver.js";
 export { nativeSubscriptionSchema } from "./nativeSubscriptionSchema.js";
@@ -1893,6 +1893,11 @@ export interface ProviderRenewalPaymentPorts {
             };
         };
     }>;
+    /** The database side of the rail on the caller's transaction. Without it, a late event keeps its unmatched result and
+     * `recordProviderPayment` refuses. */
+    inTransaction?(executor: SubscriptionQueryExecutor): Pick<ProviderRenewalPaymentPorts, "control" | "controlFor" | "readAttempt" | "reconciliation"> & {
+        ingestPaymentEvent: ProviderRenewalWebhookIngest;
+    };
     adapter: {
         readbackPort: {
             readPayment(input: {
@@ -1917,6 +1922,7 @@ export interface ProviderRenewalPaymentPorts {
                 providerOccurredAt: string | null;
                 capturedAmountBasis?: "provider_capture_v1";
                 providerAccountRef?: string;
+                intentRef?: string | null;
                 providerChargedAt?: string;
             } | {
                 kind: "unknown" | "unsupported" | "absent";
@@ -1957,7 +1963,7 @@ export interface ProviderRenewalPaymentPorts {
         }): Promise<unknown>;
     };
 }
-export type ProviderRenewalRecordRefusal = RenewalReferenceRefusal | "input_invalid" | "readback_unsupported" | "provider_payment_absent" | "provider_payment_mismatch" | "provider_money_mismatch" | "provider_capture_review" | "provider_result_unknown";
+export type ProviderRenewalRecordRefusal = RenewalReferenceRefusal | "input_invalid" | "payment_rail_unsupported" | "readback_unsupported" | "renewal_changed" | "provider_payment_absent" | "provider_payment_unproven" | "provider_payment_mismatch" | "provider_account_mismatch" | "provider_money_mismatch" | "provider_capture_review" | "provider_result_unknown";
 export type ProviderRenewalRecordResult =
 /** `pending` keeps the reference. The provider's event or a later run gives the result. */
 {
@@ -1981,9 +1987,13 @@ export interface PostgresProviderRenewalBinding {
     composeWebhook<C extends ProviderRenewalWebhookControl>(event: ProviderRenewalWebhook, control: C): Omit<C, "applyPaymentResult"> & {
         applyPaymentResult: NonNullable<ProviderRenewalWebhookControl["applyPaymentResult"]>;
     };
+}
+/** What the factory below returns beside the binding, so that a hand-written binding stays complete without it. */
+export interface ProviderRenewalPaymentRecorder {
     /**
      * Saves a payment that a person found at the provider on the renewal whose run lost its reference. The provider's
-     * readback gives the result, never the caller. It starts no charge. The reference and the audit entry commit together.
+     * readback gives the result, never the caller. It must name the renewal's payment intent. The reference, the audit entry
+     * and the result commit together. It starts no charge.
      */
     recordProviderPayment(input: {
         operationId: string;
@@ -2012,7 +2022,7 @@ export declare function createPostgresProviderRenewalBinding(input: {
         limit: 2;
     }): Promise<readonly string[]>;
     now(): string;
-}): PostgresProviderRenewalBinding;
+}): PostgresProviderRenewalBinding & ProviderRenewalPaymentRecorder;
 export {};
 ```
 ## dist/subscriptions/postgresRenewalSettlement.d.ts
@@ -2518,8 +2528,10 @@ export interface RenewalPaymentRow {
     operationRef: string | null;
     /** The run that asked for the payment still holds its lease. */
     running: boolean;
-    /** The payment retries of this renewal have started, so it can have more than one attempt. */
+    /** A payment retry of this renewal exists, and `retryOpen` when one was started and has no result. */
     retried: boolean;
+    retryOpen: boolean;
+    attempts: number;
     intentId: string | null;
     intentStatus: string | null;
     orderId: string | null;
@@ -2532,36 +2544,25 @@ export interface RenewalPaymentRow {
     attemptRef: string | null;
     providerKey: string | null;
     providerFingerprint: string | null;
+    /** The provider account that this renewal was charged on, when its purchase fixed one. */
+    accountRef: string | null;
 }
 export type RenewalReferenceRefusal = "operation_unknown" | "already_settled" | "payment_not_prepared" | "payment_ambiguous" | "provider_mismatch" | "another_reference_saved" | "reference_in_use" | "run_active";
 /** The runtime role cannot read the attempt tables, so the attempt comes from the function that the rail uses. */
 export declare function readRenewalPayment(db: SubscriptionQueryExecutor, by: "operation" | "intent", id: string): Promise<RenewalPaymentRow | null>;
 /** Null when the reference is saved on this renewal already, or can be saved on it. */
 export declare function refuseRenewalReference(row: RenewalPaymentRow | null, provider: string, reference: string): RenewalReferenceRefusal | null;
-/**
- * Saves the reference on the attempt and on the operation in the caller's transaction. The aggregate lock comes first,
- * as in the finalize call of a live run, so a run and this save cannot both write. The checks repeat under that lock.
- */
-export declare function saveRenewalReference(tx: SubscriptionQueryExecutor, input: {
-    intentId: string;
-    provider: string;
+/** Saves the reference on the attempt and on the operation. The caller holds the aggregate lock and read `row` under it. */
+export declare function saveRenewalReference(tx: SubscriptionQueryExecutor, row: RenewalPaymentRow, input: {
     reference: string;
     at: string;
-    /** A signed success has the final result, so it need not wait for the run that asked for the payment. */
-    whileRunning?: boolean;
     acknowledge(request: {
         operationId: string;
         operationFingerprint: string;
         externalAttemptRef: string;
         acknowledgedAt: string;
     }): Promise<unknown>;
-}): Promise<{
-    row: RenewalPaymentRow;
-    refusal: null;
-} | {
-    row: null;
-    refusal: RenewalReferenceRefusal;
-}>;
+}): Promise<void>;
 /** The database allows one attempt per provider payment. The failed transaction saved nothing. */
 export declare function referenceInUse(error: unknown): boolean;
 ```

@@ -756,6 +756,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
                   if ('refusal' in observed) readback.refusal = observed.refusal;
                   if ('handoff' in observed) readback.handoff = observed.handoff;
                   if (observed.providerChargedAt !== undefined) readback.providerChargedAt = observed.providerChargedAt;
+                  if (observed.intentRef !== undefined) readback.intentRef = observed.intentRef;
+                  if (observed.providerAccountRef !== undefined) readback.providerAccountRef = observed.providerAccountRef;
                   const capturedAmountBasis = observed.capturedAmountBasis;
                   if (capturedAmountBasis !== undefined) readback.capturedAmountBasis = capturedAmountBasis;
                   return readback;

@@ -1,8 +1,8 @@
 import type { RenewalPaymentRail, RenewalReadback } from "./contracts/renewal.js";
-import type { AutomaticRenewalPolicy, AutomaticRenewalRunDeps, AutomaticRenewalRunResult } from "./automaticRenewal.js";
+import type { AutomaticRenewalRunDeps, AutomaticRenewalRunResult } from "./automaticRenewal.js";
 import { automaticRenewalResult, handoffRefusal } from "./automaticRenewalExecution.js";
 /** H4: only explicit verified matching M07 evidence may become positive local truth. */
-export async function readAndApplyProviderOutcome(deps: Pick<AutomaticRenewalRunDeps, "settlement" | "failureHandoff"> & { policy: Pick<AutomaticRenewalPolicy, "classifyFailure"> }, operation: RenewalReadback, prepared: { cycleId: string; orderId: string; settlementIntentId: string }, rail: RenewalPaymentRail, externalAttemptRef: string, occurredAt: string): Promise<AutomaticRenewalRunResult> {
+export async function readAndApplyProviderOutcome(deps: AutomaticRenewalRunDeps, operation: RenewalReadback, prepared: { cycleId: string; orderId: string; settlementIntentId: string }, rail: RenewalPaymentRail, externalAttemptRef: string, occurredAt: string): Promise<AutomaticRenewalRunResult> {
   const money = operation.cycleSnapshot.pricingSnapshot;
   const observed = await rail.readOutcome({ externalAttemptRef, settlementIntentId: prepared.settlementIntentId, orderId: prepared.orderId, subscriptionId: operation.subscriptionId, amountMinor: money.totalAmountMinor, currency: money.currency });
   if (observed.amountMinor !== null && observed.amountMinor !== money.totalAmountMinor) throw new Error("subscription_renewal_provider_amount_mismatch");
