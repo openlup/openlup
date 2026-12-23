@@ -2201,6 +2201,12 @@ describe.sequential('installed quote proofs', () => {
               ['ahead','changed',3100,3100,refused,3100],
               ['ahead','planned',2700,2700,2700,refused],
             ],JSON.stringify(observed));
+            // Admission compares prices with now(), the start of the draft transaction, which is also created_at here.
+            // The quote is read before that transaction, so its price has already started when admission checks it.
+            const { rows:order } = await owner.query("SELECT count(*)::int AS orders," +
+              " bool_and((metadata#>>'{quoteSnapshot,quote,lines,0,catalogFacts,atTime}')::timestamptz < created_at) AS quoted_first" +
+              " FROM public.commerce_orders WHERE metadata#>>'{quoteSnapshot,quote,lines,0,sku}'=$1",[sku]);
+            assert.deepEqual(order,[{orders:6,quoted_first:true}]);
           });
           const cart = seedRequest.cart;
           const servicing = await editorQuotePorts(runtime,config).quotePort.createServerAuthoritativeQuote({
