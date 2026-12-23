@@ -3454,6 +3454,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/ready-email-sender.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/recipes-e2e.test.ts",
       "class": "public-output"
     },
@@ -33583,6 +33587,10 @@
     },
     {
       "path": "tests/postgres/neutralStoreQuote.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreReadyMail.test.ts",
       "class": "public-output"
     },
     {
