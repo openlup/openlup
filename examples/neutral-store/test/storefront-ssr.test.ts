@@ -65,11 +65,23 @@ test('inspectClientBuild permits application/json and application/ld+json inline
   }
 });
 
-/** An owned file can import files that the store added, such as an installed recipe. The scaffold needs a store without a client.
- * Only files and directories are copied, also through a link. A dangling link, a pipe or a socket stays out. */
-const copyOwned = (store: string, target: string) => cp(join(store, 'owned'), join(target, 'owned'),
-  { recursive: true, dereference: true, filter: path => path !== join(store, 'owned/client') && existsSync(path)
-    && (statSync(path).isFile() || statSync(path).isDirectory()) });
+type Ownership = { owned: string[]; managed: string[]; sourceMappings?: Record<string, string> };
+
+/** The listed files, and everything in `owned/`: an owned file can import files that the store added, such as an installed
+ * recipe. The scaffold needs a store without a client. Only files and directories are copied from `owned/`, also through a
+ * link. A dangling link, a pipe or a socket stays out. */
+async function copyStore(store: string, target: string, { owned, managed, sourceMappings }: Ownership) {
+  const outside = new Set(owned.filter(file => !file.startsWith('owned/')));
+  for (const file of [...outside, ...managed]) {
+    const mapped = sourceMappings?.[file];
+    const src = mapped && !existsSync(join(store, file)) ? mapped : file;
+    if (outside.has(file) && !existsSync(join(store, src))) continue;
+    await mkdir(dirname(join(target, file)), { recursive: true });
+    copyFileSync(join(store, src), join(target, file));
+  }
+  await cp(join(store, 'owned'), join(target, 'owned'), { recursive: true, dereference: true, filter: path => path !== join(store, 'owned/client')
+    && existsSync(path) && (statSync(path).isFile() || statSync(path).isDirectory()) });
+}
 
 test('the rendering copy keeps files that the store added, follows links and leaves its own client out', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'starter-ssr-copy-'));
@@ -78,36 +90,28 @@ test('the rendering copy keeps files that the store added, follows links and lea
       await mkdir(dirname(join(dir, 'store', file)), { recursive: true });
       await writeFile(join(dir, 'store', file), '');
     }
-    // An owned file can be a link, and the copy already holds the file that the link names.
+    // The inventory can list an owned entry of any kind.
     await symlink('adapters/shipping/added/index.ts', join(dir, 'store/owned/linked.ts'));
     await symlink('absent.txt', join(dir, 'store/owned/dangling.txt'));
     assert.equal(spawnSync('mkfifo', [join(dir, 'store/owned/pipe')]).status, 0);
-    await mkdir(join(dir, 'copy/owned'), { recursive: true });
-    await writeFile(join(dir, 'copy/owned/linked.ts'), 'old');
-    await copyOwned(join(dir, 'store'), join(dir, 'copy'));
+    await symlink('adapters', join(dir, 'store/owned/directory'));
+    await writeFile(join(dir, 'store/README.template.md'), 'template');
+    await copyStore(join(dir, 'store'), join(dir, 'copy'), { managed: ['README.md'], sourceMappings: { 'README.md': 'README.template.md' },
+      owned: ['AGENTS.md', 'owned/client/index.html', 'owned/dangling.txt', 'owned/directory', 'owned/linked.ts', 'owned/pipe'] });
+    assert.deepEqual(readdirSync(join(dir, 'copy')).sort(), ['README.md', 'owned']);
     assert.equal(await readFile(join(dir, 'copy/owned/linked.ts'), 'utf8'), '');
     assert.ok(existsSync(join(dir, 'copy/owned/adapters/shipping/added/index.ts')));
-    assert.deepEqual(readdirSync(join(dir, 'copy/owned')).sort(), ['adapters', 'linked.ts']);
+    assert.deepEqual(readdirSync(join(dir, 'copy/owned')).sort(), ['adapters', 'directory', 'linked.ts']);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
 test('scaffolded owned client builds dist + dist-server, registers ownedServer digest, and serves SSR / /products and 404 without JS', { timeout: 120_000 }, async () => {
-  const ownership = JSON.parse(await readFile(join(root, 'ownership.json'), 'utf8')) as {
-    owned: string[]; managed: string[]; sourceMappings?: Record<string, string>;
-  };
+  const ownership = JSON.parse(await readFile(join(root, 'ownership.json'), 'utf8')) as Ownership;
   await mkdir(join(root, '.context'), { recursive: true });
   const target = await realpath(await mkdtemp(join(root, '.context/starter-ssr-host-')));
   let child: ReturnType<typeof spawn> | undefined;
   try {
-    const ownedSet = new Set(ownership.owned);
-    for (const file of [...ownership.owned, ...ownership.managed]) {
-      const mapped = ownership.sourceMappings?.[file];
-      const src = mapped && !existsSync(join(root, file)) ? mapped : file;
-      if (ownedSet.has(file) && !existsSync(join(root, src))) continue;
-      await mkdir(dirname(join(target, file)), { recursive: true });
-      copyFileSync(join(root, src), join(target, file));
-    }
-    await copyOwned(root, target);
+    await copyStore(root, target, ownership);
     await rm(join(target, 'owned/storefront-proof.json'), { force: true });
     const scaffold = spawnSync(process.execPath, ['lifecycle.mjs', 'scaffold', 'client'], { cwd: target, encoding: 'utf8' });
     assert.equal(scaffold.status, 0, scaffold.stderr);
