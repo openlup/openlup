@@ -12866,11 +12866,11 @@
       "class": "public-output"
     },
     {
-<<<<<<< HEAD
       "path": "packages/platform/test/lifecycle/recipeSeams.test.ts",
-=======
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/lifecycle/storeBrief.test.ts",
->>>>>>> origin/main
       "class": "public-output"
     },
     {
