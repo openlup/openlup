@@ -13,6 +13,7 @@ import { setTimeout } from 'node:timers/promises';
 import type { PostgresContactClientRegistrar } from '@openlup/platform/identity';
 import { createPostgresCheckoutRateLimit, createCheckoutAttemptBindings, admitCheckoutAttempt, admitCheckoutReplay, type CheckoutRateLimit } from './checkout-attempts.ts';
 import { installedAcquisitionPredecessors, hasOriginalCardReview, paidOrderState, createInitialPurchaseActivation, createAcquisitionRenewalBinding, type AcquisitionPredecessors, type AcquisitionRenewalBinding } from './acquisition-predecessors.ts';
+import { databaseTime } from './bundle-cards.ts';
 import { createNativeQuoteService, governedCheckoutRefusal, isInclusiveQuoteSnapshot, quoteDiagnostic, type QuoteDiagnosticSink, quoteFailure } from './quote-composition.ts';
 import { declaredMixedChannel, offlineCardProvider, referenceCardProvider, matchesMixedPaymentScope, mixedPaymentScope, validateSubdivisionCode, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
@@ -398,7 +399,11 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           acceptanceDigest = stored.acceptanceTokenDigest;
           const presented = typeof payload.quoteAcceptance === 'string' ? checkoutDigest(payload.quoteAcceptance) : null;
           if (presented !== acceptanceDigest && !(acceptanceDigest === null && isInclusiveQuoteSnapshot(prior))) {
-            try { boundQuotes.verify(await boundQuotes.quote(payload, context, prior), payload); }
+            try {
+              // The database time judges when the review of a mixed tax order ends.
+              const atTime = isInclusiveQuoteSnapshot(prior) ? undefined : await databaseTime(draftSession);
+              boundQuotes.verify(await boundQuotes.quote(payload, context, prior, atTime), payload);
+            }
             catch { acceptanceDigest = presented; }
           }
         }

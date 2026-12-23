@@ -6,6 +6,7 @@ import { fragments } from '../owned/fragments.ts';
 import { assertConfig, type StoreConfig } from '../shared/config.ts';
 import { localTime, type Locale } from '../shared/locales.ts';
 import { purchaseLabel } from '../shared/offer.ts';
+import { minimumCart } from '../shared/subscription-offer.ts';
 import { price } from '../client/buyer-view.ts';
 import { managedOperations } from '../shared/operation-types.ts';
 import { createRequire } from 'node:module';
@@ -202,10 +203,19 @@ function install(t: TestContext, changed: Record<string, unknown> = {}) {
   }
 }
 
+/** The smallest cart that this store sells. A store can sell one purchase mode, or need several products for its minimum. */
+function smallestCart(config: StoreConfig) {
+  for (const mode of ['one_time', 'subscription'] as const) {
+    const cart = minimumCart(config.offer, config.subscriptionOffers.classic, mode);
+    if (cart) return { schemaVersion: 1, configuration: config.id, mode, cadenceDays: cart.cadence, lines: cart.lines } as const;
+  }
+  throw new Error('This store sells no cart.');
+}
+
 type Page = { config: typeof store; locale: Locale; key: string; query?: string; onDispose?: (run: () => void) => void };
 const pageContext = ({ config, locale, key, query = '', onDispose = () => {} }: Page) => ({ config, locale, route: { key, locale }, query: new URLSearchParams(query), fragments,
   catalogueProducts: config.offer.products, t: (name: keyof typeof copy[Locale]) => copy[locale][name], money: (amountMinor: number) => price({ locale }, { amountMinor, currency: config.market.currency }),
-  getCart: () => ({ schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null, lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] }),
+  getCart: () => smallestCart(config),
   setCart() {}, navigate() {}, onDispose }) as never;
 const show = (page: unknown) => Object.assign(page as FakeNode, { root: true });
 
@@ -622,7 +632,8 @@ for (const locale of store.market.locales) {
   });
 
   test(`${locale}: a payment or an order that was sent loses its confirmation at the next edit`, async t => {
-    const changed: Record<string, unknown> = {}, now = Date.now(), sku = store.offer.products[0]!.sku, quantity = store.offer.minUnits;
+    const changed: Record<string, unknown> = {}, now = Date.now(), { mode, cadenceDays, lines } = smallestCart(store);
+    const quantity = lines.reduce((sum, line) => sum + line.quantity, 0);
     install(t, changed);
     const { completionPage, checkoutPage } = await import('../client/pages/checkout.ts'), { rememberPurchase } = await import('../shared/checkout-credentials.ts');
     rememberPurchase(store.id, {}); rememberPurchase(store.id, { orderRef });
@@ -643,7 +654,7 @@ for (const locale of store.market.locales) {
       t.mock.restoreAll();
     }
     const quote = { contractVersion: 'commerce.v1', schemaVersion: 2, quoteId: 'quote-1', quoteDigest: 'digest-1', status: 'ready', payableMinor: 100 * quantity, currency, lines: [] };
-    changed['offer.validate'] = { quote, mode: 'one_time', cadenceDays: null, currency, lines: [{ sku, quantity, unitMinor: 100, lineMinor: 100 * quantity, baseUnitMinor: 100 }],
+    changed['offer.validate'] = { quote, mode, cadenceDays, currency, lines: lines.map(line => ({ ...line, unitMinor: 100, lineMinor: 100 * line.quantity, baseUnitMinor: 100 })),
       subtotalMinor: 100 * quantity, discountMinor: 0, modeDiscountMinor: 0, shippingMinor: 0, totalMinor: 100 * quantity, expectedTotal: { amountMinor: 100 * quantity, currency },
       observedAt: new Date(now).toISOString(), validUntil: new Date(now + 600_000).toISOString(), quoteAcceptance: null };
     changed['checkout.create'] = { orderRef, status: 'pending_payment', total, token: `rcv_${'a'.repeat(43)}` };
@@ -1911,10 +1922,11 @@ for (const locale of store.market.locales) test(`${locale}: checkout shows the h
     purchase: { ...store.purchase, taxBasis: 'tax_exclusive', taxExclusive } } as unknown as typeof store;
   const address = { subdivisionCode: 'NY', line1: '1 Example Lane', city: 'Example City', postalCode: '10001' };
   const reviews: Array<Record<string, unknown>> = [], orders: Array<Record<string, unknown>> = [];
-  const price = { line_key: 'line-1', price_entry_id: addressId, price_list_id: profileId, unit_price_minor: 1000 };
+  const price = { price_entry_id: addressId, price_list_id: profileId, unit_price_minor: 1000 };
   /** The answer of the real host. There is no tax adapter to ask, so the test adds the tax of the complete address. */
   const answer = async (payload: Record<string, unknown>, taxMinor?: number) => {
-    const snapshot = await executeUsExclusiveQuote({ bindings: {} as never, db: { query: async () => ({ rows: [price] }) } as never, config,
+    const snapshot = await executeUsExclusiveQuote({ bindings: {} as never, config,
+      db: { query: async () => ({ rows: (payload.cart as { lines: unknown[] }).lines.map((_line, index) => ({ ...price, line_key: `line-${index + 1}` })) }) } as never,
       cart: payload.cart as never, products: config.offer.products, payload, actor: { customerRef: null }, requestIdentity: 'a'.repeat(64), atTime: new Date().toISOString() });
     if (taxMinor !== undefined) {
       const { quote } = snapshot;

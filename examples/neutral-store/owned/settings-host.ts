@@ -293,7 +293,7 @@ export function createSettingsBindings({ db, configuration }: {
         goal: 'Require automatic delivery alignment before selling a new subscription or mixed cart.',
         schema: z.literal('auto_align').nullable().describe('Omit for no sale requirement (reported as null), or set auto_align.'),
         effect: {
-          appliesTo: 'The starter checks the database mode at quote and draft creation without changing it.',
+          appliesTo: 'The starter checks the database mode and a routable fulfillment port at quote and draft creation without changing them.',
           frozenOn: ['Existing orders can continue and active subscriptions retain their agreements.'],
           impact: 'customer-promise',
         },

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import type { ActionInput, ActionResult, ManagedOperation, Operation } from '../shared/api.ts';
@@ -11,12 +10,10 @@ import { routes } from '../shared/routes.ts';
 import { checkoutRecordKey } from '../shared/storefront-bindings.ts';
 import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { isOfferQuoteView } from '../client/live-quote.ts';
-import { selectConfiguration } from '../owned/store.config.ts';
-import { selectDemoConfiguration } from './fixtures/demo-store.ts';
+import { demoStorefrontProof, selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { createFixtureBindings } from '@openlup/platform/storefront/testing';
 import { dispatchAction } from '../host/bindings.ts';
 import { fixtureActions } from '../host/fixture-actions.ts';
-import { readFixtureProof } from '../host/fixture-mode.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { isRecord } from '../shared/offer.ts';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
@@ -874,11 +871,8 @@ test('a provider continuation keeps a replacement payable and refuses an address
 
 // The repository's fixture answers a sandbox payment with its scripted provider address; on the sandbox rail that address
 // is ignored, and the page reads the attempt again and offers its settlement, as the hosted scenarios need.
-const proofFile = new URL('../owned/storefront-proof.json', import.meta.url);
-test('a sandbox payment of a fixture order reads the attempt again and settles it, whatever address its answer names',
-  { skip: !existsSync(proofFile) && 'Fixture journeys require the owned proof file.' }, async t => {
-  const proof = await readFixtureProof(proofFile);
-  const store = selectConfiguration(proof.configurations[0]);
+test('a sandbox payment of a fixture order reads the attempt again and settles it, whatever address its answer names', async t => {
+  const store = selectDemoConfiguration(demoStorefrontProof.configurations[0]);
   const clock = Date.UTC(2035, 0, 1);
   for (const [scenario, mode, outcomes, end] of [
     ['paid_pending_activation', 'subscription', ['captured'], 'paid_pending_activation'],
@@ -889,7 +883,7 @@ test('a sandbox payment of a fixture order reads the attempt again and settles i
       const { bindings } = fixtureActions(script, `session-${scenario}`, store, clock, false, `scenario:${scenario}`);
       const act = (operation: ManagedOperation, input: ActionInput, commandKey: string) =>
         dispatchAction(bindings, operation, input, { config: store, commandKey, actor: { customerRef: null, operatorRef: null } });
-      const parsed = parseSelectionEntry(store, new URL(proof.routes!.selectionEntry![mode]!, 'https://example.test').searchParams);
+      const parsed = parseSelectionEntry(store, new URL(demoStorefrontProof.routes!.selectionEntry![mode]!, 'https://example.test').searchParams);
       assert.ok(parsed.kind === 'read');
       const selection = { cart: parsed.candidate, email: 'buyer@example.test', termsAccepted: true, termsRevision: store.legal.revision,
         acquisitionCapability: ACQUISITION_TERMS_CAPABILITY };

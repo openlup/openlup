@@ -102,6 +102,7 @@ test('mapped action inputs pass the database composition’s request checks', as
     if (sql.includes('oms_control_resolve_operator') || sql.includes('WHERE orders.id = $1')
       || sql.includes('FROM public.catalog_bundles')) return { rows: [] };
     if (stopAt && sql.includes(stopAt)) throw reachedLane;
+    if (sql.includes('AS as_of')) return { rows: [{ as_of: new Date().toISOString() }] };
     if (sql.includes('rolsuper, rolbypassrls')) return { rows: [{ login: 'starter_runtime', role: 'starter_runtime', rolsuper: false, rolbypassrls: false }] };
     if (sql.includes('AS checkout_ledger')) return { rows: [{ present: true, executable: true }] };
     if (sql.includes('FROM public.commerce_settings')) return { rows: [{ value_text: JSON.stringify(settings[values?.[0] as keyof typeof settings]) }] };
@@ -350,8 +351,7 @@ test('mapped action inputs pass the database composition’s request checks', as
           { subscriptionRef: reference, shipmentRef: reference, deliveredConfirmed: true }, 'FROM public.fulfillment_shipments'),
         'account.consent': { gate: accountSchemas.consentInput, admitted: {}, body: { purpose: false }, lane: 'connect', refusal: 'host_binding_required' },
         'account.billing': withExtra(accountSchemas.billingInput, { action: 'delete', profileId: reference }, 'customer_billing_profile_delete'),
-        'account.addresses': withExtra(accountSchemas.addressesInput, { action: 'upsert', kind: 'shipping',
-          line1: 'Example', city: 'Example', postalCode: 'AB1234' }, 'customer_saved_address_upsert_atomic'),
+        'account.addresses': withExtra(accountSchemas.addressesInput, { action: 'delete', addressId: reference }, 'customer_saved_address'),
         'account.defaults': withExtra(accountSchemas.defaultsInput, { checkoutKind: 'one_time' }, 'customer_default_address_hints'),
         'account.paymentPreference': withExtra(accountSchemas.paymentPreferenceInput, { action: 'read' }, 'customer_preferences_read'),
         'account.deliveryPreference': withExtra(accountSchemas.deliveryPreferenceInput, { action: 'read' }, 'customer_preferences_read'),
