@@ -391,7 +391,7 @@ describe('a paid subscription that starts late', () => {
             // This try has begun. The other one completes the start now, and its terms get this try's start time.
             const at = (await query('SELECT now()::text AS at')).rows[0]!.at;
             expect(await repairPaidActivation(runtime, config, value.orderRef)).toMatchObject({ renewalAttachment: 'complete' });
-            const [{ id }] = await dates(value.orderRef) as [{ id: string }];
+            const { id } = (await dates(value.orderRef))[0]!;
             expect((await asOwner('UPDATE public.subscription_renewal_terms SET created_at=$2 WHERE subscription_id=$1', [id, at])).rowCount).toBe(1);
             await owner.query("UPDATE public.subscriptions SET next_cycle_at=now()+interval '59 minutes' WHERE id=$1", [id]);
             set = (await dates(value.orderRef))[0]!.next_cycle_at;
