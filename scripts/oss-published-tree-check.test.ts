@@ -16,6 +16,7 @@ import { resolvePublicTypecheckArgs, runPublicTypecheckProjects } from "./oss-pu
 import { isExpandOnlyPlatformForward } from "./oss-source-release-contract.ts";
 import { isManifestPinnedSqlArea } from "./oss-publication-policy.ts";
 import { REQUIRED_CONTEXTS, contextPassed } from "./packages/release-gate.ts";
+import { STARTER_PROOF_PARTS } from "./packages/starter-source-tests.mjs";
 import {
   PUBLIC_EXECUTION_ENTRYPOINTS,
   PUBLICATION_CATALOG_PATH,
@@ -895,6 +896,10 @@ describe("complete public CI", () => {
     expect(outsideRipgrep).toContain('test "$(command -v rg)" = "$RUNNER_TEMP/ripgrep/rg"');
     expect(browser).toContain('--manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --groups "$BROWSER_GROUPS"');
     expect(browser).not.toContain("--tier fixture");
+    expect(starter).toContain("name: install-starter (${{ matrix.part }})\n");
+    expect(starter).toContain(`    strategy:\n      fail-fast: false\n      matrix:\n        part: [${STARTER_PROOF_PARTS.join(", ")}]\n`);
+    expect(starter).toContain("          STARTER_PART: ${{ matrix.part }}\n");
+    expect(workflowCommands(starter).at(-1)).toMatch(/harness\.ts --starter-only --part "\$STARTER_PART"$/u);
     expect(fixture).toContain("name: install-fixture (${{ matrix.part }})\n");
     expect(fixture).toContain("    strategy:\n      fail-fast: false\n      matrix:\n        part: [managed, owned]\n");
     expect(fixture).toContain("          FIXTURE_PART: ${{ matrix.part }}\n");
