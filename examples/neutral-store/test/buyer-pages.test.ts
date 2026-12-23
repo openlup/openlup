@@ -355,8 +355,9 @@ test('an amount follows the decimals of its currency on every buyer page', async
     const money = (amountMinor: number) => ({ amountMinor, currency: code });
     const cells = (quoteRows(pageContext({ config: store, locale: 'en' as Locale, key: 'account' }), money(12345), money(12345 + change), money(change)) as unknown as FakeNode).children.map(node => node.textContent);
     assert.equal(cells[1]!.replace(/[^\d.,]/gu, ''), price(context, money(12345)).replace(/[^\d.,]/gu, ''));
+    assert.equal(cells[3], price(context, money(12345 + change)));
     assert.ok(cells[5]!.startsWith(sign), cells[5]);
-    if (change > 0) assert.equal(cells[5]!.replace(/[^+\d.,]/gu, ''), digits, code);
+    if (change) assert.equal(cells[5]!.replace(/[^\d.,]/gu, ''), digits.slice(1), code);
   }
   const { subscriptionEditorEntries } = await import('../client/editors/entries.ts');
   const editor = { ...liveRow, templateVersion: 1, compositionConstraint: null, offerVersion: 'classic', canEditUpcomingPackage: true, editBlockedReason: null, lines: [], recurringTotal: { amountMinor: 12345, currency: 'JPY' } };
