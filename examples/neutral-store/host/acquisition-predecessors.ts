@@ -338,13 +338,11 @@ export async function groupPaymentReconciled(db: SubscriptionQueryExecutor, orde
  * while the buyer still has the whole change window before it. Otherwise give one full cadence from now, so the
  * buyer is never charged early or without that window. Half a cadence bounds the window for short cadences.
  * The scope admits only a subscription that no worker can charge yet, so a finished start never moves again.
- * A date that an interrupted repair or the buyer already moved can only move later. Repairs that overlap
- * or repeat within an hour keep one date. */
+ * A date that an interrupted repair or the buyer already moved can only move later. */
 async function deferLateFirstRenewal(db: SubscriptionQueryExecutor, scope: string, ref: string) {
   await db.query(`UPDATE public.subscriptions s SET next_cycle_at=greatest(s.next_cycle_at,now()+make_interval(days=>s.cadence_days)), updated_at=now()
     WHERE ${scope} AND s.status='active' AND (s.next_cycle_at NOT IN (s.started_at+make_interval(days=>s.cadence_days),s.started_at+make_interval(hours=>s.cadence_days*24))
-      OR s.next_cycle_at<now()+least(make_interval(hours=>s.edit_window_hours),make_interval(hours=>s.cadence_days*12)))
-      AND s.next_cycle_at<now()+make_interval(days=>s.cadence_days,hours=>-1)`, [ref]);
+      OR s.next_cycle_at<now()+least(make_interval(hours=>s.edit_window_hours),make_interval(hours=>s.cadence_days*12)))`, [ref]);
 }
 
 // Keep the native registration and resume commits independent. Serialize each
@@ -659,8 +657,12 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
     const beforeRenewalCompletion = async (id: string | null) => {
       subscriptionId = id;
       // Without renewal terms the worker cannot charge this subscription yet.
-      if (id && payment.channel_key !== 'sandbox') await deferLateFirstRenewal(db, `s.id=$1::uuid
-        AND NOT EXISTS (SELECT 1 FROM public.subscription_renewal_terms t WHERE t.subscription_id=s.id)`, id);
+      // An overlapping repair publishes the terms under this row lock, so the update sees them.
+      if (id && payment.channel_key !== 'sandbox') await createPostgresTransactionRunner(db).withTransaction(async locked => {
+        await locked.query('SELECT 1 FROM public.subscriptions WHERE id=$1::uuid FOR UPDATE', [id]);
+        await deferLateFirstRenewal(locked, `s.id=$1::uuid
+          AND NOT EXISTS (SELECT 1 FROM public.subscription_renewal_terms t WHERE t.subscription_id=s.id)`, id);
+      });
       const context = quote.context as Record<string, unknown> | undefined;
       const disclosure = readStoredTermsDisclosure(context?.termsDisclosure);
       const issue = disclosureIssue(disclosure, explicitPricingMode ?? 'gross_fixed',

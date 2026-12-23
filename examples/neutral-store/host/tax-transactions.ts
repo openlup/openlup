@@ -645,7 +645,7 @@ async function unpostedSales(db: PgQueryExecutor, orderId: string | null) {
     [orderId],
   );
   return (rows as unknown as UnpostedSale[]).filter(sale => sale.status !== 'refunded'
-    || (usesRefundPositions(sale) ? !sale.posted : sale.sent));
+    || (usesRefundPositions(sale) ? !sale.posted : sale.sent || sale.posted));
 }
 
 const refusedCommit = 'tax_transaction_commit_failed:';
@@ -696,18 +696,19 @@ export function createTaxPosting({ pool, taxLifecycle, includeSubscriptions }: {
     [sale.id, usesRefundPositions(sale)])).rows.length === 1;
     if (!first && !sale.sent) return { action: 'refunded_before_posting' };
     const nothingSent = async () => {
-      if (first) await db.query("UPDATE public.commerce_orders SET metadata=metadata-'taxSaleSentAt' WHERE id=$1::uuid", [sale.id]);
+      await db.query("UPDATE public.commerce_orders SET metadata=metadata-'taxSaleSentAt' WHERE id=$1::uuid", [sale.id]);
     };
     try {
       const result = await processor.onPaymentSucceeded({
         orderId: sale.id, captureEvidenceRef: `capture:${sale.source_event_id}`, occurredAt: sale.occurred_at.toISOString(),
       });
-      if (result.action.startsWith('skipped_')) await nothingSent();
+      // The accepted calculation never becomes reportable, so no earlier attempt sent the sale either.
+      if (result.action === 'skipped_non_reportable' || (first && result.action.startsWith('skipped_'))) await nothingSent();
       return result;
     } catch (error) {
       const code = postingReason(error);
       const untouched = error instanceof Error && 'effect' in error && error.effect === 'none';
-      if (untouched || notTaken.has(code) || notSent.has(code)) await nothingSent();
+      if (first && (untouched || notTaken.has(code) || notSent.has(code))) await nothingSent();
       throw error;
     }
   }

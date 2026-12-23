@@ -427,7 +427,10 @@ requests another payment.
 A provider purchase can lack its saved card, for example when an earlier
 release stopped after the payment. The command then reads that card from the
 original payment. The payment adapter must support readback and return
-`reusableMethod` when the request sets `includeReusableMethod`. Each run of
+`reusableMethod` when the request sets `includeReusableMethod`. It must report
+the same payment attempt, and the same provider account as the signed payment
+if that payment names one. The store must also hold the signed success event of
+the payment. Each run of
 `./lifecycle renewal` makes the same repair for every provider purchase that
 offers `repair-activation`. It reports `activationRecovery` with the number
 `activated` and each `pending` order with a reason. The reason

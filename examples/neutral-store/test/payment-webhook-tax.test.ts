@@ -663,17 +663,21 @@ test('a sale keeps one posting time whatever the host clock says, and waits for 
   assert.deepEqual(await post('2026-12-01T14:58:00.000Z'), []);
 });
 
-test('a sale with nothing to report leaves no trace of a posting', async () => {
+for (const restarted of [false, true]) test(`a sale with nothing to report leaves no trace of a posting${restarted ? ' after a restart' : ''}`, async () => {
   const base = createUsTaxLifecycleBridge({ config: makeUsConfig() });
   const taxLifecycle = { ...base, getPostingSnapshot: () => ({ reportable: false }),
     taxAdapter: { ...base.taxAdapter, async commit() { throw new Error('unexpected_commit'); } } };
-  let sent = false;
+  let sent = restarted;
   const marks: boolean[] = [];
   const order = { id: randomUUID(), status: 'paid', currency_code: 'USD', total_amount_minor: 100, tax_calculation_id: randomUUID(),
     subscription_cycle_id: null, metadata: {}, source_event_id: randomUUID(), occurred_at: new Date() };
   const query = async (sql: string) => {
     if (sql.includes('pg_try_advisory_lock')) return { rows: [{ held: true }] };
-    if (sql.startsWith('UPDATE')) { sent = sql.includes("||jsonb_build_object('taxSaleSentAt'"); marks.push(sent); return { rows: [{ id: order.id }] }; }
+    if (sql.startsWith('UPDATE')) {
+      const rows = sql.includes("||jsonb_build_object('taxSaleSentAt'") && sent ? [] : [{ id: order.id }];
+      sent = sql.includes("||jsonb_build_object('taxSaleSentAt'"); marks.push(sent);
+      return { rows };
+    }
     if (sql.includes('LEFT JOIN LATERAL')) return { rows: [{ ...order, sent, posted: false, starting: false }] };
     return { rows: sql.includes('tax_transaction_read') ? [{ row: null }] : [order] };
   };

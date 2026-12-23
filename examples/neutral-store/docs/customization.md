@@ -478,13 +478,19 @@ with a fixed reason. An order stays on that list until its sale posts. The
 reason `tax_sale_awaiting_activation` means that the subscription must start
 first.
 
-A full refund of a sale that was never sent leaves nothing to post. If an
-earlier reply was lost, the refund repeats that sale and then reverses it. If
-tax refuses at that moment, the refund webhook returns 503 so that the provider
+The order records each send before the request leaves. A full refund of a sale
+without that record leaves nothing to post. After a recorded send the sale may
+exist at the provider, also if the process stopped before the call, so the
+refund repeats that sale and then reverses it. If tax refuses at that moment, the refund webhook returns 503 so that the provider
 delivers the refund again. Until then the order is listed with the reason
 `tax_refund_awaiting_provider_event`. A mixed or grouped order is different:
 its sale posts also after a full refund, because the operator procedure
 corrects that sale position by position.
+
+Two cases need a person. A sale whose tax calculation has expired stays listed
+when the provider refuses it. An earlier release did not record its sends or
+the posted lines. After a full refund of such a sale, check at the tax provider
+whether the sale exists and whether it is reversed.
 
 For an unattended renewal, the test transport passes recognized issuer
 advice and decline codes to the payment adapter only on a confirmed SDK

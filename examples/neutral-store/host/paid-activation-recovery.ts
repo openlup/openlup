@@ -1,3 +1,4 @@
+import { createPostgresTransactionRunner } from '@openlup/platform/data';
 import { createPostgresPaymentWebhookMethodRefPort } from '@openlup/platform/payments';
 import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
 import type { Pool } from 'pg';
@@ -25,6 +26,7 @@ async function signedCapture(db: Pool, config: StoreConfig, orderRef: string) {
     const signed = attempt.evidence.flatMap(item => isRecord(item) && isRecord(item.openlupEvidence)
       && item.openlupEvidence.outcome === 'succeeded' ? [item] : []).at(-1);
     const facts = signed?.openlupEvidence;
+    // An event without a provider time never settles a payment.
     if (signed && isRecord(facts) && typeof facts.providerEventId === 'string' && typeof facts.providerOccurredAt === 'string') {
       return { intent, attemptRef: String(attempt.id), paymentRef: attempt.providerPaymentId, payload: signed,
         eventId: facts.providerEventId, occurredAt: facts.providerOccurredAt };
@@ -55,24 +57,36 @@ export async function recoverPaidActivation(db: Pool, config: StoreConfig, order
     return { reason: 'provider_readback_unavailable' as Pending };
   }
   const expectedMoney = { amountMinor: Number(intent.amount), currency: intent.currency };
+  const identity = { provider: intent.channel_key, providerPaymentRef: capture.paymentRef, intentRef: intent.id, attemptRef: capture.attemptRef };
   const observed = await adapter.readbackPort.readPayment({
-    identity: { provider: intent.channel_key, providerPaymentRef: capture.paymentRef, intentRef: intent.id, attemptRef: capture.attemptRef },
-    expectedMoney, purpose: 'recovery', includeReusableMethod: true,
+    identity, expectedMoney, purpose: 'recovery', includeReusableMethod: true,
   }).catch(() => undefined);
-  if (observed?.kind !== 'succeeded' || observed.identity.providerPaymentRef !== capture.paymentRef
+  // A remounted adapter can belong to another account. It must report this exact attempt, and the account of the signed payment.
+  const account = capture.payload.providerAccountRef;
+  if (observed?.kind !== 'succeeded'
+    || (Object.keys(identity) as (keyof typeof identity)[]).some(key => observed.identity[key] !== identity[key])
+    || (typeof account === 'string' && observed.providerAccountRef !== account)
     || observed.observedMoney.amountMinor !== expectedMoney.amountMinor
     || observed.observedMoney.currency.toUpperCase() !== expectedMoney.currency.toUpperCase()) {
     return { reason: 'provider_readback_unavailable' as Pending };
   }
-  if (!observed.reusableMethod) return { reason: 'provider_method_missing' as Pending };
+  const { reusableMethod } = observed;
+  if (!reusableMethod) return { reason: 'provider_method_missing' as Pending };
   // The order owns the method, as on the webhook. The original event key makes a later redelivery a replay.
-  await createPostgresPaymentWebhookMethodRefPort(db).upsertFromWebhook({
-    provider: intent.channel_key, providerEventId: eventId, eventType: 'payment.succeeded', providerPaymentId: capture.paymentRef,
-    paymentIntentId: intent.id, paymentAttemptId: capture.attemptRef, ...expectedMoney, occurredAt, rawPayload: capture.payload,
-    reusableMethod: { ...observed.reusableMethod, clientId: intent.client_id, subscriptionId: null },
+  // The locked order must still be paid: after a refund, this card must not replace the buyer's current one.
+  const paid = await createPostgresTransactionRunner(db).withTransaction(async locked => {
+    if (!(await locked.query(`SELECT 1 FROM public.commerce_orders
+      WHERE id=$1::uuid AND status IN ('paid','fulfillment_pending','fulfilled') FOR UPDATE`, [orderRef])).rows.length) return false;
+    await createPostgresPaymentWebhookMethodRefPort(locked).upsertFromWebhook({
+      provider: intent.channel_key, providerEventId: eventId, eventType: 'payment.succeeded', providerPaymentId: capture.paymentRef,
+      paymentIntentId: intent.id, paymentAttemptId: capture.attemptRef, ...expectedMoney, occurredAt, rawPayload: capture.payload,
+      reusableMethod: { ...reusableMethod, clientId: intent.client_id, subscriptionId: null },
+    });
+    return true;
   });
+  if (!paid) return { reason: 'activation_refused' as Pending };
   const result = await repairPaidActivation(db, config, orderRef,
-    { eventId, occurredAt, methodRef: observed.reusableMethod.providerMethodRef });
+    { eventId, occurredAt, methodRef: reusableMethod.providerMethodRef });
   return result ? { result } : { reason: 'activation_refused' as Pending };
 }
 

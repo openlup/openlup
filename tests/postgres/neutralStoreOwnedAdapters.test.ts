@@ -457,6 +457,7 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
             providerPaymentId: parsed.providerPaymentRef,
             amountMinor: parsed.amountMinor,
             currency: parsed.currency,
+            providerAccountRef: ${JSON.stringify(ownAccountRef)},
           },
         };
       },
@@ -464,10 +465,11 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
     readbackPort: {
       async readPayment(input) {
         if (input.purpose === 'recovery' && existsSync(${JSON.stringify(adapterLogPath + '.paid-readback')})
-          && readFileSync(${JSON.stringify(adapterLogPath + '.paid-readback')}, 'utf8') === 'on') {
+          && readFileSync(${JSON.stringify(adapterLogPath + '.paid-readback')}, 'utf8') !== 'off') {
+          const foreign = readFileSync(${JSON.stringify(adapterLogPath + '.paid-readback')}, 'utf8') === 'foreign';
           return { identity: input.identity, expectedMoney: input.expectedMoney, purpose: input.purpose, kind: 'succeeded' as const,
             observedMoney: input.expectedMoney, providerOccurredAt: new Date().toISOString(), capturedAmountBasis: 'provider_capture_v1' as const,
-            providerAccountRef: ${JSON.stringify(ownAccountRef)},
+            providerAccountRef: foreign ? 'acct_other' : ${JSON.stringify(ownAccountRef)},
             ...(input.includeReusableMethod ? { reusableMethod: { providerCustomerRef: 'cus_owned', providerMethodRef: 'pm_owned_saved',
               providerMandateRef: 'mandate_pm_owned_saved', methodKind: 'card', status: 'active' as const,
               consentSnapshot: { setupFutureUsage: 'off_session', cardExpMonth: 12, cardExpYear: 2030 } } } : {}) };
@@ -2734,7 +2736,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'harmed' |
 
 describe.sequential('keeps paid subscriptions independent of tax', () => {
   const tax = (fault: '' | 'refuse' | 'unsent' | 'slow' | 'lost' | 'keep') => writeFileSync(adapterLogPath + '.tax-fault', fault);
-  const paidReadback = (on: boolean) => writeFileSync(adapterLogPath + '.paid-readback', on ? 'on' : 'off');
+  const paidReadback = (on: boolean | 'foreign') => writeFileSync(adapterLogPath + '.paid-readback', on === true ? 'on' : on || 'off');
   const config = buildUsConfiguration();
   const day = 86_400_000;
   const buy = async () => {
@@ -2849,8 +2851,25 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     const { loadConfiguredPaymentAdapter } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/scheduled-renewal.ts')).href);
     expect(await recoverPaidActivation(runtime, { ...config, id: 'another-store' }, early.orderId, loadConfiguredPaymentAdapter))
       .toEqual({ reason: 'payment_evidence_missing' });
-    expect((await installer!.query(`SELECT count(*)::int AS n FROM public.payment_method_refs m
-      JOIN public.commerce_orders o ON o.client_id=m.client_id WHERE o.id=$1`, [early.orderId])).rows[0].n).toBe(0);
+    // A readback of another provider account proves nothing about this payment.
+    paidReadback('foreign');
+    expect(await recoverPaidActivation(runtime, config, early.orderId, loadConfiguredPaymentAdapter)).toEqual({ reason: 'provider_readback_unavailable' });
+    paidReadback(true);
+    const cards = async (orderId: string) => (await installer!.query(`SELECT count(*)::int AS n FROM public.payment_method_refs m
+      JOIN public.commerce_orders o ON o.client_id=m.client_id WHERE o.id=$1`, [orderId])).rows[0].n;
+    expect(await cards(early.orderId)).toBe(0);
+    // A refund that commits after the readback stops the repair before it can replace the buyer's current card.
+    const returned = await harmed('evt_harmed_returned', 1);
+    expect(await recoverPaidActivation(runtime, config, returned.orderId, async () => {
+      const adapter = await loadConfiguredPaymentAdapter();
+      return { ...adapter, readbackPort: { ...adapter.readbackPort, readPayment: async (input: unknown) => {
+        const observed = await adapter.readbackPort.readPayment(input);
+        expect(await deliver(returned.charge, 'evt_harmed_returned_refund', undefined, 'payment.refunded')).toBe(200);
+        return observed;
+      } } };
+    })).toEqual({ reason: 'activation_refused' });
+    expect(await cards(returned.orderId)).toBe(0);
+    expect(await state(returned.orderId)).toMatchObject({ order: 'refunded', activation: 'provisional', subscription: null });
     const repaired = repair();
     expect(JSON.parse(repaired.stdout), repaired.stderr).toMatchObject({ renewalAttachment: 'complete' });
     paidReadback(false);
@@ -2869,7 +2888,8 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
       expect(await deliver(purchase.charge, id, purchase.at)).toBe(200);
     }
     expect(await nextCycle(late.orderId)).toBe(lateDue);
-    expect(executes()).toBe(charged);
+    // Only the third purchase made a charge of its own. No repair did.
+    expect(executes()).toBe(charged + 1);
   }, 180_000);
 
   it('finishes an interrupted start, dates its first renewal from the finished repair, and only then posts the sale', async () => {
@@ -2894,10 +2914,6 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
         taxPosting: { posted: 0, unposted: [{ orderRef: orderId, reason: 'tax_sale_awaiting_activation' }] },
       });
       expect(commits()).toBe(before);
-      // Repairs that follow each other closely keep one date.
-      const attempted = await nextCycle();
-      worker();
-      expect(await nextCycle()).toBe(attempted);
     } finally { await installer!.query('ALTER TABLE public.subscription_terms_acceptances DROP CONSTRAINT fixture_consent_fault'); }
     // Five days pass before the repair completes.
     await installer!.query(`UPDATE public.subscriptions SET next_cycle_at=next_cycle_at-interval '5 days'
@@ -2911,6 +2927,37 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     expect(await nextCycle()).toBe(due);
     expect(commits()).toBe(before + 1);
   }, 180_000);
+
+  it('keeps the first renewal date that an overlapping repair published', async () => {
+    tax('');
+    const { orderId, charge } = await start();
+    const nextCycle = async () => (await installer!.query(`SELECT s.next_cycle_at FROM public.subscriptions s
+      JOIN public.subscription_activations a ON a.subscription_id=s.id WHERE a.order_id=$1`, [orderId])).rows[0].next_cycle_at.getTime() as number;
+    await installer!.query('ALTER TABLE public.subscription_terms_acceptances ADD CONSTRAINT fixture_consent_fault CHECK (false) NOT VALID');
+    try { expect(await deliver(charge, 'evt_overlapping')).toBe(503); }
+    finally { await installer!.query('ALTER TABLE public.subscription_terms_acceptances DROP CONSTRAINT fixture_consent_fault'); }
+    paidReadback(true);
+    // A late repair waits for the subscription while another one publishes the terms. The published date stays.
+    const other = await installer!.connect(), published = await nextCycle() - 6 * day;
+    let overlapping: ReturnType<typeof direct>;
+    try {
+      await other.query('BEGIN');
+      const { rows: [{ id }] } = await other.query('SELECT subscription_id AS id FROM public.subscription_activations WHERE order_id=$1', [orderId]);
+      await other.query("UPDATE public.subscriptions SET next_cycle_at=to_timestamp($2::float8/1000) WHERE id=$1", [id, published]);
+      overlapping = direct({ renewal: false });
+      for (let i = 0, waiting = false; !waiting; i += 1) {
+        expect(i).toBeLessThan(200);
+        await new Promise(resolve => setTimeout(resolve, 50));
+        waiting = (await installer!.query(`SELECT EXISTS (SELECT FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid
+          WHERE NOT l.granted AND a.query LIKE '%public.subscriptions WHERE id=%FOR UPDATE%') AS waiting`)).rows[0].waiting;
+      }
+      await other.query('SELECT public.subscription_complete_renewal_attachment($1)', [orderId]);
+    } finally { await other.query('COMMIT'); other.release(); }
+    await overlapping;
+    expect(await nextCycle()).toBe(published);
+    paidReadback(false);
+    expect(await state(orderId)).toMatchObject({ ...started, tax: 'committed' });
+  }, 120_000);
 
   it('posts one sale once for a webhook and two workers together, and repeats a lost reply unchanged', async () => {
     tax('refuse');
@@ -3005,6 +3052,9 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     tax('keep');
     expect(await deliver(unknown.charge, 'evt_unknown_refund', at, 'payment.refunded')).toBe(503);
     expect(await state(unknown.orderId)).toMatchObject({ order: 'refunded', tax: 'committed' });
+    expect(worker().taxPosting).toEqual(awaiting);
+    // An earlier release posted without recording the send. Its open reversal is listed too.
+    await installer!.query("UPDATE public.commerce_orders SET metadata=metadata-'taxSaleSentAt' WHERE id=$1", [unknown.orderId]);
     expect(worker().taxPosting).toEqual(awaiting);
     tax('');
     expect(await deliver(unknown.charge, 'evt_unknown_refund', at, 'payment.refunded')).toBe(200);
