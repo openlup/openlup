@@ -898,6 +898,10 @@ for (const locale of store.market.locales) {
     for (const issuedAt of ['275760-09-13 00:00:00-01', '0000-01-03T12:00:00Z'])
       assert.deepEqual(rows({ ...known, role: base.role, providerDocumentNumber: null, issuedAt, totalGrossMinor: 0 })
         .map(text => text.replace(/\s/gu, ' ')), [issued, issuedAt, total, pl ? '0 JPY' : '¥0']);
+    assert.deepEqual(rows({ ...known, role: base.role, providerDocumentNumber: null, issuedAt: '2030-01-03T12:00:00+20:00', totalGrossMinor: null }), [issued, day('2030-01-02T16:00:00Z')]);
+    // The diagnostics of a developer keep the received text.
+    const diagnostics = pageContext({ config: { ...store, demoDiagnostics: true } as typeof store, locale, key: 'invoices' });
+    assert.ok((invoiceView(diagnostics, { ...base, ...known }) as unknown as FakeNode).all().some(node => node.tagName === 'DD' && node.textContent === known.issuedAt));
     // The first day of our era depends on the time zone of the store.
     for (const [timezone, issuedAt, text] of [['UTC', '0001-01-01T00:00:00Z', pl ? '1 stycznia 1' : 'January 1, 1'],
       ['America/New_York', '0001-01-01T00:00:00Z', '0001-01-01T00:00:00Z'], ['America/New_York', '0001-01-01T12:00:00Z', pl ? '1 stycznia 1' : 'January 1, 1']] as const) {
