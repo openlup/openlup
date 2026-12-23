@@ -1,3 +1,4 @@
+import { containsPattern } from "./postgrestFilter.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { CommunicationAdminEmailSendsReadPort } from "../../../src/domains/communications/ports.js";
 import type { EmailHealthMetrics } from "@openlup/platform/communications";
@@ -90,9 +91,9 @@ async function findMatchingClientIds(client: Client, search: string): Promise<st
   if (!search.trim()) return [];
   const db = client as unknown as UntypedSupabaseClient;
   const pattern = [
-    "first_name.ilike.%" + search + "%",
-    "last_name.ilike.%" + search + "%",
-    "email.ilike.%" + search + "%",
+    `first_name.ilike.${containsPattern(search)}`,
+    `last_name.ilike.${containsPattern(search)}`,
+    `email.ilike.${containsPattern(search)}`,
   ].join(",");
   const { data, error } = await db.from("clients").select("id").or(pattern).limit(100);
   if (error) throw error;
@@ -142,9 +143,9 @@ export async function enrichEmailSendsWithDeliveryEvidence(
 async function findMatchingTesterIds(client: Client, search: string): Promise<string[]> {
   if (!search.trim()) return [];
   const pattern = [
-    "first_name.ilike.%" + search + "%",
-    "last_name.ilike.%" + search + "%",
-    "email.ilike.%" + search + "%",
+    `first_name.ilike.${containsPattern(search)}`,
+    `last_name.ilike.${containsPattern(search)}`,
+    `email.ilike.${containsPattern(search)}`,
   ].join(",");
   const { data, error } = await client.from("testers").select("id").or(pattern).limit(100);
   if (error) throw error;
@@ -179,10 +180,10 @@ async function addSendIdsByClient(client: Client, ids: Set<string>, clientIds: s
 
 async function addSendIdsByEmailSendFields(client: Client, ids: Set<string>, search: string): Promise<void> {
   const pattern = [
-    `template_slug.ilike.%${search}%`,
-    `source.ilike.%${search}%`,
-    `resend_id.ilike.%${search}%`,
-    `provider_error.ilike.%${search}%`,
+    `template_slug.ilike.${containsPattern(search)}`,
+    `source.ilike.${containsPattern(search)}`,
+    `resend_id.ilike.${containsPattern(search)}`,
+    `provider_error.ilike.${containsPattern(search)}`,
   ].join(",");
   const queries: Array<Promise<void>> = [
     (async () => {
@@ -229,10 +230,10 @@ async function addSendIdsByDeliveryEvidence(client: Client, ids: Set<string>, se
         .from("communication_email_deliveries")
         .select("email_send_id")
         .or([
-          `aggregate_id.ilike.%${normalizeOrderSearch(search)}%`,
-          `provider_message_id.ilike.%${search}%`,
-          `last_error_code.ilike.%${search}%`,
-          `template_slug.ilike.%${search}%`,
+          `aggregate_id.ilike.${containsPattern(normalizeOrderSearch(search))}`,
+          `provider_message_id.ilike.${containsPattern(search)}`,
+          `last_error_code.ilike.${containsPattern(search)}`,
+          `template_slug.ilike.${containsPattern(search)}`,
         ].join(","))
         .not("email_send_id", "is", null)
         .limit(500);
@@ -261,7 +262,7 @@ async function addSendIdsByOrderSearch(client: Client, ids: Set<string>, search:
   const db = client as unknown as UntypedSupabaseClient;
   const normalized = normalizeOrderSearch(search);
   const orderQueries = [
-    db.from("commerce_orders").select("id").or(`order_number.ilike.%${search}%`).limit(100),
+    db.from("commerce_orders").select("id").or(`order_number.ilike.${containsPattern(search)}`).limit(100),
   ];
   if (isUuid(normalized)) {
     orderQueries.push(db.from("commerce_orders").select("id").eq("id", normalized).limit(100));

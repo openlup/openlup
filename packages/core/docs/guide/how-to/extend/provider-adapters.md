@@ -126,6 +126,10 @@ that a checkout page can show for your declared `captureFlows`: `card`, then
 `wallet`, then `bank-redirect` for one-time orders. It returns null if no flow
 hands over a redirect or a client confirmation.
 
+A signed money event with a saved method must name the store's `intentRef`. The
+starter finds the method's owner through it, and answers an event without it with
+an error so that the provider repeats it.
+
 ### Card and wallet payment template
 
 Construct `createStripePaymentAdapter` from the card/wallet protocol entry listed

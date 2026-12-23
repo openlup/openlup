@@ -539,6 +539,7 @@ const declarations = [
   ['operator.privacyExecuteErasure', checked('operator', { input: operatorSchemas.privacyRequestActionInput, result: operatorSchemas.privacyActionResult })],
   ['operator.settingsRead', checked('operator', { input: operatorSchemas.settingsReadInput, result: operatorSchemas.settingsReadResult })],
   ['operator.catalogStockList', checked('operator', { input: operatorSchemas.catalogStockListInput, result: operatorSchemas.catalogStockListResult })],
+  ['operator.stockCount', checked('operator', { input: operatorSchemas.stockCountInput, result: operatorSchemas.stockCountResult })],
   ['operator.systemDiagnostics', checked('operator', { input: operatorSchemas.systemDiagnosticsInput, result: operatorSchemas.systemDiagnosticsResult })],
   ['review.read', checkedAtBinding('public', { input: intakeSchemas.reviewReadInput, result: intakeSchemas.reviewReadResult })],
   ['review.submit', checkedAtBinding('public', { input: intakeSchemas.reviewSubmitInput, result: intakeSchemas.reviewResult })],

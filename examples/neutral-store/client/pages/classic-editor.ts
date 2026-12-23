@@ -29,9 +29,8 @@ export function classicEditorPage(context: PageContext): HTMLElement {
   const eligible = (sku: string) => quantityChoices(offer,sku,draft.planDays);
   const admitted = (value = draft) => validClassic(value,offer,catalog.filter(item => item.sellable && item.selectable));
   const quantity = (id: string, direction: -1 | 1) => {
-    // A published first order can grow towards the edit minimum. Review still checks the full set.
-    const minimum = catalog.find(item => item.variantId === id)?.minQuantity
-      ? Math.min(units(draft.base), values.minimumBaseUnits) : values.minimumBaseUnits;
+    // A first order can be smaller than the edit minimum, and grows towards it. Review still checks the full set.
+    const minimum = Math.min(units(draft.base), values.minimumBaseUnits);
     return changeClassicQuantity(draft,id,direction,minimum,values.maximumQuantity,offer,catalog);
   };
   const changed = () => classicChanged(baseline,draft);

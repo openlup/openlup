@@ -2478,6 +2478,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/installation/operator-roster.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/installation/quote-seed.ts",
       "class": "public-output"
     },
@@ -19198,6 +19202,14 @@
       "class": "public-output"
     },
     {
+      "path": "server/adapters/supabase/postgrestFilter.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "server/adapters/supabase/postgrestFilter.ts",
+      "class": "public-output"
+    },
+    {
       "path": "server/adapters/supabase/pricingResolver.test.ts",
       "class": "public-output"
     },
@@ -31226,6 +31238,10 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/migrations/20261219231825_require_captured_amount.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/abandoned_cart_tier_bounds_test.sql",
       "class": "public-output"
     },
@@ -32243,6 +32259,10 @@
     },
     {
       "path": "tests/helpers/publicIntakeEmailDeliveryFixture.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/helpers/recipeShapedPaymentAdapter.ts",
       "class": "public-output"
     },
     {
@@ -33587,6 +33607,10 @@
     },
     {
       "path": "tests/postgres/neutralStorePaidMail.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStorePaymentRecipes.test.ts",
       "class": "public-output"
     },
     {

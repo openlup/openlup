@@ -116,6 +116,7 @@ function parseSimulatorRequest(body: unknown): ParsedSimulatorRequest | null {
     : null;
   if (!providerPaymentId.startsWith("tpay_sim_")) return null;
   if (!["succeeded", "failed", "expired"].includes(resultStatus)) return null;
+  if (resultStatus === "succeeded" && (amountMinor === null || amountMinor <= 0)) return null;
   if (aliasResult) {
     if (!["accepted", "rejected"].includes(aliasResult)) return null;
     if (resultStatus !== "succeeded" || !clientId || !providerMethodRef) return null;

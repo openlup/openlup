@@ -211,6 +211,7 @@
     "host/staff.ts",
     "index.html",
     "installation/install.ts",
+    "installation/operator-roster.ts",
     "lifecycle",
     "lifecycle.mjs",
     "starter-upgrade.mjs",

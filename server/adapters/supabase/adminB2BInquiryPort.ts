@@ -1,3 +1,4 @@
+import { containsPattern } from "./postgrestFilter.js";
 import type { PartnersB2BInquiry } from "../../../src/domains/partners/contracts.js";
 import type { PartnersB2BInquiryAdminPort } from "../../../src/domains/partners/ports.js";
 
@@ -59,7 +60,8 @@ export function createAdminB2BInquiryPort(
         countQuery = countQuery.eq("status", status);
       }
       if (search) {
-        const pattern = `company.ilike.%${search}%,business_email.ilike.%${search}%,first_name.ilike.%${search}%,last_name.ilike.%${search}%`;
+        const term = containsPattern(search);
+        const pattern = `company.ilike.${term},business_email.ilike.${term},first_name.ilike.${term},last_name.ilike.${term}`;
         rowsQuery = rowsQuery.or(pattern);
         countQuery = countQuery.or(pattern);
       }

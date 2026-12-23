@@ -1149,6 +1149,11 @@ and reopen the order. Read `operator.omsGetOrderDetail` with its `orderId`
 to verify notes in `order.operations` and active holds in `order.holds`
 before retrying an interrupted action.
 
+In the local starter, `./lifecycle operator <e-mail>` creates the first
+administrator with both roster entries, and `./lifecycle sign-in-code <e-mail>`
+shows the newest valid sign-in code from the private demonstration mailbox.
+Use the steps below for other administrators and other installations.
+
 1. Keep the installer free of operator accounts and grants. From a trusted
    host, use `createPostgresOperatorIdentityStore({ connectionString })` with
    the runtime connection and call `bootstrapFirstAdministrator({ email })`
@@ -1178,6 +1183,13 @@ and installed renewal protection. `operator.catalogStockList` reports the
 source key, last sync (`updatedAt`) and age in seconds at read time. A missing
 observation is unknown. A stale observation blocks new sales even if the last
 count was positive. Check the source sync and refresh before quoting again.
+To record a count by hand, enter the SKU and the units on the shelf in
+**Record stock**. Include units reserved for new orders. Leave out units that
+paid renewals still wait for, because a paid renewal has already released its
+reservation. Shipping does not lower the count either: record a new one after
+each parcel handover and each renewal, or the store can oversell.
+`operator.stockCount` writes it to the same source as the demonstration stock,
+so a connected warehouse sync should replace this form.
 For `operator_stock_unavailable`, check runtime database connectivity, grants
 and installed migrations. The fixture shows scripted quantities with no
 observation time.
@@ -1278,8 +1290,8 @@ run `npm run catalogue:apply -- --reprice`.
    **Confirm initial price**. If an entry already exists, read it back.
    Never overwrite a different entry to resume setup.
 3. Check the warehouse source, last sync time and available quantity for this
-   SKU. Have the warehouse operator sync the exact code if stock is missing,
-   stale or zero. Choose **Refresh stock** to reread the warehouse snapshot,
+   SKU. If stock is missing, stale or zero, enter a count in **Record stock**
+   or have the warehouse operator sync the exact code. Choose **Refresh stock** to reread the warehouse snapshot,
    publication and price. This does not start a sync or create inventory.
 4. Choose **Save activation draft**, then **Check publication** and
    **Review activation**. Check the price and the previous publication.

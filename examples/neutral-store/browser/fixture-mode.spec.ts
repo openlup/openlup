@@ -25,6 +25,7 @@ import { makeRenewalSchedule, renewalNotice } from '../host/quote-composition.ts
 import { selectConfiguration } from '../owned/store.config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { stubFirst } from './route-stub.ts';
+import { editorComponent, fixtureId } from './editor-component-fixtures.ts';
 import { captureState, writeStatesSheet } from './states-sheet.ts';
 
 test.skip(!existsSync(new URL('../owned/storefront-proof.json', import.meta.url)), 'Fixture journeys require the owned proof file.');
@@ -2134,6 +2135,8 @@ test('account cart compares, checks the revision, quotes on load and clears the 
   const other = await context.newPage();
   // A new document after the feature was disabled must still invalidate older tabs.
   await other.route('**/api/config', route => route.fulfill({ json: { config } }));
+  // A signed-out page has no sign-out form. An unanswered account read keeps it.
+  await other.route('**/api/actions/account.read', route => route.fulfill({ status: 503, json: { ok: false, code: 'account_unavailable' } }));
   await other.goto(origin + '/account');
   await other.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect(quantity).toHaveValue('1');
@@ -2408,6 +2411,65 @@ test('Wave 0 & Wave 1 capabilities, 6-digit OTP session, paginated order history
   expect((await unknownOauth.json()).code).toBe('oauth_provider_unknown');
 });
 
+test('a package below the edit minimum can grow, and review waits for the minimum', async ({ page }) => {
+  const state = await editorComponent(page);
+  state.sub.lines = [{ ...state.sub.lines[0]!, qty: 1 }];
+  await page.goto(origin + routes.classicEdit.en + '?subscription=' + fixtureId(90));
+  await expect(page.getByTestId('minimum-banner')).toBeVisible();
+  await page.getByRole('button', { name: 'Increase quantity: Item 1', exact: true }).click();
+  await expect(page.locator(`[data-testid="editor-line-${fixtureId(1)}"] output`)).toHaveText('2');
+  await expect(page.getByTestId('minimum-banner')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Review changes', exact: true })).toBeDisabled();
+});
+
+test('a slow workspace says that it is loading', async ({ page }) => {
+  await page.goto(origin + '/api/fixtures/state/browse.default');
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/assets/mount-*.js', async route => { await held; await route.continue(); });
+  await page.goto(origin + '/admin');
+  const root = page.getByTestId('admin-workspace-root');
+  await expect(root).toHaveText('Loading…');
+  let answer = () => {};
+  const read = new Promise<void>(resolve => { answer = resolve; });
+  await page.route('**/api/actions/operator.workspaceMetadata', async route => { await read; await route.continue(); });
+  release();
+  await expect(page.getByTestId('admin-workspace-loading')).toBeVisible();
+  answer();
+  await expect(page.getByTestId('operator-otp-auth')).toBeVisible();
+  await expect(root).not.toContainText('Loading…');
+});
+
+test('a workspace that does not load shows one message and no operator tools', async ({ page }) => {
+  await page.goto(origin + '/api/fixtures/state/browse.default');
+  const chunk = /\/assets\/mount-[^/]+\.js$/u;
+  await page.route(chunk, route => route.abort());
+  await page.goto(origin + '/admin');
+  await expect(page.getByRole('alert')).toContainText('Could not load the operator workspace');
+  await expect(page.locator('#orders, #product-draft, #operator-sign-in:visible')).toHaveCount(0);
+  await page.unroute(chunk);
+  await page.getByRole('button', { name: 'Reload the page' }).click();
+  await expect(page.getByTestId('operator-otp-auth')).toBeVisible();
+});
+
+test('the account explains sign-in without a session and leads each order to its details with one', async ({ page }) => {
+  await page.goto(origin + '/api/fixtures/state/browse.default');
+  await page.goto(origin + '/account');
+  const signedOut = page.locator('[data-account-signed-out]');
+  await expect(signedOut).toContainText('Sign in with the e-mail address of your order');
+  await expect(signedOut.getByRole('link')).toHaveText(['Sign in', 'Contact support']);
+  await expect(page.locator('main form, main .refusal')).toHaveCount(0);
+  await page.goto(origin + '/api/fixtures/state/account.signed_in');
+  await page.goto(origin + '/account');
+  const detail = page.locator('[data-order-detail]').first();
+  await expect(detail).toHaveText('Order details and delivery');
+  await expect(signedOut).toHaveCount(0);
+  const position = (selector: string) => page.locator(selector).first().evaluate(node => node.getBoundingClientRect().top);
+  expect(await position('[data-order]')).toBeLessThan(await position('[data-care-state]'));
+  await detail.click();
+  await expect(page).toHaveURL(/\/account\?order=/u);
+});
+
 test('Admin metadata errors allow a recheck, and customer sign-in cannot unlock admin', async ({ page }) => {
   await page.goto(origin + '/api/fixtures/state/account.signed_in');
   await stubFirst(page, '**/api/actions/operator.workspaceMetadata', route => route.fulfill({
@@ -2425,9 +2487,16 @@ test('Admin metadata errors allow a recheck, and customer sign-in cannot unlock 
   await expect(page.getByTestId('operator-otp-auth')).toHaveCount(0);
   await page.getByRole('button', { name: 'Try again' }).click();
   const gate = page.getByTestId('operator-otp-auth');
-  await expect(gate).toContainText('Operator sign-in is unavailable');
+  await expect(gate).toContainText('This store sends no 6-digit codes');
   await expect(gate.locator('a, form')).toHaveCount(0);
   await expect(page.getByTestId('admin-workspace-shell')).toHaveCount(0);
+  await expect(page.locator('#orders, #product-draft, #prices')).toHaveCount(0);
+  // A redeemed token opens the session, so the workspace asks for its metadata again.
+  await page.route('**/api/actions/auth.operator', route => route.fulfill({ json: { ok: true, value: { expiresAt: new Date(Date.now() + 600_000).toISOString() } } }));
+  const again = page.waitForRequest('**/api/actions/operator.workspaceMetadata');
+  await page.getByLabel('Token from the private demonstration mailbox', { exact: true }).fill('x'.repeat(43));
+  await page.getByRole('button', { name: 'Sign in as operator', exact: true }).click();
+  await again;
 });
 
 test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP, manages orders/notes/customers/dunning/staff and P1 tabs', async ({ page }) => {
