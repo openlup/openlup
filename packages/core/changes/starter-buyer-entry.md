@@ -16,6 +16,9 @@ shortage left a cancelled order behind, and a wrong postal code an unpaid order.
 - The built-in checkout asks for a price when the form is complete, not after
   each field. The limit on price requests stays. A refused request now says in how
   many minutes to try again.
+- In a store that adds tax at checkout, the main button and the offers in the
+  page data use only a plan that the market permits. Before, the button could open a cart
+  that the store refused.
 
 Migration: run `./lifecycle upgrade`. No data changes. The checkout of an existing
 store then refuses a short product and says how many are left. The earlier

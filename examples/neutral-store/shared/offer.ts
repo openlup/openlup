@@ -463,6 +463,12 @@ export function evaluateOffer(
   return { ok: true, cart, quote: { ...quote, mode: cart.mode, cadenceDays: cart.cadenceDays } };
 }
 
+/** Mirrors GOVERNED_US_CADENCE_DAYS, which only a server can import: the plans that a new subscription may have when tax is added at checkout. */
+export const taxExclusiveCadenceDays: readonly number[] = [28, 30, 56, 60];
+/** The host refuses other plans in such a store, and every new subscription while an introductory offer is on. */
+const permittedPlan = ({ purchase, quote }: StoreConfig, cadenceDays: number | null) => cadenceDays === null
+  || purchase.taxBasis !== 'tax_exclusive' || !quote.acquisition.enabled && taxExclusiveCadenceDays.includes(cadenceDays);
+
 /** The smallest cart of one product that a new buyer can check out, on the store's default plan where the product has it.
  * With an introductory offer the product must also have the plan that follows it. Its amounts are an estimate. */
 export function smallestCart(config: StoreConfig, product: StarterCatalogueItem, mode: PurchaseMode): OfferResult {
@@ -470,6 +476,7 @@ export function smallestCart(config: StoreConfig, product: StarterCatalogueItem,
   const later = mode === 'subscription' && !benefitRestriction(config, 'intro') ? config.quote.acquisition.graduationCadenceDays : null;
   if (!product.permittedPurchaseModes.includes(mode)) return fail('purchase_mode_unavailable');
   for (const cadenceDays of mode === 'subscription' ? [offer.defaultCadenceDays, ...offer.cadenceDays] : [null]) {
+    if (!permittedPlan(config, cadenceDays)) continue;
     for (let quantity = Math.max(product.minQuantity ?? 1, offer.minUnits); quantity <= most; quantity++) {
       const result = evaluateOffer(config, { schemaVersion: 1, configuration: config.id, mode, cadenceDays,
         lines: [{ sku: product.sku, quantity }] }, [product]);
