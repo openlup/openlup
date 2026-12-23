@@ -35,6 +35,8 @@ function fixture(options: Partial<IngressInput> & { evidence?: VerifiedPaymentEv
     }, operationalEvents: recorded, ...rest });
   return { recorded, receive: () => ingress.receive(input) };
 }
+/** The report replaces the name of the provider that raised the code. */
+const reported = (code: string) => code.replace(/^tpay_/u, "provider_");
 const source = (file: string) => readFileSync(new URL(`../../../../${file}`, import.meta.url), "utf8");
 const MANAGED_ADAPTERS = ["paymentWebhook", "paymentMethodLifecycle", "paymentWebhookGateway", "tpaySubscriptionActivation", "tpayMandateResolution",
   "methodUpdateRetry", "paidEmailOutboxScope", "dunningEventAttempt"].map(name => `server/adapters/supabase/payment/${name}.ts`);
@@ -461,7 +463,7 @@ describe("a verified webhook that ends in the generic 503", () => {
     // The managed database client reports the same refusal as a plain object, which can answer differently from an Error.
     for (const code of raised) for (const refused of [new Error(code), { code: "22023", message: code, details: null, hint: null }]) {
       const f = applyFails(refused);
-      if ((await f.receive()).status === 503 && f.recorded.mock.calls[0][0].details.reason !== code) unlisted.add(code);
+      if ((await f.receive()).status === 503 && f.recorded.mock.calls[0][0].details.reason !== reported(code)) unlisted.add(code);
     }
     expect([...unlisted], "Add these codes to webhookFailureReason.ts").toEqual([]);
   });
@@ -486,6 +488,15 @@ describe("a verified webhook that ends in the generic 503", () => {
     expect(f.recorded.mock.calls[0][0].details.reason).toBe(code);
   });
 
+  it("reports a provider's own code without the text before it", async () => {
+    for (const [message, reason] of [["secret_webhook_lookup_failed", "provider_webhook_lookup_failed"],
+      ["tpay_alias_guard_invalid_method: detail", "provider_alias_guard_invalid_method"], ["tpay_unknown", "unclassified"]]) {
+      const f = applyFails(new Error(message));
+      expect(await f.receive()).toEqual(FAILED);
+      expect(f.recorded.mock.calls[0][0].details.reason).toBe(reason);
+    }
+  });
+
   it("keeps the database error attached wherever a managed adapter wraps one", () => {
     const wrapped = MANAGED_ADAPTERS.flatMap(file => source(file).split("\n").filter(line => /if \(error\) throw .*new Error\(/u.test(line)));
     expect(wrapped.length).toBeGreaterThan(10);
@@ -504,7 +515,7 @@ describe("a verified webhook that ends in the generic 503", () => {
     expect(codes).toContain("commerce_webhook_confirm_failed");
     for (const code of codes) {
       const f = applyFails(new Error(code));
-      if ((await f.receive()).status === 503) expect(f.recorded.mock.calls[0][0].details.reason).toBe(code);
+      if ((await f.receive()).status === 503) expect(f.recorded.mock.calls[0][0].details.reason).toBe(reported(code));
     }
   });
 

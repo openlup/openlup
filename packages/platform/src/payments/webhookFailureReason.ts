@@ -79,7 +79,7 @@ const REASONS = new Set([
   "subscription_confirm_invalid_input", "subscription_confirm_order_not_found", "subscription_confirm_order_not_paid",
   "subscription_confirm_order_not_subscription_cycle", "subscription_confirm_payment_intent_not_found",
   "subscription_confirm_payment_not_succeeded", "subscription_confirm_subscription_not_found",
-  "subscription_recovery_retry_invalid_input", "tpay_alias_guard_invalid_method", "tpay_alias_guard_subscription_mismatch",
+  "subscription_recovery_retry_invalid_input",
   // Stored method changes and the managed webhook adapters.
   "commerce_webhook_confirm_failed", "method_ref_deactivate_failed", "method_ref_lookup_failed", "method_ref_refresh_failed",
   "method_update_retry_lookup_failed", "paid_email_dispatch_scope_lookup_failed", "payment_method_delivery_consumer_unavailable",
@@ -89,8 +89,7 @@ const REASONS = new Set([
   "payment_webhook_paid_activation_card_recovery_unavailable", "payment_webhook_subscription_confirmation_unavailable",
   "subscription_group_method_bound", "subscription_recovery_retry_failed", "subscription_webhook_dunning_attempt_ambiguous",
   "subscription_webhook_dunning_attempt_lookup_failed", "subscription_webhook_dunning_attempt_unattributed",
-  "subscription_webhook_dunning_rpc_unavailable", "supabase_query_failed", "tpay_method_ref_upsert_failed", "tpay_webhook_lookup_failed",
-  "tpay_webhook_lookup_invalid",
+  "subscription_webhook_dunning_rpc_unavailable", "supabase_query_failed",
   "missing_client_id", "missing_id",
   "payment_method_ref_link_invalid_input", "payment_method_ref_link_not_active", "payment_method_ref_subscription_not_found",
   "subscription_confirm_invalid_status", "subscription_webhook_dunning_failed",
@@ -223,6 +222,16 @@ const REASONS = new Set([
   ...TAX_CODES, ...TAX_CODES.flatMap(code => [`tax_transaction_commit_failed:${code}`, `tax_transaction_reverse_failed:${code}`]),
 ]);
 
+/** Refusals that one provider's SQL or adapter raises behind its own name. The report replaces that name. */
+const PROVIDER_REASONS = new Set(["alias_guard_invalid_method", "alias_guard_subscription_mismatch", "method_ref_upsert_failed",
+  "webhook_lookup_failed", "webhook_lookup_invalid"]);
+
+function listedReason(message: string): string | undefined {
+  if (REASONS.has(message)) return message;
+  const own = message.slice(message.indexOf("_") + 1);
+  return PROVIDER_REASONS.has(own) ? `provider_${own}` : undefined;
+}
+
 /** The PostgreSQL driver reports these connection failures without a code. */
 const CONNECTION_MESSAGES = new Set(["Connection terminated", "Connection terminated unexpectedly",
   "Connection terminated due to connection timeout", "timeout exceeded when trying to connect", "timeout expired",
@@ -259,13 +268,14 @@ function read(error: unknown, key: "message" | "code" | "cause"): unknown {
 
 /** A raised `code: detail` without a known database cause is reported by its listed code alone. */
 function ownReason(error: unknown, message: unknown): string {
-  if (typeof message === "string" && REASONS.has(message)) return message;
+  const listed = typeof message === "string" ? listedReason(message) : undefined;
+  if (listed) return listed;
   const sqlState = read(error, "code");
   // A message names a connection failure only when the driver supplied no code.
   if ((sqlState == null || sqlState === "") && typeof message === "string" && CONNECTION_MESSAGES.has(message)) return "database_unavailable";
   const database = databaseReason(sqlState);
   const code = typeof message === "string" ? message.split(": ", 1)[0]! : "";
-  return database === "unclassified" && REASONS.has(code) ? code : database;
+  return database === "unclassified" ? listedReason(code) ?? database : database;
 }
 
 /** Returns only fixed text. An adapter that wraps a database error attaches it as `cause`, which names the failure better.
