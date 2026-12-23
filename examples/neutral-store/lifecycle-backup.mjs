@@ -46,11 +46,17 @@ function parse(command, argv) {
 }
 const upCommand = ({ project, port }, configuration) =>
   `COMPOSE_PROJECT_NAME=${project} OPENLUP_STARTER_PORT=${port ?? 4319} ./lifecycle up --configuration ${configuration}`;
-/** Ctrl-C ends the running step. The command itself stays, so that it can clean up and say what happened. */
+let interrupted = false;
+/** Ctrl-C ends the running step. The command itself stays until its next safe point, so that it can clean up. */
 async function uninterrupted(action) {
-  const signals = ['SIGINT', 'SIGTERM'], hold = () => say('Interrupted. Finishing safely.');
+  const signals = ['SIGINT', 'SIGTERM'], hold = () => { interrupted = true; say('Interrupted. Stopping at the next safe point.'); };
   for (const signal of signals) process.on(signal, hold);
   try { return await action(); } finally { for (const signal of signals) process.off(signal, hold); }
+}
+async function safePoint(failure) {
+  // Signals wait while a child process runs synchronously. Let them arrive.
+  await new Promise(done => setTimeout(done, 10));
+  if (interrupted) throw failure('The command was interrupted.');
 }
 const invalidArguments = command => refusal('starter_argument_unknown', '/arguments', 'The arguments do not match this command.',
   'The command accepts only its documented options.', `Use \`${usage[command]}\`.`, 'Repeat the command.');
@@ -191,6 +197,7 @@ async function writeBackup(argv, tools) {
       composeStep(tools, store, ['stop', 'application'], failed('The shop could not be stopped.'));
       say('The shop is stopped. It takes no more orders.');
     }
+    await safePoint(failed);
     const at = new Date();
     const dump = resolve(work, 'database.dump'), buildFiles = resolve(work, 'catalogue-builds.tar');
     // The dump first: a catalogue build is published only after its database record.
@@ -226,6 +233,7 @@ async function writeBackup(argv, tools) {
     });
     const target = resolve(directory, `${store.project}-${stamp(at)}.tar`);
     if (await lstat(target).then(() => true, () => false)) throw failed('A backup with this time already exists.');
+    await safePoint(failed);
     await rename(pending, target);
     const parent = await open(directory);
     try { await parent.sync(); } finally { await parent.close(); }
@@ -317,6 +325,7 @@ async function loadBackup(argv, tools) {
     // A new server has no logins yet. The installer creates them with an empty store, which is removed below.
     if (!existing) run(container('node', 'lifecycle.mjs', 'restore-prepare', '--configuration', manifest.configuration), 'The new database server could not be prepared.');
 
+    await safePoint(untouched);
     // A full volume stops PostgreSQL itself, and with it the shop.
     const free = 1024 * Number(run(['exec', '-T', 'database', 'sh', '-c', 'df -Pk "$PGDATA" | awk \'END { print $4 }\''], 'The free disk space could not be read.'));
     if (!(free > 2 * manifest.databaseBytes + 256 * 1024 * 1024)) throw untouched(
@@ -331,6 +340,8 @@ async function loadBackup(argv, tools) {
       say('Checking the restored database.');
       run(container('node', 'lifecycle.mjs', 'restore-check'), 'The restored database did not pass the installation check.');
 
+      // The last point without a change. After the exchange, the command finishes.
+      await safePoint(untouched);
       const at = stamp(new Date()).replace('T', '_').replace('Z', '');
       const kept = `neutral_store_before_${at}`;
       const running = store.application?.State.Running;
