@@ -1,6 +1,7 @@
 import { createPostgresTransactionRunner } from '@openlup/platform/data';
-import { createPostgresPaymentWebhookMethodRefPort } from '@openlup/platform/payments';
+import { createPostgresPaymentMethodStore, createPostgresPaymentWebhookMethodRefPort } from '@openlup/platform/payments';
 import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
+import type { SubscriptionQueryExecutor } from '@openlup/platform/subscriptions';
 import type { Pool } from 'pg';
 import type { StoreConfig } from '../shared/config.ts';
 import { isRecord } from '../shared/offer.ts';
@@ -38,6 +39,33 @@ export async function startedPurchase(db: Pool, config: StoreConfig, orderRef: s
     WHERE a.order_id=$1::uuid AND ${starterOrder('$2')} AND a.state='active' AND NOT EXISTS (
       SELECT FROM public.subscription_purchase_group_links(a.order_id,NULL) g WHERE g.status NOT IN ('active','refunded'))`, [orderRef, `starter-demo:${config.id}`]);
   return started ? { renewalAttachment: 'complete', subscriptionId: started.id } : null;
+}
+
+/** Whether any card, also a removed one, belongs to the subscription. */
+const hasCard = async (db: SubscriptionQueryExecutor, subscriptionId: string) => (await db.query(
+  'SELECT public.subscription_method_has_recorded_ref($1::uuid) AS recorded', [subscriptionId])).rows[0]?.recorded === true;
+
+/** Whether a further success event may save its card. A started purchase that has its card needs nothing. */
+export async function savesPaymentCard(db: Pool, config: StoreConfig, orderRef: string) {
+  const started = await startedPurchase(db, config, orderRef);
+  return !started || !await hasCard(db, started.subscriptionId);
+}
+
+/** A success event can save its card just after a repair started the purchase, which detaches the card from the
+ * subscription. Attach it again. A subscription that has any card, also one that the buyer removed, keeps it. */
+export async function keepStartedCard(db: Pool, config: StoreConfig, orderRef: string,
+  event: Parameters<ReturnType<typeof createPostgresPaymentWebhookMethodRefPort>['upsertFromWebhook']>[0]) {
+  const card = event.reusableMethod;
+  const started = card && await startedPurchase(db, config, orderRef);
+  if (!card || !started) return;
+  await createPostgresTransactionRunner(db).withTransaction(async locked => {
+    await locked.query('SELECT 1 FROM public.subscriptions WHERE id=$1::uuid FOR UPDATE', [started.subscriptionId]);
+    if (await hasCard(locked, started.subscriptionId)) return;
+    const saved = await createPostgresPaymentMethodStore(locked).read(event.provider, card.providerMethodRef);
+    if (!saved?.active || saved.status !== 'active' || saved.client_id !== card.clientId || saved.subscription_id) return;
+    await createPostgresPaymentWebhookMethodRefPort(locked).upsertFromWebhook({ ...event, providerEventId: `${event.providerEventId}:started`,
+      reusableMethod: { ...card, subscriptionId: started.subscriptionId } });
+  });
 }
 
 /**

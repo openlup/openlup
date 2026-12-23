@@ -1519,10 +1519,11 @@ describe.sequential('binds a mixed test card capture to its original card and re
   it('restores partially activated purchase groups', () => exerciseCard('restore'), 240_000);
   it('fences a group before its method receipt', () => exerciseCard('fence'), 120_000);
   it('recovers paid groups that never saved their card', () => exerciseCard('harmed'), 120_000);
+  it('posts a sale whose every group was handed to refund', () => exerciseCard('held'), 120_000);
   it('renews choice boxes alone and in groups', () => exerciseCard('boxes'), 120_000);
 });
 
-async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'harmed' | 'boxes') {
+async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'harmed' | 'held' | 'boxes') {
   const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
   const { composeNativeBindings } = await installed('host/native-composition.ts');
   const { dispatchAction } = await installed('host/bindings.ts');
@@ -1696,7 +1697,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'harmed' |
       return;
     }
     await setPrice(config.offer.products[0]!.sku, 5264); // $50 after the starter subscription discount.
-    if (scenario === 'restore' || scenario === 'fence' || scenario === 'harmed') {
+    if (scenario === 'restore' || scenario === 'fence' || scenario === 'harmed' || scenario === 'held') {
       await purchaseGroups(false, scenario !== 'restore');
       return;
     }
@@ -1923,7 +1924,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'harmed' |
     async function purchaseGroups(box: boolean, fenceBeforeReceipt = false) {
       commandKey = randomUUID();
       const start = attempts.length;
-      cardBuyer = scenario === 'harmed' ? 'harmed_groups' : fenceBeforeReceipt ? 'fenced_groups' : box ? 'box_groups' : 'plain_groups';
+      cardBuyer = scenario === 'harmed' || scenario === 'held' ? scenario + '_groups' : fenceBeforeReceipt ? 'fenced_groups' : box ? 'box_groups' : 'plain_groups';
       const other = config.offer.products[1]!.sku;
       await setPrice(other, 1053); // $10 net after the ordinary recurring price adjustment.
       const base = box ? {
@@ -1981,6 +1982,17 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'harmed' |
           expect((await inspect()).activation).toMatchObject({
             nextAction: 'escalate', blocker: 'purchase_evidence_missing',
           });
+          if (scenario === 'held') {
+            // Both refunds correct a posted sale, so the sale waits for neither.
+            for (const days of [28, 56]) expect(await resolveNativePurchaseGroupRefund(runtime!, orderId, days)).toMatchObject({ status: 'refund_required' });
+            expect((await run(Date.now())).taxPosting).toEqual({ posted: 1, unposted: [] });
+            const providerEventId = 'evt_' + randomUUID();
+            expect(await paymentEvent(capture, false, { refund: true, providerEventId })()).toMatchObject({ status: 200 });
+            expect(await correct({ orderId, idempotencyKey: randomUUID(), providerEventId, target: { kind: 'remaining' } }))
+              .toMatchObject({ amountMinor: 6436, status: 'settled' });
+            config.offer.independentRenewals = false;
+            return;
+          }
           if (scenario === 'harmed') {
             // The released webhook left this state behind. Only the payment itself can name the card now.
             await installer!.query('ALTER TABLE public.payment_method_ref_receipts DROP CONSTRAINT fixture_method_fault');
@@ -2810,6 +2822,8 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     const requests = sent(before);
     expect(requests.length).toBeGreaterThan(2);
     for (const request of requests) expect(request).toEqual(requests[0]);
+    // The same evidence reference as in earlier releases, so a sale whose reply they lost repeats unchanged.
+    expect(requests[0]).toMatchObject({ captureEvidenceRef: 'capture:evt_tax_first' });
     expect(await deliver(charge, 'evt_tax_first', at)).toBe(200);
     expect(worker().taxPosting).toEqual(nothing);
     expect(sent(before)).toHaveLength(requests.length);
@@ -2888,6 +2902,24 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     // One more success event of a started purchase leaves its card attached too.
     expect(await deliver(crossed.charge, 'evt_harmed_crossed_third')).toBe(200);
     expect(await attached(crossed.orderId)).toBe(1);
+    // An event looks up its owner before the repair starts the purchase, and saves its card after it.
+    const overlapped = await harmed('evt_harmed_overlapped', 1);
+    const evidence = await installer!.connect();
+    let event: ReturnType<typeof deliver>;
+    try {
+      await evidence.query('BEGIN; LOCK TABLE public.payment_provider_attempt_evidence IN SHARE MODE');
+      event = deliver(overlapped.charge, 'evt_harmed_overlapped_again');
+      for (let i = 0, waiting = false; !waiting; i += 1) {
+        expect(i).toBeLessThan(200);
+        await new Promise(resolve => setTimeout(resolve, 50));
+        waiting = (await installer!.query(`SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
+          AND relation='public.payment_provider_attempt_evidence'::regclass) AS waiting`)).rows[0].waiting;
+      }
+      expect(await recoverPaidActivation(runtime, config, overlapped.orderId, loadConfiguredPaymentAdapter)).toMatchObject({ result: { renewalAttachment: 'complete' } });
+      expect(await attached(overlapped.orderId)).toBe(1);
+    } finally { await evidence.query('COMMIT'); evidence.release(); }
+    expect(await event).toBe(200);
+    expect(await attached(overlapped.orderId)).toBe(1);
     const repaired = repair();
     expect(JSON.parse(repaired.stdout), repaired.stderr).toMatchObject({ renewalAttachment: 'complete' });
     paidReadback(false);
@@ -2906,8 +2938,8 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
       expect(await deliver(purchase.charge, id, purchase.at)).toBe(200);
     }
     expect(await nextCycle(late.orderId)).toBe(lateDue);
-    // Only the two later purchases made a charge, one each. No repair did.
-    expect(executes()).toBe(charged + 2);
+    // Only the three later purchases made a charge, one each. No repair did.
+    expect(executes()).toBe(charged + 3);
   }, 180_000);
 
   it('finishes an interrupted start, dates its first renewal from the finished repair, and only then posts the sale', async () => {

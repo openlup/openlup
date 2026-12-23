@@ -63,7 +63,7 @@ import type { InvoiceProviderPort } from '@openlup/platform/invoicing/contracts'
 import type { CreateExclusiveQuoteResponse } from '@openlup/platform/commerce/server/native-checkout';
 import type { CreateQuoteResponse } from '@openlup/platform/pricing';
 import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, operatorPurchaseFacts, repairPaidActivation, singleActivationPending, singlePurchaseMethodFacts } from './acquisition-predecessors.ts';
-import { startedPurchase } from './paid-activation-recovery.ts';
+import { keepStartedCard, savesPaymentCard } from './paid-activation-recovery.ts';
 import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type VerifiedActor } from './bindings.ts';
 import { referenceCardProvider, createUsTaxLifecycleBridge, matchesMixedPaymentScope, type UsTaxLifecycleBridge, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { composeReturnRefunds } from './return-refund.ts';
@@ -591,8 +591,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
           },
           resolveSavedMethodOwner: async (evidence) => {
             // Another success event of a started purchase saves nothing: a new write would detach the card from its subscription.
-            const owner = async (order: { id: string; client_id: string }) => await startedPurchase(pool, config, order.id)
-              ? null : { clientId: String(order.client_id), subscriptionId: null };
+            const owner = async (order: { id: string; client_id: string }) => await savesPaymentCard(pool, config, order.id)
+              ? { clientId: String(order.client_id), subscriptionId: null } : null;
             const intentRef = evidence.intentRef;
             if (typeof intentRef === 'string' && uuid(intentRef)) {
               const { rows } = await pool.query<{ id: string; client_id: string }>(
@@ -640,6 +640,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
             const context = storedQuote.quote?.context as Record<string, unknown> | undefined;
             if (!context || !isAcceptedSubscriptionPurchase(storedQuote)) return;
             const methodRef = event.reusableMethod?.providerMethodRef?.trim();
+            await keepStartedCard(pool, config, order.id, event);
             if (context.purchaseSelection) {
               // Legacy selections stay on the sandbox. Both card paths and operator
               // repair share a lookup of the original verified attempt and saved method.

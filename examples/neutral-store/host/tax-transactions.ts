@@ -624,16 +624,19 @@ type RefundInput = Parameters<TaxTransactionWebhookProcessor['onPaymentRefunded'
  * two exceptions. An earlier send can have reached the tax provider, and then its reversal is due too. A mixed or
  * grouped order needs its posted sale, because the operator refund procedure corrects it position by position.
  * `starting` marks a first purchase with a subscription or renewal group that has not started yet. A group that an
- * operator handed to refund no longer counts: its refund corrects a posted sale, so waiting for it would block both. */
+ * operator handed to refund no longer counts: its refund corrects a posted sale, so waiting for it would block both.
+ * A signed payment event names the capture, as in earlier releases, so a sale whose reply they lost repeats unchanged. */
 async function unpostedSales(db: PgQueryExecutor, orderId: string | null) {
   const { rows } = await db.query(
     `SELECT o.id, o.status, o.metadata, o.metadata ? 'taxSaleSentAt' AS sent, tax.status='committed' AS posted,
-       truth.source_event_id, truth.occurred_at, EXISTS (SELECT FROM public.subscription_activations a
-         WHERE a.order_id=o.id AND a.state IN ('provisional','active') AND NOT EXISTS (
-           SELECT FROM public.subscription_renewal_terms t WHERE t.subscription_id=a.subscription_id))
-         OR EXISTS (SELECT FROM public.subscription_purchase_group_links(o.id,NULL) g WHERE g.order_id=o.id AND g.status='pending') AS starting
+       truth.source_event_id, truth.occurred_at, CASE WHEN EXISTS (SELECT FROM public.subscription_purchase_group_links(o.id,NULL))
+         THEN EXISTS (SELECT FROM public.subscription_purchase_group_links(o.id,NULL) g WHERE g.status='pending')
+         ELSE EXISTS (SELECT FROM public.subscription_activations a
+           WHERE a.order_id=o.id AND a.state IN ('provisional','active') AND NOT EXISTS (
+             SELECT FROM public.subscription_renewal_terms t WHERE t.subscription_id=a.subscription_id)) END AS starting
      FROM public.commerce_orders o
-     LEFT JOIN LATERAL (SELECT t.source_event_id, t.occurred_at FROM public.commerce_settlement_intents i
+     LEFT JOIN LATERAL (SELECT coalesce(
+         substring(t.ingest_idempotency_key from '^provider-webhook:[^:]+:(.+):apply:truth$'),t.source_event_id) AS source_event_id, t.occurred_at FROM public.commerce_settlement_intents i
        JOIN public.payment_truth_events t ON t.settlement_intent_id=i.id
        WHERE i.order_id=o.id AND i.status='settled' AND t.state='settled' AND t.outcome='captured'
        ORDER BY t.created_at, t.id LIMIT 1) truth ON true
