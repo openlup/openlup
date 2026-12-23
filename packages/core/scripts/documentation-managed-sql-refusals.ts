@@ -3,7 +3,8 @@ import { join } from "node:path";
 
 import { markdownTable } from "./documentation-sql-inventory.ts";
 
-const raised = /RAISE\s+EXCEPTION\s+'customer_self_service_([a-z0-9_]+)'/gi;
+// Reads the whole statement, so a code with text after it or in USING MESSAGE counts too.
+const raised = /RAISE\s+EXCEPTION\b[^;]*?'customer_self_service_([a-z0-9_]+)/gi;
 const newQuote = "Request a new quote for the edit and submit that one.";
 const reload = "Reload the subscription and offer only the actions its state allows.";
 

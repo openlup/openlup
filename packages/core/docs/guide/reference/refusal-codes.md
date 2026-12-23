@@ -256,7 +256,11 @@ request with its original key.
 ## Managed subscription self-service
 
 The managed database functions for customer subscription actions raise these
-codes. Portable stores report the closed lists above instead.
+codes. Saving a delivery address for a subscription in a portable store shares
+five of them: `customer_self_service_invalid_idempotency_key`,
+`customer_self_service_not_found`, `customer_self_service_forbidden`,
+`customer_self_service_invalid_address` and
+`customer_self_service_payment_blocked`.
 
 <!-- generated:refusal-codes-managed-sql -->
 | Code | Meaning | What to do |

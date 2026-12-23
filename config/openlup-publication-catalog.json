@@ -32354,6 +32354,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/platform/managedSqlRefusalCodes.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/platform/marketingValidation.test.ts",
       "class": "public-output"
     },

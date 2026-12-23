@@ -1358,6 +1358,20 @@ describe("generated reference regions", () => {
     expect(() => renderManagedSqlRefusals(codes.slice(1))).toThrow(`unused [${codes[0]}]`);
   });
 
+  it("reads a managed SQL code in every form of RAISE EXCEPTION", () => {
+    const root = mkdtempSync(join(tmpdir(), "core-managed-refusals-"));
+    roots.push(root);
+    mkdirSync(join(root, "supabase/migrations"), { recursive: true });
+    writeFileSync(join(root, "supabase/migrations/1.sql"), [
+      "RAISE EXCEPTION 'customer_self_service_plain';",
+      "RAISE EXCEPTION 'customer_self_service_with_text: %', v_value;",
+      "RAISE EXCEPTION USING ERRCODE = '22023',\n  MESSAGE = 'customer_self_service_message';",
+      "RAISE EXCEPTION '%', 'customer_self_service_argument';",
+      "PERFORM public.log('customer_self_service_delegate');",
+    ].join("\n"));
+    expect(readManagedSqlRefusals(root)).toEqual(["argument", "message", "plain", "with_text"]);
+  });
+
   it("shows exactly the real open inventory and every reachable closed code", () => {
     const open = listOpenRefusalTypes(repositoryRoot);
     const body = renderGeneratedRegion("refusal-codes-open", repositoryRoot)!;
