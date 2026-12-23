@@ -143,13 +143,15 @@ error or returns the same result.
 | `purpose` | `initial`, `renewal-unattended` or `recovery`. |
 | `attemptId` | The prepared attempt, or `null` if there is none yet. |
 
-A decline that the provider answered, and a repeat of an attempt that is already
-running, are not recorded.
+A result with `notDispatched` is recorded, also when the provider answered and
+opened no payment. A decline of a payment that exists at the provider, and a
+repeat of an attempt that is already running, are not recorded.
 
 A verified payment can also match no order, name another attempt, or arrive
 after the order is closed. The webhook then returns 200 and no order changes.
-The exception is an event with a saved method when your lookup of its owner fails:
-it returns 503, and the provider repeats it.
+It returns 503, and the provider repeats the event, when your lookup of a saved
+method's owner fails or your recorder throws.
+An event without the provider's time is only stored; no line points to it.
 Without a recorder, the server error log gets one line with the event's name,
 its type and `evidenceId`, the row in `payment_provider_attempt_evidence`. That
 row holds the provider's payment id. Check there whether to refund the payment.

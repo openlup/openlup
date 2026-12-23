@@ -9,6 +9,7 @@ import { createPostgresPaymentProviderReconciliationPort } from "./postgresPayme
 import { createPostgresPaymentWebhookControlPort } from "./postgresProviderWebhook.js";
 import { createPaymentStartFailureReporter, type PaymentStartStage } from "./paymentStartFailure.js";
 import { consumePostgresPaymentMethodDelivery, createPostgresPaymentWebhookMethodRefPort } from "./postgresPaymentMethods.js";
+import { readStoredField } from "./webhookFailureReason.js";
 import { createVerifiedPaymentIngress, type PaymentWebhookControlPort, type NormalizedProviderPaymentWebhook } from "./verifiedIngress.js";
 
 export interface PostgresProviderAttemptSnapshot {
@@ -76,6 +77,8 @@ export function createPostgresProviderPaymentRail(input: {
     },
     async execute(supplied: Parameters<PaymentAttemptPort["validateInput"]>[0]) {
       let stage: PaymentStartStage | null = "validate", attemptId: string | null = null;
+      // Read once: the caller may change its object while the payment runs.
+      const purpose = readStoredField(supplied, "purpose");
       try {
         // Only the prepared row names the attempt; a caller's own value never reaches the adapter.
         const { attemptId: _callerAttemptId, ...own } = supplied as Parameters<PaymentAttemptPort["execute"]>[0];
@@ -145,11 +148,11 @@ export function createPostgresProviderPaymentRail(input: {
           nextActionKind, requestPayload: mergedRequestPayload,
           responsePayload: kindUnknown ? { ...responsePayload, nextActionKindReplaced: true } : responsePayload });
         if (execution.dispatch.kind === "notDispatched") {
-          reportStartFailure({ stage: "dispatch", request: supplied, attemptId, diagnostics: execution.diagnostics });
+          reportStartFailure({ stage: "dispatch", purpose, attemptId, execution });
         }
         return { execution, attempt };
       } catch (error) {
-        if (stage) reportStartFailure({ stage, request: supplied, attemptId, error });
+        if (stage) reportStartFailure({ stage, purpose, attemptId, error });
         throw error;
       }
     },

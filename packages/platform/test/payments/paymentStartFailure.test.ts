@@ -30,7 +30,8 @@ function rail(options: { port?: Partial<PaymentAttemptPort>; refusalCodes?: unkn
     truth: { contractVersion: "payment.truth.v1", provider: "custom_psp", providerReference: "test-ref", environment: "test" },
     resolveMethodOwner: async () => null, resolveSavedMethodOwner: async () => null,
     ...(options.recorder === null ? {} : { operationalEvents: options.recorder ?? recorded }) });
-  return { recorded, statements, row, start: (extra: object = {}) => subject.execute({ ...request, ...extra }) };
+  return { recorded, statements, row, start: (extra: object = {}) => subject.execute({ ...request, ...extra }),
+    startWith: (own: object) => subject.execute(own as typeof request) };
 }
 const event = (details: Record<string, unknown>) => [[{ name: "provider_payment_start_failed", domain: "payment", surface: "rail",
   details: { purpose: "initial", attemptId: null, ...details } }]];
@@ -96,6 +97,23 @@ describe("a payment that could not start", () => {
       expect(f.recorded.mock.calls).toEqual(event({ stage: "dispatch", reason, attemptId: ATTEMPT }));
       expect(f.statements).toEqual(["prepare", "finalize"]);
     }
+  });
+
+  it("reads no diagnostics that the adapter computes", async () => {
+    const asked = vi.fn();
+    const execution = Object.defineProperty({ ...refused(CODE), persistence: { providerSessionId: null, nextActionKind: null, requestPayload: {}, responsePayload: {} } },
+      "diagnostics", { get: () => { asked(); throw new Error("diagnostics unavailable"); } });
+    const f = rail({ refusalCodes: [CODE], port: { execute: async () => execution } });
+    expect((await f.start()).execution).toBe(execution);
+    expect(f.recorded.mock.calls).toEqual(event({ stage: "dispatch", reason: "unclassified", attemptId: ATTEMPT }));
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("names the purpose that the payment started with", async () => {
+    const own: { purpose: string } = { ...request };
+    const f = rail({ prepare: () => { own.purpose = "recovery"; throw new Error("x"); } });
+    await expect(f.startWith(own)).rejects.toThrow("x");
+    expect(f.recorded.mock.calls).toEqual(event({ stage: "prepare", reason: "unclassified" }));
   });
 
   it("stays silent for a start, an answered decline and an attempt in flight", async () => {

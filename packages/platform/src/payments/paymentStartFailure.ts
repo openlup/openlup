@@ -33,13 +33,13 @@ export function createPaymentStartFailureReporter(input: {
     const context = text.lastIndexOf(": "), own = context < 0 ? "" : text.slice(context + 2);
     return codes.has(own) ? own : "unclassified";
   };
-  return (failure: { stage: PaymentStartStage; request: unknown; attemptId: string | null } & ({ error: unknown } | { diagnostics: unknown })): void => {
+  return (failure: { stage: PaymentStartStage; purpose: unknown; attemptId: string | null } & ({ error: unknown } | { execution: unknown })): void => {
     settleDiagnostic(() => {
       const { stage } = failure;
-      const reason = "diagnostics" in failure ? declared(readStoredField(failure.diagnostics, "diagnosticCode"))
+      const reason = "execution" in failure ? declared(readStoredField(readStoredField(failure.execution, "diagnostics"), "diagnosticCode"))
         : ADAPTER_STAGES.has(stage) ? declared(readStoredField(failure.error, "message"))
           : webhookFailureReason(failure.error);
-      const purpose = PURPOSES.find(known => known === readStoredField(failure.request, "purpose")) ?? null;
+      const purpose = PURPOSES.find(known => known === failure.purpose) ?? null;
       const details = { stage, reason, purpose, attemptId: rowId(failure.attemptId) };
       if (!input.operationalEvents) return writeDiagnosticLine(NAME, details);
       return input.operationalEvents({ name: NAME, domain: "payment", surface: "rail", details });
