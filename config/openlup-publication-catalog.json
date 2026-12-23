@@ -3222,10 +3222,6 @@
       "class": "public-output"
     },
     {
-      "path": "examples/neutral-store/test/compose-fixture.ts",
-      "class": "public-output"
-    },
-    {
       "path": "examples/neutral-store/test/e4-invoice.test.ts",
       "class": "public-output"
     },
@@ -33919,6 +33915,10 @@
     },
     {
       "path": "tests/postgres/starterStoreMode.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/starterUpgradeVolumes.test.ts",
       "class": "public-output"
     },
     {
