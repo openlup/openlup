@@ -366,6 +366,7 @@ it("admits a qualified provider test payment for a reviewed discount code, never
   await f.owner.query("INSERT INTO public.payment_capture_time_test_qualification VALUES(true,now(),$1,'signed_webhook',$2)", [provider,account]);
   try {
     await assertReadyOrder();
+    await probePriceWrites(false);
     for (const sql of ["UPDATE public.commerce_orders SET status='refunded' WHERE id=$1",
       `UPDATE public.payment_provider_attempts SET request_payload=jsonb_set(request_payload,'{mode}','"live"')
         WHERE settlement_intent_id=(SELECT id FROM public.commerce_settlement_intents WHERE order_id=$1)`]) await edit(async db => {
