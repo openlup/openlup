@@ -189,11 +189,11 @@ async function readOpenPayment(
       return undefined;
     }
     // The platform's own answer to "would a capture on this intent be held instead of paying the order".
-    const { rows: [state] } = await db.query<{ review: boolean }>(
-      'SELECT public.payment_provider_capture_requires_review($1::uuid) AS review', [intentId]);
-    if (state?.review !== false) return undefined;
+    const held = async () => (await db.query<{ review: boolean }>(
+      'SELECT public.payment_provider_capture_requires_review($1::uuid) AS review', [intentId])).rows[0]?.review !== false;
+    if (await held()) return undefined;
     open = { attemptRef: priorAttempt.paymentAttempt.id };
-    const { capabilities, readbackPort } = paymentRail.adapter, { providerAttemptId } = priorAttempt.paymentAttempt;
+    const { accountScope, capabilities, readbackPort } = paymentRail.adapter, { providerAttemptId } = priorAttempt.paymentAttempt;
     // Without the provider's payment id, or a way to read it, only the signed result can tell what became of this attempt.
     if (!providerAttemptId || capabilities.readback !== 'supported' || !readbackPort) return open;
     const identity = { provider: paymentRail.provider, providerPaymentRef: providerAttemptId, intentRef: intentId, attemptRef: priorAttempt.paymentAttempt.id };
@@ -208,10 +208,13 @@ async function readOpenPayment(
       (observed.kind === 'pending' || (observed.kind === 'failed' && (declined || observed.handoff?.kind === 'redirect')))
       // A page of another payment would take this buyer's money for another order.
       && (Object.keys(identity) as (keyof typeof identity)[]).every(name => observed.identity[name] === identity[name])
+      && (!accountScope || observed.providerAccountRef === undefined || observed.providerAccountRef === accountScope.accountRef)
       && observed.observedMoney.amountMinor === amountMinor
       && observed.observedMoney.currency === currency
     ) {
       const handoff = buyerHandoff(observed.handoff, open.attemptRef);
+      // The order can be cancelled while the provider answers.
+      if (handoff && await held()) return undefined;
       if (handoff) open.handoff = handoff;
       else if (declined && observed.kind === 'failed' && !observed.handoff) open.refused = true;
     }
@@ -772,7 +775,10 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           }, { expireUnsentOrder: true });
           // The rail has already expired this order and freed its stock. This answer lets the page offer a new purchase.
           if (execution.dispatch.kind === 'notDispatched') return refused('starter_checkout_not_payable');
-          paymentHandoff = buyerHandoff(execution.handoff, attempt.paymentAttemptId);
+          // Without the provider's payment id a payment made on its page could not find this order.
+          if (execution.handoff?.kind !== 'redirect' || (execution.dispatch.kind === 'dispatched' && execution.dispatch.providerPaymentRef)) {
+            paymentHandoff = buyerHandoff(execution.handoff, attempt.paymentAttemptId);
+          }
         } else {
           paymentHandoff = await readActiveCardHandoff(
             db,

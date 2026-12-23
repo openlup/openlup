@@ -244,6 +244,37 @@ describe('a provider with its own payment page', () => {
     } finally { await store.close(); }
   }, 60_000);
 
+  it('links no page of another provider account, of a cancelled order or without a payment id', async () => {
+    const provider = createHostedPageProvider(), adapter = createHostedPageAdapter(provider, { currency: config.market.currency });
+    let account: string | undefined = 'account-two', unnamed = false, during = async () => {};
+    const store = await host({ ...adapter,
+      attemptPort: { ...adapter.attemptPort, execute: async input => {
+        const made = await adapter.attemptPort.execute(input);
+        return unnamed ? { ...made, dispatch: { kind: 'unknown' as const } } : made;
+      } },
+      readbackPort: { ...adapter.readbackPort, readPayment: async input => {
+        const read = await adapter.readbackPort.readPayment(input);
+        await during();
+        return account && read.kind === 'pending' ? { ...read, providerAccountRef: account } : read;
+      } } });
+    try {
+      const { value: { orderRef, token, paymentHandoff } } = await buy(store, 'one_time');
+      const read = async () => (await store.act('checkout.read', { orderRef, token })).value;
+      expect(await read()).not.toHaveProperty('paymentHandoff');
+      account = 'account-one';
+      expect((await read()).paymentHandoff).toEqual(paymentHandoff);
+      account = undefined;
+      expect((await read()).paymentHandoff).toEqual(paymentHandoff);
+      during = async () => { await owner.query("UPDATE public.commerce_orders SET status='cancelled' WHERE id=$1", [orderRef]); };
+      expect(await read()).not.toHaveProperty('paymentHandoff');
+      during = async () => {};
+      unnamed = true;
+      const created = await buy(store, 'one_time');
+      expect(created).toMatchObject({ ok: true, value: { status: 'pending_payment' } });
+      expect(created.value).not.toHaveProperty('paymentHandoff');
+    } finally { await store.close(); }
+  }, 60_000);
+
   it('settles a payment while the provider is slow to answer several returning buyers', async () => {
     const provider = createHostedPageProvider(), adapter = createHostedPageAdapter(provider, { currency: config.market.currency });
     let answer = () => {}, waiting = 0;

@@ -14,8 +14,9 @@ The checkout asks the adapter for a payment method it declares: `card`, then
 these, or with a redirect but no readback, is refused with
 `purchase_mode_unavailable` before an order exists.
 
-For a first subscription payment the adapter creates the provider's customer from
-`clientId`. The payment contract now says so.
+An adapter whose saved methods belong to a provider customer creates that customer
+from `clientId` at the first subscription payment. The payment contract now says
+so.
 
 If the adapter proves that the provider received nothing, the order now expires
 and its stock is free, so the same buyer can order again at once. Another host

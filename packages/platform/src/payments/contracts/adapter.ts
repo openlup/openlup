@@ -83,7 +83,8 @@ export interface PaymentAttemptPort {
     /** The store's client, also for a guest. Key the provider's customer on it. */
     clientId?: string;
     /** The provider's customer; pass it unchanged. A first subscription payment has none: with
-     * `saveForFutureUse` and `clientId`, create the customer and report `persistence.customerProviderRef`. */
+     * `saveForFutureUse` and `clientId`, an adapter whose saved methods need a customer creates it and reports
+     * `persistence.customerProviderRef`. */
     customerRef?: string;
     /** The payment method must be chargeable later without the buyer. */
     saveForFutureUse?: boolean;

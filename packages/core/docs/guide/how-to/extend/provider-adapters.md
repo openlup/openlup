@@ -127,12 +127,12 @@ that a checkout page can show for your declared `captureFlows`: `card`, then
 hands over a redirect or a client confirmation.
 
 A first subscription payment, also from a guest, arrives with `saveForFutureUse`
-and `clientId` but without `customerRef`. Create the provider's customer then; do
-not refuse. Use `openlup:<provider>:customer:<clientId>` as the idempotency key,
+and `clientId` but without `customerRef`. Do not refuse it. If your saved methods
+belong to a provider customer, create the customer then. Use `openlup:<provider>:customer:<clientId>` as the idempotency key,
 so that a repeated checkout finds the same customer. Use a supplied `customerRef`
 unchanged. Report the customer in `persistence.customerProviderRef`, and name it
-with the saved method in the verified payment evidence, because a renewal needs
-both. If the customer call fails, return `notDispatched`. The
+with the saved method in the verified payment evidence, because such a renewal
+needs both. If the customer call fails, return `notDispatched`. The
 starter asks the rail for `expireUnsentOrder`, so the order then expires, its
 stock is free, and the buyer can order again.
 
@@ -140,7 +140,8 @@ An adapter with a redirect also needs `readback`: the store does not keep the
 address and reads it again for a buyer who comes back. Without it the starter
 offers no purchase.
 
-Return the redirect from `execute`. If the provider's page is ready only later, the
+Return the redirect from `execute` together with the provider's payment id
+(`dispatched`); the starter links no page without that id. If the provider's page is ready only later, the
 buyer finds its link on the payment status page.
 
 The signed event must name the payment id that `execute` returned and the
@@ -148,7 +149,7 @@ provider's time. A capture also needs `capturedAmountBasis`, and an event with a
 saved method needs the store's `intentRef`. The starter does not
 support a provider that names a different payment id after the buyer paid.
 `readPayment` must return the `identity` it was asked for; the starter does not
-link a page read for another payment.
+link a page read for another payment or another `providerAccountRef`.
 
 ### Card and wallet payment template
 
