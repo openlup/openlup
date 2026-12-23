@@ -37,7 +37,7 @@ function actionView(context: PageContext, options: {
   const reset = button(context.t('newAction'), () => { options.reset(); }, 'secondary');
   append(form, el('p', { class: 'muted small' }, context.t('idempotency')), el('div', { class: 'actions' }, submit, reset), output);
   // A buyer edit while a send is in flight makes its answer stale: the flow ignores it, with no follow-up read.
-  form.addEventListener('input', () => { options.edit(); });
+  form.addEventListener('input', () => { options.edit(); if (shown?.kind === 'result') output.replaceChildren(); });
   form.addEventListener('change', () => { options.edit(); });
   form.addEventListener('submit', event => {
     event.preventDefault();

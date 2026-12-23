@@ -129,7 +129,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
       ...(controls.has('subdivisionCode') ? { subdivisionCode: value('subdivisionCode') } : {}), postalCode: value('postalCode'), promoCode: value('promoCode') };
   };
   const reviewInput = () => ({ cart: context.getCart(), buyer: buyer() });
-  form.addEventListener('input', () => { void flow.updateReview(reviewInput(), { refresh: false }); });
+  form.addEventListener('input', () => { if (drawn.output.kind === 'result') output.replaceChildren(); void flow.updateReview(reviewInput(), { refresh: false }); });
   form.addEventListener('change', event => {
     if ((event.target as HTMLInputElement).name === 'termsAccepted') {
       flow.setConsent(flow.getSnapshot().review.revision, consent()?.checked === true);

@@ -91,11 +91,12 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
   type Pending = { operation: Write; input: ActionInput; key: string; running: boolean; interaction: Interaction | undefined };
   type Interaction = { generation: string | null; step: 'permission' | 'reading' | 'ready' | 'offer'; offer?: Offer; preset?: string };
   function makeCard(row: Row) {
-    const evidence = el('div'), actions = el('div', { class: 'actions' }), slot = el('div'), lock = lockGroup(evidence, actions, slot);
+    const evidence = el('div'), actions = el('div', { class: 'actions' }), slot = el('div'), lock = lockGroup(evidence, actions, slot), receipt = el('div', { role: 'status' });
+    evidence.addEventListener('input', () => { receipt.replaceChildren(); });
     const card = el('article', { class: 'panel', id: `subscription-${row.subscriptionId}`, tabindex: -1,
       'data-subscription': row.subscriptionId }, el('h3', {}, row.subscriptionId), lock);
     return { row, card, lock, evidence, actions, slot, change: undefined as CardChange | undefined, help: undefined as { cycle: string; panel: HTMLElement | null; sent: boolean } | undefined, present: true, interaction: undefined as Interaction | undefined,
-      pending: new Map<Write, Pending>(), cancelKey: '', reason: '', message: undefined as HTMLElement | undefined };
+      pending: new Map<Write, Pending>(), cancelKey: '', reason: '', message: undefined as HTMLElement | undefined, receipt };
   }
   function cancellable(card: ReturnType<typeof makeCard>) {
     return card.present && ['active', 'paused'].includes(card.row.status);
@@ -146,7 +147,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       const card = cards.get(id)!;
       card.present = false; invalidateOffer(card);
       dropHelp(card, null);
-      if (card.pending.size || card.cancelKey || card.message || card.lock.disabled) patchCard(card);
+      if (card.pending.size || card.cancelKey || card.message?.textContent || card.lock.disabled) patchCard(card);
       else { card.card.remove(); cards.delete(id); }
     }
     notice.textContent = target && !cards.get(target)?.present ? context.t('careNotFound')
@@ -161,11 +162,11 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     if (status !== 'active' || !nextCycleAt) return pending || buyerCopy.noRenewal[context.locale];
     return `${pending} ${payment?.healthState === 'healthy' ? buyerCopy.paymentReady[context.locale] : friendlyAccountError('missing_payment_method', context.locale)}`.trim();
   }
-  /** The card keeps this message when a refresh redraws its forms. Feedback has its own message. */
-  function confirmation(operation: Write, value: unknown): string | undefined {
-    if (operation === 'subscription.cancelFeedback') return undefined;
-    const key = operation === 'subscription.savedAddress' ? 'savedAddressSelected' : operation === 'subscription.address' ? addressOutcomeMessage(value) : undefined;
-    return key ? context.t(key) : buyerCopy.done[context.locale];
+  /** The card keeps a confirmation when a refresh redraws its forms. An edit in one of them removes it, unlike a refusal. */
+  function confirm(card: ReturnType<typeof makeCard>, key?: CopyKey, value?: unknown) {
+    card.receipt.replaceChildren(el('p', {}, key ? context.t(key) : buyerCopy.done[context.locale]),
+      ...(raw && value !== undefined ? [el('h4', {}, context.t('response')), renderValue(value)] : []));
+    card.message = card.receipt;
   }
   function patchCard(card: ReturnType<typeof makeCard>) {
     const { row, evidence, actions } = card, focused = card.card.contains(document.activeElement);
@@ -272,11 +273,9 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
       card.cancelKey = pending.key; card.reason = '';
     }
     if (result.ok && pending.operation === 'subscription.cancelFeedback' && card.cancelKey === pending.input.cancelCommandKey) {
-      finishFeedback(card, 'careFeedbackRecorded');
-    }
-    const done = result.ok && confirmation(pending.operation, result.value);
-    if (done) card.message = el('p', { role: 'status' }, done);
-    if (result.ok && raw) card.message = el('div', {}, card.message, el('h4', {}, context.t('response')), renderValue(result.value));
+      finishFeedback(card, 'careFeedbackRecorded', result.value);
+    } else if (result.ok) confirm(card, pending.operation === 'subscription.savedAddress' ? 'savedAddressSelected'
+      : pending.operation === 'subscription.address' ? addressOutcomeMessage(result.value) : undefined, result.value);
     // The buyer has moved on from a refused offer. Every other refusal is still theirs to read.
     if (!result.ok && !uncertain && (ownsInteraction() || pending.operation !== 'subscription.acceptSaveOffer')) card.message = careRefusal(result.code, pending.operation);
     if (ownsInteraction()) {
@@ -290,8 +289,8 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     return result;
   }
 
-  function finishFeedback(card: ReturnType<typeof makeCard>, key: 'careFeedbackSkipped' | 'careFeedbackRecorded') {
-    card.cancelKey = ''; card.reason = ''; card.message = el('p', { role: 'status' }, context.t(key));
+  function finishFeedback(card: ReturnType<typeof makeCard>, key: 'careFeedbackSkipped' | 'careFeedbackRecorded', value?: unknown) {
+    card.cancelKey = ''; card.reason = ''; confirm(card, key, value);
     renderCare(card);
   }
   function renderCare(card: ReturnType<typeof makeCard>) {
@@ -401,7 +400,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     }
     if (action === 'pause') fields.push(duration());
     if (action === 'slide' && !suggestion) fields.push({ name: 'newNextCycleAt', label: 'careNext', type: 'date' });
-    const form = actionForm(context, { send: formSend(card, 'subscription.command', false), submit: labels[action], fields,
+    const form = actionForm(context, { send: formSend(card, 'subscription.command', false), receipt: card.receipt, submit: labels[action], fields,
       answerView(result) {
         if (result && (result.ok || uncertainAction(result))) { close(); return null; }
         return result && !result.ok ? careRefusal(result.code) : null;

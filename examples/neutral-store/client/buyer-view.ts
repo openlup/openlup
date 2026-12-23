@@ -10,10 +10,10 @@ import { safeOrder, type OrderAmount, type SimulatedOutcome } from '../shared/ch
 import { isRecord, purchaseLabel } from '../shared/offer.ts';
 import { el, renderValue } from './dom.ts';
 
-/** Raw answers, field names and named limits are for operators, the limits page and an opted-in demo store. */
-export function showsDiagnostics(context: PageContext): boolean {
-  return context.config?.demoDiagnostics === true || ['admin', 'limits'].includes(context.route?.key);
-}
+/** The operator pages and the limits page keep their own focus and editing rules. */
+export const isBuyerPage = (context: PageContext) => !['admin', 'limits'].includes(context.route?.key);
+/** Raw answers, field names and named limits are for those pages and an opted-in demo store. */
+export const showsDiagnostics = (context: PageContext) => context.config?.demoDiagnostics === true || !isBuyerPage(context);
 
 /** Managed buyer text. It lives here, not in `owned/copy.ts`, so a store that keeps an older copy file still upgrades. */
 export const buyerCopy = Object.freeze({
@@ -43,15 +43,11 @@ export const buyerCopy = Object.freeze({
   otherChoice: { en: 'Another option', pl: 'Inna opcja' },
   statusUnknown: { en: 'Status unknown', pl: 'Status nieznany' },
   savedAddress: { en: 'This subscription uses one of your saved addresses.', pl: 'Ta subskrypcja używa zapisanego adresu.' },
-} satisfies Record<string, Localized>);
-export type BuyerText = keyof typeof buyerCopy;
-
-/** Labels of an order that the shared copy does not have. */
-const orderLabels = {
   ordered: { en: 'Ordered', pl: 'Data zamówienia' },
   tax: { en: 'Tax', pl: 'Podatek' },
   total: { en: 'Total', pl: 'Razem' },
-} satisfies Record<string, Localized>;
+} satisfies Record<string, Localized>);
+export type BuyerText = keyof typeof buyerCopy;
 
 /** The fields of a saved record. A field that a form asks for has the form's label. */
 const labels = {
@@ -177,8 +173,7 @@ function fieldText(context: PageContext, key: string, value: unknown): string | 
     : (value === true ? { en: 'Saved', pl: 'Zapisano' } : { en: 'Not saved', pl: 'Nie zapisano' })[context.locale];
   // An address, or a pickup point with its reference and, when the store has one, its address.
   if (isRecord(value)) return addressLine({ ...value, ...(isRecord(value.address) ? value.address : {}) });
-  if (typeof value === 'number') return String(value);
-  if (typeof value !== 'string' || !value) return undefined;
+  if (typeof value !== 'string' || !value) return typeof value === 'number' ? String(value) : undefined;
   if (key.endsWith('At')) return dateText(context, value);
   if (key === 'moderation') return statusText(context, 'review', value);
   const { methods, providers } = accountPreferencePolicy;
@@ -218,12 +213,12 @@ export function orderView(context: PageContext, value: unknown): HTMLElement | n
   const mode = order.mode?.startsWith('one_time') ? 'one_time' : order.mode?.startsWith('subscription') ? 'subscription' : undefined;
   return fields([
     [context.t('orderRef'), order.orderRef],
-    [orderLabels.ordered[context.locale], typeof createdAt === 'string' ? dateText(context, createdAt) : undefined],
+    [buyerCopy.ordered[context.locale], typeof createdAt === 'string' ? dateText(context, createdAt) : undefined],
     [context.t('status'), statusText(context, 'order', order.status)],
     [context.t('payment'), statusText(context, 'payment', value.state ?? value.attemptState)],
     [context.t('purchaseMode'), mode && purchaseLabel(mode, context.locale, order.cadenceDays)],
-    [orderLabels.tax[context.locale], order.tax && price(context, order.tax)],
-    [orderLabels.total[context.locale], order.total && price(context, order.total)],
+    [buyerCopy.tax[context.locale], order.tax && price(context, order.tax)],
+    [buyerCopy.total[context.locale], order.total && price(context, order.total)],
   ]);
 }
 

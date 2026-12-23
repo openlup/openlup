@@ -26,6 +26,7 @@ class FakeNode {
   constructor(tag: string) { this.tagName = tag.toUpperCase(); }
   get textContent(): string { return this.text + this.children.map(child => child.textContent).join(' '); }
   set textContent(value: string) { this.replaceChildren(); this.text = value; }
+  get name() { return this.getAttribute('name'); }
   get valueAsNumber() { return Number(this.value); }
   get parentElement(): FakeNode | null { return this.parent; }
   get lastElementChild(): FakeNode | null { return this.children.filter(child => child.tagName !== '#TEXT').at(-1) ?? null; }
@@ -45,13 +46,19 @@ class FakeNode {
   /** A control that is off by itself or through a fieldset around it. */
   get off(): boolean { return ['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON'].includes(this.tagName) && (this.disabled || this.parent?.offInside === true); }
   get offInside(): boolean { return this.tagName === 'FIELDSET' && this.disabled || this.parent?.offInside === true; }
-  fire(type: string) { if (type === 'click' && this.off) return; for (const run of this.listeners.get(type) ?? []) run({ preventDefault() {}, target: this }); }
+  /** An edit reaches the elements around the control, as in a browser. */
+  fire(type: string, target: FakeNode = this) {
+    if (type === 'click' && this.off) return;
+    for (const run of this.listeners.get(type) ?? []) run({ preventDefault() {}, target });
+    if (type === 'input' || type === 'change') this.parent?.fire(type, target);
+  }
   reportValidity() { return true; }
   setCustomValidity() {}
   contains(node: FakeNode | null) { return node !== null && this.all().includes(node); }
   closest(): FakeNode | null { return this.tagName === 'FIELDSET' && this.className === 'lock' ? this : this.parent?.closest() ?? null; }
   matches() { return this.off; }
-  querySelector() { return null; }
+  /** Only a named input is found, which is how the checkout reads the consent. */
+  querySelector(selector?: string): FakeNode | null { return this.all().find(node => node.name !== null && selector === `input[name="${node.name}"]`) ?? null; }
   querySelectorAll() { return []; }
   /** The focus of a removed element falls to the page. */
   remove() {
@@ -468,6 +475,8 @@ for (const locale of store.market.locales) {
       edit().fire('submit');
       await settle();
       assert.deepEqual(announced(section), [done], operation);
+      edit().all().find(node => node.textContent === copy[locale].newAction)!.fire('click');
+      assert.ok(!announced(section).includes(done), `${operation}: a new action starts without the last answer`);
       // A refusal stays in the form it belongs to, and the earlier confirmation is gone.
       const answer = changed[operation];
       changed[operation] = null;
@@ -511,6 +520,95 @@ for (const locale of store.market.locales) {
     formOf(card, copy[locale].save).fire('submit');
     await settle();
     assert.deepEqual(announced(card), [copy[locale].addressNextParcel], 'a form that no refresh replaces does not confirm the change again');
+  });
+
+  test(`${locale}: an edit removes the confirmation of a subscription card and keeps a refusal or an unknown outcome`, async t => {
+    const row = { ...liveRow, careRevision: 'a'.repeat(64) }, sent = held();
+    const changed: Record<string, unknown> = { 'account.read': accountWith([row]), 'subscription.command': sent.send, 'subscription.savedAddress': sent.send, 'subscription.address': sent.send };
+    install(t, changed);
+    const { subscriptionPortal } = await import('../client/pages/account.ts');
+    const { readAccountData } = await import('../shared/account-client.ts');
+    const unknown = pl ? 'Wynik jest nieznany. Ponów tę samą akcję.' : 'The result is uncertain. Retry this same action.';
+    const forms = {
+      address: { value: changedAddress, message: copy[locale].addressNextParcel, async open(card: FakeNode) { await settle(); return formOf(card, copy[locale].save); } },
+      savedAddress: { value: changedSelection, message: copy[locale].savedAddressSelected, async open(card: FakeNode) {
+        card.all().find(node => node.tagName === 'BUTTON' && node.textContent === copy[locale].savedAddressLoad)!.fire('click');
+        await settle();
+        return formOf(card, copy[locale].savedAddressSelect);
+      } },
+      command: { value: changedCycle, message: done, async open(card: FakeNode) {
+        card.all().find(node => node.tagName === 'BUTTON' && node.textContent === copy[locale].carePause)!.fire('click');
+        await settle();
+        return formOf(card.parent!.parent!, copy[locale].carePause);
+      } },
+    };
+    let day = 20;
+    for (const [name, { value, message, open }] of Object.entries(forms)) for (const end of ['answer', 'refuse', 'lose'] as const) {
+      const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account' }), readAccountData()));
+      await settle();
+      const card = within(section, 'data-subscription'), form = await open(card);
+      form.fire('submit');
+      await settle();
+      changed['account.read'] = accountWith([{ ...row, nextCycleAt: `2099-01-${++day}T12:00:00Z` }]);
+      if (end === 'answer') sent.calls.at(-1)!.answer(value);
+      else if (end === 'refuse') sent.calls.at(-1)!.refuse('subscription_edit_window_closed');
+      else for (let tries = 0; tries < sent.calls.length; await settle()) { tries = sent.calls.length; sent.calls.at(-1)!.lose(); }
+      await settle();
+      const said = () => announced(card).join('\n') + (card.textContent.includes('subscription_edit_window_closed') ? 'refused' : '');
+      const before = said();
+      assert.ok(end === 'answer' ? before === message : before.includes(end === 'lose' ? unknown : 'refused'), `${name} ${end}: ${before}`);
+      if (end === 'lose' && name === 'command') continue; // The dialog stays away while its outcome is unknown.
+      const again = form.isConnected ? form : await open(card);
+      assert.equal(said(), before);
+      again.all().find(node => ['INPUT', 'SELECT'].includes(node.tagName))!.fire('input');
+      assert.equal(said(), end === 'answer' ? '' : before, `${name} ${end}`);
+      changed['account.read'] = accountWith([]);
+      section.all().find(node => node.textContent === copy[locale].careRead)!.fire('click');
+      await settle();
+      assert.equal(card.isConnected, end !== 'answer', 'a card without a subscription stays only while it has something to say');
+      changed['account.read'] = accountWith([row]);
+    }
+  });
+
+  test(`${locale}: a payment or an order that was sent loses its confirmation at the next edit`, async t => {
+    const changed: Record<string, unknown> = {}, now = Date.now(), sku = store.offer.products[0]!.sku, quantity = store.offer.minUnits;
+    install(t, changed);
+    const { completionPage, checkoutPage } = await import('../client/pages/checkout.ts'), { rememberPurchase } = await import('../shared/checkout-credentials.ts');
+    rememberPurchase(store.id, {}); rememberPurchase(store.id, { orderRef });
+    t.after(() => { rememberPurchase(store.id, {}); rememberPurchase(store.id, { orderRef }); });
+    const result = (form: FakeNode) => form.all().find(node => node.className === 'action-result')!.textContent.trim();
+    changed['checkout.payment'] = { orderRef, attemptRef: null, state: null, methodKey: null, paymentBlocked: false, canTokenPay: false, continuationAvailable: false, canInlineRetry: false };
+    for (const refused of [false, true]) {
+      changed['payment.simulate'] = refused ? undefined : { orderRef, status: 'paid', total };
+      const page = show(completionPage(pageContext({ config: store, locale, key: 'completion' })));
+      await settle();
+      fetchHold(t);
+      const form = formOf(page, copy[locale].simulatePaid);
+      form.fire('submit');
+      await settle();
+      assert.match(result(form), refused ? /starter_example_refused/u : new RegExp(done, 'u'));
+      form.fire('input');
+      assert.equal(result(form) !== '', refused, 'a refusal stays');
+      t.mock.restoreAll();
+    }
+    const quote = { contractVersion: 'commerce.v1', schemaVersion: 2, quoteId: 'quote-1', quoteDigest: 'digest-1', status: 'ready', payableMinor: 100 * quantity, currency, lines: [] };
+    changed['offer.validate'] = { quote, mode: 'one_time', cadenceDays: null, currency, lines: [{ sku, quantity, unitMinor: 100, lineMinor: 100 * quantity, baseUnitMinor: 100 }],
+      subtotalMinor: 100 * quantity, discountMinor: 0, modeDiscountMinor: 0, shippingMinor: 0, totalMinor: 100 * quantity, expectedTotal: { amountMinor: 100 * quantity, currency },
+      observedAt: new Date(now).toISOString(), validUntil: new Date(now + 600_000).toISOString(), quoteAcceptance: null };
+    changed['checkout.create'] = { orderRef, status: 'pending_payment', total, token: `rcv_${'a'.repeat(43)}` };
+    const kept = new Map<string, string>();
+    Object.assign(globalThis.sessionStorage, { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => { kept.set(key, value); }, removeItem: (key: string) => { kept.delete(key); } });
+    // The quote expires on a timer, which the page drops with its flow.
+    const page = show(checkoutPage(pageContext({ config: store, locale, key: 'checkout', onDispose: run => { t.after(run); } })));
+    await settle();
+    const form = formOf(page, copy[locale].placeOrder), consent = form.querySelector('input[name="termsAccepted"]')!;
+    consent.checked = true;
+    consent.fire('change');
+    form.fire('submit');
+    await settle();
+    assert.match(result(form), new RegExp(done, 'u'), page.textContent);
+    form.fire('input');
+    assert.equal(result(form), '');
   });
 
   test(`${locale}: a payment link shows the payment section of its subscription`, async t => {
@@ -612,7 +710,7 @@ for (const locale of store.market.locales) {
     assert.ok(details().includes('About second'));
     // A refusal stays while the buyer corrects the form.
     formOf(page, copy[locale].submitReview).fire('input');
-    assert.ok(page.textContent.includes('starter_example_refused'));
+    assert.ok(page.textContent.includes('starter_example_refused') && page.textContent.includes('raw_issue_code'));
     // A sent review also belongs to its grant, and so does its message.
     delete changed['review.submit'];
     formOf(page, copy[locale].submitReview).fire('submit');
@@ -1314,6 +1412,8 @@ test('an operator form stays editable while its request runs, and an edit drops 
     assert.ok(buttons.every(node => !node.off), 'the page does not wait for the work after a success');
     assert.equal(dom.activeElement, dom.body, 'a success leaves the focus alone');
   }
+  form.fire('input');
+  assert.ok(result().includes(correctionRef), 'an edit keeps the answer that is shown');
   assert.equal(sent.calls.length, 2);
   finish();
   dom.activeElement = buttons[0]!;
@@ -1332,6 +1432,28 @@ test('an operator form stays editable while its request runs, and an edit drops 
   sent.calls[3]!.answer(requests(addressId));
   await settle();
   assert.ok(!reload.off && panel.textContent.includes(addressId) && dom.activeElement === dom.body);
+});
+
+test('the limits page reads the status with one button off and leaves the focus alone', async t => {
+  const locale = store.market.defaultLocale, sent = held();
+  install(t, { 'application.status': sent.send });
+  const { limitsPage } = await import('../client/pages/destinations.ts');
+  const page = show(limitsPage(pageContext({ config: store, locale, key: 'limits' })));
+  const dom = document as unknown as { activeElement: FakeNode | null; body: FakeNode };
+  const reload = page.all().find(node => node.tagName === 'BUTTON' && node.textContent === copy[locale].readStatus)!, others = page.all().filter(node => node.off).length;
+  const output = reload.parent!.lastElementChild!;
+  assert.deepEqual([output.getAttribute('role'), output.getAttribute('aria-live')], ['status', 'polite']);
+  for (const end of ['refuse', 'lose'] as const) {
+    dom.activeElement = reload;
+    reload.fire('click');
+    assert.ok(reload.off && page.all().filter(node => node.off).length === others + 1, 'only the pressed button waits');
+    dom.activeElement = dom.body;
+    await settle();
+    sent.calls.at(-1)![end]();
+    await settle();
+    assert.ok(!reload.off && output.all().some(node => node.tagName === 'CODE'), end);
+    assert.equal(dom.activeElement, dom.body, `${end}: the focus stays where the browser left it`);
+  }
 });
 
 /** The fields that a saved record leaves out on purpose. The buyer reads neither the technical origin of a value nor an internal identifier. */

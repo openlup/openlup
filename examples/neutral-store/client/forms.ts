@@ -4,7 +4,7 @@ import type { CopyKey } from '../owned/copy.ts';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { act, actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction } from './api.ts';
 import { append, button, el, renderValue } from './dom.ts';
-import { buyerAnswer, buyerCopy, showsDiagnostics, type BuyerText } from './buyer-view.ts';
+import { buyerAnswer, buyerCopy, isBuyerPage, showsDiagnostics, type BuyerText } from './buyer-view.ts';
 import { bundleCards } from '../shared/cart-draft.ts';
 import { limitFor, nativeLimits, operationLimits, otherLimits } from '../shared/limits.ts';
 import { sandboxOutcomeAttribute } from '../shared/storefront-bindings.ts';
@@ -52,7 +52,7 @@ interface ActionFormBase {
   resultMessage?: (value: unknown) => CopyKey | undefined;
   /** The buyer's success message when `resultMessage` gives none. */
   success?: BuyerText;
-  /** A live region outside the form for a success, when `onSuccess` redraws the list with the form in it. */
+  /** A live region outside the form for a success, when that redraws the form. The next edit or send empties it. */
   receipt?: HTMLElement;
   /** A `storefrontAnchor.action` value, rendered as `data-openlup-action` on the submit button. */
   submitAnchor?: ActionAnchor;
@@ -137,7 +137,7 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
   const form = el('form', { class: 'action-form' });
   const output = el('div', { class: 'action-result', role: 'status', 'aria-live': 'polite' });
   // An operator can edit a form while its request runs, and then the late answer is not shown.
-  const operator = context.route?.key === 'admin', own = lockGroup();
+  const operator = !isBuyerPage(context), own = lockGroup();
   const controls: Array<{ spec: FieldSpec; control: ReturnType<typeof field>['control'] }> = [];
   if (options.title) append(form, el('h3', {}, context.t(options.title)));
   for (const spec of options.fields ?? []) {
@@ -161,7 +161,7 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
     commandKey = undefined;
     priorInput = null;
     uncertain = undefined;
-    output.replaceChildren();
+    for (const answer of [output, options.receipt]) answer?.replaceChildren();
   }, 'secondary');
   append(own, send ? null : el('p', { class: 'muted small' }, context.t('idempotency')),
     el('div', { class: 'actions' }, submit, reset));
@@ -244,9 +244,8 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
         const shown = custom ?? (result.ok
           ? successView(context, options, result.value)
           : refusal(context, result.code, limit?.code === result.code ? limit.explanation[context.locale] : undefined));
-        const issues = result.ok ? null : issuesView(context, result.issues);
         output.replaceChildren();
-        (result.ok && options.receipt || output).replaceChildren(shown, ...(issues ? [issues] : []));
+        append(result.ok && options.receipt || output, shown, result.ok ? null : issuesView(context, result.issues));
         // The answer belongs to the sent values, so the next edit removes it.
         if (result.ok && !custom && !operator) form.addEventListener('input', () => shown.remove(), { once: true });
         if (result.ok) {
@@ -296,7 +295,7 @@ export function readPanel(context: PageContext, title: CopyKey, operation: Opera
     } catch {
       output.replaceChildren(refusal(context, 'starter_transport_unavailable'));
     }
-  }, context.route?.key === 'admin' ? null : undefined), 'secondary');
+  }, isBuyerPage(context) ? undefined : null), 'secondary');
   append(section, reload, output);
   return section;
 }
