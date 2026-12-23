@@ -474,6 +474,7 @@ test('a refused configuration names the rejected field and keeps its code', () =
   const { products } = store.offer;
   const cases: [code: string, path: string, ...edits: [path: string, value: unknown][]][] = [
     ['starter_configuration_invalid', 'policyAuthority', ['policyAuthority', 'file']],
+    ['starter_configuration_invalid', 'demoDiagnostics', ['demoDiagnostics', 'true']],
     ['starter_configuration_invalid', 'id', ['id', 'Bad Id']],
     ['starter_configuration_invalid', 'id', ['id', 'bad--id']],
     ['starter_configuration_invalid', 'legal.revision', ['legal.revision', ' r1'], ['brand.name', undefined]],
@@ -668,6 +669,7 @@ test('a refused configuration names the rejected field and keeps its code', () =
     ['inventory.renewalProtection.renewalProtectionDays', [1, 3660], [0, 1.5, 3661]],
     ['subscriptionCreation.editWindowHours', [1, 720], [0, 1.5, 721]],
     ['policyAuthority', [undefined, 'repo', 'database'], ['other']],
+    ['demoDiagnostics', [undefined, true, false], ['true', 1, null]],
     ['market.country', ['US'], [7, 'USA', '1US', 'US1']],
     ['market.currency', [], [['USD'], 'US', '1USD', 'USD1']],
     ['market.timezone', ['UTC'], [undefined, ['UTC']]],

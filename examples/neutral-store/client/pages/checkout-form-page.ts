@@ -3,8 +3,9 @@ import { createReviewRenderer } from '../quote-acceptance.ts';
 import type { PageContext } from '../context.ts';
 import { validateCheckoutCart } from '../../shared/offer.ts';
 import { isPolish, routes } from '../../shared/routes.ts';
-import { append, el, link, button, renderValue } from '../dom.ts';
-import { field, nativeActions, refusal, type FieldSpec } from '../forms.ts';
+import { append, el, link, button } from '../dom.ts';
+import { buyerCopy, statusText } from '../buyer-view.ts';
+import { field, issuesView, nativeActions, refusal, successView, type FieldSpec } from '../forms.ts';
 import { offerIssues, selectionForPage } from './storefront.ts';
 import { continuationMessage, type CheckoutContinuationText } from '../purchase.ts';
 import { continuePaymentTarget, receiptAccountPath } from '../../shared/checkout-browser.ts';
@@ -128,7 +129,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
       ...(controls.has('subdivisionCode') ? { subdivisionCode: value('subdivisionCode') } : {}), postalCode: value('postalCode'), promoCode: value('promoCode') };
   };
   const reviewInput = () => ({ cart: context.getCart(), buyer: buyer() });
-  form.addEventListener('input', () => { void flow.updateReview(reviewInput(), { refresh: false }); });
+  form.addEventListener('input', () => { if (drawn.output.kind === 'result') output.replaceChildren(); void flow.updateReview(reviewInput(), { refresh: false }); });
   form.addEventListener('change', event => {
     if ((event.target as HTMLInputElement).name === 'termsAccepted') {
       flow.setConsent(flow.getSnapshot().review.revision, consent()?.checked === true);
@@ -156,14 +157,14 @@ export function checkoutPage(context: PageContext): HTMLElement {
     if (view.text) shown.push(el('p', {}, text(view.text)));
     const order = view.order;
     if (order?.orderRef !== undefined) {
-      shown.push(el('p', { 'data-order-ref': '' }, order.orderRef));
-      if (order.status !== undefined) shown.push(el('p', {}, order.status));
+      shown.push(el('p', {}, context.t('orderRef'), ': ', el('span', { 'data-order-ref': '' }, order.orderRef)));
+      if (order.status !== undefined) shown.push(el('p', {}, statusText(context, 'order', order.status)));
       const total = order.total;
       if (total) {
         const taxRow = cardTaxRow(context, order.tax);
         if (taxRow) shown.push(taxRow);
-        shown.push(el('p', { 'data-order-total': '' },
-          total.currency === context.config.market.currency ? context.money(total.amountMinor) : formatCardAmount(context, total)));
+        shown.push(el('p', {}, buyerCopy.total[context.locale], ': ', el('span', { 'data-order-total': '' },
+          total.currency === context.config.market.currency ? context.money(total.amountMinor) : formatCardAmount(context, total))));
       }
       // The order's own total comes before the way to pay it.
       if (withLink) shown.push(paymentLink());
@@ -185,7 +186,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
   }
 
   function outputNodes(shown: FormOutput): Node[] {
-    const issues = 'issues' in shown && shown.issues?.length ? [renderValue(shown.issues)] : [];
+    const issues = [issuesView(context, 'issues' in shown ? shown.issues : undefined)].filter(node => node !== null);
     switch (shown.kind) {
       case 'none': return [];
       case 'loading': return [el('p', {}, context.t('loading'))];
@@ -193,7 +194,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
       case 'answer': return [lines(shown.lines, false), ...issues];
       case 'storage_refused':
         return [el('div', { class: 'refusal' }, el('strong', {}, context.t('refusal')), el('code', {}, shown.code), el('p', {}, text(shown.text)))];
-      case 'result': return [el('section', {}, el('h4', {}, context.t('response')), renderValue(shown.details)), ...issues];
+      case 'result': return [successView(context, {}, shown.details), ...issues];
     }
   }
 
