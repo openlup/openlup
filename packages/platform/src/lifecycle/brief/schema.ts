@@ -6,6 +6,7 @@ export const BRIEF_FORMAT = "openlup.brief/v1";
 /** The storefront reads at most this many active SKUs. */
 export const MAX_PRODUCTS = 500;
 const MAX_MINOR = 2_147_483_647;
+const MAX_AMOUNT = (MAX_MINOR / 100).toFixed(2);
 
 /** How a refused field is explained. `subject` completes "… is not …". */
 export type FieldRule = {
@@ -43,12 +44,18 @@ export function describeField(root: z.ZodType, path: readonly PropertyKey[]): { 
   return { rule: rules.get(current as object), keys: current instanceof z.ZodObject ? Object.keys(current.shape) : [], numeric: current instanceof z.ZodNumber };
 }
 
+/**
+ * Control characters except a line feed, lone surrogates, line and paragraph separators, marks that change the text
+ * direction, and invisible spaces. The zero-width joiner and non-joiner stay allowed: emoji and some languages need them.
+ */
+// eslint-disable-next-line no-control-regex -- control characters are what this refuses
+const REFUSED_CHARACTERS = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029\u200b\u2060\ufeff\ud800-\udfff\p{Bidi_Control}]/u;
+
 const text = (max: number) => field(
   z.string().max(max).refine(value => value !== "" && value === value.trim() && !/<[a-z/!]/iu.test(value)
-    // eslint-disable-next-line no-control-regex -- control characters are what this refuses
-    && !/[\u0000-\u0009\u000b-\u001f\u007f\ud800-\udfff]/u.test(value)),
+    && !REFUSED_CHARACTERS.test(value)),
   "brief_text_invalid", "accepted text",
-  `Text is plain: 1 to ${max} characters, no spaces at the ends, no control characters except a line feed (LF, not CRLF), and no HTML tags.`,
+  `Text is plain: 1 to ${max} characters, no spaces at the ends, no control characters except a line feed (LF, not CRLF), no invisible spaces or text direction marks, and no HTML tags.`,
   `Write 1 to ${max} characters of plain text`);
 
 const MONEY = /^(?:0|[1-9][0-9]{0,7})(?:\.[0-9]{1,2})?$/u;
@@ -76,12 +83,13 @@ const only = <const T extends string>(values: readonly T[], subject: string, lat
   z.enum(values), "brief_value_invalid", subject, `This version of ${BRIEF_FORMAT} accepts only ${values.join(" or ")}.`,
   quote => `Write ${values.map(value => quote + value + quote).join(" or ")}`, later);
 
-const path = field(
+const path = (example: string) => field(
   // A colon also covers links and Windows drives.
   z.string().max(500).refine(value => !/[\\:\0]/u.test(value) && value.split("/").every(part => !["", ".", ".."].includes(part))),
   "brief_path_invalid", "a path inside the brief's folder",
   "Files are local and stay inside the folder of the brief. Links, absolute paths, backslashes and .. are refused.",
-  "Copy the file into the brief's folder and write its relative path, for example images/hero.jpg");
+  `Copy the file into the brief's folder and write its relative path, for example ${example}`);
+const imagePath = () => path("images/hero.jpg").optional();
 
 const color = pattern(/^#[0-9A-Fa-f]{6}$/u, "brief_color_invalid", "a color", "A color is # and six hexadecimal digits.", "Write a color such as #1f6b45");
 
@@ -113,23 +121,24 @@ const product = z.strictObject({
   description: text(500),
   details: text(2000),
   contents: text(120),
-  price: amount("a price", "brief_price_invalid", 1, MAX_MINOR, "A price is above zero.", "29.00"),
+  price: amount("a price", "brief_price_invalid", 1, MAX_MINOR, `A price is above zero and at most ${MAX_AMOUNT}.`, "29.00"),
   subscribable: field(z.boolean(), "brief_value_invalid", "true or false", "This field is true or false.", "Write true or false"),
   stock: whole("a stock quantity", 0, MAX_MINOR),
   netWeightG: whole("a net weight in grams", 1, MAX_MINOR),
   gtin: field(z.string().refine(isValidGtin), "brief_gtin_invalid", "a valid GTIN",
     "A GTIN has 8, 12, 13 or 14 digits and its last digit is a check digit.",
     "Copy the number under the barcode, or leave it out if the product has none").optional(),
-  image: path.optional(),
+  image: imagePath(),
   imageAlt: text(250).optional(),
   warning: text(500).optional(),
 }).transform(({ price, ...rest }) => ({ ...rest, priceMinor: hundredths(price) }));
 
-export const productFile = z.strictObject({ file: path });
+export const productFile = z.strictObject({ file: path("products.csv") });
 export const productList = field(z.array(product).min(1).max(MAX_PRODUCTS), "brief_products_invalid", "an accepted product list",
   `A store has 1 to ${MAX_PRODUCTS} products, as a list or as { "file": "products.csv" }.`, `Give 1 to ${MAX_PRODUCTS} products`);
 
 const cadence = () => whole("a number of days", 1, MAX_CADENCE_DAYS, "brief_plan_invalid");
+const acceptedCadence = cadence();
 
 export const briefSchema = z.strictObject({
   format: field(z.literal(BRIEF_FORMAT), "brief_format_unsupported", "a brief format this version reads", `This version reads ${BRIEF_FORMAT}.`, `Write "${BRIEF_FORMAT}"`),
@@ -145,7 +154,7 @@ export const briefSchema = z.strictObject({
     supportEmail: field(z.string().max(254).regex(/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/u),
       "brief_email_invalid", "an e-mail address", "This is one plain e-mail address.", "Write one address such as help@store.example"),
     colors: z.strictObject({ ink: color, paper: color, accent: color, accentInk: color, border: color }),
-    hero: z.strictObject({ image: path.optional(), alt: text(250), title: text(120), body: text(500) }),
+    hero: z.strictObject({ image: imagePath(), alt: text(250), title: text(120), body: text(500) }),
   }),
   market: z.strictObject({
     country: only(["US"], "a supported country", /^[A-Z]{2}$/u),
@@ -156,16 +165,16 @@ export const briefSchema = z.strictObject({
   products: productList,
   plans: z.strictObject({
     cadencesDays: field(z.array(cadence()).min(1).max(MAX_CADENCE_DAYS)
-      // Runs next to an interval that is not a number, so that both are reported.
-      .refine(days => days.every((day, index) => typeof day !== "number" || days.indexOf(day) === index),
+      // Runs next to a refused interval, so that both are reported. Only accepted intervals are compared.
+      .refine(days => days.every((day, index) => days.indexOf(day) === index || !acceptedCadence.safeParse(day).success),
         { when: ({ value }) => Array.isArray(value) && value.length <= MAX_CADENCE_DAYS }), "brief_plan_invalid", "a list of delivery intervals",
-      "Plans need at least one interval in days, each listed once.", "List each interval once, for example [30, 60]"),
+      "Plans need at least one interval in days, each listed once.", "Write a list with each interval once, for example [30, 60]"),
     defaultCadenceDays: cadence(),
     discountPercent: amount("a discount", "brief_plan_invalid", 0, 9_999, "A discount is a percentage from 0 to 99.99.", "10", "a percentage"),
   }).transform(({ discountPercent, ...rest }) => ({ ...rest, discountBps: hundredths(discountPercent) })).optional(),
   shipping: z.strictObject({
-    flat: amount("a shipping price", "brief_price_invalid", 0, MAX_MINOR, "A shipping price is zero or more.", "5.00"),
-    freeFrom: amount("an order value", "brief_price_invalid", 0, MAX_MINOR, "This order value is zero or more.", "50.00").optional(),
+    flat: amount("a shipping price", "brief_price_invalid", 0, MAX_MINOR, `A shipping price is from zero to ${MAX_AMOUNT}.`, "5.00"),
+    freeFrom: amount("an order value", "brief_price_invalid", 0, MAX_MINOR, `This order value is from zero to ${MAX_AMOUNT}.`, "50.00").optional(),
   }).transform(({ flat, freeFrom }) => ({ flatMinor: hundredths(flat), ...(freeFrom === undefined ? {} : { freeFromMinor: hundredths(freeFrom) }) })),
   tax: z.strictObject({ mode: only(["not_calculated_test_only"], "a supported tax mode", /^[a-z][a-z_]+$/u) }),
   providers: z.strictObject({ payments: providerName, email: providerName, tax: providerName, shipping: providerName }),

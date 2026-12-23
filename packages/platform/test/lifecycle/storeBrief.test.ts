@@ -2,16 +2,22 @@ import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { readInput } from "../../src/lifecycle/brief/files.js";
+import { readImageFacts } from "../../src/lifecycle/brief/image.js";
 import { briefSchema, describeField } from "../../src/lifecycle/brief/schema.js";
 import { checkStoreBrief, storeBriefJsonSchema } from "../../src/lifecycle/index.js";
 import encoded from "./fixtures/brief-images.json" with { type: "json" };
 
+// The real functions, with their calls counted.
+vi.mock("../../src/lifecycle/brief/files.js", { spy: true });
+vi.mock("../../src/lifecycle/brief/image.js", { spy: true });
+
 const storeSchema = z.fromJSONSchema(storeBriefJsonSchema as z.core.JSONSchema.JSONSchema);
 const recheck = "run the check again";
 const folders: string[] = [];
-afterEach(async () => { await Promise.all(folders.splice(0).map(folder => rm(folder, { recursive: true, force: true }))); });
+afterEach(async () => { vi.clearAllMocks(); await Promise.all(folders.splice(0).map(folder => rm(folder, { recursive: true, force: true }))); });
 
 function png(width: number, height: number) {
   const bytes = Buffer.alloc(40);
@@ -136,6 +142,15 @@ describe("checkStoreBrief at the limits", () => {
     expect((await check({ ...brief(), market: { ...brief().market, timezone } })).findings).toEqual([]);
   });
 
+  it.each([
+    ["an emoji made with a zero-width joiner", "For the \u{1f468}\u200d\u{1f469}\u200d\u{1f467}"], ["a zero-width non-joiner", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"],
+    ["a line feed", "One\nTwo"], ["a no-break space and a soft hyphen", "10\u00a0g mag\u00adnesium"], ["right-to-left letters", "\u05e9\u05dc\u05d5\u05dd"],
+  ])("accepts text with %s", async (_, text) => {
+    const input = brief();
+    input.brand.name = text; input.products[0].name = text;
+    expect((await check(input)).findings).toEqual([]);
+  });
+
   it("treats a CSV row of empty cells as blank and still counts it", async () => {
     const commas = ",".repeat(header.split(",").length - 1);
     expect((await withCsv(`${header}\n${line()}\n${commas}\n`)).status).toBe("valid");
@@ -246,8 +261,8 @@ describe("checkStoreBrief refuses", () => {
     expect(report.findings).toEqual([{
       code: "brief_price_invalid", severity: "error",
       location: { file: "products.csv", row: 3, column: "price", pointer: "/products/1/price" },
-      observed: "Text of 5 characters is not a price.", cause: "A price is above zero. It is text with a dot and at most two decimal places.",
-      fix: "Write an amount such as 29.00 in row 3, column price.", recheck,
+      observed: "Text of 5 characters is not a price.", cause: "A price is above zero and at most 21474836.47. It is text with a dot and at most two decimal places.",
+      fix: "Write an amount such as 29.00. Place: row 3, column price.", recheck,
     }]);
   });
 
@@ -255,13 +270,13 @@ describe("checkStoreBrief refuses", () => {
     const input = brief();
     input.brand.supportEmial = "x"; delete input.brand.supportEmail; input.zzz = 1;
     expect((await check(input)).findings.filter(finding => finding.code === "brief_field_unknown").map(({ observed, fix }) => [observed, fix.replace(/Known names: .*, target/u, "Known names: …")])).toEqual([
-      ["Field 6 of /brand is not a known field.", "Rename it to supportEmail at /brand."],
+      ["Field 6 of /brand is not a known field.", "Rename it to supportEmail. Place: /brand."],
       ["Field 11 of the brief is not a known field.", "Remove it. Known names: …."]]);
     const twice = brief();
     twice.brand.supportEmial = "x"; twice.products[1] = null;
     expect((await check(twice)).findings.map(({ fix }) => fix.split(" ").slice(0, 4).join(" "))).toEqual(expect.arrayContaining(["Remove it. Known names:", "Write this product as"]));
     expect((await withCsv(`${header.replace("price", "prices")}\n${line()}`)).findings[0]).toMatchObject({
-      observed: "Column 7 is not a known column.", fix: "Rename it to price in row 1." });
+      observed: "Column 7 is not a known column.", fix: "Rename it to price. Place: row 1." });
   });
 
   it("describes a refused value by its type and shows a number only where a number belongs", async () => {
@@ -286,10 +301,45 @@ describe("checkStoreBrief refuses", () => {
     }
   });
 
+  // 99999999.99 has the accepted form, and 100000000.00 has too many digits for it.
+  it.each(["21474836.48", "99999999.99", "100000000.00", "999999999999"])("names the largest amount when it refuses %s", async amount => {
+    const input = brief();
+    input.products[0].price = amount; input.shipping = { flat: amount, freeFrom: amount };
+    const { findings } = await check(input);
+    expect(findings.map(finding => finding.location.pointer)).toEqual(["/products/0/price", "/shipping/flat", "/shipping/freeFrom"]);
+    for (const { cause } of findings) expect(cause).toMatch(/ (?:at most|to) 21474836\.47\. /u);
+    expect((await withCsv(`${header}\n${line({ price: amount })}`)).findings).toMatchObject([{ location: { row: 2, column: "price" }, cause: findings[0]!.cause }]);
+  });
+
+  it.each(["\u0080", "\u0085", "\u009f", "\u2028", "\u2029", "\u061c", "\u200e", "\u200f", "\u202a", "\u202e", "\u2066", "\u2069", "\u200b", "\u2060", "\ufeff"].map(character =>
+    [character.codePointAt(0)!.toString(16).padStart(4, "0"), character]))("text with U+%s", async (_, character) => {
+    const input = brief();
+    input.brand.hero.body = `One${character}two`; input.products[1].details = `One${character}two`;
+    const report = await check(input);
+    expect(spots(report).map(([code, , , , pointer]) => [code, pointer])).toEqual([["brief_text_invalid", "/brand/hero/body"], ["brief_text_invalid", "/products/1/details"]]);
+    expect(JSON.stringify(report)).not.toContain(character);
+  });
+
+  it("names a product file, a list and the place in its fixes", async () => {
+    const fixes = async (change: (input: ReturnType<typeof brief>) => void) => { const input = brief(); change(input); return (await check(input)).findings.map(finding => finding.fix); };
+    expect(await fixes(input => { input.products = { file: "../products.csv" }; })).toEqual([
+      "Copy the file into the brief's folder and write its relative path, for example products.csv. Place: /products/file."]);
+    expect(await fixes(input => { input.brand.hero.image = "../hero.jpg"; })).toEqual([
+      "Copy the file into the brief's folder and write its relative path, for example images/hero.jpg. Place: /brand/hero/image."]);
+    expect(await fixes(input => { input.plans.cadencesDays = []; input.plans.defaultCadenceDays = 0; })).toEqual([
+      "Write a list with each interval once, for example [30, 60]. Place: /plans/cadencesDays.", "Write a whole number from 1 to 3660. Place: /plans/defaultCadenceDays."]);
+  });
+
+  it("says where a missing file is looked for", async () => {
+    const input = brief();
+    input.brand.hero.image = "images/none.png";
+    expect((await check(input)).findings).toMatchObject([{ observed: "The file does not exist.", cause: "The check reads the brief and each file that it names, from the folder of the brief." }]);
+  });
+
   it("gives a fix that is right for a file name that is too long", async () => {
     const input = brief();
     input.brand.hero.image = `${"long ".repeat(60)}name.png`;
-    expect((await check(input)).findings).toMatchObject([{ code: "brief_file_unreadable", fix: "Use a shorter file name, or check the file's permissions at /brand/hero/image." }]);
+    expect((await check(input)).findings).toMatchObject([{ code: "brief_file_unreadable", fix: "Use a shorter file name, or check the file's permissions. Place: /brand/hero/image." }]);
   });
 
   it("reports every problem together and counts those above 100", async () => {
@@ -366,6 +416,25 @@ describe("checkStoreBrief refuses", () => {
     expect(spots(linked)).toEqual([["brief_file_refused", "brief.json", null, null, "/brand/hero/image"]]);
     const csv = await check({ ...brief(), products: { file: "products.csv" } }, { "real.csv": `${header}\n${line()}` }, folder => symlink(join(folder, "real.csv"), join(folder, "products.csv")));
     expect(spots(csv)).toEqual([["brief_file_refused", "brief.json", null, null, "/products/file"]]);
+  });
+
+  it.each([
+    ["too large", png(7000, 300), "brief_image_invalid", 1],
+    ["not an image", "text", "brief_image_invalid", 1],
+    ["missing", undefined, "brief_file_missing", 0],
+  ])("reads an image that is %s once and reports it at every place", async (_, content, code, parses) => {
+    const input = brief();
+    input.brand.hero.image = "shared.png";
+    input.products = Array.from({ length: 120 }, (_, index) => ({ ...product(index), image: "shared.png", imageAlt: "Bottle" }));
+    input.products[1].image = "images/hero.png";
+    const report = await check(input, content === undefined ? {} : { "shared.png": content });
+    expect(spots(report)).toEqual(["/brand/hero", ...Array.from({ length: 120 }, (_, index) => `/products/${index}`).filter((_, index) => index !== 1)].slice(0, 100)
+      .map(holder => [code, "brief.json", null, null, `${holder}/image`]));
+    expect(new Set(report.findings.map(({ observed, cause }) => observed + cause)).size).toBe(1);
+    expect(report.omittedFindings).toBe(20);
+    const reads = vi.mocked(readInput).mock.calls.map(([, name]) => name);
+    expect(reads).toEqual(["brief.json", "shared.png", "images/hero.png"]);
+    expect(vi.mocked(readImageFacts)).toHaveBeenCalledTimes(parses + 1);
   });
 
   it("names the declared size of an image that is too large", async () => {
@@ -598,6 +667,9 @@ const mistakes = new Map<string, Mistake>([
   ["image without text", mistake(["brief_field_required /products/0/imageAlt"], ["/products/0/imageAlt", undefined])],
   ["other default interval", mistake(["brief_plan_invalid /plans/defaultCadenceDays"], ["/plans/defaultCadenceDays", 45])],
   ["repeated interval", mistake(["brief_plan_invalid /plans/cadencesDays"], ["/plans/cadencesDays/1", 30])],
+  ["refused intervals that are equal", mistake(["brief_plan_invalid /plans/cadencesDays/1", "brief_plan_invalid /plans/cadencesDays/2"], ["/plans/cadencesDays/1", 0], ["/plans/cadencesDays/2", 0])],
+  ["invisible character", mistake(["brief_text_invalid /brand/name"], ["/brand/name", "North\u202eleaf"])],
+  ["price above the maximum", mistake(["brief_price_invalid /products/1/price"], ["/products/1/price", "100000000.00"])],
   ["no plans", mistake(["brief_plan_invalid /products/0/subscribable", "brief_plan_invalid /products/1/subscribable"], ["/plans", undefined])],
   ["no subscriptions", mistake(["brief_plan_invalid /plans"], ["/products/0/subscribable", false], ["/products/1/subscribable", false])],
   ["price below a cent", mistake(["brief_price_invalid /products/0/price"], ["/products/0/price", "0.01"])],
@@ -619,6 +691,7 @@ const dependent: [reason: string, one: string, others: string[]][] = [
   ["Plans that are not an object cannot be compared with products.", "/plans wrong", ["no subscriptions", "price below a cent"]],
   ["A refused list cannot be compared with the default.", "/plans/cadencesDays wrong", ["other default interval"]],
   ["A refused interval cannot be compared, and nothing repeats it.", "/plans/cadencesDays/0 wrong", ["other default interval", "repeated interval"]],
+  ["A refused interval cannot be compared with the default.", "refused intervals that are equal", ["other default interval"]],
   ["A refused list cannot be compared with the default.", "repeated interval", ["other default interval"]],
   ["A discounted price needs the discount.", "/plans/discountPercent wrong", ["price below a cent"]],
   ["There are no products to compare.", "/products wrong", ["no plans"]],
@@ -664,6 +737,8 @@ describe("one mistake in a brief does not hide another", () => {
 
   it.each<[string, Mistake["change"], string[]]>([
     ["an interval that is text and a repeated one", put("/plans/cadencesDays", ["30", 60, 60]), ["/plans/cadencesDays", "/plans/cadencesDays/0"]],
+    ["a repeated interval next to refused ones", put("/plans/cadencesDays", [60, 0, 60, 0]), ["/plans/cadencesDays", "/plans/cadencesDays/1", "/plans/cadencesDays/3"]],
+    ["only the values of refused intervals", put("/plans/cadencesDays", [60, 0, 0]), ["/plans/cadencesDays/1", "/plans/cadencesDays/2"]],
     ["a wrong origin of a local store", put("/target", { kind: "local", publicOrigin: "x" }), ["/target/publicOrigin", "/target/publicOrigin"]],
     ["a list with too many intervals", put("/plans/cadencesDays", Array(3_661).fill("northleaf-marker")), ["/plans/cadencesDays"]],
   ])("reports %s", async (_, change, pointers) => {

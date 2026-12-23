@@ -88,6 +88,8 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
   let omitted = 0;
   /** Values that broke their own rule. A rule between fields does not judge them, and its own findings do not belong here. */
   const failed = new Set<string>();
+  /** What is wrong with each image file, by path. Many products can name one image, and it is read once. */
+  const images = new Map<string, FileProblem | undefined>();
 
   /** The only way to report a problem. `path` and `place` hold known names and positions only, never text from the input. */
   function add(path: Path, problem: FileProblem, place?: Place) {
@@ -96,11 +98,11 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
     const row = csvRows && path[0] === "products" ? csvRows[path[1] as number] : undefined;
     const at = place ?? (row === undefined ? undefined
       : { row, column: productColumns.find(column => column.key === path[2])?.name ?? null });
-    const where = at ? ` in row ${at.row}${at.column === null ? "" : `, column ${at.column}`}` : pointer && ` at ${pointer}`;
+    const where = at ? `row ${at.row}${at.column === null ? "" : `, column ${at.column}`}` : pointer;
     findings.push({
       code: problem.code, severity: "error",
       location: { file: path[0] === "products" ? productsFile : briefFile, row: at?.row ?? null, column: at?.column ?? null, pointer },
-      observed: problem.observed, cause: problem.cause, fix: `${problem.fix}${where}.`, recheck,
+      observed: problem.observed, cause: problem.cause, fix: `${problem.fix}.${where && ` Place: ${where}.`}`, recheck,
     });
   }
 
@@ -215,13 +217,19 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
 
   async function checkImage(path: Path, name: unknown) {
     if (typeof name !== "string" || failed.has(pointerOf(path))) return;
+    if (!images.has(name)) images.set(name, await imageProblem(name));
+    const problem = images.get(name);
+    if (problem) add(path, problem);
+  }
+
+  async function imageProblem(name: string): Promise<FileProblem | undefined> {
     const input = await readInput(folder, name, MAX_IMAGE_BYTES);
-    if ("problem" in input) { add(path, input.problem); return; }
+    if ("problem" in input) return input.problem;
     const facts = readImageFacts(input.bytes);
-    const image = (observed: string, fix: string) => add(path, { code: "brief_image_invalid", observed,
+    const image = (observed: string, fix: string): FileProblem => ({ code: "brief_image_invalid", observed,
       cause: `An image is a JPEG, PNG, WebP or AVIF file that declares at most ${MAX_IMAGE_SIDE} pixels on a side. SVG is refused because it can hold scripts.`, fix });
-    if (!facts) image("The file is not a readable JPEG, PNG, WebP or AVIF image.", "Export the image as JPEG, PNG, WebP or AVIF");
-    else if (Math.max(facts.width, facts.height) > MAX_IMAGE_SIDE) image(`The image declares ${facts.width} by ${facts.height} pixels.`, "Make the image smaller");
+    if (!facts) return image("The file is not a readable JPEG, PNG, WebP or AVIF image.", "Export the image as JPEG, PNG, WebP or AVIF");
+    return Math.max(facts.width, facts.height) > MAX_IMAGE_SIDE ? image(`The image declares ${facts.width} by ${facts.height} pixels.`, "Make the image smaller") : undefined;
   }
 
   /** Rules between fields. They compare only values that passed their own rule. A refused text still counts as present. */
