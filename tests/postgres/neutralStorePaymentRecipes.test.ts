@@ -158,10 +158,13 @@ describe('a payment recipe with a card form', () => {
     } } });
     try {
       const { value } = await buy(store, 'subscription');
-      const paid = provider.settle(paymentOf(value.paymentHandoff));
+      const saved = async () => (await owner.query(`SELECT (SELECT count(*)::int FROM public.payment_provider_attempt_evidence) AS evidence,
+        (SELECT count(*)::int FROM public.payment_method_refs) AS methods`)).rows[0];
+      const before = await saved(), paid = provider.settle(paymentOf(value.paymentHandoff));
       expect(await store.webhook(paid)).toBe(503);
       expect(log.mock.calls.map(line => line.join(' '))).toContainEqual(expect.stringContaining('"reason":"starter_payment_intent_missing"'));
       expect(await facts(value.orderRef)).toMatchObject({ status: 'pending_payment', subscriptions: null });
+      expect(await saved()).toEqual(before);
       named = true;
       expect(await store.webhook(paid)).toBe(200);
       expect(await facts(value.orderRef)).toMatchObject({ status: 'paid', attempts: ['succeeded'], subscriptions: ['active'] });
