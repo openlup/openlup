@@ -523,8 +523,8 @@ that option. The worker needs no other command or scheduler.
 | `checkout-recovery` | Every five minutes | Sends checkout reminders and closes expired checkouts. |
 
 A renewal charges a customer who is not present, so renewals are off until you
-set `enabled: true` in `owned/renewal.config.ts`. Until then the operator panel
-of a store that sells subscriptions says that no subscription is charged again.
+set `enabled: true` in `owned/renewal.config.ts`. Until then `./lifecycle up` says,
+for a store that sells subscriptions, that no subscription is charged again.
 Order mail and tax posting do not wait for this setting. After you set it, the
 next start of the store charges due subscriptions without a further command.
 
@@ -547,32 +547,63 @@ lease ends and makes no second charge:
   result at the provider and finishes the renewal.
 - If the crash came after the provider took the payment and before the reference
   was saved, the worker cannot read the result. The renewal waits, and the store
-  does not charge it again. The operator panel gives no notice of it yet. A person
-  must look at the payment provider for renewal payments taken just before the crash.
+  does not charge it again. The output of the host and `./lifecycle up` say how many
+  renewal payments are not confirmed. A person must check them at the payment provider.
   `./lifecycle renewal` reports such a renewal with the reason
   `prepared_attempt_ack_missing`, or as `lease_active` while the worker's lease runs.
 
-The operator panel shows the worker and the end of each job's last run under
-**Diagnostics**. A run is `finished` when it ended, also when another run held the
-job or the job is switched off. It is `failed`, with a code, when it stopped on an
-error or was refused. `finished` does not mean that all mail was sent or every
-renewal was paid. **Communications** shows mail. **Exceptions** and **Dunning** show
-cases. For the full result of one pass, run its command by hand.
+To see that the worker runs, read the output of the host. For the supplied
+container, use `docker logs` with the container's name, or
+`docker compose --project-name "$PROJECT" logs application` with the project name
+from `.context/compose-project`. The worker prints one line for a job when its
+result changes:
 
-Every page says when this host runs no background work, and when renewals are off
-for a store that sells subscriptions. Both can apply at once. The panel reads this
-again every minute and when you change the tab. The output of the host shows a
-changed state or a failure of the worker as one line with a code. It contains no
-message, address or stack. The care command leaves a private summary of each pass in
+```text
+background work: {"job":"renewal","state":"ended","code":"disabled"}
+background work: {"job":"care","state":"ended"}
+background work: {"job":"checkout-recovery","state":"failed","code":"starter_worker_job_failed"}
+```
+
+- `ended` says only that the pass ended. It does not mean that all mail was sent or
+  every renewal was paid. The code is the command's own reason for doing less, for
+  example `disabled`, `busy`, `lease_active` or `inactive_driver`.
+- `failed` means that the pass stopped on an error. The code is a diagnostic code of
+  the starter, or `starter_worker_job_failed` for every other error.
+
+A worker that stands by prints no job line. A worker that cannot go on prints one
+line without a job, with a code, and starts again. Four messages are in plain words:
+
+- `stopped (exit code 1). It starts again in 1 seconds.` The worker ended. The host
+  prints this line, also when the system killed the worker.
+- `the job care still runs since …` One pass runs longer than 15 minutes, or longer
+  than two of its intervals if that is more. Nothing stops it. If it does not end,
+  start the store again.
+- `2 renewal payments are not confirmed. …` These renewals were prepared for a charge
+  and have no saved provider reference, and no run holds them. The number covers the
+  whole database. The worker counts after each renewal pass and prints a changed
+  number, and one line when none is left.
+- `could not check for renewal payments without a confirmation.` That count failed.
+
+`./lifecycle up` says after a start whether a worker runs for the configuration, and
+how many renewal payments are not confirmed if there are any. With `--json` it does not.
+
+None of these lines holds the text of an error, an order or a customer. A command's own diagnostics can also appear in the
+output, as when you run it by hand, and they can name an order. For example, a
+failed renewal pass lists the tax sales that are not posted. For the full result of
+one pass, run its command by hand.
+
+The care command leaves a private summary of each pass in
 `.context/captured-messages`. The worker leaves none.
 The worker uses the mail settings of its host. With `OPENLUP_EMAIL_MODE=test` there, it
 sends mail to the approved test address without a further command. A wrong mail setting
 does not make a run `failed`. The care command by hand names it as `emailIssue`.
+The worker gives its jobs the origin that the host uses: the configured
+`publicOrigin`, or else the loopback address and port of the host. A checkout
+reminder keeps the origin that its checkout recorded.
 
 To use your own scheduler, start the host without `--worker` and run
 `./lifecycle renewal`, `./lifecycle care` and `./lifecycle checkout-recovery`.
-The panel then says that this host runs no background work. It cannot see your
-scheduler. The worker does not run `mail-reconcile`.
+The worker does not run `mail-reconcile`.
 
 ## Email delivery and preview
 

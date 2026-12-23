@@ -1,5 +1,4 @@
 import { enqueueReturnReceipt } from './post-purchase-mail.ts';
-import { backgroundNotices, type BackgroundWork } from './background-work.ts';
 import { inspectDispatch } from './dispatch-review.ts';
 import { inspectReceipt, inspectReturn } from './return-inspection.ts';
 import { decideStock, type ReturnStockBinding } from './return-stock.ts';
@@ -55,7 +54,6 @@ export type StoreAdminActionDescriptor = Readonly<OperationValue<'operator.works
 
 export function composeAdminPortalActions(input: {
   pool: Pool;
-  backgroundWork?: () => BackgroundWork;
   mail?: MailTools;
   sessions: SessionStore;
   authorizeOperator: (context: ActionContext) => Promise<boolean>;
@@ -640,7 +638,6 @@ export function composeAdminPortalActions(input: {
           settings: input.capabilities?.settings ?? true,
           diagnostics: input.capabilities?.diagnostics ?? true,
         },
-        ...(input.backgroundWork ? { backgroundWork: backgroundNotices(input.backgroundWork(), context.config) } : {}),
         storeAdminActions: [...(input.readStoreAdminActions?.() ?? [])],
       });
     },
@@ -956,8 +953,7 @@ export function composeAdminPortalActions(input: {
                     WHERE principal_id=$1 AND active)) AS access`, [actorId],
       ).catch(() => null);
       if (!result?.rows[0]) return refused('operator_diagnostics_unavailable');
-      return success({ checkedAt: new Date().toISOString(), ...result.rows[0],
-        ...(input.backgroundWork ? { backgroundWork: input.backgroundWork() } : {}) });
+      return success({ checkedAt: new Date().toISOString(), ...result.rows[0] });
     },
   };
 }

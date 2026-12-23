@@ -3,23 +3,29 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import type { StoreConfig } from '../shared/config.ts';
-import type { BackgroundJobName, BackgroundJobReport, WorkerMessage, WorkerStart } from './background-work.ts';
+import { starterDiagnosticCode } from '../shared/refusals.ts';
+import { countUnconfirmedRenewals, unconfirmedRenewals, workerLock, type WorkerStart } from './background-work.ts';
 
 /** `run` is one pass of an existing command. It returns the result of that command. */
-export interface WorkerJob { name: BackgroundJobName; everySeconds: number; run(): Promise<object> }
+export interface WorkerJob {
+  name: string; everySeconds: number; run(): Promise<object>;
+  /** A pass that runs longer than this is named once. Nothing stops it. */
+  stuckAfterSeconds: number;
+  /** Counts, after each pass, the renewals that a person must check. */
+  countUnconfirmed?(): Promise<number>;
+}
 
-/** The starter's own codes are public. Any other text could be private, also a single word, so it gets one name. */
-const publicCode = (value: unknown): string =>
-  typeof value === 'string' && /^starter_[a-z0-9_]{1,80}$/u.test(value) ? value : 'starter_worker_job_failed';
-
-/** A pass has failed when it threw or when the command refused it. Busy and switched off are ordinary ends. Everything
- * else in the result stays with the command: mail, for example, is sent before a renewal pass can be busy. */
-async function pass(job: WorkerJob): Promise<Pick<BackgroundJobReport, 'state' | 'code'>> {
+/** The line of one pass. `ended` says only that the pass ended. The code of a result is a fixed word of the command or of
+ * the job ledger. The text of an error can be private, so only the code that the starter gave the error is shown, without
+ * the configuration text that can follow it. */
+async function pass({ name: job, run }: WorkerJob): Promise<string> {
   try {
-    const result: { kind?: unknown; code?: unknown } = await job.run();
-    if (result.kind !== 'refused' || result.code === 'busy' || result.code === 'disabled') return { state: 'finished' };
-    return { state: 'failed', code: publicCode(result.code) };
-  } catch (error) { return { state: 'failed', code: publicCode(error instanceof Error ? error.message : undefined) }; }
+    const result: { kind?: unknown; code?: unknown; enqueued?: { reason?: unknown } } = await run();
+    const code = result.kind === 'refused' ? result.code : result.enqueued?.reason;
+    return JSON.stringify({ job, state: 'ended', code });
+  } catch (error) {
+    return JSON.stringify({ job, state: 'failed', code: starterDiagnosticCode(error)?.split(':')[0] ?? 'starter_worker_job_failed' });
+  }
 }
 
 async function waitUntil(at: number, signal: AbortSignal) {
@@ -40,18 +46,21 @@ export async function runWorker(input: {
   configuration: string;
   jobs: readonly WorkerJob[];
   signal: AbortSignal;
-  report(message: WorkerMessage): void;
+  /** Called when this worker stands by, and when it holds the lock. */
+  ready(): void;
+  /** Gets the line of a job when it differs from the job's previous one, and each plain message. */
+  print(line: string): void;
   /** Called when the lock can no longer be trusted. The process must end at once. */
   lost(): void;
   pollMs?: number;
 }): Promise<void> {
-  const { signal, report } = input, pollMs = input.pollMs ?? 5000;
+  const { signal } = input, pollMs = input.pollMs ?? 5000;
   const lock = new pg.Client({ connectionString: input.connectionString, application_name: 'starter-worker',
     keepAlive: true, connectionTimeoutMillis: 10_000, query_timeout: 10_000 });
   const finished = new AbortController();
   const lost = () => { if (!finished.signal.aborted) input.lost(); };
   const acquire = async () => (await lock.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS held',
-    [`neutral-store-worker:${input.configuration}`])).rows[0]?.held === true;
+    [workerLock(input.configuration)])).rows[0]?.held === true;
   async function checkLock() {
     while (!finished.signal.aborted) {
       await waitUntil(performance.now() + pollMs, finished.signal);
@@ -60,10 +69,25 @@ export async function runWorker(input: {
   }
   /** The next start is one interval after the previous one. A run that takes longer delays it, and missed starts are not made up. */
   async function repeat(job: WorkerJob) {
+    let shown = '', unconfirmed: number | undefined = 0;
     while (!signal.aborted) {
       const next = performance.now() + job.everySeconds * 1000;
-      const result = await pass(job);
-      report({ report: { job: job.name, ...result, finishedAt: new Date().toISOString() } });
+      const since = new Date().toISOString(), ended = new AbortController();
+      void waitUntil(performance.now() + job.stuckAfterSeconds * 1000, ended.signal).then(() => {
+        if (ended.signal.aborted) return;
+        input.print(`the job ${job.name} still runs since ${since}. Nothing stops it, and its next pass waits for its end.`);
+        shown = '';
+      });
+      const line = await pass(job);
+      ended.abort();
+      if (line !== shown) input.print(line);
+      shown = line;
+      if (job.countUnconfirmed) {
+        const count = await job.countUnconfirmed().catch(() => undefined);
+        if (count !== unconfirmed) input.print(count === undefined ? 'could not check for renewal payments without a confirmation.'
+          : count ? unconfirmedRenewals(count) : 'no renewal payment waits for a confirmation now.');
+        unconfirmed = count;
+      }
       await waitUntil(next, signal);
     }
   }
@@ -72,11 +96,11 @@ export async function runWorker(input: {
     lock.on('error', lost);
     lock.on('end', lost);
     for (let waiting = false; !signal.aborted && !await acquire(); waiting = true) {
-      if (!waiting) report({ state: 'standby' });
+      if (!waiting) input.ready();
       await waitUntil(performance.now() + pollMs, signal);
     }
     if (signal.aborted) return;
-    report({ state: 'working' });
+    input.ready();
     void checkLock().catch(lost);
     await Promise.all(input.jobs.map(repeat));
   } finally {
@@ -87,10 +111,14 @@ export async function runWorker(input: {
 
 /** The same jobs as the `renewal`, `care` and `checkout-recovery` commands. */
 export function storeWorkerJobs(connectionString: string, config: StoreConfig, publicOrigin: string): WorkerJob[] {
-  return [
+  const jobs: Omit<WorkerJob, 'stuckAfterSeconds'>[] = [
     { name: 'renewal', everySeconds: config.renewal.cadenceSeconds, async run() {
       const { runScheduledRenewal } = await import('./scheduled-renewal.ts');
       return runScheduledRenewal(connectionString, config, { publicOrigin, email: { env } });
+    }, async countUnconfirmed() {
+      const db = new pg.Client({ connectionString, connectionTimeoutMillis: 10_000, query_timeout: 10_000 });
+      db.on('error', () => {}); // The query reports a lost connection itself.
+      try { await db.connect(); return await countUnconfirmedRenewals(db); } finally { await db.end(); }
     } },
     { name: 'care', everySeconds: 300, async run() {
       const { runScheduledCare } = await import('./scheduled-renewal.ts');
@@ -108,6 +136,7 @@ export function storeWorkerJobs(connectionString: string, config: StoreConfig, p
       } finally { await pool.end(); }
     } },
   ];
+  return jobs.map(job => ({ ...job, stuckAfterSeconds: Math.max(900, 2 * job.everySeconds) }));
 }
 
 /** The last line of a worker that cannot go on. The text of an error can hold an address or a credential, so only a
@@ -130,17 +159,11 @@ async function main() {
   process.on('SIGINT', () => stop.abort());
   // Without its host this process would keep working unseen.
   process.once('disconnect', () => process.exit(1));
-  const shown = new Map<BackgroundJobName, string>();
   await runWorker({ connectionString: start.connectionString, configuration: config.id, signal: stop.signal,
     jobs: storeWorkerJobs(start.connectionString, config, start.publicOrigin),
     lost: () => fail('starter_worker_lock_lost'),
-    report(message) {
-      process.send!(message);
-      if (!('report' in message)) return;
-      const { job, state, code } = message.report, line = JSON.stringify({ job, state, ...(code ? { code } : {}) });
-      if (shown.get(job) !== line) process.stdout.write(`background work: ${line}\n`);
-      shown.set(job, line);
-    } });
+    ready: () => { process.send!('ready'); },
+    print: line => { process.stdout.write(`background work: ${line}\n`); } });
   process.exit(0);
 }
 

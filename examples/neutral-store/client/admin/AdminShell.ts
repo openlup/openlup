@@ -1,4 +1,4 @@
-import { createElement as h, useCallback, useEffect, useRef, useState } from 'react';
+import { createElement as h, useCallback, useEffect, useState } from 'react';
 import { isOperationValue, type OperationValue } from '../api.ts';
 import type { StoreConfig } from '../../shared/config.ts';
 import type { Locale } from '../../shared/locales.ts';
@@ -35,17 +35,6 @@ type AdminTabId =
 
 type WorkspaceMeta = OperationValue<'operator.workspaceMetadata'>;
 
-const backgroundWorkCopy = {
-  renewals_off: {
-    en: 'Subscription renewals are off. Subscriptions are sold, but no renewal is charged or shipped. Order mail does not depend on this setting. To start renewals, set enabled to true in owned/renewal.config.ts and start the store again.',
-    pl: 'Odnowienia subskrypcji są wyłączone. Subskrypcje są sprzedawane, ale żadne odnowienie nie jest pobierane ani wysyłane. Maile o zamówieniach nie zależą od tego ustawienia. Aby włączyć odnowienia, ustaw enabled na true w owned/renewal.config.ts i uruchom sklep ponownie.',
-  },
-  stopped: {
-    en: 'This host runs no background work now. Order mail, reminders and renewals need a host started with --worker, or your own schedule for ./lifecycle renewal, ./lifecycle care and ./lifecycle checkout-recovery. If this host has --worker, its worker ended and starts again: read the host output.',
-    pl: 'Ten host nie wykonuje teraz pracy w tle. Maile o zamówieniach, przypomnienia i odnowienia wymagają hosta uruchomionego z opcją --worker albo własnego harmonogramu poleceń ./lifecycle renewal, ./lifecycle care i ./lifecycle checkout-recovery. Jeśli ten host ma opcję --worker, jego proces się zakończył i startuje ponownie: sprawdź komunikaty hosta.',
-  },
-} as const;
-
 function initialTab(): AdminTabId {
   const query = new URLSearchParams(location.search);
   if (query.has('renewal') || query.has('dunning')) return 'dunning';
@@ -66,38 +55,18 @@ export function AdminShell({
   const [meta, setMeta] = useState<WorkspaceMeta | 'loading' | 'sign-in' | 'error'>('loading');
   const [tab, setTab] = useState<AdminTabId>(initialTab);
 
-  const reading = useRef<AbortController | null>(null);
-
-  /** Every read of the workspace goes through here. A new one cancels the previous one, so only the latest answer shows. */
-  const refreshMetadata = useCallback(async (background = false) => {
-    reading.current?.abort();
-    const { signal } = reading.current = new AbortController();
-    const res = await callAdminOp('operator.workspaceMetadata', { locale }, { signal });
+  const refreshMetadata = useCallback(async (signal?: AbortSignal) => {
+    const res = await callAdminOp('operator.workspaceMetadata', { locale }, { ...(signal ? { signal } : {}) });
     if (isAbortedResult(res, signal)) return;
-    const next = !res.ok ? res.code === 'operator_required' ? 'sign-in' as const : 'error' as const
-      : isOperationValue('operator.workspaceMetadata', res.value) ? res.value : 'error' as const;
-    // A read behind an open page keeps that page, and what is typed there, unless the sign-in ended or changed.
-    setMeta(shown => {
-      if (!background || typeof shown === 'string') return next;
-      if (next === 'error') return shown;
-      if (next === 'sign-in' || next.operator.principalId !== shown.operator.principalId) return 'sign-in';
-      return JSON.stringify(next) === JSON.stringify(shown) ? shown : next;
-    });
+    if (!res.ok) setMeta(res.code === 'operator_required' ? 'sign-in' : 'error');
+    else setMeta(isOperationValue('operator.workspaceMetadata', res.value) ? res.value : 'error');
   }, [locale]);
-  // The views load their data again when this function changes, so it stays the same one.
-  const onUnauthorized = useCallback(() => { reading.current?.abort(); setTab(initialTab()); setMeta('sign-in'); }, []);
-  const open = typeof meta === 'object';
 
   useEffect(() => {
-    void refreshMetadata();
-    return () => reading.current?.abort();
+    const controller = new AbortController();
+    void refreshMetadata(controller.signal);
+    return () => controller.abort();
   }, [refreshMetadata]);
-
-  useEffect(() => {
-    if (!open) return;
-    const timer = setInterval(() => void refreshMetadata(true), 60_000);
-    return () => clearInterval(timer);
-  }, [open, refreshMetadata]);
 
   if (meta === 'error') {
     const pl = (locale as string) === 'pl';
@@ -129,6 +98,7 @@ export function AdminShell({
     ...(extensions.customTabs ?? []).map(ext => ({ id: `ext:${ext.id}` as AdminTabId, label: ext.label, visible: true })),
   ];
 
+  const onUnauthorized = () => { setTab(initialTab()); setMeta('sign-in'); };
   const customExt = tab.startsWith('ext:') ? (extensions.customTabs ?? []).find(e => `ext:${e.id}` === tab) : undefined;
 
   return h('div', { 'data-testid': 'admin-workspace-shell' },
@@ -136,8 +106,6 @@ export function AdminShell({
       h('strong', null, (locale as string) === 'pl' ? 'Panel Operacyjny OMS' : 'Admin OMS & Operations Portal'),
       h('span', null, ` · ${meta.operator.email ?? meta.operator.principalId} (${meta.operator.role})`),
     ),
-    meta.backgroundWork?.map(notice => h('p', { key: notice, className: 'notice', role: 'note', 'data-testid': 'background-work-notice' },
-      backgroundWorkCopy[notice][(locale as string) === 'pl' ? 'pl' : 'en'])),
     h('nav', { className: 'section-nav', role: 'tablist', 'aria-label': 'Admin Workspace' },
       tabs.filter(t => t.visible).map(item => h('button', {
         key: item.id,
@@ -145,10 +113,7 @@ export function AdminShell({
         role: 'tab',
         'aria-selected': tab === item.id,
         'data-testid': `admin-tab-${item.id}`,
-        onClick: () => {
-          if (item.id !== tab) { clearAdminTarget(); void refreshMetadata(true); }
-          setTab(item.id);
-        },
+        onClick: () => { if (item.id !== tab) clearAdminTarget(); setTab(item.id); },
       }, item.label)),
     ),
     tab === 'exceptions' ? h(ExceptionsView, { locale, onUnauthorized, canViewReturns: meta.capabilities.returns }) : null,

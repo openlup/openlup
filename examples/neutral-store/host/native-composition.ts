@@ -84,7 +84,6 @@ import { composeSubscriptionEditors, readEditorSubscriptions } from './subscript
 import { composeCatalogueStorefront } from './catalogue-storefront.ts';
 import { refuseUnusedProviderSeams } from './store-operations.ts';
 import { resolveBundleCards } from './bundle-cards.ts';
-import type { BackgroundWork } from './background-work.ts';
 import { catalogueWatchdogPrincipalId, startCatalogueReadinessJobs } from './catalogue-readiness-jobs.ts';
 import { operatorOrderInput } from '../shared/operator-operation-schemas.ts';
 
@@ -339,8 +338,6 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   publicationPassword?: string, options?: {
     onQuoteDiagnostic?: import('./quote-composition.ts').QuoteDiagnosticSink;
     readinessJobs?: boolean;
-    /** Current state of the worker that this host supervises. */
-    backgroundWork?: () => BackgroundWork;
     savedCartPool?: pg.Pool;
     staff?: TrustedStaff;
     returnRefunds?: import('./renewal-review.ts').RecoveryReporting;
@@ -790,7 +787,6 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     return auth.ok && auth.principalId.toLowerCase() === context.actor.operatorRef?.toLowerCase();
   }, quoteAcceptanceKeyring));
   Object.assign(actions, composeAdminPortalActions({
-    ...(options?.backgroundWork ? { backgroundWork: options.backgroundWork } : {}),
     mail: { delivery, capture: privateCapture ?? createPrivateCapture() },
     ...(sandboxWrites && config.renewal.enabled ? { sandboxRetriesOnly: true, retryDunning: composeSandboxDunningRetry(pool, config) } : {}),
     ...(options?.staff ? staffBindings(options.staff) : {}),

@@ -32386,10 +32386,6 @@
       "class": "public-output"
     },
     {
-      "path": "tests/platform/neutralStoreAdminShell.test.ts",
-      "class": "public-output"
-    },
-    {
       "path": "tests/platform/neutralStoreCheckoutClassifier.test.ts",
       "class": "public-output"
     },

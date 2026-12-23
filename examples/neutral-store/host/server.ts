@@ -30,7 +30,7 @@ import { actionAdmissionDocs, createOriginPolicy, admitHost, admitRequest, previ
 import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
 import { handleAuthHttpRequest } from './auth-routes.ts';
 import type { createFixtureHost } from './fixture-mode.ts';
-import { noBackgroundWork, superviseWorker } from './background-work.ts';
+import { superviseWorker } from './background-work.ts';
 
 const paymentElementPath = '/api/payment-element.js';
 const fixturePaymentElement = '/assets/fixture-payment-element.js';
@@ -873,7 +873,7 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       if (slot?.invoiceProvider !== undefined) slotOptions.invoiceProvider = slot.invoiceProvider;
       bindings = await composeNativeBindings(connectionString, originPolicy, config,
         options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined,
-        publicationPassword, { readinessJobs: true, backgroundWork: () => worker?.read() ?? noBackgroundWork(), ...slotOptions, ...taxBindingOption });
+        publicationPassword, { readinessJobs: true, ...slotOptions, ...taxBindingOption });
     }
     if (connectionString && options.worker) {
       startWorker = publicOrigin => superviseWorker({ connectionString, configuration: config.id, publicOrigin });
@@ -896,7 +896,7 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
   server.listen(configuredPort, host, () => {
     const address = server.address();
     const port = address && typeof address !== 'string' ? address.port : configuredPort;
-    // The same origins that admit a request, so a link in the worker's mail opens this host.
+    // The jobs get the origin that this host uses itself.
     worker = startWorker?.(origins[0]?.origin ?? `http://127.0.0.1:${port}`);
     const addresses = options.publicOrigins ? origins.map(origin => origin.origin).join(', ') : `http://127.0.0.1:${port}`;
     if (mode.dataMode === 'fixture') {

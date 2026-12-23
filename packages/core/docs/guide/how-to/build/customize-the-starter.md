@@ -2031,7 +2031,7 @@ extracted application for transfer, acceptance and recovery steps.
 
 While the store runs, its background worker repeats these passes for the served
 configuration. It stands by when another worker holds the lock, and it restarts
-after a crash. Its state is in the operator panel under **Diagnostics**. Give the host
+after a crash. The output of the host shows one line when the result of a job changes, when the worker stops and when a pass does not end. Give the host
 a direct database connection or a pooler in session mode, because these jobs hold
 session locks. Use a command below for one pass at once, for another configuration, or when the host
 runs without `--worker`.
@@ -2083,8 +2083,9 @@ After that start, the background worker charges due subscriptions without a furt
 command, in the sandbox or with the connected payment provider. If you start the
 host without `--worker`, only the renewal command above does this. If the process
 ends after the provider took a charge and before the store saved the payment
-reference, that renewal waits. It is not charged again, the store gives no notice
-yet, and a person must check the payment at the provider. A purchase must
+reference, that renewal waits. It is not charged again. The output of the host and
+`./lifecycle up` say how many renewal payments are not confirmed, and a person must
+check them at the provider. A purchase must
 complete payment and reach its scheduled cycle before it is eligible.
 Use an isolated demonstration and a successful sandbox outcome to read back
 one paid renewal and its later cycle date. Running the pass again before that

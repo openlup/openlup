@@ -2407,7 +2407,6 @@
     "tests/platform/inventory/subscriptionStockContinuityCharacterization.test.ts": 13,
     "tests/platform/mailEgressCallers.test.ts": 842,
     "tests/platform/marketingValidation.test.ts": 298,
-    "tests/platform/neutralStoreAdminShell.test.ts": 88,
     "tests/platform/neutralStoreCheckoutClassifier.test.ts": 6,
     "tests/platform/neutralStoreCheckoutRetry.test.ts": 72,
     "tests/platform/neutralStoreProofFile.test.ts": 28,

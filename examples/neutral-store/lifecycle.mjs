@@ -420,9 +420,19 @@ if (command === 'refusals') {
         ({ stdout }) => [runtimeReadFailed, runtimeAuthFailed].includes(stdout?.trim()) ? stdout.trim() : undefined);
       progress('ready');
       final = installReport(configuration, packs);
-      if (!json && !config.renewal.enabled) {
-        const { sellsSubscriptions } = await import('./host/background-work.ts');
-        if (sellsSubscriptions(config)) process.stdout.write('Renewals are off, so no subscription is charged again. '
+      if (!json) {
+        const { sellsSubscriptions, unconfirmedRenewals } = await import('./host/background-work.ts');
+        const say = text => process.stdout.write(text + '\n');
+        const log = `Read the output of the host: docker compose --project-name ${project} logs application`;
+        try {
+          const { worker, unconfirmed } = JSON.parse(composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs',
+            'background-status', '--configuration', configuration]).stdout);
+          if (typeof worker !== 'boolean' || !Number.isInteger(unconfirmed)) throw new Error('starter_background_status_invalid');
+          say(worker ? `A background worker runs for the configuration ${configuration}.`
+            : `No background worker is connected for the configuration ${configuration}. ${log}`);
+          if (unconfirmed) say('In the database of this store: ' + unconfirmedRenewals(unconfirmed));
+        } catch { say(`The background worker and the renewal payments could not be checked. ${log}`); }
+        if (!config.renewal.enabled && sellsSubscriptions(config)) process.stdout.write('Renewals are off, so no subscription is charged again. '
           + "To renew subscriptions, set 'enabled: true' in owned/renewal.config.ts and run ./lifecycle up again.\n");
       }
     }
@@ -448,6 +458,13 @@ if (command === 'refusals') {
 } else if (command === 'runtime-probe') {
   try { await freshRuntimeRead(runtimeConnectionString()); }
   catch (error) { process.stdout.write((runtimeFinding(error) ?? 'starter_installation_failed') + '\n'); process.exitCode = 2; }
+} else if (command === 'background-status') {
+  // Internal container entry for `up`. A failed read says nothing here, because its error can hold private text.
+  try {
+    const { readBackgroundWork } = await import('./host/background-work.ts');
+    const configuration = lifecycleOptions(args);
+    process.stdout.write(JSON.stringify(await freshRuntimeRead(runtimeConnectionString(), db => readBackgroundWork(db, configuration))) + '\n');
+  } catch { process.exitCode = 2; }
 } else if (command === 'serve-demo') {
   // Internal container entry: private runtime state never enters the image or Compose values.
   try {
