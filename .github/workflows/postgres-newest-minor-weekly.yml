@@ -1,0 +1,42 @@
+# Weekly early warning: installs the shipped schemas on the moving postgres:16 and
+# postgres:17 tags. Pull requests run the same test on the pinned images.
+name: PostgreSQL Newest Minor Weekly
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: postgres-newest-minor-weekly
+  cancel-in-progress: false
+
+jobs:
+  install:
+    if: ${{ github.repository == 'openlup/openlup' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.21.0
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false
+      - name: Install on the newest PostgreSQL 16 and 17
+        env:
+          OPENLUP_POSTGRES_NEWEST: '1'
+        run: |
+          set -euo pipefail
+          for major in 16 17; do
+            docker pull --quiet "docker.io/library/postgres:$major"
+            docker run --rm "docker.io/library/postgres:$major" postgres --version >> "$GITHUB_STEP_SUMMARY"
+          done
+          npm run test:hosted -- tests/postgres/newestPostgresMinor.test.ts
