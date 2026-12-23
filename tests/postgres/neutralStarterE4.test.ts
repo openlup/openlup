@@ -684,7 +684,9 @@ it('gives an operator both ways out of a renewal held by an order without a parc
 
     const release = { orderRef: unsent.orderRef, note: 'The goods are gone', confirmed: true };
     expect((await action('operator.releaseRenewalHold', release, parcelCookie)).body.code).toBe('operator_required');
-    expect((await action('operator.releaseRenewalHold', release)).body).toMatchObject({ ok: true, replayed: false, value: { orderRef: unsent.orderRef, released: 1 } });
+    const releaseKey = randomUUID();
+    expect((await action('operator.releaseRenewalHold', release, operatorCookie, releaseKey)).body).toMatchObject({ ok: true, replayed: false, value: { orderRef: unsent.orderRef, released: 1 } });
+    expect((await action('operator.releaseRenewalHold', release, operatorCookie, releaseKey)).body).toMatchObject({ ok: true, replayed: true, value: { released: 1 } });
     expect((await action('operator.releaseRenewalHold', release)).body).toMatchObject({ ok: true, replayed: true, value: { released: 0 } });
     expect(await admit(unsent.id, unsent.due)).toMatchObject({ allowed: true });
     // Another way of ending the wait is not an earlier answer of an operator.
