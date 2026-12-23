@@ -1714,6 +1714,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/browser/buyer.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/browser/card-payment-element.ts",
       "class": "public-output"
     },
@@ -2471,6 +2475,10 @@
     },
     {
       "path": "examples/neutral-store/installation/install.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/installation/operator-roster.ts",
       "class": "public-output"
     },
     {
@@ -8846,6 +8854,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/lifecycle/openlup-cli/create.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/lifecycle/openlup-cli/jobs.mjs",
       "class": "public-output"
     },
@@ -12851,6 +12863,10 @@
     },
     {
       "path": "packages/platform/test/lifecycle/catalogueSchema.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/createStore.test.ts",
       "class": "public-output"
     },
     {
@@ -19187,6 +19203,14 @@
     },
     {
       "path": "server/adapters/supabase/platformJobRunLedgerSqlParity.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "server/adapters/supabase/postgrestFilter.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "server/adapters/supabase/postgrestFilter.ts",
       "class": "public-output"
     },
     {
@@ -31218,6 +31242,10 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/migrations/20261219231825_require_captured_amount.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/abandoned_cart_tier_bounds_test.sql",
       "class": "public-output"
     },
@@ -32235,6 +32263,10 @@
     },
     {
       "path": "tests/helpers/publicIntakeEmailDeliveryFixture.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/helpers/recipeShapedPaymentAdapter.ts",
       "class": "public-output"
     },
     {
@@ -33579,6 +33611,10 @@
     },
     {
       "path": "tests/postgres/neutralStorePaidMail.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStorePaymentRecipes.test.ts",
       "class": "public-output"
     },
     {

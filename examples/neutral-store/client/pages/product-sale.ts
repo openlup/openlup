@@ -6,6 +6,7 @@ import { act, actWithNewKey, createBrowserIdentifier } from '../api.ts';
 import type { PageContext } from '../context.ts';
 import { routes } from '../../shared/routes.ts';
 import { button, el, link } from '../dom.ts';
+import { stockCountForm } from '../forms.ts';
 import { orderPriceRemedy, reviewPrice } from './product-price.ts';
 import type { OperationValue } from '../../shared/operation-types.ts';
 
@@ -39,7 +40,7 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
       return steps.replaceChildren();
     }
     const remedy = code === 'operator_stock_unavailable'
-      ? t('Request a fresh stock sync for this SKU.', 'Odśwież stan magazynowy tego SKU.')
+      ? t('Record the stock of this SKU, or refresh it if the warehouse reports it.', 'Zapisz stan tego SKU albo odśwież go, jeśli podaje go magazyn.')
       : code === 'catalog_lifecycle_last_active_child' ? lastActive
       : code === 'expected_state_mismatch' || code === 'price_list_not_active'
         ? t('Ask the price owner to check the current entry and price list.', 'Poproś opiekuna cen o sprawdzenie ceny i cennika.')
@@ -48,14 +49,16 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
     steps.replaceChildren();
   }
   function next(label: string, run: () => Promise<void>, container: HTMLElement = steps) {
-    container.append(button(label, async () => {
-      if (area.disabled) return;
-      area.disabled = true;
-      status.textContent = '';
-      try { await run(); }
-      catch { stop('starter_response_invalid'); }
-      finally { area.disabled = false; }
-    }));
+    container.append(button(label, () => alone(run)));
+  }
+
+  async function alone(run: () => Promise<void>) {
+    if (area.disabled) return;
+    area.disabled = true;
+    status.textContent = '';
+    try { await run(); }
+    catch { stop('starter_response_invalid'); }
+    finally { area.disabled = false; }
   }
 
   async function successor(change: ProductChange) {
@@ -213,7 +216,8 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
     const row = stock.value.items.find(entry => entry.sku === sku);
     const available = !!row?.updatedAt && !row.stale && (row.availableQuantity ?? 0) > 0;
     steps.append(el('p', {}, t('Warehouse ', 'Magazyn '), row?.source ?? '—', ' · ', row?.availableQuantity ?? '—', ' · ',
-      row?.updatedAt ?? '—', available ? '' : t(' · Request a fresh stock sync for this SKU.', ' · Odśwież stan magazynowy tego SKU.')));
+      row?.updatedAt ?? '—', available ? '' : t(' · Record how many units you can sell.', ' · Zapisz liczbę sztuk do sprzedaży.')));
+    if (!available) steps.append(stockCountForm(context, sku, () => alone(inspect)));
     next(t('Refresh stock', 'Odśwież stan SKU') + ' · ' + sku, inspect);
     const priceTarget = await actWithNewKey(publication, { action: 'price-target' });
     if (!priceTarget.ok) return stop(priceTarget.code);
@@ -233,7 +237,7 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
     const priceList = (name?: string) => el('p', {}, t('Price list', 'Cennik'), ' · ', name ?? priceListId, ' · ', currency);
     steps.append(priceList(preview.value.priceListName));
     if (currentCount === 0 && !entry && !live) {
-      const amount = el('input', { type: 'number', required: true, min: 1, max: 2147483647, step: 1 });
+      const amount = el('input', { type: 'number', name: 'unitPriceMinor', required: true, min: 1, max: 2147483647, step: 1 });
       steps.append(el('label', {}, t('Initial gross price in minor units', 'Pierwsza cena brutto w najmniejszych jednostkach'), ' · ', currency, amount));
       next(t('Preview initial price', 'Sprawdź pierwszą cenę'), async () => {
         if (!amount.reportValidity()) return;

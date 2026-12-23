@@ -554,9 +554,8 @@ lease ends and makes no second charge:
 
 To see that the worker runs, read the output of the host. For the supplied
 container, use `docker logs` with the container's name, or
-`docker compose --project-name "$PROJECT" logs application` with the project name
-from `.context/compose-project`. The worker prints one line for a job when its
-result changes:
+`docker compose --project-name "$(cat .context/compose-project)" logs application`.
+The worker prints one line for a job when its result changes:
 
 ```text
 background work: {"job":"renewal","state":"ended","code":"disabled"}

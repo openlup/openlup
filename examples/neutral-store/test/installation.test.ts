@@ -602,6 +602,19 @@ function infrastructureCause(original: unknown) {
   };
 }
 
+test('an inventory mismatch names the changed database and the restore guide', async () => {
+  const mismatch = new Error('platform migration inventory rejected: platform migration manifest: object inventory SHA-256 mismatch');
+  await assert.rejects(installDemonstration(Object.values(configurations)[0]!, async () => { throw mismatch; }), (error: unknown) => {
+    assert.strictEqual((error as Error).cause, mismatch);
+    const report = installationReport(error) ?? '';
+    assert.equal(report.split('\n')[0], 'starter_installation_failed');
+    assert.match(report, /Observed: The database objects or permissions do not match/u);
+    assert.match(report, /Fix: If you restored this database, follow “Back up and restore the database”/u);
+    assert.doesNotMatch(report, /Check image dependencies/u);
+    return true;
+  });
+});
+
 test('rollback and close preserve the primary install failure and close-only errors are reported', async context => {
   const rules = readStarterCatalogueRules();
   if (!rules) return context.skip('This starter has kept its existing draft validator.');

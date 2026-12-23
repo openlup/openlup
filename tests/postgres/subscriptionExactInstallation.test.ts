@@ -1,4 +1,5 @@
 import installationInventory from "./current-installation-inventory.json" with { type: "json" };
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { Pool, type PoolClient } from "pg";
@@ -11,7 +12,8 @@ import { assertPreviewAcceptancePreimage, previewAcceptanceForwardPath } from ".
 import { closePostgres, runPostgresContainer, waitForPostgresTcpReady } from "../helpers/postgresContainer.js";
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 it.each(["legacy", "bootstrap", "separate", "admin-managed", "admin-operator"] as const)("installs the exact editor on %s with service-only execution and immutable prefixes", async profile => {
-  const container = await runPostgresContainer({ name: `exact-install-${profile}-${process.pid}`, password: "synthetic-conformance" });
+  const containerName = `exact-install-${profile}-${process.pid}`;
+  const container = await runPostgresContainer({ name: containerName, password: "synthetic-conformance" });
   const pools: Pool[] = [];
   const pool = (url: string, options?: string) => { const value = new Pool({ connectionString: url, options }); pools.push(value); return value; };
   try {
@@ -44,7 +46,8 @@ it.each(["legacy", "bootstrap", "separate", "admin-managed", "admin-operator"] a
         : { generation: "qualified-admin", roleMode: "installer-managed", bootstrapLogin: "postgres", migrationLogin: m, runtimeLogin: r, restoreLogin: s }
       : { generation: "qualified-v2", roleMode: "installer-managed", bootstrapLogin: "postgres", migrationLogin: separate ? m : "postgres", runtimeLogin: r, restoreLogin: s };
     const migrationUrl = login(installation.generation === "legacy" ? "postgres" : installation.migrationLogin);
-    const migrator = pool(migrationUrl, installation.generation === "qualified-v2" ? qualifiedPostgresStartupOptions(installation) : installation.generation === "qualified-admin" ? qualifiedAdminPostgresStartupOptions(installation) : undefined);
+    const startupOptions = installation.generation === "qualified-v2" ? qualifiedPostgresStartupOptions(installation) : installation.generation === "qualified-admin" ? qualifiedAdminPostgresStartupOptions(installation) : undefined;
+    const migrator = pool(migrationUrl, startupOptions);
     const previewOwner = installation.generation === "legacy" ? "postgres" : installation.migrationLogin;
     let observedPreviewPreimage = false;
     const checkPreview = async (db: PoolClient) => {
@@ -88,5 +91,29 @@ it.each(["legacy", "bootstrap", "separate", "admin-managed", "admin-operator"] a
       expect((await owner.query("SELECT has_function_privilege($1,$2,'EXECUTE') AS allowed", [role, signature])).rows)
         .toEqual([{ allowed: role === "service_role" }]);
     }
+
+    // A plain dump leaves out grants equal to PostgreSQL's default. The restored copy has the same rights and must pass.
+    await owner.query(`CREATE DATABASE restored OWNER ${previewOwner}`);
+    const inRestored = (url: string) => { const restored = new URL(url); restored.pathname = "/restored"; return restored.toString(); };
+    await pool(inRestored(migrationUrl)).query("CREATE EXTENSION pg_trgm WITH SCHEMA public");
+    execFileSync("docker", ["exec", containerName, "sh", "-ec",
+      "pg_dump -U postgres -Fc postgres > /tmp/store.dump && pg_restore -U postgres --exit-on-error -d restored /tmp/store.dump"], { stdio: "pipe" });
+    const restoredOwner = pool(inRestored(container.connectionString));
+    const restoredStatus = () => createPostgresMigrationRunner({ connectionString: inRestored(migrationUrl) },
+      { installation, poolFactory: () => pool(inRestored(migrationUrl), startupOptions) }).status();
+    expect((await restoredOwner.query("SELECT relacl FROM pg_catalog.pg_class WHERE oid='public.platform_sessions'::pg_catalog.regclass")).rows).toEqual([{ relacl: null }]);
+    expect((await restoredStatus()).pending).toEqual([]);
+    for (const [change, undo] of [
+      [`REVOKE UPDATE ON public.platform_sessions FROM ${previewOwner}`, `GRANT UPDATE ON public.platform_sessions TO ${previewOwner}`],
+      ["GRANT SELECT ON public.platform_sessions TO PUBLIC", "REVOKE SELECT ON public.platform_sessions FROM PUBLIC"],
+      ["GRANT USAGE ON SCHEMA acquisition_private TO PUBLIC", "REVOKE USAGE ON SCHEMA acquisition_private FROM PUBLIC"],
+      ["ALTER TABLE public.catalog_publication_decisions DROP CONSTRAINT catalog_publication_decisions_reason_check", undefined],
+    ] as const) {
+      await restoredOwner.query(change);
+      await expect(restoredStatus(), change).rejects.toThrow("object inventory SHA-256 mismatch");
+      if (!undo) continue;
+      await restoredOwner.query(undo);
+      expect((await restoredStatus()).pending, undo).toEqual([]);
+    }
   } finally { await closePostgres(container, pools); }
-}, 55_000);
+}, 120_000);

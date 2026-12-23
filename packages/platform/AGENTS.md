@@ -1,5 +1,9 @@
 # @openlup/platform for agents
 
+## Build a new store
+
+Do not assemble the store from the packages. Run `npx @openlup/platform create my-store`, then follow the `AGENTS.md` inside the new store. The rest of this page is for an existing application.
+
 ## Purpose and kind
 
 Kind: `rail`.

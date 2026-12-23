@@ -133,7 +133,10 @@ function objectInventory(schemas, declaredRoots) {
         'position',row_number() OVER (PARTITION BY c.oid ORDER BY a.attnum),'notNull',a.attnotnull,
         'identity',a.attidentity,'generated',a.attgenerated,'storage',a.attstorage,'compression',a.attcompression,
         'collation', CASE WHEN a.attcollation=0 THEN NULL ELSE a.attcollation::regcollation::text END,
-        'default',pg_catalog.pg_get_expr(d.adbin,d.adrelid),'statistics',a.attstattarget,'options',a.attoptions)
+        'default',pg_catalog.pg_get_expr(d.adbin,d.adrelid),'statistics',a.attstattarget,
+        -- PostgreSQL 17.12 stores a version marker of its own on every column; it differs in each database.
+        'options',(SELECT pg_catalog.array_agg(o.opt ORDER BY o.at) FROM pg_catalog.unnest(a.attoptions) WITH ORDINALITY o(opt,at)
+          WHERE o.opt !~ '^pg_attver=[0-9]+$'))
         -- pg_dump writes a composite attribute's or table column's COLLATE only where it differs from its type's collation.
         || CASE WHEN c.relkind IN ('c','r','p') THEN jsonb_build_object('typeCollation',(SELECT CASE WHEN t.typcollation<>0
           THEN t.typcollation::regcollation::text END FROM pg_catalog.pg_type t WHERE t.oid=a.atttypid)) ELSE '{}'::jsonb END
