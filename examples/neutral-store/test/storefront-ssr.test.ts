@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { env } from 'node:process';
@@ -67,16 +67,21 @@ test('inspectClientBuild permits application/json and application/ld+json inline
 
 /** An owned file can import files that the store added, such as an installed recipe. The scaffold needs a store without a client. */
 const copyOwned = (store: string, target: string) => cp(join(store, 'owned'), join(target, 'owned'),
-  { recursive: true, filter: path => path !== join(store, 'owned/client') });
+  { recursive: true, dereference: true, filter: path => path !== join(store, 'owned/client') });
 
-test('the rendering copy keeps files that the store added and leaves its own client out', async () => {
+test('the rendering copy keeps files that the store added, follows links and leaves its own client out', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'starter-ssr-copy-'));
   try {
     for (const file of ['owned/adapters/shipping/added/index.ts', 'owned/client/index.html']) {
       await mkdir(dirname(join(dir, 'store', file)), { recursive: true });
       await writeFile(join(dir, 'store', file), '');
     }
+    // An owned file can be a link, and the copy already holds the file that the link names.
+    await symlink('adapters/shipping/added/index.ts', join(dir, 'store/owned/linked.ts'));
+    await mkdir(join(dir, 'copy/owned'), { recursive: true });
+    await writeFile(join(dir, 'copy/owned/linked.ts'), 'old');
     await copyOwned(join(dir, 'store'), join(dir, 'copy'));
+    assert.equal(await readFile(join(dir, 'copy/owned/linked.ts'), 'utf8'), '');
     assert.ok(existsSync(join(dir, 'copy/owned/adapters/shipping/added/index.ts')));
     assert.ok(!existsSync(join(dir, 'copy/owned/client')));
   } finally { await rm(dir, { recursive: true, force: true }); }
