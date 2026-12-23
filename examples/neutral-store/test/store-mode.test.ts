@@ -175,6 +175,7 @@ const production = () => [...['host', 'shared', 'installation', 'client', 'templ
 
 /** Each file that opens the store database, with the entry that checks the marker for it. */
 const databaseOpeners: Record<string, string> = {
+  'host/background-work.ts': 'gives the address of the host to the worker after the check of the host',
   'host/catalogue-readiness-jobs.ts': 'started by the host after its check',
   'host/demonstration-marker.ts': 'the check itself',
   'host/e-composition.ts': 'composed by the host after its check',
@@ -183,6 +184,7 @@ const databaseOpeners: Record<string, string> = {
   'host/operator-composition.ts': 'composed by the host after its check',
   'host/scheduled-renewal.ts': 'checks first',
   'host/server.ts': 'checks before it composes the bindings',
+  'host/worker.ts': 'started by the host after its check, and each job checks again before its work',
   'installation/install.ts': 'the installer checks or writes the marker',
   'lifecycle.mjs': 'commands check first; mark-disposable and the proof recipe write the marker',
 };

@@ -23,8 +23,16 @@ the operator or a customer requested. `./lifecycle down` stops the project while
 The runtime credential file must stay in owner-only configuration. The starter
 validates it at start. The project in `.context/compose-project` is assigned
 to this directory until `./lifecycle down` stops it and clears the record.
-See “Run a bounded background pass” in the installed starter guide for the
-project-qualified maintenance commands. Sign-in and order mail default to private capture.
+Order mail, subscription notices and checkout recovery run by themselves while
+the store runs. See the [background worker](docs/ownership.md#background-worker).
+Sign-in and order mail default to private capture.
+
+**Before you sell subscriptions, decide on renewals.** They are off, because a
+renewal charges a customer who is not present. While they are off, no
+subscription is charged again, and `./lifecycle up` says so.
+To switch them on, set `enabled: true` in the file that it names and run
+`./lifecycle up` again. The supplied demonstration charges only its payment simulator.
+
 See [email delivery and preview](docs/ownership.md#email-delivery-and-preview)
 for provider test settings, replay rules and the producer inventory.
 

@@ -510,6 +510,102 @@ stock, fingerprint and replay fences. No arrival attestation caller exists.
 Fresh sandbox attempt dispatch can issue continuation; the embedded-browser
 buyer control uses that exact cookie. Checkout creation never issues it.
 
+## Background worker
+
+The host starts one background worker when it has a database connection and the
+`--worker` option. `./lifecycle up`, `npm start` and the production image pass
+that option. The worker needs no other command or scheduler.
+
+| Job | When it runs | What it does |
+| --- | --- | --- |
+| `renewal` | Every `renewal.cadenceSeconds`, 90 seconds by default | Writes order mail, posts pending tax sales and renews due subscriptions. |
+| `care` | Every five minutes | Resumes paused subscriptions, sends subscription notices and checks staffed exceptions. |
+| `checkout-recovery` | Every five minutes | Sends checkout reminders and closes expired checkouts. |
+
+A renewal charges a customer who is not present, so renewals are off until you
+set `enabled: true` in `owned/renewal.config.ts`, or in `owned/store.config.ts` in
+the skeleton layout. Until then `./lifecycle up` says that no subscription is
+charged again.
+Order mail and tax posting do not wait for this setting. After you set it, the
+next start of the store charges due subscriptions without a further command.
+
+Each job repeats by itself, so a slow job delays no other job. The time counts
+from start to start. A job that takes longer than its interval starts again when
+it ends, and missed starts are not made up.
+
+You can start more than one host for the same store. One worker holds a lock in
+the database and works. The others stand by and take over when it stops. Each
+worker occupies one connection for that lock. If the worker crashes, the host starts it again,
+after one second at first and at most one minute later.
+
+Give the host a direct database connection, or a pooler in session mode. The worker
+and its jobs hold session locks, and a pooler in transaction mode breaks them.
+
+A crash can interrupt a renewal. The worker continues it when the leases of the
+interrupted run end, and makes no second charge. That takes about five minutes
+with the supplied settings, and longer with a larger `renewal.leaseSeconds`:
+
+- If the store saved the provider's reference for the payment, the worker reads
+  the result at the provider. It finishes the renewal when the provider has a
+  result, and asks again later when it has none.
+- If the reference was not saved, the worker cannot know whether the provider took
+  the payment. The renewal waits, and the store
+  does not charge it again. The worker's lines do not name such a renewal, so
+  a person must look for it and check it at the payment provider. A renewal pass by
+  hand lists it with the reason `prepared_attempt_ack_missing`, or as `lease_active`
+  while a run still holds it. For the supplied container, run
+  `docker compose --project-name "$(cat .context/compose-project)" exec -T application ./lifecycle renewal --configuration "$CONFIGURATION"`
+  from the application directory, with the ID of your configuration.
+
+To see that the worker runs, read the output of the host. For the supplied
+container, use `docker logs` with the container's name, or
+`docker compose --project-name "$(cat .context/compose-project)" logs application`.
+The worker prints one line for a job when its result changes, and again after a
+message that a pass still runs:
+
+```text
+background work: {"job":"renewal","state":"ended","code":"disabled"}
+background work: {"job":"care","state":"ended"}
+background work: {"job":"checkout-recovery","state":"failed","code":"starter_worker_job_failed"}
+```
+
+- `ended` says only that the pass ended. It does not mean that all mail was sent or
+  every renewal was paid. The code is the command's own reason for doing less, for
+  example `disabled`, `busy`, `lease_active` or `inactive_driver`.
+- `failed` means that the pass stopped on an error or that the command reported a
+  failure as a whole. The code is a diagnostic code of
+  the starter, or `starter_worker_job_failed` for every other error.
+
+A worker that stands by prints no job line. A worker that cannot go on prints one
+line without a job, with a code, and starts again. Two messages are in plain words:
+
+- `stopped (exit code 1). It starts again in 1 seconds.` The worker ended. The host
+  prints this line, also when the system killed the worker.
+- `the job care still runs since …` One pass runs longer than 15 minutes, or longer
+  than two of its intervals if that is more. Nothing stops it. If it does not end,
+  start the store again.
+
+`./lifecycle up` says after a start whether a worker runs for the configuration.
+With `--json` it does not.
+
+None of these lines holds the text of an error, an order or a customer. Some
+jobs also write diagnostics of their own to the output, and those can name an order.
+For example, a failed renewal pass can list the tax sales that are not posted. For the
+full result or error of one pass, run its command by hand.
+
+The care command leaves a private summary of each pass in
+`.context/captured-messages`. The worker leaves none.
+The worker uses the mail settings of its host. With `OPENLUP_EMAIL_MODE=test` there, it
+sends mail to the approved test address without a further command. A wrong mail setting
+does not make a run `failed`. The care command by hand names it as `emailIssue`.
+The worker gives its jobs the origin that the host uses: the configured
+`publicOrigin`, or else the loopback address and port of the host. A checkout
+reminder keeps the origin that its checkout recorded.
+
+To use your own scheduler, start the host without `--worker` and run
+`./lifecycle renewal`, `./lifecycle care` and `./lifecycle checkout-recovery`.
+The worker does not run `mail-reconcile`.
+
 ## Email delivery and preview
 
 Run `node --test owned/email-transport.test.ts` from the application directory
@@ -622,8 +718,8 @@ Before the first test message, complete these steps in your provider account:
    Supply it as `OPENLUP_EMAIL_API_KEY` from your secret store.
 4. Set `OPENLUP_EMAIL_TEST_RECIPIENT` to a mailbox that you can open.
 
-Give the web host and the scheduled `renewal`, `care` and `checkout-recovery`
-commands the same settings. The supplied `compose.yaml` does not pass them to
+Give the web host and any scheduled `renewal`, `care` and `checkout-recovery`
+command the same settings. The [background worker](#background-worker) uses those of its host. The supplied `compose.yaml` does not pass them to
 its web container, so mail from that container stays captured. The ready sender is experimental and supports test
 mode only. Its proof uses a local stand-in. It has not been qualified against a real
 provider account, and an accepted message is no proof of inbox delivery.
@@ -720,7 +816,7 @@ Map status to `sent`, `delayed`, `delivered`, `bounced`, `complained`,
 HTTP status on a failed lookup, for example `{ ok: false, httpStatus: 404 }`.
 
 Schedule `./lifecycle mail-reconcile` in test mode with the same runtime
-arguments. No scheduler starts by itself. A pass claims one lease,
+arguments. The [background worker](#background-worker) does not run it. A pass claims one lease,
 registers up to 20 accepted receipts and polls up to 20 pending IDs.
 Each read has 1.5 seconds within the 30-second read budget. A missing
 reader refuses with `email_observation_binding_required`.

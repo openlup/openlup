@@ -474,8 +474,9 @@ reference, or its reply is lost, the
 webhook returns 503, so the payment provider delivers the event again. The
 subscription has started in both cases. Each run of
 `./lifecycle renewal --configuration "$CONFIGURATION"` posts every paid,
-reportable sale that is still unposted, even with renewals turned off. Schedule
-that command with the runtime connection for the configuration that charges tax.
+reportable sale that is still unposted, even with renewals turned off. The
+[background worker](ownership.md#background-worker) does this for the configuration
+that the host serves. For another configuration, schedule the command with the runtime connection.
 Without the option it runs the default configuration. Its `taxPosting`
 result gives the number `posted` and lists `unposted` orders with a fixed reason.
 `unreversed` lists fully refunded ordinary orders without a tax reversal. If the command itself

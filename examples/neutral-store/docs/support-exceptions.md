@@ -21,10 +21,10 @@ Ask the database owner to configure a duty lead and a different supervisor
 under **Provision operator rosters** in
 `node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md`.
 Verify both active administrators in [Diagnostics](customization.md#check-operator-access-and-stock).
-Have the scheduler run `./lifecycle care --configuration "$CONFIGURATION"`
-for that store as described under **Run a bounded background pass** in the
-same guide. Refresh the case after the pass. If ownership is still unknown,
-check the selected configuration and scheduler result before assigning.
+The [background worker](ownership.md#background-worker) runs the care job every
+five minutes. Refresh the case after the next run. If ownership is still unknown,
+read the last line for `care` in the output of the host before assigning. It must say
+`ended`, not `failed`.
 
 1. Check the responsible operator and UTC deadline. The lead is responsible
    until an active administrator selects **Claim**.
