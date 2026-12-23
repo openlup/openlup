@@ -679,6 +679,7 @@ export function mapManagedPathToSkeleton(path) {
 function skeletonProviderSeams({ host, called, refused }) {
   const file = path => `owned/${ownedShimTargets[path.slice('owned/'.length)]}`;
   const project = seam => ({ ...seam, file: file(seam.file), starterFile: seam.file,
+    ...(seam.host ? { host: mapManagedPathToSkeleton(seam.host) } : {}),
     ...(seam.instead ? { instead: { ...seam.instead, file: file(seam.instead.file) } } : {}) });
   return { host: mapManagedPathToSkeleton(host), called: called.map(project), refused: refused.map(project) };
 }

@@ -409,12 +409,13 @@
   "providerSeams": {
     "host": "host/native-composition.ts",
     "called": [
-      { "symbol": "createOwnedPaymentRail", "file": "owned/payment-rail.ts" },
-      { "symbol": "createQuoteShipping", "file": "owned/quote-shipping.ts" },
-      { "symbol": "createOwnedTaxQuoteAdapter", "file": "owned/tax-adapter.ts" },
+      { "symbol": "createOwnedPaymentRail", "file": "owned/payment-rail.ts", "host": "host/native-composition.ts" },
+      { "symbol": "createQuoteShipping", "file": "owned/quote-shipping.ts", "host": "host/quote-composition.ts" },
+      { "symbol": "createOwnedTaxQuoteAdapter", "file": "owned/tax-adapter.ts", "host": "host/native-composition.ts" },
       {
         "symbol": "createOwnedTestEmailTransport",
         "file": "owned/email-transport.ts",
+        "host": "host/native-composition.ts",
         "limit": "It sends only in test mode and only to the one approved test recipient."
       }
     ],

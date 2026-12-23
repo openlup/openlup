@@ -349,7 +349,7 @@ test('the providerSeams record names what this host calls and refuses', async ()
   const root = new URL('../', import.meta.url);
   const read = (path: string) => readFile(new URL(path, root), 'utf8');
   const { providerSeams: { host, called, refused } } = JSON.parse(await read('ownership.json')) as { providerSeams: {
-    host: string; called: { symbol: string; file: string }[];
+    host: string; called: { symbol: string; file: string; host: string }[];
     refused: { symbol: string; file: string; binding: string; code: keyof typeof unusedSeamGuidance; instead?: { symbol: string; file: string } }[];
   } };
   assert.deepEqual(refused.map(seam => seam.code).sort(), Object.values(unusedSeamCodes).sort());
@@ -361,10 +361,13 @@ test('the providerSeams record names what this host calls and refuses', async ()
     assert.match(await read(file), new RegExp(`export function ${symbol}\\b`, 'u'));
     if (instead) assert.ok(called.some(seam => seam.symbol === instead.symbol && seam.file === instead.file), instead.symbol);
   }
-  const hostSource = (await Promise.all((await readdir(new URL('host/', root))).map(name => read(`host/${name}`)))).join('\n');
-  for (const { symbol, file } of called) {
+  for (const { symbol, file, host: caller } of called) {
     assert.match(await read(file), new RegExp(`export function ${symbol}\\b`, 'u'));
-    assert.match(hostSource, new RegExp(`\\b${symbol}\\b`, 'u'), `${symbol} is not used by the host`);
+    // A call, or a read from the loaded module that passes the factory on. Imports, types and help text do not count.
+    const code = (await read(caller)).replace(/^\s*(?:\/\/|\/?\*).*$/gmu, '').replace(/'[^'\n]*'/gu, '')
+      .replace(/typeof [\w.]+|import\(\)\.\w+/gu, '');
+    assert.match(code,
+      new RegExp(`(?:[.(=]\\s*|return )${symbol}(?:(?:\\?\\.)?(?:<\\w+>)?\\(|\\s*[:,;])`, 'u'), `${symbol} is not called by ${caller}`);
   }
   // A new provider factory has to be recorded as called or refused.
   const recorded = [...called, ...refused].map(seam => `${seam.file}#${seam.symbol}`).sort();

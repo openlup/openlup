@@ -226,10 +226,10 @@ test('extract.mjs --skeleton creates a thin skeleton with 8 owned files, _manage
   const hostServerHead = (await readFile(join(target, '_managed/host/server.ts'), 'utf8')).split('\n')[0] ?? '';
   assert.match(hostServerHead, /^\/\/ Managed by OpenLup\./u);
   const skeletonOwnership = JSON.parse(await readFile(join(target, 'ownership.json'), 'utf8')) as { managed: string[];
-    providerSeams: { host: string } & Record<'called' | 'refused', { symbol: string; file: string }[]> };
+    providerSeams: { host: string } & Record<'called' | 'refused', { symbol: string; file: string; host?: string }[]> };
   // The recipe commands read this record, so each seam names the skeleton file that exports it.
   const { host, called, refused } = skeletonOwnership.providerSeams;
-  assert.equal(existsSync(join(target, host)), true);
+  for (const path of [host, ...called.map(seam => seam.host ?? '')]) assert.equal(existsSync(join(target, path)) && path !== '', true, path);
   for (const seam of [...called, ...refused]) {
     assert.match(await readFile(join(target, seam.file), 'utf8'), new RegExp(`export function ${seam.symbol}\\b`, 'u'));
   }

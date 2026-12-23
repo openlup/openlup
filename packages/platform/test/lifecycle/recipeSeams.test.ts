@@ -242,6 +242,89 @@ export const providerBindings = { fulfillmentAdapters: [] };
       ["fulfillment/warehouse", "not-called"], ["support/mounted", "unknown"]]);
   });
 
+  // The refused factory stays untouched, and a name of its own must not match the recipe elsewhere in the file.
+  const sender = `{ providerKind: 'mail', sendTest: ${FACTORY}() }`;
+  it.each([
+    ["the sender default", "communications/mail", "sender: TestEmailSender | null = null", `sender: TestEmailSender | null = ${sender}`, ""],
+    ["the test factory body", "communications/mail", "  if (!sender) return null;\n", `  const captured = ${sender};\n  if (!sender) return captured;\n`, ""],
+    ["a top-level sender", "communications/mail", "sender: TestEmailSender | null = null", "sender: TestEmailSender | null = captured", `const captured = ${sender};\n`],
+    ["a helper below the factory", "fulfillment/warehouse", "// Keep a versioned", `export function ship() {\n  const adapters = [${FACTORY}()];\n  return adapters;\n}\n// Keep a versioned`, ""],
+    ["a top-level name that the factory declares too", "fulfillment/warehouse", "// Keep a versioned", `export const ship = () => adapters;\n// Keep a versioned`, `const adapters = [${FACTORY}()];\n`],
+    ["a top-level name of a factory parameter", "fulfillment/warehouse", "// Keep a versioned", `export const ship = () => options;\n// Keep a versioned`, `const options = ${FACTORY}();\n`],
+  ] as const)("doctor does not fail for %s", async (_name, id, from, to, top) => {
+    const root = await store();
+    await install(root, id);
+    await edit(root, recipes[id][0], (text) => load(id) + top + text.replace(from, () => to));
+    const { exitCode, report } = await doctor(root);
+    expect(codes(report.findings)).toEqual([]);
+    expect(exitCode).toBe(0);
+    expect(codes(report.warnings)).toEqual(["OPENLUP_W_RECIPE_SEAM_UNVERIFIED"]);
+  });
+
+  it.each([
+    ["a local constant", "options.adapters ?? []", `[${FACTORY}()]`],
+    ["a top-level constant", "options.adapters ?? []", "options.adapters ?? carriers"],
+    ["a conditional", "options.adapters ?? []", "options.adapters ? carriers : []"],
+    ["a parameter default", "OwnedFulfillmentOptions = {}", "OwnedFulfillmentOptions = { adapters: carriers }"],
+  ])("doctor still fails for the recipe in the refused factory through %s", async (_name, from, to) => {
+    const root = await store();
+    await install(root, "fulfillment/warehouse");
+    await edit(root, "owned/fulfillment-adapter.ts", (text) =>
+      `${load("fulfillment/warehouse")}const carriers = [${FACTORY}()];\n${text.replace(from, to)}`);
+    const { exitCode, report } = await doctor(root);
+    expect(exitCode).toBe(1);
+    expect(codes(report.findings)).toEqual(["OPENLUP_E_RECIPE_SEAM_NOT_CALLED"]);
+  });
+
+  it("doctor counts a re-export from the refused file as own use", async () => {
+    const root = await store();
+    await install(root, "fulfillment/warehouse");
+    await edit(root, "owned/fulfillment-adapter.ts", (text) => text + load("fulfillment/warehouse").replace("import", "export"));
+    await edit(root, "owned/host-mount.ts", (text) =>
+      `import { ${FACTORY} } from './fulfillment-adapter.ts';\nexport const ship = () => ${FACTORY}();\n${text}`);
+    const { exitCode, report } = await doctor(root);
+    expect(exitCode).toBe(0);
+    expect(codes(report.warnings)).toEqual(["OPENLUP_W_RECIPE_SEAM_UNVERIFIED"]);
+  });
+
+  it.each([
+    ["payments/works", "host/native-composition.ts", "createOwnedPaymentRail"],
+    ["shipping/works", "host/quote-composition.ts", "createQuoteShipping"],
+    ["tax/misnamed", "host/native-composition.ts", "createOwnedTaxQuoteAdapter"],
+    ["communications/test-mail", "host/native-composition.ts", "createOwnedTestEmailTransport"],
+  ] as const)("cannot know for %s when the host lost its call", async (id, host, symbol) => {
+    const root = await store();
+    const expectUnknown = async () => {
+      const { exitCode, report } = await plan(root, id);
+      expect([exitCode, report.state, report.warnings]).toEqual([0, "complete", []]);
+      expect(report.starterSeams[0]!.seamSupport).toMatchObject({ status: "unknown", message: expect.stringContaining(host) });
+    };
+    // Imports, type members, help text and a bare test for the factory stay behind.
+    await edit(root, host, (text) => `${text.replace(new RegExp(`\\b${symbol}(?=<Request>\\(|\\(|\\?\\.\\(| : )`, "gu"), "other")}
+type Kept = { ${symbol}(input: string): void; also: typeof kept.${symbol} };
+const help = 'Call ${symbol}() here'; // ${symbol}()
+if (kept.${symbol}) other();\n`);
+    await expectUnknown();
+    await fs.rm(join(root, host));
+    await expectUnknown();
+  });
+
+  it("skips files and folders that it cannot read", async () => {
+    const root = await store();
+    await put(root, "data/private/run.ts", "");
+    await put(root, "worker/fulfillment-adapter.ts", "");
+    await fs.chmod(join(root, "data/private"), 0);
+    await fs.chmod(join(root, "worker/fulfillment-adapter.ts"), 0);
+    try {
+      const planned = await plan(root, "fulfillment/warehouse");
+      expect([planned.exitCode, codes(planned.report.warnings)]).toEqual([0, ["OPENLUP_W_RECIPE_SEAM_NOT_CALLED"]]);
+      expect(codes((await install(root, "fulfillment/warehouse")).warnings)).toEqual(["OPENLUP_W_RECIPE_SEAM_NOT_CALLED"]);
+      expect((await doctor(root)).exitCode).toBe(1);
+    } finally {
+      await fs.chmod(join(root, "data/private"), 0o700);
+    }
+  });
+
   it("doctor counts a worker outside owned/, but not for a recipe at the refused factory", async () => {
     const root = await store();
     await install(root, "fulfillment/warehouse");

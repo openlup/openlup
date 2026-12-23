@@ -24,6 +24,16 @@ const STATEMENT_STARTS = new Set(["import", "export", "const", "let", "var", "fu
 const withoutExt = (path) => path.replace(SOURCE_CODE_EXT, "");
 const isText = (value) => typeof value === "string" && value.length > 0;
 const isPunct = (token, ...values) => token?.kind === "punct" && values.includes(token.value);
+const isIdent = (token, ...values) => token?.kind === "ident" && (values.length === 0 || values.includes(token.value));
+const depthStep = (token) => (isPunct(token, "{", "(", "[", "${") ? 1 : isPunct(token, "}", ")", "]") ? -1 : 0);
+/** An entry that cannot be read, or that vanished during the scan, counts as absent. */
+const orNull = (read) => read.catch(() => null);
+
+async function readTokens(path) {
+  if (!(await orNull(fs.lstat(path)))?.isFile()) return null;
+  const source = await orNull(fs.readFile(path, "utf8"));
+  return source === null ? null : lexSourceForStaticScan(source).tokens;
+}
 
 function validRecord(value) {
   return (
@@ -31,7 +41,7 @@ function validRecord(value) {
     typeof value === "object" &&
     isText(value.host) &&
     Array.isArray(value.called) &&
-    value.called.every((seam) => isText(seam?.symbol) && isText(seam.file)) &&
+    value.called.every((seam) => isText(seam?.symbol) && isText(seam.file) && isText(seam.host)) &&
     Array.isArray(value.refused) &&
     value.refused.every((seam) => isText(seam?.symbol) && isText(seam.file) && isText(seam.binding) && isText(seam.code))
   );
@@ -69,70 +79,101 @@ export async function readStoreSeams(startDir, cwd) {
   return { record: null, reason: `No starter ownership.json was found from ${start}, so this may be a custom host.` };
 }
 
-/** End index of the top-level statement that starts at or contains `from`. */
-function statementEnd(tokens, from) {
+/** First index from `from` that `stops` accepts outside nested brackets, or the end of the enclosing block. */
+function endIndex(tokens, from, stops = () => false) {
   let depth = 0;
   for (let i = from; i < tokens.length; i += 1) {
-    const token = tokens[i];
-    if (i > from && depth === 0 && token.lineBreakBefore && token.kind === "ident" && STATEMENT_STARTS.has(token.value)) return i;
-    if (isPunct(token, "{", "(", "[", "${")) depth += 1;
-    if (isPunct(token, "}", ")", "]")) depth -= 1;
+    if (depth === 0 && stops(tokens[i], tokens[i - 1])) return i;
+    depth += depthStep(tokens[i]);
+    if (depth < 0) return i;
   }
   return tokens.length;
 }
 
-function declaration(tokens, name) {
-  const start = tokens.findIndex(
-    (token, i) => token.kind === "ident" && token.value === name && tokens[i - 1]?.kind === "ident" &&
-      ["function", "const", "let", "var"].includes(tokens[i - 1].value),
-  );
-  return start === -1 ? null : [start, statementEnd(tokens, start)];
+/** End index of the statement whose first name or keyword is just before `from`. */
+const statementEnd = (tokens, from) =>
+  endIndex(tokens, from, (token, previous) => {
+    if (isPunct(token, ";")) return true;
+    const afterBlock = isPunct(previous, "}") && token.kind !== "punct";
+    return token.lineBreakBefore && (afterBlock || (isIdent(token) && STATEMENT_STARTS.has(token.value)));
+  });
+
+/** Top-level functions and variables by name, each with the token range that starts at its name. */
+function topLevelDeclarations(tokens) {
+  const found = new Map();
+  let depth = 0;
+  for (let i = 0; i < tokens.length - 1; i += 1) {
+    if (depth === 0 && isIdent(tokens[i], "function", "const", "let", "var") && isIdent(tokens[i + 1])) {
+      found.set(tokens[i + 1].value, [i + 1, statementEnd(tokens, i + 2)]);
+    }
+    depth += depthStep(tokens[i]);
+  }
+  return found;
+}
+
+/** Names that a token range declares itself: variables, destructured names and parameters. */
+function localNames(tokens, [from, to]) {
+  const names = new Set();
+  for (let i = from; i < to; i += 1) {
+    if (isIdent(tokens[i]) && isPunct(tokens[i + 1], "=>")) names.add(tokens[i].value);
+    const parameters =
+      isPunct(tokens[i], "(") && (isIdent(tokens[i - 2], "function") || isPunct(tokens[endIndex(tokens, i + 1) + 1], "=>"));
+    if (!parameters && !isIdent(tokens[i], "const", "let", "var")) continue;
+    const isPattern = isPunct(tokens[i + 1], "{", "[");
+    const end = parameters ? endIndex(tokens, i + 1) : isPattern ? endIndex(tokens, i + 2) : i + 2;
+    // Skip default values and type annotations: they can use the recipe, but declare nothing.
+    let depth = 0;
+    let skipFrom = null;
+    for (let j = i + 1; j < end; j += 1) {
+      depth += depthStep(tokens[j]);
+      if (skipFrom !== null && (depth < skipFrom || (depth === skipFrom && isPunct(tokens[j], ",")))) skipFrom = null;
+      if (skipFrom !== null) continue;
+      if (isPunct(tokens[j], "=") || (depth === 0 && isPunct(tokens[j], ":"))) skipFrom = depth;
+      else if (isIdent(tokens[j]) && (depth === 0 || !isPunct(tokens[j + 1], ":"))) names.add(tokens[j].value);
+    }
+  }
+  return names;
 }
 
 /** The value of `key: value` or shorthand `key` inside a token range. */
 function propertyRange(tokens, [from, to], key) {
   for (let i = from; i < to; i += 1) {
-    if (tokens[i].kind !== "ident" || tokens[i].value !== key || !isPunct(tokens[i - 1], "{", ",")) continue;
+    if (!isIdent(tokens[i], key) || !isPunct(tokens[i - 1], "{", ",")) continue;
     if (isPunct(tokens[i + 1], ",", "}")) return [i, i + 1];
-    if (!isPunct(tokens[i + 1], ":")) continue;
-    let depth = 0;
-    let end = i + 2;
-    for (; end < to; end += 1) {
-      if (depth === 0 && isPunct(tokens[end], ",", "}")) break;
-      if (isPunct(tokens[end], "{", "(", "[", "${")) depth += 1;
-      if (isPunct(tokens[end], "}", ")", "]")) depth -= 1;
-    }
-    return [i + 2, end];
+    if (isPunct(tokens[i + 1], ":")) return [i + 2, endIndex(tokens, i + 2, (token) => isPunct(token, ","))];
   }
   return null;
 }
 
-/** Local names that hold the recipe in one file, and a test for their use in a token range. */
-function recipeUse(tokens, isRecipeSpecifier) {
+/**
+ * A test for use of the recipe in a token range of one file. Names imported from the recipe and
+ * top-level variables built from it carry the recipe, unless the range declares the name itself.
+ */
+function recipeUse(tokens, declarations, isRecipeSpecifier) {
   const names = new Set();
   const imports = [];
   for (let i = 0; i < tokens.length; i += 1) {
     if (tokens[i].kind !== "string" || tokens[i - 1]?.value !== "from" || !isRecipeSpecifier(tokens[i].value)) continue;
     let start = i - 1;
-    while (start > 0 && !(tokens[start].kind === "ident" && ["import", "export"].includes(tokens[start].value))) start -= 1;
-    imports.push([start, i]);
+    while (start > 0 && !isIdent(tokens[start], "import", "export")) start -= 1;
+    // A re-export hands the recipe to other code, so its specifier counts as use.
     if (tokens[start].value !== "import") continue;
+    imports.push([start, i]);
     for (const token of tokens.slice(start + 1, i - 1)) {
-      if (token.kind === "ident" && token.value !== "type" && token.value !== "as") names.add(token.value);
+      if (isIdent(token) && token.value !== "type" && token.value !== "as") names.add(token.value);
     }
   }
-  const usedIn = (range) =>
-    range !== null &&
+  const usedIn = (range, hidden = localNames(tokens, range)) =>
     tokens.slice(range[0], range[1]).some((token, offset) => {
       const i = range[0] + offset;
       if (imports.some(([start, end]) => i >= start && i <= end)) return false;
       if (token.kind === "string") return isRecipeSpecifier(token.value);
-      return token.kind === "ident" && names.has(token.value) && !isPunct(tokens[i - 1], ".", "?.") && !isPunct(tokens[i + 1], ":");
+      const isKey = isPunct(tokens[i + 1], ":") && !isPunct(tokens[i - 1], "?");
+      return isIdent(token) && names.has(token.value) && !hidden.has(token.value) && !isPunct(tokens[i - 1], ".", "?.") && !isKey;
     });
   // A constant built from the recipe carries it: `const adapter = createRecipeAdapter(...)`.
-  for (let i = 0; i < tokens.length - 1; i += 1) {
-    if (tokens[i].kind !== "ident" || !["const", "let"].includes(tokens[i].value) || tokens[i + 1].kind !== "ident") continue;
-    if (tokens[i + 1].value !== MOUNT_EXPORT && usedIn([i + 2, statementEnd(tokens, i + 2)])) names.add(tokens[i + 1].value);
+  for (const [name, [start, end]] of declarations) {
+    if (!isIdent(tokens[start - 1], "function") && usedIn([start + 1, end])) names.add(name);
   }
   return usedIn;
 }
@@ -140,7 +181,7 @@ function recipeUse(tokens, isRecipeSpecifier) {
 /** The first source file outside owned/ that imports `target`. Managed files count only when asked. */
 async function importedOutsideOwned(store, target, includeManaged, dir = store.root) {
   const wanted = withoutExt(target);
-  for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+  for (const entry of (await orNull(fs.readdir(dir, { withFileTypes: true }))) ?? []) {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) {
       if (entry.name.startsWith(".") || SKIPPED_DIRS.has(entry.name) || path === join(store.root, "owned") || path === target) continue;
@@ -151,8 +192,8 @@ async function importedOutsideOwned(store, target, includeManaged, dir = store.r
     const shown = relative(store.root, path).replaceAll("\\", "/");
     if (!entry.isFile() || !SOURCE_CODE_EXT.test(entry.name) || TEST_FILE.test(shown)) continue;
     if (!includeManaged && store.managed.has(shown)) continue;
-    const source = await fs.readFile(path, "utf8");
-    if (!source.includes(basename(wanted))) continue;
+    const source = await orNull(fs.readFile(path, "utf8"));
+    if (!source?.includes(basename(wanted))) continue;
     const { tokens } = lexSourceForStaticScan(source);
     const hit = tokens.some((token) => {
       if (token.kind !== "string" || !/^\.\.?\//u.test(token.value)) return false;
@@ -163,14 +204,28 @@ async function importedOutsideOwned(store, target, includeManaged, dir = store.r
   return null;
 }
 
-async function hostStillRefuses(store, seam) {
-  const path = join(store.root, store.record.host);
-  if (!(await statOrNull(path))?.isFile()) return false;
-  const { tokens } = lexSourceForStaticScan(await fs.readFile(path, "utf8"));
+function hostStillRefuses(tokens, seam) {
   const call = tokens.findIndex((token, i) => token.value === "refuseUnusedProviderSeams" && isPunct(tokens[i + 1], "("));
-  if (call === -1) return false;
-  const end = statementEnd(tokens, call);
-  return tokens.slice(call, end).some((token) => token.kind === "ident" && token.value === seam.binding);
+  return call !== -1 && tokens.slice(call, statementEnd(tokens, call + 1)).some((token) => isIdent(token, seam.binding));
+}
+
+/**
+ * True when the host calls the factory, or reads it from the loaded module to pass it on.
+ * An import, a type, a string or a bare `if (module.factory)` test is not a call.
+ */
+function hostStillCalls(tokens, name) {
+  return tokens.some((token, i) => {
+    if (!isIdent(token, name)) return false;
+    let start = i;
+    while (isPunct(tokens[start - 1], ".", "?.")) start -= 2;
+    const before = tokens[start - 1];
+    const isMember = start !== i;
+    if (isIdent(before, "typeof") || (isMember && isIdent(tokens[start - 3], "import"))) return false;
+    // `name(` after these tokens is a declaration: a function, or a method in a type.
+    if (!isMember && (isPunct(before, "{", "}", ";") || (isIdent(before) && !isIdent(before, "return", "await")))) return false;
+    const next = tokens[i + 1];
+    return isPunct(next, "(", "<", "?.") || (isMember && isPunct(next, ":", ",", ";"));
+  });
 }
 
 function findSeam(record, wiring) {
@@ -202,6 +257,11 @@ export async function resolveSeamSupport(store, wiring, recipeId) {
 
   const { seam, renamed, ambiguous } = findSeam(store.record, wiring);
   if (ambiguous) return unknown(`${wiring.starterSeam} holds more than one seam and none is named ${wiring.starterMountSymbol}.`);
+  const host = seam?.called ? seam.host : store.record.host;
+  const hostTokens = await readTokens(join(store.root, host));
+  if (!hostTokens || (seam && !(seam.called ? hostStillCalls(hostTokens, seam.symbol) : hostStillRefuses(hostTokens, seam)))) {
+    return unknown(`${host} differs from the starter host that the providerSeams record describes.`);
+  }
   if (seam?.called) {
     const working = { file: seam.file, symbol: seam.symbol };
     const base = { status: "called", declared, seam: working };
@@ -218,9 +278,6 @@ export async function resolveSeamSupport(store, wiring, recipeId) {
   }
 
   const seamFile = seam?.file ?? wiring.starterSeam;
-  if (!(await statOrNull(join(store.root, store.record.host)))?.isFile() || (seam && !(await hostStillRefuses(store, seam)))) {
-    return unknown(`${store.record.host} differs from the starter host that the providerSeams record describes.`);
-  }
   const loader = await importedOutsideOwned(store, join(store.root, seamFile), !seam);
   if (loader) return unknown(`${loader} imports ${seamFile}, and the providerSeams record does not cover that use.`);
 
@@ -251,15 +308,19 @@ export async function ownRecipeUse(store, support, lexedSeams, importsRecipe, re
   const mountPath = join(store.root, MOUNT_FILE);
   const files = lexedSeams.filter((file) => !TEST_FILE.test(relative(store.root, file.absPath)));
   const importers = files.filter((file) => importsRecipe(file));
-  const useIn = (file) => recipeUse(file.tokens, (specifier) => importsRecipe({ ...file, specifiers: [specifier] }));
+  const inspect = (file) => {
+    const declarations = topLevelDeclarations(file.tokens);
+    return { declarations, usedIn: recipeUse(file.tokens, declarations, (specifier) => importsRecipe({ ...file, specifiers: [specifier] })) };
+  };
 
   if (support.refused) {
     for (const file of importers) {
-      const usedIn = useIn(file);
-      if (file.absPath === seamPath && usedIn(declaration(file.tokens, support.refused.symbol))) return null;
-      if (file.absPath !== mountPath) continue;
-      const bindings = declaration(file.tokens, MOUNT_EXPORT);
-      if (bindings && usedIn(propertyRange(file.tokens, bindings, support.refused.binding))) return null;
+      const { declarations, usedIn } = inspect(file);
+      const factory = file.absPath === seamPath && declarations.get(support.refused.symbol);
+      if (factory && usedIn(factory)) return null;
+      const bindings = file.absPath === mountPath && declarations.get(MOUNT_EXPORT);
+      const binding = bindings && propertyRange(file.tokens, bindings, support.refused.binding);
+      if (binding && usedIn(binding)) return null;
     }
   }
   const importsSeamFile = (file) =>
@@ -269,7 +330,7 @@ export async function ownRecipeUse(store, support, lexedSeams, importsRecipe, re
   const used = importers.filter((file) => {
     if (file.absPath !== seamPath) return true;
     // A dead seam file counts once other owned code loads it. A refused one counts when it uses the recipe elsewhere.
-    return support.refused ? useIn(file)([0, file.tokens.length]) : files.some((other) => other !== file && importsSeamFile(other));
+    return support.refused ? inspect(file).usedIn([0, file.tokens.length], new Set()) : files.some((other) => other !== file && importsSeamFile(other));
   });
   if (used.length > 0) return used.map((file) => file.relDisplay);
   const outside = await importedOutsideOwned(store, recipeDirAbs, true);
