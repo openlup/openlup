@@ -1,3 +1,5 @@
+import { types } from "node:util";
+
 export type WebhookStage = "historical_replay" | "evidence" | "method_owner" | "composition" | "event_ingest" | "result_apply"
   | "unmatched_payment_report" | "method_reference" | "after_processed" | "setup_close"
   | "acknowledge";
@@ -242,10 +244,15 @@ function databaseReason(code: unknown): string {
   return code.startsWith("23") ? "database_constraint_refused" : "unclassified";
 }
 
-/** Reads a stored field only. An accessor belongs to the host: running it could start work or change what the host sees. */
+/** Reads a stored field of the error or its class. An accessor or a proxy belongs to the host: running it could start work. */
 function read(error: unknown, key: "message" | "code" | "cause"): unknown {
-  try { return Object.getOwnPropertyDescriptor(Object(error), key)?.value; }
-  catch { return undefined; }
+  let holder = error;
+  while (holder != null && !types.isProxy(holder)) {
+    const field = Object.getOwnPropertyDescriptor(holder, key);
+    if (field) return field.value;
+    holder = Object.getPrototypeOf(holder);
+  }
+  return undefined;
 }
 
 /** A raised `code: detail` without a known database cause is reported by its listed code alone. */

@@ -316,6 +316,20 @@ describe("a verified webhook that ends in the generic 503", () => {
     } finally { spy.mockRestore(); }
   });
 
+  it("reads a code stored on the error's class and never asks a proxy", async () => {
+    class ConnectionLost extends Error {}
+    Object.assign(ConnectionLost.prototype, { code: "ECONNRESET" });
+    const asked = vi.fn();
+    const proxy = new Proxy(new Error("x"), new Proxy({}, { get: (_target, trap) => { asked(trap); return undefined; } }));
+    for (const [error, reason] of [[new ConnectionLost("adapter connection lost"), "database_unavailable"],
+      [new Error("x", { cause: proxy }), "unclassified"]] as const) {
+      const f = fixture({ control: { applyPaymentResult: failWith(error) } });
+      expect(await f.receive()).toEqual(FAILED);
+      expect(f.recorded.mock.calls[0]![0].details).toMatchObject({ reason });
+    }
+    expect(asked).not.toHaveBeenCalled();
+  });
+
   it("leaves no rejected promise behind and adds nothing to the default log line", async () => {
     const rejected: unknown[] = [], onRejection = (error: unknown) => { rejected.push(error); };
     process.on("unhandledRejection", onRejection);
