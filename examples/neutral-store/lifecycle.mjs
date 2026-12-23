@@ -442,7 +442,8 @@ if (command === 'refusals') {
       const appSince = new Date().toISOString();
       composeRun(compose, ['-f', 'compose.yaml', '-f', '-', 'up', '--wait', 'application'], JSON.stringify(override),
         () => serviceFinding(compose, 'application', appSince,
-          [runtimeReadFailed, runtimeAuthFailed, ...Object.keys(storeGuidance), ...Object.values(unusedSeamCodes)]));
+          [runtimeReadFailed, runtimeAuthFailed, 'starter_trusted_proxy_invalid', 'starter_trusted_proxy_conflict',
+            ...Object.keys(storeGuidance), ...Object.values(unusedSeamCodes)]));
       progress('runtime probe');
       composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs', 'runtime-probe'], undefined,
         ({ stdout }) => [runtimeReadFailed, runtimeAuthFailed].includes(stdout?.trim()) ? stdout.trim() : undefined);

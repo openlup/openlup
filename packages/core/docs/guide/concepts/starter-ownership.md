@@ -165,6 +165,8 @@ host:
   proxy runs on the same machine, then run `./lifecycle up`. The container reads
   the address of its own default gateway at each start. For a proxy in another
   container of the same network, give that proxy a fixed address and set it.
+  A store that keeps its own `compose.yaml` first adds the variable to the
+  environment of the `application` service; otherwise it has no effect.
 - **Direct host with a database:** pass `--trusted-proxy <address>`, the one IP
   address from which the proxy connects.
 
@@ -203,12 +205,15 @@ done
 ```
 
 Then send one request from another network. It must answer `202`. If it answers
-`429`, the option does not name the address from which the proxy connects.
+`429`, the two buyers still share one limit. Either the option does not name the
+address from which the proxy connects, or the proxy names no client address. In
+the second case the application log has the warning above.
 
 A store with another rule can add `requesterKey` to the `providerBindings` of its
 owned host mount; the host refuses it together with a trusted proxy. The sign-in
-limits use it too. A custom host can pass `requesterKey` to
-`composeNativeBindings`. It is a function that returns a lowercase 64-hex SHA-256
+limits use it too; visitors for whom it returns `undefined` share one sign-in
+limit. A custom host can pass `requesterKey` to `composeNativeBindings`, and sets
+it on the returned bindings to use it for sign-in. It is a function that returns a lowercase 64-hex SHA-256
 digest of the verified client, or `undefined`. A value that is not a function is
 refused at composition; a returned value that is not such a digest makes every
 request answer 503 `starter_dependency_unavailable`, and the host logs

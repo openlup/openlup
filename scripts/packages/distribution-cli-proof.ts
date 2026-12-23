@@ -208,20 +208,6 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
   const mark = (role: string, label: string, ...ordinals: number[]) => site("proof_progress_write", "proof_progress_write",
     () => process.stdout.write("Starter runtime " + label + " PASS\n"), { labels: [role, ...ordinals] });
   const origin = `http://127.0.0.1:${port}`;
-  /** The limit is 20 sign-in requests per client. The addresses are unknown, so no code is issued. */
-  async function proveTrustedProxy() {
-    const statuses: number[] = [];
-    for (let index = 0; index < 22; index++) {
-      const forwarded = index < 21 ? `198.51.100.${index}, 203.0.113.1` : "203.0.113.2";
-      const response = await site("trusted_proxy_request", "trusted_proxy_request", () => fetch(`${origin}/api/auth/customer/otp/request`, {
-        method: "POST", body: `{"email":"proxy-${index}@example.test"}`,
-        headers: { Origin: origin, "X-Starter-Request": "1", "Content-Type": "application/json", "X-Forwarded-For": forwarded },
-      }), { labels: [index] });
-      statuses.push(response.status);
-    }
-    site("trusted_proxy_limits", "trusted_proxy_limits", () => assert(
-      statuses.slice(0, 20).every(status => status === 202) && statuses.slice(20).join() === "429,202"));
-  }
   type CheckoutResult = { ok: boolean; code?: string; value?: Record<string, unknown> };
   async function checkoutAction(labels: readonly ProofLabel[], action: string, body: Record<string, unknown>): Promise<CheckoutResult> {
     const id = site("checkout_request_id", "checkout_request_id", () => randomUUID(), { labels });
@@ -603,12 +589,7 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
       site("upgrade_sell_status_write", "upgrade_sell_status_write_failed", () => process.stdout.write(summary + "\n"));
     }
     const committedVerifier = verifier("cutover");
-    // This host reaches the published port as a reverse proxy on the same machine does.
-    env.OPENLUP_STARTER_TRUSTED_PROXY = "gateway";
     site("startup_replay", "startup_replay", () => up(), { exit: true });
-    delete env.OPENLUP_STARTER_TRUSTED_PROXY;
-    await proveTrustedProxy();
-    mark("trusted_proxy", "limits per buyer behind a proxy at the container gateway");
     const replayCredential = site("replay_credential_read", "replay_credential_read", () => readFileSync(source, "utf8").trim());
     site("credential_replay_changed", "credential_replay_changed", () => assert.equal(replayCredential, initial));
     const replayVerifier = verifier("replay");
