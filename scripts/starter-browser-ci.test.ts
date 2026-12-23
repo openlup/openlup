@@ -218,22 +218,22 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
       ['TimeoutError', 'page.waitForEvent: Timeout 10000ms exceeded while waiting for event "console"', 'page.waitForEvent: Timeout exceeded'],
       ...['browser.newPage', 'browser.close', 'page.close', 'locator.click'].map(call =>
         ['Error', `${call}: Target page, context or browser has been closed`, `${call}: Target page, context or browser has been closed`] as const),
-      ['Error', 'page.goto: net::ERR_EXAMPLE_VALUE', `page.goto. ${withheld}`],
-      ['Error', 'page.goto: net::ERR_ABORTED_EXAMPLE', `page.goto. ${withheld}`],
-      ['Error', 'page.goto: Timeout 4815ms exceeded_example', `page.goto. ${withheld}`],
-      ['Error', 'test timed out after 4815ms', withheld],
-      ['Error', 'starter_example_value', withheld],
-      ['Error', 'node:assert/strict', withheld],
-      ['Error', 'import assert from', withheld],
-      ['Error', 'browserType.launch: Executable does not exist at /example', `browserType.launch. ${withheld}`],
+      ['Error', 'page.goto: net::ERR_EXAMPLE_VALUE', `Error in page.goto. ${withheld}`],
+      ['Error', 'page.goto: net::ERR_ABORTED_EXAMPLE', `Error in page.goto. ${withheld}`],
+      ['Error', 'page.goto: Timeout 4815ms exceeded_example', `Error in page.goto. ${withheld}`],
+      ['Error', 'test timed out after 4815ms', `Error. ${withheld}`],
+      ['Error', 'starter_example_value', `Error. ${withheld}`],
+      ['Error', 'node:assert/strict', `Error. ${withheld}`],
+      ['Error', 'import assert from', `Error. ${withheld}`],
+      ['Error', 'browserType.launch: Executable does not exist at /example', `Error in browserType.launch. ${withheld}`],
       ['TypeError', 'expect(locator).toFixtureOnly() example', `TypeError. ${withheld}`],
-      ['Error', '    at SPEC_URL:3:2', withheld],
-      ['Error', 'SIGTERM', withheld],
+      ['Error', '    at SPEC_URL:3:2', `Error. ${withheld}`],
+      ['Error', 'SIGTERM', `Error. ${withheld}`],
       ['Error', 'expect(locator).toBeVisible() failed\nReceived: example', 'expect.toBeVisible failed'],
       ['TypeError', privateDetail, `TypeError. ${withheld}`],
       ...['AggregateError', 'EvalError', 'URIError'].map(name => [name, privateDetail, `${name}. ${withheld}`] as const),
       ['ExampleValue', 'example value', withheld],
-      ['Error', 'example\nReceived: browser/dev-loop.proof.ts:4815:2\n    at browser/dev-loop.proof.ts:4815:2', withheld],
+      ['Error', 'example\nReceived: browser/dev-loop.proof.ts:4815:2\n    at browser/dev-loop.proof.ts:4815:2', `Error. ${withheld}`],
       ['TypeError', 'example\nReceived: SPEC_URL:4815:2\n    at SPEC_URL:4815:2', `TypeError. ${withheld}`],
       ['TypeError', 'example\n    at SPEC_URL:3:2\n    at check (SPEC_URL:4:2)', `TypeError. ${withheld}`],
       ['TypeError', 'example\rexample\n    at SPEC_URL:3:2', `TypeError. ${withheld}`],
@@ -281,9 +281,12 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
         expect(failure.message.split('\nFailed test: ').slice(1).map(report => report.split('\n').slice(0, 3))).toEqual([
           ...messages.map((message, index) => [title, `Failure: ${message}`, `${at} line ${index + 8}`]),
           ...others.map(([, , message]) => ['browser/dev-loop.proof.ts', `Failure: ${message}`, `${at} line 10`]),
-          ['browser/dev-loop.proof.ts', `Failure: ${withheld}`, `${at} line 11`],
+          ['browser/dev-loop.proof.ts', `Failure: Error. ${withheld}`, `${at} line 11`],
           ['browser/dev-loop.proof.ts', 'Failure: The test reached its time limit', `${at} the test at line 12`],
         ]);
+        // The scan reads the whole report, so a private value in any part of it withholds all of it.
+        for (const part of [title, messages[0]!, withheld, 'OPENLUP_TEST_SCAFFOLD_BROWSER=1'])
+          expect(starterBrowserFailure(error, 'scaffold_fixture_proof', [part]).message).not.toContain(part);
         throw failure;
       })).rejects.toThrow(/^starter_scaffold_live_preview\nObserved: Node test exited with 1\./u);
       expect(run).toHaveBeenCalledTimes(2);

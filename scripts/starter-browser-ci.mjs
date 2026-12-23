@@ -282,7 +282,7 @@ const knownReceivers = new Set(['locator', 'page', 'frame', 'request', 'apiReque
 const knownActions = new Set(['click', 'dblclick', 'fill', 'press', 'type', 'check', 'uncheck', 'selectOption', 'hover', 'focus',
   'setInputFiles', 'goto', 'reload', 'waitFor', 'waitForURL', 'waitForResponse', 'waitForRequest', 'waitForSelector', 'textContent',
   'innerText', 'inputValue', 'evaluate', 'get', 'post', 'fetch']);
-const knownErrors = new Set(['Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'EvalError', 'URIError', 'AggregateError', 'AssertionError', 'TimeoutError']);
+const knownErrors = new Set(['Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'AssertionError', 'TimeoutError']);
 
 export function classifyTestFailure(result) {
   if (result?.status === 'timedOut') return 'Test timeout';
@@ -375,6 +375,7 @@ const livePreviewSpec = 'browser/dev-loop.proof.ts';
 const livePreviewTitle = 'scaffold preview serves live owned checkout with the fixture label';
 // The preview check makes these calls too. The lists above belong to the reports of the other browser checks.
 const previewCalls = new Set(['browserType.launch', 'browser.newPage', 'browser.close', 'page.close', 'page.waitForEvent']);
+const previewErrors = new Set([...knownErrors, 'EvalError', 'URIError', 'AggregateError']);
 const knownBrowserReasons = new Set(['net::ERR_ABORTED', 'net::ERR_CONNECTION_REFUSED', 'net::ERR_CONNECTION_RESET', 'net::ERR_EMPTY_RESPONSE',
   'net::ERR_FAILED', 'net::ERR_INSUFFICIENT_RESOURCES', 'net::ERR_NETWORK_CHANGED', 'net::ERR_TIMED_OUT',
   'Protocol error (Page.navigate): Not attached to an active page', 'Protocol error (Page.reload): Not attached to an active page',
@@ -396,7 +397,8 @@ function livePreviewReason(firstLine, field, spec) {
   const reason = /^Timeout \d+ms exceeded(?:\.| while waiting |$)/u.test(rest) ? 'Timeout exceeded'
     : [...knownBrowserReasons].find(known => rest === known || [' at ', '; maybe frame was detached?'].some(next => rest.startsWith(known + next)));
   if (call && reason) return `${call}: ${reason}`;
-  const known = [knownErrors.has(field('name')) ? field('name') : undefined, call].filter(Boolean).join(' in ');
+  // TAP leaves the name out when it is only `Error`.
+  const name = field('name') ?? 'Error', known = [previewErrors.has(name) ? name : undefined, call].filter(Boolean).join(' in ');
   return `${known ? `${known}. ` : ''}The message is withheld because it can hold private values`;
 }
 
