@@ -280,7 +280,7 @@ const knownMatchers = new Set(['toBe', 'toEqual', 'toStrictEqual', 'toMatch', 't
   'toBeChecked', 'toBeTruthy', 'toBeFalsy', 'toBeNull', 'toBeDefined', 'toBeUndefined', 'toBeGreaterThan', 'toBeLessThan', 'toThrow']);
 const knownReceivers = new Set(['locator', 'page', 'frame', 'request', 'apiRequestContext']);
 const knownActions = new Set(['click', 'dblclick', 'fill', 'press', 'type', 'check', 'uncheck', 'selectOption', 'hover', 'focus',
-  'setInputFiles', 'goto', 'reload', 'waitFor', 'waitForURL', 'waitForResponse', 'waitForRequest', 'waitForSelector', 'textContent',
+  'setInputFiles', 'goto', 'reload', 'waitFor', 'waitForURL', 'waitForResponse', 'waitForRequest', 'waitForEvent', 'waitForSelector', 'textContent',
   'innerText', 'inputValue', 'evaluate', 'get', 'post', 'fetch']);
 const knownErrors = new Set(['Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'AssertionError', 'TimeoutError']);
 
@@ -373,16 +373,27 @@ export const scaffoldBrowserTitles = [
 
 const livePreviewSpec = 'browser/dev-loop.proof.ts';
 const livePreviewTitle = 'scaffold preview serves live owned checkout with the fixture label';
+const knownBrowserReasons = new Set(['net::ERR_ABORTED', 'net::ERR_CONNECTION_REFUSED', 'net::ERR_CONNECTION_RESET', 'net::ERR_EMPTY_RESPONSE',
+  'net::ERR_FAILED', 'net::ERR_INSUFFICIENT_RESOURCES', 'net::ERR_NETWORK_CHANGED', 'net::ERR_TIMED_OUT',
+  'Protocol error (Page.navigate): Not attached to an active page', 'Protocol error (Page.reload): Not attached to an active page',
+  'Target page, context or browser has been closed']);
+
 /**
- * The message of a failed preview test without its values. The text of the spec is public, so a message that the spec
- * itself holds is printed. Of a browser error only the known call and the fixed reason are printed.
+ * The reason of a failed preview test without its values. The text of the spec is public, so a message that the spec
+ * itself holds is printed. Of any other message only names from the fixed lists are printed.
  */
-function livePreviewMessage(firstLine, spec) {
-  if (spec.includes(firstLine.replace(/^Timed out: /u, '')) && firstLine) return firstLine;
-  const [, receiver, action, reason = 'failed'] = /^([a-z][A-Za-z]*)\.([a-z][A-Za-z]*): (net::ERR_[A-Z_]+|Timeout \d+ms exceeded|Protocol error \(Page\.[a-zA-Z]+\): Not attached to an active page|Target page, context or browser has been closed)?/u.exec(firstLine) ?? [];
-  if (knownReceivers.has(receiver) && knownActions.has(action)) return `${receiver}.${action}: ${reason}`;
+function livePreviewReason(firstLine, errorName, spec) {
+  if (firstLine && spec.includes(firstLine.replace(/^Timed out: /u, ''))) return firstLine;
+  if (/^test timed out after \d+ms$/u.test(firstLine)) return firstLine;
   const classification = classifyTestFailure({ error: { message: firstLine } });
-  return classification === 'unclassified' ? 'The message is withheld because it can hold private values' : `${classification} failed`;
+  if (classification.startsWith('expect.')) return `${classification} failed`;
+  const [, receiver, action, rest = ''] = /^([a-z][A-Za-z]*)\.([a-z][A-Za-z]*): (.*)$/u.exec(firstLine) ?? [];
+  const call = knownReceivers.has(receiver) && knownActions.has(action) ? `${receiver}.${action}` : undefined;
+  const reason = /^Timeout \d+ms exceeded/u.exec(rest)?.[0]
+    ?? [...knownBrowserReasons].find(known => rest === known || [' at ', '; maybe frame was detached?'].some(next => rest.startsWith(known + next)));
+  if (call && reason) return `${call}: ${reason}`;
+  const known = [knownErrors.has(errorName) ? errorName : undefined, call].filter(Boolean).join(' in ');
+  return `${known ? `${known}. ` : ''}The message is withheld because it can hold private values`;
 }
 
 function livePreviewDiagnostic(status, output, spec) {
@@ -391,9 +402,14 @@ function livePreviewDiagnostic(status, output, spec) {
     // TAP quotes single-line errors and uses a block for multiline assertions.
     const error = /^  error: (?:(['"`])([^\r\n]*)\1\r?$|\|-\r?\n    ([^\r\n]*))/mu.exec(details);
     const firstLine = (error?.[2] ?? error?.[3] ?? '').trim();
-    const lines = [...new Set(Array.from(details.matchAll(/dev-loop\.proof\.ts:(\d+):\d+\)?$/gmu), ([, line]) => line))];
+    // A message can hold text that looks like a stack frame, so a frame counts only when it names a line of this spec file.
+    const [, file, start] = /^  location: '([^\r\n]*browser\/dev-loop\.proof\.ts):(\d+):\d+'\r?$/mu.exec(details) ?? [];
+    const stack = /^  stack: \|-\r?\n((?:    [^\r\n]*\r?\n)*)/mu.exec(details)?.[1] ?? '';
+    const frames = file ? [...new Set(stack.split(`${pathToFileURL(file).href}:`).slice(1).map(rest => /^(\d+):\d+\)?\r?\n/u.exec(rest)?.[1])
+      .filter(line => line && Number(line) <= spec.split('\n').length))] : [];
+    const at = frames.length ? `line ${frames.join(', called from line ')}` : start ? `the test at line ${start}` : 'an unknown line';
     const title = name === livePreviewTitle ? livePreviewTitle : livePreviewSpec;
-    return `\nFailed test: ${title}\nFailure: ${livePreviewMessage(firstLine, spec)}${lines.length ? `\nAt: ${livePreviewSpec}, line ${lines.join(', called from line ')}` : ''}`;
+    return `\nFailed test: ${title}\nFailure: ${livePreviewReason(firstLine, /^  name: '([A-Za-z]+)'\r?$/mu.exec(details)?.[1], spec)}\nAt: ${livePreviewSpec}, ${at}`;
   });
   return new FixtureDiagnostic('starter_scaffold_live_preview', `Node test exited with ${status}.${checks.join('')}`,
     'The live preview did not satisfy its browser checks.', `Run ${livePreviewSpec} with OPENLUP_TEST_SCAFFOLD_BROWSER=1 in the scaffolded store.`);

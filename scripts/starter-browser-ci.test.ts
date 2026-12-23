@@ -208,13 +208,21 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
     const title = 'scaffold preview serves live owned checkout with the fixture label';
     const privateDetail = 'token=' + 'fixture-only'.repeat(3);
     const messages = ['Timed out: printed owned development origin', 'Owned cart fixture preview banner count'];
-    // A browser error has no text in the spec. Its call and fixed reason are printed, and its address is not.
-    const browserErrors = [
-      ['page.reload: net::ERR_ABORTED; maybe frame was detached?', 'page.reload: net::ERR_ABORTED'],
-      ['page.reload: Protocol error (Page.reload): Not attached to an active page', 'page.reload: Protocol error (Page.reload): Not attached to an active page'],
-      ['locator.click: Timeout 30000ms exceeded.', 'locator.click: Timeout 30000ms exceeded'],
-      ['page.goto: ' + privateDetail, 'page.goto: failed'],
-      [privateDetail, 'The message is withheld because it can hold private values'],
+    const withheld = 'The message is withheld because it can hold private values';
+    // The spec does not hold these messages. Only known calls, reasons and error names are printed.
+    const others = [
+      ['Error', 'page.reload: net::ERR_ABORTED; maybe frame was detached?', 'page.reload: net::ERR_ABORTED'],
+      ['Error', `page.goto: net::ERR_CONNECTION_REFUSED at ${privateDetail}`, 'page.goto: net::ERR_CONNECTION_REFUSED'],
+      ['Error', 'page.reload: Protocol error (Page.reload): Not attached to an active page', 'page.reload: Protocol error (Page.reload): Not attached to an active page'],
+      ['TimeoutError', 'locator.click: Timeout 30000ms exceeded.', 'locator.click: Timeout 30000ms exceeded'],
+      ['TimeoutError', 'page.waitForEvent: Timeout 10000ms exceeded while waiting for event "console"', 'page.waitForEvent: Timeout 10000ms exceeded'],
+      ['Error', 'page.goto: net::ERR_EXAMPLE_VALUE', `page.goto. ${withheld}`],
+      ['Error', 'page.goto: net::ERR_ABORTED_EXAMPLE', `page.goto. ${withheld}`],
+      ['Error', 'starter_example_value', withheld],
+      ['TypeError', privateDetail, `TypeError. ${withheld}`],
+      ['ExampleValue', 'example value', withheld],
+      ['Error', 'example\nReceived: browser/dev-loop.proof.ts:4815:2\n    at browser/dev-loop.proof.ts:4815:2', withheld],
+      ['TypeError', 'example\nReceived: SPEC_URL:4815:2\n    at SPEC_URL:4815:2', `TypeError. ${withheld}`],
     ] as const;
     try {
       await mkdir(join(directory, 'owned'));
@@ -226,12 +234,13 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
         import assert from 'node:assert/strict';
         import test from 'node:test';
         import { env } from 'node:process';
-        const { privateDetail, browserErrors } = JSON.parse(env.PREVIEW_FAILURES);
+        const { privateDetail, others } = JSON.parse(env.PREVIEW_FAILURES);
         assert(!process.stdout.isTTY && !process.stderr.isTTY);
         console.error(${JSON.stringify(directory)});
         test(${JSON.stringify(title)}, () => assert.fail(${JSON.stringify(messages[0])}));
         test(${JSON.stringify(title)}, () => assert.fail(${JSON.stringify(messages[1])} + '\\nExpected: 1\\nReceived: ' + privateDetail + '\\n' + process.cwd()));
-        for (const [message] of browserErrors) test('scaffold preview ' + process.cwd(), () => assert.fail(message));
+        for (const [name, message] of others) test('scaffold preview ' + process.cwd(), () => { throw Object.assign(new Error(message.replaceAll('SPEC_URL', import.meta.url)), { name }); });
+        test('scaffold preview deadline', { timeout: 50 }, () => new Promise(done => setTimeout(done, 200)));
       `);
       const run = vi.fn(async (file: string, args: string[], additions?: NodeJS.ProcessEnv) => {
         if (args[0] === 'lifecycle.mjs') {
@@ -239,7 +248,7 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
           return { status: 0, output: '' };
         }
         const result = spawnSync(file, args, {
-          cwd: directory, env: { ...env, ...additions, CI: 'true', PREVIEW_FAILURES: JSON.stringify({ privateDetail, browserErrors }) },
+          cwd: directory, env: { ...env, ...additions, CI: 'true', PREVIEW_FAILURES: JSON.stringify({ privateDetail, others }) },
           stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8',
         });
         expect(result.status).toBe(1);
@@ -253,8 +262,10 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
         expect(failure.message).not.toContain(directory);
         for (const [index, message] of messages.entries())
           expect(failure.message).toContain(`Failed test: ${title}\nFailure: ${message}\nAt: browser/dev-loop.proof.ts, line ${index + 8}\n`);
-        for (const [, message] of browserErrors)
+        for (const [, , message] of others)
           expect(failure.message).toContain(`Failed test: browser/dev-loop.proof.ts\nFailure: ${message}\nAt: browser/dev-loop.proof.ts, line 10\n`);
+        expect(failure.message).toContain('Failure: test timed out after 50ms\nAt: browser/dev-loop.proof.ts, the test at line 11\n');
+        expect(failure.message).not.toMatch(/4815|EXAMPLE|example/iu);
         throw failure;
       })).rejects.toThrow(/^starter_scaffold_live_preview\nObserved: Node test exited with 1\./u);
       expect(run).toHaveBeenCalledTimes(2);
