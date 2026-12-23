@@ -1296,11 +1296,18 @@ for (const locale of store.market.locales) {
       await settle();
       formOf(section, copy[locale].save).fire('submit');
       await settle();
-      changed['account.read'] = next === 'gone' ? accountWith([]) : null;
+      const read = held();
+      changed['account.read'] = next === 'gone' ? accountWith([]) : read.send;
       address.calls[0]!.answer(changedAddress);
+      await settle();
+      if (next === 'unread') read.calls[0]!.refuse('customer_session_required');
       await settle();
       assert.ok(announced(section).includes(copy[locale].addressNextParcel), next);
       assert.ok(!section.textContent.includes(copy[locale].notSubmitted), next);
+      if (next === 'gone') continue;
+      const refused = section.all().find(node => node.className === 'refusal')!;
+      assert.ok(refused.all().some(node => node.tagName === 'CODE' && node.textContent === 'customer_session_required'), 'the failed read keeps its code');
+      assert.ok(refused.textContent.includes(pl ? 'Zaloguj się i wybierz' : 'Sign in and choose'), 'the failed read keeps its remedy');
     }
   });
 
@@ -1432,6 +1439,24 @@ test('an operator form stays editable while its request runs, and an edit drops 
   sent.calls[3]!.answer(requests(addressId));
   await settle();
   assert.ok(!reload.off && panel.textContent.includes(addressId) && dom.activeElement === dom.body);
+});
+
+test('a buyer read leaves the focus alone when it is refused or lost', async t => {
+  const locale = store.market.defaultLocale, sent = held();
+  install(t, { 'review.read': sent.send });
+  const { readPanel } = await import('../client/forms.ts');
+  const panel = show(readPanel(pageContext({ config: store, locale, key: 'account' }), 'orders', 'review.read'));
+  const dom = document as unknown as { activeElement: FakeNode | null; body: FakeNode }, reload = panel.all().find(node => node.tagName === 'BUTTON')!;
+  for (const end of ['refuse', 'lose'] as const) {
+    dom.activeElement = reload;
+    reload.fire('click');
+    dom.activeElement = dom.body;
+    await settle();
+    sent.calls.at(-1)![end]();
+    await settle();
+    assert.ok(!reload.off && panel.all().some(node => node.tagName === 'CODE'), end);
+    assert.equal(dom.activeElement, dom.body, end);
+  }
 });
 
 test('the limits page reads the status with one button off and leaves the focus alone', async t => {

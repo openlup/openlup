@@ -123,8 +123,8 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     const sequence = ++readSequence;
     const result = await account;
     if (sequence !== readSequence || !output.isConnected) return;
-    // The change is recorded, so a failed read after it is not a refusal.
-    if (!result.ok) { notice.replaceChildren(saved ? el('p', {}, buyerCopy.notRefreshed[context.locale]) : careRefusal(result.code)); return; }
+    // The change is recorded, so the refusal of a read after it does not say that nothing was.
+    if (!result.ok) { const refused = careRefusal(result.code); if (saved) refused.lastElementChild!.textContent = buyerCopy.notRefreshed[context.locale]; notice.replaceChildren(refused); return; }
     const data = isRecord(result.value) && isRecord(result.value.renewal) ? result.value.renewal.subscriptions : null;
     const unseen = new Set(cards.keys());
     for (const value of Array.isArray(data) ? data : []) {

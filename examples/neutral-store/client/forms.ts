@@ -295,7 +295,7 @@ export function readPanel(context: PageContext, title: CopyKey, operation: Opera
     } catch {
       output.replaceChildren(refusal(context, 'starter_transport_unavailable'));
     }
-  }, isBuyerPage(context) ? undefined : null), 'secondary');
+  }, null), 'secondary');
   append(section, reload, output);
   return section;
 }
