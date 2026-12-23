@@ -399,6 +399,7 @@
     "shared/locales.ts",
     "shared/locale-copy.ts",
     "shared/copy-keys.ts",
+    "shared/fulfillment-port.ts",
     "test/locales.test.ts",
     "test/subscription-creation.test.ts",
     "shared/rosca-disclosure.ts",
