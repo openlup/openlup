@@ -5,7 +5,9 @@ audience: npm
 `./lifecycle up --brief brief.json` starts a store from one JSON file: its own
 brand, products, prices, delivery intervals and mode, on its own database with
 only its own products. A wrong brief is refused before anything is written, and
-the same brief again changes nothing.
+the same brief again changes nothing. The store gets exactly the images that were
+checked, and equal images are stored once. A brand name on two lines becomes one
+line in a mail subject.
 
 Migration: No change is required. The option needs `owned/brief.ts`,
 `owned/brief-store.ts` and the matching `owned/store.config.ts` of a new
