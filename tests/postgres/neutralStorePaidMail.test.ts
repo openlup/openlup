@@ -95,7 +95,7 @@ async function lifecycle(directory: string, owned: StoreConfig) {
     import {readFileSync} from 'node:fs';
     const input=JSON.parse(readFileSync(0,'utf8'));
     process.stdout.write(JSON.stringify(await runScheduledRenewal(input.url,input.config)));`;
-  return new Promise<{ output: string; result: { paidMail: { claimed: number; processed: number } } }>((done, fail) => {
+  return new Promise<{ output: string; result: { paidMail: { claimed: number; processed: number; released: number } } }>((done, fail) => {
     const child = spawn(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', script], { cwd: directory, stdio: ['pipe', 'pipe', 'pipe'] });
     let output = '', errors = '';
     const timer = setTimeout(() => { child.kill('SIGTERM'); fail(new Error('paid_mail_lifecycle_timeout')); }, 15_000);
@@ -271,7 +271,14 @@ it('paid sized renewal receipts include the frozen parcel note while classic rec
     const events = (await runtime.query(`SELECT aggregate_id,status,available_at,now() AS observed_at FROM public.outbox_events
       WHERE event_type='commerce.order.paid.email' ORDER BY created_at,id`)).rows;
     expect(events).toHaveLength(8);
-    expect((await lifecycle(directory, config())).result.paidMail, JSON.stringify(events)).toMatchObject({ claimed: 8, processed: 8 });
+    // On a slow machine a run starts only the messages that fit its time and returns the rest. Later runs send those, once each.
+    const runs: { claimed: number; processed: number; released: number }[] = [];
+    do runs.push((await lifecycle(directory, config())).result.paidMail); while (runs.at(-1)!.released > 0 && runs.length < 8);
+    const seen = JSON.stringify({ runs, events });
+    for (const run of runs) expect(run, seen).toMatchObject({ claimed: run.processed + run.released, retried: 0, discarded: 0, leaseLost: 0 });
+    expect(runs.reduce((sum, run) => sum + run.processed, 0), seen).toBe(8);
+    expect((await runtime.query(`SELECT count(*)::int AS sent FROM public.outbox_events
+      WHERE event_type='commerce.order.paid.email' AND status='processed'`)).rows).toEqual([{ sent: 8 }]);
     const artifacts = createPaidMailArtifacts(createPrivateCapture(join(directory, '.context/captured-messages')));
     for (const purchase of purchases) {
       for (const orderId of [purchase.orderId, purchase.acquisitionOrderId]) {
