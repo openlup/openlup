@@ -1,8 +1,8 @@
 import type { RenewalPaymentRail, RenewalReadback } from "./contracts/renewal.js";
-import type { AutomaticRenewalRunDeps, AutomaticRenewalRunResult } from "./automaticRenewal.js";
-import { automaticRenewalResult, handoffRefusal } from "./automaticRenewalExecution.js";
+import type { AutomaticRenewalPolicy, AutomaticRenewalRunDeps, AutomaticRenewalRunResult } from "./automaticRenewal.js";
+import { applyRefusal, automaticRenewalResult } from "./automaticRenewalExecution.js";
 /** H4: only explicit verified matching M07 evidence may become positive local truth. */
-export async function readAndApplyProviderOutcome(deps: AutomaticRenewalRunDeps, operation: RenewalReadback, prepared: { cycleId: string; orderId: string; settlementIntentId: string }, rail: RenewalPaymentRail, externalAttemptRef: string, occurredAt: string): Promise<AutomaticRenewalRunResult> {
+export async function readAndApplyProviderOutcome(deps: Pick<AutomaticRenewalRunDeps, "failureHandoff" | "settlement"> & { policy: Pick<AutomaticRenewalPolicy, "classifyFailure"> }, operation: RenewalReadback, prepared: { cycleId: string; orderId: string; settlementIntentId: string }, rail: RenewalPaymentRail, externalAttemptRef: string, occurredAt: string): Promise<AutomaticRenewalRunResult> {
   const money = operation.cycleSnapshot.pricingSnapshot;
   const observed = await rail.readOutcome({ externalAttemptRef, settlementIntentId: prepared.settlementIntentId, orderId: prepared.orderId, subscriptionId: operation.subscriptionId, amountMinor: money.totalAmountMinor, currency: money.currency });
   if (observed.amountMinor !== null && observed.amountMinor !== money.totalAmountMinor) throw new Error("subscription_renewal_provider_amount_mismatch");
@@ -15,7 +15,7 @@ export async function readAndApplyProviderOutcome(deps: AutomaticRenewalRunDeps,
   const terminalAt = observed.occurredAt ?? occurredAt;
   if (observed.status === "failed") {
     const reason = observed.reason ?? "provider_failed";
-    return handoffRefusal(deps, operation, prepared, externalAttemptRef, reason, deps.policy.classifyFailure(reason), terminalAt);
+    return applyRefusal(deps, operation, prepared, externalAttemptRef, reason, deps.policy.classifyFailure(reason), terminalAt);
   }
   if (observed.amountMinor === null || observed.currency === null || observed.occurredAt === null) return automaticRenewalResult(operation, "awaiting_provider", "provider_positive_evidence_incomplete");
   await deps.settlement.recordTerminalOutcome({ operationId: operation.operationId, eventKey: `${operation.identityKey}:provider-success:${externalAttemptRef}`, operationFingerprint: operation.operationFingerprint, outcome: "succeeded", externalRef: externalAttemptRef, occurredAt: terminalAt });

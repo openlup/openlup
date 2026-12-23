@@ -7,7 +7,6 @@ import type { RenewalExecutionRequest, RenewalPaymentEvidence, RenewalPaymentRai
 import type { RenewalFailureHandoffPort } from "./contracts/dunning.js";
 import type { NativeRetryDriverOptions } from "./nativeRetryDriver.js";
 import { readAndApplyProviderOutcome } from "./paymentOutcomes.js";
-import type { AutomaticRenewalRunDeps } from "./automaticRenewal.js";
 import { readRenewalPayment, referenceInUse, refuseRenewalReference, saveRenewalReference, type RenewalPaymentRow, type RenewalReferenceRefusal } from "./renewalPaymentReference.js";
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
@@ -497,7 +496,7 @@ export function createPostgresProviderRenewalBinding(input: {
           paymentRail: { ...payments, ...bound, adapter: { readbackPort: { readPayment: async () => read } } } });
         const operationNow = input.codec.readback(subscriptionRecord((await tx.query("SELECT public.subscription_read_renewal($1) AS response",
           [row.identityKey])).rows[0]?.response));
-        const applied = await readAndApplyProviderOutcome({ ...run.lifecycle, policy: { classifyFailure: () => "indeterminate" } } as unknown as AutomaticRenewalRunDeps,
+        const applied = await readAndApplyProviderOutcome({ ...run.lifecycle, policy: { classifyFailure: () => "indeterminate" } },
           operationNow, { cycleId: row.cycleId!, orderId: row.orderId!, settlementIntentId: intent }, run.rail, reference, at);
         return { kind: "recorded", replayed: false,
           result: applied.status === "succeeded" ? "succeeded" : applied.status === "refused" ? "failed" : "pending" };

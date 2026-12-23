@@ -123,6 +123,12 @@ export declare function handoffRefusal(deps: AutomaticRenewalRunDeps, operation:
     orderId: string;
     settlementIntentId: string;
 }, externalAttemptRef: string | null, reason: string, failureClass: string, occurredAt: string): Promise<AutomaticRenewalRunResult>;
+/** `handoffRefusal` with only the dependencies that a result needs. */
+export declare function applyRefusal(deps: Pick<AutomaticRenewalRunDeps, "failureHandoff" | "settlement">, operation: RenewalReadback, prepared: {
+    cycleId: string;
+    orderId: string;
+    settlementIntentId: string;
+}, externalAttemptRef: string | null, reason: string, failureClass: string, occurredAt: string): Promise<AutomaticRenewalRunResult>;
 ```
 ## dist/subscriptions/cancelOfferPolicy.d.ts
 

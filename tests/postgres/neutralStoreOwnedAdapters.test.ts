@@ -3181,7 +3181,21 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     expect(await paid.renewal.read()).toEqual({ ...closed(paid.renewal.charge.remote), runs: 1 });
     expect(paid.output).toContain('awaiting_provider');
     // The run saves first. The provider sends the refusal again and it finds the reference.
-    const refused = await during(async renewal => { expect(await send(renewal, 'evt_healthy_refused', { type: 'payment.failed' })).toBe(503); });
+    const refused = await during(async renewal => {
+      expect(await send(renewal, 'evt_healthy_refused', { type: 'payment.failed' })).toBe(503);
+      // The pass still works, so its own payment is no case yet. The panel reads this as the role of the running store.
+      const { rows: passes } = await runtime!.query(`SELECT current_user::text AS role, job_name AS job FROM public.platform_job_runs
+        WHERE job_name LIKE 'subscription-renewal:%' AND finished_at IS NULL ORDER BY started_at DESC LIMIT 1`);
+      expect(passes).toEqual([{ role: 'starter_runtime', job: `subscription-renewal:${config.renewal.population}` }]);
+      expect((await renewal.read()).cases).toEqual(review);
+      // Another population's pass that ends meanwhile says nothing about this one.
+      await installer!.query("INSERT INTO public.platform_job_controls(job_name,active_driver) VALUES('subscription-renewal:other','scheduler')");
+      const other = (await installer!.query(`INSERT INTO public.platform_job_runs(job_name,driver,status,started_at,finished_at)
+        VALUES('subscription-renewal:other','scheduler','success',now()-interval '1 hour',now()) RETURNING id`)).rows[0].id;
+      expect((await renewal.read()).cases).toEqual(review);
+      await installer!.query('DELETE FROM public.platform_job_runs WHERE id=$1', [other]);
+      await installer!.query("DELETE FROM public.platform_job_controls WHERE job_name='subscription-renewal:other'");
+    });
     expect(await refused.renewal.read()).toMatchObject({ renewal: 'attempt_prepared', reference: refused.renewal.charge.remote, remote: refused.renewal.charge.remote, cases: ['net_review', 'renewal_unconfirmed'], charges: 1 });
     expect(await send(refused.renewal, 'evt_healthy_refused', { type: 'payment.failed' })).toBe(200);
     expect(await refused.renewal.read()).toEqual({ ...refusedState(refused.renewal.charge.remote), runs: 1 });
@@ -3283,15 +3297,16 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     expect(await other.event('evt_before')).toEqual(unlinked(other.charge.remote));
   }, 240_000);
 
+  const command = (renewal: { operation: string }, reference: string, more: string[] = []) => {
+    const run = spawnSync(process.execPath, ['lifecycle.mjs', 'renewal-result', '--configuration', 'us-owned', '--database-url', runtimeUrl,
+      '--operation', renewal.operation, '--reference', reference, '--operator', 'Example Operator', '--reason', 'Case 42', ...more],
+    { cwd: app, encoding: 'utf8', env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' } });
+    expect(run.stdout, run.stderr).not.toBe('');
+    return { status: run.status, ...JSON.parse(run.stdout.trim().split('\n').at(-1)!) as { kind: string; code?: string; fix?: string } };
+  };
+
   it('records a payment that the operator found at the provider, and never on the operator\'s word', async () => {
     tax('');
-    const command = (renewal: { operation: string }, reference: string, more: string[] = []) => {
-      const run = spawnSync(process.execPath, ['lifecycle.mjs', 'renewal-result', '--configuration', 'us-owned', '--database-url', runtimeUrl,
-        '--operation', renewal.operation, '--reference', reference, '--operator', 'Example Operator', '--reason', 'Case 42', ...more],
-      { cwd: app, encoding: 'utf8', env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' } });
-      expect(run.stdout, run.stderr).not.toBe('');
-      return { status: run.status, ...JSON.parse(run.stdout.trim().split('\n').at(-1)!) as { kind: string; code?: string; fix?: string } };
-    };
     const refusal = (code: string) => ({ status: 1, kind: 'refused', code, fix: expect.any(String) });
     const audit = async (renewal: Lost) => (await installer!.query(`SELECT provider_status AS result, provider_payment_id AS reference, checked_at IS NOT NULL AS timed,
         payload->>'operator' AS operator, payload->>'reason' AS reason
@@ -3327,22 +3342,6 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
       expect(command(paid, 'pi_other')).toEqual(refusal('already_settled'));
       expect(await audit(paid)).toEqual(entries);
 
-      // Without an event and without a second command, the next run reads the result. The provider's charge gives its time.
-      const later = await lostRenewal(), waits = { ...lost, reference: later.charge.remote, remote: later.charge.remote, attempt: 'processing' };
-      await later.leaseEnds();
-      readback('off');
-      expect(command(later, later.charge.remote)).toEqual({ status: 0, kind: 'recorded', result: 'pending', replayed: false });
-      // Without any provider time the run invents none, and the case stays.
-      readback('no_time');
-      worker();
-      expect(await later.read()).toEqual({ ...waits, runs: 2 });
-      await later.leaseEnds();
-      readback('charge_time');
-      worker();
-      expect(await later.read()).toMatchObject({ order: 'paid', intent: 'settled', renewal: 'succeeded', attempt: 'succeeded', orders: 1, cases: [], charges: 1 });
-      expect((await installer!.query("SELECT occurred_at FROM public.payment_truth_events WHERE settlement_intent_id=$1 AND state='settled'", [later.intent])).rows)
-        .toEqual([{ occurred_at: new Date('2026-01-02T03:04:05.000Z') }]);
-
       // The provider says that the payment failed. The store with renewals off can record it too.
       const failed = await lostRenewal();
       await failed.leaseEnds();
@@ -3360,4 +3359,24 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
       expect(await audit(failed)).toEqual([entry(failed, 'failed')]);
     } finally { paidReadback(false); }
   }, 240_000);
+
+  it('settles a pending payment in a later run, with the time of its charge and never an invented one', async () => {
+    tax('');
+    try {
+      const later = await lostRenewal(), waits = { ...lost, reference: later.charge.remote, remote: later.charge.remote, attempt: 'processing' };
+      await later.leaseEnds();
+      readback('off');
+      expect(command(later, later.charge.remote)).toEqual({ status: 0, kind: 'recorded', result: 'pending', replayed: false });
+      // Without any provider time the run invents none, and the case stays.
+      readback('no_time');
+      worker();
+      expect(await later.read()).toEqual({ ...waits, runs: 2 });
+      await later.leaseEnds();
+      readback('charge_time');
+      worker();
+      expect(await later.read()).toMatchObject({ order: 'paid', intent: 'settled', renewal: 'succeeded', attempt: 'succeeded', orders: 1, cases: [], charges: 1 });
+      expect((await installer!.query("SELECT occurred_at FROM public.payment_truth_events WHERE settlement_intent_id=$1 AND state='settled'", [later.intent])).rows)
+        .toEqual([{ occurred_at: new Date('2026-01-02T03:04:05.000Z') }]);
+    } finally { paidReadback(false); }
+  }, 120_000);
 });

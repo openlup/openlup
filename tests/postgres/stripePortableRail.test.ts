@@ -1,7 +1,7 @@
 import { createPostgresCommerceReconciliationReadPort, createPostgresCommerceSettlementReadPort } from "@openlup/platform/commerce/server/postgres";
 import { createHmac, randomUUID } from "node:crypto";
 import { rootCertificates } from "node:tls";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPostgresProviderPaymentRail, createPostgresPaymentMethodStore, createPostgresPaymentMethodSetup,
   createPostgresPaymentWebhookControlPort, createCheckoutRecoveryPaymentResolver, verifyPaymentAttemptNow } from "@openlup/platform/payments";
 import { createStripePaymentAdapter, type StripePaymentAdapterConfig } from "@openlup/platform/payments/stripe";
@@ -1275,7 +1275,10 @@ describe("reviewed native execution boundaries", () => {
         providerSessionId: null, attemptStatus: "processing", nextActionKind: null, requestPayload: {}, responsePayload: {} });
       const refused = signed("payment_intent.payment_failed", { id: `pi_early_${f.operation}`, amount: 200, currency: "xxx",
         metadata: { paymentIntentId: prepared.settlementIntentId }, last_payment_error: { code: "card_declined", decline_code: "insufficient_funds" } });
-      const answer = await local.ingress.receive(refused);
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      const answer = await local.ingress.receive(refused), logged = log.mock.calls.flat().join(" ");
+      log.mockRestore();
+      expect(logged).toContain("subscription_renewal_run_active");
       expect({ status: answer.status, reachedTheResult: namedRefusals, operation: (await state())[1].state, attempt: (await state())[2][0].status })
         .toEqual({ status: 503, reachedTheResult: [], operation: "attempt_prepared", attempt: "processing" });
     });
@@ -1355,6 +1358,21 @@ it("never pays a renewal with a bank payment, because that provider's answer doe
   const now = (await env.owner.query(`SELECT i.status AS intent, o.status AS "order" FROM public.commerce_settlement_intents i
     JOIN public.commerce_orders o ON o.id=i.order_id WHERE i.id=$1`, [settlementIntentId])).rows[0];
   expect({ ...answer, ...now }).toEqual({ kind: "refused", reason: "provider_payment_unproven", intent: "created", order: "pending_payment" });
+
+  // Its signed event names the order, so the event settles it. Without money it proves too little and saves nothing.
+  const deliver = async (id: string, currency: string | null) => {
+    const event = { provider: paymentRail.provider, providerEventId: id, eventType: "payment.succeeded" as const, providerPaymentId: `TR-${remoteRef}`,
+      paymentIntentId: settlementIntentId, amountMinor: currency ? 200 : null, currency, occurredAt: AT, rawPayload: {},
+      ...(currency ? { capturedAmountBasis: "provider_capture_v1" as const } : {}) };
+    const control = binding.composeWebhook(event, { ...paymentRail.control, ingestPaymentEvent: paymentRail.inTransaction!(env.runtime).ingestPaymentEvent });
+    const ingested = await control.ingestPaymentEvent(event);
+    if (ingested.paymentAttemptId) await control.applyPaymentResult({ idempotencyKey: `apply:${id}`, paymentIntentId: settlementIntentId,
+      paymentEventId: ingested.paymentEventId, resultStatus: "succeeded", occurredAt: AT, failureReason: null });
+    return (await env.owner.query(`SELECT i.status AS intent, op.state, op.external_attempt_ref AS reference FROM public.commerce_settlement_intents i
+      JOIN public.subscription_renewal_operations op ON op.id=i.renewal_operation_id WHERE i.id=$1`, [settlementIntentId])).rows[0];
+  };
+  expect(await deliver(`TR-none-${remoteRef}`, null)).toEqual({ intent: "created", state: "attempt_prepared", reference: null });
+  expect(await deliver(`TR-paid-${remoteRef}`, "XXX")).toEqual({ intent: "settled", state: "succeeded", reference: `TR-${remoteRef}` });
 });
 
 it("verifies signed webhooks through the adapter verify port and recovers active_checkout client_secret handoff on readback", async () => {
