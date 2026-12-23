@@ -1233,6 +1233,10 @@ it('reviews mixed US lines with separate CA tax, net renewals and no order or pa
       const skewed = await quotes.quote(both, context), offer = quotes.public(skewed);
       expect(offer.observedAt).toBe(new Date(skewed.atTime!).toISOString());
       expect(Math.abs(Date.parse(offer.observedAt as string) - real())).toBeLessThan(30_000);
+      // The tax date is the earlier of the two times, so tax can be posted when the application clock is behind.
+      const { rows: [tax] } = await installer!.query("SELECT pin#>>'{request,input,taxDate}' AS date FROM public.tax_calculations WHERE calculation_id=$1",
+        [skewed.snapshot.quote.context!.taxCalculationId]);
+      expect(Math.abs(Date.parse(tax.date) - real() - Math.min(minutes, 0) * 60_000)).toBeLessThan(30_000);
     } finally { wrong.mockRestore(); }
   }
   const late = await quotes.quote(both, context, undefined, validUntil);
