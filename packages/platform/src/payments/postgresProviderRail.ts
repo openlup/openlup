@@ -23,9 +23,12 @@ export interface PostgresProviderPaymentRail {
   controlFor(executor: PaymentProviderExecutor): ReturnType<typeof createPostgresProviderPaymentControlPort>;
   reconciliation: ReturnType<typeof createPostgresPaymentProviderReconciliationPort>;
   readAttempt(intentId: string, attemptId?: string | null): Promise<PostgresProviderAttemptSnapshot | null>;
-  execute(request: Parameters<PaymentAttemptPort["execute"]>[0]): Promise<{ execution: PaymentExecutionEnvelope; attempt: PreparedAttemptPersistenceResult }>;
+  execute(request: Parameters<PaymentAttemptPort["validateInput"]>[0]): Promise<{ execution: PaymentExecutionEnvelope; attempt: PreparedAttemptPersistenceResult }>;
   ingress: PaymentIngressPort;
 }
+/** The kinds the attempt row accepts. Finalizing with another one fails after the provider call. */
+const storedNextActionKinds: ReadonlySet<string> = new Set(["redirect", "3ds_challenge", "qr_code", "blik_code_prompt", "sca_required"]);
+
 const snapshot: z.ZodType<PostgresProviderAttemptSnapshot> = z.object({ orderId: z.guid(), intentStatus: z.string(), settlementStatus: z.string(),
   amountMinor: z.number().int().positive(), currency: z.string(), captureReviewRequired: z.boolean().optional(),
   requestPayload: z.record(z.string(), z.unknown()), responsePayload: z.record(z.string(), z.unknown()),
@@ -66,9 +69,11 @@ export function createPostgresProviderPaymentRail(input: {
       if (value == null) return null;
       return snapshot.parse(value);
     },
-    async execute(request: Parameters<PaymentAttemptPort["execute"]>[0]) {
+    async execute(supplied: Parameters<PaymentAttemptPort["validateInput"]>[0]) {
+      // Only the prepared row names the attempt; a caller's own value never reaches the adapter.
+      const { attemptId: _callerAttemptId, ...own } = supplied as Parameters<PaymentAttemptPort["execute"]>[0];
       // Admission and dispatch must see the same scoped request across the database await.
-      if (request.paymentScope) request = structuredClone(request);
+      const request = own.paymentScope ? structuredClone(own) : own;
       input.adapter.attemptPort.validateInput(request);
       if (request.mode !== input.mode) throw new Error("payment_provider_mode_mismatch");
       const selected = request.paymentScope;
@@ -96,11 +101,13 @@ export function createPostgresProviderPaymentRail(input: {
       if (prepared.replayed) throw new Error("provider_attempt_in_flight");
       // Each persistence call commits before dispatch; transport/finalize failures
       // retain the prepared row. A restart can only read/reconcile that attempt.
-      const execution = await input.adapter.attemptPort.execute(request);
+      const execution = await input.adapter.attemptPort.execute({ ...request, attemptId: prepared.paymentAttemptId });
       const facts = execution.persistence;
       const providerAttemptId = execution.dispatch.kind === "dispatched" ? execution.dispatch.providerPaymentRef : null;
       const providerSessionId = facts?.providerSessionId ?? providerAttemptId;
-      const nextActionKind = facts?.nextActionKind
+      const reportedKind = facts?.nextActionKind ?? null;
+      const kindUnknown = reportedKind !== null && !storedNextActionKinds.has(reportedKind);
+      const nextActionKind = (kindUnknown ? null : reportedKind)
         ?? (execution.handoff?.kind === "redirect"
           ? "redirect"
           : execution.handoff?.kind === "client-confirmed"
@@ -119,7 +126,8 @@ export function createPostgresProviderPaymentRail(input: {
         providerAttemptId,
         providerSessionId,
         attemptStatus: execution.outcome.kind === "attempt" ? execution.outcome.status : "processing",
-        nextActionKind, requestPayload: mergedRequestPayload, responsePayload });
+        nextActionKind, requestPayload: mergedRequestPayload,
+        responsePayload: kindUnknown ? { ...responsePayload, nextActionKindReplaced: true } : responsePayload });
       return { execution, attempt };
     },
     ingress: createVerifiedPaymentIngress({ provider, verifyPort: input.adapter.verifyPort, paymentControlPort: webhook,
