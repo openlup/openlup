@@ -161,7 +161,7 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
     if ("problem" in parsed) { csv(parsed.problem.observed, parsed.problem.fix, parsed.problem.row); return undefined; }
     const [header, ...records] = parsed.records;
     if (!header) { csv("The file is empty.", "Add the header row", 1); return undefined; }
-    const before = findings.length;
+    const before = findings.length + omitted;
     const names = productColumns.map(column => column.name);
     if (header.cells.length === 1 && header.cells[0]!.includes(";")) csv("The header uses semicolons.", "Export the file with commas", header.row);
     else {
@@ -180,7 +180,7 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
     for (const { row, cells } of records) {
       if (cells.length !== header.cells.length) csv(`Row ${row} has ${cells.length} values for ${header.cells.length} columns.`, "Give one value for each column, and quote a value that holds a comma", row);
     }
-    if (findings.length > before) return undefined;
+    if (findings.length + omitted > before) return undefined;
     csvRows = records.map(record => record.row);
     return records.map(({ cells }) => Object.fromEntries(productColumns.flatMap(({ key, name }): [string, unknown][] => {
       const cell = cells[header.cells.indexOf(name)] ?? "";
@@ -193,8 +193,10 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
 
   async function loadProducts(reference: Json): Promise<unknown[] | undefined> {
     const parsed = productFile.safeParse(reference);
-    if (!parsed.success) { addIssues(productFile, parsed.error, { products: reference }, ["products"]); return undefined; }
-    const name = parsed.data.file;
+    if (!parsed.success) addIssues(productFile, parsed.error, { products: reference }, ["products"]);
+    // An unknown field is reported, and the file is still checked.
+    if (failed.has("/products/file")) return undefined;
+    const name = reference["file"] as string;
     if (!/\.(?:csv|json)$/iu.test(name)) {
       add(["products", "file"], { code: "brief_unsupported", observed: "The name does not end in .csv or .json.", cause: "Products come from a .csv or .json file.", fix: "Export the products as CSV" });
       return undefined;

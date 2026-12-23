@@ -329,10 +329,22 @@ describe("checkStoreBrief refuses", () => {
 
   it.each([
     ["another file type", { file: "products.xlsx" }, "brief_unsupported", "/products/file"],
-    ["an unknown key", { file: "products.csv", sheet: 1 }, "brief_field_unknown", "/products"],
     ["a path outside", { file: "../products.csv" }, "brief_path_invalid", "/products/file"],
   ])("a product file with %s", async (_, products, code, pointer) => {
     expect(spots(await check({ ...brief(), products }))).toEqual([[code, "brief.json", null, null, pointer]]);
+  });
+
+  it("checks a product file next to an unknown field", async () => {
+    const products = { file: "products.csv", sheet: 1 };
+    const wrong = await check({ ...brief(), products }, { "products.csv": [header, line({ price: "free" }), line({ sku: "MAG-61" })].join("\n") });
+    const unknown = ["brief_field_unknown", "brief.json", null, null, "/products"];
+    expect(spots(wrong)).toEqual([unknown,
+      ["brief_price_invalid", "products.csv", 2, "price", "/products/0/price"],
+      ["brief_duplicate", "products.csv", 3, "slug", "/products/1/slug"]]);
+    expect(spots(await check({ ...brief(), products: { sheet: 1 } }))).toEqual([["brief_field_required", "brief.json", null, null, "/products/file"], unknown]);
+    // The findings are full before the header is read, and its file is still refused as a whole.
+    const many = { file: "products.csv", ...Object.fromEntries(Array.from({ length: 150 }, (_, index) => [`f${index}`, 1])) };
+    expect((await check({ ...brief(), products: many }, { "products.csv": "slug;name\na;A\n" })).omittedFindings).toBe(51);
   });
 
   it("refuses files that are not plain content inside the folder", async () => {
