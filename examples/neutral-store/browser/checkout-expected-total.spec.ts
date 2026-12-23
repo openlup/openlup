@@ -12,6 +12,7 @@ import { quoteCopy } from '../owned/quote-copy.ts';
 import { configurations } from '../owned/store.config.ts';
 import type { OfferQuote } from '../shared/offer.ts';
 import { routes } from '../shared/routes.ts';
+import { fillBuyer } from './buyer.ts';
 
 type Money = { amountMinor: number; currency: string };
 const locale = market.defaultLocale;
@@ -81,8 +82,9 @@ async function checkout(page: Page, quantity: number, mode: 'one_time' | 'subscr
   await page.getByRole('spinbutton').first().fill(String(quantity));
   await page.getByLabel(labels.purchaseMode, { exact: true }).selectOption(mode);
   await page.getByRole('button', { name: labels.addBox, exact: true }).click();
-  const checked = page.waitForResponse(isCheckoutReview);
   await page.getByRole('button', { name: labels.checkout, exact: true }).click();
+  const checked = page.waitForResponse(row => isCheckoutReview(row) && row.request().postDataJSON().postalCode);
+  await fillBuyer(page, 'customer@example.test');
   const review = await (await checked).json();
   expect(review.ok).toBe(true);
   return review.value as OfferQuote & { expectedTotal?: Money };
@@ -118,11 +120,12 @@ test('one-time checkout preview displays its estimate and gates repeated submits
   await expect(message).toBeVisible();
   await expect(consent).toBeHidden();
   await expect(submit).toBeDisabled();
+  const reviewed = reviews;
   for (let click = 0; click < 3; click++) await submit.evaluate((button: HTMLButtonElement) => button.click());
   await expect(message).toHaveCount(1);
   await expect(consent).toBeHidden();
   await expect(page.getByText(quoteCopy[locale].refresh)).toHaveCount(0);
-  expect(reviews).toBe(1);
+  expect(reviews).toBe(reviewed);
   expect(creates).toBe(0);
 });
 

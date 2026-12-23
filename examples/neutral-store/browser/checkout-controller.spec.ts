@@ -22,6 +22,7 @@ import { checkoutScopeHeader } from '../shared/api.ts';
 import { routes } from '../shared/routes.ts';
 import { checkoutContinuationCopy } from '../shared/limits.ts';
 import { stubFirst } from './route-stub.ts';
+import { fillBuyer } from './buyer.ts';
 
 interface Material { id: string; baseURL: string; ownerUrl: string; runtimeUrl: string; state: string }
 let material: Material, owner: pg.Pool, runtime: pg.Pool;
@@ -82,11 +83,9 @@ async function openCheckout(page: Page, units = configurations[material.id]!.off
 /** Types the buyer details and waits for the quote of exactly those details to settle. */
 async function details(page: Page, email: string, line1?: string) {
   const quoted = page.waitForResponse(row => row.url().endsWith('/api/actions/offer.validate')
-    && row.request().postDataJSON().email === email && (line1 === undefined || row.request().postDataJSON().line1 === line1));
+    && row.request().postDataJSON().email === email && Boolean(row.request().postDataJSON().postalCode) && (line1 === undefined || row.request().postDataJSON().line1 === line1));
   if (line1 !== undefined) await page.getByLabel(t.address, { exact: true }).fill(line1);
-  const field = page.getByLabel(t.email, { exact: true });
-  await field.fill(email);
-  await field.blur();
+  await fillBuyer(page, email);
   await (await quoted).finished();
   await expect(page.getByRole('complementary', { name: t.boxSummary })).toBeVisible();
   await page.getByLabel(t.termsAccept).check();

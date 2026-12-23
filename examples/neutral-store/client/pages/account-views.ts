@@ -289,7 +289,7 @@ export function authPage(context: PageContext): HTMLElement {
     el('p', {}, context.t('signInBody')),
     actionForm(context, {
       operation: 'auth.request', submit: 'sendSignIn', success: 'codeRequested',
-      fields: [{ name: 'email', maxLength: context.config.purchase.inputLimits.email, label: 'email', type: 'email', value: 'customer@example.test' }],
+      fields: [{ name: 'email', maxLength: context.config.purchase.inputLimits.email, label: 'email', type: 'email', demo: 'customer@example.test' }],
     }),
     actionForm(context, {
       operation: 'auth.verify', submit: 'verifyOtp',

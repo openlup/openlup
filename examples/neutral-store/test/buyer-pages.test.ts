@@ -1785,3 +1785,48 @@ test('a saved record shows every field of its answer that is not left out on pur
     assert.deepEqual([...missing].sort(), [...omittedFields[name]!].sort(), `${name}: add a label to \`labels\` in client/buyer-view.ts, or name the field in \`omittedFields\``);
   }
 });
+
+for (const preview of [false, true]) test(`contact fields ${preview ? 'hold fictional values in the preview without a database' : 'start empty in a store'}`, async t => {
+  install(t);
+  if (preview) (globalThis.document as unknown as { querySelector(selector: string): unknown }).querySelector =
+    selector => selector === '[data-openlup-fixture-banner]' ? {} : null;
+  const { checkoutPage } = await import('../client/pages/checkout.ts'), { authPage } = await import('../client/pages/account.ts');
+  const { acquisitionPage, partnersPage } = await import('../client/pages/participation.ts');
+  const pages = { checkout: checkoutPage, auth: authPage, acquisition: acquisitionPage, partners: partnersPage };
+  const typed = Object.fromEntries(Object.entries(pages).map(([key, build]) => {
+    const page = show(build(pageContext({ config: salesTax, locale: 'en', key, onDispose: run => { t.after(run); } })));
+    return [key, page.all().filter(node => ['INPUT', 'TEXTAREA'].includes(node.tagName) && node.value).map(node => node.name)];
+  }));
+  await settle();
+  assert.deepEqual(typed, preview ? {
+    checkout: ['firstName', 'lastName', 'email', 'phone', 'line1', 'city', 'subdivisionCode', 'postalCode'],
+    auth: ['email'], acquisition: ['email'], partners: ['company', 'firstName', 'lastName', 'email'],
+  } : { checkout: [], auth: [], acquisition: [], partners: [] });
+});
+
+for (const locale of store.market.locales) test(`${locale}: a review without the buyer's address says that tax is not known yet`, async t => {
+  install(t);
+  const { createReviewRenderer } = await import('../client/quote-acceptance.ts');
+  const { el } = await import('../client/dom.ts');
+  const summary = el('div', {});
+  const context = pageContext({ config: salesTax, locale, key: 'checkout' });
+  const review = createReviewRenderer(context, summary);
+  const quote = { mode: 'one_time', cadenceDays: null, currency: 'USD', lines: [], subtotalMinor: 1000, discountMinor: 0, shippingMinor: 500, totalMinor: 1500, taxIncluded: false };
+  const shown = (more: { taxMinor?: number }) => {
+    review.show(more.taxMinor === undefined ? { kind: 'estimate', quote: quote as never }
+      : { kind: 'ready', revision: 1, quote: { ...quote, ...more } as never, disclosure: null });
+    return (summary as unknown as FakeNode).all();
+  };
+  const row = (nodes: FakeNode[], name: string) => nodes.filter(node => node.getAttribute(name) !== null);
+  const pending = shown({});
+  assert.equal(row(pending, 'data-quote-tax').length, 0, 'no tax amount is invented');
+  assert.ok(pending.some(node => node.tagName === 'DIV' && node.children[0]?.tagName === 'DT' && node.children[0].textContent === copy[locale].total
+    && node.children[1]?.textContent === new Intl.NumberFormat(locale, { style: 'currency', currency }).format(15)), 'the estimated total is shown');
+  assert.match(row(pending, 'data-tax-pending-address')[0]?.textContent ?? '', (locale as string) === 'pl' ? /Podatek obliczymy/u : /Tax is calculated after/u);
+  for (const taxMinor of [0, 80]) {
+    const known = shown({ taxMinor });
+    assert.deepEqual(row(known, 'data-quote-tax').map(node => node.children.at(-1)!.textContent.replace(/\s/gu, ' ')),
+      [new Intl.NumberFormat(locale, { style: 'currency', currency }).format(taxMinor / 100).replace(/\s/gu, ' ')]);
+    assert.equal(row(known, 'data-tax-pending-address').length, 0, String(taxMinor));
+  }
+});

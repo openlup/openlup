@@ -25,6 +25,7 @@ import { configurations } from '../owned/store.config.ts';
 import { requireCommerceStep } from './storefront-proof-kit.ts';
 import { productPath, routes } from '../shared/routes.ts';
 import type { StoreConfig } from '../shared/config.ts';
+import { fillBuyer } from './buyer.ts';
 
 type Fixture = { id: string; baseURL: string; runtimeUrl: string; ownerUrl: string; state: string };
 
@@ -349,7 +350,7 @@ test((owned ? 'owned client: ' : '') + 'US tax-exclusive M2-A1 journey: pricing 
         await page.locator(`input[name="${name}"]`).fill(value);
       }
       await page.keyboard.press('Tab');
-    }
+    } else await fillBuyer(page, 'ny@example.test');
     const subdivisionInput = page.locator('input[name="subdivisionCode"]');
     await expect(subdivisionInput).toBeVisible();
     await expect(subdivisionInput).toHaveValue('NY');

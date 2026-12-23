@@ -25,6 +25,7 @@ import { checkoutScopeHeader } from '../shared/api.ts';
 import { productPath, routes } from '../shared/routes.ts';
 import { selectionEntryPath } from '../shared/selection-entry.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
+import { fillBuyer } from './buyer.ts';
 
 const owned = Boolean(readClientUnit());
 const prefix = owned ? 'owned client: ' : '';
@@ -430,7 +431,7 @@ test(prefix + 'published one_time purchase, admin reprice with buyer reconfirmat
   const locale = config.market.defaultLocale;
   const totalLabel = owned ? { pl: 'Razem', en: 'Total' }[locale] : copy[locale].total;
   const isCheckoutReview = (response: Response) =>
-    response.url().endsWith('/api/actions/offer.validate') && Boolean(response.request().postDataJSON()?.firstName);
+    response.url().endsWith('/api/actions/offer.validate');
   const formatMoney = (amountMinor: number) =>
     new Intl.NumberFormat(locale, { style: 'currency', currency }).format(amountMinor / 100);
   const expectSummaryTotal = (page: Page, amountMinor: number) =>
@@ -440,9 +441,9 @@ test(prefix + 'published one_time purchase, admin reprice with buyer reconfirmat
   async function reviewDetails(page: Page, email: string) {
     const reviewed = page.waitForResponse(res => isCheckoutReview(res) && res.request().postDataJSON()?.email === email
       && Boolean(res.request().postDataJSON()?.postalCode));
-    await page.locator('input[name="email"]').fill(email);
-    if (owned) {
-      for (const [name, value] of Object.entries({ firstName: 'Example', lastName: 'Buyer', phone: '+48500100200',
+    if (!owned) await fillBuyer(page, email);
+    else {
+      for (const [name, value] of Object.entries({ email, firstName: 'Example', lastName: 'Buyer', phone: '+48500100200',
         line1: '12 Main Street', city: 'Example City', postalCode: '00-001' })) await page.locator(`input[name="${name}"]`).fill(value);
     }
     await page.keyboard.press('Tab');
