@@ -60,7 +60,7 @@ Read [Upgrading to 1.15.0](https://github.com/openlup/openlup/blob/openlup-core-
 | Pricing, promotions & tax | Quote engine and promotion eligibility; opt-in mixed VAT rates; experimental, opt-in tax-exclusive pricing and a tax calculation port | `./pricing`, `./promotions`, `./tax` |
 | Storefront contracts | Stable continuation contracts that resume one purchase across reloads and lost responses, plus a test runner | `./storefront`, `./storefront/testing` |
 | Events & jobs | Transactional outbox through [`@openlup/outbox`](https://www.npmjs.com/package/@openlup/outbox), lease-aware scheduled jobs, HTTP and BFF dispatch | `./scheduler`, `./http`, `./bff` |
-| Migrations | The complete PostgreSQL 16+ catalogue with checksums, installable without a source checkout | `./migrations` |
+| Migrations | The complete PostgreSQL 16 catalogue with checksums, installable without a source checkout | `./migrations` |
 
 ## Install & Quickstart
 
@@ -82,7 +82,7 @@ This CI-compiled example declares a job registry without starting a host; bind a
 
 ## Install the portable PostgreSQL schema
 
-`@openlup/platform/migrations` exports `createPlatformPostgresMigrationRunner`, which runs the complete packaged PostgreSQL 16+ migration catalogue with canonical ledger paths, SHA-256 verification, and host-admission checks — no source checkout required. Install the optional `pg` peer in your application and call `status()`, `apply({ dryRun: true })`, or `apply()` explicitly.
+`@openlup/platform/migrations` exports `createPlatformPostgresMigrationRunner`, which runs the complete packaged PostgreSQL 16 migration catalogue with canonical ledger paths, SHA-256 verification, and host-admission checks — no source checkout required. Install the optional `pg` peer in your application and call `status()`, `apply({ dryRun: true })`, or `apply()` explicitly.
 
 ```ts nocheck
 // Fragment: the application supplies directUrl, its direct PostgreSQL connection string.
@@ -99,7 +99,7 @@ await migrations.apply();
 const status = await migrations.status();
 ```
 
-Provision your PostgreSQL 16+ host profile first (`qualified-admin` or `qualified-v2`, with `installer-managed` or `operator-provisioned` role mode). Passing an explicit `installation` is required; `legacy` histories cannot be switched in place. See [Database migrations](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/docs/guide/upgrade/database-migrations.md#select-the-complete-catalogue) for provisioning and upgrade rules. In a monorepo checkout, regenerate packaged SQL/catalog projections with `checkPlatformMigrationProjection(process.cwd(), true)` from `scripts/packages/platform-migration-projection.ts`.
+Provision your PostgreSQL 16 host profile first (`qualified-admin` or `qualified-v2`, with `installer-managed` or `operator-provisioned` role mode). Passing an explicit `installation` is required; `legacy` histories cannot be switched in place. See [Database migrations](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/core/docs/guide/upgrade/database-migrations.md#select-the-complete-catalogue) for provisioning and upgrade rules. In a monorepo checkout, regenerate packaged SQL/catalog projections with `checkPlatformMigrationProjection(process.cwd(), true)` from `scripts/packages/platform-migration-projection.ts`.
 
 ## Package Surface Maturity
 
