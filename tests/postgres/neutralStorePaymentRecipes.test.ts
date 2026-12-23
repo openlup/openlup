@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
+import { createPostgresProviderPaymentRail } from '@openlup/platform/payments';
 import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
 import { applyDemoSeed, demonstrationMarker, provisionDemonstrationPublicationPassword } from '../../examples/neutral-store/installation/install.ts';
 import { readStarterCatalogueRules } from '../../examples/neutral-store/host/editor-catalogue.ts';
@@ -65,12 +66,12 @@ interface Value { abandoned?: boolean; orderRef: string; token: string; status: 
 type Answer = { ok: boolean; code?: string; value: Value };
 
 /** The real starter host over HTTP with one mounted adapter, or with the sandbox payment. */
-async function host(paymentAdapter?: PaymentAdapter, store = config) {
+async function host(paymentAdapter?: PaymentAdapter, store = config, rail?: NonNullable<Parameters<typeof composeNativeBindings>[5]>) {
   const server: Server = createServer().listen(0, '127.0.0.1');
   await once(server, 'listening');
   const { port } = server.address() as { port: number };
   const bindings = await composeNativeBindings(runtimeUrl, createOriginPolicy(store, port), store, keyring, publicationPassword,
-    { captureDirectory: join(directory, `mail-${port}`), ...(paymentAdapter ? { paymentAdapter, paymentRailMode: 'test' as const } : {}) });
+    { captureDirectory: join(directory, `mail-${port}`), ...(paymentAdapter ? { paymentAdapter, paymentRailMode: 'test' as const } : {}), ...rail });
   server.on('request', createApplication(bindings, store, port).listeners('request')[0] as Parameters<Server['on']>[1]);
   const base = `http://127.0.0.1:${port}`;
   const act = async (operation: string, data: unknown, key: string = randomUUID()): Promise<Answer> => (await fetch(`${base}/api/actions/${operation}`, {
@@ -186,6 +187,19 @@ describe('a payment recipe with a card form', () => {
     } finally { await store.close(); }
   }, 60_000);
 
+  it('keeps the order open when a host rail does not expire it', async () => {
+    const provider = createCardFormProvider(), adapter = createCardFormAdapter(provider, { currency: config.market.currency });
+    const rail = createPostgresProviderPaymentRail({ executor: runtime, adapter, mode: 'test', truth: config.purchase.sandbox,
+      resolveMethodOwner: async () => null, resolveSavedMethodOwner: async () => null });
+    const store = await host(undefined, config, { paymentRail: { ...rail, execute: request => rail.execute(request) } });
+    try {
+      const email = `buyer-${randomUUID()}@example.test`;
+      provider.state.customerCallFails = true;
+      expect(await buy(store, 'subscription', email)).toMatchObject({ ok: true, value: { status: 'pending_payment' } });
+      expect(await facts(await orderOf(email))).toMatchObject({ status: 'pending_payment', attempts: ['processing'], holds: ['held'] });
+    } finally { await store.close(); }
+  }, 60_000);
+
   it('saves nothing when the order cannot expire, and then waits as for a lost answer', async () => {
     const provider = createCardFormProvider(), store = await host(createCardFormAdapter(provider, { currency: config.market.currency }));
     try {
@@ -210,13 +224,23 @@ describe('a payment recipe with a card form', () => {
     const form = 'Payment adapter "card-form" cannot sell in this store: it declares no card form for the checkout page.';
     const renewal = 'Payment adapter "card-form" cannot sell subscriptions in this store, only one-time orders: it cannot charge a saved card for a renewal.';
     try {
-      for (const [captureFlows, unattended, sold, message] of [
-        [page, 'supported', [], form], [wallet, 'supported', [], form], [undefined, 'unsupported', ['one_time'], renewal],
-        [undefined, 'supported', ['one_time', 'subscription'], undefined],
+      // Valid quotes from a host that can sell, so that only the adapter decides below.
+      const seller = await host(createCardFormAdapter(createCardFormProvider(), { currency: config.market.currency }));
+      const ready: Record<string, object> = {};
+      for (const mode of ['one_time', 'subscription'] as const) {
+        const details = purchase(mode), { value } = await seller.act('offer.validate', details);
+        ready[mode] = { ...details, ...value.renewalNotice, quoteAcceptance: value.quoteAcceptance, expectedTotal: value.expectedTotal };
+      }
+      await seller.close();
+      for (const [captureFlows, unattended, currency, sold, message] of [
+        [page, 'supported', config.market.currency, [], form], [wallet, 'supported', config.market.currency, [], form],
+        [undefined, 'supported', 'ZZZ', [], `Payment adapter "card-form" cannot sell in this store: it does not support ${config.market.currency}.`],
+        [undefined, 'unsupported', config.market.currency, ['one_time'], renewal],
+        [undefined, 'supported', config.market.currency, ['one_time', 'subscription'], undefined],
       ] as const) {
         line.mockClear();
         const provider = createCardFormProvider();
-        const adapter = createCardFormAdapter(provider, { currency: config.market.currency, ...(captureFlows ? { captureFlows } : {}) });
+        const adapter = createCardFormAdapter(provider, { currency, ...(captureFlows ? { captureFlows } : {}) });
         const store = await host({ ...adapter, capabilities: { ...adapter.capabilities, unattended } });
         try {
           expect(line.mock.calls.map(([text]) => String(text)).filter(text => text.startsWith('Payment adapter'))).toEqual(message ? [message] : []);
@@ -224,7 +248,7 @@ describe('a payment recipe with a card form', () => {
             const before = await count(), called = provider.calls.length;
             if ((sold as readonly string[]).includes(mode)) { expect(await buy(store, mode)).toMatchObject({ ok: true }); continue; }
             expect(await store.act('offer.validate', purchase(mode))).toMatchObject({ ok: false, code: 'purchase_mode_unavailable' });
-            expect(await store.act('checkout.create', { ...purchase(mode), quoteAcceptance: 'x', expectedTotal: { amountMinor: 1, currency: config.market.currency } })).toMatchObject({ ok: false });
+            expect(await store.act('checkout.create', ready[mode])).toMatchObject({ ok: false, code: 'purchase_mode_unavailable' });
             expect(await count()).toBe(before);
             expect(provider.calls).toHaveLength(called);
           }

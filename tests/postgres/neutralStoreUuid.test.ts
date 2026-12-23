@@ -1577,7 +1577,8 @@ describe.sequential.each(Object.values(configurations))('$id host UUID identity'
     connection.password = 'synthetic-conformance';
     const origin = createOriginPolicy(config, Number(new URL(base).port));
     // A mounted rail in provider test mode, kept on the sandbox channel, and a non-sandbox channel without a rail.
-    const rail = { provider: 'card_gateway', mode: 'test', ingress: { receive: async () => ({ status: 503, data: {} }) } } as unknown as
+    const rail = { provider: 'card_gateway', mode: 'test',
+      adapter: { capabilities: { captureFlows: [], supportedCurrencies: [], unattended: 'unsupported' } }, ingress: { receive: async () => ({ status: 503, data: {} }) } } as unknown as
       NonNullable<Parameters<typeof composeNativeBindings>[5]>['paymentRail'];
     const providerHosts = [
       await composeNativeBindings(connection.href, origin, config, fixtureKeyring, undefined, { paymentRail: rail, channelKey: 'sandbox', captureDirectory: captureDirectory() }),

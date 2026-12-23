@@ -756,7 +756,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       ...(quoteAcceptanceKeyring ? { keyring: quoteAcceptanceKeyring } : {}),
       ...(exclusiveTax ? { exclusiveTax } : {}),
       ...(options?.onQuoteDiagnostic ? { onQuoteDiagnostic: options.onQuoteDiagnostic } : {}),
-      channelKey, sandboxWrites, offlineMixedCard,
+      channelKey, currency: config.market.currency, sandboxWrites, offlineMixedCard,
       ...(activePaymentRail ? { paymentRail: activePaymentRail } : {}),
       bindContact(session) {
         // The contact registrar owns a nested unit of the native draft transaction.

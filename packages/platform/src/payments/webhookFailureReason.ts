@@ -174,10 +174,16 @@ const REASONS = new Set([
   "subscription_cycle_order_stale_template_snapshot", "subscription_invalid_status_transition",
   "subscription_offer_policy_pair_invalid", "subscription_starter_pack_immutable", "subscription_template_snapshot_no_lines",
   "subscription_template_snapshot_subscription_not_found",
+  // An unsent payment that expires its order.
+  "payment_control_provider_attempt_finalize_active_attempt_mismatch", "payment_control_provider_attempt_finalize_attempt_not_found",
+  "payment_control_provider_attempt_finalize_fingerprint_mismatch", "payment_control_provider_attempt_finalize_idempotency_conflict",
+  "payment_control_provider_attempt_finalize_intent_mismatch", "payment_control_provider_attempt_finalize_intent_not_found",
+  "payment_control_provider_attempt_finalize_intent_terminal", "payment_control_provider_attempt_finalize_invalid_input",
+  "payment_control_provider_attempt_finalize_invalid_next_action", "payment_control_provider_attempt_finalize_not_prepared",
   // The native rail, renewals and the starter's own steps after a payment.
   "payment_provider_attempt_readback_invalid", "payment_provider_mode_mismatch", "payment_reconciliation_evidence_readback_invalid",
   "provider_attempt_in_flight", "refund_reconciliation_required", "starter_acquisition_admission_binding_required",
-  "starter_acquisition_eligibility_binding_required", "starter_quote_refresh_required", "starter_subscription_channel_required",
+  "starter_acquisition_eligibility_binding_required", "starter_payment_intent_missing", "starter_quote_refresh_required", "starter_subscription_channel_required",
   "starter_subscription_settlement_mismatch", "subscription_disclosure_mismatch", "subscription_provider_channel_required",
   "subscription_renewal_external_attempt_ref_required", "subscription_renewal_prepare_response_invalid",
   "subscription_renewal_provider_intent_mismatch", "subscription_renewal_provider_request_mismatch",

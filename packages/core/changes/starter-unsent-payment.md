@@ -8,11 +8,13 @@ Before, the order stayed open and kept its stock. Another host asks for this wit
 `expireUnsentOrder` when it calls `execute` on the PostgreSQL payment rail;
 without it nothing changes.
 
-The starter refuses a purchase that the mounted payment adapter cannot complete
-before an order exists, with `purchase_mode_unavailable`, and prints the reason
-when it starts. It needs a card form (`client-confirmed` with `card`), and for a
-subscription also `unattended: "supported"`. Before, such an order was taken and
-could not be paid, or its subscription could not renew.
+The starter now checks what the mounted payment adapter declares before a quote
+and before an order: a card form (`client-confirmed` with `card`) and the store's
+currency, and for a subscription also `unattended: "supported"`. If one is
+missing, it refuses with `purchase_mode_unavailable` and prints the reason when
+it starts. Before, an order without a card form or in another currency was made
+and could not be paid; a subscription without `unattended` was already refused,
+but only after its quote.
 
 A signed payment event with a saved method but without the store's `intentRef`
 failed on a table that does not exist. It now fails with

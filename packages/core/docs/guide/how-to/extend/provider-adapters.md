@@ -126,15 +126,17 @@ that a checkout page can show for your declared `captureFlows`: `card`, then
 `wallet`, then `bank-redirect` for one-time orders. It returns null if no flow
 hands over a redirect or a client confirmation.
 
-The starter sells through an adapter only if it can take the payment to its end:
+Before a quote and before an order the starter checks what the adapter declares:
 
 - It must declare a `client-confirmed` flow with `card`, because the checkout page
   draws only a card form. The starter does not open a provider's own payment page.
+- `supportedCurrencies` must include the store's currency.
 - A subscription also needs `unattended: "supported"`. Without a charge for a
   renewal, only one-time orders are sold.
 
 For another adapter the starter prints the reason when it starts and refuses the
-purchase with `purchase_mode_unavailable` before an order exists.
+purchase with `purchase_mode_unavailable` before an order exists. What only
+`validateInput` refuses still fails after the order is made.
 
 If the provider certainly received nothing, return `notDispatched`. The starter
 then expires the order and frees its stock, so the buyer can order again. Another
