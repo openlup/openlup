@@ -104,12 +104,14 @@ function fixture() {
   packageFixture(consumer, "@openlup/core", {
     ".": "./index.js", "./payment": { types: "./dist/payment/index.d.ts", default: "./payment.js" }, "./pricing": { types: "./pricing.d.ts", default: "./index.js" },
     "./readiness": { types: "./dist/readiness/index.d.ts", default: "./readiness.js" },
+    "./subscription": { types: "./dist/subscription/index.d.ts", default: "./subscription.js" },
   });
   cpSync(join(root, "packages/core/dist/pricing/commerceMoneyV2.d.ts"), join(consumer, "node_modules/@openlup/core/pricing.d.ts"));
   writeFileSync(join(consumer, "node_modules/@openlup/core/payment.js"), "export {};\n");
   writeFileSync(join(consumer, "node_modules/@openlup/core/readiness.js"), 'export async function checkReadiness() { throw new Error("synthetic readiness is import-only"); }\n');
+  writeFileSync(join(consumer, "node_modules/@openlup/core/subscription.js"), "export const MAX_CADENCE_DAYS = 3660;\n");
   // The built lifecycle and storefront declarations depend on these Core types.
-  for (const entry of ["readiness", "outbox", "payment"]) {
+  for (const entry of ["readiness", "outbox", "payment", "subscription"]) {
     cpSync(join(root, "packages/core/dist", entry), join(consumer, "node_modules/@openlup/core/dist", entry), {
       recursive: true,
       filter: source => statSync(source).isDirectory() || source.endsWith(".d.ts"),
@@ -125,7 +127,7 @@ function fixture() {
   platformMetadata.exports["./marketing/server"].types = "./marketing-server.d.ts";
   writeFileSync(platformManifest, JSON.stringify(platformMetadata));
   // The real lifecycle entry loads the internal registry, whose types reference the storefront anchors.
-  for (const entry of ["_internal", "portability", "lifecycle", "storefront", "commerce/contracts", "commerce/server/destinations"]) {
+  for (const entry of ["_internal", "portability", "lifecycle", "storefront", "catalog/contracts", "commerce/contracts", "commerce/server/destinations"]) {
     cpSync(join(root, "packages/platform/dist", entry), join(consumer, "node_modules/@openlup/platform", entry), { recursive: true });
   }
   writeFileSync(join(consumer, "node_modules/@openlup/platform/contracts.js"), "export {};\n");

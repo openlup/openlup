@@ -4,7 +4,9 @@ import pg from 'pg';
 import type { ZodType } from 'zod';
 import { commerceQuoteV2Schema } from '@openlup/platform/pricing';
 import { createFixtureBindings } from '@openlup/platform/storefront/testing';
+import { market } from '../owned/market.config.ts';
 import { configurations } from '../owned/store.config.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { assertConfig, type StoreConfig } from '../shared/config.ts';
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import * as operatorSchemas from '../shared/operator-operation-schemas.ts';
@@ -36,7 +38,7 @@ import { sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
 import { managedOperations, operationTypes, purchaseSelectionInputs, type OperationInput, type TypedOperation } from '../shared/operation-types.ts';
 
 const context: ActionContext = {
-  commandKey: 'test-command-123456', actor: { customerRef: null, operatorRef: null }, config: Object.values(configurations)[0]!,
+  commandKey: 'test-command-123456', actor: { customerRef: null, operatorRef: null }, config: selectDemoConfiguration(),
 };
 
 const config = context.config;
@@ -584,7 +586,7 @@ test('offer.validate validates the HTTP request schema once before pricing', asy
   const parse = request.safeParse.bind(request);
   const validate = t.mock.method(request, 'safeParse', parse);
   const bindings = pendingBindings();
-  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  const server = createApplication(bindings, config).listen(0, '127.0.0.1');
   t.after(() => server.close());
   await once(server, 'listening');
   const port = (server.address() as { port: number }).port;
@@ -640,7 +642,7 @@ test('a requester key replacement that returns a non-digest answers 503 and logs
       const key = requesterKey(request);
       return { customerRef: null, operatorRef: null, ...(key ? { requesterKey: key } : {}) };
     };
-    const server = createApplication(bindings).listen(0, '127.0.0.1');
+    const server = createApplication(bindings, config).listen(0, '127.0.0.1');
     try {
       await once(server, 'listening');
       const address = server.address();
@@ -804,7 +806,7 @@ test('catalogue uses request metadata only for the registered public binding', a
     requests++;
     return { customerRef: null, operatorRef: null, requesterKey: 'a'.repeat(64) };
   } };
-  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  const server = createApplication(bindings, config).listen(0, '127.0.0.1');
   t.after(() => server.close());
   await once(server, 'listening');
   const port = (server.address() as { port: number }).port;
@@ -841,7 +843,7 @@ test('only the registered public acquisition binding uses requester metadata wit
     requests++;
     return { customerRef: null, operatorRef: null, requesterKey };
   } };
-  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  const server = createApplication(bindings, config).listen(0, '127.0.0.1');
   t.after(() => server.close());
   await once(server, 'listening');
   const port = (server.address() as { port: number }).port;
@@ -969,7 +971,7 @@ test('HTTP success validates serialized values before releasing a cookie', async
     call.setCookie?.(cookie);
     return result as ActionResult;
   };
-  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  const server = createApplication(bindings, config).listen(0, '127.0.0.1');
   t.after(() => { server.close(); });
   await once(server, 'listening');
   const port = (server.address() as { port: number }).port;
@@ -1009,7 +1011,7 @@ test('HTTP status and early acceptance use the same success path and preserve re
   bindings.actions['checkout.recoveryStart'] = async () => { reached++; return { ok: true, value: null }; };
   bindings.actions['checkout.create'] = async () => { reached++; return { ok: true, value: null }; };
   bindings.actions['ingest.submit'] = async () => { reached++; return { ok: true, value: null }; };
-  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  const server = createApplication(bindings, config).listen(0, '127.0.0.1');
   t.after(() => { server.close(); });
   await once(server, 'listening');
   const port = (server.address() as { port: number }).port;
@@ -1067,7 +1069,7 @@ test('all declared managed wire contracts are enforced', async t => {
   const bindings = pendingBindings();
   const actor = { ...context.actor, customerRef: reference, operatorRef: reference, principalRef: reference };
   bindings.authenticate = async () => actor;
-  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  const server = createApplication(bindings, config).listen(0, '127.0.0.1');
   t.after(() => { server.close(); });
   await once(server, 'listening');
   const port = (server.address() as { port: number }).port;
@@ -1226,7 +1228,7 @@ test('first product form binds the installed type and refuses a lossy advanced e
   if (!definition.dimensions.some(dimension => dimension.key === 'size')) return assert.deepEqual(blank, noSize);
   assert.ok(blank.ok);
   const { type } = blank.value;
-  const name = Object.fromEntries(config.market.locales.map(locale => [locale, 'Sample ' + locale]));
+  const name = Object.fromEntries(market.locales.map(locale => [locale, 'Sample ' + locale]));
   const fields = { slug: 'single-item', sku: 'SAMPLE-ONE', name, variant: name, unit: 'starter:each', net: '1', grams: '100',
     size: 'large', taxClass: null, logisticsRef: 'warehouse:sample', mediaRef: '/media/dawn.svg',
     gtin: '5901234123457', issuer: 'starter:example' };
@@ -1254,7 +1256,7 @@ test('first product form binds the installed type and refuses a lossy advanced e
   for (const separator of ['\r', '\n']) {
     const advanced = structuredClone(record);
     const presentation = advanced.payload.product.sharedContent.presentation;
-    presentation.shortName = { ...name, [config.market.locales.at(-1)!]: 'A' + separator + 'B' };
+    presentation.shortName = { ...name, [market.locales.at(-1)!]: 'A' + separator + 'B' };
     const operation = advanced.payload.publication.operations.find(row => row.op === 'set_product_presentation');
     assert.ok(operation);
     operation.presentation = presentation;
@@ -1273,7 +1275,7 @@ test('first product form binds the installed type and refuses a lossy advanced e
 test('operator and intake replies preserve wire values and reject malformed branch values', async t => {
   const bindings = pendingBindings();
   bindings.authenticate = async () => ({ ...context.actor, operatorRef: reference });
-  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  const server = createApplication(bindings, config).listen(0, '127.0.0.1');
   t.after(() => { server.close(); });
   await once(server, 'listening');
   const port = (server.address() as { port: number }).port;
@@ -1337,7 +1339,7 @@ test('operator and intake replies preserve wire values and reject malformed bran
 test('HTTP validates the binding envelope before routing and releasing cookies', async t => {
   const bindings = pendingBindings();
   bindings.authenticate = async () => ({ ...context.actor, operatorRef: reference });
-  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  const server = createApplication(bindings, config).listen(0, '127.0.0.1');
   t.after(() => { server.close(); });
   await once(server, 'listening');
   const port = (server.address() as { port: number }).port;
@@ -1672,7 +1674,7 @@ test('native payment link preserves its refusal after operator admission', async
   bindings.authenticate = async () => ({ ...context.actor, operatorRef: reference });
   const pool = { query: () => assert.fail('Invalid delivery must reach no database read') } as unknown as pg.Pool;
   bindings.actions = composePortalCapabilities(pool, async () => true);
-  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  const server = createApplication(bindings, config).listen(0, '127.0.0.1');
   t.after(() => { server.close(); });
   await once(server, 'listening');
   const port = (server.address() as { port: number }).port;
@@ -1687,7 +1689,7 @@ test('native payment link preserves its refusal after operator admission', async
 test('operator receipts reject malformed native bounds and command echoes over HTTP', async t => {
   const bindings = pendingBindings();
   bindings.authenticate = async () => ({ ...context.actor, operatorRef: reference });
-  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  const server = createApplication(bindings, config).listen(0, '127.0.0.1');
   t.after(() => { server.close(); });
   await once(server, 'listening');
   const port = (server.address() as { port: number }).port;
@@ -1817,7 +1819,7 @@ test('operator receipts reject malformed native bounds and command echoes over H
 test('HTTP checks each checkout payment and recovery success branch', async t => {
   const fixtures = pendingBindings();
   fixtures.authenticate = async () => ({ ...context.actor, customerRef: reference, principalRef: reference });
-  const server = createApplication(fixtures).listen(0, '127.0.0.1');
+  const server = createApplication(fixtures, config).listen(0, '127.0.0.1');
   t.after(() => { server.close(); });
   await once(server, 'listening');
   const port = (server.address() as { port: number }).port;

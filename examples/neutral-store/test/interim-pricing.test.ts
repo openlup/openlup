@@ -2,7 +2,7 @@ import { MAX_CADENCE_DAYS } from '@openlup/core/subscription';
 import { set } from '../shared/subscription-offer.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { configurations } from '../owned/store.config.ts';
+import { demoConfigurations as configurations } from './fixtures/demo-store.ts';
 import { assertConfig } from '../shared/config.ts';
 import { evaluateOffer } from '../shared/offer.ts';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
@@ -22,7 +22,7 @@ test('1499 at five percent with quantum ten resolves to 1420 before quantity', (
   assert.equal(quote.quote.modeDiscountMinor, 237);
 });
 
-for (const original of Object.values(configurations)) test(`${original.id}: owned price values, quantum and shipping change without managed edits`, () => {
+for (const original of Object.values(configurations)) test(`${original.id}: price values, quantum and shipping change without managed edits`, () => {
   const config = structuredClone(original);
   config.offer.products[0]!.unitPrice.amountMinor = 1499;
   config.offer.subscriptionDiscountBps = 700;

@@ -11,11 +11,11 @@ import type { AcquisitionPredecessors } from '../host/acquisition-predecessors.t
 import { checkoutLateCreateMs } from '../shared/api.ts';
 import { isRecord } from '../shared/offer.ts';
 import { operationTypes } from '../shared/operation-types.ts';
-import { configurations } from '../owned/store.config.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
 import { pricingPolicy } from '../host/quote-composition.ts';
 
-const original = Object.values(configurations)[0]!;
+const original = selectDemoConfiguration();
 const config = { ...original, purchase: { ...original.purchase, responseFloorMs: 0 } };
 const commandKey: string = randomUUID();
 const guest: VerifiedActor = { customerRef: null, operatorRef: null, requesterKey: 'a'.repeat(64) };

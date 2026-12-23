@@ -12,10 +12,10 @@ import { actionForm, readPanel } from '../client/forms.ts';
 import { button } from '../client/dom.ts';
 import { configuration } from '../client/api.ts';
 import type { PageContext } from '../client/context.ts';
-import { configurations } from '../owned/store.config.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { dispatchAction, pendingBindings } from '../host/bindings.ts';
 
-const config = Object.values(configurations)[0]!;
+const config = selectDemoConfiguration();
 const now = Date.parse('2026-01-01T10:00:00Z');
 const quote = {
   mode: 'subscription' as const, cadenceDays: 28, currency: config.market.currency,
