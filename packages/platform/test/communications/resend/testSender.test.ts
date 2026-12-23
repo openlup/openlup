@@ -50,9 +50,10 @@ describe("the ready test sender", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it("refuses a missing message", async () => {
+  it.each([["missing", null], ["with an empty attachment", { ...message, attachments: [null] }], ["with attachments that are no list", { ...message, attachments: {} }],
+  ])("refuses a message %s", async (_name, unreadable) => {
     const request = accepted();
-    expect((await createTestEmailSender({ settings, fetch: request }).sendTest(null as never, decision)).outcome.ok).toBe(false);
+    expect((await createTestEmailSender({ settings, fetch: request }).sendTest(unreadable as never, decision)).outcome.ok).toBe(false);
     expect(request).not.toHaveBeenCalled();
   });
 
@@ -143,6 +144,7 @@ describe("the ready test sender", () => {
     const untyped = refusal({ OPENLUP_EMAIL_FROM: "bad", OPENLUP_EMAIL_API_KEY: 42 as never });
     expect(untyped.problems).toMatchObject([{ setting: "OPENLUP_EMAIL_FROM" }, { setting: "OPENLUP_EMAIL_API_KEY", observed: "malformed" }]);
     expect(refusal({ OPENLUP_EMAIL_TEST_RECIPIENT: "qa@example.t3st" }).message).toContain("letters only");
+    expect(refusal({ OPENLUP_EMAIL_TEST_RECIPIENT: "qa..alerts@example.test" }).message).toContain("single dots only");
     expect(refusal({ OPENLUP_EMAIL_MODE: "" }).problems).toMatchObject([{ setting: "OPENLUP_EMAIL_MODE", observed: "missing" }]);
     expect(refusal({ OPENLUP_EMAIL_MODE: "tset" }).problems).toMatchObject([{ setting: "OPENLUP_EMAIL_MODE", observed: "malformed" }]);
   });

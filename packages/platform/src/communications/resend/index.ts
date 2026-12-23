@@ -22,7 +22,7 @@ export function createResendTransport(input: {
 /** One plain ASCII address. Encoded and other reserved domain labels are refused, because a wrong one cannot be told apart safely. */
 const mailbox = (value: string) => value.length <= 254
   && /^(?=[^@]{1,64}@)[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:(?!..--)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{1,63}$/u.test(value);
-const mailboxCause = "Test mode sends real email, so it needs one plain ASCII address here. Its last domain label has letters only, and no label has hyphens in positions 3 and 4, as encoded international names do.";
+const mailboxCause = "Test mode sends real email, so it needs one plain ASCII address here, with at most 254 characters. The name before the @ has 1 to 64 letters, digits or marks such as + and -, with single dots only between them. The domain has two or more labels of 1 to 63 letters, digits or inner hyphens. Its last label has letters only, and no label has hyphens in positions 3 and 4, as encoded international names do.";
 
 /**
  * Ready sender for a store's test mode. It reaches one approved mailbox and nobody else.
@@ -47,27 +47,36 @@ export function createTestEmailSender(input: { settings: Readonly<Record<string,
   return testSender(approved, request);
 }
 
+/** The caller still owns both objects. Check and send one copy, so that no later change can reach the request.
+ * Named fields only: any other property could still act when the policy result is awaited. An unreadable input is refused. */
+function ownCopy(callerMessage: EmailMessage, callerDecision: EmailEgressContext): { message: EmailMessage; decision: Partial<EmailEgressContext> } {
+  try {
+    const { from, to, subject, html, text, replyTo, idempotencyKey, attachments, signal } = callerMessage;
+    const { mode, reason, intendedRecipient, recipient, credential, environmentTag } = callerDecision;
+    return {
+      message: { from, to, subject, html,
+        ...(text === undefined ? {} : { text }), ...(replyTo === undefined ? {} : { replyTo }),
+        ...(idempotencyKey === undefined ? {} : { idempotencyKey }), ...(signal === undefined ? {} : { signal }),
+        ...(attachments ? { attachments: attachments.map(({ filename, content }) => ({ filename, content })) } : {}) },
+      decision: { mode, reason, intendedRecipient, recipient, credential, environmentTag },
+    };
+  } catch { return { message: { from: "", to: "", subject: "", html: "" }, decision: {} }; }
+}
+
 function testSender(approved: string | null, request: typeof fetch | undefined): ReturnType<typeof createTestEmailSender> {
   return {
     providerKind: "resend",
     async sendTest(callerMessage, callerDecision) {
-      // The caller still owns both objects. Check and send one copy, so that no later change can reach the request.
-      const { from, to, subject, html, text, replyTo, idempotencyKey, attachments, signal }: Partial<EmailMessage> = callerMessage ?? {};
-      const message = { from, to, subject, html,
-        ...(text === undefined ? {} : { text }), ...(replyTo === undefined ? {} : { replyTo }),
-        ...(idempotencyKey === undefined ? {} : { idempotencyKey }), ...(signal === undefined ? {} : { signal }),
-        ...(attachments ? { attachments: attachments.map(({ filename, content }) => ({ filename, content })) } : {}) };
-      // Named fields only: any other property of the caller's object could still act when the policy result is awaited.
-      const { mode, reason, intendedRecipient, recipient, credential, environmentTag }: Partial<EmailEgressContext> = callerDecision ?? {};
-      const decision: EmailEgressContext = { mode, reason, intendedRecipient, recipient, credential, environmentTag };
+      const { message, decision } = ownCopy(callerMessage, callerDecision);
+      const { reason, credential } = decision;
       const permitted = approved !== null && typeof reason === "string" && typeof credential === "string"
         && !withoutKey(reason, credential).includes(REDACTED) && decision.mode === "sandbox_direct" && decision.environmentTag === "non_production"
         && [message.to, decision.recipient, decision.intendedRecipient].every(recipient => recipient === approved);
       return createGuardedEmailTransport({
         providerKind: "resend",
-        policy: () => permitted ? decision : { mode: "blocked", reason: "test_recipient_refused" },
+        policy: () => permitted ? decision as EmailEgressContext : { mode: "blocked", reason: "test_recipient_refused" },
         send: (checked, context) => postResendEmail(checked, context, "openlup_environment", request ?? fetch, context.credential),
-      }).send(message as EmailMessage);
+      }).send(message);
     },
   };
 }
