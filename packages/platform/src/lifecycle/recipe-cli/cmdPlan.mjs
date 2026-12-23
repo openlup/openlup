@@ -16,6 +16,7 @@ import {
   readOwnPlatformVersion,
   resolveWorkspaceContext,
 } from "./semverCompat.mjs";
+import { readStoreSeams, resolveSeamSupport } from "./starterSeams.mjs";
 
 const CSP_DIRECTIVE_KEYS = ["script-src", "style-src", "frame-src", "connect-src", "img-src", "child-src"];
 
@@ -289,6 +290,8 @@ export async function runPlanSubcommand({ values, positionals, isJson, cwd, fetc
   const webhookRoutes = [];
   const webhookOwners = new Map();
   const starterSeams = [];
+  const warnings = [];
+  const store = await readStoreSeams(cwd, cwd);
   const domainOwners = new Map();
 
   for (const item of resolvedItems) {
@@ -330,9 +333,14 @@ export async function runPlanSubcommand({ values, positionals, isJson, cwd, fetc
     }
 
     if (item.wiring) {
+      const seamSupport = await resolveSeamSupport(store, item.wiring, item.id);
+      if (seamSupport.status !== "unknown" && seamSupport.code) {
+        warnings.push({ code: seamSupport.code, recipeId: item.id, message: seamSupport.message });
+      }
       starterSeams.push({
-        starterSeam: item.wiring.starterSeam,
-        starterMountSymbol: item.wiring.starterMountSymbol,
+        starterSeam: seamSupport.seam?.file ?? item.wiring.starterSeam,
+        starterMountSymbol: seamSupport.seam?.symbol ?? item.wiring.starterMountSymbol,
+        seamSupport,
         recipeId: item.id,
         tier: item.tier,
         providerKind: item.providerKind,
@@ -534,6 +542,7 @@ export async function runPlanSubcommand({ values, positionals, isJson, cwd, fetc
     csp,
     webhookRoutes,
     starterSeams,
+    warnings,
     conflicts,
     findings,
   };

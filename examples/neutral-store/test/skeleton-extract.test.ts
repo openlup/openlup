@@ -225,7 +225,14 @@ test('extract.mjs --skeleton creates a thin skeleton with 8 owned files, _manage
   // Managed header parity, ownership tracking, and skeleton package.json scripts.
   const hostServerHead = (await readFile(join(target, '_managed/host/server.ts'), 'utf8')).split('\n')[0] ?? '';
   assert.match(hostServerHead, /^\/\/ Managed by OpenLup\./u);
-  const skeletonOwnership = JSON.parse(await readFile(join(target, 'ownership.json'), 'utf8')) as { managed: string[] };
+  const skeletonOwnership = JSON.parse(await readFile(join(target, 'ownership.json'), 'utf8')) as { managed: string[];
+    providerSeams: { host: string } & Record<'called' | 'refused', { symbol: string; file: string }[]> };
+  // The recipe commands read this record, so each seam names the skeleton file that exports it.
+  const { host, called, refused } = skeletonOwnership.providerSeams;
+  assert.equal(existsSync(join(target, host)), true);
+  for (const seam of [...called, ...refused]) {
+    assert.match(await readFile(join(target, seam.file), 'utf8'), new RegExp(`export function ${seam.symbol}\\b`, 'u'));
+  }
   const managedSet = new Set(skeletonOwnership.managed);
   const walkManaged = async (dir: string, prefix: string): Promise<string[]> => {
     const out: string[] = [];

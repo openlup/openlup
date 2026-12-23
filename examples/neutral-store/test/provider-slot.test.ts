@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
 import { spawnSync } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -13,7 +13,7 @@ import { readHostPolicy } from '../host/content-policy.ts';
 import { buildContentSecurityPolicy, createApplication } from '../host/server.ts';
 import { loadStoreMount, resolveStoreMountInput, type ProviderWebhookRoute } from '../host/store-operations.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
-import { readStarterDiagnostic, starterDiagnosticCode, unusedSeamGuidance } from '../shared/refusals.ts';
+import { readStarterDiagnostic, starterDiagnosticCode, unusedSeamCodes, unusedSeamGuidance } from '../shared/refusals.ts';
 
 const config = selectConfiguration();
 
@@ -343,6 +343,39 @@ test('a provider on a seam this host never calls stops startup and names the sea
       return true;
     });
   }
+});
+
+test('the providerSeams record names what this host calls and refuses', async () => {
+  const root = new URL('../', import.meta.url);
+  const read = (path: string) => readFile(new URL(path, root), 'utf8');
+  const { providerSeams: { host, called, refused } } = JSON.parse(await read('ownership.json')) as { providerSeams: {
+    host: string; called: { symbol: string; file: string }[];
+    refused: { symbol: string; file: string; binding: string; code: keyof typeof unusedSeamGuidance; instead?: { symbol: string; file: string } }[];
+  } };
+  assert.deepEqual(refused.map(seam => seam.code).sort(), Object.values(unusedSeamCodes).sort());
+  const refusal = /refuseUnusedProviderSeams\(\{[\s\S]*?\n {2}\}\);/u.exec(await read(host))?.[0] ?? '';
+  for (const { symbol, file, binding, code, instead } of refused) {
+    const { fix } = unusedSeamGuidance[code];
+    assert.ok(fix.includes(`providerBindings.${binding} `) && fix.includes(`${file}.`), code);
+    assert.ok(refusal.includes(`options?.${binding}`), binding);
+    assert.match(await read(file), new RegExp(`export function ${symbol}\\b`, 'u'));
+    if (instead) assert.ok(called.some(seam => seam.symbol === instead.symbol && seam.file === instead.file), instead.symbol);
+  }
+  const hostSource = (await Promise.all((await readdir(new URL('host/', root))).map(name => read(`host/${name}`)))).join('\n');
+  for (const { symbol, file } of called) {
+    assert.match(await read(file), new RegExp(`export function ${symbol}\\b`, 'u'));
+    assert.match(hostSource, new RegExp(`\\b${symbol}\\b`, 'u'), `${symbol} is not used by the host`);
+  }
+  // A new provider factory has to be recorded as called or refused.
+  const recorded = [...called, ...refused].map(seam => `${seam.file}#${seam.symbol}`).sort();
+  const exported: string[] = [];
+  for (const name of await readdir(new URL('owned/', root))) {
+    if (!name.endsWith('.ts') || name.endsWith('.test.ts')) continue;
+    for (const [, symbol] of (await read(`owned/${name}`)).matchAll(/^export (?:async )?function (create(?:Owned|Quote)\w+)/gmu)) {
+      exported.push(`owned/${name}#${symbol}`);
+    }
+  }
+  assert.deepEqual(exported.sort(), recorded);
 });
 
 test('an unused provider is found from the mount alone and from the owned file alone', async t => {
