@@ -1,5 +1,5 @@
 import { buildGuidance, infrastructure, rulesRecheck, up } from './installation/refusals.ts';
-import { hostPortFix, ownedClientImportGuidance, ownedClientImportRefusalCode } from './shared/refusals.ts';
+import { hostPortFix, ownedClientImportGuidance, ownedClientImportRefusalCode, unusedSeamGuidance } from './shared/refusals.ts';
 import { seedPhysicalGuidance } from './shared/seed-physical.ts';
 
 const retryBrowser = 'Run `./lifecycle browser` again.';
@@ -9,6 +9,11 @@ const fixtureStartup = fix => ({ fix, recheck: 'Restart the starter host with th
 const fixtureAddress = fix => ({ fix, recheck: 'Open the fixture address again.' });
 const verifySeed = { fix: 'Restore the original demonstration inputs or rebuild a disposable demo using the installed guide.', recheck: up };
 const owner = { fix: "Follow the installation command's case-specific Fix for this owner refusal.", recheck: "Use the installation command's case-specific Recheck." };
+export const reportUnreadable = [
+  'The output did not contain one complete installer report.',
+  'Read the printed output above. Check the Docker Compose version and local changes to lifecycle.mjs.',
+  'Run `./lifecycle up` again. It installs only what is missing.',
+];
 const argumentsForUp = {
   cause: 'This lifecycle command accepts only its documented options and argument values.',
   fix: 'Use the documented options once each and supply a configuration ID when using the configuration option.',
@@ -148,6 +153,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   checkout_recovery_schedule_change_blocked_open_episodes: owner,
   fulfillment_stock_current_idempotency_conflict: owner,
   ...buildGuidance,
+  ...unusedSeamGuidance,
   starter_acquisition_seed_conflict: verifySeed,
   starter_cutover_database_required: {
     cause: 'Managed startup requires a fixed application build and a runtime database.',
@@ -391,6 +397,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_storefront_create_matcher_invalid: fixtureStartup('Set host.commands.create in owned/storefront-proof.json to POST and a store action path.'),
   starter_installation_binding_required: owner,
   starter_installation_failed: infrastructure,
+  starter_installation_report_unreadable: { cause: reportUnreadable[0], fix: reportUnreadable[1], recheck: reportUnreadable[2] },
   starter_installation_incomplete: { fix: 'Check the qualified package and migration set and resolve pending migrations.', recheck: up },
   starter_installed_policy_drift: { fix: 'Reconcile the owned policies with the installed demonstration policies.', recheck: up },
   starter_installed_upgrade_unavailable: { fix: 'Install the application’s pinned packages.', recheck: 'Repeat `./lifecycle upgrade`.' },
@@ -456,7 +463,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_policy_seed_conflict: verifySeed,
   starter_port_invalid: { fix: `Direct host: ${hostPortFix} Lifecycle commands: ${localPortFix}`, recheck: 'Rerun the command that refused the port.' },
   starter_predecessor_cancel_failed: browser('Use the qualified predecessor and verify its seeded subscription and cancellation terms.'),
-  starter_price_seed_conflict: { fix: 'If you edited the owned price, discount or rounding inputs after seeding, restore the originals before retrying. Ask the pricing owner to reconcile divergent seed rows with the original demo inputs. Have the owner close other active or open explicit subscription rows or withdraw pending rows while preserving price history. You can also rebuild a disposable demo using the installed guide.', recheck: up },
+  starter_price_seed_conflict: { fix: 'If you edited the owned price, discount or rounding inputs after seeding, restore the originals before retrying. Ask the pricing owner to reconcile divergent seed rows with the original demo inputs. Have the owner close other active or open explicit subscription rows or withdraw pending rows while preserving price history. You can also rebuild a disposable demo using the installed guide. A new market.currency needs that rebuild. See "Change the currency or country" in the starter guide.', recheck: up },
   starter_product_invalid: checkConfig,
   starter_promotion_seed_conflict: {
     fix: 'Compare owned/quote.config.ts with the installed promotion. For a disabled offer, review the paused campaign with its owner using the checkout guide before acknowledging retirement.',

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { configurations } from '../owned/store.config.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { reviewFor } from '../host/renewal-review.ts';
 import { configuredLocales } from '../shared/locales.ts';
 import { routes } from '../shared/routes.ts';
@@ -406,7 +407,7 @@ test('productPage validates via validateCheckoutCart, cartPage uses replace navi
     const { productPage, cartPage, builderPage } = await import('../client/pages/storefront.ts');
     const { copy } = await import('../owned/copy.ts');
     const { fragments } = await import('../owned/fragments.ts');
-    const cfg = structuredClone(Object.values(configurations)[0]!);
+    const cfg = structuredClone(selectDemoConfiguration());
     const locale = cfg.market.defaultLocale;
     cfg.offer.purchaseSelectionVersion = 2;
     cfg.offer.minUnits = 1;

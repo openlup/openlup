@@ -761,6 +761,33 @@ it.each(['settlement first', 'paid first'] as const)('a real purchase captures o
   });
 }, 10_000);
 
+it('explains in the host log why a captured mailbox received no second sign-in code', async () => {
+  const { composeNativeBindings } = await import('../../examples/neutral-store/host/native-composition.ts');
+  const { createOriginPolicy } = await import('../../examples/neutral-store/host/origin-policy.ts');
+  const f = await fixture('paid'), store = config();
+  const log = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+  try {
+    await local(async directory => {
+      const bindings = await composeNativeBindings(runtimeUrl, createOriginPolicy(store, 4319), store,
+        undefined, undefined, { email: { env: { OPENLUP_EMAIL_MODE: 'capture' } }, captureDirectory: directory });
+      try {
+        const customer = bindings.authHandlers!.customerOtp!;
+        const hints = () => log.mock.calls.filter(([line]) => String(line).startsWith('Sign-in code not captured:')).length;
+        expect((await customer.requestCode(f.email)).delivered).toBe(true);
+        expect(hints()).toBe(0);
+        expect(await customer.requestCode(f.email)).toEqual({ delivered: false });
+        expect(hints()).toBe(1);
+        // The operator sign-in has its own refusal path.
+        expect(await bindings.authHandlers!.operatorOtp!.requestCode('unknown-operator@example.test')).toEqual({ delivered: false });
+        expect(hints()).toBe(2);
+        expect(log.mock.calls.flat().join('')).not.toContain('unknown-operator@example.test');
+        expect(log.mock.calls.flat().join('')).toMatch(/not eligible, or its limit of 1 code per minute and 5 per hour is reached\. Check the address\. Wait a minute/u);
+        expect(log.mock.calls.flat().join('')).not.toContain(f.email);
+      } finally { await bindings.close(); }
+    });
+  } finally { log.mockRestore(); }
+}, 10_000);
+
 it('routes actual customer and operator codes to the guarded inbox, expires codes, then runs the scheduled receipt once', async () => {
   const { composeNativeBindings } = await import('../../examples/neutral-store/host/native-composition.ts');
   const { createOriginPolicy } = await import('../../examples/neutral-store/host/origin-policy.ts');

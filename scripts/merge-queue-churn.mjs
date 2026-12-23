@@ -39,6 +39,7 @@ const jobLabel = value => typeof value === 'string' && (workflowJobs.has(value) 
   /^test-full-shard \((?:[1-8]\/8|(?:[1-9]|10)\/10)\)$/u.test(value) ||
   /^install-browser \((?:0|6|7|8|9|10|11|1|2|1,2|3,5|4|1,6|2,4|7,8)\)$/u.test(value) ||
   /^install-fixture \((?:managed|owned)\)$/u.test(value) ||
+  /^install-starter \((?:extract|stores|application)\)$/u.test(value) ||
   /^managed-services-leg \((?:fenced-stock|restore,fenced-cloudsql|replay,fenced-provided)\)$/u.test(value)) ? value : 'unknown';
 
 export function timestamp(value) {
@@ -736,6 +737,7 @@ export async function observeTimeline(read, pr, report, { includeSignature = fal
       if (includeSignature) {
         const signature = row.beforeCommit?.signature;
         removal.githubSigned = signature?.isValid === true && signature.wasSignedByGitHub === true;
+        removal.noCommit = row.beforeCommit === null;
       }
       results.push(removal);
     } else if (row.__typename === 'MergedEvent') {

@@ -226,11 +226,15 @@ describe("supabase payment webhook port", () => {
         rpc: missingBagRpc, from: () => ({ select: () => transitionQuery }),
       }),
     } as never);
-    await hook({ event: { ...firstInput, eventType: "payment.failed", rawPayload: { openlupEvidence: {} } },
+    const refused: Parameters<typeof hook>[0] = { event: { ...firstInput, eventType: "payment.failed", rawPayload: { openlupEvidence: {} } },
       ingested: { paymentEventId: PAYMENT_EVENT_ID, paymentIntentId: PAYMENT_INTENT_ID, paymentAttemptId: null, replayed: false },
-      resultStatus: "failed" });
+      resultStatus: "failed" };
+    await hook(refused);
     expect(missingBagRpc, "Missing audit supplies no invented gateway failure reason").toHaveBeenCalledWith("subscription_open_dunning_from_failed_payment_result",
       expect.objectContaining({ p_failure_reason: null, p_failure_class: null, p_failed_payment_attempt_id: PAYMENT_ATTEMPT_ID }));
+    missingBagRpc.mockResolvedValueOnce({ data: null, error: { message: "lock timeout", code: "55P03" } } as never);
+    await expect(hook(refused), "The database error stays attached").rejects.toMatchObject({
+      message: "subscription_webhook_dunning_failed: lock timeout", cause: { code: "55P03" } });
     expect(isActiveTpayBlikAliasEvent({ ...firstInput, eventType: "setup.succeeded",
       rawPayload: { openlupEvidence: {} } }), "Missing audit does not activate an alias").toBe(false);
 

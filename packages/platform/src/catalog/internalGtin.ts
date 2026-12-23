@@ -1,3 +1,4 @@
+import { isInternalGtinRange } from "../_internal/gtinRange.js";
 import { isValidGtin } from "./contracts/foundation.js";
 
 const internalPrefix = "04";
@@ -21,9 +22,5 @@ export function catalogInternalGtin(sequence: number): string {
 /** @internal Classifies a GTIN using its fourteen-digit normalized form. */
 export function isInternalGtin(scheme: string, authored: string): boolean {
   if (scheme !== "gs1:gtin" || !isValidGtin(authored)) return true;
-  const value = authored.padStart(14, "0");
-  if (value.startsWith("000000")) return /^(?:[02]|952|97[7-9]|9[89])/u.test(value.slice(6));
-  const body = value.slice(1);
-  return value.startsWith("9")
-    || /^(?:0[245]|2[0-9]|951|952|9[89]|00000[0-9]{2}|000[1-7][0-9]{3})/u.test(body);
+  return isInternalGtinRange(authored.padStart(14, "0"));
 }

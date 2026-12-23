@@ -74,7 +74,7 @@ export const SCAFFOLD_DOMAINS = Object.freeze({
     supportedCurrenciesPolicy: "host-configured",
     exemplarRef: "shipping/easypost",
     starterSeam: "owned/quote-shipping.ts",
-    starterMountSymbol: "quoteShipping",
+    starterMountSymbol: "createQuoteShipping",
   },
   tax: {
     contractImports: [
@@ -87,7 +87,7 @@ export const SCAFFOLD_DOMAINS = Object.freeze({
     supportedCurrenciesPolicy: "host-configured",
     exemplarRef: "tax/avalara",
     starterSeam: "owned/tax-adapter.ts",
-    starterMountSymbol: "createOwnedTaxAdapter",
+    starterMountSymbol: "createOwnedTaxQuoteAdapter",
   },
   communications: {
     contractImports: [
@@ -161,6 +161,7 @@ export const PROVENANCE_FILENAME = ".openlup-provenance.json";
 export const SOURCE_CODE_EXT = /\.(?:[cm]?[jt]sx?)$/u;
 export const VITEST_TIMEOUT_MS = 60_000;
 export const TSC_TIMEOUT_MS = 60_000;
+export const NATIVE_LOAD_TIMEOUT_MS = 30_000;
 export const MAX_VITEST_STDERR_BYTES = 16_384;
 
 // Construct environment-read patterns dynamically so neutrality scanners see zero literal env-read tokens.

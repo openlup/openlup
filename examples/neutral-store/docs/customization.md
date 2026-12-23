@@ -466,6 +466,42 @@ webhook verification and USD support. Use the same account in the worker.
 Keep the quote acceptance keyring and tax lifecycle available for recovery.
 Never enable `offlineMixedCard` for an external account.
 
+Tax posting never decides whether a paid subscription starts or renews. The
+webhook records the payment, starts or renews the subscription, and posts the
+sale last. If tax definitely refuses, the webhook returns 200 and the paid order
+keeps the pending sale. If the tax provider is unavailable, reports a conflicting
+reference, or its reply is lost, the
+webhook returns 503, so the payment provider delivers the event again. The
+subscription has started in both cases. Each run of
+`./lifecycle renewal --configuration "$CONFIGURATION"` posts every paid,
+reportable sale that is still unposted, even with renewals turned off. Schedule
+that command with the runtime connection for the configuration that charges tax.
+Without the option it runs the default configuration. Its `taxPosting`
+result gives the number `posted` and lists `unposted` orders with a fixed reason.
+`unreversed` lists fully refunded ordinary orders without a tax reversal. If the command itself
+fails after it has checked the database, it writes that result to standard error and still exits with an error.
+
+One tax call may take 30 seconds. After that it counts as a lost reply, and a
+repeat sends the same request. A store process waits for at most two such calls at a
+time. A call that never answers can stay open after its 30 seconds. A further sale or reversal, or one for an order that is being posted,
+returns 503 and is done when the event arrives again.
+
+The webhook records a full refund at once and then reverses the sale. If the
+reversal cannot run yet, it returns 503 and the repeated event does the reversal.
+In `unreversed`, `tax_reversal_missing` means that the sale is posted: deliver the
+refund event again, or reverse the sale at the tax provider.
+`tax_sale_unconfirmed` means that OpenLup never received a confirmation of the
+sale: check at the tax provider whether it exists, and reverse it there if it does.
+OpenLup cannot see that work, so the order stays listed. A refund that an operator
+records by hand stops a sale whose posting has not begun. It reverses no sale. If
+posting has begun, or the sale is posted, the order is listed. Mixed and grouped orders
+keep the refund procedure below.
+
+Four cases need a check at the tax provider: a full refund that an operator
+records by hand, a full refund that arrives during or after a posting whose reply
+is lost and before the next posting, a listed sale whose calculation expired,
+and a listed sale whose reply an earlier release lost.
+
 For an unattended renewal, the test transport passes recognized issuer
 advice and decline codes to the payment adapter only on a confirmed SDK
 card refusal. Advice takes precedence. For example, `do_not_try_again`
@@ -844,7 +880,9 @@ version 1 cart, three parameters describe the selection.
   number of at most 9 digits without sign, fraction or leading zeros; the cart's
   own rules then refuse `0` and anything above 99 or the store's limits. A `+` is
   never valid, encoded or not: no grammar admits it. At most 50 lines are read.
-- `mode`: `one_time` (the default when absent) or `subscription`, given at most once.
+- `mode`: `one_time` or `subscription`, given at most once. When it is absent, the
+  store's start mode applies: `subscription` when every product in the owned
+  configuration permits only subscriptions, otherwise `one_time`.
 - `cadence`: subscription cadence in days, given at most once: a positive whole
   number of at most 9 digits without sign or leading zeros, which the store must
   offer for the selection. Absent means `offer.defaultCadenceDays`. It is ignored,
@@ -911,6 +949,34 @@ In the owned React client, open Support & Profile or Privacy while signed in.
 Both show the same plain text contact and link to signed-in requests.
 Omitting `supportEmail` removes the contact. Opening the link submits nothing.
 [Check the request history and update an existing copy](support.md).
+
+## Buyer text and demo diagnostics
+
+`client/buyer-view.ts` owns the buyer's success messages, field labels and
+statuses in every configured language, so an older `owned/copy.ts` still works.
+It shows only the fields it has a label for, and a choice that the store no
+longer offers as another option. `showsDiagnostics` returns the raw
+output on the operator panel, on the limits page, and on every page when
+`demoDiagnostics` is `true` in the owned configuration.
+
+To add a success message to a form, add text to `buyerCopy` and name it in the
+form's `success` option. When the form's own success redraws the content around
+it, pass a live region outside that content as `receipt`. A form runs one request
+at a time and turns its controls off until the answer is on the page. To make
+several forms and buttons wait for each other, put them in one `lockGroup()` and
+run each button's request through `oneAtATime`. Links keep working.
+An operator form turns only its buttons off.
+To show another field of a saved record, add its label to `labels`. The test
+`test/buyer-pages.test.ts` fails for a new field without a label until you add
+one or name the field in its `omittedFields` list.
+It also checks each sample answer against the host's response schema in
+`shared/operation-types.ts`, so keep the samples complete when a schema changes.
+`buyerStatuses` holds the text of each order, payment, subscription, invoice,
+return, parcel and review status. A status without text shows as unknown, except a parcel status,
+which keeps the host's word. `readDate` in `shared/locales.ts`
+reads ISO dates, also as PostgreSQL writes them. Every page shows other text
+as it is, for example from a database with a nondefault `DateStyle`, because its
+day and month order is ambiguous.
 
 ## Public origin
 

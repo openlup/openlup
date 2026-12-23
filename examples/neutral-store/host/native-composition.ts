@@ -66,7 +66,7 @@ import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, operat
 import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type VerifiedActor } from './bindings.ts';
 import { referenceCardProvider, createUsTaxLifecycleBridge, matchesMixedPaymentScope, type UsTaxLifecycleBridge, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { composeReturnRefunds } from './return-refund.ts';
-import { composeWebhookWithTaxLifecycle, createTaxTransactionWebhookProcessor, readOrderRefundDetail } from './tax-transactions.ts';
+import { composeWebhookWithTaxLifecycle, createTaxPosting, readOrderRefundDetail } from './tax-transactions.ts';
 import type { IncomingMessage } from 'node:http';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import type { OriginPolicy } from './origin-policy.ts';
@@ -82,6 +82,7 @@ import { accountPolicyForMarket, portalResponder, composePortalCapabilities, com
 import { composeExistingCapabilities } from './e-composition.ts';
 import { composeSubscriptionEditors, readEditorSubscriptions } from './subscription-editors.ts';
 import { composeCatalogueStorefront } from './catalogue-storefront.ts';
+import { refuseUnusedProviderSeams } from './store-operations.ts';
 import { resolveBundleCards } from './bundle-cards.ts';
 import { catalogueWatchdogPrincipalId, startCatalogueReadinessJobs } from './catalogue-readiness-jobs.ts';
 import { operatorOrderInput } from '../shared/operator-operation-schemas.ts';
@@ -395,6 +396,12 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       };
     }).createOwnedInvoiceProvider?.(options?.invoiceProvider ? { provider: options.invoiceProvider } : {})
     : undefined;
+  // A mount counts even when the optional owned file that would compose it is absent.
+  refuseUnusedProviderSeams({
+    fulfillment: Boolean(options?.fulfillmentAdapters?.length) || ownedFulfillmentComposition?.mode === 'provider',
+    email: options?.emailTransport !== undefined || ownedEmailComposition?.mode === 'provider',
+    invoicing: options?.invoiceProvider !== undefined || ownedInvoiceComposition?.mode === 'provider',
+  });
   const pool = new pg.Pool({ connectionString, max: 4 });
   const publication = publicationPassword === undefined ? undefined : (() => {
     const url = new URL(connectionString);
@@ -532,12 +539,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         : {}),
     }
     : undefined;
-  const taxProcessor = effectiveTaxLifecycle
-    ? createTaxTransactionWebhookProcessor({
-      db: pool,
-      taxLifecycle: effectiveTaxLifecycle,
-      includeSubscriptions: config.purchase.taxBasis === 'tax_exclusive',
-    })
+  const taxPosting = effectiveTaxLifecycle
+    ? createTaxPosting({ pool, taxLifecycle: effectiveTaxLifecycle, includeSubscriptions: config.purchase.taxBasis === 'tax_exclusive' })
     : undefined;
   const webhookActivation = createInitialPurchaseActivation(pool);
   const paymentMethodStore = createPostgresPaymentMethodStore(pool);
@@ -557,11 +560,12 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         ): PaymentWebhookControlPort => {
           const renewalInner = (ev: NormalizedProviderPaymentWebhook, ctrl: PaymentWebhookControlPort): PaymentWebhookControlPort =>
             renewalRef.current ? renewalRef.current.composeWebhook(ev, ctrl) : ctrl;
-          return taxProcessor
-            ? composeWebhookWithTaxLifecycle(pool, taxProcessor, renewalInner)(event, control)
+          return taxPosting
+            ? composeWebhookWithTaxLifecycle(pool, taxPosting, renewalInner)(event, control)
             : renewalInner(event, control);
         };
-        const railConfig: Parameters<typeof createPostgresProviderPaymentRail>[0] = {
+        type AfterProcessed = NonNullable<Parameters<typeof createPostgresProviderPaymentRail>[0]['afterProcessed']>;
+        const railConfig: Parameters<typeof createPostgresProviderPaymentRail>[0] & { afterProcessed: AfterProcessed } = {
           executor: pool,
           adapter,
           mode,
@@ -683,6 +687,14 @@ export async function composeNativeBindings(connectionString: string, origin: Or
             if (activation?.renewalAttachment === 'pending') throw new Error('starter_renewal_attachment_pending');
           },
         };
+        // The buyer has paid, so the subscription starts before tax is asked. A failed start does not hold the sale back.
+        const afterProcessed: AfterProcessed = async input => {
+          const start = await railConfig.afterProcessed(input).then(() => undefined, (error: unknown) => ({ error }));
+          const post = taxPosting && input.resultStatus === 'succeeded' && input.paymentIntentId && uuid(input.paymentIntentId)
+            ? await taxPosting.postPaidOrder(input.paymentIntentId).then(() => undefined, (error: unknown) => ({ error })) : undefined;
+          const failed = start ?? post;
+          if (failed) throw failed.error;
+        };
         const createRail = (executor: PaymentProviderExecutor) => {
           const ownedComposed = ownedRailModule?.createOwnedPaymentRail?.({
             adapters: [adapter],
@@ -692,10 +704,10 @@ export async function composeNativeBindings(connectionString: string, origin: Or
             resolveMethodOwner: railConfig.resolveMethodOwner,
             resolveSavedMethodOwner: railConfig.resolveSavedMethodOwner,
             composeWebhook: railConfig.composeWebhook,
-            afterProcessed: railConfig.afterProcessed,
+            afterProcessed,
           });
           return ownedComposed?.rails.get(adapter.capabilities.providerKind)
-            ?? createPostgresProviderPaymentRail({ ...railConfig, executor });
+            ?? createPostgresProviderPaymentRail({ ...railConfig, afterProcessed, executor });
         };
         const rail = createRail(pool);
         if ((options?.channelKey ?? rail.provider) === rail.provider) {
@@ -1202,6 +1214,11 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   const acquisition = actions['acquisition.submit'];
   if (acquisition) authenticate.publicAcquisition = { action: acquisition, requester };
   const initialAdminEmail = env.OPENLUP_INITIAL_ADMIN_EMAIL?.trim().toLowerCase() || undefined;
+  // The HTTP answer stays the same for every address. Only the local operator of a captured mailbox sees this line.
+  const codeNotIssued = () => {
+    if (delivery.mode === 'capture') process.stderr.write('Sign-in code not captured: the address is not eligible, or its limit of 1 code per minute and 5 per hour is reached. Check the address. Wait a minute and request a new code, or up to an hour after five codes.\n');
+    return { delivered: false };
+  };
   const authHandlers: HostAuthHandlers = {
     oauthProviders,
     oauthCookieSecret,
@@ -1220,7 +1237,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     customerOtp: {
       async requestCode(targetEmail, locale) {
         const result = await customerOtpStore.issueCode(targetEmail);
-        if (!result.deliverable) return { delivered: false };
+        if (!result.deliverable) return codeNotIssued();
         const delivered = await identity.send('customer', { kind: 'customer_otp', email: result.email,
           code: result.code, expiresAt: result.expiresAt }, locale);
         return delivered ? { delivered, expiresAt: result.expiresAt } : { delivered };
@@ -1239,7 +1256,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
           bootstrap: input => operators.bootstrapFirstAdministrator(input),
         });
         const result = await operatorOtpStore.issueCode(targetEmail);
-        if (!result.deliverable) return { delivered: false };
+        if (!result.deliverable) return codeNotIssued();
         const delivered = await identity.send('operator', { kind: 'operator_otp', email: result.email,
           code: result.code, expiresAt: result.expiresAt }, locale);
         return delivered ? { delivered, expiresAt: result.expiresAt } : { delivered };
@@ -1275,7 +1292,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     ...(Object.keys(ownedSeams).length > 0 ? { ownedSeams } : {}),
     sandboxPayments: sandboxWrites,
     offlineMixedQuotes: exclusiveTax?.offline === true,
-    scopedMixedQuotes: !!exclusiveTax && !!taxProcessor && activePaymentRail?.mode === 'test' && channelKey === referenceCardProvider,
+    scopedMixedQuotes: !!exclusiveTax && !!taxPosting && activePaymentRail?.mode === 'test' && channelKey === referenceCardProvider,
     resolveCatalogue: storefront.resolveCatalogue,
     resolveSaleCatalogue: storefront.resolveSaleCatalogue,
     resolveBundleCards: (config, products) => resolveBundleCards(pool, config, undefined, undefined, undefined, products),

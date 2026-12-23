@@ -4,7 +4,7 @@ import { isQuoteRefusalCode, quoteCopy, quoteRefusalCopy } from '../../owned/quo
 import { quantityChoices } from '../../shared/subscription-offer.ts';
 import type { PageContext } from '../context.ts';
 import type { Cart, CheckoutSelection, OfferIssue, OfferResult } from '../../shared/offer.ts';
-import { addBundle, addProduct, saleBundleCards, cartModes, staleSelection, bundleChoices, bundleSlots, editableCart, lineProductLabel, selectionLineLabel, lineActions, lineCadence, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan } from '../../shared/cart-draft.ts';
+import { addBundle, addProduct, saleBundleCards, cartModes, followsProductModes, staleSelection, bundleChoices, bundleSlots, editableCart, lineProductLabel, selectionLineLabel, lineActions, lineCadence, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan } from '../../shared/cart-draft.ts';
 import { bindCatalogueOffers, emptyCart, validateCart, validateCheckoutCart } from '../../shared/offer.ts';
 import { nativeUnitPrice, refreshLiveQuote, clearLiveQuote } from '../live-quote.ts';
 import { isPolish, productPath, routes } from '../../shared/routes.ts';
@@ -246,7 +246,7 @@ export function builderPage(context: PageContext): HTMLElement {
       const product = products.find(item => item.sku === sku)!;
       const quantities = mode.value() === 'subscription' && product.permittedPurchaseModes.includes('subscription')
         ? quantityChoices(config.subscriptionOffers.classic,sku,mode.cadence()!).filter(qty => qty >= (product.minQuantity ?? 1) && qty <= config.offer.maxUnits) : [];
-      control.disabled = (!!config.purchase.deliveryAlignment && !product.permittedPurchaseModes.includes(mode.value()) && Number(control.value) === 0)
+      control.disabled = (followsProductModes(config) && !product.permittedPurchaseModes.includes(mode.value()) && Number(control.value) === 0)
         || mode.value() === 'subscription' && quantities.length === 0 && Number(control.value) === 0;
       control.setCustomValidity(mode.value() === 'subscription' && Number(control.value) !== 0 && !quantities.includes(Number(control.value)) ? context.t('quantity_invalid') : '');
       control.max = String(mode.value() === 'subscription' ? quantities.at(-1) ?? 0 : config.offer.maxUnits);
@@ -611,7 +611,7 @@ export function cartPage(context: PageContext): HTMLElement {
 }
 
 function modeFields(context: PageContext, cart: CheckoutSelection) {
-  const required = context.config.purchase.deliveryAlignment;
+  const required = followsProductModes(context.config);
   const mode = field(context, { name: 'mode', label: 'purchaseMode', type: 'select', value: selectionMode(cart),
     options: [{ value: 'one_time', text: context.t('oneTime') }, { value: 'subscription', text: context.t('subscription') }] });
   const cadence = field(context, { name: 'cadenceDays', label: 'cadence', type: 'select',
@@ -661,6 +661,5 @@ export function offerIssues(context: PageContext, result: Extract<OfferResult, {
 function rules(context: PageContext): HTMLElement {
   const offer = context.config.offer;
   return el('aside', { class: 'panel small' }, el('h2', {}, context.t('offerRules')),
-    el('p', {}, `${context.t('minUnits')}: ${offer.minUnits} · ${context.t('maxUnits')}: ${offer.maxUnits}`),
-    el('p', {}, context.t('acquisitionInterim')));
+    el('p', {}, `${context.t('minUnits')}: ${offer.minUnits} · ${context.t('maxUnits')}: ${offer.maxUnits}`));
 }

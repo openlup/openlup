@@ -134,8 +134,8 @@ export function pageFlow(context: PageContext, entry: CheckoutFlowOptions['entry
 }
 
 export function formatCardAmount(context: PageContext, amount: OrderAmount): string {
-  return new Intl.NumberFormat(context.locale, { style: 'currency', currency: amount.currency, currencyDisplay: 'code',
-    minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount.amountMinor / 100);
+  const format = new Intl.NumberFormat(context.locale, { style: 'currency', currency: amount.currency, currencyDisplay: 'code' });
+  return format.format(amount.amountMinor / 10 ** (format.resolvedOptions().maximumFractionDigits ?? 2));
 }
 
 /** The frozen tax row of an order, shown only beside its usable total in the same currency. */

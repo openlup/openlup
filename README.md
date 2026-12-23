@@ -89,7 +89,12 @@ each subpath.
 
 Requires Node 24 and npm 11.19.0.
 
-**Build your own store.** Start with the [independent starter](packages/core/docs/guide/how-to/build/customize-the-starter.md#create-an-independent-store-from-a-current-release).
+**Build your own store.** The starter runs as a local demonstration with test
+payments and captured email. It is not ready to sell. A live store needs your own
+hosting, database, payment, email and legal setup. Read the
+[current limits](packages/core/docs/guide/reference/limits.md) and the
+[production checklist](packages/core/docs/guide/how-to/operate/production-checklist.md) first.
+Start with the [independent starter](packages/core/docs/guide/how-to/build/customize-the-starter.md#create-an-independent-store-from-a-current-release).
 Use the matching source archive, manifest and lock. The extractor creates
 your Git repository. Run `npm ci` and `./lifecycle up` there for local purchases.
 The demo below has a separate lock and release schedule.
@@ -225,8 +230,8 @@ Install every package you use at the same exact version, and upgrade them togeth
 
 ## Status: stable 1.x
 
-OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.16.0
-([upgrade notes](packages/core/docs/guide/upgrade/v1-16-0.md),
+OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.17.0
+([upgrade notes](packages/core/docs/guide/upgrade/v1-17-0.md),
 [all releases](https://github.com/openlup/openlup/releases)). Earlier notes are in the
 [upgrade index](packages/core/docs/guide/upgrade/README.md).
 

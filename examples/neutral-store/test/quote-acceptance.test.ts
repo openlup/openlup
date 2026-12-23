@@ -12,10 +12,10 @@ import { actionForm, readPanel } from '../client/forms.ts';
 import { button } from '../client/dom.ts';
 import { configuration } from '../client/api.ts';
 import type { PageContext } from '../client/context.ts';
-import { configurations } from '../owned/store.config.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { dispatchAction, pendingBindings } from '../host/bindings.ts';
 
-const config = Object.values(configurations)[0]!;
+const config = selectDemoConfiguration();
 const now = Date.parse('2026-01-01T10:00:00Z');
 const quote = {
   mode: 'subscription' as const, cadenceDays: 28, currency: config.market.currency,
@@ -38,9 +38,11 @@ async function fixture(t: TestContext, { initial = quote, render = true, integra
   class Element extends EventTarget {
     isConnected = true;
     checked = false;
+    className = '';
     name = '';
     value = '';
     hidden = false;
+    disabled = false;
     parentElement: Element | null = null;
     attributes = new Map<string, string>();
     children: Element[] = [];
@@ -54,11 +56,15 @@ async function fixture(t: TestContext, { initial = quote, render = true, integra
     getAttribute(name: string) { return this.attributes.get(name); }
     removeAttribute(name: string) { this.attributes.delete(name); }
     reportValidity() { return true; }
-    control(name: string) { return this.children.flatMap(child => child.children).find(child => child.name === name); }
+    matches() { return this.disabled || this.closest()?.disabled === true; }
+    closest(): Element | null { return this.className === 'lock' ? this : this.parentElement?.closest() ?? null; }
+    contains() { return false; }
+    all(): Element[] { return this.children.flatMap(child => [child, ...child.all()]); }
+    control(name: string) { return this.all().find(child => child.name === name); }
     querySelector(): Element | typeof fallbackConsent;
     querySelector(selector: string): Element | typeof fallbackConsent | null | undefined;
     querySelector(selector?: string) {
-      if (selector === 'button[type="submit"]') return this.children.flatMap(child => child.children).find(child => child.getAttribute('type') === 'submit');
+      if (selector === 'button[type="submit"]') return this.all().find(child => child.getAttribute('type') === 'submit');
       if (selector === '[data-quote-payable]' || selector === 'dl') return null;
       return this.control('termsAccepted') ?? fallbackConsent;
     }

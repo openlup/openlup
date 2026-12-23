@@ -26,7 +26,9 @@ import {
 } from "./registry.mjs";
 import { renderAddText } from "./render.mjs";
 import { resolveWorkspaceContext } from "./semverCompat.mjs";
+import { readStoreSeams, resolveSeamSupport } from "./starterSeams.mjs";
 import { verifyRecipeAtPath } from "./verify.mjs";
+import { VITEST_MISSING_FIX, VITEST_MISSING_MESSAGE } from "./vitestRunner.mjs";
 
 export async function runAddSubcommand({ values, positionals, isJson, cwd, fetchImpl, emit, refuse, renderFinding }) {
   if (
@@ -206,6 +208,16 @@ export async function runAddSubcommand({ values, positionals, isJson, cwd, fetch
       "Choose a destination directory with no symlink ancestors.",
     );
     return;
+  }
+
+  if (values.verify === true) {
+    // Verification resolves Vitest from the destination, which can belong to another application.
+    let existing = destAbs;
+    while (!(await statOrNull(existing))) existing = dirname(existing);
+    if (!(await resolveWorkspaceContext(existing, cwd)).vitestEntry) {
+      refuse(74, "OPENLUP_E_RECIPE_VITEST_MISSING", VITEST_MISSING_MESSAGE, VITEST_MISSING_FIX);
+      return;
+    }
   }
 
   const recipeIdSuffix = `${sep}${recipeId.split("/").join(sep)}`;
@@ -581,6 +593,7 @@ export async function runAddSubcommand({ values, positionals, isJson, cwd, fetch
     }
   }
 
+  const seamSupport = await resolveSeamSupport(await readStoreSeams(destAbs, cwd), manifest.wiring, manifest.id);
   const exitCode = verification ? verification.exitCode : 0;
   const state = verification ? (verification.exitCode === 0 ? "installed-and-verified" : verification.state) : "installed";
   const report = {
@@ -597,6 +610,11 @@ export async function runAddSubcommand({ values, positionals, isJson, cwd, fetch
     provenancePath: displayPath(cwd, provenancePathAbs),
     verifyCommand,
     liveQualificationChecklist: provenanceRecord.liveQualificationChecklist,
+    seamSupport,
+    warnings:
+      seamSupport?.code && seamSupport.status !== "unknown"
+        ? [{ code: seamSupport.code, recipeId: manifest.id, message: seamSupport.message }]
+        : [],
     ...(verification ? { verification } : {}),
   };
   emit(report, renderAddText(report, renderFinding));

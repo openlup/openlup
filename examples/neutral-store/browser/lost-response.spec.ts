@@ -11,6 +11,7 @@ import pg from 'pg';
 import { test, expect, type Page, type Request, type Route } from '@playwright/test';
 import { createPostgresAccountLinkStore } from '@openlup/platform/identity';
 import { copy } from '../owned/copy.ts';
+import { buyerCopy } from '../client/buyer-view.ts';
 import { quoteCopy } from '../owned/quote-copy.ts';
 import { bindOfflineCardElement, offlineCardModule } from './card-payment-element.ts';
 import { stubFirst } from './route-stub.ts';
@@ -636,7 +637,7 @@ async function signIn(page: Page, email: string) {
   await page.goto(new URL(routes.auth[locale], material.baseURL).href);
   await page.getByLabel(t.email, { exact: true }).fill(email);
   await page.getByRole('button', { name: t.sendSignIn, exact: true }).click();
-  await expect(page.locator('.action-result').first()).toContainText('accepted');
+  await expect(page.locator('.action-result').first()).toContainText(buyerCopy.codeRequested[locale]);
   let token: string | undefined;
   await expect.poll(async () => {
     const messages = (await readFile(path, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
@@ -824,7 +825,7 @@ test('lost response: one guest order across the guarded mailbox, another browser
       await account.goto(routes.auth[locale]);
       await account.getByLabel(t.email, { exact: true }).fill(address);
       await account.getByRole('button', { name: t.sendSignIn, exact: true }).click();
-      await expect(account.locator('.action-result').first()).toContainText('accepted');
+      await expect(account.locator('.action-result').first()).toContainText(buyerCopy.codeRequested[locale]);
       const token = mailbox.sent[2]?.text?.split('\n').find(line => /^[A-Za-z0-9_-]{43}$/u.test(line));
       if (!token) throw new Error('customer_challenge_required');
       await account.getByLabel(t.otp, { exact: true }).evaluate((control, value) => { (control as HTMLInputElement).value = value; }, token);

@@ -9,6 +9,10 @@ It owns session/security limits, shipment projections, purchase bounds and named
 refusals. The [operation catalogue](../shared/limits.ts) supplies the exact
 localized explanations used by action results and the limits page.
 
+Buyer pages do not show the limit panels or their inert buttons. Open the limits
+page to try them. A demo store can set `demoDiagnostics: true` in
+`owned/store.config.ts` to show them on the buyer pages too.
+
 Use the [starter verification recipe](proof.md) for current checks and the
 [application README](../README.md) for installation and composition.
 

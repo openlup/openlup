@@ -675,6 +675,15 @@ export function mapManagedPathToSkeleton(path) {
   return `_managed/${path}`;
 }
 
+/** The same seams under the skeleton's paths. `starterFile` keeps the path that recipes name. */
+function skeletonProviderSeams({ host, called, refused }) {
+  const file = path => `owned/${ownedShimTargets[path.slice('owned/'.length)]}`;
+  const project = seam => ({ ...seam, file: file(seam.file), starterFile: seam.file,
+    ...(seam.host ? { host: mapManagedPathToSkeleton(seam.host) } : {}),
+    ...(seam.instead ? { instead: { ...seam.instead, file: file(seam.instead.file) } } : {}) });
+  return { host: mapManagedPathToSkeleton(host), called: called.map(project), refused: refused.map(project) };
+}
+
 export function projectToSkeletonSnapshot(snapshot) {
   const projected = {};
   for (const [path, content] of Object.entries(snapshot.files)) {
@@ -759,6 +768,7 @@ export function projectToSkeletonSnapshot(snapshot) {
     managedRegions: ['AGENTS.md'],
     owned: [...skeletonOwnedFiles, 'AGENTS.md', 'package.json', ...mediaFiles],
     managed: managedPaths,
+    ...(rawOwnership.providerSeams ? { providerSeams: skeletonProviderSeams(rawOwnership.providerSeams) } : {}),
     generated: rawOwnership.generated ?? [],
   }, null, 2) + '\n';
   return {

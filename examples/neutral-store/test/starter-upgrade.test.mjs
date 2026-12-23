@@ -10,7 +10,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import test from 'node:test';
 import * as lifecycle from '@openlup/platform/lifecycle';
-import { storefrontProofMatrix as computeRealProofMatrix } from '../browser/storefront-proof-kit.ts';
+import { shippedStorefrontProof, storefrontProofMatrix as computeRealProofMatrix } from '../browser/storefront-proof-kit.ts';
 import { evidenceDiff, starterUpgrade } from '../starter-upgrade.mjs';
 
 const block = line => `<!-- BEGIN:openlup-agent-rules -->\n${line}\n<!-- END:openlup-agent-rules -->`;
@@ -21,8 +21,10 @@ const tag = version => `openlup-core-v${version}`;
 const snapshotUrl = (version, ref = tag(version)) => `${source}/${ref}/examples/neutral-store/release-inputs/${tag(version)}/snapshot.json`;
 const rulesUrl = version => `${source}/${tag(version)}/examples/neutral-store/AGENTS.template.md`;
 
+// The shipped values, never the owned file: a store edits that file, and these tests must hold for every store.
+const shippedProofBytes = JSON.stringify(shippedStorefrontProof, null, 2);
 let cachedMatricesPromise;
-async function defaultProofMatrices(shippedProofBytes) {
+async function defaultProofMatrices() {
   if (!cachedMatricesPromise) {
     cachedMatricesPromise = (async () => {
       const scratchDir = await realpath(await mkdtemp(join(tmpdir(), 'openlup-proof-matrix-cache-')));
@@ -65,8 +67,7 @@ async function store(t, oldVersion = '1.6.0', backfilled = false) {
     schemaVersion: 1, owned: ['AGENTS.md'], managed: ['ownership.json', 'lifecycle.mjs'], generated: [],
   }));
   const proofKit = new URL('../browser/storefront-proof-kit.ts', import.meta.url).href;
-  const shippedProofBytes = await readFile(new URL('../owned/storefront-proof.json', import.meta.url));
-  const cachedMatrices = await defaultProofMatrices(shippedProofBytes);
+  const cachedMatrices = await defaultProofMatrices();
   await put('browser/storefront-proof-kit.ts', `
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -376,7 +377,7 @@ async function appliedProofStore(t) {
   await mockInstall(t, root, target, put);
   await put('client-unit.mjs', 'export {};\n');
   await put('lifecycle.mjs', proofFixture);
-  await put('owned/storefront-proof.json', await readFile(new URL('../owned/storefront-proof.json', import.meta.url)));
+  await put('owned/storefront-proof.json', shippedProofBytes);
   await put(warningSheet, previousWarnings);
   assert.equal(await run(), 0);
   return fixture;

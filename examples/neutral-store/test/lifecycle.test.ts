@@ -11,9 +11,9 @@ import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { env as processEnv } from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
-import { composeFixture } from './compose-fixture.ts';
 import { catalogueUpgradeFixture } from './catalogue-upgrade-fixture.ts';
 import { childScope, childTestTimeoutMs } from './child-signal.ts';
+import { shippedStorefrontProof } from '../browser/storefront-proof-kit.ts';
 import { configurations, selectConfiguration } from '../owned/store.config.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -21,6 +21,7 @@ const oneLine = (stdout: string) => {
   assert.match(stdout, /^[^\n]+\n$/u);
   return JSON.parse(stdout);
 };
+const marked = (report: unknown) => 'openlup-install-report:' + JSON.stringify(report) + '\n';
 const findingKeys = ['cause', 'code', 'fix', 'observed', 'path', 'recheck'];
 const reportKeys = ['command', 'configuration', 'exitCode', 'findings', 'formatVersion', 'packs', 'state'];
 
@@ -45,7 +46,7 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
     const config = "export const selectConfiguration = (id = 'coffee') => ({ id });";
     const configFile = join(app, 'owned/store.config.ts');
     writeFileSync(configFile, config);
-    writeFileSync(join(app, 'shared/config.ts'), "export const assertConfig = () => {}; export const isConfigurationId = id => typeof id === 'string'; export const parseStarterPort = () => 4319;");
+    writeFileSync(join(app, 'shared/config.ts'), "export const assertConfig = () => {}; export const assertConfigurationId = () => {}; export const parseStarterPort = () => 4319;");
     writeFileSync(join(app, 'installation/install.ts'), `
       import { refusal } from './refusals.ts';
       import { starterDiagnostic } from '../shared/refusals.ts';
@@ -70,25 +71,20 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
       import { appendFileSync, readFileSync, unlinkSync } from 'node:fs';
       import { env } from 'node:process';
       const args = process.argv.slice(2), mode = env.ST1_CARRIER_CASE;
-      if (args[0] === 'buildx' || args[0] === 'version') {
+      if (args[0] === 'buildx' || args[0] === 'version' || (args[0] === 'compose' && args[1] === 'version')) {
         if (mode === 'missing-' + args[0]) {
           process.stderr.write('untrusted-engine-output');
           process.exit(1);
         }
         process.exit(0);
       }
-      if (args[0] === 'volume' || (args[0] === 'ps' && args[1] === '-aq')) process.exit(0);
       appendFileSync('calls', JSON.stringify(args) + '\\n');
-      const call = args[3] === '--project-name' ? args[5] : args[3];
-      if (call === 'config') {
-        const fixture = ${JSON.stringify(composeFixture(project, 'workspace'))};
-        for (const volume of Object.values(fixture.volumes)) volume.labels['com.openlup.starter.workspace'] = env.OPENLUP_STARTER_WORKSPACE;
-        process.stdout.write(JSON.stringify(fixture));
-      }
+      const call = args[1] === '--project-name' ? args[3] : args[1];
+      if (call === 'config') process.stdout.write(${JSON.stringify(JSON.stringify({ name: project }))});
       else if (call !== 'run') {
         process.stdout.write('compose progress\\n');
         if (mode === 'missing-installer' && args.at(-1) === 'database') unlinkSync(process.argv[1]);
-        if ((mode === 'before' && call === 'build') || (mode === 'wait' && args.at(-1) === 'database')
+        if ((['before', 'missing-buildx'].includes(mode) && call === 'build') || (mode === 'wait' && args.at(-1) === 'database')
           || (mode === 'after' && args.at(-1) === 'application')) process.exitCode = 1;
       } else if (mode === 'signal') process.kill(process.pid, 'SIGTERM');
       else if (mode.startsWith('fake') || mode === 'after') {
@@ -99,11 +95,12 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
         setImmediate(() => process.stdout.write(bytes.subarray(split)));
         process.exitCode = Number(env.ST1_CARRIER_STATUS);
       } else {
-        const child = spawn(process.execPath, args.slice(args.indexOf('node') + 1), { stdio: 'inherit' });
+        const child = spawn(process.execPath, args.slice(args.indexOf('node') + 1),
+          { stdio: 'inherit', env: { ...env, OPENLUP_STARTER_MARKED_REPORT: args.includes('OPENLUP_STARTER_MARKED_REPORT=1') ? '1' : '' } });
         child.on('close', code => { process.exitCode = code ?? 1; });
       }
     `, { mode: 0o755 });
-    const up = (mode: string, args = ['--json', '--configuration', 'coffee'], bytes: string | Uint8Array = JSON.stringify(accepted) + '\n', status = 0) => {
+    const up = (mode: string, args = ['--json', '--configuration', 'coffee'], bytes: string | Uint8Array = marked(accepted), status = 0) => {
       writeFileSync(join(app, 'child-report'), bytes);
       writeFileSync(join(app, 'calls'), '');
       const noInstaller = mode === 'missing-installer';
@@ -120,58 +117,58 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
       if (report.state === 'violated') assert.deepEqual(Object.keys(report.findings[0]).sort(), findingKeys);
       return { run, calls, report };
     };
-    for (const [mode, expected] of [['missing-buildx', /docker buildx version/u], ['missing-version', /Docker daemon/u]] as const) {
+    for (const [mode, expected] of [['missing-buildx', /docker buildx version/u], ['missing-version', /Docker daemon/u],
+      ['missing-compose', /docker compose version/u]] as const) {
       const probe = up(mode);
       assert.equal(probe.run.status, 2);
       assert.equal(probe.report.findings[0].code, 'starter_installation_failed');
       assert.match(probe.report.findings[0].fix, expected);
       assert.doesNotMatch(probe.run.stderr + probe.run.stdout, /untrusted-engine-output/u);
-      assert.equal(probe.calls.some(args => args.includes('build')), false);
-      assert.equal(existsSync(join(app, '.context/compose-project')), false);
+      // Compose can build without Buildx, so only a failed build reports its absence.
+      const built = mode === 'missing-buildx';
+      assert.equal(probe.calls.some(args => args.includes('build')), built);
+      assert.equal(existsSync(join(app, '.context/compose-project')), built);
+      rmSync(join(app, '.context/compose-project'), { force: true });
     }
     const refusal = up('refusal');
-    assert.deepEqual(refusal.calls[4], ['compose', '-f', 'compose.yaml', '--project-name', project, 'run', '--rm', '--no-deps', '-T', 'installation',
+    assert.deepEqual(refusal.calls[3], ['compose', '--project-name', project, 'run', '--rm', '--no-deps', '-T', '--env', 'OPENLUP_STARTER_MARKED_REPORT=1', 'installation',
       'node', 'lifecycle.mjs', 'install', '--configuration', 'coffee', '--json']);
-    assert.deepEqual(refusal.calls.slice(0, 2), [
-      ['compose', '-f', 'compose.yaml', 'config', '--no-env-resolution', '--format', 'json'],
-      ['compose', '-f', 'compose.yaml', '--project-name', project, 'config', '--no-env-resolution', '--format', 'json'],
-    ]);
     assert.match(refusal.run.stderr, /compose progress/u);
     assert.doesNotMatch(refusal.run.stderr, /installer progress/u);
     assert.equal(refusal.report.configuration, 'coffee');
     assert.deepEqual(refusal.report.packs, []);
     assert.equal(refusal.report.findings[0].observed, observed);
     assert.equal(refusal.report.findings[0].code, 'starter_catalogue_rules_required');
-    assert.equal(refusal.calls.length, 5);
+    assert.equal(refusal.calls.length, 4);
     const { command: _up, ...refusalEnvelope } = refusal.report;
-    assert.equal(up('fake', undefined, JSON.stringify(refusalEnvelope) + '\n', 2).report.findings[0].observed, observed);
+    assert.equal(up('fake', undefined, marked(refusalEnvelope), 2).report.findings[0].observed, observed);
     for (const [code, path, fix] of [
       ['checkout_recovery_schedule_change_blocked_open_episodes', 'checkoutRecoveryReminders', 'Keep the current schedule in effect.'],
       ['fulfillment_stock_current_idempotency_conflict', 'owned/store.config.ts', 'Restore the original stock inputs for this SKU, then rerun the demo installer.'],
     ]) {
       const finding = { ...refusalEnvelope.findings[0], code, path, fix };
-      const result = up('fake', undefined, JSON.stringify({ ...refusalEnvelope, findings: [finding] }) + '\n', 2);
+      const result = up('fake', undefined, marked({ ...refusalEnvelope, findings: [finding] }), 2);
       assert.deepEqual(result.report.findings, [finding]);
-      assert.equal(result.calls.length, 5);
+      assert.equal(result.calls.length, 4);
     }
     const text = up('refusal', ['--configuration', 'coffee']);
     assert.equal(text.run.status, 2);
     assert.match(text.run.stderr, /starter_catalogue_rules_required\nObserved: .*é\\n\\r\\t[^\n]+\nCause: /u);
-    assert.equal(text.calls.length, 5);
+    assert.equal(text.calls.length, 4);
     const successful = up('success', ['--configuration', 'coffee', '--json']);
     assert.deepEqual(successful.report.packs, [summary]);
     assert.match(successful.run.stderr, /preflight[\s\S]*build[\s\S]*database[\s\S]*install[\s\S]*application[\s\S]*runtime probe[\s\S]*ready/u);
     assert.doesNotMatch(refusal.run.stderr, /runtime probe|ready/u);
     for (const [mode, code, fix] of [
       ['legacy-conflict', 'starter_catalogue_build_conflict', /Restore the original declaration and rules.*new pack version/u],
-      ['price-conflict', 'starter_price_seed_conflict', /owned price, discount or rounding inputs after seeding, restore the originals.*reconcile divergent seed rows with the original demo inputs.*close other active or open explicit subscription rows or withdraw pending rows.*rebuild a disposable demo/u],
+      ['price-conflict', 'starter_price_seed_conflict', /owned price, discount or rounding inputs after seeding, restore the originals.*reconcile divergent seed rows with the original demo inputs.*close other active or open explicit subscription rows or withdraw pending rows.*rebuild a disposable demo.*new market\.currency needs that rebuild.*Change the currency or country/u],
       ['driver', 'starter_installation_failed', /Compose availability/u],
     ] as const) {
       const { report, calls } = up(mode);
       assert.equal(report.findings[0].code, code);
       assert.match(report.findings[0].fix, fix);
       assert.deepEqual(report.packs, []);
-      assert.equal(calls.length, 5);
+      assert.equal(calls.length, 4);
       const privateText = spawnSync(process.execPath, ['lifecycle.mjs', 'install', '--configuration', 'coffee'],
         { cwd: app, encoding: 'utf8', env: { ...env, ST1_CARRIER_CASE: mode } });
       assert.equal(privateText.status, 2);
@@ -200,31 +197,43 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
     assert.ok(!JSON.stringify(importRefusal.report).includes('private-import-detail'));
     writeFileSync(configFile, config);
 
-    const intact = JSON.stringify(accepted) + '\n';
+    const intact = marked(accepted);
+    // Compose adds text on stdout, here without a line break before the report.
+    const noisy = up('fake', undefined, 'Volume "example" exists. Recreate (data will be lost)?' + intact + 'more text\n');
+    assert.equal(noisy.run.status, 0, noisy.run.stderr);
+    assert.deepEqual(noisy.report.packs, [summary]);
+    assert.match(noisy.run.stderr, /Recreate \(data will be lost\)\?more text/u);
+    const digits = '0123456789abcdef'.repeat(4);
+    const secret = up('fake', undefined, 'password ' + digits + ' '.repeat(8172) + '\n');
+    assert.match(secret.run.stderr, /\[redacted\]/u);
+    assert.ok(!secret.run.stderr.includes(digits.slice(-12)));
     const values = [0, 2_147_483_648, 1.5, '1'];
     const invalid = [
-      '', 'noise\n' + intact, intact + intact, '{\n', intact.trimEnd(), Buffer.from([0xc3, 0x0a]),
+      '', 'noise\n', JSON.stringify(accepted) + '\n', intact + intact, '{\n', intact.trimEnd(), Buffer.from([0xc3, 0x0a]),
       ...[{ exitCode: 2 }, { state: 'violated' }, { configuration: 'supplements' }, { formatVersion: 2 }, { extra: true },
         ...values.flatMap(version => [{ packs: [{ ...summary, version }] },
           { packs: [{ ...summary, types: [{ ...summary.types[0], version }] }] }]),
-      ].map(overrides => JSON.stringify({ ...accepted, ...overrides }) + '\n'),
+      ].map(overrides => marked({ ...accepted, ...overrides })),
     ];
     const unknown = { ...accepted, packs: [], exitCode: 2, state: 'violated',
       findings: [{ ...refusal.report.findings[0], code: 'starter_unknown_underscore_name' }] };
     for (const [mode, bytes, status] of [
       ...invalid.map(bytes => ['fake', bytes, 0] as const), ['fake', intact, 2] as const, ['signal', intact, 0] as const,
-      ['fake', JSON.stringify(unknown) + '\n', 2] as const,
+      ['fake', marked(unknown), 2] as const,
       ['before', intact, 0] as const, ['wait', intact, 0] as const, ['after', intact, 0] as const,
     ]) {
-      const { report, calls } = up(mode, undefined, bytes, status);
-      assert.equal(report.findings[0].code, 'starter_installation_failed');
+      const { run, report, calls } = up(mode, undefined, bytes, status);
+      const unreadable = mode === 'fake' && status === 0;
+      assert.equal(report.findings[0].code, unreadable ? 'starter_installation_report_unreadable' : 'starter_installation_failed');
+      if (unreadable) assert.match(report.findings[0].observed, /^The installer finished without an error/u);
+      if (bytes === 'noise\n') assert.match(run.stderr, /noise/u);
       assert.equal(report.findings[0].path, '/installation');
       assert.deepEqual(report.packs, mode === 'after' ? [summary] : []);
       assert.equal(calls.some(args => args.at(-1) === 'application'), mode === 'after');
     }
     const noInstaller = up('missing-installer');
     assert.equal(noInstaller.report.findings[0].code, 'starter_installation_failed');
-    assert.equal(noInstaller.calls.length, 4);
+    assert.equal(noInstaller.calls.length, 3);
     const missing = spawnSync(process.execPath, ['lifecycle.mjs', 'up', '--json'], { cwd: app, encoding: 'utf8', env: { PATH: app } });
     assert.equal(missing.status, 2);
     assert.equal(oneLine(missing.stdout).findings[0].code, 'starter_installation_failed');
@@ -242,8 +251,16 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
     }
     const presentation = 'renewal.subscriptionCare.retention.offerPresentation';
     for (const [overrides, expectedId, code, path, fix] of [
-      ['id: 42', '', 'starter_configuration_invalid', '/configuration'],
-      ['id: 123', '', 'starter_configuration_invalid', '/configuration'],
+      ['legal: { ...config.legal, demoOnly: false }', defaultConfigurationId, 'starter_configuration_invalid', 'legal.demoOnly',
+        'legal.demoOnly must be true. This starter runs only as a demonstration.'],
+      ["market: { ...config.market, currency: 'usd' }", defaultConfigurationId, 'starter_market_invalid', 'market.currency',
+        'market.currency must be a currency code of three letters A-Z, such as USD.'],
+      ['id: 42', '', 'starter_configuration_invalid', 'id', 'id must be 1 to 80 characters: groups of the characters a-z and 0-9, separated by single - characters.'],
+      ['id: 123', '', 'starter_configuration_invalid', 'id', 'id must be 1 to 80 characters: groups of the characters a-z and 0-9, separated by single - characters.'],
+      // The report carries the ID, so an invalid one is reported before any other field.
+      ["id: 'bad--id', market: { ...config.market, country: 'usa' }", '', 'starter_configuration_invalid', 'id', 'id must be 1 to 80 characters: groups of the characters a-z and 0-9, separated by single - characters.'],
+      [`market: { ...config.market, locales: ['en', '${'a'.repeat(33)}'] as any }`, defaultConfigurationId, 'starter_locale_unsupported: invalid', 'market.locales',
+        'market.locales must have only the languages en and pl.'],
       ['recovery: {}', defaultConfigurationId, 'starter_recovery_configuration_invalid', '/configuration'],
       [`renewal: { ...config.renewal, subscriptionCare: {
         ...config.renewal.subscriptionCare, retention: { ...config.renewal.subscriptionCare.retention, offerPresentation: 'always' },
@@ -316,8 +333,8 @@ test('physical findings precede Docker, bootstrap, runtime connection and key pr
         fix: 'Apply the owned configuration migration where needed and correct the entry from verified facts. If correcting the issuer changes the retained seed digest, use “Reset an interrupted first install” for an owner-approved rebuild of the disposable demonstration in the same Compose project. That procedure removes all data in the demo volume.',
         recheck,
       }],
-      ["selectConfiguration().subscriptionEditing.catalogue[1].physicalSize = 2147483648;", {
-        code: 'OPENLUP_E_STARTER_SYNTHETIC_PHYSICAL_SIZE_INVALID', path: 'subscriptionEditing.catalogue[].physicalSize', subject: config.subscriptionEditing.catalogue[1]!.sku,
+      ["selectConfiguration().subscriptionEditing.catalogue.at(-1).physicalSize = 2147483648;", {
+        code: 'OPENLUP_E_STARTER_SYNTHETIC_PHYSICAL_SIZE_INVALID', path: 'subscriptionEditing.catalogue[].physicalSize', subject: config.subscriptionEditing.catalogue.at(-1)!.sku,
         observed: 'The configured editor catalogue size was refused.',
         cause: 'The size must be a number of whole grams from 1 through 2147483647.',
         fix: 'Correct the affected `physicalSize` in `owned/subscription-editing.ts` to the verified supported whole-gram size.',
@@ -357,6 +374,7 @@ test('physical findings precede Docker, bootstrap, runtime connection and key pr
           assert.equal(Object.getPrototypeOf(error), Error.prototype);
           assert.deepEqual(Reflect.ownKeys(error).filter(key => key !== 'stack'), ['message']);
           assert.equal(error.message, ${JSON.stringify(code)});
+          assert.doesNotMatch(error.stack, /^Path: /mu);
           assert.deepEqual(readStarterDiagnostic(error), ${JSON.stringify({ code, guidance: { path, fix, subject } })});
           return true;
         });
@@ -364,6 +382,35 @@ test('physical findings precede Docker, bootstrap, runtime connection and key pr
       assert.ifError(host.error);
       assert.deepEqual([host.status, host.stdout, host.stderr], [0, '', '']);
       assert.equal(readFileSync(join(app, 'io'), 'utf8'), '', 'host');
+    }
+    const presentation = 'renewal.subscriptionCare.retention.offerPresentation';
+    writeFileSync(owner, original + `\n(selectConfiguration() as any).${presentation} = 'always';\n`);
+    for (const command of ['install', 'serve-demo']) {
+      const run = spawnSync(process.execPath, ['lifecycle.mjs', command], { cwd: app, env, encoding: 'utf8', timeout: 10_000 });
+      assert.ok(run.stderr.startsWith(`starter_retention_configuration_invalid\nPath: ${presentation}\nFix: `), run.stderr);
+    }
+    // An owned file may check itself while it loads. The refusal keeps its field.
+    writeFileSync(owner, "import { assertConfig } from '../shared/config.ts';\n" + original + '\nselectConfiguration().legal.demoOnly = false; assertConfig(selectConfiguration());\n');
+    for (const command of ['install', 'serve-demo']) {
+      const run = spawnSync(process.execPath, ['lifecycle.mjs', command], { cwd: app, env, encoding: 'utf8', timeout: 10_000 });
+      assert.match(run.stderr, /^starter_configuration_invalid\nPath: legal\.demoOnly\nFix: /u);
+    }
+    // A mount refusal inside the owned file keeps its field, and a physical product fact keeps the installer report.
+    for (const [body, expected] of [
+      ["import { loadStoreMount } from '../host/store-operations.ts';\n" + original + '\nawait loadStoreMount(async () => ({ storeOperations: [], providerBindings: 42 }) as any);\n', /^starter_store_mount_invalid\nPath: .+\nFix: /u],
+      ["import { assertConfig } from '../shared/config.ts';\n" + original + "\n(selectConfiguration() as any).offer.products[0].physical.primaryUnitIdentifier.issuer = ' demo'; assertConfig(selectConfiguration());\n", /^starter_installation_failed/u],
+    ] as const) {
+      writeFileSync(owner, body);
+      const run = spawnSync(process.execPath, ['lifecycle.mjs', 'install'], { cwd: app, env, encoding: 'utf8', timeout: 10_000 });
+      assert.match(run.stderr, expected);
+    }
+    writeFileSync(owner, original + '\nselectConfiguration().legal.demoOnly = false;\n');
+    const located = 'starter_configuration_invalid\nPath: legal.demoOnly\nFix: legal.demoOnly must be true. This starter runs only as a demonstration.';
+    for (const [command, status] of [[['lifecycle.mjs', 'install'], 2], [['lifecycle.mjs', 'serve-demo'], 2],
+      [['--experimental-strip-types', 'host/server.ts'], 1]] as const) {
+      const run = spawnSync(process.execPath, command, { cwd: app, env, encoding: 'utf8', timeout: 10_000 });
+      assert.equal(run.status, status, run.stderr);
+      assert.ok(run.stderr.includes(located), run.stderr);
     }
   } finally { rmSync(app, { recursive: true, force: true }); }
 });
@@ -443,7 +490,7 @@ test('every_thrown_starter_code_is_in_the_refusal_table and discovery needs no c
     const bytes = path === 'host/server.ts' ? body.slice(body.indexOf('const publicationPasswordFile ='))
       : path === 'host/native-composition.ts' ? body.slice(body.indexOf('export async function composeNativeBindings'), body.indexOf('const customer = resolved.binding'))
       : path === 'shared/renewal-config.ts' ? body.replace(/export function admitCareCommand[\s\S]+?(?=\nexport )/u, '') : body;
-    const matches = [...bytes.matchAll(/(?:Error|refusal|buildRefusal|fixtureRefusal|starterDiagnostic)\(['`"(](starter_[a-z_]+)|\bthrow (?:[a-zA-Z]+)\(['"](starter_[a-z_]+)/gu),
+    const matches = [...bytes.matchAll(/(?:Error|refusal|buildRefusal|fixtureRefusal|starterDiagnostic|requireFields)\(['`"(](starter_[a-z_]+)|\bthrow (?:[a-zA-Z]+)\(['"](starter_[a-z_]+)/gu),
       ...bytes.matchAll(mapped),
       ...bytes.matchAll(/assertChoice\([^;]*, '(starter_[a-z_]+)'\);/gu)];
     for (const [, first, second] of matches) assert.ok(Object.hasOwn(table, (first ?? second)!), path + ' ' + (first ?? second));
@@ -454,7 +501,7 @@ test('every_thrown_starter_code_is_in_the_refusal_table and discovery needs no c
   const assertLocale = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
     import { starterGuidance } from './lifecycle-refusals.mjs';
-    for (const code of ['starter_locale_unsupported: ' + 'a'.repeat(32), 'starter_locale_copy_missing: ' + 'a'.repeat(120) + ' (pl)',
+    for (const code of ['starter_locale_unsupported: ' + 'a'.repeat(32), 'starter_locale_unsupported: invalid', 'starter_locale_copy_missing: ' + 'a'.repeat(120) + ' (pl)',
       'starter_predecessor_cancel_failed', 'saved_address_policy_invalid']) assert.ok(starterGuidance(code), code);
     for (const code of ['starter_locale_unsupported: ' + 'a'.repeat(33), 'starter_locale_copy_missing: ' + 'a'.repeat(121) + ' (pl)',
       'starter_locale_copy_missing: key (EN)', 'starter_locale_unsupported: de\\n', 'starter_predecessor_cancel_failed: detail',
@@ -1481,6 +1528,7 @@ function proofApplication(prefix: string, timeout = 30_000, scratch = join(root,
     cpSync(join(root, path), join(app, path), { recursive: true });
   writeFileSync(join(app, 'package.json'), '{"type":"module"}');
   for (const tool of ['docker', 'npx']) writeFileSync(join(app, tool), `#!/bin/sh\nprintf "${tool}\\n" >> io\nexit 70\n`, { mode: 0o755 });
+  writeFileSync(join(app, 'owned/storefront-proof.json'), JSON.stringify(shippedStorefrontProof));
   writeFileSync(join(app, 'io'), '');
   const env = { ...processEnv, PATH: [app, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) };
   const invoke = (...args: string[]) => spawnSync(process.execPath, ['lifecycle.mjs', ...args], { cwd: app, env, encoding: 'utf8', timeout });

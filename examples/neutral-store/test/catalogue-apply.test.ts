@@ -13,7 +13,8 @@ import { fileURLToPath } from 'node:url';
 import { catalogInternalGtin, type CatalogProductInput } from '@openlup/platform/catalog';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog/contracts';
 import { CATALOG_PRICE_SETUP_HARD_REFUSALS, deriveSubscriptionUnitPrice } from '@openlup/platform/pricing';
-import { selectConfiguration } from '../owned/store.config.ts';
+import { configurations, selectConfiguration } from '../owned/store.config.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const workerFlag = 'OPENLUP_CATALOGUE_APPLY_TEST_CHILD';
@@ -94,6 +95,8 @@ type Output = Observation & { report: { findings: Finding[]; receipts: { stage: 
 
 if (env[workerFlag] === '1') {
   const options: Options = JSON.parse(await text(process.stdin));
+  // A test that names a configuration uses the demo's; the others follow the store's default.
+  if (options.configurationId) configurations[options.configurationId] = selectDemoConfiguration(options.configurationId);
   const state: State = options.state ?? { drafts: {}, decisions: {}, publications: {}, prices: {}, priceReceipts: {}, head: null };
   const trace: string[] = [];
   const prompts: string[] = [], changes: Observation['changes'] = [];

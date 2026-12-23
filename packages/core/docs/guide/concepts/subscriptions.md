@@ -16,7 +16,7 @@ PostgreSQL bindings. Constructing a binding does not mount a runner or select a
 payment provider. Your application supplies authorization, durable storage,
 scheduling and provider bindings, using matching installed `@openlup/*`
 versions. Check the installed exports and
-[subscription API reference](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/platform/api/subscriptions.api.md)
+[subscription API reference](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/platform/api/subscriptions.api.md)
 before selecting a seam.
 
 The engine returns models and events. Durable admission decides whether a new
@@ -222,7 +222,7 @@ uncollected cycle. These duties are not performed by a pure engine call.
 
 The managed win-back and historical recovery functions assign the requested
 instant plus the implementation’s restart lead unconditionally; consult the
-[migration owner](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/docs/platform/DATA_AND_MIGRATIONS.md#native-subscription-commands-n2)
+[migration owner](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/docs/platform/DATA_AND_MIGRATIONS.md#native-subscription-commands-n2)
 for the durable timing boundary. Unlike the core restart, they do not
 preserve a later stored date: a subscription paid through a later date can
 therefore receive an earlier next charge on this path. Account for that
@@ -390,7 +390,7 @@ The current definitions are `payment_provider_result_apply` and three-argument
 `20261126020000_settings_wave2_retry_schedule_and_decline_timing.sql` (updating
 `20261124150000_native_provider_retry_cadence.sql`), and four-argument
 `subscription_retry_apply_failure` in
-[`20261109100000_subscription_retry_resume.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/packages/platform/sql/20261109100000_subscription_retry_resume.sql).
+[`20261109100000_subscription_retry_resume.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/packages/platform/sql/20261109100000_subscription_retry_resume.sql).
 Verify your selected catalogue or applied prefix with the
 [current-definition lookup](../upgrade/database-migrations.md#find-the-current-function-definition).
 
@@ -586,6 +586,18 @@ admission and neither mint nor consume its schedule-bound, single-use receipt.
 Unordered paid history needs manual review; other uncorrelated cycles also
 prevent automatic arrival alignment regardless of scheduled date.
 
+A due renewal also waits when its last paid order has no parcel. This hold ends
+in one of two ways. When the last outstanding parcel of the order arrives, the
+case settles like a protected case: `auto_align` moves the next cycle to the
+arrival plus the cadence, never earlier, and `protect` keeps the date. Open
+dunning or an existing later cycle still needs an operator. When the order can
+never be sent, an operator calls `subscription_delivery_alignment_resolve_case`
+with the case, a resolution and a note as the service role. The release admits
+renewals until a later order is paid or a parcel is created for this one. The
+release itself does not move the date. If a due renewal waits for that parcel
+again, its arrival can. A release is refused while an active subscription has an
+undelivered parcel.
+
 ## Native payment truth and review
 
 The native payment descriptor supports truth, settlement, later-only cycle
@@ -604,7 +616,7 @@ contention can still roll capture back; redelivery converges after contention
 clears, without an automatic retry dispatcher.
 
 Operators find review-marked events with the read-only query on the
-[data and migrations page](https://github.com/openlup/openlup/blob/openlup-core-v1.16.0/docs/platform/DATA_AND_MIGRATIONS.md#module-catalogues-and-installed-histories),
+[data and migrations page](https://github.com/openlup/openlup/blob/openlup-core-v1.17.0/docs/platform/DATA_AND_MIGRATIONS.md#module-catalogues-and-installed-histories),
 run through an authorized native PostgreSQL session; pass a returned event ID to
 the truth port's `readEvent` for details. The query records no review decision
 and no money or order transition.

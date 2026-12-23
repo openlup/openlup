@@ -1,17 +1,19 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { pathToFileURL } from 'node:url';
+import { createInMemoryEmailTransport } from '@openlup/platform/communications';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { pendingBindings } from '../host/bindings.ts';
 import { readHostPolicy } from '../host/content-policy.ts';
 import { buildContentSecurityPolicy, createApplication } from '../host/server.ts';
 import { loadStoreMount, resolveStoreMountInput, type ProviderWebhookRoute } from '../host/store-operations.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
-import { starterDiagnosticCode } from '../shared/refusals.ts';
+import { readStarterDiagnostic, starterDiagnosticCode, unusedSeamCodes, unusedSeamGuidance } from '../shared/refusals.ts';
 
 const config = selectConfiguration();
 
@@ -318,4 +320,96 @@ test('storeJobs optional mount serves authenticated /api/cron routes, refuses in
   }));
   assert.equal(input.composition.projection.storeId, 'slot-cron-store');
   assert.equal(input.runnerMode, 'http-cron');
+});
+
+test('a provider on a seam this host never calls stops startup and names the seam', async () => {
+  const { composeNativeBindings } = await import('../host/native-composition.ts');
+  const unreachable = 'postgresql://starter_runtime@127.0.0.1:1/unused';
+  const invoice = async () => { throw new Error('must not run'); };
+  for (const [code, option, file, effect, options] of [
+    ['starter_fulfillment_provider_unused', 'fulfillmentAdapters', 'owned/fulfillment-adapter.ts', 'no shipment would reach the provider',
+      { fulfillmentAdapters: [{ capabilities: { providerRef: 'fixture-carrier', role: 'warehouse', operations: {} } }] }],
+    ['starter_email_provider_unused', 'emailTransport', 'owned/email-transport.ts', 'no order or account email would reach the provider',
+      { emailTransport: createInMemoryEmailTransport() }],
+    ['starter_invoice_provider_unused', 'invoiceProvider', 'owned/invoice-provider.ts', 'no invoice would reach the provider',
+      { invoiceProvider: { issue: invoice, correct: invoice, void: invoice, read: invoice } }],
+  ] as const) {
+    await assert.rejects(composeNativeBindings(unreachable, undefined as never, config, undefined, undefined, options as never), error => {
+      const diagnostic = readStarterDiagnostic(error);
+      assert.equal(diagnostic?.code, code);
+      assert.equal(diagnostic?.guidance?.path, 'owned/host-mount.ts');
+      assert.equal(diagnostic?.guidance?.fix, unusedSeamGuidance[code].fix);
+      for (const part of [`providerBindings.${option} `, `${file}.`, effect]) assert.ok(diagnostic?.guidance?.fix.includes(part), part);
+      return true;
+    });
+  }
+});
+
+test('the providerSeams record names what this host calls and refuses', async () => {
+  const root = new URL('../', import.meta.url);
+  const read = (path: string) => readFile(new URL(path, root), 'utf8');
+  const { providerSeams: { host, called, refused } } = JSON.parse(await read('ownership.json')) as { providerSeams: {
+    host: string; called: { symbol: string; file: string; host: string }[];
+    refused: { symbol: string; file: string; binding: string; code: keyof typeof unusedSeamGuidance; instead?: { symbol: string; file: string } }[];
+  } };
+  assert.deepEqual(refused.map(seam => seam.code).sort(), Object.values(unusedSeamCodes).sort());
+  const refusal = /refuseUnusedProviderSeams\(\{[\s\S]*?\n {2}\}\);/u.exec(await read(host))?.[0] ?? '';
+  for (const { symbol, file, binding, code, instead } of refused) {
+    const { fix } = unusedSeamGuidance[code];
+    assert.ok(fix.includes(`providerBindings.${binding} `) && fix.includes(`${file}.`), code);
+    assert.ok(refusal.includes(`options?.${binding}`), binding);
+    assert.match(await read(file), new RegExp(`export function ${symbol}\\b`, 'u'));
+    if (instead) assert.ok(called.some(seam => seam.symbol === instead.symbol && seam.file === instead.file), instead.symbol);
+  }
+  for (const { symbol, file, host: caller } of called) {
+    assert.match(await read(file), new RegExp(`export function ${symbol}\\b`, 'u'));
+    // A call, or a read from the loaded module that passes the factory on. Imports, types and help text do not count.
+    const code = (await read(caller)).replace(/^\s*(?:\/\/|\/?\*).*$/gmu, '').replace(/'[^'\n]*'/gu, '')
+      .replace(/typeof [\w.]+|import\(\)\.\w+/gu, '');
+    assert.match(code,
+      new RegExp(`(?:[.(=]\\s*|return )${symbol}(?:(?:\\?\\.)?(?:<\\w+>)?\\(|\\s*[:,;])`, 'u'), `${symbol} is not called by ${caller}`);
+  }
+  // A new provider factory has to be recorded as called or refused.
+  const recorded = [...called, ...refused].map(seam => `${seam.file}#${seam.symbol}`).sort();
+  const exported: string[] = [];
+  for (const name of await readdir(new URL('owned/', root))) {
+    if (!name.endsWith('.ts') || name.endsWith('.test.ts')) continue;
+    for (const [, symbol] of (await read(`owned/${name}`)).matchAll(/^export (?:async )?function (create(?:Owned|Quote)\w+)/gmu)) {
+      exported.push(`owned/${name}#${symbol}`);
+    }
+  }
+  assert.deepEqual(exported.sort(), recorded);
+});
+
+test('an unused provider is found from the mount alone and from the owned file alone', async t => {
+  const scratch = fileURLToPath(new URL('../.context', import.meta.url));
+  await mkdir(scratch, { recursive: true });
+  const directory = await mkdtemp(join(scratch, 'unused-seams-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  for (const path of ['host', 'shared', 'owned', 'installation']) {
+    await cp(fileURLToPath(new URL(`../${path}`, import.meta.url)), join(directory, path), { recursive: true });
+  }
+  const seams = [
+    ['starter_fulfillment_provider_unused', 'owned/fulfillment-adapter.ts', 'createOwnedFulfillmentRegistry', { fulfillmentAdapters: [{}] }],
+    ['starter_email_provider_unused', 'owned/email-transport.ts', 'createOwnedEmailTransport', { emailTransport: createInMemoryEmailTransport() }],
+    ['starter_invoice_provider_unused', 'owned/invoice-provider.ts', 'createOwnedInvoiceProvider', { invoiceProvider: {} }],
+  ] as const;
+  const compose = async (options?: object) => {
+    const program = `const { composeNativeBindings } = await import('./host/native-composition.ts');
+      const { selectConfiguration } = await import('./owned/store.config.ts');
+      const { createInMemoryEmailTransport } = await import('@openlup/platform/communications');
+      const options = ${JSON.stringify(options ?? {})}; if (options.emailTransport) options.emailTransport = createInMemoryEmailTransport();
+      await composeNativeBindings('postgresql://starter_runtime@127.0.0.1:1/unused', undefined, selectConfiguration(), undefined, undefined, options)
+        .then(() => console.log('composed'), error => console.log(error.message));`;
+    const run = spawnSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '--eval', program], { cwd: directory, encoding: 'utf8' });
+    return run.stdout + run.stderr;
+  };
+  for (const [code, file, factory, options] of seams) {
+    const original = await readFile(join(directory, file), 'utf8');
+    await rm(join(directory, file));
+    assert.match(await compose(options), new RegExp(code, 'u'), `${file} absent`);
+    await writeFile(join(directory, file), `export const ${factory} = () => ({ mode: 'provider' });`);
+    assert.match(await compose(), new RegExp(code, 'u'), `${file} selects a provider`);
+    await writeFile(join(directory, file), original);
+  }
 });

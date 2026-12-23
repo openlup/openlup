@@ -6,6 +6,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { env as processEnvironment } from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertInstalledPackages, isolatedConsumerEnv, readCurrentPackManifest } from "../pack-manifest-input.ts";
+import { STARTER_PROOF_PARTS } from "../starter-source-tests.mjs";
 
 export const OPTIONAL_PEERS = ["pg", "@types/pg", "@aws-sdk/client-s3"] as const;
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -123,6 +124,7 @@ export function spawnNeutralStarterConsumer(
   manifestPath: string,
   commit: string,
   starterTmp: string,
+  part?: string,
 ): { child: ChildProcess; done: Promise<{ stdout: string; stderr: string }> } {
   const qualificationUrl = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), "..", "exact-set-qualification.mjs")).href;
   const packInputUrl = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), "..", "pack-manifest-input.ts")).href;
@@ -133,7 +135,7 @@ import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { proveNeutralStarterConsumer, starterDependencyMatchesPlatform } from ${JSON.stringify(qualificationUrl)};
 import { isolatedConsumerEnv, readCurrentPackManifest } from ${JSON.stringify(packInputUrl)};
-const [checkout, manifestPath, commit] = process.argv.slice(1);
+const [checkout, manifestPath, commit, part] = process.argv.slice(1);
 const packs = readCurrentPackManifest(checkout, manifestPath, commit);
 const lock = JSON.parse(readFileSync(join(checkout, "package-lock.json"), "utf8"));
 const locked = (name) => {
@@ -212,7 +214,8 @@ try {
   };
   for (const name of [...Object.keys(starterMeta.dependencies ?? {}), ...Object.keys(starterMeta.devDependencies ?? {}), "zod"]) collect(name);
   const prepacked = new Map();
-  const queue = [...deps].sort();
+  // Only the application part installs an application; the others need no dependency tarballs.
+  const queue = part !== undefined && part !== "application" ? [] : [...deps].sort();
   const workers = Math.max(1, Math.min(4, availableParallelism(), queue.length));
   const controller = new AbortController();
   let firstError;
@@ -247,7 +250,7 @@ try {
     }));
     return join(artifacts, info.filename);
   };
-  proveNeutralStarterConsumer(checkout, packs, packInstalled);
+  proveNeutralStarterConsumer(checkout, packs, packInstalled, part);
 } catch (error) {
   bodyFailed = true;
   throw error;
@@ -261,7 +264,7 @@ try {
 `;
   const child = spawn(
     process.execPath,
-    ["--experimental-strip-types", "--input-type=module", "-e", script, checkout, manifestPath, commit],
+    ["--experimental-strip-types", "--input-type=module", "-e", script, checkout, manifestPath, commit, ...(part ? [part] : [])],
     {
       cwd: checkout,
       env: { ...isolatedConsumerEnv(), TMPDIR: starterTmp, TMP: starterTmp, TEMP: starterTmp },
@@ -292,14 +295,14 @@ try {
   return { child, done };
 }
 
-export function runNeutralStarterColdConsumer(checkout = root, environment = processEnvironment): Promise<void> {
+export function runNeutralStarterColdConsumer(checkout = root, environment = processEnvironment, part?: string): Promise<void> {
   const manifest = environment.OPENLUP_PACK_MANIFEST, commit = environment.OPENLUP_PACK_COMMIT;
   if (!manifest || !commit || !/^[a-f0-9]{40}$/u.test(commit)) throw new Error("Missing or malformed OPENLUP_PACK_MANIFEST / OPENLUP_PACK_COMMIT");
   const resolvedManifest = resolve(manifest);
   readCurrentPackManifest(checkout, resolvedManifest, commit); // Refuse before temp setup or starter execution.
   return (async () => {
     const starterTmp = mkdtempSync(join(tmpdir(), "openlup-starter-tmp-"));
-    const starter = spawnNeutralStarterConsumer(checkout, resolvedManifest, commit, starterTmp);
+    const starter = spawnNeutralStarterConsumer(checkout, resolvedManifest, commit, starterTmp, part);
     let starterSettled = false;
     const starterDone = starter.done.then(output => ({ ok: true as const, ...output }), error => ({ ok: false as const, error })).finally(() => { starterSettled = true; });
     let shuttingDownBySignal = false;
@@ -352,7 +355,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   const cliArgs = process.argv.slice(2);
   if (cliArgs.length === 1 && cliArgs[0] === "--starter-only") {
     await runNeutralStarterColdConsumer();
+  } else if (cliArgs.length === 3 && cliArgs[0] === "--starter-only" && cliArgs[1] === "--part" && STARTER_PROOF_PARTS.includes(cliArgs[2]!)) {
+    await runNeutralStarterColdConsumer(root, processEnvironment, cliArgs[2]);
   } else {
-    throw new Error("Use cold-consumer/harness.ts with --starter-only");
+    throw new Error(`Use cold-consumer/harness.ts with --starter-only, optionally followed by --part ${STARTER_PROOF_PARTS.join(", ")}`);
   }
 }

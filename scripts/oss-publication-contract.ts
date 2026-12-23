@@ -48,6 +48,7 @@ export const PUBLIC_EXECUTION_ENTRYPOINTS = [
   "scripts/packages/cold-consumer/operations-lifecycle.ts",
   "scripts/packages/portability-consumer-proof.ts",
   "scripts/packages/application-upgrade-proof.ts",
+  "scripts/packages/fresh-store-proof.ts",
   "scripts/packages/guide-tutorial.ts",
   "scripts/packages/exact-set-qualification.mjs",
   "scripts/packages/starter-carrier-digests.mjs",

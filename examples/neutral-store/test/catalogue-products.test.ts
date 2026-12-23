@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { projectPublishedCatalogOfferPage, type CatalogStorefrontPageResult } from '@openlup/platform/catalog';
-import { configurations } from '../owned/store.config.ts';
+import { market } from '../owned/market.config.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { mapStarterPresentation } from '../shared/catalogue-presentation.ts';
 import { publishedToStarterProducts, readStarterProducts, selectCatalogueProduct } from '../shared/catalogue-products.ts';
 import { validateCart } from '../shared/offer.ts';
 import type { Product } from '../shared/config.ts';
 
 type Page = Extract<CatalogStorefrontPageResult, { protocol: 'governed' }>;
-const config = Object.values(configurations)[0]!;
+const config = selectDemoConfiguration();
 const shortName: Record<string, string> = { en: 'Short article' };
 const presentation = { title: 'Article', shortName,
   mediaRef: '/media/article-1.svg', routePath: { en: '/articles/sample' }, accent: '#bca321' };
@@ -70,14 +71,14 @@ test('only exact receipt-backed public attributes reach the offer, and presentat
 
 test('localized presentation and gross price map to exact eligible sibling selections', () => {
   assert.equal(mapStarterPresentation(presentation)?.contents, '');
-  assert.deepEqual(mapStarterPresentation(presentation)?.details, Object.fromEntries(config.market.locales.map(locale => [locale, ''])));
+  assert.deepEqual(mapStarterPresentation(presentation)?.details, Object.fromEntries(market.locales.map(locale => [locale, ''])));
   assert.equal('accent' in mapStarterPresentation(presentation)!, false);
-  const names = Object.fromEntries(config.market.locales.map(locale => [locale, shortName[locale] ?? 'Article']));
+  const names = Object.fromEntries(market.locales.map(locale => [locale, shortName[locale] ?? 'Article']));
   assert.deepEqual(mapStarterPresentation(presentation)?.name, names);
   assert.deepEqual(mapStarterPresentation(presentation)?.mediaAlt, names);
-  assert.deepEqual(mapStarterPresentation(presentation)?.description, Object.fromEntries(config.market.locales.map(locale => [locale, ''])));
+  assert.deepEqual(mapStarterPresentation(presentation)?.description, Object.fromEntries(market.locales.map(locale => [locale, ''])));
   const fallback = mapStarterPresentation({ title: 'Fallback', routePath: { en: '/articles/fallback' } });
-  assert.deepEqual(fallback?.name, Object.fromEntries(config.market.locales.map(locale => [locale, 'Fallback'])));
+  assert.deepEqual(fallback?.name, Object.fromEntries(market.locales.map(locale => [locale, 'Fallback'])));
   assert.equal(fallback?.media, '');
   assert.equal(mapStarterPresentation(null), undefined);
   assert.equal(mapStarterPresentation({ shortName: { en: 'Missing title' } }), undefined);
@@ -408,14 +409,15 @@ test('capability command requires an explicit known profile and returns bounded 
   const { spawnSync } = await import('node:child_process');
   const { fileURLToPath } = await import('node:url');
   const path = fileURLToPath(new URL('../host/capabilities.ts', import.meta.url));
-  const run = (...args: string[]) => spawnSync(process.execPath, [path, ...args], { encoding: 'utf8' });
+  const useDemoStore = ['--import', new URL('./fixtures/use-demo-store.ts', import.meta.url).href];
+  const run = (...args: string[]) => spawnSync(process.execPath, [...useDemoStore, path, ...args], { encoding: 'utf8' });
   const result = run(config.id, '--json');
   assert.equal(result.status, 0, result.stderr);
   const report = JSON.parse(result.stdout);
   assert.equal(report.configuration, config.id);
   assert.equal(report.operations.quote.reason, 'cart_required');
   for (const input of ['{', '{"cart": {}, "payment": "unexpected-value"}']) {
-    const invalid = spawnSync(process.execPath, [path, config.id, '--json', '--proposal'], { input, encoding: 'utf8' });
+    const invalid = spawnSync(process.execPath, [...useDemoStore, path, config.id, '--json', '--proposal'], { input, encoding: 'utf8' });
     assert.equal(invalid.status, 1);
     assert.deepEqual(JSON.parse(invalid.stdout), { schemaVersion: 1, scope: 'unavailable', code: 'invalid_offer_proposal' });
   }

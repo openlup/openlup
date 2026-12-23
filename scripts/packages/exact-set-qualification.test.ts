@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { assertCandidateStarterSnapshot, qualificationReceipt, retainStarterCarrier, STARTER_SNAPSHOT_PREPARATION } from "./exact-set-qualification.mjs";
+import { readCatalogues } from "./fresh-store-proof.ts";
 import { encodeStarterSnapshot } from "./starter-snapshot.ts";
 
 const CARRIERS = "examples/neutral-store/release-inputs";
@@ -160,5 +161,16 @@ describe("the released starter carrier artifact", () => {
     retainStarterCarrier(qualified, { application, source, input }, output, branch);
     expect(qualified.starterCarrier).toMatchObject({ committedSnapshot: "none", snapshotSha256: sha256(snapshotOf(managed)) });
     expect(readFileSync(join(output, tag, "snapshot.json"), "utf8")).toBe(snapshotOf(managed));
+  });
+});
+
+describe("the recipe catalogues of the fresh store proof", () => {
+  it("refuses a missing catalogue and says what to set", () => {
+    const { application } = fixture();
+    expect(() => readCatalogues({})).toThrow(/^OPENLUP_RECIPES_TS is not set\. Set it to a checkout of https:\/\/github\.com\/openlup\/recipes at the commit that \.github\/workflows\/published-tree-ci\.yml pins/u);
+    expect(() => readCatalogues({ OPENLUP_RECIPES_TS: application })).toThrow(`OPENLUP_RECIPES_TS names ${application}, which has no index.json`);
+    write(application, "index.json", "{}\n");
+    expect(() => readCatalogues({ OPENLUP_RECIPES_TS: application })).toThrow("OPENLUP_RECIPES_JS is not set");
+    expect(readCatalogues({ OPENLUP_RECIPES_TS: application, OPENLUP_RECIPES_JS: application })).toEqual({ ts: application, js: application });
   });
 });
