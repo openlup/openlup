@@ -1640,10 +1640,13 @@ describe("every field the runner fills or ticks: one decision (ADR-003 Decision 
   });
 
   it.each([
-    [0, "shows the action", "passed"], [30, "shows the action", "passed"], [0, "hides the action", "passed"],
+    [0, "shows the action", null], [30, "shows the action", null],
+    // This cart swaps its consent for the checkout action, so a given consent is not looked for again.
+    [0, "hides the action", null],
+    [30, "covers the consent", "anchor_hidden"],
     // The checkout action gets one timeoutMs, after the short wait for the consent.
-    [70, "shows the action", "not_run"],
-  ] as const)("gives a consent before the checkout when the quote arrives after %d ms and the cart %s until then", async (arrival, cart, result) => {
+    [70, "shows the action", "adapter_anchor_missing"],
+  ] as const)("gives a consent before the checkout when the quote arrives after %d ms and the cart %s: %s", async (arrival, cart, code) => {
     const double = storeDouble();
     const names = (target: Parameters<typeof double.page.find>[0]) => "value" in target ? target.value : null;
     let waited = 0, accepted = false, inCart = false;
@@ -1655,7 +1658,9 @@ describe("every field the runner fills or ticks: one decision (ADR-003 Decision 
         waited += Math.min(Math.max(0, arrival - waited), options.timeoutMs);
         if (waited < arrival) return null;
         const shown = await double.page.find({ attribute: "action", value: "proceed_to_checkout" }, options);
-        return cart === "hides the action" && names(target) === "proceed_to_checkout" && !accepted ? { ...shown!, width: 0, height: 0, hidden: true } : shown;
+        const consent = names(target) === "terms_accepted";
+        const hidden = cart === "hides the action" ? consent === accepted : cart === "covers the consent" && consent;
+        return hidden ? { ...shown!, width: 0, height: 0, hidden: true } : shown;
       },
       async fill(target, value, options) {
         if (!inCart || names(target) !== "terms_accepted") return double.page.fill(target, value, options);
@@ -1670,8 +1675,9 @@ describe("every field the runner fills or ticks: one decision (ADR-003 Decision 
         return double.page.perform(target, options);
       } };
     const verdict = verdictOf(await runStorefrontScenario(options(double, "lost_response_reload", { ...bounds, page })));
-    expect(codes(verdict)).toEqual(result === "passed" ? [] : ["adapter_anchor_missing"]);
-    expect(verdict.result).toBe(result);
+    expect(codes(verdict)).toEqual(code === null ? [] : [code]);
+    expect(verdict.result).toBe(code === null ? "passed" : "not_run");
+    expect(inCart).toBe(code !== null);
   });
 
   it("looks for a consent before the checkout twice, each time for quietMs, and once for the checkout action", async () => {
