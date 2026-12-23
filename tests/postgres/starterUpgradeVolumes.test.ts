@@ -58,7 +58,7 @@ function writeStore(read: (path: string) => string) {
     "package.json": '{"type":"module"}',
     "owned/store.config.ts": 'export const selectConfiguration = (id = "supplements") => ({ id });',
     "shared/config.ts": `export const assertConfig = () => {}, assertConfigurationId = () => {}, isConfigurationId = () => true, parseStarterPort = () => ${port};`,
-    "Dockerfile": `FROM ${databaseImage}\nCOPY node /usr/local/bin/node\nENTRYPOINT []\n`,
+    "Dockerfile": `FROM ${databaseImage} AS source\nCOPY node /usr/local/bin/node\n# The real image declares no volume of its own.\nFROM scratch\nCOPY --from=source / /\n`,
     ".dockerignore": "*\n!node\n",
     "node": `#!/bin/sh
 case "$*" in
@@ -173,7 +173,7 @@ it("upgrades a store whose override changes storage options and the listener", (
   mkdirSync(store);
   writeFileSync(join(store, "compose.override.yaml"), `services:
   application:
-    ports: !override ["0.0.0.0:${port}:${port}"]
+    ports: !override ["0.0.0.0:${port}:8080"]
 volumes:
   catalogue-builds: { driver_opts: { type: none, o: bind, device: ${JSON.stringify(bound)} } }
 `);

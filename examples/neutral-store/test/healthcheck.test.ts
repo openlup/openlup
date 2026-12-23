@@ -89,13 +89,12 @@ test('lifecycle passes the resolved port to Compose and configures the probe aut
     await writeFile(resolve(bin, 'docker'), `#!/bin/sh
 if [ "$1" = version ] || [ "$2" = version ]; then exit 0; fi
 printf '%s\\n' "$OPENLUP_STARTER_PORT" >> calls
-if [ "$2" = config ]; then
-  printf '{"name":"healthcheck","services":{"application":{"ports":[%s]}}}' "$PORTS"; exit 0
+if [ "$1" = ps ]; then
+  case "$*" in *project=healthcheck*service=application*"publish=$OPENLUP_STARTER_PORT") echo "$RUNNING";; esac
+  echo untrusted-port-output >&2; exit 0
 fi
-if [ "$4" = port ]; then
-  if [ -n "$MAPPED" ]; then echo "$MAPPED"; exit 0; fi
-  echo untrusted-port-output >&2; exit 1
-fi
+if [ "$2" = config ]; then printf '{"name":"healthcheck","services":{"application":{"ports":[%s]}}}' "$OVERRIDE"; exit 0; fi
+if [ "$4 $5 $6" = "-f compose.yaml config" ]; then printf '{"services":{"application":{"ports":[%s]}}}' "$PORTS"; exit 0; fi
 if [ "$4" = "-f" ]; then /bin/cat > override.json; if [ "$FAIL_APP" = 1 ]; then exit 1; fi; fi
 if [ "$4" = logs ]; then echo "application | $APP_CODE"; fi
 if [ "$4" = run ]; then printf 'openlup-install-report:{"formatVersion":1,"state":"satisfied","exitCode":0,"configuration":"%s","packs":[],"findings":[]}\\n' "${config.id}"; fi
@@ -153,11 +152,16 @@ if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_ru
       assert.match(JSON.parse(blocked.stdout).findings[0].observed, /already in use/u);
       assert.match(blocked.stderr, /address already in use/u);
       assert.doesNotMatch(blocked.stderr + blocked.stdout, /untrusted-port-output|build images/u);
+      for (const address of ['0.0.0.0', undefined]) {
+        const held = start(mapping(address, port));
+        assert.equal(held.status, 2, held.stderr);
+        assert.match(JSON.parse(held.stdout).findings[0].observed, /already in use/u);
+      }
+      // The application ignores the ports of an override, so they do not free a held port.
+      assert.equal(start(mapping('127.0.0.1', port), { OVERRIDE: mapping('127.0.0.1', '8080') }).status, 2);
       // The project's own listener, another address and another port were accepted by 1.16.0.
       for (const [ports, extra] of [
-        [mapping('127.0.0.1', port), { MAPPED: '127.0.0.1:' + port }],
-        [mapping('0.0.0.0', port), { MAPPED: '0.0.0.0:' + port }],
-        [mapping(undefined, port), { MAPPED: '0.0.0.0:' + port + '\n[::]:' + port }],
+        [mapping('127.0.0.1', port), { RUNNING: 'container' }],
         [mapping('192.0.2.1', port), {}], [mapping('127.0.0.1', '8080'), {}], ['', {}],
       ] as const) {
         const started = start(ports, extra);
@@ -204,6 +208,9 @@ echo "$2" >> mutations
     await chmod(lock, 0o770);
     busy();
     await chmod(lock, 0o700);
+    await writeFile(marker, 'x');
+    busy();
+    await writeFile(marker, '');
     const extra = resolve(lock, 'other');
     await writeFile(extra, '');
     busy();
@@ -212,6 +219,9 @@ echo "$2" >> mutations
     assert.equal(await mutations(), 'down\ndown\n');
     // Simulate interruption between removing the owner marker and its directory.
     await mkdir(lock, { mode: 0o700 });
+    await chmod(lock, 0o770);
+    busy();
+    await chmod(lock, 0o700);
     const retry = down();
     assert.equal(retry.status, 0, retry.stderr);
     assert.equal(await mutations(), 'down\ndown\ndown\n');

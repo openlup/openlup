@@ -203,6 +203,10 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
     assert.equal(noisy.run.status, 0, noisy.run.stderr);
     assert.deepEqual(noisy.report.packs, [summary]);
     assert.match(noisy.run.stderr, /Recreate \(data will be lost\)\?more text/u);
+    const digits = '0123456789abcdef'.repeat(4);
+    const secret = up('fake', undefined, 'password ' + digits + ' '.repeat(8172) + '\n');
+    assert.match(secret.run.stderr, /\[redacted\]/u);
+    assert.ok(!secret.run.stderr.includes(digits.slice(-12)));
     const values = [0, 2_147_483_648, 1.5, '1'];
     const invalid = [
       '', 'noise\n', JSON.stringify(accepted) + '\n', intact + intact, '{\n', intact.trimEnd(), Buffer.from([0xc3, 0x0a]),

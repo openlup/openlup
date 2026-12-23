@@ -165,8 +165,9 @@ directories with one project name share containers and volumes, and the starter
 does not refuse this. Before you start a second store, check
 `docker compose ls --all` for the name.
 
-Lifecycle commands in one directory wait for each other. After an interruption,
-let any active command finish and retry from the same directory.
+While a lifecycle command runs, a second one in the same directory is refused.
+Let the first command finish, then repeat the second. After an interruption,
+retry from the same directory.
 
 `./lifecycle down` keeps the volumes, and the next `./lifecycle up` in the same
 project uses them again. This also applies to a store that an earlier starter
