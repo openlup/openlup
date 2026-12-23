@@ -683,14 +683,16 @@ different one now, the message is not sent and its reason is
 `starter_checkout_mail_contact_changed`. If the original contact is unknown, the
 reason is `starter_checkout_mail_contact_missing`. The checkout worker does not
 try such a message again. A link that the buyer or an operator asks to have mailed
-is refused with the same code before it replaces the earlier links. An operator
-can still copy a link and give it to a buyer whose identity is confirmed.
-A new price is refused with `starter_recovery_order_changed` in both cases.
-The buyer then places a new order.
+is refused with the same code before it replaces the earlier links. While the order
+is unpaid and not expired, an operator can still copy a link and give it to a buyer
+whose identity is confirmed. An expired order gets no new price in both cases. The
+buyer sees `starter_recovery_order_changed`, a copied link is refused too, and the
+buyer places a new order.
 
 An order that was placed before this key existed uses its private checkout record,
 as long as that private folder still exists. Such an order's link stays held after a
-changed address, origin or channel. Links in subscription notices follow the
+changed address. A changed origin in `test` mode or a changed channel holds the link
+of every order. Links in subscription notices follow the
 customer's present address, because that customer manages the subscription there.
 
 Only the paid event produces a receipt. The checkout worker handles

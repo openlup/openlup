@@ -497,7 +497,7 @@ duty, retry and delivery evidence, including for guest orders.
 | Pay a paid, manually cancelled or revoked checkout through recovery | No new payment can start. Expired source orders must qualify for recreation as a fresh order; the source itself is not paid. | `starter_recovery_paid` for an already-paid target; `starter_recovery_unavailable` for unavailable authority |
 | Recreate after commercial changes, unsupported content, unavailable stock or uncertain prior settlement | Recreation must pass frozen re-quote, content, stock and prior non-settlement checks before replacement payment. | `starter_recovery_order_changed` or `starter_recovery_unavailable` |
 | Recreate an order whose original checkout address is unknown or differs from the customer's present one | The starter refuses before a new quote or payment; current profile data cannot replace the original address. The buyer places a new order. | `starter_recovery_order_changed` |
-| Mail a payment link for such an order | A reminder, expiry notice or decline notice is recorded as skipped and is not tried again. A mailed link that a buyer or an operator requests is refused before the earlier links end. An operator can still copy a link. | `starter_checkout_mail_contact_missing` or `starter_checkout_mail_contact_changed` |
+| Mail a payment link for such an order | A reminder, expiry notice or decline notice is recorded as skipped and is not tried again. A mailed link that a buyer or an operator requests is refused before the earlier links end. An operator can still copy a link while the order is unpaid and not expired. An older order with a private checkout file fails with `starter_checkout_mail_identity_changed` instead and is tried again. | `starter_checkout_mail_contact_missing` or `starter_checkout_mail_contact_changed` |
 | Place or release an order hold without human-admin authority and a provisioned commerce operator | Both checks repeat for every command, including replay. | `operator_required` |
 | Select a saved subscription address while the upcoming cycle is locked | A fresh selection refuses; existing order and parcel destinations stay unchanged. | `starter_payment_blocked` |
 
@@ -507,12 +507,16 @@ replacement reads that attempt independently of the source link's continuation
 lifetime. Simulator controls require the inspected bearer/lineage/receipt and
 disappear after capture.
 
-Recovery uses the email from the original immutable private checkout capture,
-not a current account email or later profile edit. Deleting that capture makes
-recreation refuse; later notices cannot reconstruct it. Captures are personal
-data. The application owner must provide mailbox access, retention and deletion;
-the starter supplies no mailbox export/erasure procedure. Private captures stay
-outside served assets, logs, traces and public reports.
+Recovery uses the address of the original checkout. Each order stores a digest of
+that address. A new price needs a customer address that matches it, so a later
+profile edit cannot replace the original one. Deleting private captures does not
+stop recreation. An erasure of the customer does: it removes the digest, and an
+erased customer gets no new price. An order placed before the digest existed uses
+the email in its private checkout capture, and without that capture recreation
+refuses. Captures are personal data. The application owner must provide mailbox
+access, retention and deletion; the starter supplies no mailbox export/erasure
+procedure. Private captures stay outside served assets, logs, traces and public
+reports.
 
 Distributors and administrators without the provisioned Commerce row cannot
 issue or replay holds. Release targets the exact hold reference. A locked

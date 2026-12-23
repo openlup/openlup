@@ -1,5 +1,6 @@
 import { customerSupport, submitRequest } from './support.ts';
 import { mailedLinkRefusal, type LinkContactRefusal } from './order-mail.ts';
+import { originalCheckoutEmail } from './checkout-recovery.ts';
 import { createPrivateCapture } from './private-capture.ts';
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import * as operatorSchemas from '../shared/operator-operation-schemas.ts';
@@ -335,10 +336,16 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
         } }, policy: checkoutLinkPolicy,
         async validateRecreate(order) {
           try {
+            // The buyer gets no new price without this address. The earlier links stay when the new one would lead nowhere.
+            const email = await originalCheckoutEmail(pool, order.orderId, capture);
+            if (!email) {
+              contactRefusal = await mailedLinkRefusal(pool, capture, order.orderId);
+              return false;
+            }
             const frozen = order.quoteSnapshot as CreateQuoteResponse;
             const mode = order.mode === 'subscription_cycle' ? 'subscription' : 'one_time';
             const fresh = await createNativeQuoteService(pool, installedAcquisitionPredecessors(), keyring).quote({
-              email: order.customerEmail, configuration: context.config.id, country: context.config.market.country,
+              email, configuration: context.config.id, country: context.config.market.country,
               ...(mode === 'subscription' ? { acquisitionCapability: 'subscription-acquisition.v1' } : {}),
               cart: { schemaVersion: 1, configuration: context.config.id, mode, cadenceDays: order.cadenceDays,
                 lines: frozen.quote.lines.map(line => ({ sku: line.sku, quantity: line.quantity })) },

@@ -57,6 +57,10 @@ export async function readFrozenCheckoutEmail(orderRef: string, capture = create
   } catch { return null; }
 }
 
+/** The address of the original checkout, or null when a new price for the order must be refused. */
+export const originalCheckoutEmail = (pool: Pool, orderId: string, capture?: PrivateCapture) =>
+  readContactAddress(pool, orderId, root => readFrozenCheckoutEmail(root, capture));
+
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import type { Pool } from 'pg';
 import type { SandboxPaymentAttempt } from '@openlup/platform/payments/contracts';
@@ -151,8 +155,7 @@ export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTr
       quoteRequest: order => order,
       quotePort: { async createQuote(order) {
         const frozen = order.quoteSnapshot!;
-        const contact = await readContactAddress(pool, order.orderId);
-        const email = contact === undefined ? await readFrozenCheckoutEmail(order.recoveryRootOrderId ?? order.orderId, capture) : contact;
+        const email = await originalCheckoutEmail(pool, order.orderId, capture);
         if (!email) throw new ExpiredCheckoutRecoveryError('unavailable');
         const mode = order.mode === 'subscription_cycle' ? 'subscription' : 'one_time';
         const result = await createNativeQuoteService(pool, predecessors, keyring).quote({ email,

@@ -1205,6 +1205,36 @@ it('refuses a requested mail link before it revokes the earlier links and still 
   });
 }, 40_000);
 
+it('refuses every requested link of an expired order that can get no new price, and copies one that can', async () => {
+  for (const [change, code] of [['lost', 'starter_checkout_mail_contact_missing'], ['changed', 'starter_checkout_mail_contact_changed']] as const) {
+    await openOrder(async order => {
+      const live = async () => (await owner.query(`SELECT count(*)::int AS count FROM public.commerce_checkout_recovery_tokens
+        WHERE order_id=$1 AND revoked_at IS NULL`, [order.orderId])).rows[0].count;
+      await order.expire();
+      if (change === 'lost') { await order.dropContact(); await order.loseFolder(); }
+      else await order.moveAddress(randomUUID() + '@example.test');
+      const links = await live();
+      expect(links).toBeGreaterThan(0);
+      expect(await order.operatorLink('copy')).toEqual({ ok: false, code });
+      expect(await order.operatorLink('email')).toEqual({ ok: false, code });
+      expect(await live()).toBe(links);
+    });
+  }
+  // An order from before the stored contact keeps the address of its private record, also after a profile change.
+  for (const legacy of [false, true]) await openOrder(async order => {
+    await order.expire();
+    if (legacy) {
+      await order.dropContact(); await order.loseFolder();
+      await order.capture().writeOnce('checkout-recovery:' + order.orderId, { kind: 'checkout-recovery', orderRef: order.orderId, email: order.address, locale: 'pl' });
+      await order.moveAddress(randomUUID() + '@example.test');
+    }
+    const copied = await order.operatorLink('copy') as { ok: boolean; value: { token: string } };
+    expect(copied).toMatchObject({ ok: true, value: { emailQueued: false } });
+    expect(await order.call('checkout.recovery', { action: 'pay', token: copied.value.token }))
+      .toMatchObject({ ok: true, value: { originalOrderRef: order.orderId } });
+  });
+}, 60_000);
+
 it('offers a new price to a signed-in customer whose profile address has capital letters, and shows no contact data', async () => {
   await openOrder(async order => {
     await order.expire();

@@ -144,11 +144,12 @@ export async function checkoutContact(capture: PrivateCapture, order: Record<str
 const readContactOrder = async (db: SqlExecutor, orderId: string) => (await db.query(`SELECT c.email,${contactColumns}
   FROM public.commerce_orders o ${contactOrder} JOIN public.clients c ON c.id=o.client_id WHERE o.id=$1::uuid`, [orderId])).rows[0];
 
-/** The address for a new price: undefined for an order without a stored contact, null when the address may not be used. */
-export async function readContactAddress(db: SqlExecutor, orderId: string): Promise<string | null | undefined> {
+/** The address for a new price, or null when it may not be used. `record` answers for an order without a stored contact. */
+export async function readContactAddress(db: SqlExecutor, orderId: string,
+  record: (rootOrderId: string) => Promise<string | null>): Promise<string | null> {
   const order = await readContactOrder(db, orderId);
   if (!order || order.erased !== false) return null;
-  if (!order.contact) return undefined;
+  if (!order.contact) return record(String(order.contact_id));
   const email = String(order.email).trim().toLowerCase();
   return (order.contact as Record<string, unknown>).emailDigest === contactDigest(String(order.contact_id), email) ? email : null;
 }
