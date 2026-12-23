@@ -708,8 +708,11 @@ it("keeps selling during first price, activation, reviewed reprice and lost-resp
   const sell = async (variantId: string, expected: number) => {
     // The price reader memoizes entries for one quote. Each sale starts its own read.
     const prices = createCommercePriceAuthorityPort(createPostgresCommercePriceAuthorityReadPort(runtime));
+    // A quote uses the database time. The application clock can be behind the price that was just written.
+    const { rows: [clock] } = await runtime.query<{ at: string }>(
+      `SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at`);
     const { unitPriceMinor } = await prices.resolvePrice({ variantId, regionCode: input.regionCode,
-      currency: input.currency, channel: input.channel, mode: "one_time" });
+      currency: input.currency, channel: input.channel, mode: "one_time", atTime: clock!.at });
     expect(unitPriceMinor).toBe(expected);
     const id = await boundOneTimePurchase(runtime, variantId === other ? "OTHER-ARTICLE" : code, unitPriceMinor);
     sold.push({ id, amount: expected });

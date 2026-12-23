@@ -6,6 +6,7 @@ import { createSubscriptionServices, NATIVE_SUBSCRIPTION_CAPABILITIES } from '@o
 import { offerCapabilities } from '../host/offer-capabilities.ts';
 import { fixtureQuote } from '../host/fixture-quote.ts';
 import { configurations } from '../owned/store.config.ts';
+import { demoConfigurations, selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { assertConfig, parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import { readStarterDiagnostic } from '../shared/refusals.ts';
 import { evaluateOffer, validateCart, type Cart } from '../shared/offer.ts';
@@ -18,7 +19,7 @@ function cart(config: StoreConfig): Cart {
     lines: [{ sku: config.offer.products[0]!.sku, quantity: 2 }] };
 }
 
-// Managed algorithm tests own their rule boundaries; adopter settings remain mutable.
+// Rule tests use the demo store with their own boundaries, so the store's settings can change freely.
 function offerFixture(original: StoreConfig): StoreConfig {
   const config = structuredClone(original);
   for (const plan of Object.values(config.subscriptionOffers)) {
@@ -43,7 +44,7 @@ for (const original of Object.values(configurations)) {
 }
 
 test('startup accepts 100 cart units and names the refusal at 101', () => {
-  const config = offerFixture(Object.values(configurations)[0]!);
+  const config = offerFixture(Object.values(demoConfigurations)[0]!);
   config.offer.maxUnits = 100;
   assert.doesNotThrow(() => assertConfig(config));
   config.offer.maxUnits = 101;
@@ -53,7 +54,7 @@ test('startup accepts 100 cart units and names the refusal at 101', () => {
 for (const kind of ['classic', 'sized'] as const) {
   for (const domain of [set, (max: number) => range(1, max, 1)]) {
     test(`${kind}: startup accepts per-SKU ${domain(99).kind} maximum 99 and names the refusal at 100`, () => {
-      const config = offerFixture(Object.values(configurations)[0]!);
+      const config = offerFixture(Object.values(demoConfigurations)[0]!);
       const plan = config.subscriptionOffers[kind];
       const sku = config.subscriptionEditing.catalogue[0]!.sku;
       plan.bySku = { ...plan.bySku, [sku]: [{ days: plan.days, quantities: domain(99) }] };
@@ -64,7 +65,7 @@ for (const kind of ['classic', 'sized'] as const) {
   }
 
   test(`${kind}: startup accepts 50 combined base/add-on lines and names the refusal at 51`, () => {
-    const config = offerFixture(Object.values(configurations)[0]!);
+    const config = offerFixture(Object.values(demoConfigurations)[0]!);
     const plan = config.subscriptionOffers[kind];
     plan.maximumBaseLines = 38;
     plan.maximumAddonLines = 12;
@@ -78,7 +79,7 @@ for (const kind of ['classic', 'sized'] as const) {
 }
 
 test('startup accepts donor quantity range 1..99 with six base and twelve add-on lines', () => {
-  const config = offerFixture(Object.values(configurations)[0]!);
+  const config = offerFixture(Object.values(demoConfigurations)[0]!);
   for (const plan of Object.values(config.subscriptionOffers)) {
     Object.assign(plan, { maximumUnits: 1782, maximumBaseLines: 6, maximumAddonLines: 12 });
     plan.bySku = Object.fromEntries(config.subscriptionEditing.catalogue.map(product =>
@@ -87,7 +88,7 @@ test('startup accepts donor quantity range 1..99 with six base and twelve add-on
   assert.doesNotThrow(() => assertConfig(config));
 });
 
-for (const config of Object.values(configurations).map(offerFixture)) {
+for (const config of Object.values(demoConfigurations).map(offerFixture)) {
   test(`${config.id}: one-time offer uses integer money and configured shipping`, () => {
     assertConfig(config);
     const result = evaluateOffer(config, cart(config));
@@ -155,7 +156,7 @@ for (const config of Object.values(configurations).map(offerFixture)) {
 }
 
 test('customization changes one rule without separate browser/server validators', () => {
-  const custom: StoreConfig = offerFixture(Object.values(configurations)[0]!);
+  const custom: StoreConfig = offerFixture(Object.values(demoConfigurations)[0]!);
   custom.brand.name = 'Fictional Workshop';
   custom.offer.layout = 'cards';
   custom.offer.minUnits = 3;
@@ -167,14 +168,14 @@ test('customization changes one rule without separate browser/server validators'
 
 test('malformed input and a configuration with unsafe money refuse', () => {
   for (const input of [null, [], '', {}, { lines: [] }]) {
-    assert.equal(evaluateOffer(Object.values(configurations)[0]!, input).ok, false);
+    assert.equal(evaluateOffer(Object.values(demoConfigurations)[0]!, input).ok, false);
   }
-  const custom: StoreConfig = offerFixture(Object.values(configurations)[0]!);
+  const custom: StoreConfig = offerFixture(Object.values(demoConfigurations)[0]!);
   custom.offer.products[0]!.unitPrice.amountMinor = Number.MAX_SAFE_INTEGER;
   assert.equal(evaluateOffer(custom, cart(custom)).ok, false);
 });
 
-for (const original of Object.values(configurations)) {
+for (const original of Object.values(demoConfigurations)) {
   test(`${original.id}: partial browser selections survive reload and storage events below the checkout minimum`, () => {
     const config: StoreConfig = structuredClone(original);
     config.offer.minUnits = 3;
@@ -257,7 +258,7 @@ for (const original of Object.values(configurations)) {
   });
 }
 
-for (const original of Object.values(configurations)) {
+for (const original of Object.values(demoConfigurations)) {
   test(`${original.id}: owned minimum three and threshold 10000 need no managed test edits`, () => {
     const config = offerFixture(original);
     config.offer.minUnits = 3;
@@ -283,14 +284,14 @@ for (const original of Object.values(configurations)) {
 
 for (const id of ['', 'Upper', 'two words', '../escape', '-prefix', 'suffix-', 'two--dashes', 'x'.repeat(81)]) {
   test(`configuration refuses a non-slug identity: ${id}`, () => {
-    const config = offerFixture(Object.values(configurations)[0]!);
+    const config = offerFixture(Object.values(demoConfigurations)[0]!);
     config.id = id;
     assert.throws(() => assertConfig(config), { message: 'starter_configuration_invalid' });
   });
 }
 
 test('configuration accepts a third fictional slug without changing the shared type', () => {
-  const config = offerFixture(Object.values(configurations)[0]!);
+  const config = offerFixture(Object.values(demoConfigurations)[0]!);
   config.id = 'harbor-objects';
   assertConfig(config);
   assert.ok(evaluateOffer(config, cart(config)).ok);
@@ -338,7 +339,7 @@ for (const [args, code] of [
 }
 
 test('fictional market formats validate without a named deployment market', () => {
-  const config = structuredClone(Object.values(configurations)[0]!);
+  const config = structuredClone(Object.values(demoConfigurations)[0]!);
   config.market = { country: 'ZZ', currency: 'XTS', timezone: 'UTC', locales: config.market.locales, defaultLocale: config.market.defaultLocale };
   for (const product of config.offer.products) product.unitPrice.currency = 'XTS';
   assertConfig(config);
@@ -349,7 +350,7 @@ test('fictional market formats validate without a named deployment market', () =
 });
 
 
-for (const original of Object.values(configurations)) test(`${original.id}: admission independently enforces native cadence, line and quantity bounds`, () => {
+for (const original of Object.values(demoConfigurations)) test(`${original.id}: admission independently enforces native cadence, line and quantity bounds`, () => {
   const config = offerFixture(original);
   config.subscriptionOffers.classic.days = set(90);
   config.subscriptionOffers.classic.bySku = { [config.offer.products[0]!.sku]: [{ days: set(90),quantities: set(1,2) }] };
@@ -364,7 +365,7 @@ for (const original of Object.values(configurations)) test(`${original.id}: admi
 });
 
 test('graduation checks servicing cadence without widening checkout choices', () => {
-  const config = offerFixture(Object.values(configurations)[0]!);
+  const config = offerFixture(Object.values(demoConfigurations)[0]!);
   config.subscriptionOffers.classic.checkoutDays = set(14,21);
   config.subscriptionOffers.classic.days = set(14,21,28);
   const selected = { ...cart(config),mode: 'subscription',cadenceDays: 28 };
@@ -399,7 +400,7 @@ test('a v2 selection has stable keys, distinct purchase modes and exactly one pl
 });
 
 test('local V2 quotes preserve extras and intervals without promising a payment or renewal', async () => {
-  const config = offerFixture(Object.values(configurations)[0]!);
+  const config = offerFixture(selectDemoConfiguration());
   const [a, b] = config.offer.products;
   const short = { lineKey: 'short', sku: a!.sku, mode: 'subscription', quantity: 2 } as const;
   const long = { ...short, lineKey: 'long', sku: b!.sku };

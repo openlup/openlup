@@ -11,7 +11,8 @@ import { routes } from '../shared/routes.ts';
 import { checkoutRecordKey } from '../shared/storefront-bindings.ts';
 import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { isOfferQuoteView } from '../client/live-quote.ts';
-import { configurations, selectConfiguration } from '../owned/store.config.ts';
+import { selectConfiguration } from '../owned/store.config.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { createFixtureBindings } from '@openlup/platform/storefront/testing';
 import { dispatchAction } from '../host/bindings.ts';
 import { fixtureActions } from '../host/fixture-actions.ts';
@@ -20,7 +21,7 @@ import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { isRecord } from '../shared/offer.ts';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 
-const config = Object.values(configurations)[0]!;
+const config = selectDemoConfiguration();
 const locale = config.market.defaultLocale;
 const now = Date.parse('2026-01-01T10:00:00Z');
 const cart = { schemaVersion: 1 as const, configuration: config.id, mode: 'one_time' as const, cadenceDays: null,

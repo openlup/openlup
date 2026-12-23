@@ -29,6 +29,7 @@ import { validateCart } from '../shared/offer.ts';
 import { pick } from '../templates/configure-box.ts';
 import { routes } from '../shared/routes.ts';
 import { configurations } from '../owned/store.config.ts';
+import { demoStorefrontProof, selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { createVerificationInput } from '../verification-input.ts';
 import { starterSellingConditions } from '../shared/selling-conditions.ts';
 
@@ -120,6 +121,15 @@ test('the state sheet indexes both widths and exits successfully with warnings',
 // every store. A repository-only test pins the shipped file to these values.
 const shippedText = async () => JSON.stringify(shippedStorefrontProof, null, 2);
 const firstConfiguration = Object.keys(configurations)[0]!;
+
+/** Register a demo configuration for one test and return its proof file, whatever this store sells. */
+function useDemoConfiguration(t: { after(fn: () => void): void }) {
+  const profile = structuredClone(selectDemoConfiguration());
+  const owned = configurations[profile.id];
+  configurations[profile.id] = profile;
+  t.after(() => { if (owned) configurations[profile.id] = owned; else delete configurations[profile.id]; });
+  return { profile, proofText: JSON.stringify(demoStorefrontProof) };
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // T3: proof-file states (K3)
@@ -1993,12 +2003,9 @@ test('fixture build and manifest refusals give the fixture recheck command', asy
 });
 
 test('checkout verification observes validated box choices and independent renewal groups', async t => {
+  const { profile, proofText } = useDemoConfiguration(t);
   const app = await application({ ...verificationPackages, 'dist/index.html': 'managed build',
-    'owned/storefront-proof.json': await shippedText() });
-  const original = configurations[shippedStorefrontProof.configurations[0]!]!;
-  const profile = structuredClone(original);
-  configurations[profile.id] = profile;
-  t.after(() => { configurations[profile.id] = original; });
+    'owned/storefront-proof.json': proofText });
   profile.offer.purchaseSelectionVersion = 2;
   profile.offer.bundleOffers = [pick];
   profile.offer.bundleSales = true;
@@ -2034,10 +2041,10 @@ test('checkout verification observes validated box choices and independent renew
   assert.deepEqual(await observe(box(3)), { accepted: false, schemaVersion: 2, code: 'cart_invalid' });
 });
 
-test('checkout verification selects one profile and reports the same missing evidence through the installed CLI and MCP', async () => {
+test('checkout verification selects one profile and reports the same missing evidence through the installed CLI and MCP', async t => {
+  const { profile, proofText } = useDemoConfiguration(t);
   const app = await application({ ...verificationPackages, 'dist/index.html': 'managed build',
-    'owned/storefront-proof.json': await shippedText() });
-  const profile = configurations[shippedStorefrontProof.configurations[0]!]!;
+    'owned/storefront-proof.json': proofText });
   const goal = {
     configuration: profile.id, client: 'managed' as const, cadenceDays: profile.offer.defaultCadenceDays,
     lines: [{ sku: profile.offer.products[0]!.sku, quantity: profile.offer.minUnits, mode: 'subscription' as const }],
@@ -2067,7 +2074,8 @@ test('checkout verification selects one profile and reports the same missing evi
   assert.ok(assessment.findings.some(row => row.code === 'checkout_mixed_purchase_modes_unsupported'));
   assert.ok(assessment.findings.some(row => row.code === 'checkout_inventory_incomplete'));
   const entry = new URL('../verification-input.ts', import.meta.url).href;
-  await writeFile(join(app, 'verify.mjs'), `import { createVerificationInput as assemble } from ${JSON.stringify(entry)};
+  await writeFile(join(app, 'verify.mjs'), `import ${JSON.stringify(new URL('./fixtures/use-demo-store.ts', import.meta.url).href)};
+    import { createVerificationInput as assemble } from ${JSON.stringify(entry)};
     export const createVerificationInput = () => assemble(process.cwd());
     export const createCheckoutVerificationInput = goal => assemble(process.cwd(), undefined, goal);`);
   const binary = async (name: string, executable: string) => {

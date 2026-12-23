@@ -315,6 +315,84 @@ it('assigns a partial return to finance from receipt time and reads back the sta
   }
 });
 
+it('opens and pages a long support list while ownership is unknown, and says so on every case', async () => {
+  const { owner, runtime } = db;
+  const customer = (await seedCustomer()).actor.customerRef, lead = randomUUID(), successor = randomUUID(), supervisor = randomUUID();
+  for (const id of [lead, successor, supervisor]) {
+    await owner.query('INSERT INTO public.platform_human_principals(principal_id,email) VALUES ($1,$2)', [id, id + '@example.invalid']);
+    await owner.query(`INSERT INTO public.platform_human_memberships(principal_id, role, membership_state, membership_provenance, membership_accepted_at)
+      VALUES ($1,'admin','active','legacy',now())`, [id]);
+  }
+  await owner.query(`WITH orders AS (
+      INSERT INTO public.commerce_orders(client_id,status,currency_code,total_amount_minor)
+      SELECT $1,'pending_payment','XXX',100 FROM generate_series(1,60) RETURNING id), lines AS (
+      INSERT INTO public.commerce_order_items(order_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor)
+      SELECT id,1,1,100,100 FROM orders)
+    INSERT INTO public.commerce_order_holds(order_id,reason,created_at)
+    SELECT id,'manual_support',date_trunc('hour',now())+(row_number() OVER ()/4)*interval '1 second' FROM orders`, [customer]);
+  const scope = { kind: 'customer', id: customer };
+  const actions = composeAdminPortalActions({ pool: runtime, sessions: createSessions(false), authorizeOperator: async () => true });
+  const context = (actor: string = supervisor) => ({ config, commandKey: randomUUID(), actor: { operatorRef: actor, customerRef: null } });
+  const list = (input: Record<string, unknown> = {}, actor?: string) => actions['operator.exceptionsList']!({ scope, ...input }, context(actor));
+  const read = async (input?: Record<string, unknown>) => {
+    const response = await list(input);
+    if (!response.ok) throw new Error(response.code);
+    return exceptionsResult.parse(response.value);
+  };
+  const rename = (from: string, to: string) => owner.query(`ALTER FUNCTION public.${from}(text) RENAME TO ${to}`);
+  // The store without the assignment feature pages the source order and claims nothing about owners.
+  const plain = await read({ limit: 50 });
+  const order = [...plain.items, ...(await read({ limit: 50, after: plain.next! })).items].map(row => row.reference);
+  expect(new Set(order).size).toBe(60);
+  expect(plain.items[0]!.assignment).toBeUndefined();
+  expect(plain.next).not.toHaveProperty('order');
+  const walk = async (restore?: () => Promise<unknown>) => {
+    let page = await read();
+    const seen = [...page.items];
+    expect(seen).toHaveLength(25);
+    await restore?.();
+    while (page.next) {
+      expect(page.next.order).toBe('source');
+      page = await read({ after: page.next });
+      expect(page.staff).toBeUndefined();
+      seen.push(...page.items);
+    }
+    expect(seen.map(row => row.reference)).toEqual(order);
+    expect(seen.every(row => row.assignment?.status === 'unknown' && row.assignment.reason === 'unavailable')).toBe(true);
+  };
+  await rename('support_assignment_staff', 'support_assignment_staff_absent');
+  try { await walk(); } finally { await rename('support_assignment_staff_absent', 'support_assignment_staff'); }
+
+  await owner.query('INSERT INTO public.support_assignment_roster(store_id,lead_id,supervisor_id) VALUES($1,$2,$3)', [config.id,lead,supervisor]);
+  try {
+    // An extension moves the first case to the end of the staffed order only.
+    for (let pass = 0; pass < 2; pass++) await reconcileSupportAssignments(runtime, config.id);
+    const { items: [head] } = await read({ limit: 1 });
+    if (head?.assignment?.status !== 'assigned') throw new Error('assignment not initialized');
+    expect(head.reference).toBe(order[0]);
+    expect(await actions['operator.exceptionsAssign']!({ reference: head.reference, occurrenceId: head.assignment.occurrenceId,
+      expectedRevision: head.assignment.revision, action: 'extend', reason: 'Waiting for warehouse',
+      dueAt: new Date(Date.parse(head.dueAt) + 86400000).toISOString() }, context())).toMatchObject({ ok: true });
+    const staffed = await read();
+    expect(staffed.items[0]!.reference).toBe(order[1]);
+    expect(staffed.next).not.toHaveProperty('order');
+    const invitations = createDirectOperatorInvitationStore({ connectionString: 'injected' }, { poolFactory: () => owner });
+    await invitations.remove({ actorPrincipalId: supervisor, targetPrincipalId: lead, reason: 'Left' });
+    await walk();
+    // A position in the staffed order, or a cutoff on its deadlines, has no meaning in source order.
+    for (const input of [{ after: staffed.next! }, { dueThrough: head.dueAt }]) {
+      expect(await list(input)).toEqual({ ok: false, code: 'support_queue_unavailable' });
+    }
+    // Ownership returns between two pages. The walk still shows every case once.
+    await walk(() => owner.query('UPDATE public.support_assignment_roster SET lead_id=$2 WHERE store_id=$1', [config.id,successor]));
+    const { next } = plain;
+    expect(await list({ after: { ...next!, order: 'source' } }, lead)).toEqual({ ok: false, code: 'operator_required' });
+    expect(await read()).toMatchObject({ staff: { leadId: successor }, items: expect.arrayContaining([expect.objectContaining({ reference: order[1] })]), next: staffed.next });
+  } finally {
+    await owner.query('DELETE FROM public.support_assignment_roster WHERE store_id=$1', [config.id]);
+  }
+});
+
 it('upgrades an open support case without adopting it and safely reapplies', async () => {
   const manifest = readPlatformMigrationManifest(process.cwd()) as PlatformMigrationManifest;
   if (manifest.schemaVersion !== 3) throw new Error('Complete native catalogue required');

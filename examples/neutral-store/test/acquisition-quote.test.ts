@@ -14,6 +14,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { canonicalCatalogDraftJson, type NeutralSkuEnvelopeV1 } from '@openlup/platform/catalog';
 import { documentDigest, editorDocuments, verifySizedProductDocument, type MixedProductRead } from '../host/editor-catalogue.ts';
 import { configurations } from '../owned/store.config.ts';
+import { demoConfigurations, selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
 import { offerCapabilities } from '../host/offer-capabilities.ts';
 import { demoBundlePromotion } from '../shared/quote-config.ts';
@@ -32,8 +33,9 @@ import { isPolish } from '../shared/locales.ts';
 import { createCheckoutReview } from '../shared/checkout-review.ts';
 import { checkoutQuoteReview, managedOperations } from '../shared/operation-types.ts';
 import { range } from '../shared/policy.ts';
+import { admitsLine } from '../shared/subscription-offer.ts';
 
-const original = Object.values(configurations)[0]!;
+const original = selectDemoConfiguration();
 // The native PostgreSQL tests check the privacy delay. These fixtures assert outcomes and effects.
 const config = { ...original, purchase: { ...original.purchase, responseFloorMs: 0 } };
 const cart = { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays,
@@ -66,10 +68,17 @@ test('quote failures preserve exact public reasons without exposing arbitrary de
 });
 
 test('mixed-store preview preserves one-time quotes and explains the missing subscription binding', async () => {
-  for (const config of Object.values(configurations)) {
+  for (const config of [...Object.values(demoConfigurations), ...Object.values(configurations)]) {
+    const { classic } = config.subscriptionOffers;
+    const units = Math.max(config.offer.minUnits, classic.checkoutMinimumBaseUnits ?? classic.minimumBaseUnits);
+    const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('one_time'));
+    const recurring = config.offer.products.find(item => item.permittedPurchaseModes.includes('subscription')
+      && admitsLine(classic, item.sku, config.offer.defaultCadenceDays, units));
+    // An owner can sell in one mode only; the demo stores sell in both.
+    if (!product || !recurring) continue;
     const selected = { ...cart,configuration: config.id,cadenceDays: config.offer.defaultCadenceDays,
-      lines: [{ sku: config.offer.products[0]!.sku,quantity: config.offer.minUnits }] };
-    const once = { ...selected, mode: 'one_time', cadenceDays: null };
+      lines: [{ sku: recurring.sku,quantity: units }] };
+    const once = { ...selected, mode: 'one_time', cadenceDays: null, lines: [{ sku: product.sku, quantity: config.offer.minUnits }] };
     const oneTime = await dispatchAction(pendingBindings(), 'offer.validate', { cart: once }, { ...context, config });
     const missing = offerCapabilities(config, { cart: once, payment: 'missing' });
     assert.equal(missing.quote.eligibility, 'eligible');
@@ -79,7 +88,7 @@ test('mixed-store preview preserves one-time quotes and explains the missing sub
     assert.deepEqual(await dispatchAction(pendingBindings(), 'checkout.create',
       { ...payload, cart: once, configuration: config.id, termsRevision: config.legal.revision },
       { ...context, config }), { ok: false, code: 'host_binding_required' });
-    assert.equal(oneTime.value.lines[0]!.unitMinor, config.offer.products[0]!.unitPrice.amountMinor);
+    assert.equal(oneTime.value.lines[0]!.unitMinor, product.unitPrice.amountMinor);
     assert.deepEqual(await dispatchAction(pendingBindings(), 'offer.validate',
       { cart: selected,acquisitionCapability: ACQUISITION_TERMS_CAPABILITY }, { ...context,config }), { ok: false,code: 'host_binding_required' });
   }
@@ -688,7 +697,7 @@ for (const returning of [false, true]) {
       disclosure: { locale, legalRevision: owned.legal.revision, cancelPath: routes.account[locale] + '#subscriptions',
         money: minor => intl.format(minor / 100) },
       validate: async input => ({ ok: true, value: managedOperations['offer.validate'].wire.parse(quotes.public(await quotes.quote(input, scope))) }),
-      isQuote: isOfferQuoteView, isActive: () => true, onClear() {}, onStateChange() {},
+      isQuote: isOfferQuoteView, isActive: () => true, onClear() {}, onWithdraw() {}, onStateChange() {},
       render(view) { if (view.kind === 'ready') revision = view.revision; },
     });
     t.after(() => review.dispose());
@@ -1203,7 +1212,7 @@ function exactCatalogRefusal(refusal: { code: string; path?: string; fix?: strin
 }
 
 function documentFixture() {
-  const config = Object.values(configurations)[0]!;
+  const config = selectDemoConfiguration();
   const { id: revisionId, document: gramDocument } = editorDocuments(config)[0]!;
   const gram = gramDocument.variants[0]!;
   const sibling = { ...gram, skuId: 'f0000000-0000-4000-8000-000000000001', sku: 'LIQUID',

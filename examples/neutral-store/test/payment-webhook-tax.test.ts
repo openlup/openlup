@@ -19,7 +19,7 @@ import {
 } from '../host/tax-transactions.ts';
 import { cardOnlyPaymentElementOptions, createCardPaymentElementBinding } from '../shared/payment-element.ts';
 import { visiblePurchase } from '../client/purchase.ts';
-import { configurations } from '../owned/store.config.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import type { StoreConfig } from '../shared/config.ts';
 
 async function loopbackPort(): Promise<number> {
@@ -69,7 +69,7 @@ function rawHttp(
 }
 
 function baseConfig(): StoreConfig {
-  const first = Object.values(configurations)[0];
+  const first = selectDemoConfiguration();
   assert.ok(first, 'expected at least one store configuration');
   return structuredClone(first);
 }
@@ -573,7 +573,7 @@ test('a supplied payment rail CSP requires a directives object', () => {
 });
 
 test('checkout.read TOCTOU recheck refuses concurrently revoked or expired tokens while admitting concurrent paid settlement', async () => {
-  const config = Object.values(configurations)[0]!;
+  const config = selectDemoConfiguration();
   const orderId = randomUUID();
   const clientId = randomUUID();
   const rawToken = `rcv_${'a'.repeat(43)}`;
@@ -1011,7 +1011,7 @@ test('native quote diagnostics stay in the mounted sink and never leak adapter i
   assert.equal(malformed.action, 'escalate');
   assert.match(malformed.reference, /^[a-f0-9-]{36}$/);
   assert.ok(!JSON.stringify(malformed).includes('buyer'));
-  const config = Object.values(configurations)[0]!;
+  const config = selectDemoConfiguration();
   const events: unknown[] = [];
   type Args = Parameters<typeof composePurchaseCapabilities>;
   const mount = (sink?: NonNullable<Args[4]>['onQuoteDiagnostic']) =>

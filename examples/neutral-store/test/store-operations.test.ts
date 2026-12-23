@@ -9,12 +9,13 @@ import { createFixtureHost, readFixtureProof } from '../host/fixture-mode.ts';
 import { createApplication } from '../host/server.ts';
 import type { SchemaStoreOperation, StoreOperation } from '../host/store-operations.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import type { ActionResult, Operation } from '../shared/api.ts';
 import { fixtureQuote } from '../host/fixture-quote.ts';
 import { createCheckoutReview, isOfferQuoteView } from '../shared/checkout-review.ts';
 import { isOperationValue, operationTypes, type OperationInput, type OperationValue } from '../shared/operation-types.ts';
 
-const config = selectConfiguration();
+const config = selectDemoConfiguration();
 const commandKey = 'store-proposal-test-1234';
 const quoteInput: OperationInput<'offer.validate'> = { cart: { schemaVersion: 1, configuration: config.id, mode: 'one_time',
   cadenceDays: null, lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] } };
@@ -233,7 +234,7 @@ test('a store.orderBump proposal needs a fresh quote and consent before checkout
       money: String, cancelPath: '/account#subscriptions' },
     isQuote: isOfferQuoteView, isActive: () => true,
     validate: async request => (await action('offer.validate', request)).body,
-    render(view) { if (view.kind === 'ready') revision = view.revision; }, onStateChange() {}, onClear() {},
+    render(view) { if (view.kind === 'ready') revision = view.revision; }, onStateChange() {}, onClear() {}, onWithdraw() {},
   });
   t.after(() => review.dispose());
   await review.refresh(input);

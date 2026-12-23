@@ -37,6 +37,21 @@ export function isInstallationRefusal(error: unknown): error is ReturnType<typeo
   return error instanceof Error && reports.has(error);
 }
 
+const unusedSeam = (mount: string, file: string, effect: string) => ({
+  cause: `The starter host does not call this seam yet, so ${effect}.`,
+  fix: `Remove the provider from providerBindings.${mount} in owned/host-mount.ts and from ${file}. The starter host does not call this seam yet, so ${effect}. To use its adapter now, call it from your own storeOperations or storeJobs.`,
+  recheck: up,
+});
+/** One code per seam, so a surface that forwards only the code still names the seam. */
+export const unusedSeamGuidance = {
+  starter_fulfillment_provider_unused: unusedSeam('fulfillmentAdapters', 'owned/fulfillment-adapter.ts', 'no shipment would reach the provider'),
+  starter_email_provider_unused: unusedSeam('emailTransport', 'owned/email-transport.ts', 'no order or account email would reach the provider'),
+  starter_invoice_provider_unused: unusedSeam('invoiceProvider', 'owned/invoice-provider.ts', 'no invoice would reach the provider'),
+};
+export const unusedSeamCodes = {
+  fulfillment: 'starter_fulfillment_provider_unused', email: 'starter_email_provider_unused', invoicing: 'starter_invoice_provider_unused',
+} as const;
+
 export const buildGuidance = {
   starter_catalogue_build_missing: {
     cause: 'This host needs a verified rules build for the exact declared type version.',
