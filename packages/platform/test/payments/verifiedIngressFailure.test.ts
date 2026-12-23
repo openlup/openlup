@@ -316,6 +316,18 @@ describe("a verified webhook that ends in the generic 503", () => {
     } finally { spy.mockRestore(); }
   });
 
+  it("leaves no rejection behind when a recorder's promise hides its own catch", async () => {
+    const rejected: unknown[] = [], onRejection = (error: unknown) => { rejected.push(error); };
+    process.on("unhandledRejection", onRejection);
+    try {
+      const recorder = () => Object.assign(Promise.reject(new Error("transport")), { catch: undefined });
+      const f = fixture({ operationalEvents: recorder as never, control: { applyPaymentResult: failWith(new Error("x")) } });
+      expect(await f.receive()).toEqual(FAILED);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(rejected).toEqual([]);
+    } finally { process.off("unhandledRejection", onRejection); }
+  });
+
   it("reads a code stored on the error's class and never asks a proxy", async () => {
     class ConnectionLost extends Error {}
     Object.assign(ConnectionLost.prototype, { code: "ECONNRESET" });

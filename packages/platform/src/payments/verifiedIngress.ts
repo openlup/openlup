@@ -111,6 +111,14 @@ type OperationalEventRecorder = (event: { name: string; domain: string; surface:
 
 const silent: OperationalEventRecorder = () => {};
 
+/** Runs a diagnostic now and preserves the payment response when it throws or rejects later. */
+function settleDiagnostic(write: () => unknown): void {
+  void (async () => {
+    try { await write(); }
+    catch { /* The diagnostic is lost; the response is not. */ }
+  })();
+}
+
 /** Verified ingress boundary; persistence and transport response writing belong to the host. */
 export function createVerifiedPaymentIngress({
   provider, verifyPort, paymentControlPort, methodRefPort, afterProcessed, createPorts, resolveMethodOwner, resolveSavedMethodOwner,
@@ -129,11 +137,7 @@ export function createVerifiedPaymentIngress({
   operationalEvents?: OperationalEventRecorder;
 }): PaymentIngressPort {
   function recordReviewDiagnostic(event: Parameters<OperationalEventRecorder>[0]): void {
-    try {
-      void Promise.resolve(operationalEvents(event)).catch(() => {});
-    } catch {
-      // Preserve the payment response when diagnostics fail.
-    }
+    settleDiagnostic(() => operationalEvents(event));
   }
 
   /** The only trace of a generic 503. Without a host recorder it goes to the server error log. */
@@ -142,8 +146,7 @@ export function createVerifiedPaymentIngress({
     if (operationalEvents !== silent) return recordReviewDiagnostic({ name, domain: "payment", surface: "webhook", details });
     // Every value is a fixed word, so the line needs no serializer that a host could have extended.
     const line = Object.entries(details).map(([key, value]) => `"${key}":${value === null ? "null" : `"${value}"`}`).join(",");
-    try { void Promise.resolve(console.error(name, `{${line}}`) as unknown).catch(() => {}); }
-    catch { /* Preserve the payment response when diagnostics fail. */ }
+    settleDiagnostic(() => console.error(name, `{${line}}`));
   }
 
   return { async receive(input) {
