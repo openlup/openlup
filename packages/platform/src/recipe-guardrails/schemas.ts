@@ -736,7 +736,7 @@ const TIER2_DOMAIN_SEAMS: Readonly<
   },
   tax: {
     starterSeam: "owned/tax-adapter.ts",
-    starterMountSymbol: "createOwnedTaxAdapter",
+    starterMountSymbol: "createOwnedTaxQuoteAdapter",
     reservedSubpaths: new Set(["contracts", "testing"]),
   },
   fulfillment: {
