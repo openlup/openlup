@@ -179,11 +179,6 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
       // Bind the response to the requested remote object before translating status.
       const intent = await config.client.retrievePaymentIntent(input.identity.providerPaymentRef);
       if (intent.id !== input.identity.providerPaymentRef) return unknownReadback(base, input.includeDiagnostic && "identity_mismatch");
-      // Two renewals can have the same price. A payment that names another local intent is never this one.
-      const named = intent.metadata?.paymentIntentId;
-      if (input.purpose === "recovery" && named && named !== input.identity.intentRef) {
-        return unknownReadback(base, input.includeDiagnostic && "identity_mismatch");
-      }
       if (intent.amount !== input.expectedMoney.amountMinor || intent.currency?.toUpperCase() !== input.expectedMoney.currency.toUpperCase()) {
         return unknownReadback(base, input.includeDiagnostic && "money_mismatch");
       }
@@ -200,15 +195,7 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
       const handoff: PaymentMethodHandoff | undefined = activeClientAction && clientSecret
         ? { kind: "client-confirmed" as const, payload: brandTransientSecret(clientSecret) }
         : undefined;
-      const answer = readback(base, status, ownAccountRef, handoff, input.includeDiagnostic);
-      if (input.purpose !== "recovery" || !("observedMoney" in answer)) return answer;
-      const charged = intent.latest_charge_created;
-      // An unfinished payment also reads as failed, but it can still succeed. Only a decline or a cancellation gets a time,
-      // so that no retry charges beside it.
-      const final = answer.kind === "succeeded" || intent.status === "canceled"
-        || (intent.status === "requires_payment_method" && Boolean(intent.last_payment_error));
-      return { ...answer, intentRef: named ?? null, ...(ownAccountRef?.trim() ? { providerAccountRef: ownAccountRef } : {}), ...(final && Number.isSafeInteger(charged) && charged! > 0
-        ? { providerChargedAt: new Date(charged! * 1000).toISOString() } : {}) };
+      return readback(base, status, ownAccountRef, handoff, input.includeDiagnostic);
     } catch { return { ...base, kind: "unknown", reason: "indeterminate" }; }
   };
   const refunds = createStripeRefunds(config.client);

@@ -195,16 +195,6 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     fix: 'Check database availability and the original order, receipt and payment evidence. Do not retry payment.',
     recheck: 'Repeat the activation command for the same order and check for `renewalAttachment` equal to `complete`.',
   },
-  starter_renewal_result_arguments_invalid: {
-    cause: 'The command needs one renewal, the payment found at the provider, who looked it up and why.',
-    fix: 'Give `--configuration`, `--operation`, `--reference`, `--operator` and `--reason` once each. Copy the renewal ID from the case reference in the operator panel.',
-    recheck: 'Repeat `./lifecycle renewal-result` with the corrected options.',
-  },
-  starter_renewal_result_failed: {
-    cause: 'The store could not read the payment at the provider or save its reference. The command never charges.',
-    fix: 'Check the database connection, the payment provider settings and the provider status.',
-    recheck: 'Repeat the same `./lifecycle renewal-result` command.',
-  },
   starter_argument_duplicate: argumentsForUp,
   starter_argument_unknown: argumentsForUp,
   starter_argument_value_required: argumentsForUp,

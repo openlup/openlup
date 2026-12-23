@@ -10998,10 +10998,6 @@
       "class": "public-output"
     },
     {
-      "path": "packages/platform/src/subscriptions/postgresProviderRenewalPayment.ts",
-      "class": "public-output"
-    },
-    {
       "path": "packages/platform/src/subscriptions/postgresRenewalSettlement.ts",
       "class": "public-output"
     },
@@ -11047,10 +11043,6 @@
     },
     {
       "path": "packages/platform/src/subscriptions/renewalPaymentReference.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/src/subscriptions/renewalRefusal.ts",
       "class": "public-output"
     },
     {

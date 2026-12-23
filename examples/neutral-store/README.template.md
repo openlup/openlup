@@ -66,11 +66,6 @@ The report shows the first 100 rows per list. If `truncated` is true, inspect
 the remaining records with the operator. Never charge, refund or restock
 from this report alone.
 
-If a renewal run ended before it had a payment result, the operator panel shows the
-renewal under Exceptions. Record the payment that you found at the provider with
-`./lifecycle renewal-result`. See “A renewal payment is not confirmed” in
-`docs/support-exceptions.md`.
-
 For eligible sandbox or offline card test orders, run
 `./lifecycle repair-activation` inside the
 application container with the original order ID and configuration. See

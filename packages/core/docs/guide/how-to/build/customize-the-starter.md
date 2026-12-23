@@ -2203,9 +2203,9 @@ After that start, the background worker charges due subscriptions without a furt
 command, in the sandbox or with the connected payment provider. If you start the
 host without `--worker`, only the renewal command above does this. If the process
 ends before the store saved the payment reference, that renewal waits. It is not
-charged again. The provider's signed event finishes it. If none comes, look for the
-payment at the provider and record it with `./lifecycle renewal-result`. The case is
-under Exceptions in the operator panel until then. A purchase must
+charged again. The provider's signed event finishes it. Until then the
+operator panel shows it under Exceptions, and nobody can close it from the panel yet.
+A purchase must
 complete payment and reach its scheduled cycle before it is eligible.
 Use an isolated demonstration and a successful sandbox outcome to read back
 one paid renewal and its later cycle date. Running the pass again before that

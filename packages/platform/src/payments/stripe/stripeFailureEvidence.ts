@@ -12,11 +12,7 @@ export interface StripeIntentLike {
   client_secret?: string | null;
   customer?: string | null;
   payment_method?: string | null;
-  /** `paymentIntentId` names the local intent. Return it, so that a recovery read refuses the payment of another one. */
-  metadata?: Record<string, string> | null;
   latest_charge?: string | null;
-  /** `created` of the latest charge, in seconds. Return it, so that a late renewal result has a provider time. */
-  latest_charge_created?: number | null;
   next_action?: { type?: string | null } | null;
   last_payment_error?: {
     code?: string | null;

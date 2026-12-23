@@ -1,6 +1,6 @@
 import { createPostgresProviderPaymentRail, createPostgresPaymentMethodSetup, type NormalizedProviderPaymentWebhook, type PaymentWebhookControlPort } from '@openlup/platform/payments';
 import type { PaymentAdapter, PaymentAttemptPort } from '@openlup/platform/payments/contracts';
-import { createNativeRenewalCodec, createPostgresProviderRenewalBinding, createPostgresProviderRenewalPaymentRecorder, createPostgresRenewalSettlementPort } from '@openlup/platform/subscriptions';
+import { createNativeRenewalCodec, createPostgresProviderRenewalBinding, createPostgresRenewalSettlementPort } from '@openlup/platform/subscriptions';
 import type { createNativeSubscriptionBinding } from '@openlup/platform/subscriptions';
 
 type Native = Parameters<typeof createNativeSubscriptionBinding>[0];
@@ -37,7 +37,7 @@ export function composePortablePaymentRail(input: {
     ...(input.afterProcessed ? { afterProcessed: input.afterProcessed } : {}),
   });
   const settlement = (db: Native['executor']) => createPostgresRenewalSettlementPort(db, codec, input.withTransaction);
-  const selected: Parameters<typeof createPostgresProviderRenewalBinding>[0] = { enabled: input.enabled, channelKey: adapter.capabilities.providerKind, executor: input.executor,
+  const renewal = createPostgresProviderRenewalBinding({ enabled: input.enabled, channelKey: adapter.capabilities.providerKind, executor: input.executor,
     withTransaction: input.withTransaction, codec, settlement, truth, now: input.now,
     paymentRail: {
       ...paymentRail,
@@ -61,21 +61,15 @@ export function composePortablePaymentRail(input: {
           };
           if ('refusal' in observed) readback.refusal = observed.refusal;
           if ('handoff' in observed) readback.handoff = observed.handoff;
-          if (observed.providerChargedAt !== undefined) readback.providerChargedAt = observed.providerChargedAt;
-          if (observed.intentRef !== undefined) readback.intentRef = observed.intentRef;
-          if (observed.providerAccountRef !== undefined) readback.providerAccountRef = observed.providerAccountRef;
           const capturedAmountBasis = observed.capturedAmountBasis;
           if (capturedAmountBasis !== undefined) readback.capturedAmountBasis = capturedAmountBasis;
           return readback;
         },
       } },
     },
-    search: async ({ localIntentId, limit }) => (await input.searchPaymentIntentsByMetadata({ key: 'paymentIntentId', value: localIntentId, limit })).ids };
-  const renewal = createPostgresProviderRenewalBinding(selected);
+    search: async ({ localIntentId, limit }) => (await input.searchPaymentIntentsByMetadata({ key: 'paymentIntentId', value: localIntentId, limit })).ids });
   return {
     paymentRail,
-    /** For an operator who found a renewal payment at the provider. The readback gives the result. */
-    recordProviderPayment: createPostgresProviderRenewalPaymentRecorder(selected).recordProviderPayment,
     paymentMethodSetup: createPostgresPaymentMethodSetup(input.executor, { enabled: () => input.enabled,
       methodPort: adapter.methodPort!, ensureCustomer: input.ensureCustomer }),
     // Spread these into createNativeSubscriptionBinding with the host's single

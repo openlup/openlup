@@ -550,8 +550,8 @@ with the supplied settings, and longer with a larger `renewal.leaseSeconds`:
   result, and asks again later when it has none.
 - If the reference was not saved, the worker cannot know whether the provider took
   the payment. The renewal waits, and the store does not charge it again. The
-  provider's signed event about the payment finishes it. If no event comes, a person
-  looks for the payment at the provider and records it with `./lifecycle renewal-result`.
+  provider's signed event about the payment finishes it. If no event comes, the
+  case stays open, and nobody can close it from the panel yet.
 
 Until the renewal has a final result, the operator panel shows it under Exceptions as
 **Renewal payment not confirmed**. The [exceptions guide](support-exceptions.md) gives the steps.

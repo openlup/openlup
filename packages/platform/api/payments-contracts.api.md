@@ -532,11 +532,6 @@ export type PaymentReadbackEnvelope = {
     providerOccurredAt: string | null;
     capturedAmountBasis?: VerifiedPaymentEvidence["capturedAmountBasis"];
     providerAccountRef?: string;
-    /** The local payment intent that the provider returns from the data of the charge. Never copy it from the request:
-     * without it, a payment that a person looked up is not proved to belong to this order. */
-    intentRef?: string | null;
-    /** When the provider made its latest charge for this payment. The time of a result that has no `providerOccurredAt`. */
-    providerChargedAt?: string;
     refusal?: PaymentRefusalEnvelope;
     handoff?: PaymentMethodHandoff;
 } | {

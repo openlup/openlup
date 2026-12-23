@@ -426,8 +426,6 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
         customer: typeof intent.customer === 'string' ? intent.customer : intent.customer?.id ?? null,
         payment_method: typeof intent.payment_method === 'string' ? intent.payment_method : intent.payment_method?.id ?? null,
         latest_charge: typeof intent.latest_charge === 'string' ? intent.latest_charge : intent.latest_charge?.id ?? null,
-        latest_charge_created: typeof intent.latest_charge === 'object' ? intent.latest_charge?.created ?? null : null,
-        metadata: intent.metadata ?? null,
         next_action: intent.next_action ? { type: intent.next_action.type ?? null } : null,
         ...(intent.last_payment_error ? { last_payment_error: { code: declineCode(intent.last_payment_error.code) ?? null } } : {}),
       };
