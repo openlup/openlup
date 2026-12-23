@@ -2,7 +2,6 @@ import type { OutboxDispatchRunResult, OutboxStore } from '@openlup/outbox';
 import type { Pool } from 'pg';
 import { configurations } from '../owned/store.config.ts';
 import type { StoreConfig } from '../shared/config.ts';
-import { otherStoreGuidance } from '../shared/refusals.ts';
 import { demonstrationMarker, storeMarker } from './demonstration-marker.ts';
 
 type Reader = { query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> };
@@ -54,20 +53,10 @@ export const orderOwner = (order: string) => `coalesce(
   (SELECT ${subscriptionOwner('op.subscription_id')} FROM public.subscription_renewal_operations op WHERE op.id=${order}.renewal_operation_id),
   ${purchaseOwner(order)})`;
 
-/**
- * Ask before a job acts on the store. Both demos can be in one database, and a job selects by its due time, not by its
- * store. Pass a refusal on as it is, and never decide by its code.
- */
-export async function admitStoreJobs(db: Reader, config: StoreConfig, _work: StoreWork): Promise<StoreJobAdmission> {
-  const others = otherStores(config);
-  if (!await usedBy(db, others)) return { admitted: true };
-  const { rows } = await db.query(`SELECT owner, count(*)::int AS open FROM (SELECT ${subscriptionOwner('s.id')} AS owner
-      FROM public.subscriptions s WHERE s.status IN ('active','paused')) sold GROUP BY owner ORDER BY owner`);
-  const found = rows.filter(row => others.includes(String(row.owner)))
-    .map(row => ({ id: String(row.owner).slice(stockSource('').length), open: Number(row.open) }));
-  if (!found.length) return { admitted: true };
-  // Every other owner, also an unknown one, counts as this store. Only its own ones stop the other store too.
-  return { admitted: false, ...otherStoreGuidance(config.id, found, rows.some(row => row.owner === stockSource(config.id))) };
+/** Ask before a job acts on the store. Pass a refusal on as it is, and never decide by its code. The owner of an order or a
+ * subscription is no reason to refuse: each job leaves the ones of another demo alone. */
+export async function admitStoreJobs(_db: Reader, _config: StoreConfig, _work: StoreWork): Promise<StoreJobAdmission> {
+  return { admitted: true };
 }
 
 /** The result of a job that did not start. */
@@ -115,22 +104,21 @@ export function ownOrderMail(pool: Pool, store: OutboxStore, config: StoreConfig
       await db.query(`SELECT e.id ${foreignMail} AND e.event_type=ANY($1::text[]) AND e.status IN ('pending','failed','processing')
         ORDER BY e.id FOR UPDATE OF e`, [input.eventTypes, others]);
       rows = await store.claimBatch(input);
+      if (!rows.length) return rows;
+      // One can be written between the lock and the claim. Give it back unsent, with its attempt, before the next such claim.
+      const giveBack = (back: typeof rows) => store.releaseUnprocessed(back.map(row => ({ eventId: row.id, claimToken: String(row.metadata.claimToken) })), 0);
+      let late: Set<string>;
+      try {
+        late = new Set((await db.query(`SELECT e.id ${foreignMail} AND e.id=ANY($1::uuid[])`, [rows.map(row => row.id), others])).rows.map(row => String(row.id)));
+      } catch (error) {
+        await giveBack(rows);
+        throw error;
+      }
+      if (late.size) await giveBack(rows.filter(row => late.has(row.id)));
+      return rows.filter(row => !late.has(row.id));
     } finally {
       await db.query('ROLLBACK').catch((error: Error) => { broken = error; });
       db.release(broken);
     }
-    if (!rows.length) return rows;
-    // Give rows back unsent, with their attempt.
-    const giveBack = (back: typeof rows) => store.releaseUnprocessed(back.map(row => ({ eventId: row.id, claimToken: String(row.metadata.claimToken) })), 0);
-    // One can be written between the lock and the claim.
-    let late: Set<string>;
-    try {
-      late = new Set((await pool.query(`SELECT e.id ${foreignMail} AND e.id=ANY($1::uuid[])`, [rows.map(row => row.id), others])).rows.map(row => String(row.id)));
-    } catch (error) {
-      await giveBack(rows);
-      throw error;
-    }
-    if (late.size) await giveBack(rows.filter(row => late.has(row.id)));
-    return rows.filter(row => !late.has(row.id));
   } };
 }

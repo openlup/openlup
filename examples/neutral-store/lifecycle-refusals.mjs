@@ -190,11 +190,6 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     fix: 'Run `./lifecycle up --configuration <id>` with the installed store that the message names. For a second demo, use a separate application directory with its own COMPOSE_PROJECT_NAME and OPENLUP_STARTER_PORT. If you did not expect that store, check COMPOSE_PROJECT_NAME: a value exported in the shell wins over `.env`.',
     recheck: 'Run `./lifecycle up` again.',
   },
-  starter_other_store_active: {
-    cause: 'The database has active or paused subscriptions of another demo, and a job of this one would charge them.',
-    fix: 'Run the job with the configuration that the message names. If both demos have such subscriptions, no job runs for either: cancel those of one demo, or start in a fresh directory. To keep both stores, run each one from its own directory with its own COMPOSE_PROJECT_NAME and OPENLUP_STARTER_PORT. Keep the other configuration in owned/store.config.ts.',
-    recheck: 'Run the same job again.',
-  },
   starter_activation_repair_refused: {
     cause: 'Activation requires a paid initial subscription in this store and evidence of the original sandbox payment or offline test card.',
     fix: 'Check the original order UUID, configuration and capture. Do not retry payment.',

@@ -530,27 +530,25 @@ Order mail and tax posting do not wait for this setting. After you set it, the
 next start of the store charges due subscriptions without a further command.
 
 `./lifecycle up` refuses to add a second demo to a database. An older database can
-still have both. When it has active or
-paused subscriptions of another demo, no job starts and the result names
-`starter_other_store_active` and that configuration. Run the job with
-`--configuration` set to it, or give each demo its own directory, project name
-and port. If both demos have such subscriptions, no job runs for either. Then cancel
-the subscriptions of one demo, with the host started for it, or leave this database
-and start in a fresh directory. Keep the other configuration in `owned/store.config.ts`. Without it,
-its orders count as those of the running store. A finished history does not stop
-the jobs. Order mail and tax posting of the other demo wait for its own worker.
+still have both. Each job then works only for its own store and leaves the
+subscriptions, order mail and tax posting of the other demo to that demo's worker.
+A host works for one demo, so run the jobs of the other one with
+`--configuration <id>`, or start a host for it. Keep both
+configurations in `owned/store.config.ts`. Without one, its orders count as those
+of the running store.
+
 In such a database the mail claim needs a pool of at least two connections, and
 stops with `starter_mail_pool_too_small` otherwise. The starter's pools have more.
-A job asks once, when a pass starts. It sees a subscription that becomes active
-later in its next pass.
-Some limits stay when the other demo has no active or paused subscription. The
-checkout recovery, the host's timer or the panel of the running store can close
-its unpaid orders. The recovery plans their reminders with the running store's
-schedule and mail profile. A payment notice of a
-cancelled subscription can use up its attempts. A skipped notice counts against
-the size of a pass. The win-back plan is made by whichever store runs first, with
-the consent known then. Support cases and messages to your staff can come from
-the running store.
+
+Some work is still shared in such a database:
+
+- The checkout recovery, the host's timer or the panel of either store can close an
+  unpaid order. The recovery plans the reminder with the running store's schedule.
+- Whichever store runs first makes the win-back plan, with the consent known then.
+- Support cases and messages to your staff can come from either store.
+- A job reads at most 500 rows to find its own. When more rows of the other store
+  are due first, its own rows can wait. An automatic resume can then also resume a subscription
+  of the other store, and one of its payment notices can lose an attempt.
 
 Each job repeats by itself, so a slow job delays no other job. The time counts
 from start to start. A job that takes longer than its interval starts again when
@@ -594,8 +592,7 @@ background work: {"job":"checkout-recovery","state":"failed","code":"starter_wor
 
 - `ended` says only that the pass ended. It does not mean that all mail was sent or
   every renewal was paid. The code is the command's own reason for doing less, for
-  example `disabled`, `busy`, `lease_active` or `inactive_driver`. With
-  `starter_other_store_active` the line also names the other demo and the way out.
+  example `disabled`, `busy`, `lease_active` or `inactive_driver`.
 - `failed` means that the pass stopped on an error or that the command reported a
   failure as a whole. The code is a diagnostic code of
   the starter, or `starter_worker_job_failed` for every other error.

@@ -2,9 +2,13 @@
 kind: feature
 audience: npm
 ---
-`createPostgresLifecycleMessages` and `createPostgresSubscriptionWinback` accept
-an optional `skipSubscription`. Return `true` to leave the customer messages of a
-subscription for another worker, for example when two stores share one database.
-A skipped message gets no text and no receipt. A claimed payment message uses one
-attempt, and the win-back planner still records its plan. Messages for operators
-are not skipped. Without the option nothing changes.
+The native subscription binding, the native retry driver,
+`createPostgresSubscriptionAutoResume`, `createPostgresLifecycleMessages` and
+`createPostgresSubscriptionWinback` accept an optional `skipSubscription`. Return
+`true` to leave a subscription for another worker, for example when two stores
+share one database. A skipped subscription is not charged, read back, resumed or
+messaged, uses no attempt and takes no place in the batch. A job reads at most
+500 rows to find those that are not skipped. The automatic resume and the
+messages need a second session from `withSession` for this. The win-back planner
+still records its plan, and messages for operators are not skipped. Without the
+option nothing changes.

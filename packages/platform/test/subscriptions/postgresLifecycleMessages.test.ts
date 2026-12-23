@@ -377,8 +377,8 @@ describe("createPostgresLifecycleMessages dispatch policy and error visibility",
     const skipSubscription = vi.fn(async (id: string) => id === "sub-other");
     const delivery = { readReceipt: vi.fn().mockResolvedValue(null), send: vi.fn() }, bind = vi.fn();
     const options = { withSession: <T>(work: (session: SubscriptionQueryExecutor) => Promise<T>) => work(db), skipSubscription, delivery, bind };
-    expect(await createPostgresLifecycleMessages(options).run(10)).toMatchObject({ sent: 0, failed: 0, skipped: 2 });
-    expect(await createPostgresSubscriptionWinback(options).run(10)).toMatchObject({ sent: 0, failed: 0, refused: 1 });
+    expect(await createPostgresLifecycleMessages(options).run(10)).toMatchObject({ sent: 0, failed: 0, skipped: 1 });
+    expect(await createPostgresSubscriptionWinback(options).run(10)).toMatchObject({ sent: 0, failed: 0, scanned: 0 });
     expect(skipSubscription).toHaveBeenCalledTimes(3);
     expect([delivery.readReceipt, delivery.send, bind].map((call) => call.mock.calls.length)).toEqual([0, 0, 0]);
     expect(texts.filter((text) => text.includes("pg_try_advisory_lock"))).toEqual([]);

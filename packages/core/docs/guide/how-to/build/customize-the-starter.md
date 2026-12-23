@@ -2153,7 +2153,7 @@ While the store runs, its background worker repeats these passes for the served
 configuration. It stands by when another worker holds the lock, and it restarts
 after a crash. The output of the host shows one line when the result of a job changes, when the worker stops and when a pass does not end. Give the host
 a direct database connection or a pooler in session mode, because these jobs hold
-session locks. Use a command below for one pass at once, or when the host
+session locks. Use a command below for one pass at once, for another configuration, or when the host
 runs without `--worker`.
 
 From the application directory, load the recorded project name and set

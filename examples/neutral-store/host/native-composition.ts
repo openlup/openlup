@@ -1201,7 +1201,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     ...(ownedEmailComposition ? { email: ownedEmailComposition } : {}),
     ...(ownedInvoiceComposition ? { invoicing: ownedInvoiceComposition } : {}),
   };
-  const closeReadiness = readinessPrincipal && startCatalogueReadinessJobs(connectionString, readinessPrincipal, config);
+  const closeReadiness = readinessPrincipal && startCatalogueReadinessJobs(connectionString, readinessPrincipal);
   const requestMetadata = (request: IncomingMessage) => {
     // Every quota consumer reads this one value; see requesterKeyFor.
     const key = requesterKey(request);

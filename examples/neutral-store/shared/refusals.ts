@@ -78,20 +78,6 @@ export const briefGuidance = {
   },
 };
 
-/** The job of one demo would charge and write to the buyers of another one in the same database. */
-export const otherStoreCode = 'starter_other_store_active';
-export function otherStoreGuidance(own: string, found: readonly { id: string; open: number }[], both: boolean) {
-  const names = found.map(({ id }) => `\`${id}\``).join(', ');
-  return {
-    code: otherStoreCode,
-    observed: `This job serves the configuration \`${own}\`. The database has active or paused subscriptions of another one: `
-      + found.map(({ id, open }) => `\`${id}\` (${open})`).join(', ') + `.${both ? ` It also has some of \`${own}\`, so no job runs for either store.` : ''}`,
-    fix: (both ? `Cancel the subscriptions of one store: start the host with its \`--configuration\` and cancel each one there. The jobs of the other store then run again. `
-      + 'Or leave this database and start in a fresh directory' : `To serve that store, run the same command with \`--configuration ${found[0]!.id}\`. To keep both stores, run each one from its own directory`)
-      + ` with its own COMPOSE_PROJECT_NAME and OPENLUP_STARTER_PORT. Keep ${names} in owned/store.config.ts. Without it, this store would charge those buyers.`,
-  };
-}
-
 export type StoreRefusalCode = keyof typeof storeGuidance;
 
 /** Carry all parts in the message too, so an uncaught error and the container log show the complete refusal. */

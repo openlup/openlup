@@ -2,6 +2,7 @@ import { PAYMENT_FAILURE_CLASSES, failureClassDecision } from "@openlup/core/pay
 import type { CycleRetryCadence } from "@openlup/core/subscription";
 import { nativeInstant } from "./nativeInstant.js";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
+import { unskippedPage, type SkipSubscription } from "./skippedSubscriptions.js";
 import { createPostgresRetryStore, retryRowUpdatedAt } from "./postgresRetryStore.js";
 import type { NativeRetryFailure, NativeRetryPreparation, NativeRetryRow, NativeRetryRequest } from "./postgresRetryStore.js";
 import type { RenewalExecutionRequest, RenewalFrozenSnapshot, RenewalPaymentEvidence, RenewalPaymentRail } from "./contracts/renewal.js";
@@ -49,6 +50,8 @@ export interface NativeRetryDriverOptions {
   /** Canonical renewal operation UUIDs admitted by the host for fresh attempts.
    * Snapshot on each run. Restriction leaves readback and failure propagation active. */
   freshOperationIds?: ReadonlySet<string>;
+  /** Return true to leave a subscription for another worker. Its attempts are neither started nor read back. */
+  skipSubscription?: SkipSubscription;
   /** Elapsed ms after prepare before an unresolved prepared attempt escalates out of polling (default: 15m). */
   preparedTimeoutMs?: number;
   /** Optional elapsed ms before an acknowledged `provider_pending` attempt escalates (unset keeps long-running async polling active). */
@@ -138,7 +141,7 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
   let queueInstalled = false;
   let decisionInstalled = false;
   let escalationInstalled = false;
-  async function run(now: string, limit: number, config: { diagnostics?: boolean } = {}) {
+  async function select(now: string, limit: number): Promise<Record<string, unknown>[]> {
     // Classify before limiting. Prepared reconciliation must never consume the
     // fresh queue, even when the caller can process only one row per invocation.
     // A native driver can also operate against a supported predecessor. Retain
@@ -202,6 +205,12 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
       ORDER BY o.next_retry_at NULLS FIRST,o.id LIMIT $2::integer`, values);
       rows.push(...extra.rows);
     }
+    return rows;
+  }
+  async function run(now: string, limit: number, config: { diagnostics?: boolean } = {}) {
+    const rows = await unskippedPage(limit, options.skipSubscription, page => select(now, page),
+      row => (row.cycle_snapshot as { subscriptionId?: unknown }).subscriptionId);
+    const fresh = options.freshOperationIds && new Set(options.freshOperationIds), queued = queueInstalled;
     const results: { operationId: string; status: string; reason?: NativeRetryDiagnosticReason }[] = [];
     function addResult(operationId: string, status: string, reason?: NativeRetryDiagnosticReason) {
       results.push({ operationId, status, ...(config.diagnostics && reason ? { reason } : {}) });

@@ -11106,6 +11106,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/subscriptions/skippedSubscriptions.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/subscriptions/stockWaitReadQueries.ts",
       "class": "public-output"
     },
@@ -14239,6 +14243,10 @@
     },
     {
       "path": "packages/platform/test/subscriptions/sizedParcelProjection.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/subscriptions/skippedSubscriptions.test.ts",
       "class": "public-output"
     },
     {
