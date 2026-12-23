@@ -54,6 +54,7 @@ async function operatorInvitationDatabase() {
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDirectOperatorInvitationStore } from "@openlup/platform/identity";
+import { operatorRosterSql } from "../../examples/neutral-store/installation/operator-roster.ts";
 const A = "d4100000-0000-4000-8000-000000000001";
 const B = "d4100000-0000-4000-8000-000000000002";
 const T = "d4100000-0000-4000-8000-000000000003";
@@ -280,4 +281,32 @@ describe("operator invitations, complete canonical PostgreSQL catalogue", () => 
   it.each(["accept", "remove"] as const)("removal wins when %s holds the target lock first", async (firstCommand) => {
     await acceptanceRemovalRace(db.fresh, firstCommand);
   }, 20000);
+
+  it("the starter's operator command adds rosters only for a valid administrator and keeps a withdrawn entry", async () => {
+    const client = await db.fresh.connect();
+    const id = (n: number) => `d4200000-0000-4000-8000-00000000000${n}`;
+    const [active, invited, expired, distributor, revoked, machine, withdrawn] = [1, 2, 3, 4, 5, 6, 7].map(id) as [string, string, string, string, string, string, string];
+    try {
+      await client.query("BEGIN");
+      await client.query(`INSERT INTO public.platform_human_principals(principal_id,email)
+        SELECT p, 'roster-'||n||'@example.invalid' FROM unnest($1::uuid[]) WITH ORDINALITY r(p,n)`, [[active, invited, expired, distributor, revoked, machine, withdrawn]]);
+      await client.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at,
+          membership_revoked_at,membership_revoked_by) VALUES
+        ($1,'admin','active','legacy',now(),NULL,NULL), ($2,'distributor','active','legacy',now(),NULL,NULL), ($3,'admin','revoked','legacy',now(),now(),$1),
+        ($4,'admin','active','legacy',now(),NULL,NULL), ($5,'admin','active','legacy',now(),NULL,NULL)`, [active, distributor, revoked, machine, withdrawn]);
+      await client.query(`INSERT INTO public.identity_operator_invitations(principal_id,invitation_id,email_key,role,phase,invited_by,invited_at,expires_at) VALUES
+        ($1,gen_random_uuid(),'roster-2@example.invalid','admin','invited',$3,now(),now()+interval '1 hour'),
+        ($2,gen_random_uuid(),'roster-3@example.invalid','admin','invited',$3,now()-interval '2 hours',now()-interval '1 hour')`, [invited, expired, active]);
+      await client.query("INSERT INTO public.platform_control_operators(principal_id,active) VALUES($1,true)", [machine]);
+      await client.query("INSERT INTO public.platform_communication_operators(principal_id,active) VALUES($1,false)", [withdrawn]);
+      // psql quotes its variable as a literal. The driver binds the same value.
+      const run = async (n: number) => (await client.query(operatorRosterSql.replace(":'email'", "$1"), [` ROSTER-${n}@example.invalid `])).rows[0].count;
+      for (const refused of [3, 4, 5, 6, 8]) expect(await run(refused), `roster-${refused}`).toBe("0");
+      for (const accepted of [1, 2, 7, 1, 7]) expect(await run(accepted), `roster-${accepted}`).toBe("1");
+      expect((await client.query("SELECT id FROM public.commerce_operators WHERE id::text LIKE 'd4200000%' ORDER BY id")).rows.map(row => row.id))
+        .toEqual([active, invited, withdrawn]);
+      expect((await client.query("SELECT principal_id AS id,active FROM public.platform_communication_operators WHERE principal_id::text LIKE 'd4200000%' ORDER BY 1")).rows)
+        .toEqual([{ id: active, active: true }, { id: invited, active: true }, { id: withdrawn, active: false }]);
+    } finally { await client.query("ROLLBACK"); client.release(); }
+  });
 });
