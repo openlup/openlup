@@ -570,6 +570,42 @@ test('a signed-in customer without a token reads the order, then its payment wit
   assert.deepEqual(payment.kind === 'attempt' && payment.actions, []);
 });
 
+test('a signed-in customer without a token whose payment settles during a status read never sees the payment form', async t => {
+  const own = (state: string, paymentBlocked: boolean): Reply => ({ ok: true, value: { orderRef: latest, attemptRef: attempt, state, paymentBlocked, readerAuthority: 'customer' } });
+  const order = (status: string): Reply => ({ ok: true, value: { orderRef: latest, status } });
+  const refused: Reply = { ok: false, code: 'starter_continuation_required' };
+  const open = (st: TestContext, orders: readonly Reply[], payments: readonly Reply[]) => harness(st, { entry: { kind: 'completion' },
+    credential: { orderRef: latest }, replies: { 'checkout.read': orders, 'checkout.payment': payments } });
+  const form = 'awaiting_payment', pending = order('pending_payment'), paid = order('paid');
+  await t.test('a captured payment is being confirmed until its order reads paid, on the first load and in the loop', async st => {
+    for (const first of [[], [own('dispatched', false)]]) {
+      const { flow, tick } = open(st, [...first, own('captured', true)].map(() => pending).concat(paid), [...first, own('captured', true)]);
+      flow.begin();
+      await settle();
+      if (first.length) await tick();
+      const waiting = flow.getSnapshot().payment;
+      assert.deepEqual(waiting.kind === 'attempt' && [waiting.view, waiting.anchor, waiting.actions], ['confirming', 'awaiting_authority', []]);
+      await tick();
+      assert.equal(flow.getSnapshot().payment.kind, 'paid');
+      st.mock.timers.reset();
+    }
+  });
+  await t.test('a payment read refused on the first load reads the order anew', async st => {
+    const { flow, ops } = open(st, [pending, paid], [refused]);
+    flow.begin();
+    await settle();
+    assert.equal(flow.getSnapshot().payment.kind, 'paid');
+    assert.deepEqual(ops(), ['checkout.read', 'checkout.payment', 'checkout.read']);
+  });
+  await t.test('an order still open after a refused payment read keeps the form', async st => {
+    const { flow, ops } = open(st, [pending], [refused]);
+    flow.begin();
+    await settle();
+    assert.equal(flow.getSnapshot().payment.kind, form);
+    assert.deepEqual(ops(), ['checkout.read', 'checkout.payment', 'checkout.read']);
+  });
+});
+
 test('a terminal order ends the order branch before any payment read, with a sparse matching read', async t => {
   const { flow, ops, tab } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' },
     tab: new Map([[checkoutRecordKey(config.id), JSON.stringify({ v: 1, id: uuid(900), ordered: true, orderRef: latest })]]),

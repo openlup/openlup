@@ -38,7 +38,7 @@ import { clientBuildHeader } from '../host/client-builds.ts';
 import { checkoutScopeHeader } from '../shared/api.ts';
 import { purchaseRecordKey } from '../client/purchase.ts';
 import { sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
-import { checkoutStateCopy } from '../shared/limits.ts';
+import { checkoutStateCopy, paymentConfirmingCopy } from '../shared/limits.ts';
 import { publicationWire } from '../shared/operator-catalogue-operation-schemas.ts';
 import { isOperationValue, type TypedOperation } from '../shared/operation-types.ts';
 
@@ -4152,6 +4152,13 @@ for (const locale of market.locales) {
       await expect(page.getByRole('button', { name: copy[locale].simulatePaid, exact: true })).toBeVisible();
       await expect(page.locator('main code', { hasText: 'starter_continuation_required' })).toHaveCount(0);
     }
+    await page.unrouteAll();
+    // A captured payment whose order does not read paid yet is being confirmed, with no form that could start another one.
+    const captured = { ...owned.value, attemptRef: randomUUID(), state: 'captured', paymentBlocked: true };
+    await page.route('**/api/actions/checkout.payment', route => route.fulfill({ json: { ok: true, value: captured } }));
+    await page.goto(routes.completion[locale]);
+    await expect(page.locator('main p', { hasText: paymentConfirmingCopy[locale] })).toHaveCount(1);
+    await expect(page.locator('main form')).toHaveCount(0);
     await page.unrouteAll();
     expect(await attemptRows(f.orderRef)).toBe(0);
     // An attempt started elsewhere while the form shows: a new payment from the form is refused while its outcome is unknown.
