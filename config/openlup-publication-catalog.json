@@ -1710,6 +1710,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/browser/buyer.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/browser/card-payment-element.ts",
       "class": "public-output"
     },
