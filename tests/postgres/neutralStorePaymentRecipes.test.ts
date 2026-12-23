@@ -103,6 +103,14 @@ const facts = async (orderRef: string) => (await owner.query(`SELECT o.status,
     (SELECT json_agg(DISTINCT r.status) FROM public.fulfillment_inventory_reservations r WHERE r.purchase_order_id=o.id) AS holds,
     (SELECT json_agg(s.status) FROM public.subscription_activations v JOIN public.subscriptions s ON s.id=v.subscription_id WHERE v.order_id=o.id) AS subscriptions
   FROM public.commerce_orders o WHERE o.id=$1`, [orderRef])).rows[0];
+/** New connections use a zone whose clocks go forward and back about this many days from now. */
+async function clockChange(forward: number, back: number) {
+  const { rows: [{ name }] } = await owner.query('SELECT current_database() AS name');
+  const rule = (at: Date) => `M${at.getUTCMonth() + 1}.${Math.min(4, Math.ceil(at.getUTCDate() / 7))}.${at.getUTCDay()}`;
+  const [starts, ends] = [forward, back].map(days => rule(new Date(Date.now() + days * day)));
+  await owner.query(`ALTER DATABASE "${name}" SET timezone TO 'AAA0BBB-1,${starts},${ends}'`);
+  return () => owner.query(`ALTER DATABASE "${name}" RESET timezone`);
+}
 const paymentOf = (handoff: Handoff) => handoff.clientSecret.slice('secret_'.length);
 
 describe('a payment recipe with a card form', () => {
@@ -275,15 +283,12 @@ describe('a paid subscription that starts late', () => {
       const { value } = await buy(store, 'subscription');
       const paidAt = new Date(Date.now() - cadence * day + 1_800_000), event = provider.settle(paymentOf(value.paymentHandoff), 'paid', paidAt);
       // A zone whose clocks go back between the payment and now: the first date is an hour later than the same number of 24-hour days.
-      const { rows: [{ name: database }] } = await owner.query('SELECT current_database() AS name');
-      const rule = (at: Date) => `M${at.getUTCMonth() + 1}.${Math.min(4, Math.ceil(at.getUTCDate() / 7))}.${at.getUTCDay()}`;
-      const [forward, back] = [90, 10].map(days => rule(new Date(Date.now() - days * day)));
-      await owner.query(`ALTER DATABASE "${database}" SET timezone TO 'AAA0BBB-1,${forward},${back}'`);
+      const reset = await clockChange(-90, -10);
       const shifted = await host(createCardFormAdapter(provider, { currency: config.market.currency }));
       try {
         expect(await shifted.webhook(event)).toBe(200);
         expect((await dates(value.orderRef)).map(row => row.next_cycle_at.getTime())).toEqual([paidAt.getTime() + cadence * day + 3_600_000]);
-      } finally { await shifted.close(); await owner.query(`ALTER DATABASE "${database}" RESET timezone`); }
+      } finally { await shifted.close(); await reset(); }
     } finally { line.mockRestore(); await store.close(); }
   }, 60_000);
 
@@ -413,6 +418,7 @@ describe('a paid subscription that starts late', () => {
     await asOwner('DELETE FROM public.commerce_promotion_definitions');
     await owner.query("SELECT public.subscription_delivery_alignment_set_mode('auto_align')");
     const store = await host(undefined, grouped);
+    let reset: (() => Promise<unknown>) | undefined, pool: Pool | undefined;
     try {
       const [short, long] = [28, 56], quantity = Math.max(1, config.offer.minUnits);
       const { value } = await buy(store, 'subscription', undefined, { schemaVersion: 2, configuration: config.id,
@@ -422,8 +428,11 @@ describe('a paid subscription that starts late', () => {
       expect(await dates(value.orderRef)).toEqual([]);
       const paidAt: Date = (await asOwner("UPDATE public.commerce_settlement_intents SET settled_at=now()-interval '30 days' WHERE order_id=$1 RETURNING settled_at",
         [value.orderRef])).rows[0].settled_at;
+      // Groups count days of 24 hours. The clocks go forward during the new interval, so a calendar day would be an hour short.
+      reset = await clockChange(14, 200);
+      pool = new Pool({ connectionString: runtimeUrl, max: 2 });
       const before = Date.now();
-      expect(await repairPaidActivation(runtime, grouped, value.orderRef)).toMatchObject({ renewalAttachment: 'complete' });
+      expect(await repairPaidActivation(pool, grouped, value.orderRef)).toMatchObject({ renewalAttachment: 'complete' });
       const started = await dates(value.orderRef);
       expect(started.map(row => row.cadence_days)).toEqual([short, long]);
       expect(started[0]!.next_cycle_at.getTime()).toBeGreaterThanOrEqual(before + short * day);
@@ -433,6 +442,6 @@ describe('a paid subscription that starts late', () => {
       const running = await dates(value.orderRef);
       expect(await repairPaidActivation(runtime, grouped, value.orderRef)).toMatchObject({ renewalAttachment: 'complete' });
       expect(await dates(value.orderRef)).toEqual(running);
-    } finally { await store.close(); }
+    } finally { await reset?.(); await pool?.end(); await store.close(); }
   }, 60_000);
 });

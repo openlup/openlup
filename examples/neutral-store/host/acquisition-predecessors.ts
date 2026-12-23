@@ -329,7 +329,7 @@ export async function groupPaymentReconciled(db: SubscriptionQueryExecutor, orde
 // runs in the transaction that writes them. A date less than an hour ahead at this moment moves too: it could pass before
 // the commit, and a renewal would then see the terms with a date that has passed. A running subscription has older terms:
 // a repeated payment event must not skip its due renewal. A paused one counts too, because resuming it keeps a date that
-// is ahead.
+// is ahead. The new date counts days as the first one did: calendar days, or 24 hours each in an order with several intervals.
 // Two tries can begin in the same microsecond, so an equal time does not prove that this one wrote the terms. Their xmin
 // does: the status of the transaction that wrote them is still 'in progress' only for the one that asks. That also holds
 // for terms written in a subtransaction, whose number differs. xmin has 32 bits, so it is counted from the current number. The time is
@@ -338,8 +338,9 @@ export async function groupPaymentReconciled(db: SubscriptionQueryExecutor, orde
 // Known limit: this cannot see a commit that itself hangs in the database until the date has passed. A check of the date
 // just before a renewal charges closes that in a following change.
 const firstRenewalFromStart = `UPDATE public.subscriptions s
-  SET next_cycle_at = clock_timestamp() + s.cadence_days * interval '1 day', updated_at = now()
-  WHERE s.status IN ('active','paused') AND s.next_cycle_at <= clock_timestamp() + interval '1 hour'
+  SET next_cycle_at = clock_timestamp() + s.cadence_days * CASE WHEN EXISTS (SELECT FROM public.subscription_purchase_group_links($1,s.id))
+    THEN interval '24 hours' ELSE interval '1 day' END, updated_at = now()
+  WHERE s.status IN ('active','paused') AND s.next_cycle_at < clock_timestamp() + interval '1 hour'
     AND EXISTS (SELECT FROM public.subscription_renewal_terms t, (SELECT pg_current_xact_id()::text::bigint AS id) x
       WHERE t.subscription_id = s.id AND CASE WHEN t.created_at = now() THEN pg_xact_status((x.id
         + (t.xmin::text::bigint - x.id % 4294967296 + 6442450944) % 4294967296 - 2147483648)::text::xid8) = 'in progress' END)
