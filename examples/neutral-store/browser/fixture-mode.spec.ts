@@ -2996,6 +2996,7 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await expect(row).toBeInViewport();
   // Another refund may have paid this return. The operator names it, sees both amounts, and no money is sent.
   const other = randomUUID(), paidBy = randomUUID(), links: unknown[] = [];
+  let before: Record<string, unknown> | null = null;
   let answer: 'refused' | 'lost' | 'recorded' = 'refused';
   const change = (operation: string, value: () => Record<string, unknown>) => page.route('**/api/actions/' + operation, async route => {
     const response = await route.fetch();
@@ -3005,8 +3006,8 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   });
   const createdAt = new Date().toISOString();
   await change('operator.returnInspect', () => ({ status: 'approved', receivedAt: createdAt }));
-  await change('operator.refundPreview', () => links.length ? { blocked: 'refunded', offer: null, approvedMinor: 500 }
-    : { blocked: 'return_refund_found', offer: null, approvedMinor: 500,
+  await change('operator.refundPreview', () => links.length ? { blocked: 'refunded', offer: null, approvedMinor: 500, paidMinor: 2500, refundedMinor: 1000 }
+    : before ?? { blocked: 'return_refund_found', offer: null, approvedMinor: 500,
       found: [{ refundId: other, amountMinor: 1500, createdAt }, { refundId: paidBy, amountMinor: 1000, createdAt }] });
   await page.route('**/api/actions/operator.returnLinkRefund', async route => {
     if (answer === 'refused') return route.fulfill({ json: { ok: false, code: 'order_refund_return_changed' } });
@@ -3017,6 +3018,20 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await returns.getByRole('button', { name: 'Refresh' }).click();
   await row.getByRole('button', { name: 'Refund', exact: true }).click();
   const payout = row.getByTestId('refund-form'), record = payout.getByRole('button', { name: 'Record this refund' });
+  // Without one refund for all units there is nothing to choose, and the form asks for no second payment.
+  for (const [blocked, texts] of [
+    ['return_refund_found', ['none covers all of them', 'only what is still missing, or nothing', 'this one stays in the list']],
+    ['return_amount', ['The store cannot connect such a refund to this return', 'the return stays in the list']],
+    ['pending', ['If the answer stays the same']],
+  ] as const) {
+    before = { blocked, offer: null, found: [], approvedMinor: 500 };
+    await returns.getByRole('button', { name: 'Refresh' }).click();
+    await expect(payout).toHaveAttribute('data-refund-blocked', blocked);
+    for (const text of texts) await expect(payout).toContainText(text);
+    await expect(payout.getByRole('radio')).toHaveCount(0);
+  }
+  before = null;
+  await returns.getByRole('button', { name: 'Refresh' }).click();
   await expect(payout).toHaveAttribute('data-refund-blocked', 'return_refund_found');
   await expect(payout).toContainText('Nothing was sent');
   const choices = payout.getByRole('radio'), agree = payout.getByRole('checkbox');
@@ -3024,7 +3039,7 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await expect(agree).toHaveCount(0);
   await expect(record).toBeDisabled();
   await choices.last().check();
-  await expect(payout).toContainText(/the refund of .*10[.,]00.* paid for this return, although .*5[.,]00.* was approved/u);
+  await expect(payout).toContainText(/the refund of .*10[.,]00.* paid for this return, although .*5[.,]00.* was approved. This cannot be undone/u);
   await agree.check();
   // Another choice needs its own confirmation.
   await choices.first().check();
@@ -3045,6 +3060,7 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await agree.check();
   await record.click();
   await expect(payout).toHaveAttribute('data-refund-blocked', 'refunded');
+  await expect(payout).toContainText('A recorded refund paid this return');
   await expect(record).toHaveCount(0);
   expect(links).toMatchObject([{ returnRef: returnId, refundRef: paidBy, confirmed: true }]);
   for (const operation of ['returnInspect', 'refundPreview', 'returnLinkRefund']) await page.unroute('**/api/actions/operator.' + operation);

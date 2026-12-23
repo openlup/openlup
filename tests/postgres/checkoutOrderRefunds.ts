@@ -484,6 +484,13 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     expect(await open(shipped.orderId)).toEqual([[], []]);
     expect(commits.filter(sale => sale.includes(shipped.orderId))).toEqual([]);
 
+    // Erasing the buyer also empties the tax calculation. The order itself still shows that it carries no tax.
+    const erased = await scopedRefundFixture(env, { plain: true, unregistered: true });
+    expect((await env.runtime.query("SELECT public.tax_calculation_erase_v1($1) AS erased", [erased.clientId])).rows[0].erased).toBeGreaterThan(0);
+    expect(await open(erased.orderId)).toEqual([[], []]);
+    expect(await erased.refund({ providerEventId: randomUUID() }, erased.total)).toMatchObject({ status: 200 });
+    expect(await open(erased.orderId)).toEqual([[], []]);
+
     // A taxed sale stays listed, also when this connection cannot report it. It never reaches the provider then.
     for (const plain of [true, false]) {
       const { orderId } = await scopedRefundFixture(env, { plain });

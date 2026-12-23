@@ -208,7 +208,7 @@ function matchesOrderPostingSnapshot(order: OrderTaxRow, persisted: PersistedTax
   return persisted.shipping === null || persisted.shipping.originalPositionRef === `shipping:${persisted.calculationRef}`;
 }
 
-export function readPersistedTaxPostingSnapshot(order: OrderTaxRow): PersistedTaxPostingSnapshot | null {
+export function readPersistedTaxPostingSnapshot(order: Pick<OrderTaxRow, 'metadata'>): PersistedTaxPostingSnapshot | null {
   const quoteSnapshot = isRecord(order.metadata) && isRecord(order.metadata.quoteSnapshot) ? order.metadata.quoteSnapshot : null;
   const quote = quoteSnapshot && isRecord(quoteSnapshot.quote) ? quoteSnapshot.quote : null;
   const context = quote && isRecord(quote.context) ? quote.context : null;
@@ -644,6 +644,13 @@ function refundOperationId(event: NormalizedProviderPaymentWebhook): string {
   return event.providerEventId;
 }
 
+/** The order itself shows that its sale has no tax and no fee to report, also after the buyer's tax calculation was erased. */
+function carriesNoTax(order: Pick<OrderTaxRow, 'metadata'>) {
+  const sale = readPersistedTaxPostingSnapshot(order);
+  return sale !== null && !sale.reportable
+    && sale.payableMinor === [...sale.lines, ...(sale.shipping ? [sale.shipping] : [])].reduce((sum, position) => sum + position.netMinor, 0);
+}
+
 type UnpostedSale = { id: string; source_event_id: string | null; occurred_at: Date | null };
 type RefundInput = Parameters<TaxTransactionWebhookProcessor['onPaymentRefunded']>[0];
 
@@ -669,7 +676,7 @@ async function unpostedSales(db: PgQueryExecutor, orderId: string | null) {
     [orderId],
   );
   return (rows as unknown as (UnpostedSale & Pick<OrderTaxRow, 'status' | 'metadata'>)[])
-    .filter(sale => sale.status !== 'refunded' || usesRefundPositions(sale));
+    .filter(sale => !carriesNoTax(sale) && (sale.status !== 'refunded' || usesRefundPositions(sale)));
 }
 
 /** Fully refunded orders whose sale is posted, or was never confirmed, and has no reversal. The refund procedure for
@@ -680,7 +687,7 @@ async function unreversedRefunds(db: PgQueryExecutor) {
      WHERE o.tax_calculation_id IS NOT NULL AND o.status='refunded'
        AND public.tax_transaction_read(o.id)->>'status' IS DISTINCT FROM 'reversed' AND NOT public.tax_calculation_order_exempt(o.id)
      ORDER BY o.paid_at, o.id`, []);
-  return (rows as unknown as (Pick<OrderTaxRow, 'metadata'> & { id: string; tax: string | null })[]).filter(order => !usesRefundPositions(order))
+  return (rows as unknown as (Pick<OrderTaxRow, 'metadata'> & { id: string; tax: string | null })[]).filter(order => !usesRefundPositions(order) && !carriesNoTax(order))
     .map(({ id, tax }) => ({ orderRef: id, reason: tax === 'committed' ? 'tax_reversal_missing' : 'tax_sale_unconfirmed' }));
 }
 

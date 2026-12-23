@@ -12356,7 +12356,8 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": [
-          "UPDATE public.commerce_return_receipts h SET refund_id=pair.refund_id FROM (\n  SELECT r.id AS return_id,count(*) OVER (PARTITION BY r.order_id,r.refund_amount_minor,line.units) AS returns,\n    (SELECT CASE WHEN count(*)=1 THEN (array_agg(f.id))[1] END FROM (\n      SELECT id,intent_id,amount_minor,positions FROM public.payment_order_refund_requests WHERE status='settled'\n      UNION ALL SELECT id,intent_id,amount_minor,positions FROM public.payment_simulator_refunds\n    ) f JOIN public.commerce_settlement_intents i ON i.id=f.intent_id\n      WHERE i.order_id=r.order_id AND i.currency_code=o.currency_code AND f.amount_minor=r.refund_amount_minor\n        AND line.units=(SELECT jsonb_object_agg(p->>'sourceOrdinal',p->'quantity') FROM jsonb_array_elements(f.positions) p)) AS refund_id\n  FROM public.commerce_return_requests r JOIN public.commerce_orders o ON o.id=r.order_id\n  JOIN public.commerce_return_receipts got ON got.return_request_id=r.id\n  CROSS JOIN LATERAL (SELECT CASE WHEN bool_and(x.items=1 OR x.units=x.paid) THEN jsonb_object_agg(x.ordinal,x.units) END AS units FROM (\n    SELECT coalesce(i.source_line_ordinal,i.line_ordinal) AS ordinal,count(*) AS items,sum(i.quantity) AS paid,\n      sum((got.quantities->>i.id::text)::int) AS units\n    FROM public.commerce_order_items i WHERE i.order_id=r.order_id GROUP BY 1 HAVING count(got.quantities->i.id::text)>0) x) line\n  WHERE r.status='approved' AND r.refund_mode='partial'\n) pair WHERE h.return_request_id=pair.return_id AND pair.returns=1 AND pair.refund_id IS NOT NULL\n  AND public.payment_order_refund_balance((SELECT order_id FROM public.commerce_return_requests WHERE id=pair.return_id))->>'status'='confirmed';"
+          "UPDATE public.commerce_return_receipts h SET refund_id=pair.refund_id FROM (\n  SELECT r.id AS return_id,count(*) OVER (PARTITION BY r.order_id,r.refund_amount_minor,line.units) AS returns,\n    (SELECT CASE WHEN count(*)=1 THEN (array_agg(f.id))[1] END FROM (\n      SELECT id,intent_id,amount_minor,positions FROM public.payment_order_refund_requests WHERE status='settled'\n      UNION ALL SELECT id,intent_id,amount_minor,positions FROM public.payment_simulator_refunds\n    ) f JOIN public.commerce_settlement_intents i ON i.id=f.intent_id\n      WHERE i.order_id=r.order_id AND i.currency_code=o.currency_code AND f.amount_minor=r.refund_amount_minor\n        AND line.units=(SELECT jsonb_object_agg(p->>'sourceOrdinal',p->'quantity') FROM jsonb_array_elements(f.positions) p)) AS refund_id\n  FROM public.commerce_return_requests r JOIN public.commerce_orders o ON o.id=r.order_id\n  JOIN public.commerce_return_receipts got ON got.return_request_id=r.id\n  CROSS JOIN LATERAL (SELECT CASE WHEN bool_and(x.items=1 OR x.units=x.paid) THEN jsonb_object_agg(x.ordinal,x.units) END AS units FROM (\n    SELECT coalesce(i.source_line_ordinal,i.line_ordinal) AS ordinal,count(*) AS items,sum(i.quantity) AS paid,\n      sum((got.quantities->>i.id::text)::int) AS units\n    FROM public.commerce_order_items i WHERE i.order_id=r.order_id GROUP BY 1 HAVING count(got.quantities->i.id::text)>0) x) line\n  WHERE r.status='approved' AND r.refund_mode='partial'\n) pair WHERE h.return_request_id=pair.return_id AND h.refund_id IS NULL AND pair.returns=1 AND pair.refund_id IS NOT NULL\n  AND public.payment_order_refund_balance((SELECT order_id FROM public.commerce_return_requests WHERE id=pair.return_id))->>'status'='confirmed';",
+          "UPDATE public.commerce_return_receipts h SET refund_id=paid.id\nFROM public.payment_order_refund_requests paid JOIN public.commerce_settlement_intents i ON i.id=paid.intent_id\n  JOIN public.commerce_return_requests r ON r.order_id=i.order_id AND r.status='approved' AND r.refund_mode='full'\nWHERE h.return_request_id=r.id AND h.refund_id IS NULL AND paid.status<>'refused'\n  AND paid.idempotency_key='return:'||r.id AND paid.target='{\"kind\":\"remaining\"}';"
         ],
         "existingTableStatements": [
           "ALTER TABLE public.commerce_return_receipts ADD COLUMN refund_id uuid;"
@@ -18970,7 +18971,7 @@
     },
     {
       "path": "db/platform/migrations/20261219231828_us_tax_order_refunds.sql",
-      "sha256": "d1311310440b3659d014f82f8419d30b438ef27b94da9ce59a1b3d67797ddcbe",
+      "sha256": "7654a7f12e0c95354d0ab3142ee1c9cb78c1b51ef0b270cb3d542cf21c650b3c",
       "functions": [
         {
           "signature": "public.payment_order_refund_positions_after(uuid,jsonb,jsonb)",
@@ -19015,7 +19016,7 @@
         {
           "signature": "public.payment_return_refund_claim(uuid,uuid,jsonb,bigint)",
           "beforeSha256": null,
-          "afterSha256": "c9f02c1fc555e3a78a0c609649ddff0ba8125afc6fc1684c2b6d0307d6335e92"
+          "afterSha256": "97932960ecd735dcd9bbf7241f8015cd2c981bdeb3811617f09bd25711230ae4"
         },
         {
           "signature": "public.payment_return_refund_store(uuid,uuid,uuid)",

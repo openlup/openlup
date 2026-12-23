@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type { PaymentAdapter, PaymentRefundLookupResult } from "@openlup/platform/payments/contracts";
 import { createStripeWebhookVerifyPort, referenceSignatureHeader, stripePaymentCapabilities } from "./checkoutUsMixedFixture.js";
 import { composeOrderRefunds, settleRefundWebhook } from "../../examples/neutral-store/host/order-refund.ts";
+import { confirmedRefund, enqueuePartialRefund } from "../../examples/neutral-store/host/post-purchase-mail.ts";
 import { inspectReturn } from "../../examples/neutral-store/host/return-inspection.ts";
 import * as operatorSchemas from "../../examples/neutral-store/shared/operator-operation-schemas.ts";
 import { createPostgresOrderRefunds, refundSimulatedOrder, createPostgresProviderPaymentControlPort, createPostgresProviderPaymentRail, createPostgresPaymentWebhookControlPort, createPostgresSandboxPaymentSimulator, createVerifiedPaymentIngress } from "@openlup/platform/payments";
@@ -1028,6 +1029,18 @@ describe.each(["simulator", "card"] as const)("a received return on the %s rail"
     });
   });
 
+  it("is paid under its documented key with its items in any order, and never with one named twice", async () => {
+    await returnShop(rail, units(2, 50, { quantity: 1, unit: 500 }), async ({ received, direct, shown, paid }) => {
+      const returnRef = await received({ 1: 2, 2: 1 }, 2500);
+      const lines = (...ordinals: [number, number][]) => ({ kind: "lines" as const, lines: ordinals.map(([sourceOrdinal, quantity]) => ({ sourceOrdinal, quantity })) });
+      expect(await direct(returnRef, lines([1, 1], [2, 1], [1, 1]), 2500)).toMatch(/^payment_refund_/u);
+      expect(await paid()).toBe(0);
+      expect(await direct(returnRef, lines([2, 1], [1, 2]), 2500)).toBe("paid");
+      expect(await shown(returnRef)).toEqual(closed);
+      expect(await paid()).toBe(2500);
+    });
+  });
+
   it("refuses a refund that does not cover it, belongs to another order or is already used", async () => {
     await returnShop(rail, units(4, 50), async ({ received, pay, refunds, link, found, paid }) => {
       const larger = await received({ 1: 2 }), smaller = await received({ 1: 1 }), equal = await received({ 1: 1 });
@@ -1080,9 +1093,161 @@ it("keeps the stored payout of a return out of reach of the runtime role and of 
   });
 });
 
+it("shows for every reason to send no refund whether the return is already paid, before it names another way to pay", async () => {
+  await returnShop("simulator", units(6, 50, { quantity: 2, unit: 500 }), async ({ orderId, refunds, received, pay, found }) => {
+    for (let refund = 0; refund < 2; refund += 1) expect(await pay(refundLine, 1000)).toBe("paid");
+    const linked = await received({ 1: 1 });
+    expect(await refunds.linkReturn({ returnRef: linked, refundRef: (await found(linked))[0]! })).toMatchObject({ ok: true });
+    /** One refund could have paid the first return, none covers the second one, and the last one is still owed. */
+    const returns = [await received({ 1: 1 }), await received({ 1: 2 }), linked, await received({ 1: 1 }, undefined, false), await received({ 2: 1 })];
+    const card = stripePaymentCapabilities.providerKind, settled = 2000;
+    const taxed = (context = {}) => ({ quoteSnapshot: { quote: { taxIncluded: false, context } } });
+    const mixed = taxed({ paymentChannel: card, purchaseSelection: { lines: [{ mode: "one_time" }, { mode: "subscription" }] } });
+    const connected = (mode: string, state: string) => ({ channel_key: card, metadata: mode === "full" ? taxed() : mixed, tax: { mode, state } });
+    // The order row that causes each reason. The return decision itself comes from the database.
+    type Case = { row: Record<string, unknown>; /** The same order after the reason's own next step. */ then?: Record<string, unknown> };
+    const stays: Record<string, Case> = {
+      pending: { row: { refunds: [{ status: "pending", amountMinor: 1 }] } },
+      unknown: { row: { refunds: [{ status: "unknown", amountMinor: 1 }] } },
+      observed: { row: { observed: settled + 1 } },
+      tax_items_observed: { row: { observed: settled + 1, metadata: mixed } },
+      tax_provider_observed: { row: { observed: settled + 1, metadata: taxed() } },
+      review: { row: { balance: { status: "payment_review" } } },
+      tax_correction: { row: { correction_due: true } },
+      unpaid: { row: { intent_status: "open" } },
+      recorded: { row: { metadata: { source: "admin_manual_refund" } } },
+      group: { row: { group_open: true }, then: { group_open: false } },
+      tax_sale: { row: connected("lines", "sale_pending"), then: connected("lines", "ready") },
+    };
+    const yields: Record<string, Case> = {
+      provider: { row: { channel_key: "another-provider" } },
+      renewal: { row: { channel_key: card, renewal: true } },
+      renewal_simulator: { row: { renewal: true } },
+      tax_simulator: { row: { metadata: taxed() } },
+      tax_items: { row: { channel_key: card, metadata: mixed } },
+      tax_provider: { row: { channel_key: card, metadata: taxed() } },
+      tax_part: { row: connected("full", "ready") },
+    };
+    const refunded = { status: "refunded", total: settled };
+    /** Each of these comes from the return and not from its order. */
+    const own = ["return_open", "return_waiting", "return_items", "return_amount", "return_refund_found"];
+    expect([...Object.keys(stays), ...Object.keys(yields), ...own, "refunded"].sort()).toEqual([...operatorSchemas.refundBlocks].sort());
+
+    const shown = async (row: Record<string, unknown>, returnRef: string, decision?: unknown) => {
+      const pool = { query: async (sql: string, args: unknown[]) => {
+        const result = await f.runtime.query(sql, args), [first] = result.rows;
+        return first && "intent_status" in first ? { rows: [{ ...first, ...row }] } : decision && first && "decision" in first ? { rows: [{ decision }] } : result;
+      } } as unknown as Pool;
+      const preview = await composeOrderRefunds(pool, { provider: card, mode: "test", adapter: { capabilities: { ...stripePaymentCapabilities, refundCreate: "supported" } } },
+        { corrects: async () => true } as unknown as Parameters<typeof composeOrderRefunds>[2]).preview({ orderId, returnRef });
+      if (!preview.ok) throw new Error(preview.code);
+      const { blocked, found: choices } = operatorSchemas.refundPreviewResult.parse(preview.value);
+      return blocked === "return_refund_found" ? blocked + ":" + choices.length : blocked;
+    };
+    const all = (row: Record<string, unknown>) => Promise.all(returns.map(returnRef => shown(row, returnRef)));
+    const answers = ["return_refund_found:1", "return_refund_found:0", "refunded", "return_waiting"];
+    expect(await all({})).toEqual([...answers, null]);
+    for (const [reason, { row, then }] of Object.entries(stays)) {
+      expect.soft(await all(row), reason).toEqual(returns.map(() => reason));
+      if (then) expect.soft(await all(then), reason + " after its next step").toEqual([...answers, null]);
+    }
+    for (const [reason, { row }] of Object.entries(yields)) expect.soft(await all(row), reason).toEqual([...answers, reason]);
+    // Nothing is left to refund, so only a refund that covers the return can still be named.
+    expect.soft(await all(refunded), "refunded").toEqual(["return_refund_found:1", ...returns.slice(1).map(() => "refunded")]);
+    for (const row of [{}, yields.provider!.row]) {
+      expect.soft(await shown(row, randomUUID())).toBe("return_open");
+      expect.soft(await shown(row, returns[0]!, { state: "return_items" })).toBe("return_items");
+    }
+    expect.soft(await shown({}, await received({ 2: 1 }, 300))).toBe("return_amount");
+  });
+});
+
+it("lets the operator name a refund from the provider's dashboard while the store sends no live refunds", async () => {
+  await cardPurchase(async ({ orderId, clientId, held, ledger, sends, deliver }) => {
+    const live = composeOrderRefunds(f.runtime, { provider: stripePaymentCapabilities.providerKind, mode: "live",
+      adapter: { capabilities: { ...stripePaymentCapabilities, refundCreate: "supported" } } });
+    const returnRef = await approvedReturn(orderId, clientId, { 1: 1 }, 1000);
+    const shown = async () => {
+      const preview = await live.preview({ orderId, returnRef });
+      if (!preview.ok) throw new Error(preview.code);
+      return [preview.value.blocked, (await inspectReturn(f.runtime as Pool, returnRef, true))?.decision, preview.value.found.length];
+    };
+    expect(await shown()).toEqual(["provider", "review", 0]);
+    held.push({ kind: "found", status: "succeeded", providerRefundRef: "re_dashboard", money: money(1000) });
+    expect(await deliver()).toMatchObject({ status: 200 });
+    expect(await shown()).toEqual(["observed", "review", 0]);
+    const providerEventId = await val(f.owner, `SELECT e.provider_event_id AS value FROM public.payment_provider_attempt_evidence e
+      JOIN public.commerce_settlement_intents i ON i.id=e.settlement_intent_id WHERE i.order_id=$1 AND e.event_type='payment.refunded'`, [orderId]) as string;
+    expect(await ledger.recordExternal({ orderId, idempotencyKey: randomUUID(), target: refundLine, providerEventId })).toMatchObject({ status: "settled", amountMinor: 1000 });
+    // The refund is recorded. The panel must not ask for it again.
+    expect(await shown()).toEqual(["return_refund_found", "review", 1]);
+    await expect(enqueuePartialRefund(f.runtime, returnRef)).rejects.toThrow("starter_refund_unconfirmed");
+    const preview = await live.preview({ orderId, returnRef });
+    expect(await live.linkReturn({ returnRef, refundRef: preview.ok ? preview.value.found[0]!.refundId : "" })).toMatchObject({ ok: true, replayed: false });
+    expect(await shown()).toEqual(["refunded", "settled", 0]);
+    expect(await enqueuePartialRefund(f.runtime, returnRef)).toEqual(expect.any(String));
+    expect(sends).toHaveLength(0);
+  }, units(2, 50));
+});
+
+it("confirms a partial refund to the buyer without a receipt by the rule of the earlier release, and leaves that return open", async () => {
+  await returnShop("simulator", units(3, 50), async ({ orderId, received, pay, shown }) => {
+    const notice = (returnRequestId: string, refundCents = 1000) => confirmedRefund(f.runtime, orderId,
+      { returnRequestId, refundCents, currency: "XXX", refundEvidenceVersion: "provider-refund.v2" });
+    const returnRef = await received({ 1: 1 }, 1000, false), other = await received({ 1: 1 }, 900, false);
+    expect(await notice(returnRef)).toBe(false);
+    await expect(enqueuePartialRefund(f.runtime, returnRef)).rejects.toThrow("starter_refund_unconfirmed");
+    expect(await pay(refundLine, 1000)).toBe("paid");
+    const event = await enqueuePartialRefund(f.runtime, returnRef);
+    expect(await enqueuePartialRefund(f.runtime, returnRef)).toBe(event);
+    expect([await notice(returnRef), await notice(returnRef, 900), await notice(other, 900), await notice(other)]).toEqual([true, false, false, false]);
+    expect((await shown(returnRef) as unknown[])[0]).toBe("return_waiting");
+    // A second equal approval makes the refund ambiguous, with or without its goods.
+    const equal = await received({ 1: 1 }, 1000);
+    expect([await notice(returnRef), await notice(equal)]).toEqual([false, false]);
+  });
+});
+
+const upgradeStatements = () => readFileSync(new URL("../../db/platform/migrations/20261219231828_us_tax_order_refunds.sql", import.meta.url), "utf8")
+  .match(/^UPDATE public\.commerce_return_receipts h[\s\S]+?;\n/gmu)!;
+
+it.each(["settled", "pending"] as const)("answers the payout that 1.17.1 made for a returned whole order under the same key after the upgrade (%s)", async status => {
+  // The function of 1.17.1 writes the rows of this order. It sent refunds only to providers that report each one separately.
+  const earlier = /CREATE OR REPLACE FUNCTION public\.payment_order_refund\([\s\S]+?\n\$\$;/u.exec(
+    readFileSync(new URL("../../db/platform/migrations/20261207140027_checkout_payment_scope.sql", import.meta.url), "utf8"))![0];
+  const current = await val(f.owner, "SELECT pg_get_functiondef('public.payment_order_refund(uuid,text,text,text,jsonb,text,text,text[])'::regprocedure) AS value") as string;
+  await withRefundPurchase(true, async ({ orderId, refund }) => {
+    const { port, calls, evidence } = harness(f, orderId);
+    const clientId = await val(f.owner, "SELECT client_id AS value FROM public.commerce_orders WHERE id=$1", [orderId]) as string;
+    const returnRef = await approvedReturn(orderId, clientId, { 1: 1 });
+    const command = { orderId, idempotencyKey: "return:" + returnRef, target: refundRest };
+    const settle = async () => {
+      await refund(1, 1050);
+      expect(await port.reconcile(evidence(command, 1))).toMatchObject({ status: "settled", amountMinor: 1050 });
+    };
+    await f.owner.query(earlier);
+    try {
+      expect(await port.request(command)).toMatchObject({ status: "pending", amountMinor: 1050, replayed: false });
+      if (status === "settled") await settle();
+    } finally { await f.owner.query(current); }
+    const stored = () => val(f.owner, "SELECT to_jsonb(refund_id) AS value FROM public.commerce_return_receipts WHERE return_request_id=$1", [returnRef]);
+    expect(await stored()).toBeNull();
+    const decision = async () => (await inspectReturn(f.runtime as Pool, returnRef, true))?.decision;
+    for (let run = 0; run < 2; run += 1) for (const statement of upgradeStatements()) await f.owner.query(statement);
+    expect(await stored()).toEqual(expect.any(String));
+    expect(await port.request(command)).toMatchObject({ status, amountMinor: 1050, replayed: true });
+    if (status === "pending") {
+      expect(await decision()).not.toBe("settled");
+      await settle();
+    }
+    expect(await decision()).toBe("settled");
+    expect(await port.request(command)).toMatchObject({ status: "settled", replayed: true });
+    expect(calls).toHaveLength(1);
+  });
+});
+
 it("links at the upgrade only the pairs that the earlier release showed as settled", async () => {
-  const migration = readFileSync(new URL("../../db/platform/migrations/20261219231828_us_tax_order_refunds.sql", import.meta.url), "utf8");
-  const upgrade = /UPDATE public\.commerce_return_receipts h[\s\S]+?;\n/u.exec(migration)![0];
+  const upgrade = upgradeStatements().join("\n");
   const forget = () => f.owner.query("UPDATE public.commerce_return_receipts SET refund_id=NULL");
   await returnShop("simulator", units(5, 50), async ({ received, pay, shown, paid }) => {
     const partial = await received({ 1: 2 }, 2000), full = await received({ 1: 1 });

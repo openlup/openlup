@@ -530,7 +530,9 @@ disabling new purchases.
 
 ## Refund an order from the operator panel
 
-Apply `20261219231826_operator_order_refunds.sql` before updating the host.
+Apply `20261219231826_operator_order_refunds.sql` and
+`20261219231828_us_tax_order_refunds.sql` before updating the host. Every store
+needs both, also without U.S. sales tax.
 Open the order, or a received return in **Returns**, and choose **Refund**.
 Select everything that is left or single items. The store reads the exact
 amount from the original prices. One confirmation sends the refund.
@@ -556,9 +558,8 @@ it is settled.
 The panel sends no refund for a live payment or a renewal. It names the reason
 and the next steps before any confirmation.
 
-An order with sales tax added to the price also needs
-`20261219231828_us_tax_order_refunds.sql` and a tax adapter in test mode that
-supports the reversal and its recovery. Then the panel refunds:
+An order with sales tax added to the price also needs a tax adapter in test
+mode that supports the reversal and its recovery. Then the panel refunds:
 
 - an initial order that mixes a subscription with one-time items or groups, in
   full or by item. The adapter must support line reversals.
@@ -566,8 +567,10 @@ supports the reversal and its recovery. Then the panel refunds:
   reviewed procedure instead of an amount.
 
 The store refunds such an order only after its sale is recorded at the tax
-provider. Until then **Check the outcome** tries to record it. After the signed refund event
-the store reverses the tax of exactly that refund. If the reversal fails, the
+provider. Until then **Check the outcome** tries to record it. If the tax
+provider refuses the sale for good, refund the amount in the payment provider's
+dashboard. No tax was reported, so none has to be reversed. The order then stays
+under review. After the signed refund event the store reverses the tax of exactly that refund. If the reversal fails, the
 order shows that the tax correction is waiting, and no further refund can start.
 The repeated event, the renewal command and **Check the outcome** each repeat
 only the reversal. None of them sends money. A repeat first looks up the
@@ -594,13 +597,14 @@ nor another return of the same item is then paid. Open the return and decide:
 
 - If the refund paid for this return, choose it, confirm and select **Record
   this refund**. No money moves. The order note names the refund. When the
-  approved amount differs, the form and the note show both.
+  approved amount differs, the form and the note show both. This cannot be undone.
 - If it did not, open the order and refund the received units there. Then come
   back and choose the new refund.
 
 The refund that you choose must cover all units of the return. A return that was
-paid by two smaller refunds stays open. Compare both with the approved amount
-and send nothing more.
+paid by two smaller refunds stays open, and so does one that you paid with a
+different amount in the provider's dashboard. Compare those refunds with the
+approved amount, send only what is missing and add an order note.
 
 One refund can pay for several returns. Record it on each of them. The store
 then sends no return-specific refund notice, because the amount is not the one
@@ -608,9 +612,10 @@ approved for a single return. A return stays closed when its refund fails at
 the provider after the signed event. Look for that in the provider's dashboard.
 
 After the upgrade, refunds made by an earlier version need this step once. The
-migration records only a partial return that the earlier version already showed
-as settled: one settled refund with the same units and amount, and no other
-return like it. Look through the open returns under **Finance** before you send
+migration records two kinds by itself: the refund that **Request remaining order
+refund** sent for a returned whole order, and a partial return that the earlier
+version already showed as settled, with one settled refund of the same units and
+amount and no other return like it. Look through the open returns under **Finance** before you send
 a new refund.
 
 To go back, start the previous host again. The column stays and changes nothing

@@ -317,7 +317,9 @@ BEGIN
   decision := public.payment_return_refund(p_order,p_return);
   IF decision->>'state'<>'payable' THEN
     RAISE EXCEPTION 'payment_refund_return_%',regexp_replace(decision->>'state','^return_','') USING ERRCODE='22023';
-  ELSIF decision->'target' IS DISTINCT FROM p_target THEN
+  -- The caller can name the items in any order. An item named twice still differs.
+  ELSIF decision->'target' IS DISTINCT FROM jsonb_strip_nulls(p_target||jsonb_build_object('lines',
+    (SELECT jsonb_agg(l ORDER BY (l->>'sourceOrdinal')::int) FROM jsonb_array_elements(p_target->'lines') l))) THEN
     RAISE EXCEPTION 'payment_refund_return_items' USING ERRCODE='22023';
   ELSIF (decision->>'approvedMinor')::bigint<>p_amount THEN
     RAISE EXCEPTION 'payment_refund_return_amount' USING ERRCODE='22023';
@@ -795,7 +797,6 @@ $$;
 
 -- Link the pairs that the previous release already showed as settled: one received
 -- return with a partial approval and one settled refund of the same units and amount.
--- An operator confirms every other earlier refund.
 UPDATE public.commerce_return_receipts h SET refund_id=pair.refund_id FROM (
   SELECT r.id AS return_id,count(*) OVER (PARTITION BY r.order_id,r.refund_amount_minor,line.units) AS returns,
     (SELECT CASE WHEN count(*)=1 THEN (array_agg(f.id))[1] END FROM (
@@ -811,8 +812,17 @@ UPDATE public.commerce_return_receipts h SET refund_id=pair.refund_id FROM (
       sum((got.quantities->>i.id::text)::int) AS units
     FROM public.commerce_order_items i WHERE i.order_id=r.order_id GROUP BY 1 HAVING count(got.quantities->i.id::text)>0) x) line
   WHERE r.status='approved' AND r.refund_mode='partial'
-) pair WHERE h.return_request_id=pair.return_id AND pair.returns=1 AND pair.refund_id IS NOT NULL
+) pair WHERE h.return_request_id=pair.return_id AND h.refund_id IS NULL AND pair.returns=1 AND pair.refund_id IS NOT NULL
   AND public.payment_order_refund_balance((SELECT order_id FROM public.commerce_return_requests WHERE id=pair.return_id))->>'status'='confirmed';
+
+-- Link the payout that the previous release made for a returned whole order. Its
+-- key names the return, so a repeat keeps its receipt. An operator confirms every
+-- other earlier refund.
+UPDATE public.commerce_return_receipts h SET refund_id=paid.id
+FROM public.payment_order_refund_requests paid JOIN public.commerce_settlement_intents i ON i.id=paid.intent_id
+  JOIN public.commerce_return_requests r ON r.order_id=i.order_id AND r.status='approved' AND r.refund_mode='full'
+WHERE h.return_request_id=r.id AND h.refund_id IS NULL AND paid.status<>'refused'
+  AND paid.idempotency_key='return:'||r.id AND paid.target='{"kind":"remaining"}';
 
 REVOKE ALL ON FUNCTION public.payment_order_refund_tax(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.payment_order_refund_corrections(uuid) FROM PUBLIC;
