@@ -248,7 +248,7 @@ function* protectionRules(protection: StoreConfig['inventory']['renewalProtectio
 function* marketRules({ country, currency, timezone }: StoreConfig['market']): Generator<FieldRule> {
   yield [typeof country === 'string' && /^[A-Z]{2}$/.test(country), 'market.country', 'a country code of two letters A-Z, such as US'];
   yield [typeof currency === 'string' && /^[A-Z]{3}$/.test(currency), 'market.currency', 'a currency code of three letters A-Z, such as USD'];
-  yield [typeof timezone === 'string' && isValidMarketTimeZone(timezone), 'market.timezone', 'UTC or an IANA time zone name with a slash that Node.js knows, such as America/New_York. Each part must start with a capital letter, a part of four or more capital letters only is refused, and so is a letter case that Node.js corrects'];
+  yield [typeof timezone === 'string' && isValidMarketTimeZone(timezone), 'market.timezone', 'UTC or an IANA time zone name with a slash that Node.js knows, such as America/New_York. Each part must start with a capital letter, a part of four or more capital letters only is refused, and so is a name that differs only in letter case from the name that Node.js returns for it'];
 }
 
 function* demonstrationRules({ legal, brand, features }: StoreConfig): Generator<FieldRule> {

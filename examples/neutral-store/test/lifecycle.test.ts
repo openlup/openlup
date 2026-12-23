@@ -386,6 +386,15 @@ test('physical findings precede Docker, bootstrap, runtime connection and key pr
       const run = spawnSync(process.execPath, ['lifecycle.mjs', command], { cwd: app, env, encoding: 'utf8', timeout: 10_000 });
       assert.match(run.stderr, /^starter_configuration_invalid\nPath: legal\.demoOnly\nFix: /u);
     }
+    // A mount refusal inside the owned file keeps its field, and a physical product fact keeps the installer report.
+    for (const [body, expected] of [
+      ["import { loadStoreMount } from '../host/store-operations.ts';\n" + original + '\nawait loadStoreMount(async () => ({ storeOperations: [], providerBindings: 42 }) as any);\n', /^starter_store_mount_invalid\nPath: .+\nFix: /u],
+      ["import { assertConfig } from '../shared/config.ts';\n" + original + "\n(selectConfiguration() as any).offer.products[0].physical.primaryUnitIdentifier.issuer = ' demo'; assertConfig(selectConfiguration());\n", /^starter_installation_failed/u],
+    ] as const) {
+      writeFileSync(owner, body);
+      const run = spawnSync(process.execPath, ['lifecycle.mjs', 'install'], { cwd: app, env, encoding: 'utf8', timeout: 10_000 });
+      assert.match(run.stderr, expected);
+    }
     writeFileSync(owner, original + '\nselectConfiguration().legal.demoOnly = false;\n');
     const located = 'starter_configuration_invalid\nPath: legal.demoOnly\nFix: legal.demoOnly must be true. This starter runs only as a demonstration.';
     for (const [command, status] of [[['lifecycle.mjs', 'install'], 2], [['lifecycle.mjs', 'serve-demo'], 2],

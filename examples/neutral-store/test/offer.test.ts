@@ -476,6 +476,7 @@ test('a refused configuration names the rejected field and keeps its code', () =
     ['starter_configuration_invalid', 'offer.bundleSales', ['offer.bundleSales', 'yes']],
     ['starter_market_invalid', 'market.country', ['market.country', 'usa']],
     ['starter_market_invalid', 'market.timezone', ['market.timezone', 'Mars/Base']],
+    ['starter_market_invalid', 'market.timezone', ['market.timezone', 'America/New_york']],
     ['starter_theme_invalid', 'theme.accent', ['theme.accent', 'red']],
     ['starter_offer_invalid', 'offer.shippingMinor', ['offer.shippingMinor', 2147483648]],
     // The first broken rule names the field when two fields are broken.
@@ -530,7 +531,7 @@ test('a refused configuration names the rejected field and keeps its code', () =
     ['purchase.sandbox.recoveryUrlPath', '/', 'must be a / followed by one or more of the characters a-z, A-Z, 0-9, -, _ and /, such as /recovery.', '/recovery'],
     ['purchase.stock.staleAfter', 'soon', 'must be a date that Node.js can read, with or without a time, such as 2030-01-31T12:00:00.000Z.', purchase.stock.staleAfter],
     ['purchase.stock.staleAfter', purchase.stock.collectedAt, 'must be later than purchase.stock.collectedAt.', purchase.stock.staleAfter],
-    ['market.timezone', 'CET', 'must be UTC or an IANA time zone name with a slash that Node.js knows, such as America/New_York. Each part must start with a capital letter, a part of four or more capital letters only is refused, and so is a letter case that Node.js corrects.', 'UTC'],
+    ['market.timezone', 'CET', 'must be UTC or an IANA time zone name with a slash that Node.js knows, such as America/New_York. Each part must start with a capital letter, a part of four or more capital letters only is refused, and so is a name that differs only in letter case from the name that Node.js returns for it.', 'UTC'],
     ['market.locales', [], 'must be a list with at least one language, each named once.', ['en']],
     ['market.locales', Array(1), 'must have only the languages en and pl.', ['en']],
     ['market.defaultLocale', 'de', `must be one of the values in market.locales: ${configurations.supplements!.market.locales.join(' or ')}.`, 'en'],

@@ -664,7 +664,7 @@ if (command === 'refusals') {
       import('./installation/install.ts'), import('./owned/store.config.ts'),
     ]).catch(error => {
       const diagnostic = readStarterDiagnostic(error);
-      if (json ? diagnostic : diagnostic?.guidance?.fix) throw error;
+      if (json ? diagnostic : diagnostic?.guidance?.fix && !physicalFinding(error)) throw error;
       throw installationFailure(error);
     });
     const config = ownedConfiguration(owner, selected);
