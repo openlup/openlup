@@ -552,6 +552,14 @@ the size of a pass. The win-back plan is made by whichever store runs first, wit
 the consent known then. Support cases and messages to your staff can come from
 the running store.
 
+A store that was restored from a backup can hold its jobs. Then `./lifecycle up`
+says since when, every job answers `starter_jobs_held`, and `./lifecycle jobs`
+shows what waits. Read “Release held recurring jobs” in
+`node_modules/@openlup/core/docs/guide/how-to/operate/background-jobs.md` before
+you release them. An authenticated `/api/cron/<instanceKey>` call answers `503`
+with the same code. The upkeep jobs `promotion-claim-sweep` and
+`platform-watchdog` go on.
+
 Each job repeats by itself, so a slow job delays no other job. The time counts
 from start to start. A job that takes longer than its interval starts again when
 it ends, and missed starts are not made up.

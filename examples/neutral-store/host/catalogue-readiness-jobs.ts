@@ -80,7 +80,7 @@ export function startCatalogueReadinessJobs(connectionString: string, principal:
     });
     try {
       try {
-        const admission = config ? await admitStoreJobs(db, config, 'recurring') : { admitted: true as const };
+        const admission = config ? await admitStoreJobs(db, config, 'upkeep') : { admitted: true as const };
         if (!admission.admitted && !refused) diagnostic('SWEEP_OTHER_STORE', admission.observed, 'Unpaid orders of another store must stay as they are.', admission.fix);
         refused = !admission.admitted;
         const result = refused ? undefined : await runScheduledJob({ id: sweep, schedule, lease: { seconds },

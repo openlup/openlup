@@ -222,6 +222,7 @@ In the tables, “—” means the boundary has no dedicated refusal code.
 | Add a second starter demo to a database | `./lifecycle up` refuses before it changes the database. | `starter_other_store_installed` |
 | Run jobs in a database with active or paused subscriptions of two demos | No job runs for either demo until the subscriptions of one are cancelled. | `starter_other_store_active` |
 | Keep an unpaid order in a database with two demos | When its demo has no active or paused subscription, the checkout recovery or the host of the other demo can close the order. Use one database for each demo. | — |
+| Run recurring jobs in a restored store | They wait until you [release them](../how-to/operate/background-jobs.md#release-held-recurring-jobs). Your own processes and an older starter do not read the hold. | `starter_jobs_held` |
 | Run a live store | `mode: 'live'` is reserved. | `store_live_not_available` |
 | Mount a payment adapter in a store with `mode` | The host cannot see which key the adapter holds. Use the payment simulator. | `payment_test_key_required` |
 | Keep demonstration sessions across a restart | Sessions live in the current process, have a bounded lifetime and disappear on restart. Issuance stops when the session store is full. | `starter_session_capacity_exceeded` at capacity |

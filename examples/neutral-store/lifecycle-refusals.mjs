@@ -195,6 +195,21 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     fix: 'Run the job with the configuration that the message names. If both demos have such subscriptions, no job runs for either: cancel those of one demo, or start in a fresh directory. To keep both stores, run each one from its own directory with its own COMPOSE_PROJECT_NAME and OPENLUP_STARTER_PORT. Keep the other configuration in owned/store.config.ts.',
     recheck: 'Run the same job again.',
   },
+  starter_jobs_held: {
+    cause: 'The store was restored from a backup, and its database does not know what happened after that backup.',
+    fix: 'Read `./lifecycle jobs`, check its lists, then release with the command that it shows.',
+    recheck: 'Run `./lifecycle jobs` and check that nothing is held.',
+  },
+  starter_jobs_release_time: {
+    cause: 'The store was held again after you read the lists, or the time was not copied in full.',
+    fix: 'Read `./lifecycle jobs` again, then use the command that it shows.',
+    recheck: 'Run `./lifecycle jobs` and check that nothing is held.',
+  },
+  starter_jobs_release_differences: {
+    cause: 'A database that a restore put aside has a later date, a cancellation, a pause or a payment that this one lacks.',
+    fix: 'Correct each case that the command lists, then release again. Use `--accept-differences` only for cases that you have checked.',
+    recheck: 'Run `./lifecycle jobs` and check that nothing is held.',
+  },
   starter_activation_repair_refused: {
     cause: 'Activation requires a paid initial subscription in this store and evidence of the original sandbox payment or offline test card.',
     fix: 'Check the original order UUID, configuration and capture. Do not retry payment.',

@@ -1,14 +1,16 @@
 import type { OutboxDispatchRunResult, OutboxStore } from '@openlup/outbox';
 import type { Pool } from 'pg';
+import { z } from 'zod';
 import { configurations } from '../owned/store.config.ts';
 import type { StoreConfig } from '../shared/config.ts';
-import { otherStoreGuidance } from '../shared/refusals.ts';
+import { jobsHeldGuidance, otherStoreGuidance } from '../shared/refusals.ts';
 import { demonstrationMarker, storeMarker } from './demonstration-marker.ts';
 
 type Reader = { query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> };
 
-/** `operator_repair` is a repair that an operator starts for one order. Every other job is `recurring`. */
-export type StoreWork = 'recurring' | 'operator_repair';
+/** `operator_repair` is a repair that an operator starts for one order. `upkeep` keeps the shop ready and reaches no buyer.
+ * Every other job is `recurring`, and a hold stops only those. */
+export type StoreWork = 'recurring' | 'operator_repair' | 'upkeep';
 export type StoreJobAdmission = { admitted: true }
   | { admitted: false; code: string; observed: string; fix: string };
 
@@ -54,11 +56,34 @@ export const orderOwner = (order: string) => `coalesce(
   (SELECT ${subscriptionOwner('op.subscription_id')} FROM public.subscription_renewal_operations op WHERE op.id=${order}.renewal_operation_id),
   ${purchaseOwner(order)})`;
 
+/** What the restore writes. `paused` holds the time until which each job was paused before. */
+export interface JobsHold { backupAt: string; heldAt: string; reason: 'restored' | 'replaced'; paused: Record<string, string | null> }
+export const jobsHoldKey = 'starter_jobs_hold';
+/** They act on no buyer, so a hold leaves them out. */
+export const upkeepJobs = ['promotion-claim-sweep', 'platform-watchdog'];
+const holdRecord: z.ZodType<JobsHold> = z.object({ backupAt: z.iso.datetime(), heldAt: z.iso.datetime(), reason: z.enum(['restored', 'replaced']),
+  paused: z.record(z.string(), z.string().nullable()) });
+
+export async function readJobsHold(db: Reader): Promise<JobsHold | 'unreadable' | undefined> {
+  const { rows: [row] } = await db.query('SELECT value_text FROM public.commerce_settings WHERE key=$1', [jobsHoldKey]);
+  if (!row) return undefined;
+  try { return holdRecord.parse(JSON.parse(String(row.value_text))); } catch { return 'unreadable'; }
+}
+
 /**
  * Ask before a job acts on the store. Both demos can be in one database, and a job selects by its due time, not by its
- * store. Pass a refusal on as it is, and never decide by its code.
+ * store. After a restore, no recurring job runs until the operator has released them. Pass a refusal on as it is, and
+ * never decide by its code.
  */
-export async function admitStoreJobs(db: Reader, config: StoreConfig, _work: StoreWork): Promise<StoreJobAdmission> {
+export async function admitStoreJobs(db: Reader, config: StoreConfig, work: StoreWork): Promise<StoreJobAdmission> {
+  const owner = await admitOwner(db, config);
+  if (!owner.admitted || work !== 'recurring') return owner;
+  // An answer that does not come is no permission.
+  const hold = await readJobsHold(db).catch(() => 'unreadable' as const);
+  return hold ? { admitted: false, ...jobsHeldGuidance(hold) } : owner;
+}
+
+async function admitOwner(db: Reader, config: StoreConfig): Promise<StoreJobAdmission> {
   const others = otherStores(config);
   if (!await usedBy(db, others)) return { admitted: true };
   const { rows } = await db.query(`SELECT owner, count(*)::int AS open FROM (SELECT ${subscriptionOwner('s.id')} AS owner

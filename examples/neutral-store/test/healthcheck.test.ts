@@ -138,6 +138,7 @@ if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_ru
     const runs = `A background worker runs for the configuration ${config.id}.\n`;
     for (const [status, lines] of [
       ['{"worker":true}', runs],
+      ['{"worker":false,"hold":{"observed":"Recurring jobs are held since then.","fix":"See `./lifecycle jobs`."}}', 'Recurring jobs are held since then. See `./lifecycle jobs`.\n'],
       ['{"worker":false}', `No background worker is connected for the configuration ${config.id}. ${log}`],
       ...['', 'no json', '{}'].map(status => [status, `The background worker could not be checked. ${log}`]),
     ] as [string, string][]) for (const file of ['owned/store.config.ts', 'owned/renewal.config.ts']) {
