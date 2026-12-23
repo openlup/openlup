@@ -328,13 +328,18 @@ export async function groupPaymentReconciled(db: SubscriptionQueryExecutor, orde
 // once, so it counts from the start instead. It starts when it gets its renewal terms, which make it chargeable, and this
 // runs in the transaction that writes them. A date less than an hour ahead moves too: it could pass before the commit, and
 // a renewal would then see the terms with a date that has passed. A running subscription has older terms: a repeated
-// payment event must not skip its due renewal.
+// payment event must not skip its due renewal. A paused one counts too, because resuming it keeps a date that is ahead.
 const firstRenewalFromStart = `UPDATE public.subscriptions s
   SET next_cycle_at = clock_timestamp() + s.cadence_days * interval '1 day', updated_at = now()
-  WHERE s.status = 'active' AND s.next_cycle_at <= clock_timestamp() + interval '1 hour'
+  WHERE s.status IN ('active','paused') AND s.next_cycle_at <= clock_timestamp() + interval '1 hour'
     AND EXISTS (SELECT FROM public.subscription_renewal_terms t WHERE t.subscription_id = s.id AND t.created_at = now())
     AND s.id IN (SELECT subscription_id FROM public.subscription_activations WHERE order_id = $1
       UNION SELECT subscription_id FROM public.subscription_purchase_group_links($1,NULL))`;
+
+// A process can stop between the statement above and its commit. The database then ends the transaction after a minute, or
+// sooner if the installation says so, and the start is tried again.
+const endStalledStart = `SELECT set_config(name, least(nullif(setting::bigint,0),60000)::text, true)
+  FROM pg_settings WHERE name = 'idle_in_transaction_session_timeout'`;
 
 /** Each activation step commits alone, together with the renewal date that a start in it needs. */
 function activationExecutor(pool: Pool, orderId: string, before?: (db: SubscriptionQueryExecutor) => Promise<void>): SubscriptionQueryExecutor {
@@ -345,6 +350,7 @@ function activationExecutor(pool: Pool, orderId: string, before?: (db: Subscript
       // pool has none. Let PostgreSQL answer the probe on the pool itself.
       if (sql.startsWith('SAVEPOINT ')) return pool.query(sql, values);
       return runner.withTransaction(async db => {
+        await db.query(endStalledStart);
         await before?.(db);
         const result = await db.query(sql, values);
         await db.query(firstRenewalFromStart, [orderId]);

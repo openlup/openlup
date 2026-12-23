@@ -303,6 +303,43 @@ describe('a paid subscription that starts late', () => {
     } finally { await store.close(); }
   }, 60_000);
 
+  it('counts from the repair also when the buyer paused the subscription before it, and resuming keeps that date', async () => {
+    const store = await host();
+    try {
+      const { value } = await buy(store, 'subscription');
+      await interrupted(() => store.act('payment.simulate', { orderRef: value.orderRef, token: value.token, outcome: 'captured' }), 'subscription_renewal_terms');
+      const [created] = await dates(value.orderRef);
+      await owner.query("UPDATE public.subscriptions SET next_cycle_at=now()+interval '5 minutes' WHERE id=$1", [created!.id]);
+      const change = async (action: string, payload: object) => owner.query(
+        'SELECT public.subscription_apply_lifecycle_action(client_id,$1,id,$2,$3::jsonb,now()) FROM public.subscriptions WHERE id=$4',
+        [`fixture-${action}-${created!.id}`, action, JSON.stringify(payload), created!.id]);
+      await change('pause', { pausePreset: 'indefinite' });
+      const before = Date.now();
+      expect(await repairPaidActivation(runtime, config, value.orderRef)).toMatchObject({ renewalAttachment: 'complete' });
+      await change('resume', {});
+      const [started] = await dates(value.orderRef);
+      expect(started!.next_cycle_at.getTime()).toBeGreaterThanOrEqual(before + cadence * day);
+    } finally { await store.close(); }
+  }, 60_000);
+
+  it('lets the database end a start that stops before its commit, long before the hour is over', async () => {
+    const store = await host(), limits: string[] = [], pool = new Pool({ connectionString: runtimeUrl, max: 2 });
+    pool.on('connect', client => {
+      const query = client.query.bind(client) as (...args: unknown[]) => unknown;
+      Object.assign(client, { query: async (...args: unknown[]) => {
+        if (args[0] === 'COMMIT') limits.push(((await query("SELECT current_setting('idle_in_transaction_session_timeout') AS value")) as { rows: { value: string }[] }).rows[0]!.value);
+        return query(...args);
+      } });
+    });
+    try {
+      const { value } = await buy(store, 'subscription');
+      await interrupted(() => store.act('payment.simulate', { orderRef: value.orderRef, token: value.token, outcome: 'captured' }));
+      expect(await repairPaidActivation(pool, config, value.orderRef)).toMatchObject({ renewalAttachment: 'complete' });
+      expect(limits).toContain('1min');
+      expect((await pool.query("SELECT current_setting('idle_in_transaction_session_timeout') AS value")).rows).toEqual([{ value: '0' }]);
+    } finally { await pool.end(); await store.close(); }
+  }, 60_000);
+
   it('moves only the groups whose own date has passed, and never one that runs already', async () => {
     const grouped = structuredClone(config);
     Object.assign(grouped.offer, { purchaseSelectionVersion: 2, independentRenewals: true });
