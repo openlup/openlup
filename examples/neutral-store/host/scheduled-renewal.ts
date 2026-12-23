@@ -30,8 +30,10 @@ import { composeRenewalSandbox } from './renewal-sandbox.ts';
 import { createStoreEmailDelivery, type StoreEmailOptions } from './email-delivery.ts';
 import { createPaidMailHost } from './paid-mail.ts';
 import {
-  createStarterPersonalDataRegistry, loadOwnedEmailModule, loadOwnedPaymentRailModule, loadOwnedTaxQuoteAdapter, resolveOwnedPaymentComposition,
+  assertNoMountedPayment, createStarterPersonalDataRegistry, loadOwnedEmailModule, loadOwnedPaymentRailModule, loadOwnedTaxQuoteAdapter, resolveOwnedPaymentComposition,
 } from './native-composition.ts';
+import { assertStoreDatabase } from './demonstration-marker.ts';
+import { storeMailSigns } from '../shared/store-sign.ts';
 import { composePortablePaymentRail } from './portable-rail-composition.ts';
 import { referenceCardProvider, createUsRenewalDynamicTaxPort, createUsTaxLifecycleBridge, matchesMixedPaymentScope, mixedPaymentScope, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 import { postPendingSales } from './tax-transactions.ts';
@@ -81,11 +83,11 @@ const retryNextStep = {
   retry_row_failed: 'inspect_renewal_job_error',
 } satisfies Record<NativeRetryDiagnosticReason, string>;
 
-async function scheduledEmail(receipts: ReturnType<typeof createPostgresTransactionalDeliveryStore>, email?: StoreEmailOptions) {
+async function scheduledEmail(receipts: ReturnType<typeof createPostgresTransactionalDeliveryStore>, config: StoreConfig, email?: StoreEmailOptions) {
   const env = email?.env ?? {};
   const createTransport = email?.createTransport ?? (env.OPENLUP_EMAIL_MODE === 'test'
     ? (await loadOwnedEmailModule().catch(() => undefined))?.createOwnedTestEmailTransport : undefined);
-  return createStoreEmailDelivery({ env, receipts, ...(createTransport ? { createTransport } : {}) });
+  return createStoreEmailDelivery({ env, receipts, signs: storeMailSigns(config), ...(createTransport ? { createTransport } : {}) });
 }
 
 /** One invocation from the existing lifecycle command; construction starts no scheduler. */
@@ -99,6 +101,11 @@ export async function runScheduledRenewal(
   const receipts = createPostgresTransactionalDeliveryStore({ connectionString });
   let postTaxAfterFailure: (() => Promise<unknown>) | undefined;
   try {
+    await assertStoreDatabase(pool, config);
+    const { loadStoreMount } = await import('./store-operations.ts');
+    const loadSlot = async () => (await loadStoreMount()).providerBindings;
+    // An adapter that the caller passes replaces every adapter that this function would load.
+    if (!options.paymentAdapter) await assertNoMountedPayment(config, loadSlot);
     const role = (await pool.query(`SELECT session_user AS login,current_user AS role,rolsuper,rolbypassrls
       FROM pg_roles WHERE rolname=current_user`)).rows[0];
     if (role?.login !== 'starter_runtime' || role.role !== 'starter_runtime'
@@ -106,7 +113,7 @@ export async function runScheduledRenewal(
     const now = options.now ?? (() => new Date().toISOString());
     const publicOrigin = options.publicOrigin ?? config.publicOrigin;
     const composeTax = async () => {
-      const slot = (await (await import('./store-operations.ts')).loadStoreMount()).providerBindings;
+      const slot = await loadSlot();
       const ownedTaxAdapter = !options.dynamicTax && !options.taxLifecycle && config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive
         ? (slot?.taxAdapter as Awaited<ReturnType<typeof loadOwnedTaxQuoteAdapter>>)
           ?? await loadOwnedTaxQuoteAdapter()
@@ -119,7 +126,7 @@ export async function runScheduledRenewal(
     const postTax = async () => config.purchase.taxBasis === 'tax_exclusive'
       ? postPendingSales(pool, async () => (await (tax ??= composeTax())).effectiveTaxLifecycle) : undefined;
     postTaxAfterFailure = postTax;
-    const delivery = await scheduledEmail(receipts, options.email);
+    const delivery = await scheduledEmail(receipts, config, options.email);
     const dispatch = await createPaidMailHost({
       delivery,
       executor: pool,
@@ -444,6 +451,7 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
     catch (error) { await db.query('ROLLBACK'); throw error; }
   });
   try {
+    await assertStoreDatabase(pool, config);
     const role = (await pool.query(`SELECT session_user AS login,current_user AS role,rolsuper,rolbypassrls
       FROM pg_roles WHERE rolname=current_user`)).rows[0];
     if (role?.login !== 'starter_runtime' || role.role !== 'starter_runtime' || role.rolsuper !== false || role.rolbypassrls !== false) throw new Error('starter_runtime_connection_required');
@@ -460,7 +468,7 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
     const version: unknown = JSON.parse(readFileSync(metadata, 'utf8')).version;
     if (typeof version !== 'string') throw new Error('starter_care_artifact_required');
     const publicOrigin = config.publicOrigin ?? options.publicOrigin ?? 'http://127.0.0.1:4319';
-    const email = await scheduledEmail(receipts, options.email);
+    const email = await scheduledEmail(receipts, config, options.email);
     const local = createLifecycleNoticeHost({ config, publicOrigin, withTransaction, capture, receipts, email });
     const extra = createCareCapture({ config, publicOrigin, capture, receipts, email });
     const notices = createPostgresLifecycleMessages({ ...local, requireUpcomingCharge: true, bindOperator: extra.bindOperator,

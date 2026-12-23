@@ -30,6 +30,7 @@ const harborTax: StarterExclusiveTaxConfig = {
 const inputs = {
   harbor: {
     id: 'harbor',
+    mode: 'demo',
     inventory: { renewalProtection: { revision: 'starter-1', renewalProtectionDays: 14 } },
     checkoutRecoveryReminders: { revision: 'starter-1',
       abandonedCart: [{ stage: 'first', afterHours: 1 }, { stage: 'gentle', afterHours: 24 }, { stage: 'last', afterHours: 72 }],
@@ -142,7 +143,7 @@ const inputs = {
       { code: 'fulfillment_exception', label: { en: 'Fulfillment exception' } },
       { code: 'manual_support', label: { en: 'Manual support' } },
     ] },
-    legal: { revision: 'harbor-1', returnsDays: 14, demoOnly: true },
+    legal: { revision: 'harbor-1', returnsDays: 14 },
     features: { reviews: true, acquisition: true, research: true, partners: true, risk: false, normalizedIngest: true },
   },
 } satisfies Record<string, Omit<StoreConfig, 'subscriptionEditing' | 'offer'> & { offer: Omit<StoreConfig['offer'], 'cadenceDays' | 'defaultCadenceDays'> }>;
