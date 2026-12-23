@@ -419,7 +419,7 @@ for (const [label, value] of [
   ['line amounts', { ...equal, lines: [{ ...equal.lines[0]!, unitMinor: 101, lineMinor: 101 }], subtotalMinor: 101, discountMinor: 11 }],
   ['mode', { ...equal, mode: 'one_time' }],
   ['cadence', { ...equal, cadenceDays: 56 }],
-  ['tax basis', { ...equal, taxIncluded: false }],
+  ['tax basis', { ...equal, taxIncluded: false, taxMinor: 0 }],
   ['tax amount', { ...equal, taxMinor: 1 }],
   ['scope', { ...equal, checkoutScope: 'new-scope' }],
   ['second total', { ...equal, secondTotalMinor: 94 }],
@@ -764,4 +764,23 @@ test('main.ts wraps route rendering and startup failures in an actionable error 
   assert.match(boundary, /catch\s*\{[\s\S]*content = renderErrorFallback\(locale,\s*'starter_render_failed', routes\.home\[locale\]\);\s*\}\s*$/);
   assert.match(mainSource, /renderErrorFallback\(locale,\s*'starter_configuration_unavailable'/);
   assert.match(mainSource, /location\.reload\(\)/);
+});
+
+for (const [label, waiting] of Object.entries({
+  'one-time': { ...exclusiveOneTime, taxMinor: undefined, totalMinor: 90 },
+  'subscription with a schedule and no notice yet': { ...quote, taxIncluded: false, renewalSchedule: { nextTotalMinor: 95 } },
+})) test(`${label}: separate tax that waits for the address is an estimate until the tax is known`, async t => {
+  const { review, reply, views, states, requests } = headless(t);
+  const empty = review.refresh(input);
+  reply(0, JSON.parse(JSON.stringify(waiting)));
+  assert.equal(await empty, false);
+  assert.equal(views.at(-1)?.kind, 'estimate');
+  assert.equal(states.at(-1)?.quoteRendered, false);
+  // It is no reviewed total: an order is not prepared from it.
+  assert.equal(await review.prepare(input, waiting.mode as 'one_time' | 'subscription'), null);
+  assert.equal(requests.length, 1);
+  const addressed = review.refresh({ ...input, subdivisionCode: 'NY' });
+  reply(1, exclusiveOneTime);
+  assert.equal(await addressed, true);
+  assert.equal(views.at(-1)?.kind, 'ready');
 });

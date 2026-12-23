@@ -150,7 +150,8 @@ function Review({ review, displayQuote, products, locale, cadenceDays }: {
           ? (isPolish(locale) ? 'Kod nie działa w tym koszyku. Zmień go lub usuń.' : 'This code does not apply to your cart. Change or remove it.')
           : copy.unavailable}</p>; break;
     case 'estimate': shown = <>{review.quote && <Summary quote={review.quote} products={products} locale={locale} cadenceDays={cadenceDays} />}
-      <p>Checkout requires the installed store host.</p></>; break;
+      {/* The summary itself says that tax waits for the address. */}
+      {!(review.quote?.taxIncluded === false && review.quote.taxMinor === undefined) && <p>Checkout requires the installed store host.</p>}</>; break;
     case 'ready': shown = review.quote && <Summary quote={review.quote} products={products} locale={locale} cadenceDays={cadenceDays} />; break;
     case 'idle': break;
   }

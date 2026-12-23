@@ -1,6 +1,6 @@
 import { isOfferQuoteView } from './live-quote.ts';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/contracts';
-import { createCheckoutReview, type CheckoutReviewState } from '../shared/checkout-review.ts';
+import { createCheckoutReview, taxPendingAddress, type CheckoutReviewState } from '../shared/checkout-review.ts';
 import type { LocaleCopy } from '../shared/locales.ts';
 import { resolveProp65Warning } from '../shared/config.ts';
 import type { OfferQuote } from '../shared/offer.ts';
@@ -106,7 +106,8 @@ export function createReviewRenderer(context: PageContext, summary: HTMLElement,
           break;
         case 'estimate':
           setPreviewOnly(true);
-          summary.replaceChildren(context.fragments.checkoutSummary(context, view.quote), el('p', {}, installedHostRequired[context.locale]));
+          summary.replaceChildren(context.fragments.checkoutSummary(context, view.quote),
+            taxPendingNote(context, view.quote) ?? el('p', {}, installedHostRequired[context.locale]));
           break;
         case 'ready': {
           setPreviewOnly(false);
@@ -227,7 +228,7 @@ export function createQuoteAcceptance(
 
 /** A quote with separate tax and no tax amount waits for the buyer's address. */
 export function taxPendingNote(context: Pick<PageContext, 'locale'>, quote: OfferQuote): HTMLElement | null {
-  if (quote.taxIncluded !== false || quote.taxMinor !== undefined) return null;
+  if (!taxPendingAddress(quote)) return null;
   return el('p', { 'data-tax-pending-address': '' }, isPolish(context.locale)
     ? 'Szacowana suma bez podatku. Podatek obliczymy po podaniu adresu.'
     : 'Estimated total before tax. Tax is calculated after you enter your address.');
@@ -252,9 +253,7 @@ export function appendQuoteTax(context: PageContext, summaryNode: HTMLElement, q
 
 function decorateCheckoutSummary(context: PageContext, summaryNode: HTMLElement, quote: OfferQuote): HTMLElement[] {
   if (!summaryNode || typeof summaryNode.querySelector !== 'function') return [];
-  const pending = taxPendingNote(context, quote);
-  if (pending) summaryNode.append(pending);
-  else if (quote.taxIncluded === false || (quote.taxMinor ?? 0) > 0) appendQuoteTax(context, summaryNode, quote);
+  if (quote.taxIncluded === false || (quote.taxMinor ?? 0) > 0) appendQuoteTax(context, summaryNode, quote);
   const products = [...(context.catalogueProducts ?? []), ...(context.config?.offer?.products ?? [])];
   if (quote.purchaseSelection) {
     const plan = quote.purchaseSelection.subscription;
