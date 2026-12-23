@@ -12,12 +12,13 @@ import { cronSecret, holdRenewal, proveWorkerHandover, renewalMount } from './ne
 import { installAccountCart } from '../../examples/neutral-store/installation/account-cart.js';
 import { proveSavedCart } from './neutralStoreSavedCart.js';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { copyFile, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { env as processEnvironment } from 'node:process';
+import { pathToFileURL } from 'node:url';
 import { Client, Pool, escapeLiteral } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
@@ -485,6 +486,46 @@ describe('purchase continuation over the neutral starter', () => {
     expect(p.stored()).toEqual(record);
     expect(await orderStatus(String(created.orderRef))).toBe('pending_payment');
   }, 60_000);
+
+  it('counts checkouts per buyer behind a proxy only when the host names that proxy', async () => {
+    const runtime = new URL(container!.connectionString);
+    runtime.username = 'starter_runtime';
+    const urlFile = join(state!, 'proxy-database-url');
+    await writeFile(urlFile, runtime.href, { mode: 0o600 });
+    const keyFile = join(state!, 'proxy-quote-key.json');
+    await writeFile(keyFile, JSON.stringify({ current: randomBytes(32).toString('base64url') }), { mode: 0o600 });
+    const limit = `import {configurations} from ${JSON.stringify(pathToFileURL(resolve('examples/neutral-store/owned/store.config.ts')).href)};
+configurations[${JSON.stringify(config.id)}].purchase.attemptLimits.maxPerRequester=2;`;
+    const outcomes = async (options: string[], buyers: (string | undefined)[]) => {
+      const port = await reservePort();
+      const started = spawn(process.execPath, ['--experimental-strip-types', '--import', `data:text/javascript,${encodeURIComponent(limit)}`,
+        resolve('examples/neutral-store/host/server.ts'), '--configuration', config.id, '--port', String(port), '--database-url-file', urlFile,
+        '--quote-acceptance-key-file', keyFile, ...options],
+      { cwd: state, env: { PATH: processEnvironment.PATH }, stdio: ['ignore', 'pipe', 'pipe'] });
+      let log = '';
+      started.stderr!.on('data', chunk => { log += String(chunk); });
+      try {
+        const origin = await listening(started);
+        await owner!.query('DELETE FROM public.commerce_checkout_attempt_ledger');
+        const answers: unknown[] = [];
+        for (const forwarded of buyers) {
+          const { body } = await reviewed(address('proxy'));
+          const send = async (operation: string, input: Record<string, unknown>) => await (await fetch(`${origin}/api/actions/${operation}`, {
+            method: 'POST', body: JSON.stringify(input), headers: { Origin: origin, 'Content-Type': 'application/json', 'X-Starter-Request': '1',
+              'Idempotency-Key': randomUUID(), ...(forwarded === undefined ? {} : { 'X-Forwarded-For': forwarded }) } })).json() as ActionResult;
+          const quote = valueOf(await send('offer.validate', body));
+          const answer = await send('checkout.create', { ...body, quoteAcceptance: quote.quoteAcceptance, expectedTotal: quote.expectedTotal });
+          answers.push(answer.ok ? 'order' : answer.code);
+        }
+        return { answers, warnings: log.match(/OPENLUP_W_STARTER_FORWARDED_ADDRESS_MISSING/gu)?.length ?? 0 };
+      } finally { await stop(started); }
+    };
+    const [first, second, limited] = ['203.0.113.1', '203.0.113.2', 'starter_attempt_limited'];
+    expect(await outcomes([], [first, first, second])).toEqual({ answers: ['order', 'order', limited], warnings: 0 });
+    // A proxy that sends no address stops no purchase: such requests share the one limit that they have without the option.
+    expect(await outcomes(['--trusted-proxy', '127.0.0.1'], [first, first, first, `${second}, ${first}`, second, undefined, undefined, undefined]))
+      .toEqual({ answers: ['order', 'order', limited, limited, 'order', 'order', 'order', limited], warnings: 1 });
+  }, 120_000);
 
   it('hands a lost subscription checkout and due worker to a replacement on the same origin', async () => {
     const store = structuredClone(config);

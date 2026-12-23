@@ -2402,6 +2402,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/requester.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/return-inspection.ts",
       "class": "public-output"
     },
@@ -3519,6 +3523,10 @@
     },
     {
       "path": "examples/neutral-store/test/renewal.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/requester.test.ts",
       "class": "public-output"
     },
     {
