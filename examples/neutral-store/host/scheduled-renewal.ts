@@ -450,9 +450,13 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
     // A broken handoff roster must not stop scheduled buyer notices.
     const supportIssue = await reconcileSupportAssignments(pool, config.id, options.now?.())
       .then(() => null, () => 'support_assignment_unavailable');
+    const email = await scheduledEmail(receipts, options.email);
+    const emailState = { emailMode: email.mode, ...(email.issue ? { emailIssue: email.issue } : {}) };
+    // A run that does not start still names what is wrong with the mail settings.
+    const refused = (code: 'busy' | 'disabled') => ({ kind: 'refused' as const, code, ...(email.issue ? emailState : {}) });
     if (!config.renewal.subscriptionCare.enabled) {
       if (supportIssue) throw new Error(supportIssue);
-      return { kind: 'refused' as const, code: 'disabled' };
+      return refused('disabled');
     }
     if (!await renewalLedgerReady(pool)) throw new Error('starter_care_installation_required');
     const metadata = findPackageJSON('@openlup/platform/subscriptions', import.meta.url);
@@ -460,8 +464,6 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
     const version: unknown = JSON.parse(readFileSync(metadata, 'utf8')).version;
     if (typeof version !== 'string') throw new Error('starter_care_artifact_required');
     const publicOrigin = config.publicOrigin ?? options.publicOrigin ?? 'http://127.0.0.1:4319';
-    const email = await scheduledEmail(receipts, options.email);
-    const emailState = { emailMode: email.mode, ...(email.issue ? { emailIssue: email.issue } : {}) };
     const local = createLifecycleNoticeHost({ config, publicOrigin, withTransaction, capture, receipts, email });
     const extra = createCareCapture({ config, publicOrigin, capture, receipts, email });
     const notices = createPostgresLifecycleMessages({ ...local, requireUpcomingCharge: true, bindOperator: extra.bindOperator,
@@ -476,12 +478,12 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
     const winback = createPostgresSubscriptionWinback({ withSession, bind: extra.bindWinback, delivery: extra.delivery });
     const outcome = await withSession(async db => {
       const name = `subscription-care:${config.id}`;
-      if ((await db.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS acquired', [name])).rows[0]?.acquired !== true) return { kind: 'refused' as const, code: 'busy', ...emailState };
+      if ((await db.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS acquired', [name])).rows[0]?.acquired !== true) return refused('busy');
       try {
         const ledger = createPostgresPlatformJobRunLedger(db, { releaseCorrelation: () => ({ artifact: version }), defaultFailureReason: 'care_run_failed' });
         const invocation = { triggerKind: 'scheduler' as const, invocationSource: 'starter-lifecycle' };
         const claim = await ledger.claimJobRun(name, invocation, config.renewal.subscriptionCare.leaseSeconds);
-        if (!claim.acquired || !claim.runId) return { kind: 'refused' as const, code: 'busy', ...emailState };
+        if (!claim.acquired || !claim.runId) return refused('busy');
         try {
           const autoResume = await createPostgresSubscriptionAutoResume(pool).run(config.renewal.subscriptionCare.batchLimit, options.now?.());
           const deferred = email.mode === 'disabled' || email.mode === 'unavailable';

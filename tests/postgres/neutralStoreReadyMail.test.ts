@@ -107,6 +107,13 @@ it('a ready sender chosen by the owned setting sends one message each for a paid
         email: { env: { ...env, OPENLUP_EMAIL_API_KEY: '' } } })).toMatchObject({ kind: 'refused', code: 'busy',
         emailMode: 'unavailable', emailIssue: { code: 'missing_credential' } });
     } finally { holder.release(true); }
+    // The same holds when the owner has switched the schedule off. Sound settings keep the short answer.
+    const off = structuredClone(owned); off.renewal.subscriptionCare.enabled = false;
+    const { env } = profile(failed);
+    const refuse = (key: string) => runScheduledCare(storeUrl, off, { publicOrigin: 'http://localhost:4319', capture,
+      email: { env: { ...env, OPENLUP_EMAIL_API_KEY: key } } });
+    expect(await refuse('')).toMatchObject({ kind: 'refused', code: 'disabled', emailMode: 'unavailable', emailIssue: { code: 'missing_credential' } });
+    expect(await refuse(env.OPENLUP_EMAIL_API_KEY!)).toEqual({ kind: 'refused', code: 'disabled' });
     expect(requests).toHaveLength(4);
   } finally {
     ownedEmail.testEmailProvider = null;
