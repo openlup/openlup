@@ -3190,13 +3190,15 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
       expect((await renewal.read()).cases).toEqual(review);
       // Another population's pass that ends meanwhile says nothing about this one.
       await installer!.query("INSERT INTO public.platform_job_controls(job_name,active_driver) VALUES('subscription-renewal:other','scheduler')");
-      const other = (await installer!.query(`INSERT INTO public.platform_job_runs(job_name,driver,status,started_at,finished_at)
-        VALUES('subscription-renewal:other','scheduler','success',now()-interval '1 hour',now()) RETURNING id`)).rows[0].id;
+      await installer!.query(`INSERT INTO public.platform_job_runs(job_name,driver,status,started_at,finished_at)
+        VALUES('subscription-renewal:other','scheduler','success',now()-interval '1 hour',now())`);
       expect((await renewal.read()).cases).toEqual(review);
-      await installer!.query('DELETE FROM public.platform_job_runs WHERE id=$1', [other]);
-      await installer!.query("DELETE FROM public.platform_job_controls WHERE job_name='subscription-renewal:other'");
+      // A pass that died stays unfinished in the ledger for ever. It must not hide the case below.
+      await installer!.query(`UPDATE public.platform_job_runs SET status='running',finished_at=NULL WHERE job_name='subscription-renewal:other'`);
     });
     expect(await refused.renewal.read()).toMatchObject({ renewal: 'attempt_prepared', reference: refused.renewal.charge.remote, remote: refused.renewal.charge.remote, cases: ['net_review', 'renewal_unconfirmed'], charges: 1 });
+    await installer!.query("DELETE FROM public.platform_job_runs WHERE job_name='subscription-renewal:other'");
+    await installer!.query("DELETE FROM public.platform_job_controls WHERE job_name='subscription-renewal:other'");
     expect(await send(refused.renewal, 'evt_healthy_refused', { type: 'payment.failed' })).toBe(200);
     expect(await refused.renewal.read()).toEqual({ ...refusedState(refused.renewal.charge.remote), runs: 1 });
     // Both at the same moment.

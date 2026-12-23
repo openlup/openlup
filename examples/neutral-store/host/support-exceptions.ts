@@ -10,11 +10,13 @@ type Item = Page['items'][number];
 
 // The run that asked for this payment ended or took longer than its five minutes, and the renewal has no final result. A
 // saved reference is no result. The job ledger says when the pass that asked ended; one job runs the renewals and their
-// payment retries. While any pass from that time is unfinished, only the lease decides. A later run takes a new lease, so
-// the time of the attempt decides and not that lease alone.
+// payment retries. While a pass from that time still holds its job, only the lease decides. A pass that died holds nothing
+// once the next one starts. A later run takes a new lease, so the time of the attempt decides and not that lease alone.
 const unconfirmedRenewal = `op.state='attempt_prepared' AND (op.lease_expires_at<=now() OR op.attempt_prepared_at<op.claimed_at
-  OR (SELECT bool_and(run.finished_at IS NOT NULL) FROM public.platform_job_runs run WHERE run.job_name LIKE 'subscription-renewal:%'
-    AND run.started_at<=op.attempt_prepared_at AND coalesce(run.finished_at,'infinity')>=op.attempt_prepared_at))`;
+  OR (EXISTS (SELECT FROM public.platform_job_runs run WHERE run.job_name LIKE 'subscription-renewal:%'
+      AND run.started_at<=op.attempt_prepared_at AND run.finished_at>=op.attempt_prepared_at)
+    AND NOT EXISTS (SELECT FROM public.platform_job_controls job JOIN public.platform_job_runs run ON run.id=job.lease_token
+      WHERE job.job_name LIKE 'subscription-renewal:%' AND run.started_at<=op.attempt_prepared_at)))`;
 
 /** How many cases of the kind `renewal_unconfirmed` this database has. */
 export const countUnconfirmedRenewals = async (db: Pick<ClientBase, 'query'>): Promise<number> =>
