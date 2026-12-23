@@ -242,9 +242,7 @@ test('resolveProp65Warning and paid-mail host render sales tax and Prop 65 notic
   const firstProduct = config.offer.products[0]!;
   assert.match(resolveProp65Warning(firstProduct, locale) ?? '', /P65Warnings\.ca\.gov/);
   assert.equal(resolveProp65Warning({ attributes: { prop65Warning: 'Custom Prop 65 notice' } }, locale), 'Custom Prop 65 notice');
-  if (config.offer.products[1]) {
-    assert.equal(resolveProp65Warning(config.offer.products[1], locale), null);
-  }
+  assert.equal(resolveProp65Warning({ attributes: {} }, locale), null);
 
   const orderUuid = randomUUID();
   const clientId = randomUUID();

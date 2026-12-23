@@ -269,7 +269,7 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
         const message: PaidMailArtifactV1 = { schemaVersion: 1, kind: 'order_paid', messageKey: key,
           outboxEventId: send.outboxEventId, orderId: send.orderId, recipient: send.to,
           recipientReference: `client:${order.client_id}`, templateReference: `template:${OUTBOX_ORDER_PAID_TEMPLATE_SLUG}:${locale}`,
-          locale, subject, body: signedBody(config, bodyText) };
+          locale, subject, body: signedBody(config, bodyText, locale) };
         const write = () => artifacts.writeOnce(key, message);
         if (!input.delivery) await write();
         else {
@@ -416,7 +416,7 @@ export async function runCheckoutRecovery(input: { executor: import('pg').Pool; 
         : final ? selected.checkoutFinalSubject : selected.checkoutFirstSubject;
     const body = signedBody(config, [subject, `${labels.paid.order}: ${send.orderId}`,
       `${labels.amount}: ${formatCurrencyMinor(amount(order.total_amount_minor), { currency: order.currency_code, locale: language })}`,
-      ...(send.recoveryToken ? [kind === 'checkout_expired' ? selected.checkoutExpiredBody : selected.checkoutMailBody, url.href] : [])].join('\n'));
+      ...(send.recoveryToken ? [kind === 'checkout_expired' ? selected.checkoutExpiredBody : selected.checkoutMailBody, url.href] : [])].join('\n'), language);
     const message = { schemaVersion: 1, kind, messageKey, outboxEventId: send.outboxEventId,
       templateReference: `template:${kind}:${language}`, orderId: send.orderId, recipient: send.to, locale: language,
       subject, body, recoveryUrl: send.recoveryToken ? url.href : null };

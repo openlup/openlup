@@ -5,7 +5,7 @@ import { expect, test } from '@playwright/test';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import { z } from 'zod';
 import pg from 'pg';
-import { demonstrationMarker } from '../installation/install.ts';
+import { storeMarker } from '../host/demonstration-marker.ts';
 import { demoIdentifier } from '../owned/demo-seed.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import { requireCommerceStep } from './storefront-proof-kit.ts';
@@ -44,12 +44,12 @@ async function priceEvidence(baseURL: string, configuration: string, sku: string
   try {
     const config = selectConfiguration(configuration);
     if (reprice) {
-      // Only mutate the disposable demo inside this connection's uncommitted transaction.
+      // Only mutate the disposable store inside this connection's uncommitted transaction.
       await db.query('BEGIN');
       const result = await db.query(`UPDATE public.price_entries SET unit_price_minor=unit_price_minor+1
         WHERE id=$1 AND active AND mode='one_time'
         AND shobj_description((SELECT oid FROM pg_database WHERE datname=current_database()),'pg_database')=$2`,
-      [demoIdentifier(config, 'price', sku + ':one_time'), demonstrationMarker]);
+      [demoIdentifier(config, 'price', sku + ':one_time'), storeMarker(config)]);
       if (result.rowCount !== 1) throw new Error('proof_demo_price_required');
     }
     const { rows } = await db.query(

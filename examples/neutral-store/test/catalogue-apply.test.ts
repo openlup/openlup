@@ -376,7 +376,7 @@ if (!env[workerFlag]) {
       [{ closeAt: 'email' }, 'starter_catalogue_sign_in_incomplete', /complete operator sign-in/u, ordered.slice(0, 2)],
       [{ closeAt: 'token' }, 'starter_catalogue_sign_in_incomplete', /complete operator sign-in/u, ordered.slice(0, 4)],
       [{ declineAt: 1 }, 'OPENLUP_E_CATALOGUE_CONFIRMATION_INVALID', /type approve only if you intend it/u, ordered.slice(0, 11)],
-      [{ wrongTarget: true }, 'starter_seed_demonstration_database_required', /Select the intended marked demo/u, ['marker']],
+      [{ wrongTarget: true }, 'starter_seed_demonstration_database_required', /Use the database that belongs to this configuration/u, ['marker']],
     ];
     for (const [options, code, remedy, steps] of cases) await context.test(code, () => {
       const refused = invoke(options);

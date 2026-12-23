@@ -6,7 +6,7 @@ The `skeleton` layout mode itself is delivered by starter 1.13.0 or later.
 
 The thin storefront skeleton separates merchant-owned code from OpenLup-managed runtime files:
 
-- **8 consolidated files directly under `owned/`**: `store.config.ts`, `catalogue.ts`, `copy.ts`, `policies.ts`, `payment-rail.ts`, `adapters.ts`, `host-mount.ts`, and `storefront-proof.json`.
+- **9 consolidated files directly under `owned/`**: `store.config.ts`, `catalogue.ts`, `copy.ts`, `brief.ts`, `policies.ts`, `payment-rail.ts`, `adapters.ts`, `host-mount.ts`, and `storefront-proof.json`.
 - **Pre-scaffolded browser and SSR client** under `owned/client/` (React + Vite + SSR entry).
 - **Merchant-owned `package.json`** so you can add third-party UI libraries without upgrade conflicts while OpenLup reconciles `@openlup/*` version pins during `./lifecycle upgrade`.
 - **Managed runtime under `_managed/`** with compatibility shims and root wrappers (`lifecycle`, `lifecycle.mjs`, `ownership.json`, `Dockerfile`, `compose.yaml`).
@@ -86,7 +86,7 @@ node _managed/client-unit.mjs build:fixture
    the declarations in the other modules listed below. For example, a local
    `Math` in the store configuration would change what `Math.max` calls in
    subscription editing. Rename the local binding and its uses when porting.
-3. Port your customizations from the previous `owned/*` files into the 8 consolidated `owned/*` files:
+3. Port your customizations from the previous `owned/*` files into the 9 consolidated `owned/*` files:
    - `owned/store.config.ts`: store, renewal, quote, acquisition addresses, and subscription editing configuration.
    - `owned/catalogue.ts`: catalogue definitions and conformance rules.
    - `owned/copy.ts`: market locales and localized storefront/editor/quote/renewal copy.

@@ -5,7 +5,7 @@ import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import { createSubscriptionServices, NATIVE_SUBSCRIPTION_CAPABILITIES } from '@openlup/platform/subscriptions';
 import { offerCapabilities } from '../host/offer-capabilities.ts';
 import { fixtureQuote } from '../host/fixture-quote.ts';
-import { configurations } from '../owned/store.config.ts';
+import { configurations } from './fixtures/demo-mode.ts';
 import { demoConfigurations, selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { assertConfig, parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import { readStarterDiagnostic } from '../shared/refusals.ts';
