@@ -240,6 +240,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   },
   starter_client_static_root_conflict: fixtureStartup('Remove --static-root when using host.client.'),
   starter_dev_origin_invalid: fixtureStartup('Use a canonical HTTP localhost, 127.0.0.1 or [::1] origin on a separate port, with a loopback listener.'),
+  starter_trusted_proxy_invalid: fixtureStartup('Pass --trusted-proxy with the one IP address from which the proxy connects, together with a database.'),
   starter_dev_platform_unsupported: fixtureStartup('Run the development command on macOS or Linux.'),
   starter_host_policy_invalid: fixtureStartup('Use canonical HTTPS or loopback HTTP origins in font-src, img-src, style-src, connect-src or media-src in owned/host-policy.json.'),
   starter_proof_database_configuration_count: {
@@ -379,7 +380,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_principal_not_admitted: { fix: 'Use a customer or operator session where the action requires one.', recheck: 'Repeat the admitted action.' },
   starter_requester_unavailable: {
     cause: 'The starter host could not derive a requester identity for the action.',
-    fix: 'Connect through the configured starter host and check that its requester key resolver can identify the request.',
+    fix: 'Connect through the configured starter host and check that its requester key resolver can identify the request. Behind --trusted-proxy, the proxy must replace X-Forwarded-For with the one address of its client.',
     recheck: 'Repeat the action after restoring requester identification.',
   },
   starter_store_fixture_answer_missing: fixtureStartup('Add an answer for this operation and fixture state in owned/host-mount.ts.'),
