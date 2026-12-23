@@ -292,7 +292,7 @@ export function webhookFailureReason(error: unknown, raised?: { readonly message
   try {
     // The innermost named error wins. Each error is read once, so a chain that refers to itself ends there.
     const seen = new Set<unknown>();
-    for (let current = error; current != null && seen.size < 8 && !seen.has(current); current = read(current, "cause")) {
+    for (let current = error; current != null && current !== SKIPPED && seen.size < 8 && !seen.has(current); current = read(current, "cause")) {
       seen.add(current);
       const own = ownReason(current, current === error && raised ? raised.message : read(current, "message"));
       if (own !== "unclassified") reason = own;

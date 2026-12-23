@@ -137,16 +137,22 @@ export function createVerifiedPaymentIngress({
   operationalEvents?: OperationalEventRecorder;
 }): PaymentIngressPort {
   function recordReviewDiagnostic(event: Parameters<OperationalEventRecorder>[0]): void {
-    settleDiagnostic(() => operationalEvents(event));
+    try {
+      void Promise.resolve(operationalEvents(event)).catch(() => {});
+    } catch {
+      // Preserve the payment response when diagnostics fail.
+    }
   }
 
   /** The only trace of a generic 503. Without a host recorder it goes to the server error log. */
   function recordFailure(details: { eventType: string | null; stage: string; reason: string }): void {
     const name = "provider_payment_webhook_failed";
-    if (operationalEvents !== silent) return recordReviewDiagnostic({ name, domain: "payment", surface: "webhook", details });
-    // Every value is a fixed word, so the line needs no serializer that a host could have extended.
-    const line = Object.entries(details).map(([key, value]) => `"${key}":${value === null ? "null" : `"${value}"`}`).join(",");
-    settleDiagnostic(() => console.error(name, `{${line}}`));
+    settleDiagnostic(() => {
+      if (operationalEvents !== silent) return operationalEvents({ name, domain: "payment", surface: "webhook", details });
+      // Every value is a fixed word, so the line needs no serializer that a host could have extended.
+      const line = Object.entries(details).map(([key, value]) => `"${key}":${value === null ? "null" : `"${value}"`}`).join(",");
+      return console.error(name, `{${line}}`);
+    });
   }
 
   return { async receive(input) {

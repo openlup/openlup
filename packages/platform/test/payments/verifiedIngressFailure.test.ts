@@ -318,6 +318,40 @@ describe("a verified webhook that ends in the generic 503", () => {
     } finally { spy.mockRestore(); }
   });
 
+  it("keeps the 503 when the default log line cannot be built", async () => {
+    const write = vi.spyOn(console, "error").mockImplementation(() => {}), entries = Object.entries;
+    const f = fixture({ operationalEvents: undefined, control: { applyPaymentResult: failWith(new Error("tax_transaction_not_found")) } });
+    const broken = vi.spyOn(Object, "entries").mockImplementation((value: object) => {
+      if ("stage" in value) throw new Error("host wrapper");
+      return entries(value);
+    });
+    try { expect(await f.receive()).toEqual(FAILED); }
+    finally { broken.mockRestore(); write.mockRestore(); }
+  });
+
+  it("ends the chain at a cause that was not read", async () => {
+    const error = Object.defineProperty(new Error("tax_transaction_not_found"), "cause", { get: () => { throw new Error("must not run"); } });
+    Object.defineProperty(Symbol.prototype, "code", { value: "55P03", configurable: true });
+    try {
+      const f = fixture({ control: { applyPaymentResult: failWith(error) } });
+      expect(await f.receive()).toEqual(FAILED);
+      expect(f.recorded.mock.calls[0]![0].details.reason).toBe("tax_transaction_not_found");
+    } finally { Reflect.deleteProperty(Symbol.prototype, "code"); }
+  });
+
+  it("calls the recorder of an existing diagnostic exactly as before", async () => {
+    const calls: string[] = [];
+    const answer = Promise.resolve();
+    Object.defineProperty(answer, "then", { value(...args: Parameters<Promise<void>["then"]>) {
+      calls.push("then"); return Promise.prototype.then.apply(this, args);
+    } });
+    const f = fixture({ evidence: { ...money, historicalCaptureFingerprint: "c".repeat(64) },
+      control: { findCompletedHistoricalCapture: async () => LOCAL_EVENT },
+      operationalEvents: (() => { calls.push("recorder"); return answer; }) as unknown as Recorder });
+    expect(await f.receive()).toMatchObject({ status: 200 });
+    expect(calls).toEqual(["recorder", "then"]);
+  });
+
   it("leaves no rejection behind when a recorder's promise hides its own catch", async () => {
     const rejected: unknown[] = [], onRejection = (error: unknown) => { rejected.push(error); };
     process.on("unhandledRejection", onRejection);
