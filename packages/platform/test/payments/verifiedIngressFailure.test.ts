@@ -318,14 +318,10 @@ describe("a verified webhook that ends in the generic 503", () => {
     let loops = 0;
     const loop = Object.defineProperty(new Error(), "message", { get: () => loops++ ? "tax_transaction_not_found" : undefined });
     loop.cause = loop;
-    // An error from another realm is no `instanceof Error`, so routing reads it as text.
-    let foreignReads = 0;
-    const foreign = Object.defineProperty(runInNewContext("new Error()") as object, "message",
-      { get: () => foreignReads++ ? "tax_transaction_not_found" : undefined });
-    const foreignListed = runInNewContext("new Error('tax_transaction_not_found')") as unknown;
+    const foreign = runInNewContext("new TypeError('tax_transaction_not_found')") as unknown;
     const callable = Object.setPrototypeOf(() => {}, new Error("context", { cause: Object.assign(new Error("x"), { code: "55P03" }) })) as unknown;
     for (const [error, reason] of [[once, "tax_transaction_not_found"], [late, "unclassified"], [loop, "unclassified"],
-      [foreign, "unclassified"], [foreignListed, "tax_transaction_not_found"],
+      [foreign, "tax_transaction_not_found"], [new Error("Error: tax_transaction_not_found"), "unclassified"],
       [callable, "database_contention"]] as const) {
       const f = applyFails(error);
       expect(await f.receive()).toEqual(FAILED);
