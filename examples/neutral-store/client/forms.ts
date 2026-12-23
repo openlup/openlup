@@ -27,6 +27,8 @@ export interface FieldSpec {
   pattern?: string;
   options?: Array<{ value: string; text: string }>;
   autocomplete?: string;
+  /** Runs on each edit, for a reference that other details on the page belong to. */
+  onEdit?: (value: string) => void;
   /** A `storefrontAnchor.field` value, rendered as `data-openlup-field` on the control. */
   anchor?: FieldAnchor;
 }
@@ -100,6 +102,7 @@ export function field(context: PageContext, spec: FieldSpec): {
     control = el('input', { ...attrs, type: spec.type ?? 'text', value: spec.value ?? '',
       pattern: spec.pattern, min: spec.min, max: spec.max, step: spec.type === 'number' ? 1 : undefined });
   }
+  if (spec.onEdit) control.addEventListener('input', () => spec.onEdit!(control.value.trim()));
   if (spec.anchor) control.setAttribute(storefrontAnchor.attribute.field, spec.anchor);
   const wrapper = el('div', { class: spec.type === 'checkbox' ? 'field checkbox-field' : 'field' });
   const label = el('label', { for: id }, typeof spec.label === 'string' ? context.t(spec.label) : spec.label.label);

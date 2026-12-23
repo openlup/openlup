@@ -4,7 +4,7 @@ import type { PageContext } from '../context.ts';
 import { validateCheckoutCart } from '../../shared/offer.ts';
 import { isPolish, routes } from '../../shared/routes.ts';
 import { append, el, link, button } from '../dom.ts';
-import { showsDiagnostics, statusText } from '../buyer-view.ts';
+import { statusText } from '../buyer-view.ts';
 import { field, issuesView, nativeActions, refusal, successView, type FieldSpec } from '../forms.ts';
 import { offerIssues, selectionForPage } from './storefront.ts';
 import { continuationMessage, type CheckoutContinuationText } from '../purchase.ts';
@@ -158,8 +158,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
     const order = view.order;
     if (order?.orderRef !== undefined) {
       shown.push(el('p', { 'data-order-ref': '' }, order.orderRef));
-      const status = showsDiagnostics(context) ? order.status : statusText(context, 'order', order.status);
-      if (status !== undefined) shown.push(el('p', {}, status));
+      if (order.status !== undefined) shown.push(el('p', {}, statusText(context, 'order', order.status)));
       const total = order.total;
       if (total) {
         const taxRow = cardTaxRow(context, order.tax);

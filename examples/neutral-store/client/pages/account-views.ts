@@ -27,12 +27,13 @@ export function invoicesPage(context: PageContext): HTMLElement {
   if (orderRef !== null) return el('div', {}, el('h1', {}, context.t('orders')), back, orderTasks(context, orderRef));
   const corrections = el('section', { 'data-invoice-corrections': '' });
   const buyer = el('section', { 'data-invoice-buyer': '' });
+  // The buyer and the documents belong to one reference. Another one or a new lookup takes them off the page.
+  const clear = () => { corrections.replaceChildren(); buyer.replaceChildren(); };
   return el('div', {}, el('h1', {}, context.t('orders')),
     showsDiagnostics(context) ? readPanel(context, 'orders', 'account.orders') : orderPortal(context),
     el('p', {}, context.t('sandboxInvoice')),
     lockGroup(actionForm(context, { operation: 'account.invoice', title: 'invoiceHistory', submit: 'read',
-      fields: [{ name: 'orderRef', label: 'orderRef' }], async onSuccess(value) {
-        corrections.replaceChildren(); buyer.replaceChildren();
+      fields: [{ name: 'orderRef', label: 'orderRef', onEdit: clear }], input: () => { clear(); return {}; }, async onSuccess(value) {
         if (!isOperationValue('account.invoice', value) || value.kind !== 'found') return;
         if (value.buyerSnapshot) append(buyer, el('h2', {}, context.t('invoiceBuyer')), recordView(context, value.buyerSnapshot));
         await showInvoiceActions(context, corrections, value.documents, value.orderId);
@@ -172,7 +173,7 @@ type InvoiceHistory = Extract<OperationValue<'account.invoice'>, { kind: 'found'
 async function showInvoiceActions(context: PageContext, section: HTMLElement, documents: InvoiceHistory['documents'], orderRef: string) {
   if (!documents.length) { append(section, el('p', {}, isPolish(context.locale) ? 'Brak dokumentów.' : 'No documents available.')); return; }
   const panels = documents.map(({ documentRef, invoiceRef, downloadAvailable, isCurrent, status }) => {
-    const panel = el('div', {}, el('h3', {}, invoiceRef, ' · ', showsDiagnostics(context) ? status : statusText(context, 'invoice', status)));
+    const panel = el('div', {}, el('h3', {}, invoiceRef, ' · ', statusText(context, 'invoice', status)));
     if (downloadAvailable) append(panel, actionForm(context, { submit: 'download', success: 'downloaded',
       send: () => actWithNewKey('account.invoice', { orderRef, documentRef }), onSuccess: downloadInvoice,
       display: value => isRecord(value) ? value.fileName : null }));

@@ -155,9 +155,9 @@ export const buyerStatuses = {
   },
 };
 
-/** A status in the buyer's language. A status this starter does not know says so instead of leaving a gap. */
+/** A status in the buyer's language, or as it is in diagnostics. A status this starter does not know says so instead of leaving a gap. */
 export function statusText(context: PageContext, kind: keyof typeof buyerStatuses, status: unknown): string | undefined {
-  if (typeof status !== 'string') return undefined;
+  if (typeof status !== 'string' || showsDiagnostics(context)) return status as string | undefined;
   const known: Readonly<Record<string, Localized>> = buyerStatuses[kind];
   return (Object.hasOwn(known, status) ? known[status]! : buyerCopy.statusUnknown)[context.locale];
 }
@@ -168,7 +168,7 @@ export function dateText(context: PageContext, value: string, time = false): str
     : localTime(value, context.locale, { timeZone: context.config.market.timezone, dateStyle: 'long', timeStyle: time ? 'short' : undefined });
 }
 
-const line = (value: Record<string, unknown>) => [value.name, value.id, value.line1, value.line2,
+export const addressLine = (value: Record<string, unknown>) => [value.name, value.id, value.line1, value.line2,
   [value.postalCode, value.city].filter(Boolean).join(' '), value.country].filter(Boolean).join(', ');
 
 function fieldText(context: PageContext, key: string, value: unknown): string | undefined {
@@ -176,7 +176,7 @@ function fieldText(context: PageContext, key: string, value: unknown): string | 
   if (key.startsWith('has')) return value === undefined ? undefined
     : (value === true ? { en: 'Saved', pl: 'Zapisano' } : { en: 'Not saved', pl: 'Nie zapisano' })[context.locale];
   // An address, or a pickup point with its reference and, when the store has one, its address.
-  if (isRecord(value)) return line({ ...value, ...(isRecord(value.address) ? value.address : {}) });
+  if (isRecord(value)) return addressLine({ ...value, ...(isRecord(value.address) ? value.address : {}) });
   if (typeof value === 'number') return String(value);
   if (typeof value !== 'string' || !value) return undefined;
   if (key.endsWith('At')) return dateText(context, value);

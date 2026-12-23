@@ -10,7 +10,7 @@ import type { ActionInput, SubscriptionCancelFeedbackInput } from '../../shared/
 import type { SubscriptionSaveOfferPresentation } from '@openlup/platform/subscriptions/contracts';
 import { isPolish, routes } from '../../shared/routes.ts';
 import { el, link, append, button, renderValue } from '../dom.ts';
-import { buyerCopy, dateText, showsDiagnostics, statusText } from '../buyer-view.ts';
+import { addressLine, buyerCopy, dateText, showsDiagnostics, statusText } from '../buyer-view.ts';
 import { actionForm, field, lockGroup, nativeActions, oneAtATime, readPanel, refusal, type FieldSpec, type FormSend } from '../forms.ts';
 import { subscriptionEditorEntries } from '../editors/entries.ts';
 import { date } from '../editors/view.ts';
@@ -170,7 +170,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
   function patchCard(card: ReturnType<typeof makeCard>) {
     const { row, evidence, actions } = card, focused = card.card.contains(document.activeElement);
     evidence.hidden = actions.hidden = !card.present;
-    evidence.replaceChildren(el('p', { 'data-care-state': row.status }, `${context.t('careStatus')}: ${raw ? row.status : statusText(context, 'subscription', row.status)}`));
+    evidence.replaceChildren(el('p', { 'data-care-state': row.status }, `${context.t('careStatus')}: ${statusText(context, 'subscription', row.status)}`));
     const cycle = card.present && row.status === 'active' ? row.nextCycleAt : null;
     dropHelp(card, cycle);
     if (cycle) {
@@ -426,16 +426,15 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
 function savedSelection(context: PageContext, subscription: PortalSubscription & { shippingSavedAddressId?: string }, send: FormSend): HTMLElement {
   const { subscriptionId: subscriptionRef, shippingSavedAddressId: initial } = subscription;
   const output = el('div', { 'aria-live': 'polite' });
-  const pointer = el('p', { 'data-saved-address-pointer': initial ?? '' }, initial
-    ? showsDiagnostics(context) ? initial : buyerCopy.savedAddress[context.locale] : context.t('savedAddressNone'));
+  const raw = showsDiagnostics(context), used = initial ? raw ? initial : buyerCopy.savedAddress[context.locale] : context.t('savedAddressNone');
+  const pointer = el('p', { 'data-saved-address-pointer': initial ?? '' }, used);
   const section = el('section', { 'data-saved-selection': subscriptionRef }, el('h4', {}, context.t('savedAddressSelect')), pointer);
   const load = button(context.t('savedAddressLoad'), () => oneAtATime(load, async () => {
     const result = await savedShippingAddresses();
     output.replaceChildren();
     if (!result.ok) { append(output, refusal(context, result.code)); return; }
-    const rows = result.addresses, name = (row: typeof rows[number]) => `${row.label || row.line1} · ${row.city}`;
-    const current = rows.find(row => row.addressId === initial);
-    if (current && !showsDiagnostics(context)) pointer.textContent = `${buyerCopy.savedAddress[context.locale]} ${name(current)}`;
+    const rows = result.addresses, name = (row: typeof rows[number]) => [row.label, row.recipientName, row.companyName, addressLine(row)].filter(Boolean).join(', ');
+    pointer.textContent = [used, ...raw ? [] : rows.filter(row => row.addressId === initial).map(name)].join(' ');
     if (!rows.length) { append(output, el('p', {}, context.t('savedAddressNone'))); return; }
     append(output, actionForm(context, { send, submit: 'savedAddressSelect',
       transform: values => ({ ...values, ...careTarget(subscription),

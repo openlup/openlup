@@ -5,6 +5,7 @@ import { copy } from '../owned/copy.ts';
 import { fragments } from '../owned/fragments.ts';
 import { assertConfig } from '../shared/config.ts';
 import { localTime, type Locale } from '../shared/locales.ts';
+import { purchaseLabel } from '../shared/offer.ts';
 import { managedOperations } from '../shared/operation-types.ts';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -287,6 +288,7 @@ for (const locale of store.market.locales) {
     assert.ok(plain('support').includes(on('2030-01-04')) && plain('support').includes(addressId), 'a request keeps its reference');
     assert.match(plain('account'), pl ? /Wstrzymana do 1 lutego 2030/u : /Paused until (?:February 1, 2030|1 February 2030)/u);
     assert.ok(plain('preferences').includes('Example Street 1') && plain('preferences').includes('Exampletown'));
+    assert.ok(within(nodes.preferences!, 'data-billing-profile').textContent.includes('buyer@example.test'), 'a billing profile shows its details');
     assert.ok(plain('preferences').includes(copy[locale].preferenceCard), 'the saved method has its label');
     assert.ok(plain('preferences').includes(pl ? 'Nic jeszcze nie zapisano.' : 'Nothing is saved yet.'));
     assert.match(plain('invoices'), new RegExp(`INV-1\\s+·\\s+${pl ? 'Wystawiona' : 'Issued'}`, 'u'));
@@ -328,19 +330,30 @@ test('demo diagnostics are off unless the store configuration says true, and acc
     assert.throws(() => assertConfig({ ...structuredClone(store), demoDiagnostics } as never), /starter_configuration_invalid/u);
 });
 
-test('a payment attempt that no page state names still says what happened', async t => {
+test('an order answer shows each of its details under its own label', async t => {
   install(t);
   const { orderView } = await import('../client/buyer-view.ts');
-  const page = (value: unknown) => {
-    const context = { config: store, locale: store.market.defaultLocale, route: { key: 'completion' }, t: (name: keyof typeof copy[Locale]) => copy[store.market.defaultLocale][name] } as never;
-    return (orderView(context, value) as unknown as FakeNode).all().filter(node => node.tagName === 'DD').map(node => node.textContent);
-  };
-  assert.deepEqual(page(hostAnswer('checkout.payment', { orderRef, attemptRef, state: 'expired', paymentBlocked: false, readerAuthority: 'customer' }, { action: 'inspect' })), [orderRef, { en: 'Expired', pl: 'Wygasła' }[store.market.defaultLocale]]);
-  // The terms and the date of an order that a recovery answer carries stay on the page.
-  const order = { orderId: orderRef, orderRef, orderNumber: '1', clientId, paymentIntentId: null, mode: 'subscription_cycle', cadenceDays: 28, createdAt: '2030-01-02T12:00:00Z', total };
-  assert.equal(page(hostAnswer('checkout.recovery', { originalOrderRef: orderRef, latestOrderRef: orderRef, recoverable: true, order }, { action: 'inspect' })).length, 4);
-  // The host names an order without a subscription `one_time_order`.
-  assert.equal(page(hostAnswer('checkout.read', { orderRef, status: 'pending_payment', total, mode: 'one_time_order' })).length, 4);
+  for (const locale of store.market.locales) {
+    const pl = (locale as string) === 'pl', context = pageContext({ config: store, locale, key: 'completion' });
+    const rows = (operation: string, value: unknown, input?: Record<string, unknown>) => {
+      const cells = (orderView(context, hostAnswer(operation, value, input)) as unknown as FakeNode).children.map(node => node.textContent.replace(/\s/gu, ' '));
+      return Object.fromEntries(cells.flatMap((cell, at) => at % 2 ? [] : [[cell, cells[at + 1]!]]));
+    };
+    const amount = (minor: number) => new Intl.NumberFormat(locale, { style: 'currency', currency }).format(minor / 100).replace(/\s/gu, ' ');
+    const ref = { [copy[locale].orderRef]: orderRef }, sum = { [pl ? 'Razem' : 'Total']: amount(12345) }, waiting = { [copy[locale].status]: pl ? 'Oczekuje na płatność' : 'Waiting for payment' };
+    assert.deepEqual(rows('checkout.payment', { orderRef, attemptRef, state: 'expired', paymentBlocked: false, readerAuthority: 'customer' }, { action: 'inspect' }),
+      { ...ref, [copy[locale].payment]: pl ? 'Wygasła' : 'Expired' });
+    // The terms and the date of an order that a recovery answer carries stay on the page.
+    const order = { orderId: orderRef, orderRef, orderNumber: '1', clientId, paymentIntentId: null, mode: 'subscription_cycle', cadenceDays: 28, createdAt: '2030-01-02T12:00:00Z', total };
+    assert.deepEqual(rows('checkout.recovery', { originalOrderRef: orderRef, latestOrderRef: orderRef, recoverable: true, order }, { action: 'inspect' }),
+      { ...ref, [pl ? 'Data zamówienia' : 'Ordered']: dayText('2030-01-02T12:00:00Z', locale), [copy[locale].purchaseMode]: purchaseLabel('subscription', locale, 28), ...sum });
+    // The host names an order without a subscription `one_time_order`.
+    assert.deepEqual(rows('checkout.read', { orderRef, status: 'pending_payment', total, tax: { amountMinor: 2345, currency }, mode: 'one_time_order' }),
+      { ...ref, ...waiting, [copy[locale].purchaseMode]: purchaseLabel('one_time', locale), [pl ? 'Podatek' : 'Tax']: amount(2345), ...sum });
+    // A fixture host names the latest payment attempt on the order.
+    assert.deepEqual(rows('checkout.read', { orderRef: 'a'.repeat(64), status: 'pending_payment', attemptState: 'refused', createdAt: '2030-01-02T12:00:00Z', updatedAt: '2030-01-02T12:00:00Z' }),
+      { [copy[locale].orderRef]: 'a'.repeat(64), [pl ? 'Data zamówienia' : 'Ordered']: dayText('2030-01-02T12:00:00Z', locale), ...waiting, [copy[locale].payment]: pl ? 'Odrzucona' : 'Declined' });
+  }
 });
 
 /** The values one `CHECK (column IN (...))` of the installed platform schema admits. */
@@ -405,6 +418,7 @@ test('a refusal keeps its codes on buyer pages without diagnostics', async t => 
   await settle();
   assert.ok(submitted);
   assert.deepEqual(codes(), ['payment_simulator_attempt_unresolved']);
+  assert.ok(page.textContent.includes(orderRef), 'the page still names the order');
   for (const dispose of disposers) dispose();
   const issues = issuesView(context, [{ path: 'lines.0', code: 'cart_duplicate_sku', message: 'Combine the lines.' }]) as unknown as FakeNode;
   assert.match(issues.textContent, /cart_duplicate_sku\s+Combine the lines\./u);
@@ -422,6 +436,7 @@ const formOf = (page: FakeNode, submit: string) => page.all().find(node => node.
 /** What the live regions still on the page say. */
 const announced = (page: FakeNode) => page.all().filter(node => node.getAttribute('role') === 'status').map(node => node.textContent.trim()).filter(Boolean);
 const liveRow = { ...plainRow, status: 'active', nextCycleAt: '2099-01-20T12:00:00Z', editCutoffAt: '2099-01-10T12:00:00Z', cadenceDays: 28 };
+const dayText = (iso: string, locale: Locale) => new Intl.DateTimeFormat(locale, { timeZone: store.market.timezone, dateStyle: 'long' }).format(new Date(iso));
 const accountWith = (subscriptions: unknown[]) => ({ ...answers['account.read'] as object, accountEvents: [], renewal: { subscriptions } });
 
 for (const locale of store.market.locales) {
@@ -534,22 +549,92 @@ for (const locale of store.market.locales) {
   });
 
   test(`${locale}: the address choice names the saved address that the subscription uses now`, async t => {
-    const book = answers['account.addresses'] as { addresses: object[] }, changed: Record<string, unknown> = {
-      'account.addresses': { ...book, addresses: [book.addresses[0]!, { ...book.addresses[0]!, addressId: profileId, label: 'Office' }] } };
+    // The addresses have the same label and city. The last one has only another recipient.
+    const book = answers['account.addresses'] as { addresses: object[] }, home = book.addresses[0]!, changed: Record<string, unknown> = {
+      'account.addresses': { ...book, addresses: [home, { ...home, addressId: profileId, line1: 'Second Street 88', postalCode: '00-002' }, { ...home, addressId: attemptRef, recipientName: 'Bo Buyer' }] } };
     install(t, changed);
     const { subscriptionPortal } = await import('../client/pages/account.ts');
     const { readAccountData } = await import('../shared/account-client.ts');
-    for (const [used, name] of [[profileId, 'Office'], [addressId, 'Home'], [documentRef, '']] as const) {
+    for (const [used, name] of [[profileId, `Home, Ada Buyer, Second Street 88, 00-002 Exampletown, ${store.market.country}`],
+      [addressId, `Home, Ada Buyer, Example Street 1, 00-001 Exampletown, ${store.market.country}`], [documentRef, '']] as const) {
       changed['account.read'] = accountWith([{ ...liveRow, shippingSavedAddressId: used }]);
       const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account' }), readAccountData()));
       await settle();
-      section.all().find(node => node.tagName === 'BUTTON' && node.textContent === copy[locale].savedAddressLoad)!.fire('click');
-      await settle();
+      const load = async () => { section.all().find(node => node.tagName === 'BUTTON' && node.textContent === copy[locale].savedAddressLoad)!.fire('click'); await settle(); };
+      await load();
       const options = section.all().filter(node => node.tagName === 'OPTION' && node.parent!.getAttribute('name') === 'savedAddressId');
-      assert.equal(options.length, 2);
+      assert.equal(new Set(options.map(node => node.textContent)).size, 3, 'the buyer can tell the addresses apart');
+      if (name) assert.equal(options.find(node => node.getAttribute('value') === used)!.textContent, name);
       assert.deepEqual(options.filter(node => node.hasAttribute('selected')).map(node => node.getAttribute('value')), name ? [used] : []);
       const text = pl ? 'Ta subskrypcja używa zapisanego adresu.' : 'This subscription uses one of your saved addresses.';
-      assert.equal(within(section, 'data-saved-address-pointer').textContent, name ? `${text} ${name} · Exampletown` : text, 'an address that is no longer saved has no name');
+      assert.equal(within(section, 'data-saved-address-pointer').textContent, name ? `${text} ${name}` : text, 'an address that is no longer saved has no name');
+      const saved = changed['account.addresses'];
+      changed['account.addresses'] = { ...book, addresses: [] };
+      await load();
+      assert.equal(within(section, 'data-saved-address-pointer').textContent, text, 'the name goes with the address');
+      changed['account.addresses'] = saved;
+    }
+  });
+
+  test(`${locale}: an existing review shows its details until another grant or a new review`, async t => {
+    const read: unknown[] = [], changed: Record<string, unknown> = { 'review.read': ({ grant }: { grant: string }) => {
+      read.push(grant);
+      return Promise.resolve(Response.json({ ok: true, value: { review: { ...review, comment: `About ${grant}` }, media: [] } }));
+    } };
+    install(t, changed);
+    const { reviewPage } = await import('../client/pages/destinations.ts');
+    const page = show(reviewPage(pageContext({ config: store, locale, key: 'review', query: 'grant=first' })));
+    const details = () => page.all().filter(node => ['DT', 'DD'].includes(node.tagName)).map(node => node.textContent);
+    const reload = page.all().find(node => node.tagName === 'BUTTON' && node.textContent === (pl ? 'Pokaż zapisane dane' : 'Show saved details'))!;
+    const shows = async (comment: string) => {
+      reload.fire('click');
+      await settle();
+      assert.deepEqual(details(), pl ? ['Ocena', '4', copy[locale].comment, comment, 'Status', 'Czeka na zatwierdzenie', 'Dodano', dayText('2030-01-06T12:00:00Z', locale)]
+        : ['Rating', '4', copy[locale].comment, comment, 'Status', 'Waiting for approval', 'Added', dayText('2030-01-06T12:00:00Z', locale)]);
+    };
+    await shows('About first');
+    const grant = page.all().find(node => node.getAttribute('name') === 'grant')!;
+    grant.value = 'second';
+    grant.fire('input');
+    assert.deepEqual(details(), [], 'the details belong to the earlier grant');
+    await shows('About second');
+    assert.deepEqual(read, ['first', 'second']);
+    // A refused review keeps the details. They belong to the same grant.
+    changed['review.submit'] = null;
+    formOf(page, copy[locale].submitReview).fire('submit');
+    await settle();
+    assert.ok(details().includes('About second'));
+  });
+
+  test(`${locale}: an invoice lookup leaves nothing of the earlier order`, async t => {
+    const lookup = held(), changed: Record<string, unknown> = {}, other = '00000000-0000-4000-8000-0000000000bb';
+    install(t, changed);
+    const { invoicesPage } = await import('../client/pages/account.ts');
+    for (const edited of [true, false]) for (const end of ['wait', 'refuse', 'lose'] as const) {
+      delete changed['account.invoice'];
+      const page = show(invoicesPage(pageContext({ config: store, locale, key: 'invoices' })));
+      await settle();
+      const form = formOf(page, copy[locale].read), field = form.all().find(node => node.getAttribute('name') === 'orderRef')!;
+      const buyer = within(page, 'data-invoice-buyer'), documents = within(page, 'data-invoice-corrections'), order = `${edited} ${end}`;
+      const empty = () => !buyer.children.length && !documents.children.length;
+      field.value = orderRef;
+      form.fire('submit');
+      await settle();
+      assert.ok(buyer.textContent.includes('Ada Buyer') && formOf(documents, copy[locale].download), order);
+      if (edited) {
+        field.value = other;
+        field.fire('input');
+        assert.ok(empty(), `${order}: another reference has other documents`);
+      }
+      changed['account.invoice'] = lookup.send;
+      form.fire('submit');
+      await settle();
+      assert.ok(empty(), `${order}: the lookup has no answer yet`);
+      const call = lookup.calls.pop()!;
+      if (end === 'refuse') call.refuse('starter_invoice_unknown'); else if (end === 'lose') call.lose();
+      await settle();
+      assert.ok(empty(), order);
+      if (end === 'refuse') assert.match(form.textContent, /starter_invoice_unknown/u);
     }
   });
 
@@ -853,7 +938,80 @@ for (const locale of store.market.locales) {
       const section = show(subscriptionPortal(pageContext({ config: store, locale, key: 'account', query: `sub=${subscriptionId}&sekcja=payments` }), readAccountData()));
       await settle();
       assert.ok(section.textContent.includes(`${label} ${text}`), `${label}: ${section.textContent}`);
+      const status = 'status' in row ? pl ? 'Wstrzymana' : 'Paused' : pl ? 'Aktywna' : 'Active';
+      assert.equal(within(section, 'data-care-state').textContent, `${copy[locale].careStatus}: ${status}`);
     }
+    const { describeRequest } = await import('../shared/support.ts');
+    const request = { kind: 'shipment', requestId: orderRef, entityId: subscriptionId, status: 'forwarded', topic: 'date', actor: 'operator', requestedAt: 'asked', nextCycleAt: 'cycle', suggestedAt: 'suggested' };
+    const words = describeRequest(request as never, pl, value => `<${value}>`);
+    for (const value of [`${pl ? 'Odnowienie' : 'Renewal'} <cycle>`, '· <asked> ·', `${pl ? 'Proponowany termin' : 'Suggested date'} <suggested>`]) assert.ok(words.includes(value), words);
+  });
+
+  test(`${locale}: the tasks of an order show its buyer and its returns`, async t => {
+    const orderItemId = correctionRef, returned = { returnRequestId: documentRef, status: 'approved', reasonCode: store.returns.reasons[0]!.code, lines: [{ orderItemId, quantity: 1, sku: 'sku-1' }], receivedAt: '2030-01-07T12:00:00Z' };
+    install(t, { 'account.orders': { order: { orderId: orderRef, status: 'paid', total, createdAt: '2030-01-02T12:00:00Z', recoverableCheckout: false, returns: [returned],
+      items: [{ orderItemId, quantity: 1, sku: store.offer.products[0]!.sku, box: null, requestKey: 'return-1' }] } } });
+    const { invoicesPage } = await import('../client/pages/account.ts');
+    const page = show(invoicesPage(pageContext({ config: store, locale, key: 'invoices', query: `orderRef=${orderRef}` })));
+    await settle();
+    assert.ok(within(page, 'data-order-documents').textContent.includes('Ada Buyer'));
+    assert.ok(within(page, 'data-return-status').textContent.startsWith(`${pl ? 'Zatwierdzono' : 'Approved'}  · ${documentRef}`), within(page, 'data-return-status').textContent);
+    assert.equal(within(page, 'data-return-id').children.at(-1)!.textContent,
+      new Intl.DateTimeFormat(locale, { timeZone: store.market.timezone, dateStyle: 'long', timeStyle: 'short' }).format(new Date(returned.receivedAt)));
+    const form = formOf(page, copy[locale].requestReturn), item = form.parent!;
+    form.all().find(node => node.getAttribute('name') === 'reasonCode')!.value = returned.reasonCode;
+    form.fire('submit');
+    await settle();
+    assert.ok(!item.contains(form) && item.textContent.includes(`${pl ? 'Zgłoszono' : 'Requested'}  ·  ${documentRef}`), item.textContent);
+  });
+
+  test(`${locale}: each payment page names its order`, async t => {
+    const changed: Record<string, unknown> = {}, latest = documentRef, execution = { latestOrderRef: latest, attemptRef, state: 'indeterminate' };
+    install(t, changed);
+    const { completionPage, checkoutPage } = await import('../client/pages/checkout.ts'), { rememberPurchase } = await import('../shared/checkout-credentials.ts');
+    // The document keeps one credential. An empty one first drops the token of the last page.
+    const remember = (purchase: object) => { rememberPurchase(store.id, {}); rememberPurchase(store.id, purchase); };
+    t.after(() => { remember({ orderRef }); });
+    const tab = globalThis.sessionStorage as unknown as { getItem(key: string): string | null };
+    const recovery = { originalOrderRef: orderRef, latestOrderRef: latest, recoverable: true, recoveryKind: 'recreate_expired',
+      order: { orderId: latest, orderRef: latest, orderNumber: '1', clientId, paymentIntentId: null, mode: 'one_time_order', cadenceDays: null, createdAt: '2030-01-02T12:00:00Z', total } };
+    const idle = { orderRef, attemptRef: null, state: null, methodKey: null, paymentBlocked: false, canTokenPay: false, continuationAvailable: false, canInlineRetry: false };
+    const open = async (purchase: object, answers: Record<string, unknown>) => {
+      for (const key of Object.keys(changed)) delete changed[key];
+      Object.assign(changed, answers);
+      remember(purchase);
+      const page = show(completionPage(pageContext({ config: store, locale, key: 'completion' })));
+      await settle();
+      return page;
+    };
+    const token = `rcv_${'a'.repeat(43)}`, values = (page: FakeNode) => page.all().filter(node => node.tagName === 'DD').map(node => node.textContent);
+    for (const [name, purchase, reply, shown, copied] of [
+      ['paid', { orderRef }, { 'checkout.read': { orderRef, status: 'paid', total } }, orderRef, copy[locale].recoveryPaid],
+      ['closed', { orderRef }, { 'checkout.read': { orderRef, status: 'cancelled', total } }, orderRef, copy[locale].recoveryCancelled],
+      ['blocked', { orderRef }, { 'checkout.payment': { ...idle, paymentBlocked: true } }, orderRef, copy[locale].recoveryUnavailable],
+      ['waiting', { orderRef }, { 'checkout.payment': idle }, orderRef, copy[locale].sandboxOnly],
+      ['expired', { orderRef, token }, { 'checkout.recovery': recovery, 'checkout.payment': { ...idle, orderRef: latest } }, latest, copy[locale].recoveryPay],
+      ['started again', { orderRef, token }, { 'checkout.recovery': { ...recovery, recoveryKind: 'retry_existing', recreatedExecution: execution }, 'checkout.payment': { ...idle, orderRef: latest, attemptRef, state: 'indeterminate' } }, latest, copy[locale].simulatePaid],
+    ] as const) {
+      const page = await open(purchase, reply);
+      assert.ok(page.textContent.includes(copied), `${name}: ${page.textContent}`);
+      assert.ok(values(page).includes(shown), `${name}: ${page.textContent}`);
+    }
+    // The answer of a payment action stays under its form until the next status read.
+    const page = await open({ orderRef }, { 'checkout.payment': idle, 'payment.simulate': { orderRef, status: 'paid', total } });
+    fetchHold(t);
+    formOf(page, copy[locale].simulatePaid).fire('submit');
+    await settle();
+    assert.ok(formOf(page, copy[locale].simulatePaid).textContent.includes(pl ? 'Opłacone' : 'Paid'), page.textContent);
+    t.mock.restoreAll();
+    // The checkout page answers a check of an earlier order in its own panel.
+    changed['checkout.continuation'] = { orderRef, status: 'pending_payment', total };
+    tab.getItem = key => key === `neutral-store:checkout-continuation:v1:${store.id}` ? JSON.stringify({ v: 1, id: clientId, ordered: true, orderRef }) : null;
+    const checkout = show(checkoutPage(pageContext({ config: store, locale, key: 'checkout' })));
+    await settle();
+    for (const node of checkout.all()) if (node.tagName === 'BUTTON' && node.textContent === (pl ? 'Dokończ płatność za wcześniejsze zamówienie' : 'Complete payment for the earlier order')) node.fire('click');
+    await settle();
+    assert.ok(checkout.all().some(node => node.className === 'continuation-answer' && node.textContent.includes(pl ? 'Oczekuje na płatność' : 'Waiting for payment')), checkout.textContent);
   });
 
   test(`${locale}: ISO and PostgreSQL ISO dates show the day that is written`, async () => {

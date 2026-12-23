@@ -68,16 +68,16 @@ export function termsPage(context: PageContext): HTMLElement {
 }
 
 export function reviewPage(context: PageContext): HTMLElement {
-  const grant = context.query.get('grant') ?? '';
-  const saved = readPanel(context, 'review', 'review.read', { grant });
+  const reference = { grant: context.query.get('grant') ?? '' };
+  const saved = readPanel(context, 'review', 'review.read', reference), clear = () => { saved.lastElementChild!.replaceChildren(); };
   return el('div', {}, el('h1', {}, context.t('review')),
     el('p', {}, context.t('reviewBody')),
     lockGroup(saved, actionForm(context, {
       operation: 'review.submit', submit: 'submitReview', success: 'reviewSent',
       // The form shows the new review. What was read before it is older.
-      onSuccess: () => saved.lastElementChild!.replaceChildren(),
+      onSuccess: clear,
       fields: [
-        { name: 'grant', label: 'reviewGrant', value: grant, maxLength: 1024 },
+        { name: 'grant', label: 'reviewGrant', value: reference.grant, maxLength: 1024, onEdit: value => { reference.grant = value; clear(); } },
         { name: 'rating', label: 'rating', type: 'number', min: 1, max: 5, value: '5' },
         { name: 'comment', label: 'comment', type: 'textarea', required: false },
       ],
