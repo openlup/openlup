@@ -7,7 +7,6 @@ import { createPostgresProviderPaymentControlPort } from "./postgresProviderCont
 import type { PaymentProviderExecutor } from "./postgresPreparedAttempt.js";
 import { createPostgresPaymentProviderReconciliationPort } from "./postgresPaymentProviderReconciliation.js";
 import { createPostgresPaymentWebhookControlPort } from "./postgresProviderWebhook.js";
-import { createPaymentStartFailureReporter, type PaymentStartStage } from "./paymentStartFailure.js";
 import { consumePostgresPaymentMethodDelivery, createPostgresPaymentWebhookMethodRefPort } from "./postgresPaymentMethods.js";
 import { createVerifiedPaymentIngress, type PaymentWebhookControlPort, type NormalizedProviderPaymentWebhook } from "./verifiedIngress.js";
 
@@ -24,7 +23,9 @@ export interface PostgresProviderPaymentRail {
   controlFor(executor: PaymentProviderExecutor): ReturnType<typeof createPostgresProviderPaymentControlPort>;
   reconciliation: ReturnType<typeof createPostgresPaymentProviderReconciliationPort>;
   readAttempt(intentId: string, attemptId?: string | null): Promise<PostgresProviderAttemptSnapshot | null>;
-  execute(request: Parameters<PaymentAttemptPort["validateInput"]>[0]): Promise<{ execution: PaymentExecutionEnvelope; attempt: PreparedAttemptPersistenceResult }>;
+  /** With `expireUnsentOrder`, a first payment of which the provider certainly received nothing expires its order and frees
+   * the stock. Without it such an attempt stays `processing`, and the host decides. */
+  execute(request: Parameters<PaymentAttemptPort["validateInput"]>[0], options?: { readonly expireUnsentOrder?: boolean }): Promise<{ execution: PaymentExecutionEnvelope; attempt: PreparedAttemptPersistenceResult }>;
   ingress: PaymentIngressPort;
 }
 /** The kinds the attempt row accepts. Finalizing with another one fails after the provider call. */
@@ -49,8 +50,7 @@ export function createPostgresProviderPaymentRail(input: {
   resolveSavedMethodOwner: NonNullable<Parameters<typeof createVerifiedPaymentIngress>[0]["resolveSavedMethodOwner"]>;
   /** Select the native renewal result owner for this host's subscription population. */
   composeWebhook?: (event: NormalizedProviderPaymentWebhook, control: PaymentWebhookControlPort) => PaymentWebhookControlPort;
-  /** Receives this rail's payment events. Without it a failed webhook, a payment that could not start and
-   * a verified payment without an order go to the server error log. */
+  /** Receives this rail's payment events. Without it a failed webhook goes to the server error log. */
   operationalEvents?: Parameters<typeof createVerifiedPaymentIngress>[0]["operationalEvents"];
   /** Optional post-settlement hook run after method-ref upsert and lifecycle delivery, before HTTP 200 ACK. */
   afterProcessed?: (input: {
@@ -65,7 +65,6 @@ export function createPostgresProviderPaymentRail(input: {
   const webhook = createPostgresPaymentWebhookControlPort(input.executor, input.truth);
   const methods = createPostgresPaymentWebhookMethodRefPort(input.executor);
   const reconciliation = createPostgresPaymentProviderReconciliationPort(input.executor, input.truth);
-  const reportStartFailure = createPaymentStartFailureReporter(input);
   return {
     provider, mode: input.mode, adapter: input.adapter, control, reconciliation,
     controlFor: executor => createPostgresProviderPaymentControlPort(executor, input.truth),
@@ -74,90 +73,69 @@ export function createPostgresProviderPaymentRail(input: {
       if (value == null) return null;
       return snapshot.parse(value);
     },
-    async execute(supplied: Parameters<PaymentAttemptPort["validateInput"]>[0]) {
-      let stage: PaymentStartStage | null = "validate", attemptId: string | null = null;
-      try {
-        // Only the prepared row names the attempt; a caller's own value never reaches the adapter.
-        const { attemptId: _callerAttemptId, ...own } = supplied as Parameters<PaymentAttemptPort["execute"]>[0];
-        // Admission and dispatch must see the same scoped request across the database await.
-        const request = own.paymentScope ? structuredClone(own) : own;
-        input.adapter.attemptPort.validateInput(request);
-        stage = "scope";
-        if (request.mode !== input.mode) throw new Error("payment_provider_mode_mismatch");
-        const selected = request.paymentScope;
-        const scope = selected && {
-          installationRef: selected.installationRef, channelKey: selected.channelKey, methodKey: selected.methodKey,
-          providerKey: selected.providerKey, accountRef: selected.accountRef, mode: selected.mode, currency: selected.currency,
-        };
-        if (scope && (scope.providerKey !== provider || scope.channelKey !== provider || scope.mode !== input.mode
-          || scope.currency !== request.money.currency || scope.methodKey !== request.methodSelection?.family
-          || !scope.installationRef || !scope.accountRef || scope.accountRef !== input.adapter.accountScope?.accountRef
-          || input.adapter.accountScope.mode !== scope.mode)) throw new Error("payment_provider_scope_mismatch");
-        const flow = request.purpose === "renewal-unattended"
-          ? input.executionFlows?.unattended ?? "off_session_payment"
-          : input.executionFlows?.oneTime ?? "one_time_payment";
-        // Explicit allowlist: payer, customer authorization and returned handoffs
-        // never become request identity, persisted payloads or diagnostics.
-        const requestPayload = { ...(scope ? { paymentScope: scope } : {}), orderRef: request.orderRef ?? request.intentRef, clientId: request.clientId ?? null,
-          customerRef: request.customerRef ?? null, saveForFutureUse: request.saveForFutureUse ?? false,
-          purpose: request.purpose, mode: request.mode, amountMinor: request.money.amountMinor, currency: request.money.currency,
-          orderMode: request.purpose === "renewal-unattended" ? "subscription_cycle" : request.orderMode ?? "one_time",
-          methodSelection: request.methodSelection ?? null, storedMethod: request.storedMethod ?? null };
-        stage = "prepare";
-        const prepared = await control.prepareProviderAttempt({ idempotencyKey: request.attemptRef, paymentIntentId: request.intentRef,
-          provider, providerIdempotencyKey: request.providerIdempotencyKey, providerRequestFingerprint: request.fingerprint,
-          providerFlow: flow, paymentMethodRef: request.storedMethod?.reference ?? null, requestPayload });
-        attemptId = prepared.paymentAttemptId;
-        if (prepared.replayed) {
-          // Another call already runs this attempt. That is no failure to report.
-          stage = null;
-          throw new Error("provider_attempt_in_flight");
-        }
-        // Each persistence call commits before dispatch; transport/finalize failures
-        // retain the prepared row. A restart can only read/reconcile that attempt.
-        stage = "dispatch";
-        const execution = await input.adapter.attemptPort.execute({ ...request, attemptId: prepared.paymentAttemptId });
-        stage = "finalize";
-        const facts = execution.persistence;
-        const providerAttemptId = execution.dispatch.kind === "dispatched" ? execution.dispatch.providerPaymentRef : null;
-        const providerSessionId = facts?.providerSessionId ?? providerAttemptId;
-        const reportedKind = facts?.nextActionKind ?? null;
-        const kindUnknown = reportedKind !== null && !storedNextActionKinds.has(reportedKind);
-        const nextActionKind = (kindUnknown ? null : reportedKind)
-          ?? (execution.handoff?.kind === "redirect"
-            ? "redirect"
-            : execution.handoff?.kind === "client-confirmed"
-              ? "sca_required"
-              : null);
-        const mergedRequestPayload = facts ? { ...facts.requestPayload, ...requestPayload } : requestPayload;
-        const dispatchFacts = {
-          dispatchKind: execution.dispatch.kind,
-          outcomeKind: execution.outcome.kind,
-          ...(execution.outcome.kind === "decline" ? { refusalCode: execution.outcome.refusal.code } : {}),
-          // Only the rail writes this fact, bound to its attempt. Attempts from before it do not have it, whatever their adapter stored.
-          openlupNotSent: execution.dispatch.kind === "notDispatched"
-            ? { attemptId: prepared.paymentAttemptId, code: execution.dispatch.evidence.reason.code } : null,
-        };
-        // The proof that nothing was sent must outlive this process. The adapter's own facts can neither hide nor imitate it.
-        const responsePayload = facts?.responsePayload
-          ? { ...facts.responsePayload, ...(execution.dispatch.kind === "notDispatched" || "dispatchKind" in facts.responsePayload || "openlupNotSent" in facts.responsePayload ? dispatchFacts : {}) }
-          : { diagnostics: execution.diagnostics, ...dispatchFacts };
-        const attempt = await control.finalizeProviderAttempt({ idempotencyKey: `${request.attemptRef}:finalize`,
-          paymentIntentId: request.intentRef, paymentAttemptId: prepared.paymentAttemptId,
-          providerIdempotencyKey: request.providerIdempotencyKey, providerRequestFingerprint: request.fingerprint,
-          providerAttemptId,
-          providerSessionId,
-          attemptStatus: execution.outcome.kind === "attempt" ? execution.outcome.status : "processing",
-          nextActionKind, requestPayload: mergedRequestPayload,
-          responsePayload: kindUnknown ? { ...responsePayload, nextActionKindReplaced: true } : responsePayload });
-        if (execution.dispatch.kind === "notDispatched") {
-          reportStartFailure({ stage: "dispatch", request: supplied, attemptId, diagnostics: execution.diagnostics });
-        }
-        return { execution, attempt };
-      } catch (error) {
-        if (stage) reportStartFailure({ stage, request: supplied, attemptId, error });
-        throw error;
-      }
+    async execute(supplied: Parameters<PaymentAttemptPort["validateInput"]>[0], options?: { readonly expireUnsentOrder?: boolean }) {
+      // Only the prepared row names the attempt; a caller's own value never reaches the adapter.
+      const { attemptId: _callerAttemptId, ...own } = supplied as Parameters<PaymentAttemptPort["execute"]>[0];
+      // Admission and dispatch must see the same scoped request across the database await.
+      const request = own.paymentScope ? structuredClone(own) : own;
+      input.adapter.attemptPort.validateInput(request);
+      if (request.mode !== input.mode) throw new Error("payment_provider_mode_mismatch");
+      const selected = request.paymentScope;
+      const scope = selected && {
+        installationRef: selected.installationRef, channelKey: selected.channelKey, methodKey: selected.methodKey,
+        providerKey: selected.providerKey, accountRef: selected.accountRef, mode: selected.mode, currency: selected.currency,
+      };
+      if (scope && (scope.providerKey !== provider || scope.channelKey !== provider || scope.mode !== input.mode
+        || scope.currency !== request.money.currency || scope.methodKey !== request.methodSelection?.family
+        || !scope.installationRef || !scope.accountRef || scope.accountRef !== input.adapter.accountScope?.accountRef
+        || input.adapter.accountScope.mode !== scope.mode)) throw new Error("payment_provider_scope_mismatch");
+      const flow = request.purpose === "renewal-unattended"
+        ? input.executionFlows?.unattended ?? "off_session_payment"
+        : input.executionFlows?.oneTime ?? "one_time_payment";
+      // Explicit allowlist: payer, customer authorization and returned handoffs
+      // never become request identity, persisted payloads or diagnostics.
+      const requestPayload = { ...(scope ? { paymentScope: scope } : {}), orderRef: request.orderRef ?? request.intentRef, clientId: request.clientId ?? null,
+        customerRef: request.customerRef ?? null, saveForFutureUse: request.saveForFutureUse ?? false,
+        purpose: request.purpose, mode: request.mode, amountMinor: request.money.amountMinor, currency: request.money.currency,
+        orderMode: request.purpose === "renewal-unattended" ? "subscription_cycle" : request.orderMode ?? "one_time",
+        methodSelection: request.methodSelection ?? null, storedMethod: request.storedMethod ?? null };
+      const prepared = await control.prepareProviderAttempt({ idempotencyKey: request.attemptRef, paymentIntentId: request.intentRef,
+        provider, providerIdempotencyKey: request.providerIdempotencyKey, providerRequestFingerprint: request.fingerprint,
+        providerFlow: flow, paymentMethodRef: request.storedMethod?.reference ?? null, requestPayload });
+      if (prepared.replayed) throw new Error("provider_attempt_in_flight");
+      // Each persistence call commits before dispatch; transport/finalize failures
+      // retain the prepared row. A restart can only read/reconcile that attempt.
+      const execution = await input.adapter.attemptPort.execute({ ...request, attemptId: prepared.paymentAttemptId });
+      const facts = execution.persistence;
+      const providerAttemptId = execution.dispatch.kind === "dispatched" ? execution.dispatch.providerPaymentRef : null;
+      const providerSessionId = facts?.providerSessionId ?? providerAttemptId;
+      const reportedKind = facts?.nextActionKind ?? null;
+      const kindUnknown = reportedKind !== null && !storedNextActionKinds.has(reportedKind);
+      const nextActionKind = (kindUnknown ? null : reportedKind)
+        ?? (execution.handoff?.kind === "redirect"
+          ? "redirect"
+          : execution.handoff?.kind === "client-confirmed"
+            ? "sca_required"
+            : null);
+      const mergedRequestPayload = facts ? { ...facts.requestPayload, ...requestPayload } : requestPayload;
+      const responsePayload = facts?.responsePayload ?? {
+        diagnostics: execution.diagnostics,
+        dispatchKind: execution.dispatch.kind,
+        outcomeKind: execution.outcome.kind,
+        ...(execution.outcome.kind === "decline" ? { refusalCode: execution.outcome.refusal.code } : {}),
+      };
+      const finalize = { idempotencyKey: `${request.attemptRef}:finalize`,
+        paymentIntentId: request.intentRef, paymentAttemptId: prepared.paymentAttemptId,
+        providerIdempotencyKey: request.providerIdempotencyKey, providerRequestFingerprint: request.fingerprint,
+        providerAttemptId,
+        providerSessionId,
+        attemptStatus: execution.outcome.kind === "attempt" ? execution.outcome.status : "processing",
+        nextActionKind, requestPayload: mergedRequestPayload,
+        responsePayload: kindUnknown ? { ...responsePayload, nextActionKindReplaced: true } : responsePayload };
+      const attempt = options?.expireUnsentOrder && request.purpose === "initial" && execution.dispatch.kind === "notDispatched"
+        ? await control.expireUnsentAttempt({ ...finalize, failureClass: execution.dispatch.evidence.reason.code })
+        : await control.finalizeProviderAttempt(finalize);
+      return { execution, attempt };
     },
     ingress: createVerifiedPaymentIngress({ provider, verifyPort: input.adapter.verifyPort, paymentControlPort: webhook,
       operationalEvents: input.operationalEvents,

@@ -41,7 +41,7 @@ const source = (file: string) => readFileSync(new URL(`../../../../${file}`, imp
 const MANAGED_ADAPTERS = ["paymentWebhook", "paymentMethodLifecycle", "paymentWebhookGateway", "tpaySubscriptionActivation", "tpayMandateResolution",
   "methodUpdateRetry", "paidEmailOutboxScope", "dunningEventAttempt"].map(name => `server/adapters/supabase/payment/${name}.ts`);
 const NATIVE_CALLERS = [
-  ...["postgresProviderRail", "postgresProviderControl", "postgresProviderWebhook", "postgresPaymentMethods", "postgresPreparedAttempt"].map(name => `packages/platform/src/payments/${name}.ts`),
+  ...["postgresProviderRail", "postgresProviderControl", "postgresProviderWebhook", "postgresPaymentMethods"].map(name => `packages/platform/src/payments/${name}.ts`),
   ...["postgresProviderRenewalBinding", "postgresRenewalSettlement", "nativePurchaseGroups", "nativePurchaseRenewal", "postgresNativeCheckoutSubscriptionPort",
     "nativeRenewalCodec"].map(name => `packages/platform/src/subscriptions/${name}.ts`),
   ...["tax-transactions", "group-activation", "acquisition-predecessors"].map(name => `examples/neutral-store/host/${name}.ts`)];
@@ -136,29 +136,6 @@ describe("a verified webhook that ends in the generic 503", () => {
       expect(await f.receive(), stage).toEqual(FAILED);
       expect(f.recorded.mock.calls, stage).toEqual([[failureEvent({ stage, reason: "payment_event_receipt_unavailable", ...details })]]);
     }
-  });
-
-  it("writes one line with the evidence row for a verified payment without an order, only when the host supplies no recorder", async () => {
-    const written = vi.spyOn(console, "error").mockImplementation(() => {});
-    const unmatched = { ingestPaymentEvent: async () => ({ paymentEventId: LOCAL_EVENT, paymentIntentId: null, paymentAttemptId: null, replayed: false, occurredAt: AT }) };
-    for (const [name, control] of [["provider_payment_unmatched_out_of_band", unmatched],
-      ["provider_payment_result_after_terminal_intent", { applyPaymentResult: failWith(new Error("payment_control_result_terminal_intent")) }],
-      ["provider_payment_result_attempt_mismatch", { applyPaymentResult: failWith(new Error("payment_control_result_attempt_mismatch")) }]] as const) {
-      const hosted = fixture({ control });
-      const answer = await hosted.receive();
-      expect(answer.status, name).toBe(200);
-      expect(hosted.recorded.mock.calls.map(([event]) => [event.name, event.details.providerPaymentId]), name).toEqual([[name, "remote-1"]]);
-      expect(written, name).not.toHaveBeenCalled();
-      expect(await fixture({ operationalEvents: undefined, control }).receive(), name).toEqual(answer);
-      expect(written.mock.calls, name).toEqual([[name, `{"eventType":"payment.succeeded","evidenceId":"${LOCAL_EVENT}"}`]]);
-      written.mockReset();
-      written.mockImplementation(() => { throw new Error("closed"); });
-      expect(await fixture({ operationalEvents: undefined, control }).receive(), name).toEqual(answer);
-      written.mockReset();
-    }
-    await fixture({ operationalEvents: undefined, control: { ingestPaymentEvent: async () => ({ paymentEventId: "alias-canary\"}\n", paymentIntentId: null,
-      paymentAttemptId: null, replayed: false, occurredAt: AT }) } }).receive();
-    expect(written.mock.calls).toEqual([["provider_payment_unmatched_out_of_band", '{"eventType":"payment.succeeded","evidenceId":null}']]);
   });
 
   it("keeps the retry when the recorder for an unmatched payment throws", async () => {

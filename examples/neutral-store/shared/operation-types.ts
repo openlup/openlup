@@ -134,7 +134,8 @@ const handoff = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('client-confirmed'), clientSecret: id, attemptRef: id }),
   z.object({ kind: z.literal('redirect'), url: z.string().refine(value => buyerPaymentAddress(value) !== null), attemptRef: id }),
 ]);
-/** An open payment whose provider names no step now: the buyer waits for its result. */
+/** An open payment whose provider names no step now: the buyer waits for its result.
+ * `paymentDeclined`: the provider refused it and takes no other try. */
 const paymentPending = z.object({ attemptRef: id });
 const checkoutCreate = z.union([
   order.extend({ total: money, token: id.optional(), paymentHandoff: handoff.optional() }),
@@ -142,7 +143,8 @@ const checkoutCreate = z.union([
 ]);
 const checkoutRead = z.union([
   order.extend({ total: money, mode: z.enum(['one_time_order', 'subscription_cycle']).nullish(),
-    cadenceDays: cadence.optional(), recoveryGuidance: record.optional(), paymentHandoff: handoff.optional(), paymentPending: paymentPending.optional() }),
+    cadenceDays: cadence.optional(), recoveryGuidance: record.optional(), paymentHandoff: handoff.optional(), paymentPending: paymentPending.optional(),
+    paymentDeclined: z.literal(true).optional() }),
   timedOrder.extend({ paymentHandoff: handoff.optional() }),
   z.strictObject({ orderRef: id, status: z.literal('paid'), activationPending: z.literal(true).optional(), purchaseLines: accountSchemas.purchaseLines.optional() }),
   z.strictObject({ orderRef: id, status: z.enum(['cancelled', 'expired']) }),
@@ -309,7 +311,7 @@ const terminalOrder = z.object({ orderRef: uuid, status: z.enum(['paid', 'cancel
   mode: z.never().optional(), cadenceDays: z.never().optional(), recoveryGuidance: z.never().optional() });
 const readWire = z.union([nativeOrder.extend({ mode: z.enum(['one_time_order', 'subscription_cycle']).nullish(),
   cadenceDays: cadence.optional(), recoveryGuidance: guidance.optional(), paymentHandoff: handoff.optional(),
-  paymentPending: paymentPending.optional() }).refine(retainedAmounts, taxCurrencyIssue), fixtureRead, terminalOrder]);
+  paymentPending: paymentPending.optional(), paymentDeclined: z.literal(true).optional() }).refine(retainedAmounts, taxCurrencyIssue), fixtureRead, terminalOrder]);
 const continuation = z.discriminatedUnion('action', [
   z.object({ action: z.literal('resume'), checkoutScope: checkoutScope.optional(), locale: text.optional() }),
   z.object({ action: z.literal('abandon'), checkoutScope: checkoutScope.optional(), locale: text.optional() }),

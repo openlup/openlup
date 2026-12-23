@@ -1,7 +1,7 @@
 import { createPostgresCommerceReconciliationReadPort, createPostgresCommerceSettlementReadPort } from "@openlup/platform/commerce/server/postgres";
 import { createHmac, randomUUID } from "node:crypto";
 import { rootCertificates } from "node:tls";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createPostgresProviderPaymentRail, createPostgresPaymentMethodStore, createPostgresPaymentMethodSetup,
   createPostgresPaymentWebhookControlPort, createCheckoutRecoveryPaymentResolver, verifyPaymentAttemptNow } from "@openlup/platform/payments";
 import { createStripePaymentAdapter, type StripePaymentAdapterConfig } from "@openlup/platform/payments/stripe";
@@ -555,32 +555,6 @@ describe("durable dispatch boundaries", () => {
     expect(await rail.readAttempt(intent)).toMatchObject({ paymentAttempt: { status: "created", providerAttemptId: null } });
     expect(JSON.stringify(await rail.readAttempt(intent))).not.toContain("transient_only");
     const calls = requests.length; await expect(rail.execute(request())).rejects.toThrow("provider_attempt_in_flight"); expect(requests).toHaveLength(calls);
-  });
-  it("names a refused finalize and leads from the log to an unmatched payment", async () => {
-    const recorded: unknown[] = [];
-    const racing = createPostgresProviderPaymentRail({ executor: env.runtime, mode: rail.mode, truth,
-      adapter: { ...rail.adapter, attemptPort: { ...rail.adapter.attemptPort, async execute(input) {
-        const execution = await rail.adapter.attemptPort.execute(input);
-        await env.owner.query("UPDATE public.payment_provider_states SET status='cancelled' WHERE id=$1", [intent]);
-        return execution;
-      } } },
-      resolveMethodOwner: async () => null, resolveSavedMethodOwner: async () => null, operationalEvents: event => { recorded.push(event); } });
-    fake.enqueue("create", { kind: "success", value: payment(`pi_${intent}`, "requires_action") });
-    await expect(racing.execute(request())).rejects.toThrow("payment_control_provider_attempt_finalize_intent_terminal");
-    expect(recorded).toEqual([{ name: "provider_payment_start_failed", domain: "payment", surface: "rail", details: { stage: "finalize",
-      reason: "payment_control_provider_attempt_finalize_intent_terminal", purpose: "initial",
-      attemptId: (await rail.readAttempt(intent))!.paymentAttempt.id } }]);
-
-    const written = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const outside = `pi_outside_${intent}`;
-      expect((await rail.ingress.receive(signed("payment_intent.succeeded", { id: outside, amount: 200, amount_received: 200, currency: "xxx",
-        metadata: {} }, `evt_outside_${intent}`))).status).toBe(200);
-      expect(written.mock.calls).toEqual([["provider_payment_unmatched_out_of_band", expect.any(String)]]);
-      const { evidenceId } = JSON.parse(written.mock.calls[0]![1] as string) as { evidenceId: string };
-      expect((await env.owner.query("SELECT provider_payment_id FROM public.payment_provider_attempt_evidence WHERE id=$1", [evidenceId])).rows)
-        .toEqual([{ provider_payment_id: outside }]);
-    } finally { written.mockRestore(); }
   });
   it("refuses a newly signed success with conflicting amounts before recording capture or paying the order", async () => {
     fake.enqueue("create", { kind: "success", value: payment(`pi_${intent}`, "requires_action") });

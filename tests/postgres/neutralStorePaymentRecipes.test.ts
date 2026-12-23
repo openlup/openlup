@@ -102,6 +102,7 @@ const facts = async (orderRef: string) => (await owner.query(`SELECT o.status,
     (SELECT json_agg(DISTINCT r.status) FROM public.fulfillment_inventory_reservations r WHERE r.purchase_order_id=o.id) AS holds,
     (SELECT json_agg(s.status) FROM public.subscription_activations v JOIN public.subscriptions s ON s.id=v.subscription_id WHERE v.order_id=o.id) AS subscriptions
   FROM public.commerce_orders o WHERE o.id=$1`, [orderRef])).rows[0];
+const orderOf = async (email: string): Promise<string> => (await owner.query('SELECT o.id FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id WHERE c.email=$1', [email])).rows[0].id;
 const paymentOf = (address: string) => new URL(address).pathname.slice(1);
 
 describe('a provider with its own payment page', () => {
@@ -155,72 +156,40 @@ describe('a provider with its own payment page', () => {
     } finally { await store.close(); }
   }, 60_000);
 
-  it('closes an order whose payment could not start, and the same buyer orders again', async () => {
-    const provider = createHostedPageProvider(), store = await host(createHostedPageAdapter(provider, { currency: config.market.currency }));
-    const line = vi.spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      const email = `buyer-${randomUUID()}@example.test`;
-      provider.state.customerCallFails = true;
-      expect(await buy(store, 'subscription', email)).toMatchObject({ ok: false, code: 'starter_purchase_unavailable' });
-      const { rows: [order] } = await owner.query('SELECT o.id FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id WHERE c.email=$1', [email]);
-      expect(await facts(order.id)).toMatchObject({ status: 'cancelled', attempts: ['failed'], holds: ['released'], subscriptions: null });
-      expect(line.mock.calls.map(call => call.join(' ')).filter(text => text.includes('provider_payment_start_failed'))).toEqual([expect.stringContaining('HOSTED_CUSTOMER_FAILED')]);
-      provider.state.customerCallFails = false;
-      expect(await buy(store, 'subscription', email)).toMatchObject({ ok: true, value: { paymentHandoff: { kind: 'redirect' } } });
-    } finally { line.mockRestore(); await store.close(); }
-  }, 60_000);
-
-  it.each(['checkout.create', 'resume', 'abandon'] as const)('finishes closing the order through %s when the host stopped halfway', async how => {
-    const provider = createHostedPageProvider(), store = await host(createHostedPageAdapter(provider, { currency: config.market.currency }));
-    const line = vi.spyOn(console, 'error').mockImplementation(() => {});
+  it.each<[string, PaymentAdapter['attemptPort']['execute'] | null]>([
+    ['the customer call fails', null],
+    ['the adapter also reports a payment that waits for the buyer', async () => ({ outcome: { kind: 'attempt', status: 'requires_action' },
+      dispatch: { kind: 'notDispatched', evidence: { exact: true, phase: 'before-dispatch', reason: { code: 'soft_retryable', hints: [] } } }, diagnostics: {} })],
+  ])('expires an order of which the provider received nothing, and the same buyer orders again: %s', async (_name, execute) => {
+    const provider = createHostedPageProvider(), adapter = createHostedPageAdapter(provider, { currency: config.market.currency });
+    const store = await host({ ...adapter, attemptPort: { ...adapter.attemptPort, execute: input => (provider.state.customerCallFails && execute ? execute : adapter.attemptPort.execute)(input) } });
     try {
       const email = `buyer-${randomUUID()}@example.test`, key = randomUUID();
       provider.state.customerCallFails = true;
-      await owner.query("ALTER TABLE public.commerce_orders ADD CONSTRAINT fixture_close_fault CHECK (status <> 'cancelled') NOT VALID");
+      expect(await buy(store, 'subscription', email, undefined, key)).toMatchObject({ ok: false, code: 'starter_purchase_unavailable' });
+      const id = await orderOf(email);
+      expect(await facts(id)).toMatchObject({ status: 'expired', attempts: ['expired'], holds: ['released'], subscriptions: null });
+      // Nobody declined this payment, so the buyer gets no mail about a decline.
+      expect((await owner.query("SELECT 1 FROM public.outbox_events WHERE event_type='commerce.payment.failed' AND aggregate_id=$1", [id])).rowCount).toBe(0);
+      expect(await store.act('checkout.continuation', { action: 'resume', locale: config.market.defaultLocale }, key)).toMatchObject({ ok: false });
+      provider.state.customerCallFails = false;
+      expect(await buy(store, 'subscription', email)).toMatchObject({ ok: true, value: { paymentHandoff: { kind: 'redirect' } } });
+    } finally { await store.close(); }
+  }, 60_000);
+
+  it('saves nothing when the order cannot expire, and then waits as for a lost answer', async () => {
+    const provider = createHostedPageProvider(), store = await host(createHostedPageAdapter(provider, { currency: config.market.currency }));
+    try {
+      const email = `buyer-${randomUUID()}@example.test`, key = randomUUID();
+      provider.state.customerCallFails = true;
+      await owner.query("ALTER TABLE public.commerce_orders ADD CONSTRAINT fixture_close_fault CHECK (status <> 'expired') NOT VALID");
       try { expect(await buy(store, 'subscription', email, undefined, key)).toMatchObject({ ok: false }); }
       finally { await owner.query('ALTER TABLE public.commerce_orders DROP CONSTRAINT fixture_close_fault'); }
-      const { rows: [order] } = await owner.query('SELECT o.id FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id WHERE c.email=$1', [email]);
-      expect(await facts(order.id)).toMatchObject({ status: 'pending_payment', attempts: ['processing'], holds: ['held'] });
-      const answer = how === 'checkout.create' ? await buy(store, 'subscription', email, undefined, key)
-        : await store.act('checkout.continuation', { action: how, locale: config.market.defaultLocale }, key);
-      expect(answer).toMatchObject(how === 'abandon' ? { ok: true, value: { abandoned: true } }
-        : { ok: false, code: how === 'resume' ? 'starter_checkout_not_payable' : 'starter_purchase_unavailable' });
-      expect(await facts(order.id)).toMatchObject({ status: 'cancelled', attempts: ['failed'], holds: ['released'], subscriptions: null });
-    } finally { line.mockRestore(); await store.close(); }
-  }, 60_000);
-
-  it('closes an unsent payment that the adapter reports as waiting for the buyer', async () => {
-    const adapter = createHostedPageAdapter(createHostedPageProvider(), { currency: config.market.currency }), reason = { code: 'soft_retryable' as const, hints: [] };
-    const store = await host({ ...adapter, attemptPort: { ...adapter.attemptPort, execute: async () => ({ outcome: { kind: 'attempt', status: 'requires_action' },
-      dispatch: { kind: 'notDispatched', evidence: { exact: true, phase: 'before-dispatch', reason } }, diagnostics: {} }) } });
-    const line = vi.spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      for (const interrupted of [false, true]) {
-        const email = `buyer-${randomUUID()}@example.test`, key = randomUUID();
-        if (interrupted) await owner.query("ALTER TABLE public.commerce_orders ADD CONSTRAINT fixture_close_fault CHECK (status <> 'cancelled') NOT VALID");
-        try { expect(await buy(store, 'one_time', email, undefined, key)).toMatchObject({ ok: false }); }
-        finally { await owner.query('ALTER TABLE public.commerce_orders DROP CONSTRAINT IF EXISTS fixture_close_fault'); }
-        const { rows: [order] } = await owner.query('SELECT o.id FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id WHERE c.email=$1', [email]);
-        if (interrupted) {
-          expect(await facts(order.id)).toMatchObject({ status: 'pending_payment', attempts: ['requires_action'], holds: ['held'] });
-          await store.act('checkout.continuation', { action: 'resume', locale: config.market.defaultLocale }, key);
-        }
-        expect(await facts(order.id)).toMatchObject({ status: 'cancelled', attempts: ['failed'], holds: ['released'] });
-      }
-    } finally { line.mockRestore(); await store.close(); }
-  }, 60_000);
-
-  it('keeps an order open when only the facts its adapter stored before the upgrade say that nothing was sent', async () => {
-    const adapter = createHostedPageAdapter(createHostedPageProvider(), { currency: config.market.currency }), key = randomUUID();
-    const store = await host({ ...adapter, attemptPort: { ...adapter.attemptPort, execute: async () => ({ outcome: { kind: 'attempt', status: 'processing' }, dispatch: { kind: 'unknown' }, diagnostics: {} }) } });
-    try {
-      const { orderRef } = (await buy(store, 'one_time', undefined, undefined, key)).value;
-      // The base stored the adapter's own payload unchanged.
-      const { rowCount } = await owner.query(`UPDATE public.payment_provider_attempts SET response_payload='{"dispatchKind":"notDispatched","refusalCode":"soft_retryable","openlupNotSent":{"code":"soft_retryable"}}'
-        WHERE settlement_intent_id IN (SELECT id FROM public.commerce_settlement_intents WHERE order_id=$1)`, [orderRef]);
-      expect(rowCount).toBe(1);
-      expect(await store.act('checkout.continuation', { action: 'resume', locale: config.market.defaultLocale }, key)).toMatchObject({ ok: true });
-      expect(await facts(orderRef)).toMatchObject({ status: 'pending_payment', attempts: ['processing'], holds: ['held'] });
+      const id = await orderOf(email);
+      expect(await facts(id)).toMatchObject({ status: 'pending_payment', attempts: ['created'], holds: ['held'] });
+      provider.state.customerCallFails = false;
+      expect(await buy(store, 'subscription', email, undefined, key)).toMatchObject({ ok: true, value: { status: 'pending_payment' } });
+      expect(provider.payments.size).toBe(0);
     } finally { await store.close(); }
   }, 60_000);
 
@@ -239,6 +208,9 @@ describe('a provider with its own payment page', () => {
       expect((await resume()).value.paymentHandoff).toEqual(paymentHandoff);
       repeatable = false;
       expect((await resume()).value).not.toHaveProperty('paymentHandoff');
+      const declined = (await store.act('checkout.read', { orderRef, token })).value;
+      expect(declined).toMatchObject({ status: 'pending_payment', paymentDeclined: true });
+      expect(declined).not.toHaveProperty('paymentPending');
     } finally { await store.close(); }
   }, 60_000);
 
@@ -259,24 +231,6 @@ describe('a provider with its own payment page', () => {
       expect(answer).toMatchObject({ ok: true });
       expect(answer.value).not.toHaveProperty('paymentHandoff');
     } finally { await store.close(); }
-  }, 60_000);
-
-  it('finishes several interrupted closings at once', async () => {
-    const provider = createHostedPageProvider(), store = await host(createHostedPageAdapter(provider, { currency: config.market.currency }));
-    const line = vi.spyOn(console, 'error').mockImplementation(() => {}), keys = Array.from({ length: 6 }, () => randomUUID());
-    try {
-      provider.state.customerCallFails = true;
-      await owner.query("ALTER TABLE public.commerce_orders ADD CONSTRAINT fixture_close_fault CHECK (status <> 'cancelled') NOT VALID");
-      try { for (const key of keys) expect(await buy(store, 'subscription', undefined, undefined, key)).toMatchObject({ ok: false }); }
-      finally { await owner.query('ALTER TABLE public.commerce_orders DROP CONSTRAINT fixture_close_fault'); }
-      const abandon = (key: string) => store.act('checkout.continuation', { action: 'abandon', locale: config.market.defaultLocale }, key);
-      // More buyers than the store has connections. Two that release the same stock at once may be asked to repeat.
-      const answers = await Promise.all(keys.map(abandon));
-      for (const [index, answer] of answers.entries()) {
-        if (!answer.ok) expect(answer.code).toBe('starter_purchase_unavailable');
-        expect((answer.ok ? answer : await abandon(keys[index]!)).value).toMatchObject({ abandoned: true });
-      }
-    } finally { line.mockRestore(); await store.close(); }
   }, 60_000);
 
   it('settles a payment while the provider is slow to answer several returning buyers', async () => {
@@ -309,7 +263,7 @@ describe('a provider with its own payment page', () => {
   it.each<[string, PaymentAdapter['attemptPort']['execute']]>([
     ['the adapter does not know', async () => ({ outcome: { kind: 'attempt', status: 'processing' }, dispatch: { kind: 'unknown' }, diagnostics: {},
       // The adapter's own stored facts must not pass for the platform's proof that nothing was sent.
-      persistence: { providerSessionId: null, nextActionKind: null, requestPayload: {}, responsePayload: { dispatchKind: 'notDispatched', refusalCode: 'soft_retryable', openlupNotSent: { code: 'soft_retryable' } }, customerProviderRef: null } })],
+      persistence: { providerSessionId: null, nextActionKind: null, requestPayload: {}, responsePayload: { dispatchKind: 'notDispatched', refusalCode: 'soft_retryable' }, customerProviderRef: null } })],
     ['the call broke off', async () => { throw new Error('socket hang up'); }],
   ])('waits for the first attempt when nobody knows whether the provider received it: %s', async (_name, execute) => {
     const adapter = createHostedPageAdapter(createHostedPageProvider(), { currency: config.market.currency });

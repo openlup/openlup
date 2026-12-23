@@ -993,6 +993,18 @@ test('coming back from the provider\'s page proves nothing: the buyer waits unti
   assert.deepEqual([...new Set(ops())], ['checkout.recovery', 'checkout.payment', 'checkout.read'], 'no second attempt is opened');
 });
 
+test('a payment that the provider refused for good offers no payment form', async t => {
+  const { flow } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, replies: {
+    'checkout.recovery': [{ ok: true, value: { originalOrderRef: latest, latestOrderRef: latest, recoverable: true, recoveryKind: 'retry_existing' } }],
+    'checkout.payment': [{ ok: true, value: { orderRef: latest, attemptRef: null, state: null, paymentBlocked: false, canTokenPay: true, methodKey: null } }],
+    'checkout.read': [{ ok: true, value: { ...pending(latest), total: quote.expectedTotal, paymentDeclined: true } }],
+  } });
+  flow.begin();
+  await settle();
+  const { payment } = flow.getSnapshot();
+  assert.deepEqual(payment.kind === 'refused' && [payment.copy, payment.next], ['recoveryUnavailable', 'builder']);
+});
+
 test('a provider address that is not https, or that carries user info, never reaches the buyer', async t => {
   for (const url of ['http://pay.example.test/1', 'javascript:alert(1)', 'https://name:secret@pay.example.test/1']) await t.test(url, async t => {
     const { flow } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' }, replies: {

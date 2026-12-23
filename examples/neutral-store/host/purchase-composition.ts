@@ -29,7 +29,6 @@ import { createPostgresPurchaseReservationPort, createPostgresAbandonedCheckoutC
 import { createPostgresFulfillmentStockSyncPort, FulfillmentStockReplayConflictError } from '@openlup/platform/fulfillment';
 import { createPostgresSandboxPaymentSimulator, selectCheckoutMethodFamily, type PostgresProviderPaymentRail } from '@openlup/platform/payments';
 import type { PaymentMethodHandoff } from '@openlup/platform/payments/contracts';
-import type { PaymentFailureClass } from '@openlup/core/payment';
 import { recordPendingTaxTransaction } from './tax-transactions.ts';
 import { ACQUISITION_TERMS_CAPABILITY, type CreateQuoteResponse } from '@openlup/platform/pricing';
 import { unsupportedSelection, type ApplicationBindings, type ActionContext } from './bindings.ts';
@@ -186,7 +185,6 @@ async function readOpenPayment(
       || !sameUuid(priorAttempt.requestPayload.clientId, clientId)
       || !(declined || (liveIntentStatuses.includes(priorAttempt.intentStatus)
         && liveAttemptStatuses.includes(priorAttempt.paymentAttempt.status)))
-      || priorAttempt.responsePayload.dispatchKind === 'notDispatched'
     ) {
       return undefined;
     }
@@ -513,7 +511,6 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         // A limited repeat still learns that its order exists, without a new link.
         if (!admitted || priorOrder.status !== 'pending_payment') return { ...await checkoutStatus(present(priorOrder), draftSession), replayed: true };
         await releaseDraftSession();
-        if (await closeInterruptedPayment(key, priorOrder.id)) return refused('starter_purchase_unavailable');
         const issued = await continuationToken(db, priorOrder.id);
         if (issued.refusal) return issued.refusal;
         const paymentHandoff = await readActiveCardHandoff(
@@ -770,14 +767,11 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
             clientId: contact.clientId,
             ...(quote.mode === 'subscription' ? { saveForFutureUse: true } : {}),
             methodSelection: { family },
-          });
-          if (execution.dispatch.kind === 'notDispatched') {
-            await closeUnstartedPayment(paymentRail, key, orderId, openedIntent.id, execution.dispatch.evidence.reason.code);
-            return refused('starter_purchase_unavailable');
-          }
+          }, { expireUnsentOrder: true });
+          // The rail has already expired this order and freed its stock.
+          if (execution.dispatch.kind === 'notDispatched') return refused('starter_purchase_unavailable');
           paymentHandoff = buyerHandoff(execution.handoff, attempt.paymentAttemptId);
         } else {
-          if (await closeInterruptedPayment(key, orderId)) return refused('starter_purchase_unavailable');
           paymentHandoff = await readActiveCardHandoff(
             db,
             paymentRail,
@@ -835,34 +829,6 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     }
   };
   actions['checkout.create'].readsCheckoutReceipt = true;
-  /** The provider certainly received nothing. The attempt fails and its order closes together, so the stock is free and the
-   * buyer can order again. */
-  async function closeUnstartedPayment(rail: PostgresProviderPaymentRail, key: string, orderId: string, intentId: string, failureClass: PaymentFailureClass, held?: PoolClient) {
-    const client = held ?? await db.connect();
-    try {
-      await client.query('BEGIN');
-      await rail.controlFor(client).applyPaymentResult({ idempotencyKey: `${key}:attempt:result`, paymentIntentId: intentId, paymentEventId: null,
-        resultStatus: 'failed', occurredAt: new Date().toISOString(), failureReason: 'payment_not_started', failureClass, failureClassDecidedBy: 'execution' });
-      const { cancelled } = await createPostgresAbandonedCheckoutCompensationPort(client).cancelAbandonedOrder({
-        idempotencyKey: `${key}:compensate`, orderId, reason: 'checkout_failed_before_dispatch' });
-      if (!cancelled) throw new Error('checkout_compensation_refused');
-      await client.query('COMMIT');
-    } catch (error) { await client.query('ROLLBACK').catch(() => undefined); throw error; }
-    finally { if (!held) client.release(); }
-  }
-  /** Finishes `closeUnstartedPayment` when the host stopped after the attempt was stored and before its order closed.
-   * A caller that holds a connection passes it: waiting for a second one could exhaust the pool. */
-  async function closeInterruptedPayment(key: string, orderId: string, held?: PoolClient): Promise<boolean> {
-    if (!paymentRail) return false;
-    const { rows: [open] } = await (held ?? db).query<{ id: string; attempt: { paymentAttempt: { id: string; status: string }; responsePayload: Record<string, unknown> } | null }>(
-      `SELECT id, public.payment_provider_attempt_read(id,NULL) AS attempt FROM public.commerce_settlement_intents
-        WHERE order_id=$1::uuid AND channel_key=$2 ORDER BY created_at DESC LIMIT 1`, [orderId, channelKey]);
-    const notSent = open?.attempt?.responsePayload.openlupNotSent;
-    if (!open?.attempt || !liveAttemptStatuses.includes(open.attempt.paymentAttempt.status) || !isRecord(notSent)
-      || notSent.attemptId !== open.attempt.paymentAttempt.id) return false;
-    await closeUnstartedPayment(paymentRail, key, orderId, open.id, notSent.code as PaymentFailureClass, held);
-    return true;
-  }
   /** Continue or abandon the order under a checkout key without re-sending its details.
    * A guest is authorised by the key value alone; a signed-in key is derived from the principal. */
   actions['checkout.continuation'] = async (payload, context) => {
@@ -915,8 +881,6 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     const initial = await isInitialCheckoutOrder(session, order.id);
     if (initial && paidStatuses.includes(order.status)) return action === 'resume' ? { ...await checkoutStatus(present(order), session), replayed: true } : refused('starter_checkout_paid');
     const payable = initial && order.status === 'pending_payment';
-    if (payable && await closeInterruptedPayment(key, order.id, session)) return action === 'resume'
-      ? refused('starter_checkout_not_payable') : success({ abandoned: true, orderRef: order.id });
     if (action === 'resume') {
       if (!payable) return refused('starter_checkout_not_payable');
       if (!order.completed) return refused('starter_checkout_in_progress');
@@ -983,7 +947,8 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     const open = await readOpenPayment(db, paymentRail, order.id, order.client_id, Number(order.total_amount_minor),
       order.currency_code, undefined, channelKey);
     if (open?.handoff?.kind === 'redirect') return { paymentHandoff: open.handoff };
-    return open?.live ? { paymentPending: { attemptRef: open.attemptRef } } : {};
+    if (!open) return {};
+    return open.live ? { paymentPending: { attemptRef: open.attemptRef } } : { paymentDeclined: true as const };
   }
   actions['checkout.read'] = async (payload, context) => {
     if (!only(payload, ['orderRef', 'token'])) return refused('starter_input_invalid');

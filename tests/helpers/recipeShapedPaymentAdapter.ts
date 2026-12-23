@@ -50,7 +50,6 @@ export function createHostedPageAdapter(provider: ReturnType<typeof createHosted
   const refusal = { code: "soft_retryable" as const, hints: [] };
   return {
     accountScope: { accountRef: "account-one", mode: "test" },
-    refusalCodes: ["HOSTED_CUSTOMER_FAILED"],
     capabilities: {
       providerKind,
       captureFlows: options.captureFlows ?? [{ kind: "hosted_checkout", handoff: "redirect", methodFamilies: ["card", "bank-redirect"] }],

@@ -181,9 +181,6 @@ export interface PaymentAdapter {
   verifyPort: PaymentVerifyNormalizePort;
   readbackPort: PaymentReadbackPort;
   absencePort?: PaymentAbsencePort;
-  /** The adapter's own refusal codes, as fixed plain names. When a payment cannot start, the rail reports the code it finds
-   * as the whole error message, after its last `: `, or in `diagnostics.diagnosticCode` of a `notDispatched` result. */
-  readonly refusalCodes?: readonly string[];
   methodPort?: import("./repair.js").PaymentRepairMethodPort;
   /** Present when capabilities.refundCreate === "supported". */
   createRefund?(request: PaymentRefundCreateRequest): Promise<PaymentRefundCreateResult>;

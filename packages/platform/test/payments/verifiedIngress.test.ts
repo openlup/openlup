@@ -43,18 +43,12 @@ describe("verified ingress public witnesses", () => {
     ["failed", "ignored_failure_protected_state", "result_protected_state"],
   ] as const)("acknowledges protected %s without running callbacks on delivery or replay", async (outcome, kind, skipped) => {
     const f = fixture({ ...evidence, outcome });
-    const paymentEventId = "00000000-0000-4000-8000-000000000001", line = vi.spyOn(console, "error").mockImplementation(() => {});
-    f.ingest.mockResolvedValue({ paymentEventId, paymentIntentId: "intent-original", paymentAttemptId: "attempt-original", replayed: false, occurredAt: AT });
     f.apply.mockResolvedValueOnce({ replayed: false, kind }).mockResolvedValueOnce({ replayed: true, kind });
     for (const replayed of [false, true]) {
       expect(await f.receive(input)).toMatchObject({ status: 200, data: {
-        paymentEventId, acknowledged: true, skipped, replayed,
+        paymentEventId: "event-local", acknowledged: true, skipped, replayed,
       } });
     }
-    // One line leads to a held payment; a repeated event adds none.
-    expect(line.mock.calls).toEqual(outcome === "succeeded"
-      ? [["provider_payment_result_manual_review", `{"eventType":"payment.succeeded","evidenceId":"${paymentEventId}"}`]] : []);
-    line.mockRestore();
     expect(f.ingest).toHaveBeenCalledTimes(2);
     expect(f.hook).not.toHaveBeenCalled();
     expect(f.upsertFromWebhook).not.toHaveBeenCalled();

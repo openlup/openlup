@@ -1734,6 +1734,10 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       shownAttempt = { key, epoch: viewEpoch };
       return answer;
     }
+    if (result.value.paymentDeclined === true) {
+      showState({ kind: 'refused', anchor: null, copy: 'recoveryUnavailable', details: { orderRef: inspected.orderRef }, next: 'builder' });
+      return finalAnswer;
+    }
     const execution = await ask({ operation: 'checkout.payment', input: { action: 'inspect', ...inspected } });
     if (execution === null) return noAnswer;
     if (!paymentReplyMatches(execution, inspected.orderRef)) return unauthorized();

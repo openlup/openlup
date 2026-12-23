@@ -121,14 +121,6 @@ the handoff instead: `redirect` for a redirect, `sca_required` for a client
 confirmation. For another value it also adds `nextActionKindReplaced` to the
 stored response, without the value.
 
-List your adapter's own refusal codes in `refusalCodes`, for example
-`["MISSING_CUSTOMER_REF"]`. If a payment cannot start, the operator then sees the
-code instead of `unclassified`. Throw it as the whole error message or after the
-last `: `, or return it as `diagnostics.diagnosticCode` with `notDispatched`. The
-rail prints only listed codes: letters, digits and underscores, 3 to 80
-characters, at most 200 codes. See
-[a payment that could not start](../../concepts/payments.md#a-payment-that-could-not-start).
-
 `selectCheckoutMethodFamily(capabilities, orderMode)` names the method family
 that a checkout page can show for your declared `captureFlows`: `card`, then
 `wallet`, then `bank-redirect` for one-time orders. It returns null if no flow
@@ -140,9 +132,9 @@ not refuse. Use `openlup:<provider>:customer:<clientId>` as the idempotency key,
 so that a repeated checkout finds the same customer. Use a supplied `customerRef`
 unchanged. Report the customer in `persistence.customerProviderRef`, and name it
 with the saved method in the verified payment evidence, because a renewal needs
-both. If the customer call fails, return `notDispatched` with a listed
-`diagnosticCode`. The starter then cancels the order, and the buyer can order
-again.
+both. If the customer call fails, return `notDispatched`. The
+starter asks the rail for `expireUnsentOrder`, so the order then expires, its
+stock is free, and the buyer can order again.
 
 An adapter with a redirect also needs `readback`: the store does not keep the
 address and reads it again for a buyer who comes back. Without it the starter

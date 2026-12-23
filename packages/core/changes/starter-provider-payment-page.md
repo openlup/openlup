@@ -17,8 +17,10 @@ these, or with a redirect but no readback, is refused with
 For a first subscription payment the adapter creates the provider's customer from
 `clientId`. The payment contract now says so.
 
-If a payment certainly did not start, the order is now cancelled and its stock is
-free, so the same buyer can order again at once.
+If the adapter proves that the provider received nothing, the order now expires
+and its stock is free, so the same buyer can order again at once. Another host
+asks for this with `expireUnsentOrder` when it calls `execute` on the PostgreSQL
+payment rail.
 
 Migration: No database step is required. `./lifecycle upgrade` delivers the
 changed files. If your own checkout page draws the payment links, handle the new
