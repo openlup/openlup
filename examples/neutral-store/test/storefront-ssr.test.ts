@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, readdirSync } from 'node:fs';
+import { copyFileSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -66,9 +66,10 @@ test('inspectClientBuild permits application/json and application/ld+json inline
 });
 
 /** An owned file can import files that the store added, such as an installed recipe. The scaffold needs a store without a client.
- * A link that names no file stays out. */
+ * Only files and directories are copied, also through a link. A dangling link, a pipe or a socket stays out. */
 const copyOwned = (store: string, target: string) => cp(join(store, 'owned'), join(target, 'owned'),
-  { recursive: true, dereference: true, filter: path => path !== join(store, 'owned/client') && existsSync(path) });
+  { recursive: true, dereference: true, filter: path => path !== join(store, 'owned/client') && existsSync(path)
+    && (statSync(path).isFile() || statSync(path).isDirectory()) });
 
 test('the rendering copy keeps files that the store added, follows links and leaves its own client out', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'starter-ssr-copy-'));
@@ -80,6 +81,7 @@ test('the rendering copy keeps files that the store added, follows links and lea
     // An owned file can be a link, and the copy already holds the file that the link names.
     await symlink('adapters/shipping/added/index.ts', join(dir, 'store/owned/linked.ts'));
     await symlink('absent.txt', join(dir, 'store/owned/dangling.txt'));
+    assert.equal(spawnSync('mkfifo', [join(dir, 'store/owned/pipe')]).status, 0);
     await mkdir(join(dir, 'copy/owned'), { recursive: true });
     await writeFile(join(dir, 'copy/owned/linked.ts'), 'old');
     await copyOwned(join(dir, 'store'), join(dir, 'copy'));
