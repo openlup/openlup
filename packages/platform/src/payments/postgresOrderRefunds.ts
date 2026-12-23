@@ -73,8 +73,12 @@ type RefundAdapter = Pick<PaymentAdapter, "createRefund" | "findRefund"> & {
 
 /** @experimental */
 export interface PostgresOrderRefunds {
-  /** With `confirmed`, a different amount or earlier total refuses before the provider is called. */
-  request(input: OrderRefundCommand & { confirmed?: OrderRefundConfirmation }): Promise<OrderRefundReceipt | { status: "unsupported" }>;
+  /**
+   * With `confirmed`, a different amount or earlier total refuses before the provider is called.
+   * Set `taxFollows` only when the host reverses separately added tax after the refund settles.
+   * Without it, an order with such tax is refused before the provider is called.
+   */
+  request(input: OrderRefundCommand & { confirmed?: OrderRefundConfirmation; taxFollows?: boolean }): Promise<OrderRefundReceipt | { status: "unsupported" }>;
   /** Match the open request with an applied signed event. Returns null without an open request. */
   settle(input: { orderId: string }): Promise<OrderRefundReceipt | null>;
   /** Resolve a lost reply by lookup, then settle. Never sends a refund. */
@@ -155,7 +159,7 @@ export function createPostgresOrderRefunds({ db, adapter }: {
   adapter: RefundAdapter;
 }): PostgresOrderRefunds {
   const { capabilities } = adapter;
-  const apply = async (input: Key, action: "reserve" | "accept" | "refuse" | "absent" | "reconcile" | "external",
+  const apply = async (input: Key, action: "reserve" | "reserve-taxed" | "accept" | "refuse" | "absent" | "reconcile" | "external",
     target?: OrderRefundTarget, event?: string, ref?: string) => {
     const result = await db.query(
       "SELECT public.payment_order_refund($1::uuid,$2,$3,$4,$5::jsonb,$6,$7,$8::text[]) AS result",
@@ -181,7 +185,7 @@ export function createPostgresOrderRefunds({ db, adapter }: {
       if (capabilities.refundCreate !== "supported" || capabilities.refundObservation !== "supported"
         || !adapter.createRefund) return { status: "unsupported" };
       const key = { orderId: input.orderId, idempotencyKey: input.idempotencyKey };
-      const held = await apply(key, "reserve", input.target);
+      const held = await apply(key, input.taxFollows ? "reserve-taxed" : "reserve", input.target);
       if (!held.dispatch) return receipt(held);
       if (input.confirmed && (input.confirmed.amountMinor !== held.amountMinor || input.confirmed.refundedMinor !== held.fromMinor)) {
         await apply(key, "refuse");

@@ -90,11 +90,11 @@ export function composeOrderRefunds(pool: Pool, rail?: RefundRail, taxPosting?: 
       : !row.group_open && row.balance?.status === 'payment_review' ? 'review'
       : simulated && (row.renewal || exclusive) ? (row.renewal ? 'renewal_simulator' : 'tax_simulator')
       : row.renewal ? 'renewal' : exclusive && !tax ? (taxItems ? 'tax_items' : 'tax_provider')
-      : tax?.state === 'sale_pending' ? 'tax_sale'
+      : tax?.state === 'sale_pending' ? 'tax_sale' : tax?.state === 'review' ? 'tax_items'
       : !simulated && (!sends || row.channel_key !== rail?.provider) ? 'provider'
       : row.group_open ? 'group'
       : row.balance && row.balance.status !== 'confirmed' ? 'review' : null;
-    return { row, simulated, settled, blocked, wholeOnly: tax?.mode === 'full' };
+    return { row, simulated, settled, blocked, taxFollows: tax !== null, wholeOnly: tax?.mode === 'full' };
   }
 
   /** A return names the whole order or its received items. The operator never types an ID or a quantity for it. */
@@ -157,7 +157,7 @@ export function composeOrderRefunds(pool: Pool, rail?: RefundRail, taxPosting?: 
           }
         }
         const send = async (key: string) => order.simulated ? refundSimulatedOrder(pool, { ...command, idempotencyKey: key })
-          : sends && refunds ? refunds.request({ ...command, idempotencyKey: key }) : { status: 'unsupported' as const };
+          : sends && refunds ? refunds.request({ ...command, idempotencyKey: key, taxFollows: order.taxFollows }) : { status: 'unsupported' as const };
         const receipt = await (input.returnRef ? requestNextKey(idempotencyKey, send) : send(idempotencyKey));
         if (receipt.status === 'unsupported') return { ok: false, code: 'order_refund_review_required' } satisfies Refusal;
         // The signed event can settle the refund before this reply. A tax failure stays listed and is tried again.

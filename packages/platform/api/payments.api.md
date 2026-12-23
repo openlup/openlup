@@ -925,9 +925,14 @@ type RefundAdapter = Pick<PaymentAdapter, "createRefund" | "findRefund"> & {
 };
 /** @experimental */
 export interface PostgresOrderRefunds {
-    /** With `confirmed`, a different amount or earlier total refuses before the provider is called. */
+    /**
+     * With `confirmed`, a different amount or earlier total refuses before the provider is called.
+     * Set `taxFollows` only when the host reverses separately added tax after the refund settles.
+     * Without it, an order with such tax is refused before the provider is called.
+     */
     request(input: OrderRefundCommand & {
         confirmed?: OrderRefundConfirmation;
+        taxFollows?: boolean;
     }): Promise<OrderRefundReceipt | {
         status: "unsupported";
     }>;

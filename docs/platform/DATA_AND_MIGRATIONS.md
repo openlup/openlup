@@ -2801,7 +2801,8 @@ name its original positions. An order marked as refunded by hand never does.
 The [tax refund migration](../../db/platform/migrations/20261219231828_us_tax_order_refunds.sql)
 reserves a refund of a tax-exclusive order only when its sale is recorded at the
 tax provider and no earlier reversal is missing. `payment_order_refund_corrections`
-lists settled store refunds until their reversal is recorded. The price guard is unchanged and
+lists settled store refunds until their reversal is recorded. A host must state with
+`taxFollows` that it reverses the tax. An older host is refused as before. The price guard is unchanged and
 still refuses every recent tax-exclusive order.
 Trace each refund from its request through the signed
 event and transition to its item or shipping position and the remaining

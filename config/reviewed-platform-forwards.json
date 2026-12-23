@@ -12309,10 +12309,6 @@
           {
             "signature": "public.payment_order_refund_corrections(uuid)",
             "searchPath": "pg_catalog, pg_temp"
-          },
-          {
-            "signature": "public.tax_transaction_refund_release(uuid,uuid,text)",
-            "searchPath": "pg_catalog, pg_temp"
           }
         ],
         "grantOnlyFunctions": [],
@@ -18915,7 +18911,7 @@
     },
     {
       "path": "db/platform/migrations/20261219231828_us_tax_order_refunds.sql",
-      "sha256": "3eda71777635bc6eb9b37398577193d1874983f61aa5352636c29c1310ae2086",
+      "sha256": "bf025611b8fae12f11d8683ecea90c49b92f5f8857ea481d1d4b93dd0246ff05",
       "functions": [
         {
           "signature": "public.payment_order_refund_positions_after(uuid,jsonb,jsonb)",
@@ -18925,7 +18921,7 @@
         {
           "signature": "public.payment_order_refund(uuid,text,text,text,jsonb,text,text,text[])",
           "beforeSha256": "bbb82000e4e20eeccebb58a42709d66835804fd8d6525021fd4040e467bcc207",
-          "afterSha256": "14508baa92c9965824bedf0bb3edcd51a21aecec5c4c537e03ff37c04e6a590e"
+          "afterSha256": "87554c35a4b004e283071432f271b56bbeedc75cd0cceb7aec638a1fbb9795d1"
         },
         {
           "signature": "public.payment_order_refund_balance(uuid)",
@@ -18935,17 +18931,12 @@
         {
           "signature": "public.payment_order_refund_tax(uuid)",
           "beforeSha256": null,
-          "afterSha256": "4d14dcb7afda2115ad12f3741111ed4d0dfbdf38ba0b3ab022c5b6db2fc30e6e"
+          "afterSha256": "afae27f345938addcd4e6a967b6d52d03c1e40d04193c61b0937b071ef28634e"
         },
         {
           "signature": "public.payment_order_refund_corrections(uuid)",
           "beforeSha256": null,
           "afterSha256": "b86f224d2432903bdacc8d0243883339642b52283adfa07616e14883b2a87472"
-        },
-        {
-          "signature": "public.tax_transaction_refund_release(uuid,uuid,text)",
-          "beforeSha256": null,
-          "afterSha256": "19faa4823ac2fb3fd72688c1f03ac83e8e9c5f028924bce54033ba75e1004faf"
         }
       ]
     }

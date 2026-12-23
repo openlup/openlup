@@ -205,7 +205,7 @@ export function RefundForm({ orderId, returnId, locale, disabled = false, onDone
     setBusy(false);
     const checked = result.ok && isOperationValue('operator.refundCheck', result.value) ? result.value : null;
     const answer = checked?.status;
-    setStatus(checked?.tax === 'pending' ? (pl ? 'Podatek nadal czeka. Nie wysłano pieniędzy. Spróbuj ponownie później.' : 'The tax is still waiting. No money was sent. Try again later.')
+    setStatus(checked?.tax === 'pending' ? (answer ? outcomes[answer] + ' ' : '') + (pl ? 'Podatek nadal czeka. To sprawdzenie nie wysłało pieniędzy. Spróbuj ponownie później.' : 'The tax is still waiting. This check sent no money. Try again later.')
       : checked?.tax === 'done' ? (pl ? 'Podatek zapisany.' : 'The tax is recorded.')
       : answer === undefined ? (pl ? 'Nie udało się sprawdzić wyniku. Spróbuj ponownie.' : 'Could not check the outcome. Try again.')
       : answer === 'refused' ? (pl ? 'Zwrot nie doszedł do skutku. Kwota jest znów wolna i możesz zacząć od nowa.' : 'That refund did not go through. The amount is free again and you can start over.')

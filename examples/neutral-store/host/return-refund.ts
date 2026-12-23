@@ -41,10 +41,11 @@ export function composeReturnRefunds(pool: Pool, rail?: RefundRail, reporting?: 
       if (!row) return review;
       const [capture] = (await reader.read([row.order_id])).rows;
       if (!capture?.eligible || capture.renewalId || capture.disputeObservations.length) return review;
-      if (row.exclusive && !await taxPosting?.corrects(row.order_id)) return review;
+      // Separate sales tax follows a refund only in test mode. A live refund keeps the reviewed procedure.
+      if (row.exclusive && (mode !== 'test' || !await taxPosting?.corrects(row.order_id))) return review;
       try {
         const receipt = await requestNextKey('return:' + row.id, idempotencyKey => refunds.request({ orderId: row.order_id, idempotencyKey,
-          target: { kind: 'remaining' } }));
+          target: { kind: 'remaining' }, taxFollows: row.exclusive === true }));
         if (receipt.status === 'unsupported') return review;
         if (receipt.status === 'settled') await taxPosting?.correct(row.order_id).catch(() => undefined);
         return { ok: true as const, status: receipt.status, replayed: receipt.replayed,

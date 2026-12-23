@@ -357,7 +357,7 @@ function reversiblePosting(order: OrderTaxRow, taxLifecycle: Pick<ReversalLifecy
     && capabilities.reversals.includes(mode) && capabilities.recovery.includes('reverse') ? snapshot : null;
 }
 
-/** Post one settled refund at the tax provider. After a lost reply a repeat only looks up the first request. */
+/** Post one settled refund at the tax provider. A repeat looks up the first request before it sends the same one again. */
 async function reverseIncrement(db: PgQueryExecutor, orderId: string, snapshot: PersistedTaxPostingSnapshot,
   taxLifecycle: Omit<ReversalLifecycle, 'offline'>, correction: RefundCorrection): Promise<void> {
   if (correction.currency !== snapshot.currency || correction.toMinor > snapshot.payableMinor) throw new Error('tax_transaction_refund_unproven');
@@ -395,13 +395,15 @@ async function reverseIncrement(db: PgQueryExecutor, orderId: string, snapshot: 
   const { action } = await advance(digest, null);
   if (action === 'posted') return;
   if (action !== 'apply' && action !== 'recover') throw new Error('tax_transaction_refund_unproven');
-  const reserved = { ...request, intent: action };
-  taxLifecycle.reserveReverse(reserved, original, new Date(Date.now() + 60_000).toISOString());
-  const result = await answerInTime(taxLifecycle.taxAdapter.reverse(reserved));
-  // Only the attempt that sent it can know that a refused request had no effect.
-  if (action === 'apply' && (result.kind === 'refused' || (result.kind === 'unavailable' && result.effect === 'none'))) {
-    await db.query('SELECT public.tax_transaction_refund_release($1,$2,$3)', [orderId, correction.reversalRef, digest]);
-  }
+  const send = (intent: 'apply' | 'recover') => {
+    const reserved = { ...request, intent };
+    taxLifecycle.reserveReverse(reserved, original, new Date(Date.now() + 60_000).toISOString());
+    return answerInTime(taxLifecycle.taxAdapter.reverse(reserved));
+  };
+  let result = await send(action);
+  // The first request may never have reached the provider. The provider accepts one reversal per
+  // reference, so sending the same request again cannot reverse the tax twice.
+  if (action === 'recover' && result.kind !== 'reversed') result = await send('apply');
   if (result.kind !== 'reversed' || !isDeepStrictEqual(result.positions, request.positions)
     || !nonEmptyText(result.providerReversalRef) || (await advance(digest, result.providerReversalRef)).action !== 'posted') {
     throw new Error('tax_transaction_reverse_unconfirmed');

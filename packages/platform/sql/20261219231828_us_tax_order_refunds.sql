@@ -7,7 +7,8 @@ CREATE FUNCTION public.payment_order_refund_tax(p_order uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT jsonb_build_object('mode',x.mode,'state',CASE
     WHEN t.id IS NULL OR t.status='pending' THEN 'sale_pending'
-    WHEN x.mode='lines' AND t.refund_posting IS NULL THEN 'sale_pending'
+    -- An earlier release recorded this sale without its posted positions.
+    WHEN x.mode='lines' AND t.refund_posting IS NULL THEN 'review'
     WHEN x.mode='lines' AND (t.refund_posting ? 'pending' OR (t.refund_posting->>'reversedMinor')::bigint IS DISTINCT FROM x.settled)
       THEN 'correction_pending'
     WHEN x.mode='full' AND t.status='committed' AND x.settled>0 THEN 'correction_pending'
@@ -19,7 +20,12 @@ RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog,
           AND EXISTS (SELECT FROM jsonb_array_elements(q#>'{context,purchaseSelection,lines}') l WHERE l->>'mode'='subscription')
           THEN 'lines'
         WHEN q#>>'{context,mode}'='one_time'
-          AND NOT q->'context' ?| ARRAY['purchaseSelection','bundleSelection','bundleAllocations','paymentScope'] THEN 'full' END AS mode,
+          AND NOT q->'context' ?| ARRAY['purchaseSelection','bundleSelection','bundleAllocations','paymentScope']
+          -- These orders keep no payment mode. Their signed capture proves the test account.
+          AND EXISTS (SELECT FROM public.payment_provider_attempt_evidence e WHERE e.settlement_intent_id=i.id
+            AND e.event_type='payment.succeeded' AND e.signature_verified AND e.payload->'livemode'='false'::jsonb)
+          AND NOT EXISTS (SELECT FROM public.payment_provider_attempt_evidence e WHERE e.settlement_intent_id=i.id
+            AND e.payload->'livemode'='true'::jsonb) THEN 'full' END AS mode,
       (SELECT coalesce(sum(r.amount_minor),0) FROM public.payment_order_refund_requests r
         WHERE r.intent_id=i.id AND r.status='settled') AS settled
     FROM public.commerce_orders o JOIN public.commerce_settlement_intents i ON i.order_id=o.id AND i.status='settled'
@@ -48,15 +54,6 @@ RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog,
   WHERE (p_order IS NULL OR i.order_id=p_order) AND r.status='settled' AND r.provider_ref IS NOT NULL
     AND CASE tax->>'mode' WHEN 'lines' THEN NOT coalesce(t.refund_posting->'reversals' ? r.id::text,false)
       WHEN 'full' THEN true ELSE false END;
-$$;
-
--- A reversal that the tax provider refused had no effect, so the next attempt
--- may send it again. The caller proves that with the digest it reserved.
-CREATE FUNCTION public.tax_transaction_refund_release(p_order uuid, p_refund uuid, p_digest text)
-RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  UPDATE public.tax_transactions SET refund_posting=refund_posting-'pending'
-  WHERE order_id=p_order AND status='committed'
-    AND refund_posting->'pending'=jsonb_build_object('refund',p_refund,'digest',p_digest);
 $$;
 
 CREATE OR REPLACE FUNCTION public.payment_order_refund_positions_after(p_order_id uuid, p_target jsonb, p_prior jsonb)
@@ -241,7 +238,9 @@ DECLARE
   parts jsonb;
   dispatch boolean := false;
   replay boolean := false;
+  taxed boolean := p_action='reserve-taxed';
 BEGIN
+  IF taxed THEN p_action := 'reserve'; END IF;
   SELECT * INTO intent FROM public.commerce_settlement_intents WHERE order_id=p_order_id;
   IF intent.id IS NULL OR p_action IS NULL OR p_action NOT IN ('reserve','accept','refuse','absent','reconcile','external')
     OR nullif(btrim(p_key),'') IS NULL OR length(p_key) NOT BETWEEN 8 AND 256 THEN
@@ -377,10 +376,11 @@ BEGIN
         RAISE EXCEPTION 'payment_refund_reconciliation_required' USING ERRCODE='22023';
       END IF;
       -- Money must not leave before its tax can follow. The sale is recorded at
-      -- the tax provider, and every earlier refund has its own reversal.
+      -- the tax provider, and every earlier refund has its own reversal. A host
+      -- that does not know this step cannot start such a refund.
       IF purchase.metadata#>'{quoteSnapshot,quote,taxIncluded}'='false'::jsonb
         AND purchase.metadata#>>'{quoteSnapshot,quote,context,paymentChannel}' IS DISTINCT FROM 'offline_card'
-        AND public.payment_order_refund_tax(p_order_id)->>'state' IS DISTINCT FROM 'ready' THEN
+        AND (NOT taxed OR public.payment_order_refund_tax(p_order_id)->>'state' IS DISTINCT FROM 'ready') THEN
         RAISE EXCEPTION 'payment_refund_tax_pending' USING ERRCODE='22023';
       END IF;
       dispatch := true;
@@ -526,24 +526,19 @@ $$;
 
 REVOKE ALL ON FUNCTION public.payment_order_refund_tax(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.payment_order_refund_corrections(uuid) FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.tax_transaction_refund_release(uuid,uuid,text) FROM PUBLIC;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN
   EXECUTE 'REVOKE ALL ON FUNCTION public.payment_order_refund_tax(uuid),
-    public.payment_order_refund_corrections(uuid),
-    public.tax_transaction_refund_release(uuid,uuid,text) FROM anon';
+    public.payment_order_refund_corrections(uuid) FROM anon';
 END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN
   EXECUTE 'REVOKE ALL ON FUNCTION public.payment_order_refund_tax(uuid),
-    public.payment_order_refund_corrections(uuid),
-    public.tax_transaction_refund_release(uuid,uuid,text) FROM authenticated';
+    public.payment_order_refund_corrections(uuid) FROM authenticated';
 END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN
   EXECUTE 'REVOKE ALL ON FUNCTION public.payment_order_refund_tax(uuid),
-    public.payment_order_refund_corrections(uuid),
-    public.tax_transaction_refund_release(uuid,uuid,text) FROM service_role';
+    public.payment_order_refund_corrections(uuid) FROM service_role';
 END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN
   EXECUTE 'GRANT EXECUTE ON FUNCTION public.payment_order_refund_tax(uuid),
-    public.payment_order_refund_corrections(uuid),
-    public.tax_transaction_refund_release(uuid,uuid,text) TO service_role';
+    public.payment_order_refund_corrections(uuid) TO service_role';
 END IF; END; $$;

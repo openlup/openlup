@@ -2642,10 +2642,10 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
     await route.fulfill({ response, json });
   });
   await stubFirst(page, '**/api/actions/operator.refundCheck', route => route.fulfill({ json: { ok: true,
-    value: { orderId: route.request().postDataJSON().orderRef, status: null, tax: 'pending' } } }));
+    value: { orderId: route.request().postDataJSON().orderRef, status: 'settled', tax: 'pending' } } }));
   await refundForm.getByRole('button', { name: 'Check the outcome' }).click();
   await expect(refundForm).toHaveAttribute('data-refund-blocked', 'tax_items');
-  await expect(refundForm.getByTestId('refund-status')).toContainText('The tax is still waiting. No money was sent');
+  await expect(refundForm.getByTestId('refund-status')).toContainText('Refund completed. The tax is still waiting. This check sent no money');
   await expect(refundForm).toContainText('reconcileStripeOrderRefund');
   await expect(refundForm.getByRole('button')).toHaveCount(0);
   expect(refundKeys).toHaveLength(2);

@@ -562,9 +562,12 @@ provider. Until then **Check the outcome** tries to record it. After the signed 
 the store reverses the tax of exactly that refund. If the reversal fails, the
 order shows that the tax correction is waiting, and no further refund can start.
 The repeated event, the renewal command and **Check the outcome** each repeat
-only the reversal. None of them sends money. After a lost reply the
-adapter looks up the first reversal, so wire
-`effects.findTransactionIdByReference` as described below.
+only the reversal. None of them sends money. A repeat first looks up the
+earlier reversal. If that does not confirm it, the store sends the same request
+again under the same reference. Your tax adapter must therefore accept each
+`reversalRef` only once, as the supplied adapter does. Wire
+`effects.findTransactionIdByReference` as described below, so that an old
+reversal with a lost reply can be confirmed.
 For any other order with sales tax, refund the amount in the
 provider's dashboard and correct the tax with the procedure below.
 A refund made in the provider's dashboard leaves the order under review
