@@ -345,8 +345,8 @@ different value in `.env`. Use a separate application directory,
 `COMPOSE_PROJECT_NAME`, and port for each concurrent demo.
 A configured `publicOrigin` still governs request authority.
 
-Run `./lifecycle up` and `./lifecycle down` from the same directory. Two
-directories with one project name share containers and volumes. See
+Run `./lifecycle up` and `./lifecycle down` from the same directory. The starter
+refuses a project that runs the store of another directory. See
 [Run the local demonstration](../../packages/core/docs/guide/how-to/build/customize-the-starter.md#run-the-local-demonstration).
 
 ## Host origin and local sessions

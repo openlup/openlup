@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { copyFile, mkdir, readFile, writeFile, access, lstat, mkdtemp, readdir, rename, rm, rmdir, stat, unlink } from 'node:fs/promises';
 import { basename, resolve, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -284,6 +284,39 @@ function composeRun(compose, argv, input, finding) {
   throw starterDiagnostic(known ?? 'starter_installation_failed');
 }
 
+/** Resolve what Compose would use, without changing anything. */
+function composeConfig(compose, files = []) {
+  const { stdout } = composeRun({ ...compose, env: { ...compose.env, OPENLUP_STARTER_PREFLIGHT_HANDOFF: '/dev/null' } },
+    [...files, 'config', '--no-env-resolution', '--format', 'json']);
+  return JSON.parse(stdout);
+}
+/** Refuse a project that runs the store of another directory. A directory that was moved or deleted holds no store any more. */
+function assertProjectFolder(project, recorded) {
+  const { status, stdout, stderr, error } = spawnSync('docker', ['ps', '--all', '--filter', `label=com.docker.compose.project=${project}`,
+    '--format', '{{.Label "com.docker.compose.project.working_dir"}}'], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
+  if (status !== 0) {
+    composeOutput((stderr ?? '') + (error?.code ?? ''));
+    throw starterDiagnostic('starter_installation_failed');
+  }
+  // Docker lists the newest container first.
+  const folder = stdout.split('\n').find(Boolean);
+  if (!folder || !existsSync(resolve(folder, 'compose.yaml'))) return;
+  const [other, own] = [folder, root].map(path => statSync(path));
+  if (other.dev === own.dev && other.ino === own.ino) return;
+  const shown = folder.replace(/\p{C}/gu, '?');
+  throw refusal('starter_runtime_project_other_store', '/installation', `The Compose project \`${project}\` runs the store in ${shown}. Nothing was changed.`,
+    'One Compose project holds the containers and the data of one store directory.',
+    `The Compose project \`${project}\` runs the store in ${shown}. If you did not expect that store, check COMPOSE_PROJECT_NAME: a value exported in the shell wins over \`.env\`. Give each store its own name.`
+      + (recorded ? ' If this directory is a copy of that store, also remove `.context/compose-project` here.' : '')
+      + ' To continue that store in this directory, run `./lifecycle down` there first. That keeps the data.',
+    'Repeat the command.');
+}
+/** The volume or directory that holds the database in one resolved configuration. */
+function databaseStorage({ services, volumes }) {
+  const mount = services?.database?.volumes?.find(({ target }) => target === '/var/lib/postgresql/data');
+  return mount?.type === 'volume' ? volumes?.[mount.source]?.name ?? mount.source : mount?.source;
+}
+
 const databaseLockHeld = 'starter_runtime_database_lock_held';
 function volumeExists(name) {
   const { status, stderr, error } = spawnSync('docker', ['volume', 'inspect', name], { encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] });
@@ -395,14 +428,21 @@ if (command === 'refusals') {
     progress('preflight');
     checkDocker(dockerPrerequisites);
     const compose = { args: ['compose'], env: { ...env, OPENLUP_STARTER_PREFLIGHT_HANDOFF: '/dev/null' } };
-    const { stdout } = composeRun(compose, ['config', '--no-env-resolution', '--format', 'json']);
-    const { name: project, volumes } = JSON.parse(stdout);
+    const resolved = composeConfig(compose);
+    const { name: project, volumes } = resolved;
     await admitProjectState();
     unlock = await lockProjectOperation();
     if (!/^[a-z0-9][a-z0-9_-]*$/u.test(project)) throw starterDiagnostic('starter_runtime_project_record_invalid');
     const recorded = await recordedProject();
     if (recorded && recorded !== project) throw starterDiagnostic('starter_runtime_project_mismatch');
+    assertProjectFolder(project, recorded);
     compose.args.push('--project-name', project);
+    // The application starts from compose.yaml alone, so an override must not move the database.
+    const [used, own] = [resolved, composeConfig(compose, ['-f', 'compose.yaml'])].map(databaseStorage);
+    if (used !== own) throw refusal('starter_compose_storage_unsupported', '/installation',
+      `The installer would use the database in ${used ?? 'the container'}, and the application the one in ${own ?? 'the container'}.`,
+      'A Compose override or COMPOSE_FILE gives the database another data volume. The application starts from compose.yaml only.',
+      'Before you change anything, find the volume that holds your orders with "Keep local stores separate" in the starter guide. Then remove the data volume from the override.');
     dataVolume = volumes?.database?.name ?? project + '_database';
     if (prepared) progress(await prepared.apply(volumeExists(dataVolume) ? dataVolume : undefined) ? 'wrote the store from the brief' : 'the brief is unchanged');
     if (prepared?.unconnected) progress(`not connected by this command: ${prepared.unconnected}`);
@@ -481,7 +521,7 @@ if (command === 'refusals') {
       if (json) final = installReport(configuration, packs, finding);
       else {
         if (Object.hasOwn(finding, 'subject')) process.stderr.write(physicalReport(finding));
-        else if (finding.code.startsWith('starter_brief_') || stage === '/installation' && finding.code.startsWith('starter_runtime_'))
+        else if (finding.code.startsWith('starter_brief_') || stage === '/installation' && /^starter_(runtime|compose)_/u.test(finding.code))
           process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
         else process.stderr.write(`${finding.code}\nFix: ${finding.fix}\n`);
         process.exitCode = 2;
@@ -788,8 +828,10 @@ if (command === 'refusals') {
     if (rest.length) throw starterDiagnostic('starter_argument_unknown');
     if (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/iu.test(email) || email.length > 254) throw starterDiagnostic('starter_operator_email_invalid');
     checkDocker(dockerPrerequisites);
-    const project = await recordedProject() ?? env.COMPOSE_PROJECT_NAME;
-    const compose = { args: ['compose', ...(project ? ['--project-name', project] : [])], env };
+    const recorded = await recordedProject();
+    const project = recorded ?? (env.COMPOSE_PROJECT_NAME || composeConfig({ args: ['compose'], env }).name);
+    assertProjectFolder(project, recorded);
+    const compose = { args: ['compose', '--project-name', project], env };
     const notRunning = ({ stderr }) => /is not running|no such service|no container found/iu.test(stderr ?? '') ? 'starter_store_not_running' : undefined;
     if (command === 'sign-in-code') {
       const messages = composeRun(compose, ['exec', '-T', '--user', 'node', 'application', 'sh', '-c',
@@ -829,8 +871,9 @@ if (command === 'refusals') {
     unlock = await lockProjectOperation();
     const recorded = await recordedProject(), selected = env.COMPOSE_PROJECT_NAME;
     if (recorded && selected && recorded !== selected) throw starterDiagnostic('starter_runtime_project_mismatch');
-    const project = recorded || selected;
-    const result = composeRun({ args: ['compose', ...(project ? ['--project-name', project] : [])], env }, ['down']);
+    const project = recorded || selected || composeConfig({ args: ['compose'], env }).name;
+    assertProjectFolder(project, recorded);
+    const result = composeRun({ args: ['compose', '--project-name', project], env }, ['down']);
     composeOutput(result.stdout + result.stderr);
     if (recorded) await rm(projectFile, { force: true });
   } catch (error) {

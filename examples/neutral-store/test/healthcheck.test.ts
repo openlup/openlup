@@ -89,7 +89,7 @@ test('lifecycle passes the resolved port to Compose and configures the probe aut
     await writeFile(resolve(bin, 'docker'), `#!/bin/sh
 if [ "$1" = version ] || [ "$2" = version ]; then exit 0; fi
 printf '%s\\n' "$OPENLUP_STARTER_PORT" >> calls
-if [ "$2" = config ]; then printf '{"name":"healthcheck"}'; exit 0; fi
+case " $* " in *" config "*) printf '{"name":"healthcheck"}'; exit 0;; esac
 if [ "$4" = "-f" ]; then /bin/cat > override.json; if [ "$FAIL_APP" = 1 ]; then exit 1; fi; fi
 if [ "$4" = logs ]; then echo "application | $APP_CODE"; fi
 if [ "$4" = run ]; then printf 'openlup-install-report:{"formatVersion":1,"state":"satisfied","exitCode":0,"configuration":"%s","packs":[],"findings":[]}\\n' "${config.id}"; fi
@@ -124,7 +124,7 @@ if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_ru
       const result = up(value);
       assert.equal(result.status, 0, result.stderr);
       const port = value ? Number(value) : 4319;
-      assert.deepEqual((await readFile(resolve(directory, 'calls'), 'utf8')).trim().split('\n'), Array(7).fill(String(port)));
+      assert.deepEqual((await readFile(resolve(directory, 'calls'), 'utf8')).trim().split('\n'), Array(9).fill(String(port)));
       assert.equal(await readFile(resolve(directory, '.context/compose-project'), 'utf8'), 'healthcheck\n');
       const { services: { application } } = JSON.parse(await readFile(resolve(directory, 'override.json'), 'utf8'));
       assert.deepEqual(application.command.slice(0, 4), ['node', '--experimental-strip-types', 'lifecycle.mjs', 'serve-demo']);
@@ -174,8 +174,8 @@ test('lifecycle holds one lock per directory and recovers it after an interrupti
 if [ -n "$CONTEND" ]; then
   for command in down up; do CONTEND="" "$NODE" lifecycle.mjs $command > /dev/null 2> contender-$command; echo "$?" >> contender-$command; done
 fi
-if [ "$2" = config ]; then echo '{"name":"lock"}'; exit 0; fi
-case " $* " in *" version "*) ;; *" down "*) echo down >> mutations;; *) echo "$*" >> mutations;; esac
+case " $* " in *" config "*) echo '{"name":"lock"}'; exit 0;; esac
+case " $* " in *" version "*|" ps "*) ;; *" down "*) echo down >> mutations;; *) echo "$*" >> mutations;; esac
 `, { mode: 0o755 });
     const down = (contend = '') => spawnSync(process.execPath, ['lifecycle.mjs', 'down'],
       { cwd: directory, env: { PATH: directory, HOME: directory, NODE: process.execPath, CONTEND: contend }, encoding: 'utf8' });

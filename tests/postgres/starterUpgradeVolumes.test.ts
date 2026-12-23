@@ -110,6 +110,13 @@ function volumes() {
   const names = execFileSync("docker", ["volume", "ls", "-q", "--filter", `name=${project}`], { encoding: "utf8" }).split("\n").filter(Boolean).sort();
   return execFileSync("docker", ["volume", "inspect", "--format", "{{.Name}} {{.CreatedAt}} {{json .Labels}}", ...names], { encoding: "utf8" });
 }
+const containers = () => execFileSync("docker", ["ps", "--all", "--quiet", "--no-trunc", "--filter", `label=com.docker.compose.project=${project}`], { encoding: "utf8" });
+/** The code of a refused command. */
+function refused(cwd: string, ...args: string[]) {
+  const run = spawnSync(process.execPath, [...lifecycle, ...args], { cwd, env: { ...env, PWD: cwd }, encoding: "utf8" });
+  expect(run.status, run.stdout + run.stderr).toBe(2);
+  return /starter_[a-z_]+/u.exec(args.includes("--json") ? run.stdout : run.stderr)?.[0];
+}
 function expectKept(before: string) {
   expect(psql("SELECT id FROM paid_order")).toBe("kept");
   expect(volumes()).toBe(before);
@@ -183,7 +190,7 @@ volumes:
   expectKept(before);
 }, 240_000);
 
-it("keeps the database volume in use when an override names another one", () => {
+it("refuses an override that names another database volume, and keeps the one in use", () => {
   const mount = () => execFileSync("docker", ["inspect", "--format", '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}', `${project}-database-1`], { encoding: "utf8" }).trim();
   const external = `${project}-external`;
   execFileSync("docker", ["volume", "create", external], { stdio: "pipe" });
@@ -196,14 +203,46 @@ it("keeps the database volume in use when an override names another one", () => 
   succeed("up");
   expect(mount()).toBe(`${project}_database`);
   placeOrder();
-  const before = volumes();
+  const before = volumes(), running = containers();
+  expect(before).toContain(external);
   writeCurrent();
+  // The installer would otherwise update one volume, and the application would use the other.
+  expect(refused(store, "up", "--json")).toBe("starter_compose_storage_unsupported");
+  expect(containers()).toBe(running);
+  expectKept(before);
+  rmSync(join(store, "compose.override.yaml"));
   for (const args of [["up", "--json"], ["down"], ["up", "--json"]]) {
     succeed(...args);
     if (args[0] === "up") expect(mount()).toBe(`${project}_database`);
   }
   expectKept(before);
-  expect(before).toContain(external);
+}, 240_000);
+
+it("refuses the project of a store in another directory until that store is down", () => {
+  writeCurrent();
+  succeed("up", "--json");
+  placeOrder();
+  const first = store, before = volumes(), running = containers();
+  store = join(scratch, "second");
+  writeCurrent();
+  const second = store, code = "starter_runtime_project_other_store";
+  for (const args of [["up", "--json"], ["up"], ["down"]]) expect(refused(second, ...args)).toBe(code);
+  // A copied directory brings the project record of the original with it.
+  mkdirSync(join(second, ".context"), { mode: 0o700, recursive: true });
+  writeFileSync(join(second, ".context/compose-project"), project + "\n", { mode: 0o600 });
+  for (const args of [["up", "--json"], ["down"]]) expect(refused(second, ...args)).toBe(code);
+  expect(containers()).toBe(running);
+  expectKept(before);
+  store = first;
+  succeed("up", "--json");
+  succeed("down");
+  // The second directory can now take the store over, for example after an upgrade in a new directory.
+  store = second;
+  succeed("up", "--json");
+  expectKept(before);
+  expect(refused(first, "down")).toBe(code);
+  expect(refused(first, "up", "--json")).toBe(code);
+  succeed("down");
 }, 240_000);
 
 it("keeps the data of a store made by an unreleased starter that labelled its volumes", () => {

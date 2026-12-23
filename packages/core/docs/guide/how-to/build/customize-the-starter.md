@@ -174,10 +174,18 @@ owns their defaults. Stop with Ctrl-C before reusing the port. Use the
 
 ### Keep local stores separate
 
-Give each store its own directory, `COMPOSE_PROJECT_NAME` and free port. Two
-directories with one project name share containers and volumes, and the starter
-does not refuse this. Before you start a second store, check
-`docker compose ls --all` for the name.
+Give each store its own directory, `COMPOSE_PROJECT_NAME` and free port. One
+project holds the containers and the data of one store directory. `up`, `down`,
+`operator` and `sign-in-code` refuse with `starter_runtime_project_other_store`
+while the project runs the store of another directory, and name that directory.
+This also happens when the shell still exports the name of another store. A value
+exported in the shell wins over `.env`.
+
+To continue a store in a new directory, run `./lifecycle down` in the old one
+first. That keeps the data. A copied directory brings the project record of the
+original. For a second store, remove the record that the refusal names and choose
+a new name. After `down`, the starter can't tell to which directory the volumes
+belong. Before you use a name again, look for it in `docker volume ls`.
 
 While a lifecycle command runs, a second one in the same directory is refused.
 Let the first command finish, then repeat the second. After an interruption,
@@ -191,12 +199,13 @@ Keep the `volumes` entries in `compose.yaml` unchanged. If the settings of an
 existing volume differ, Compose asks `Recreate (data will be lost)?`. Answer no
 and restore the earlier entries.
 
-Do not name another database volume in a Compose override. The installer updates
-the volume that the override names, but the application starts from
-`compose.yaml` and uses the original one. Other application settings in an
-override, such as `ports`, have no effect either. After an upgrade, the
-application may then run on a database without the new migrations, or fail to
-start. To check, set `PROJECT` to the store's Compose project name:
+Do not name another database volume in a Compose override. The installer would
+update the volume that the override names, but the application starts from
+`compose.yaml` and uses the original one. `up` refuses this with
+`starter_compose_storage_unsupported` before it changes anything. Other
+application settings in an override, such as `ports`, have no effect. An earlier
+starter did not refuse, so orders can be in either volume. To check, set `PROJECT`
+to the store's Compose project name:
 
 ```sh
 : "${PROJECT:?Set PROJECT to the existing Compose project name}"
