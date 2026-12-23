@@ -90,8 +90,8 @@ unsubscribe link open a confirmation page instead of unsubscribing at once;
 links already sent keep working. Set `COMMERCE_ORDER_RECAP_REQUIRE_TOKEN=true`
 to answer an order recap only for a signed `recapToken`, and only after your
 application adds one, made with `createOrderRecapToken` and
-`COMMERCE_ORDER_RECAP_TOKEN_SECRET`, to its thank-you links: the reference
-checkout does not add it.
+`COMMERCE_ORDER_RECAP_TOKEN_SECRET` (at least 32 bytes), to its thank-you links:
+the reference checkout does not add it.
 
 ## Preserve audit and retention
 

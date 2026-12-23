@@ -264,13 +264,13 @@ codes. Portable stores report the closed lists above instead.
 | `customer_self_service_below_minimum_order_units` | The package edit holds fewer units than the minimum order. | Add units until the package reaches the minimum order. |
 | `customer_self_service_bundle_total_mismatch` | The bundle edit changes the number of units but keeps the delivery interval. | Keep the current number of units, or change the delivery interval in the same edit. |
 | `customer_self_service_charge_timing_not_confirmed` | The action restarts or moves billing and the customer did not confirm when the charge happens. | Show the charge date, then send `confirmedChargeTiming: true`. |
-| `customer_self_service_conflict` | The idempotency key already belongs to a different request, or another request changed the pause first. | Repeat the original request unchanged, or send a new request with a new key. |
+| `customer_self_service_conflict` | The idempotency key already belongs to a different request. | Repeat the original request unchanged, or send a new request with a new key. |
 | `customer_self_service_conflict_duplicate_line` | The subscription already contains the item that the swap would add. | Change the quantity of the existing item instead. |
 | `customer_self_service_edit_window_closed` | The subscription is not active, or the next cycle is too close to change. | Make the edit after the next cycle, or resume the subscription first. |
 | `customer_self_service_forbidden` | The subscription does not belong to the signed-in customer. | Use a subscription from the customer's own account. |
 | `customer_self_service_invalid_action` | The action name is unknown, or the action does not accept a quote. | Send a supported action name. |
 | `customer_self_service_invalid_addon_qty` | The add-on quantity is missing or below one. | Send a whole quantity of at least one, or remove the add-on. |
-| `customer_self_service_invalid_address` | No address was sent, the address cannot receive deliveries, or the subscription has ended. | Choose a delivery address of this customer for an active or paused subscription. |
+| `customer_self_service_invalid_address` | No address was sent, the address is not a delivery address of this customer, or the subscription is not active or paused. | Choose a delivery address of this customer for an active or paused subscription. |
 | `customer_self_service_invalid_bundle` | The bundle edit has no items, or its item lists are malformed. | Send at least one item, and send add-ons as a list. |
 | `customer_self_service_invalid_bundle_line` | A bundle item has no quantity or a quantity below one. | Send a whole quantity of at least one for every item. |
 | `customer_self_service_invalid_composition_constraint` | The bundle edit has no composition constraint, or sends it in a versioned wrapper. | Send the constraint as a plain object without `version` or `data`. |
@@ -290,11 +290,11 @@ codes. Portable stores report the closed lists above instead.
 | `customer_self_service_invalid_recipe_set` | The edit has no items, its item lists are malformed, or its plan length is not positive. | Send at least one item and, for a package edit, a positive number of plan days. |
 | `customer_self_service_invalid_skip` | The subscription is not active or has no next cycle to skip. | Reload the subscription and offer only the actions its state allows. |
 | `customer_self_service_invalid_slide` | The new date is missing or outside the allowed range, or the subscription is not active. | Choose a date from 3 to 60 days after the request. |
-| `customer_self_service_invalid_transition` | The subscription's state does not allow the action, or the pause length is unknown. | Reload the subscription and offer only the actions its state allows. |
+| `customer_self_service_invalid_transition` | The subscription's state does not allow the action, or the pause length is unknown. | Reload the subscription, offer only the actions its state allows, and send a supported pause length. |
 | `customer_self_service_not_found` | The signed-in user has no customer record. | Link the sign-in to a customer before offering subscription actions. |
 | `customer_self_service_not_found_addon` | The add-on is not in the subscription. | Reload the subscription and choose an add-on that it contains. |
 | `customer_self_service_not_found_line` | The item to replace is not in the subscription. | Reload the subscription and choose an item that it contains. |
-| `customer_self_service_payment_blocked` | An overdue payment or a charge in progress blocks the action. | Settle the overdue payment or wait for the charge to finish, then try again. |
+| `customer_self_service_payment_blocked` | The subscription has an overdue payment or no payment method, or its next cycle is being charged or already paid. | Settle the overdue payment, add a payment method, or try again after the subscription moves to its following cycle. |
 | `customer_self_service_payment_blocked_attempt_in_flight` | A charge for this subscription is in progress. | Wait for the charge to finish, then try again. |
 | `customer_self_service_payment_method_not_chargeable` | The subscription has no payment method that can be charged for renewals. | Ask the customer to add or replace the payment method, then resume. |
 | `customer_self_service_quote_already_used` | Another request already used this quote. | Request a new quote for the edit and submit that one. |
