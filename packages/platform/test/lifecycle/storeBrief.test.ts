@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -133,6 +134,13 @@ describe("checkStoreBrief accepts", () => {
   it.each([["JPEG", jpeg], ["JPEG with a table first", jpegWithTable], ["WebP", webp], ["lossy WebP", vp8(400)], ["lossless WebP", vp8l(400)], ["AVIF", avif([160, 90], [1600, 900])]])("reads a %s image whatever its name", async (_, bytes) => {
     expect((await check(brief(), { "images/hero.png": bytes })).findings).toEqual([]);
   });
+});
+
+it("reports each image file once with the digest of the bytes that it checked", async () => {
+  const bytes = png(1200, 600), input = { ...brief(), products: [{ ...product(1), image: "images/hero.png", imageAlt: "Bottle" }, { ...product(2), image: "copy.jpg", imageAlt: "Bottle" }] };
+  const report = await check(input, { "copy.jpg": webp });
+  expect(report.status === "valid" && report.images).toEqual(Object.fromEntries([["images/hero.png", bytes, "png"], ["copy.jpg", webp, "webp"]]
+    .map(([name, content, format]) => [name, { sha256: createHash("sha256").update(content!).digest("hex"), bytes: content!.length, format }])));
 });
 
 describe("checkStoreBrief at the limits", () => {

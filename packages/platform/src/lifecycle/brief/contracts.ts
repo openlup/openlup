@@ -60,7 +60,10 @@ export type StoreBrief = {
   target: { kind: "local" | "server"; publicOrigin?: string | undefined };
 };
 
-/** The result of one check, ready for `JSON.stringify`. At most 100 findings are listed; `omittedFindings` counts the rest. @experimental */
+/** One image file as the check read it. Compare the digest before you use the file, because it can change after the check. @experimental */
+export type StoreBriefImage = { sha256: string; bytes: number; format: "jpeg" | "png" | "webp" | "avif" };
+
+/** The result of one check, ready for `JSON.stringify`. `images` has each image file once, by its path in the brief. At most 100 findings are listed; `omittedFindings` counts the rest. @experimental */
 export type StoreBriefReport =
-  | { formatVersion: 1; status: "valid"; brief: StoreBrief; findings: []; omittedFindings: 0 }
+  | { formatVersion: 1; status: "valid"; brief: StoreBrief; images: Record<string, StoreBriefImage>; findings: []; omittedFindings: 0 }
   | { formatVersion: 1; status: "refused"; brief: null; findings: StoreBriefFinding[]; omittedFindings: number };

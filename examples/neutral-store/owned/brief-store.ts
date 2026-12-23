@@ -50,7 +50,7 @@ export function storeFromBrief(brief: StoreBrief, key: string, base: Omit<StoreI
       freeShippingFromMinor: shipping.freeFromMinor ?? neverFree,
       subscriptionDiscountBps: plans?.discountBps ?? 0, subscriptionRoundingQuantumMinor: 1, products },
     purchase: { ...base.purchase,
-      recoveryMessage: { ...base.purchase.recoveryMessage, subject: text(`Complete your ${brand.name} order`),
+      recoveryMessage: { ...base.purchase.recoveryMessage, subject: text(`Complete your ${brand.name.replace(/\s*\n\s*/gu, ' ')} order`), // A mail subject has one line.
         body: text('Use this private link to view your order and complete its payment.') },
       contact: { ...base.purchase.contact, acquisitionSource: 'store' },
       stock: { ...base.purchase.stock, quantities: Object.fromEntries(brief.products.map(({ sku, stock }) => [sku, stock])), syncRunId: 'store-brief-v1' },

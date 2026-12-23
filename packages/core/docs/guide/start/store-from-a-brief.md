@@ -10,8 +10,8 @@ subscription, without signing in.
 ## Write the brief
 
 Create the store first with `npx @openlup/platform create northleaf`. It also
-installs the packages. Do not run the start command that it prints: that starts the
-example store.
+installs the packages. Then use the start command with `--brief`. The plain
+`./lifecycle up` starts the example store, and its database refuses a brief.
 [Prepare the application](../how-to/build/customize-the-starter.md#prepare-the-application)
 lists what it needs. Then write `brief.json` in the new directory:
 
@@ -48,16 +48,28 @@ Leave out `plans` when no product has `subscribable: true`. Add images as
 `brand.hero.image` and `products[].image`, with paths inside the folder of the
 brief. A product can also have `gtin`, `imageAlt` and `warning`. The
 [brief reference](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#store-brief)
-describes every field and limit.
+describes every field and limit. To read each field, its limits and which ones are
+required without a network, run this in the directory of the store:
+
+```sh
+node -e "import('@openlup/platform/lifecycle').then(m => console.log(JSON.stringify(m.storeBriefJsonSchema, null, 2)))"
+```
+
+Leave out `shipping.freeFrom` when delivery is never free. Delivery intervals are in
+days, so every two weeks is 14.
 
 ## Start the store
 
-Give each store on one computer its own directory, project name and port:
-
 ```sh
-export COMPOSE_PROJECT_NAME=northleaf OPENLUP_STARTER_PORT=4320
 ./lifecycle up --brief brief.json
 ```
+
+`create` gave the store its own Docker Compose project name in `.env`, so several
+stores on one computer keep separate containers and data. Keep that file. If the
+shell exports `COMPOSE_PROJECT_NAME`, unset it first: that name wins over the file,
+and the command would work on the containers and data of the other project. Stores
+that run at the same time also need different ports. Set the port for each start,
+for example `OPENLUP_STARTER_PORT=4320 ./lifecycle up --brief brief.json`.
 
 The `ready:` line gives the address of the store. The next line names the command
 for the operator panel. Add `--json` for a report on stdout.
@@ -74,8 +86,11 @@ for the operator panel. Add `--json` for a report on stdout.
 - **A database of another store** is refused with `starter_brief_store_exists` or
   `store_mode_mismatch`, also when both stores have the same ID. The database
   carries a digest of the fields that it keeps, and each start compares it.
+- **An image that changes while the command runs** is refused with
+  `starter_brief_image_changed`. The store gets exactly the checked images.
 - **Providers** in the brief are names. This command connects none of them. It says
   so when a name differs from the four in the example, and the store uses those.
+  To finish a test order in the shop, select "Complete payment", "Pay" and "Simulate successful payment".
 
 ## Keep the generated files
 

@@ -29,7 +29,9 @@ and `docker version` from the same shell. Check free disk space for the
 images and a writable npm cache. If the default cache is unavailable, choose
 a private writable directory with `npm_config_cache`.
 
-Open the new application directory. Follow its `AGENTS.md`. Change the
+Open the new application directory. Follow its `AGENTS.md`. To start with your own
+brand, products and prices, [write a brief](../../start/store-from-a-brief.md) and use
+it for the first start. To work from the example store instead, change the
 example products and brand in `owned/`. Check the selected profile before
 the first local purchase. Run `./lifecycle up --configuration supplements`
 for a database-backed store. Use `npm run dev` for layout preview only.
@@ -129,8 +131,8 @@ Pass `--configuration <id>` to select another owned configuration.
 To use another free local port, export `OPENLUP_STARTER_PORT=4320` in the shell
 that runs `./lifecycle up` and `npm run catalogue:apply`. Use a decimal port
 from 1024 to 65535. With the default origin, exclude [ports blocked by Fetch](https://fetch.spec.whatwg.org/#port-blocking).
-An unset or empty value uses 4319. A Compose-only `.env`
-value does not configure either lifecycle command. Use a separate application
+An unset or empty value uses 4319. A port in
+`.env` does not configure either lifecycle command. Use a separate application
 directory, `COMPOSE_PROJECT_NAME`, and port for each concurrent demo.
 A configured `publicOrigin` still governs request authority.
 
@@ -174,20 +176,25 @@ owns their defaults. Stop with Ctrl-C before reusing the port. Use the
 
 ### Keep local stores separate
 
-Give each store its own directory, `COMPOSE_PROJECT_NAME` and free port. One
-project holds the containers and the data of one store directory. If the
+Give each store its own directory, `COMPOSE_PROJECT_NAME` and free port.
+`npx @openlup/platform create` writes a separate name to `.env`. In another store,
+add the line yourself before the first start, and keep it. Do not add a new name
+to a store that has data: it would start with an empty database.
+
+One project holds the containers and the data of one store directory. If the
 containers of the project were started from another directory that still holds a
 store, `up`, `down`, `operator` and `sign-in-code` refuse with
 `starter_runtime_project_other_store` and name that directory. This also happens
-when the shell still exports the name of another store. A value exported in the
-shell wins over `.env`.
+when the shell still exports the name of another store. An exported name wins over
+the file. Unset it before you work in another store.
 
-To continue a store in a new directory, stop its containers first, with
-`./lifecycle down` in the old directory or with the command that the refusal
-prints. Both keep the data. A copied directory brings the project record of the
-original. For a second store, remove the record that the refusal names and choose
-a new name. After `down`, the starter can't tell to which directory the volumes
-belong. Before you use a name again, look for it in `docker volume ls`.
+If you copy a store's directory for a second store, then in the copy, before its
+first start, change the name in `.env` and delete `.context`. To continue the same
+store in a new directory, stop its containers first, with `./lifecycle down` in
+the old directory or with the command that the refusal prints. Both keep the data.
+
+After `down`, the starter can't tell to which directory the volumes belong.
+Before you use a name again, look for it in `docker volume ls`.
 
 While a lifecycle command runs, a second one in the same directory is refused.
 Let the first command finish, then repeat the second. After an interruption,
