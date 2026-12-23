@@ -598,8 +598,35 @@ link, scheduled receipt, account sign-in and expired link across sessions.
 `OPENLUP_EMAIL_TEST_RECIPIENT` and a runtime secret in
 `OPENLUP_EMAIL_API_KEY`. Set these in the process running the command.
 
-In `owned/email-transport.ts`, replace the `null` default for `sender` in
-`createOwnedTestEmailTransport` with your test provider's `{ providerKind, sendTest }`.
+**Choose a ready sender.** One setting in `owned/email-transport.ts` is enough. Set
+`testEmailProvider` to the import of your provider's entry in the installed package:
+
+```ts
+export const testEmailProvider = () => import('@openlup/platform/communications/<provider>');
+```
+
+The entry must export `createTestEmailSender`. If your owned file comes from an
+earlier release, add this line to it. The settings above supply the rest, so
+you write no adapter code. The host checks each recipient before the sender does.
+
+Before the first test message, complete these steps in your provider account:
+
+1. Add your sending domain and publish the DNS records that the provider asks for.
+   Wait until the provider shows the domain as verified.
+2. Set `OPENLUP_EMAIL_FROM` to one plain address on that domain, without a display name.
+3. Create an API key that may only send, for that domain if the provider allows it.
+   Supply it as `OPENLUP_EMAIL_API_KEY` from your secret store.
+4. Set `OPENLUP_EMAIL_TEST_RECIPIENT` to a mailbox that you can open.
+
+Give the web host and the scheduled `renewal`, `care` and `checkout-recovery`
+commands the same settings. The supplied `compose.yaml` does not pass them to
+its web container, so mail from that container stays captured. The ready sender is experimental and supports test
+mode only. Its proof uses a local stand-in. It has not been qualified against a real
+provider account, and an accepted message is no proof of inbox delivery.
+
+**Write your own sender.** Leave `testEmailProvider` at `null` and replace the
+`null` default for `sender` in `createOwnedTestEmailTransport` with your test
+provider's `{ providerKind, sendTest }`.
 The factory binds the host policy with `createGuardedEmailTransport`.
 Your `sendTest(message, decision)` must use `message.to` unchanged,
 `decision.credential` and `message.idempotencyKey`. Return the provider's
@@ -608,13 +635,6 @@ to verify that denied requests never reach your sender. Do not substitute an
 existing transport with its own policy. It could redirect mail before the host
 can check the result.
 
-`@openlup/platform` also has a ready sender. Import `createTestEmailSender` from
-the package's email provider entry under `communications/`, pass it the process
-settings as `settings`, and use the result as that default instead of writing your
-own. It sends only to the address in `OPENLUP_EMAIL_TEST_RECIPIENT`. The entry is
-experimental, supports test mode only and has not been qualified against a real
-provider account.
-
 A configured adapter can send real email to the approved address. Other addresses
 are refused. There is no forwarding or production mode. Missing configuration
 in test mode or an unrecognized mode pauses the email workers before claiming work.
@@ -622,8 +642,10 @@ in test mode or an unrecognized mode pauses the email workers before claiming wo
 `paidMail.emailMode` in the result. If it is `unavailable`,
 `paidMail.emailIssue.code` identifies the first invalid binding and
 `paidMail.emailIssue.fix` names the setting or factory to correct. For example,
-`missing_credential` requires the runtime key and `adapter_unconfigured`
-means the factory still returns `null`.
+`missing_credential` requires the runtime key. `invalid_sender` requires the
+sender address. `provider_settings_invalid` names a setting that the chosen
+sender refuses, `provider_unavailable` means that `testEmailProvider` loads no
+ready sender, and `adapter_unconfigured` means that no sender is chosen.
 
 Set the mode to `disabled` to pause sign-in and order mail. Restore `capture` for new local
 receipts. Keep the private mailbox and database intact across changes.

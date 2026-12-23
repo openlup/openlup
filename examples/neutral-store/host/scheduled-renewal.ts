@@ -27,7 +27,7 @@ import { ensureStarterRenewalEvidence } from './acquisition-predecessors.ts';
 import { createRenewalJob, renewalLedgerReady, summarizeRenewalRun } from './renewal-job.ts';
 import { retryHours } from './renewal-review.ts';
 import { composeRenewalSandbox } from './renewal-sandbox.ts';
-import { createStoreEmailDelivery, type StoreEmailOptions } from './email-delivery.ts';
+import { createStoreEmailDelivery, testEmailTransport, type StoreEmailOptions } from './email-delivery.ts';
 import { createPaidMailHost } from './paid-mail.ts';
 import {
   createStarterPersonalDataRegistry, loadOwnedEmailModule, loadOwnedPaymentRailModule, loadOwnedTaxQuoteAdapter, resolveOwnedPaymentComposition,
@@ -84,7 +84,7 @@ const retryNextStep = {
 async function scheduledEmail(receipts: ReturnType<typeof createPostgresTransactionalDeliveryStore>, email?: StoreEmailOptions) {
   const env = email?.env ?? {};
   const createTransport = email?.createTransport ?? (env.OPENLUP_EMAIL_MODE === 'test'
-    ? (await loadOwnedEmailModule().catch(() => undefined))?.createOwnedTestEmailTransport : undefined);
+    ? await testEmailTransport(await loadOwnedEmailModule().catch(() => undefined), env) : undefined);
   return createStoreEmailDelivery({ env, receipts, ...(createTransport ? { createTransport } : {}) });
 }
 
