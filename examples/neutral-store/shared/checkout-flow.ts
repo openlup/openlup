@@ -1518,6 +1518,18 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       return answer;
     }
     if (value?.paymentBlocked === true) {
+      // An attempt can be captured before its order reads paid. The buyer waits for that outcome: a view already shown
+      // stays, so the answer of the action that settled it still applies, and the loop reads on until the order names it.
+      const { attemptRef, state } = value;
+      if (typeof attemptRef === 'string' && (state === 'captured' || pendingAttempt(inspected.orderRef, attemptRef, state))) {
+        if (!keep || shownAttempt?.epoch !== viewEpoch) {
+          showState({ kind: 'attempt', anchor: storefrontAnchor.state.awaiting_authority, view: 'customer',
+            attempt: { orderRef: inspected.orderRef, attemptRef, state, guidance: false },
+            details: { orderRef: inspected.orderRef, attemptRef, state }, actions: [] });
+          shownAttempt = { key: JSON.stringify(['settling', inspected.orderRef, attemptRef]), epoch: viewEpoch };
+        }
+        return { kind: 'pending', attempt: JSON.stringify([inspected.orderRef, attemptRef]) };
+      }
       showState({ kind: 'refused', anchor: null, copy: 'recoveryUnavailable', details: { orderRef: inspected.orderRef }, next: null });
       return finalAnswer;
     }
@@ -1593,8 +1605,15 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
    * One status read. Only the machine below calls it, once at a time. A loop reading ends at any definite refusal; the
    * first load, an action's answer and a return fall back from the recovery read to the order read. A loop reading or a
    * return keeps a view whose attempt and state are unchanged. A read with no host answer never re-renders.
+   *
+   * The order and its payment are two requests, and the payment can settle between them. A payment read that then
+   * answers blocked or refused says nothing about the order read before it, so the order is read once more, within the
+   * same budget, before either answer is shown.
    */
-  const inspect = async (kind: StatusReadKind, reading: StatusRereadBudget): Promise<RereadAnswer> => {
+  const inspect = async (kind: StatusReadKind, reading: StatusRereadBudget): Promise<RereadAnswer> =>
+    await readStatus(kind, reading, false) ?? await readStatus(kind, reading, true) ?? noAnswer;
+  /** The order, then its payment. Unless `confirmed`, null: the payment answer calls for the second read of the order. */
+  const readStatus = async (kind: StatusReadKind, reading: StatusRereadBudget, confirmed: boolean): Promise<RereadAnswer | null> => {
     if (!reading.current() || disposed) return noAnswer;
     if (completionCard) return noAnswer;
     const loop = kind === 'loop';
@@ -1606,6 +1625,8 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       const result = await actWithNewKey(operation, input, timeoutMs);
       return !disposed && reading.current() && !(!result.ok && noHostAnswer.has(result.code)) ? result : null;
     };
+    const mayHaveSettled = (read: ActionResult) => !confirmed
+      && (read.ok ? isRecord(read.value) && read.value.paymentBlocked === true : loop);
     let origin = credential.orderRef;
     const recovered = credential.token ? await ask({ operation: 'checkout.recovery', input: { token: credential.token, action: 'inspect' } }) : undefined;
     if (recovered === null) return noAnswer;
@@ -1629,6 +1650,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
         const read = await ask({ operation: 'checkout.payment', input: { action: 'inspect', orderRef: value.latestOrderRef, token: credential.token } });
         if (read === null) return noAnswer;
         if (!paymentReplyMatches(read, value.latestOrderRef)) return unauthorized();
+        if (mayHaveSettled(read)) return null;
         if (!read.ok && loop) return refuseRead(read.code);
         execution = read.ok && isRecord(read.value) ? read.value : null;
         const admittedExecution = value.recoverable === true && value.recoveryKind !== 'recreate_expired'
@@ -1731,6 +1753,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     const execution = await ask({ operation: 'checkout.payment', input: { action: 'inspect', ...inspected } });
     if (execution === null) return noAnswer;
     if (!paymentReplyMatches(execution, inspected.orderRef)) return unauthorized();
+    if (mayHaveSettled(execution)) return null;
     // A loop reading of a pending attempt already shown ends at a definite refusal of the payment read, and never shows
     // the form below. Elsewhere the refusal keeps the form, and the host refuses a second attempt while one is pending.
     if (!execution.ok && loop && shownAttempt !== null) return refuseRead(execution.code);

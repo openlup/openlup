@@ -1197,6 +1197,56 @@ test('a recovery payment answer outside the inspected lineage is refused before 
   }
 });
 
+for (const mode of ['subscription', 'one-time'] as const) test(`a guest whose ${mode} payment settles during a status read sees the paid order`, async t => {
+  const dispatched = { orderRef: latest, attemptRef: attempt, state: 'dispatched', methodKey: 'primary', paymentBlocked: false, continuationAvailable: true };
+  const payable = recovery({ recoverable: true });
+  const paid = recovery({ recoverable: false, terminalStatus: 'paid', ...(mode === 'subscription' ? { activationPending: true } : {}) });
+  const paidKind = mode === 'subscription' ? 'paid_pending_activation' : 'paid';
+  const blocked = { ok: true as const, value: { ...dispatched, state: 'captured', paymentBlocked: true, continuationAvailable: false } };
+  const refused = { ok: false as const, code: 'starter_recovery_unavailable' };
+  const open = (st: TestContext, recoveries: readonly Reply[], payments: readonly Reply[], extra: Partial<Record<Operation, readonly Reply[]>> = {}) =>
+    harness(st, { entry: { kind: 'completion' }, credential: { orderRef: original, token: 'token-1' },
+      replies: { 'checkout.recovery': recoveries, 'checkout.payment': payments, ...extra } });
+
+  for (const [name, answer] of [['refused', refused], ['blocked', blocked]] as const) await t.test(`the payment read is ${name} after the order read payable`, async st => {
+    const { flow, tick } = open(st, [payable, payable, paid], [{ ok: true, value: dispatched }, answer]);
+    flow.begin();
+    await settle();
+    assert.equal(flow.getSnapshot().payment.kind, 'attempt');
+    await tick();
+    assert.equal(flow.getSnapshot().payment.kind, paidKind);
+  });
+  await t.test('the capture is recorded before the order reads paid: the view stays and the reads go on', async st => {
+    const { flow, tick } = open(st, [payable, payable, payable, paid], [{ ok: true, value: dispatched }, blocked]);
+    flow.begin();
+    await settle();
+    await tick();
+    assert.equal(flow.getSnapshot().payment.kind, 'attempt');
+    await tick();
+    assert.equal(flow.getSnapshot().payment.kind, paidKind);
+  });
+  await t.test('a page opened while the payment settles waits for its outcome, with no control, and then shows it', async st => {
+    const { flow, tick } = open(st, [payable, payable, paid], [blocked]);
+    flow.begin();
+    await settle();
+    const waiting = flow.getSnapshot().payment;
+    assert.deepEqual(waiting.kind === 'attempt' && [waiting.anchor, waiting.actions], ['awaiting_authority', []]);
+    await tick();
+    assert.equal(flow.getSnapshot().payment.kind, paidKind);
+  });
+  for (const [name, answer] of [['refused', refused],
+    ['blocked without a payment on its way', { ok: true as const, value: { ...dispatched, state: 'expired', paymentBlocked: true } }]] as const) await t.test(`a payment read ${name} twice still ends in the refusal, with no further read`, async st => {
+    const { flow, tick, ops } = open(st, [payable], [{ ok: true, value: dispatched }, answer]);
+    flow.begin();
+    await settle();
+    await tick();
+    assert.equal(flow.getSnapshot().payment.kind, 'refused');
+    const reads = ops().length;
+    await tick();
+    assert.equal(ops().length, reads);
+  });
+});
+
 test('an unresolved order simulation waits for authority and reads once more', async t => {
   const { flow, ops, timers } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, replies: {
     'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],

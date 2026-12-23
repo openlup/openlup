@@ -4053,7 +4053,9 @@ for (const locale of market.locales) {
       await clock.advance(2 * 4_000 + 1_000);
       await clock.idle();
       const loop = reads.slice(from);
-      expect(loop.map(read => read.path), refusing).toEqual(refusing === 'recovery' ? ['recovery'] : ['recovery', 'payment']);
+      expect(loop.map(read => read.path), refusing).toEqual(refusing === 'recovery' ? ['recovery']
+        // A refused payment read is confirmed once against a fresh order read, because the payment may just have settled.
+        : ['recovery', 'payment', 'recovery', 'payment']);
       await expect(page.locator('main p', { hasText: copy[locale].recoveryUnavailable })).toHaveCount(1);
       await page.unrouteAll();
     }
