@@ -1862,7 +1862,7 @@ for (const preview of [false, true]) test(`contact fields ${preview ? 'hold fict
   const { acquisitionPage, partnersPage } = await import('../client/pages/participation.ts');
   const pages = { checkout: checkoutPage, auth: authPage, acquisition: acquisitionPage, partners: partnersPage };
   const typed = Object.fromEntries(Object.entries(pages).map(([key, build]) => {
-    const page = show(build(pageContext({ config: salesTax, locale: 'en', key, onDispose: run => { t.after(run); } })));
+    const page = show(build(pageContext({ config: salesTax, locale: store.market.defaultLocale, key, onDispose: run => { t.after(run); } })));
     return [key, page.all().filter(node => ['INPUT', 'TEXTAREA'].includes(node.tagName) && node.value).map(node => node.name)];
   }));
   await settle();
