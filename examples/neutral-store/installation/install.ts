@@ -265,6 +265,30 @@ async function installExplicitPriceList(connection: InstallConnection, list: Ret
   return created.rows.length === 1;
 }
 
+/**
+ * An operator's price change closes the seeded row and leaves a receipt that names both rows. Follow the receipts to the
+ * price in effect. A row that was closed or changed in another way has no matching receipt and is refused.
+ */
+async function requireCurrentPrice(connection: InstallConnection, seeded: string) {
+  for (let id = seeded; ;) {
+    const row = (await connection.query(`SELECT active, valid_to IS NULL AS open FROM public.price_entries WHERE id=$1`, [id])).rows[0];
+    if (row?.active === true && row.open === true) return;
+    // Each replacement starts when its predecessor ends, so this walk cannot return to an earlier row.
+    const next = row?.active === false ? (await connection.query(`SELECT n.id FROM public.price_entries p
+      JOIN public.catalog_price_setup_receipts r ON r.scope='catalog.price_setup.base' AND r.status='completed'
+        AND r.response_payload #>> '{receipt,previous,entryId}' = p.id::text
+      JOIN public.price_entries n ON n.id::text = r.response_payload #>> '{receipt,current,entryId}'
+      WHERE p.id=$1 AND p.valid_to=p.updated_at AND p.valid_to>p.valid_from AND n.valid_from=p.valid_to
+        AND (n.price_list_id,n.variant_id,n.mode,n.min_qty,n.amount_kind)=(p.price_list_id,p.variant_id,p.mode,p.min_qty,p.amount_kind)
+        AND (r.response_payload #>> '{receipt,previous,unitPriceMinor}')::bigint=p.unit_price_minor
+        AND (r.response_payload #>> '{receipt,previous,validFrom}')::timestamptz=p.valid_from
+        AND (r.response_payload #>> '{receipt,current,unitPriceMinor}')::bigint=n.unit_price_minor
+      FOR SHARE OF p,n`, [id])).rows : [];
+    if (next.length !== 1) throw starterDiagnostic('starter_price_seed_conflict');
+    id = String(next[0]!.id);
+  }
+}
+
 async function obsoleteDemoPrices(connection: InstallConnection, seed: ReturnType<typeof buildDemoSeed>, explicit: boolean) {
   const list = seed.priceLists[0]!;
   for (const id of seed.skus.map(sku => sku.id).sort()) {
@@ -485,7 +509,8 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
         unit_price_minor, amount_kind, active, valid_from FROM public.price_entries WHERE id=$1 FOR SHARE`, [row.id])).rows[0];
       if (!existing || Object.entries(row).some(([key, value]) => key === 'valid_from'
         ? new Date(String(existing[key])).getTime() !== Date.parse(value as string)
-        : existing[key] !== value)) throw starterDiagnostic('starter_price_seed_conflict');
+        : key !== 'active' && existing[key] !== value)) throw starterDiagnostic('starter_price_seed_conflict');
+      await requireCurrentPrice(connection, row.id);
     }
     await seedQuoteAuthority(config, seed, connection);
     if (config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive) {

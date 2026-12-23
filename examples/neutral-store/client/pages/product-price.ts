@@ -1,5 +1,6 @@
 import { act, actWithNewKey, uncertainAction, type OperationValue } from '../api.ts';
-import { el } from '../dom.ts';
+import { button, el } from '../dom.ts';
+import { isPolish } from '../../shared/locales.ts';
 import { recurringCheckoutChoices } from '../../shared/offer.ts';
 import type { PageContext } from '../context.ts';
 
@@ -203,4 +204,35 @@ export async function reviewPrice(code: string, variantId: string, config: PageC
     cancel();
   }
   await preview();
+}
+
+/** Every SKU on sale, also the ones that the store was installed with and that have no draft. */
+export function productPrices(context: PageContext): HTMLElement {
+  const t: Translate = (en, pl) => isPolish(context.locale) ? pl : en;
+  const area = el('fieldset', { id: 'prices' }), body = el('div'), status = el('p', { role: 'status' });
+  const next = (label: string, run: () => Promise<void>, container: HTMLElement) => container.append(button(label, async () => {
+    if (area.disabled) return;
+    area.disabled = true;
+    status.textContent = '';
+    try { await run(); }
+    catch { status.textContent = 'starter_response_invalid'; }
+    finally { area.disabled = false; }
+  }));
+  async function list() {
+    body.replaceChildren();
+    const response = await actWithNewKey('operator.catalogStockList', {});
+    if (!response.ok) { status.textContent = response.code; return; }
+    for (const { sku, variantId } of response.value.items) {
+      if (variantId) next(t('Change price', 'Zmień cenę') + ' · ' + sku, async () => {
+        const panel = el('section', { 'data-price-review': sku });
+        body.replaceChildren(panel);
+        await reviewPrice(sku, variantId, context.config, t, panel, (label, run) => next(label, run, panel), list);
+      }, body);
+    }
+    if (!body.childElementCount) status.textContent = t('No product is on sale.', 'Żaden produkt nie jest w sprzedaży.');
+  }
+  area.append(el('legend', {}, t('Prices of products on sale', 'Ceny produktów w sprzedaży')));
+  next(t('Show products', 'Pokaż produkty'), list, area);
+  area.append(body, status);
+  return area;
 }

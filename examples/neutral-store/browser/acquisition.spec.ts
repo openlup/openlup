@@ -722,6 +722,16 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     const owned = Boolean(readClientUnit());
     await expect(detail).toContainText(large);
     if (owned) await expect(recurringPrice).toHaveText(money.format(6170 / 100));
+    // An installed product has no draft, so only the price list reaches its price.
+    const listed = second.locator('#prices'), installed = config.offer.products[0]!;
+    await button(listed, /Show products|Pokaż produkty/u).click();
+    await button(listed, /Change price|Zmień cenę/u).filter({ hasText: installed.sku }).click();
+    const installedPrice = listed.locator(`[data-price-review="${installed.sku}"]`);
+    await expect(installedPrice).toContainText(new RegExp(`(Current price|Obecna cena) ${installed.unitPrice.amountMinor}\\b`, 'u'));
+    await installedPrice.locator('[name=unitPriceMinor]').fill(String(installed.unitPrice.amountMinor + 100));
+    await button(installedPrice, /Preview price change|Sprawdź zmianę ceny/u).click();
+    await expect(button(installedPrice, /Confirm price change|Zatwierdź zmianę ceny/u)).toBeVisible();
+    await button(installedPrice, /Back to sizes|Wróć do rozmiarów/u).click();
     await button(panel, /Change price|Zmień cenę/u).filter({ hasText: large }).click();
     const card = panel.locator('[data-price-review]');
     await expect(card).toContainText(buildDemoSeed(config).priceLists[0]!.name);

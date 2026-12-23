@@ -605,6 +605,8 @@ export const catalogStockListResult = z.strictObject({
   }).optional(),
   items: z.array(z.strictObject({
     sku: text,
+    /** Present when the SKU is active, so its price can change. */
+    variantId: guid.optional(),
     availableQuantity: minor.nullable(),
     allocation: z.strictObject({ observed: minor.nullable(), held: minor, renewalDemand: minor }).optional(),
     source: nullableText,
