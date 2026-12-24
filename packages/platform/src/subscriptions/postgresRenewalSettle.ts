@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { PaymentFailureClass } from "@openlup/core/payment";
 import { nativeInstant } from "./nativeInstant.js";
+import { renewalRefusal } from "./postgresProviderRenewalBinding.js";
 import type { ProviderRenewalPaymentRecorderOptions } from "./postgresProviderRenewalPayment.js";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 import { askRenewalPayment, attachRenewalPayment, closePaidRenewal, describesRenewal, identifyRenewalPayment, readPaymentReturn, readRenewalPayment, recordReturnedPayment, reportSecondPayment, type RenewalPaymentAnswer, type RenewalPaymentRow } from "./renewalPaymentReference.js";
@@ -35,9 +36,9 @@ export interface ProviderRenewalSettle {
 
 /** `closed`: ended with nothing collected. `unclear`: the provider's record does not match this renewal. `unnamed`: this connection cannot read the payment at all. */
 type State = "paid" | "processing" | "unfinished" | "refused" | "closed" | "unclear" | "unnamed" | "unreachable";
-interface Payment { reference: string; state: State; named: boolean; names: string[]; read: RenewalPaymentAnswer | null; refusal?: PaymentFailureClass }
+interface Payment { reference: string; state: State; named: boolean; names: string[]; read: RenewalPaymentAnswer | null; refusal?: ReturnType<typeof renewalRefusal> }
 /** A payment that a signed event named for the renewal, and the refusal when its last event was one. */
-interface SignedPayment { reference: string; refusal: PaymentFailureClass | null }
+interface SignedPayment { reference: string; refusal: unknown }
 
 /** A process that still runs can send a payment or save it. Nothing is missing or unfinished before this time. */
 const QUIET_MS = 10 * 60_000;
@@ -85,13 +86,13 @@ export function createPostgresProviderRenewalSettle(input: ProviderRenewalPaymen
     const answer = (state: State, named = false): Payment => ({ reference, state, named, read, names: [...new Set([reference, ...attempt?.names ?? []])] });
     if (!read || !("observedMoney" in read)) {
       // A connection that can neither list nor read this payment has only the signed event, which names the renewal too.
-      if (signed && !attempt && !read?.diagnostic && !adapter.readbackPort.findPayments) return { ...answer(signed.refusal ? "refused" : "unnamed"), ...(signed.refusal ? { refusal: signed.refusal } : {}) };
+      if (signed && !attempt && !read?.diagnostic && !adapter.readbackPort.findPayments) return { ...answer(signed.refusal ? "refused" : "unnamed"), refusal: renewalRefusal(signed.refusal) };
       return answer(read?.kind === "absent" ? "closed" : read?.kind === "unsupported" ? "unnamed" : read?.diagnostic ? "unclear" : "unreachable", signed !== undefined);
     }
     const named = read.intentRef ? read.intentRef === row.intentId : signed !== undefined;
     if (!describesRenewal(payments, row, read, named || attempt?.reference === reference)) return answer("unclear", named);
     return { ...answer(read.kind === "succeeded" ? "paid" : read.kind === "pending" ? "processing" : read.unfinished ? "unfinished" : read.refusal ? "refused" : "closed", named),
-      ...(read.refusal ? { refusal: read.refusal.code } : {}) };
+      refusal: renewalRefusal(read.refusal) };
   }
 
   /** Runs on one transaction, only when the renewal is still as it was before the provider was asked. */
@@ -135,10 +136,10 @@ export function createPostgresProviderRenewalSettle(input: ProviderRenewalPaymen
     if (stored?.intentStatus !== "settled" || (stored.state !== "succeeded" && stored.retry !== "recovered")) throw unsettled;
   });
 
-  const refuse = (row: RenewalPaymentRow, reference: string | null, providerStatus: string, failureReason: string, failureClass: PaymentFailureClass) => unchanged(row, async tx => {
+  const refuse = (row: RenewalPaymentRow, reference: string | null, providerStatus: string, failureReason: string, failureClass: PaymentFailureClass, refusal?: Payment["refusal"]) => unchanged(row, async tx => {
     const attempt = await attach(tx, row, reference);
     const stored = await apply(tx, row, attempt, reference ?? attempt, { resultStatus: "failed", providerStatus, occurredAt: at(), failureReason, failureClass,
-      payload: { providerPaymentRef: reference } });
+      payload: { providerPaymentRef: reference, ...(refusal ? { refusal } : {}) } });
     if (stored.retry !== "waiting") throw unsettled;
   });
 
@@ -229,7 +230,7 @@ export function createPostgresProviderRenewalSettle(input: ProviderRenewalPaymen
     const payment = answers.find(answer => own?.reference === answer.reference) ?? (own?.reference ? undefined : unassigned[0]);
     let result: Parameters<typeof refuse> | null = null;
     if (payment?.state === "refused" || payment?.state === "closed") {
-      result = [row, payment.reference, "failed", payment.state === "refused" ? "provider_failed" : "provider_payment_closed", payment.refusal ?? "indeterminate"];
+      result = [row, payment.reference, "failed", payment.state === "refused" ? "provider_failed" : "provider_payment_closed", payment.refusal?.code ?? "indeterminate", payment.refusal];
     } else if (payment?.state === "unfinished") {
       if (age >= QUIET_MS) result = [row, payment.reference, "unfinished", "off_session_sca_required", "sca_required"];
     } else if (found.complete && !payment) {

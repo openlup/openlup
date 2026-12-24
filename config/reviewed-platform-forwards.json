@@ -19269,7 +19269,7 @@
     },
     {
       "path": "db/platform/migrations/20261219231840_renewal_payment_settles.sql",
-      "sha256": "33026ccf4e91d523451247a10a5b02b00f1ca252464da35d6be4f13571300d75",
+      "sha256": "174db595a71848ff2a9c225f52667421664ed97b9d668dee83543c96acc8d6ad",
       "functions": [
         {
           "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
@@ -19284,7 +19284,7 @@
         {
           "signature": "public.subscription_renewal_payments_due(timestamptz,text,integer,timestamptz)",
           "beforeSha256": null,
-          "afterSha256": "4c7da5b593ff31cbbc19b614e3d687a57b25f030c347a003b86c29d36abcf716"
+          "afterSha256": "1f02d50355b4af3d304c8967ccf84ec88e65aa2bc55f01f91a4ee2b73dfdfb90"
         },
         {
           "signature": "public.subscription_renewal_payment_attach(uuid,text,text,jsonb)",

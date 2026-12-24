@@ -11,7 +11,7 @@ import { attachRenewalPayment, closePaidRenewal, describesRenewal, readRenewalPa
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 
 // Keep the narrow port compatible with older implementations that have no refusal.
-function renewalRefusal(value: unknown) {
+export function renewalRefusal(value: unknown) {
   if (!value || typeof value !== "object" || !("code" in value)) return undefined;
   const code = PAYMENT_FAILURE_CLASSES.find(item => item === value.code);
   if (!code) return undefined;

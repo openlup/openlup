@@ -38,7 +38,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   )
   SELECT id,subscription,intent,known.phase,known.since,last,known.answer,
     coalesce((SELECT jsonb_agg(jsonb_build_object('reference',reference,'refusal',refusal)) FROM (SELECT DISTINCT ON (e.provider_payment_id) e.provider_payment_id AS reference,
-        CASE WHEN e.event_type='payment.failed' THEN coalesce(e.payload#>>'{openlupEvidence,refusal,code}','indeterminate') END AS refusal
+        CASE WHEN e.event_type='payment.failed' THEN coalesce(e.payload#>'{openlupEvidence,refusal}','{"code":"indeterminate"}') END AS refusal
       FROM public.payment_provider_attempt_evidence e WHERE e.settlement_intent_id=intent AND e.signature_verified AND e.provider_payment_id IS NOT NULL
         AND e.event_type IN ('payment.succeeded','payment.failed','payment.requires_action')
       ORDER BY e.provider_payment_id,e.source_evidence->>'observedAt' DESC NULLS LAST,e.created_at DESC) latest),'[]'),

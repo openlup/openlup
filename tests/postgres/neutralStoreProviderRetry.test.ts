@@ -1447,6 +1447,20 @@ it('ends a renewal whose refusal nobody reported like one that an event refused,
   expect(subject.mine().map(row => row.status)).toEqual(['canceled', 'succeeded']);
 }), 120_000);
 
+it('judges the refusal that the adapter reads with its advice, like the signed event', () => withStore(async (provider, store, adapter) => {
+  const read = adapter.readbackPort.readPayment.bind(adapter.readbackPort);
+  adapter.readbackPort.readPayment = async input => {
+    const answer = await read(input);
+    return 'refusal' in answer && answer.refusal ? { ...answer, refusal: { code: 'soft_retryable' as const, hints: [], adviceCode: 'do_not_try_again' as const } } : answer;
+  };
+  const subject = await subscribed(store, provider, adapter);
+  Object.assign(await lostFirst(subject, provider), { last_payment_error: insufficient });
+  await subject.run(1);
+  expect(await subject.facts()).toMatchObject({ state: 'waiting', failures: 1, notices: 1, failure_class: 'hard_do_not_retry' });
+  await subject.run(26);
+  expect(subject.mine()).toHaveLength(1);
+}), 120_000);
+
 it('charges after a refusal of unknown cause only with the customer, and blocks no pause', () => withStore(async (provider, store, adapter) => {
   provider.state.decline = { type: 'card_error', code: 'card_declined' };
   const confirmed = await overdue(store, provider, adapter), pausing = await overdue(store, provider, adapter);
