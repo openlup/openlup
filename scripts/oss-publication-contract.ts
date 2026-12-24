@@ -63,6 +63,7 @@ export const PUBLIC_EXECUTION_ENTRYPOINTS = [
   "scripts/agent-ci-diagnose.ts",
   "scripts/agent-review-decide.mjs",
   "scripts/agent-review-session.mjs", "scripts/agent-review-session.test.ts",
+  "scripts/ci-artifact-zip.mjs", "scripts/merge-queue-source.mjs",
   "scripts/agent-review-queue.mjs", "scripts/agent-review-queue.test.ts",
   "scripts/agent-review-gate.test.ts",
   "scripts/agent-context/evaluate.mjs",

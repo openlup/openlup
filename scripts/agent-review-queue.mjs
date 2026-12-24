@@ -1,6 +1,6 @@
 // Run trusted main's copy; candidate commits are read as objects, never executed.
 import { execFile } from 'node:child_process';
-import { appendFile, readFile } from 'node:fs/promises';
+import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { env as processEnvironment } from 'node:process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { gunzipSync, inflateRawSync } from 'node:zlib';
 import { admit, demand, RECEIPT_MARKER, ECONOMY_RECEIPT_MARKER, COMPRESSED_RECEIPT_MARKER, RECEIPT_DETAILS_HEADER } from './agent-review-decide.mjs';
 import { captureCommittedReviewCandidate, captureReviewRules, carryOverSourceReview, git, sessionLegacyDeferOptions, validateEconomySession } from './agent-review-session.mjs';
+import { captureSquashSource, effectiveQueueMethod, PendingSquashEvidence, verifySquashReview } from './merge-queue-source.mjs';
 import { SIGN_OFF } from './dco-signoff-check.ts';
 import { RECEIPT_MARKER_PREFIX } from './ci-receipt-rerun.mjs';
 import { assertCoLocatedForwardApproval, hasExactManagedForward, isNativeStoreMigrationPath, PG_SUITE_CLOSURES_PATH, REVIEWED_FORWARD_PATH } from './reviewed-platform-forward.ts';
@@ -101,7 +102,8 @@ export async function findBlockingQueuePrs({ api, root, owner, name, prNumber, c
 }
 // These are different GitHub settings. In particular, the default squash
 // message can omit the PR description even when the merge defaults are safe.
-export const QUEUE_MESSAGE_FIELDS = `mergeCommitTitle mergeCommitMessage squashMergeCommitTitle squashMergeCommitMessage
+const MESSAGE_FIELDS = 'mergeCommitTitle mergeCommitMessage squashMergeCommitTitle squashMergeCommitMessage';
+export const QUEUE_MESSAGE_FIELDS = `${MESSAGE_FIELDS}
   mergeQueue(branch:"main"){configuration{mergeMethod}}`;
 export function queueMessageMethod(repository) {
   const method = repository.mergeQueue?.configuration?.mergeMethod;
@@ -204,6 +206,9 @@ export function createGitHubReadApi({
   const isTransient5xx = error => /\bHTTP 5\d\d\b/u.test(`${error?.stderr ?? ''}\n${error?.message ?? ''}`);
   return {
     get: async path => {
+      if (/^\/repos\/openlup\/openlup\/actions\/artifacts\/[1-9]\d*\/zip$/u.test(path)) {
+        return (await exec('gh', ['api', path], { encoding: 'buffer', timeout: 30000, maxBuffer: 32768 })).stdout;
+      }
       const args = path.startsWith('/graphql?query=')
         ? ['api', 'graphql', '-f', `query=${decodeURIComponent(path.slice('/graphql?query='.length))}`]
         : ['api', path];
@@ -340,9 +345,22 @@ export async function waitNativeAdmission({ event, env = processEnvironment, api
       if (group) {
         // A matching tree alone cannot attribute a group to a particular review.
         const [parents, tree] = (await runGit(cwd, 'show', '-s', '--no-show-signature', '--format=%P%n%T', group.head_sha)).trim().split('\n');
-        demand(parents === `${group.base_sha} ${candidate.head}` && SHA.test(tree),
-          'merge group lacks exact base and reviewed source parents; check queue method and group identity', 'stale');
-        decision = await carryOverSourceReview(cwd, candidate, { base: group.base_sha, tree, trustedMain: main }, runGit);
+        if (parents === group.base_sha && SHA.test(tree) && env.GITHUB_RUN_ID) {
+          await runGit(cwd, 'merge-base', '--is-ancestor', candidate.base, group.base_sha);
+          try {
+            await verifySquashReview({ api, env, group, pr, tree,
+              reconstruct: () => runGit(cwd, 'merge-tree', '--write-tree', '--no-messages', group.base_sha, candidate.head) });
+          } catch (error) {
+            if (!(error instanceof PendingSquashEvidence) || env.GITHUB_RUN_ATTEMPT !== '1') throw error;
+            reason = error.message;
+            break; // Use the bounded receipt loop to refresh the PR, authority and receipt.
+          }
+          decision = { ok: true, reason: 'verified locked squash source and reconstructed tree' };
+        } else {
+          demand(parents === `${group.base_sha} ${candidate.head}` && SHA.test(tree),
+            'merge group lacks exact base and reviewed source parents; check queue method and group identity', 'stale');
+          decision = await carryOverSourceReview(cwd, candidate, { base: group.base_sha, tree, trustedMain: main }, runGit);
+        }
         demand(decision.ok, decision.reason, decision.code);
         if (forwardApproval || needsForwardApproval(candidate.changedPaths, path => hasExactManagedForward(cwd, group.base_sha, path))) {
           assertCoLocatedForwardApproval(cwd, group.base_sha, group.head_sha);
@@ -420,14 +438,18 @@ export async function enqueueAfterChecks({ event, env, api, enqueue, cwd = proce
   if (candidates.length === 0) return { status: 'skipped', reason: 'source head is no longer a live main PR' };
   demand(candidates.length === 1 && positive(candidates[0].number), 'source head must identify exactly one live main PR');
   const number = candidates[0].number;
-  const query = `query { repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}) { ${QUEUE_MESSAGE_FIELDS} pullRequest(number:${number}) { id number title body state isDraft merged baseRefName headRefOid mergeable autoMergeRequest { enabledAt enabledBy { login } } mergeQueueEntry { id } timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT]) { nodes { ... on AddedToMergeQueueEvent { createdAt } } } } } }`;
-  const live = async () => {
+  const query = `query { repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}) { ${MESSAGE_FIELDS} pullRequest(number:${number}) { id number title body state isDraft merged baseRefName headRefOid mergeable autoMergeRequest { enabledAt enabledBy { login } } mergeQueueEntry { id } timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT]) { nodes { ... on AddedToMergeQueueEvent { createdAt } } } } } }`;
+  const live = async ({ confirmOnly = false } = {}) => {
+    // Keep the live PR/intent snapshot as the final read before enqueue.
+    const mergeMethod = confirmOnly ? undefined : await effectiveQueueMethod(() => api.get(`${root}/rules/branches/main`));
     const response = await api.get(`/graphql?query=${encodeURIComponent(query)}`);
     demand(!response.errors && response.data?.repository?.pullRequest?.number === number, 'live queue response is invalid');
     const repository = response.data.repository;
     const pr = repository.pullRequest;
-    if (!pr.autoMergeRequest || pr.mergeQueueEntry || pr.merged) return pr;
-    const method = queueMessageMethod(repository);
+    if (confirmOnly || !pr.autoMergeRequest || pr.mergeQueueEntry || pr.merged) return pr;
+    const method = queueMessageMethod({ ...repository, mergeQueue: { configuration: { mergeMethod } } });
+    demand(method !== 'SQUASH' || source.head_repository.id === event.repository.id,
+      'squash requires a reviewed same-repository branch');
     demand(method, 'queue description must include a DCO sign-off before enqueue');
     return { ...pr, method };
   };
@@ -540,7 +562,7 @@ export async function enqueueAfterChecks({ event, env, api, enqueue, cwd = proce
   }
   const queued = await enqueue({ pullRequestId: pr.id, expectedHeadOid: source.head_sha, jump: false });
   demand(typeof queued?.id === 'string' && queued.id.length > 0, 'enqueue did not confirm a queue entry');
-  const after = await live();
+  const after = await live({ confirmOnly: true });
   demand(after.headRefOid === source.head_sha && (after.mergeQueueEntry?.id === queued.id || after.merged === true), 'enqueue read-back did not confirm the exact head queue entry or completed merge');
   return { status: 'enqueued', pr: number, head: source.head_sha, entry: queued.id };
 }
@@ -564,10 +586,16 @@ export async function reportQueueCliError(error, env = processEnvironment) {
   return 1;
 }
 async function main() {
-  demand(['wait', 'enqueue', 'probe-toolchain'].includes(process.argv[2]) && process.argv.length === 3, 'use wait, enqueue or probe-toolchain');
+  demand(['wait', 'enqueue', 'probe-toolchain', 'capture-source'].includes(process.argv[2]) && process.argv.length === 3, 'use wait, enqueue, probe-toolchain or capture-source');
   const env = processEnvironment;
   const api = createGitHubReadApi();
   const event = JSON.parse(await readFile(env.GITHUB_EVENT_PATH, 'utf8'));
+  if (process.argv[2] === 'capture-source') {
+    const record = await captureSquashSource({ event, env, rules: () => api.get('/repos/openlup/openlup/rules/branches/main'),
+      graphql: query => api.get(`/graphql?query=${encodeURIComponent(query)}`) });
+    await writeFile('queue-source.json', JSON.stringify(record), { flag: 'wx' });
+    return;
+  }
   if (process.argv[2] === 'probe-toolchain') {
     const needed = await probeToolchainNeeded({ event, env, api });
     console.log(`needs_install=${needed}`);

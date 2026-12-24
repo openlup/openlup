@@ -390,6 +390,47 @@ function mergeGroupFixture() {
   return { input, state, calls, baseSha, prHeadSha, groupHeadSha, treeSha };
 }
 
+function squashFixture(f = mergeGroupFixture()) {
+  const { baseSha, groupHeadSha, prHeadSha, treeSha, state, input } = f;
+  state.parentsLine = `${groupHeadSha} ${baseSha}`;
+  const entry = {
+    id: "entry-1", enqueuedAt: "2026-12-24T11:23:00Z", baseCommit: { oid: baseSha },
+    headCommit: { oid: groupHeadSha, tree: { oid: treeSha }, parents: { totalCount: 1, nodes: [{ oid: baseSha }] },
+      messageHeadline: "Update checkout (#1359)", signature: { isValid: true, wasSignedByGitHub: true } },
+  };
+  const databaseId = input.event.repository.id;
+  const pullRequest = { number: state.pr.number, state: "OPEN", isDraft: false, baseRefName: "main",
+    headRefOid: prHeadSha, headRefName: state.pr.head.ref, headRepository: { databaseId }, mergeQueueEntry: entry };
+  const repository = { databaseId, nameWithOwner: "openlup/openlup", isPrivate: false,
+    mergeQueue: { configuration: { mergeMethod: "SQUASH" } }, pullRequest };
+  const evidence = { reads: 0, replace: false, removed: false, missing: false, unavailable: false,
+    fetches: [] as string[][], prediction: treeSha };
+  const { runGit, fetcher } = input;
+  input.fetcher = async (url, options) => {
+    if (new URL(url).pathname.endsWith("/rules/branches/main")) {
+      return Response.json([{ type: "merge_queue", parameters: { merge_method: "SQUASH" } }]);
+    }
+    if (url !== "https://api.github.com/graphql") return fetcher(url, options);
+    expect(options.method).toBe("POST");
+    expect(options.signal).toBeInstanceOf(AbortSignal);
+    if (++evidence.reads === 2 && evidence.replace) entry.id = "entry-2";
+    if (evidence.removed) return Response.json({ data: { repository: { ...repository,
+      pullRequest: { ...pullRequest, mergeQueueEntry: null } } } });
+    return Response.json({ data: { repository } });
+  };
+  input.runGit = args => {
+    if (args[0] === "rev-parse" && args.includes("--quiet") && evidence.missing) throw new Error("absent commit");
+    if (args.includes("fetch")) {
+      evidence.fetches.push(args);
+      if (evidence.unavailable) throw new Error("fetch failed");
+      return "";
+    }
+    if (args[0] === "merge-tree" && args[3] === baseSha && args[4] === prHeadSha) return evidence.prediction;
+    return runGit(args);
+  };
+  return { ...f, evidence, pullRequest };
+}
+
 describe("exact-tree merge_group reuse", () => {
   it("AC-1: reuses completed pull_request checks when base parent and tree match (including partial rerun)", async () => {
     const f = mergeGroupFixture();
@@ -397,11 +438,53 @@ describe("exact-tree merge_group reuse", () => {
     expect(await resolveReuseDecision(f.input)).toBe(true);
   });
 
-  it("refuses all reuse for a single-parent group even when the PR and group trees match", async () => {
-    const f = mergeGroupFixture();
-    f.state.parentsLine = `${f.groupHeadSha} ${f.baseSha}`;
-    expect(await resolveReuseLanes(f.input)).toEqual(NO_REUSE_LANES);
-    expect(f.calls).toEqual([]);
+  it("binds a single-parent group twice and fetches only an absent exact public source", async () => {
+    const f = squashFixture();
+    f.evidence.missing = true;
+    expect(await resolveReuseLanes(f.input)).toEqual(ALL_REUSE_LANES);
+    expect(f.evidence.reads).toBe(2);
+    expect(f.evidence.fetches).toEqual([["-c", "transfer.fsckObjects=true", "fetch", "--no-tags",
+      "--no-write-fetch-head", "--no-recurse-submodules", "https://github.com/openlup/openlup.git", f.prHeadSha]]);
+  });
+
+  it.each(["removed", "replaced", "source", "tree", "fork", "ref", "fetch", "artifact", "jobs"])(
+    "runs ordinary checks when squash evidence fails for %s", async failure => {
+      const f = squashFixture();
+      if (failure === "removed") f.evidence.removed = true;
+      if (failure === "replaced") f.evidence.replace = true;
+      if (failure === "source") f.pullRequest.headRefOid = "9".repeat(40);
+      if (failure === "tree") f.evidence.prediction = "9".repeat(40);
+      if (failure === "fork") f.state.pr.head.repo.id++;
+      if (failure === "ref") f.input.ref = f.input.event.merge_group.head_ref = f.input.ref.slice(0, -1);
+      if (failure === "fetch") f.evidence.missing = f.evidence.unavailable = true;
+      if (failure === "artifact") f.state.prTreePayload.parent2_sha = "9".repeat(40);
+      if (failure === "jobs") f.state.jobs[0]!.conclusion = "cancelled";
+      expect(await resolveReuseLanes(f.input)).toEqual(NO_REUSE_LANES);
+      if (failure === "replaced") expect(f.evidence.reads).toBe(2);
+      if (failure === "ref") expect(f.calls).toEqual([]);
+    },
+  );
+
+  it("keeps the original source across API retries and limits a missing source fetch to the remaining budget", async () => {
+    const f = squashFixture();
+    f.evidence.missing = f.evidence.replace = true;
+    const { fetcher, runGit } = f.input;
+    const fetchTimeouts: number[] = [];
+    let clock = 0;
+    expect(await resolveReuseLanes({
+      ...f.input, now: () => clock, overallDeadlineMs: 2000,
+      runGit: (args: string[], timeout?: number) => {
+        if (args.includes("fetch")) fetchTimeouts.push(timeout ?? -1);
+        return runGit(args);
+      },
+      fetcher: async (url: string, options: RequestInit) => {
+        if (url.endsWith("/graphql")) clock += 100;
+        if (url.includes("/runs?") && clock === 100) return new Response("", { status: 502 });
+        return fetcher(url, options);
+      },
+    })).toEqual(NO_REUSE_LANES);
+    expect(f.evidence.reads).toBe(2);
+    expect(fetchTimeouts).toEqual([1900]);
   });
 
   it("AC-1b: supports stored and deflated zip artifacts and rejects wrong entry names", () => {
@@ -426,6 +509,8 @@ describe("exact-tree merge_group reuse", () => {
     ".github/workflows/published-tree-ci.yml",
     ".github/AI_CONTRIBUTION_POLICY.md",
     "scripts/public-ci-reuse.mjs",
+    "scripts/merge-queue-source.mjs",
+    "scripts/ci-artifact-zip.mjs",
     "scripts/ci-test-scope.mjs",
     "scripts/ci-vitest-shard.mjs",
     "scripts/packages/release-gate.ts",
@@ -682,6 +767,13 @@ describe("exact-tree merge_group reuse", () => {
       reuse_blob_s3: true,
     });
 
+    const squash = squashFixture(sqlMove);
+    expect(await resolveReuseLanes(squash.input)).toEqual({
+      reuse: false, reuse_install_proof: true, reuse_managed_services: false, reuse_pgtap: false, reuse_blob_s3: true,
+    });
+    expect(squash.evidence.fetches).toEqual([]);
+    expect(squash.evidence.reads).toBe(2);
+
     // File deletion (D) or type change (T, e.g. symlink replacement) on main triggers run_package_gates -> install-proof reruns.
     const deleteMove = makeMovedFixture(["D", "docs/platform/obsolete.md"]);
     expect(await completedPullRequestLanesForMergeGroup(deleteMove.input)).toEqual({
@@ -829,7 +921,14 @@ describe("exact-tree merge_group reuse", () => {
       f.input.checkout = mgHeadSha;
       f.input.event.merge_group.base_sha = baseSha;
       f.input.event.merge_group.head_sha = mgHeadSha;
-      f.input.runGit = (args: string[]) => execFileSync("git", ["-C", repo.dir, ...args], { encoding: "utf8" });
+      if (repo.git("show", "-s", "--format=%P", mgHeadSha) === baseSha) {
+        f.input.ref = f.input.event.merge_group.head_ref = `refs/heads/gh-readonly-queue/main/pr-1359-${baseSha}`;
+        squashFixture({ ...f, baseSha, groupHeadSha: mgHeadSha, prHeadSha, treeSha: mgTree });
+      }
+      f.input.runGit = (args: string[]) => {
+        if (args.includes("fetch")) throw new Error("offline fixture");
+        return execFileSync("git", ["-C", repo.dir, ...args], { encoding: "utf8" });
+      };
       expect(mgTree).toMatch(/^[a-f0-9]{40}$/u);
       return completedPullRequestLanesForMergeGroup(f.input);
     };
@@ -860,6 +959,9 @@ describe("exact-tree merge_group reuse", () => {
         reuse_pgtap: true,
         reuse_blob_s3: false,
       });
+      const squash = r1.git("commit-tree", "HEAD^{tree}", "-p", m1, "-m", "Update checkout (#1359)");
+      r1.git("checkout", "-q", "--detach", squash);
+      expect(await runAgainstRepo(r1, m0, prTestedTree, m1, prHead, squash)).toEqual(lanes);
     } finally {
       rmSync(r1.dir, { recursive: true, force: true });
     }

@@ -628,6 +628,20 @@ the queue. An unverifiable historical removal holds the request even after
 a method change. The preflight reports `ready` only with complete evidence. Keep the head match and recheck authority,
 required checks and the receipt before the separate write.
 
+Before switching the queue method, enable the repository Actions variable
+`OPENLUP_SQUASH_EVIDENCE=enabled` for the first squash group. Leave it unset
+during ordinary MERGE operation. The read-only `source` job in Queue Handoff
+records the original locked PR, entry, base, group and tree from trusted main.
+It runs separately from the App job. Each rebuilt group needs a distinct
+record. A rerun cannot create one. Preserve the records during rollback.
+
+A squash group must come from this repository. A fork needs a separately
+reviewed same-repository branch. If the record is missing or expired, hold
+admission. Check the original `source` job and the signed removal before
+deciding whether to submit a fresh PR. A failed-check retest must use the
+same run and head with a current receipt. A successful retest still needs
+fresh delivery authority. Never automatically resubmit a manual withdrawal.
+
 Where activated, trusted `Queue Handoff` can insert a still-armed exact head once
 after the required source successes and current native proof. At each of its two
 mergeability checks, it re-reads `UNKNOWN` up to twelve times, 15 seconds apart.

@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { demand } from './agent-review-decide.mjs';
 import { findBlockingQueuePrs, QUEUE_MESSAGE_FIELDS, queueMessageMethod, readLatestSourceJobs,
   readPullRequestChangedPaths } from './agent-review-queue.mjs';
+import { readSquashRecord } from './merge-queue-source.mjs';
 import { githubRead, graphRead, observeTimeline, timestamp } from './merge-queue-churn.mjs';
 
 const root = '/repos/openlup/openlup';
@@ -16,7 +17,7 @@ const removalEvidenceMs = 30 * 24 * 60 * 60 * 1000;
 
 async function livePull(read, number) {
   return graphRead(read, `isPrivate ${QUEUE_MESSAGE_FIELDS}
-    ref(qualifiedName:"refs/heads/main"){target{oid}} pullRequest(number:${number}){id number state isDraft merged baseRefName headRefOid mergeable title body
+    ref(qualifiedName:"refs/heads/main"){target{oid}} pullRequest(number:${number}){id number state isDraft merged baseRefName headRefOid headRepository{databaseId} mergeable title body
       autoMergeRequest{enabledAt} mergeQueueEntry{id}}`);
 }
 
@@ -80,6 +81,14 @@ async function removalGroups(read, number, head, now) {
     const group = await read([`${root}/commits/${event.beforeCommit}`]);
     demand(Array.isArray(group?.parents), 'queue removal commit parents are unavailable');
     const [base, source] = group.parents;
+    if (group.parents.length === 1 && sha(base?.sha) && group.sha === event.beforeCommit
+      && group.commit?.verification?.verified === true && sha(group.commit?.tree?.sha)
+      && group.commit.message?.split('\n', 1)[0].endsWith(` (#${number})`)) {
+      const record = await readSquashRecord({ get: path => read([path]), number, base: base.sha, head: event.beforeCommit });
+      demand(record.binding.tree === group.commit.tree.sha, 'historical squash tree changed');
+      groups.push({ ...event, head: record.binding.head, base: base.sha, runId: record.run });
+      continue;
+    }
     // Use the historical group, even after a method change. Only a verified
     // two-parent GitHub queue commit for this PR
     // identifies the source as parent two; the timeline SHA is the group SHA.
@@ -104,6 +113,10 @@ async function passingRetest(read, removal, number) {
   // A new run or a green source run is insufficient. Observe a rerun of the
   // removed group and require every required job's latest result.
   const run = runs.reduce((latest, candidate) => !latest || latest.id < candidate.id ? candidate : latest, null);
+  if (removal.runId !== undefined) {
+    demand(run?.id === removal.runId, 'retest must use the original recorded run');
+    demand(run.run_attempt <= 2, 'only one failed-group retest is supported');
+  }
   if (!run || run.run_attempt < 2 || run.status !== 'completed' || run.conclusion !== 'success') return null;
   const attempt = await read([`${root}/actions/runs/${run.id}/attempts/${run.run_attempt}`]);
   demand(exactRun(attempt) && attempt.id === run.id && attempt.run_attempt === run.run_attempt &&
@@ -143,7 +156,9 @@ export async function checkQueueArm({ number, head, read = githubRead, now = Dat
     if (pr.autoMergeRequest !== null) return outcome('held', 'already_armed');
     if (pr.mergeable === 'CONFLICTING') return outcome('held', 'merge_conflict');
     demand(pr.mergeable === 'MERGEABLE', 'mergeability is unknown; refresh and diagnose if it persists');
-    if (!queueMessageMethod(live)) return outcome('held', 'missing_synthetic_dco');
+    const method = queueMessageMethod(live);
+    if (!method) return outcome('held', 'missing_synthetic_dco');
+    if (method === 'SQUASH' && pr.headRepository?.databaseId !== repositoryId) return outcome('held', 'same_repository_required');
 
     const removals = (await removalGroups(read, number, head, now)).filter(event => event.head === head);
     if (removals.length >= 2) return outcome('held', 'repeated_same_head_removal');

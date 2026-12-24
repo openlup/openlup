@@ -21,6 +21,23 @@ Published Tree CI sample of 100 runs created 2026-12-23 21:41:30 through 2026-12
 - W2 local. Both paths defer overlapping work. Each scan reads up to three peer file lists in parallel and holds beyond 20 entries. Handoff refreshes peers after a mergeability pause. It rechecks the admitted comment, both permissions and the unused intent before enqueue. Using the existing App to arm a PR would change the recorded auto-merge actor. Hold the serialized writer until the original actor, author email and single use of the intent are demonstrated. Rehearse a trusted, explicitly authorized dispatch for already-green heads before considering any change to those semantics. Manual arm and GitHub UI remain outside workflow serialization.
 - W3 and W4 are pending. Keep MERGE active.
 
+### Qualification update, 2026-12-24
+
+The [isolated queue rehearsal](https://github.com/openlup/squash-queue-rehearsal)
+confirmed one parent and an unchanged group-to-push SHA on 14 squash
+landings. A rebuild preserved the queue entry ID but changed the base and
+group. REST and Git rejected updates to a queued branch. Deletion removed
+the entry. Manual removal can precede observation, so absent evidence must
+hold a retry. Restoring the squash message defaults and disabling squash
+require separate requests, in that order.
+
+The second W1 change adds the locked-source proof, first-attempt record and
+review and reuse readers. Keep the observer off until qualification. A
+trusted record survives a failed group's rerun. It cannot confer permission
+to requeue. Direct CLI arming can enqueue with or without a pending CI run,
+so stopping the App alone cannot drain all writers. Keep the W3 drain and
+canary requirements, including all pending intents.
+
 ## W0 — Establish the baseline and observe GitHub
 
 Read-only first. Refresh main and effective repository, organization and branch rules, queue and App availability, workflow versions, open stacks, armed heads, current runs, releases and concurrent CI experiments. Use full history for graph proofs. Save a sanitized configuration diff and reversible payloads. Stop on drift that changes the contract. Separate method cohorts in existing CI cost windows. Do not mix provider, shard, runner or queue tuning into this change.

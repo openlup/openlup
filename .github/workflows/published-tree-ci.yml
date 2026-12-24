@@ -1083,6 +1083,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
+      actions: read
       issues: read
       contents: read
       pull-requests: read

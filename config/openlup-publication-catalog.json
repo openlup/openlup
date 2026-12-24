@@ -14786,6 +14786,10 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/ci-artifact-zip.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/ci-flaky-retry.mjs",
       "class": "public-output"
     },
@@ -15571,6 +15575,10 @@
     },
     {
       "path": "scripts/merge-queue-churn.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/merge-queue-source.mjs",
       "class": "public-output"
     },
     {
