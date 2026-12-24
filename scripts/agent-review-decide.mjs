@@ -60,7 +60,7 @@ const structuredDeferTarget = target => typeof target === 'string' &&
 const normalizeSummary = summary => summary.trim().replace(/\s+/gu, ' ').toLowerCase();
 const isLegacyDefer = (base, options = {}) =>
   options.legacyDefer === true || Boolean(base && options.legacyDeferBases?.has(base));
-function findingState(session, options = {}) {
+function findingState(session, options = {}, afterEvent) {
   const open = new Map();
   const pendingDefer = new Map();
   const deferred = new Map();
@@ -108,6 +108,7 @@ function findingState(session, options = {}) {
       if (isLegacyDefer(currentBase, options)) deferred.set(event.findingId, entry);
       else pendingDefer.set(event.findingId, entry);
     }
+    afterEvent?.(event, open.size > 0 || pendingDefer.size > 0);
   }
   return { open, pendingDefer, deferred, openAtPrepare, closedInCurrentRound, confirmedDefersInCurrentRound };
 }
@@ -534,13 +535,13 @@ export function verdict(session, observed, now, options = {}) {
 }
 // A regroup is about the next distinct candidate. Remaining votes still
 // describe the old head. Only a successful prepare can spend the continuation.
-function campaignAdvice(history, unresolved, missingReports) {
+function campaignAdvice(session, options, needsReview) {
   const failed = new Set();
   let head;
   let regroupReady = false;
   let successor = false;
-  let materialAfterRegroup = false;
-  for (const event of history) {
+  let failedSuccessor = false;
+  const findings = findingState(session, options, (event, unresolved) => {
     if (event.type === 'prepare' && event.candidate.head !== head) {
       head = event.candidate.head;
       successor = regroupReady;
@@ -548,22 +549,27 @@ function campaignAdvice(history, unresolved, missingReports) {
     } else if (event.type === 'regroup' && failed.size) {
       regroupReady = true;
       successor = false;
-      materialAfterRegroup = false;
+      failedSuccessor = false;
       failed.clear();
     } else if (event.type === 'report' && event.report.verdict === 'FAIL' && !regroupReady) {
       failed.add(head);
-      // A failure may carry an earlier card without repeating its contents.
-      if (successor && (unresolved || event.report.findings.some(item => item.material))) materialAfterRegroup = true;
+      // Include carried cards still open at this vote, even if a later PASS closes them.
+      if (successor && unresolved) failedSuccessor = true;
     }
-  }
-  const pending = unresolved || missingReports > 0;
+    // Older histories can move on with unresolved cards. Keep that pause until closure.
+    if (!successor && !unresolved) failedSuccessor = false;
+  });
+  const unresolved = findings.open.size > 0 || findings.pendingDefer.size > 0;
+  const pending = unresolved || needsReview;
+  const materialAfterRegroup = successor && pending && failedSuccessor;
   const awaitingReview = successor && pending && !materialAfterRegroup;
   const stopRepairs = (successor && pending) ||
-    ((failed.size >= 2 || materialAfterRegroup) && (unresolved || (failed.has(head) && missingReports > 0)));
-  return {
+    ((failed.size >= 2 || failedSuccessor) && (unresolved || (failed.has(head) && needsReview)));
+  const campaignAdvisory = {
     failedCandidates: failed.size, failedHeads: [...failed].slice(-2), materialAfterRegroup,
     awaitingReview, regroupReady: regroupReady && pending, stopRepairs,
   };
+  return { findings, campaignAdvisory };
 }
 
 export function explainSession(session, observed = session?.candidate, now = Date.now(), options = {}) {
@@ -599,13 +605,17 @@ export function explainSession(session, observed = session?.candidate, now = Dat
   let openMaterial = null;
   let unconfirmedDefers = null;
   let regroupAdvisory = null;
+  let campaignAdvisory = null;
+  const missingReports = Math.max(0, floor - reports.length);
   try {
-    const findings = findingState(session, options);
+    // Invalid coverage prevents qualification, but does not erase the finding history.
+    const campaign = campaignAdvice(session, options, Boolean(invalidReason) || missingReports > 0);
+    campaignAdvisory = campaign.campaignAdvisory;
+    const { findings } = campaign;
     openMaterial = [...findings.open.values()];
     unconfirmedDefers = [...findings.pendingDefer.values()];
     regroupAdvisory = computeRegroupAdvisory(session, floor, options);
   } catch (error) { invalidReason ??= error.message; }
-  const missingReports = Math.max(0, floor - reports.length);
   const edge = session.version === 3 ? session.candidate.coverage : undefined;
   const coverage = edge ? {
     kind: edge.kind,
@@ -624,7 +634,6 @@ export function explainSession(session, observed = session?.candidate, now = Dat
     : candidateStatus === 'dirty' ? 'dirty'
       : candidateStatus === 'stale' ? 'stale'
         : missingReports > 0 || openMaterial?.length || unconfirmedDefers?.length ? 'needs_agent_review' : 'verify_required';
-  const campaignAdvisory = invalidReason ? null : campaignAdvice(session.history, Boolean(openMaterial?.length || unconfirmedDefers?.length), missingReports);
   const deferAction = unconfirmedDefers?.length
     ? `confirm deferred material finding(s) via acceptsDefer in a cold PASS report: ${unconfirmedDefers.map(item => item.id).join(', ')}` : null;
   const ordinaryAction = candidateStatus === 'unreadable'
@@ -647,7 +656,7 @@ export function explainSession(session, observed = session?.candidate, now = Dat
               ].filter(Boolean).join(' and ') + '.'
             : 'Run node scripts/agent-review-session.mjs verify to confirm the local review evidence.';
   let nextAction = ordinaryAction;
-  if (candidateStatus === 'clean' && openMaterial?.length && campaignAdvisory?.failedHeads.includes(session.candidate.head)) {
+  if (!invalidReason && candidateStatus === 'clean' && openMaterial?.length && campaignAdvisory?.failedHeads.includes(session.candidate.head)) {
     nextAction = 'Finish assigned reviews. Resolve open findings together: ' + openMaterial.map(item => item.id).join(', ') + '.';
     if (deferAction) nextAction += ' Still required: ' + deferAction + '.';
   }
@@ -662,7 +671,9 @@ export function explainSession(session, observed = session?.candidate, now = Dat
       openMaterial.length ? 'Open: ' + openMaterial.map(item => item.id).join(', ') + '.' : '',
       deferAction ? 'Still required: ' + deferAction + '.' : '',
       campaignAdvisory.awaitingReview
-        ? 'Complete review of the regrouped candidate before replacing it.'
+        ? invalidReason && !campaignAdvisory.failedCandidates
+          ? 'Restart invalid review with prepare --new on this exact candidate with the same intent and author. Obtain a full review.'
+          : 'Complete review of the regrouped candidate before replacing it.'
         : campaignAdvisory.materialAfterRegroup
           ? 'Take the material failure to the accountable human. Further work needs regroup --summary "<new approach>" --decision <fresh ruling reference>.'
           : 'Check campaign boundaries and rulings. Before further repairs, challenge the design and run regroup --summary "<root cause and new approach>".',

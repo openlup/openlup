@@ -487,6 +487,10 @@ unresolved, `prepare` refuses replacement, including `--new` and base changes,
 even when `regroupAdvisory` shows progress. Preserve any extra work and return
 to the recorded head to finish reporting. A valid same-head closure or
 confirmed deferral with all required approvals can still qualify it.
+An invalid scope or delta confirmation leaves the pause in force. If that
+error prevents review of the regrouped head and it has no FAIL, use
+`prepare --new` on the same head, tree and base with the same intent and
+author. This keeps the history and requires a fresh full review of that head.
 
 For further edits, apply the [repair rules](../../../CONTRIBUTING.md#deliver-a-change)
 and run `node scripts/agent-review-session.mjs regroup --summary "<cause and new approach>"`

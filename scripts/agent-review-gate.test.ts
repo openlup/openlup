@@ -587,7 +587,7 @@ describe('six real Git witnesses', () => {
     await expect(f.cli('record', reportPath)).rejects.toThrow('closes must name open material findings');
   });
 
-  it('stops automatic repairs after two failed heads and binds each regroup to one successor', async () => {
+  async function campaignFixture() {
     const f = await fixture('native-review-regroup-');
     f.git('checkout', '-q', '--detach', f.base);
     await mkdir(join(f.cwd, 'scripts'), { recursive: true });
@@ -610,16 +610,86 @@ describe('six real Git witnesses', () => {
 
     // Cycle 0: opens F1 (0 -> 1).
     await f.cli('prepare', request);
-    let session = JSON.parse(await readFile(f.statePath, 'utf8'));
+    const session = JSON.parse(await readFile(f.statePath, 'utf8'));
     await writeReport({ reviewer: 'rg-r0', verdict: 'FAIL', tree: session.candidate.tree, findings: [{ id: 'F1', summary: 'invariant missing', material: true }] });
     await f.cli('record', reportPath);
+    return { f, v3Base, request, reportPath, writeReport };
+  }
+
+  it('still refuses a descendant after two non-converging cycles on just one failed head', async () => {
+    const { f, request, reportPath } = await campaignFixture();
+    for (let i = 0; i < 2; i++) {
+      await f.cli('prepare', '--new', request);
+      await f.cli('record', reportPath);
+    }
+    await f.cli('status', '--explain');
+    expect(JSON.parse(vi.mocked(console.log).mock.lastCall![0])).toMatchObject({
+      regroupAdvisory: { triggered: true, nonConvergingCycles: 2 },
+      campaignAdvisory: { failedCandidates: 1, stopRepairs: false },
+    });
+    const saved = await readFile(f.statePath, 'utf8');
+    await writeFile(join(f.cwd, 'source.txt'), 'descendant\n');
+    f.commit();
+    await expect(f.cli('prepare', request)).rejects.toThrow('REGROUP_REQUIRED: 2 consecutive repair cycles');
+    expect(await readFile(f.statePath, 'utf8')).toBe(saved);
+  });
+
+  it('keeps the pause and the human ruling requirement despite invalid delta and scope reports', async () => {
+    const { f, request, reportPath, writeReport } = await campaignFixture();
+    const warning = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await writeFile(join(f.cwd, 'source.txt'), 'repair\n');
+    f.commit();
+    await f.cli('prepare', request);
+    const { candidate } = JSON.parse(await readFile(f.statePath, 'utf8'));
+    await writeReport({ reviewer: 'delta-fail', tree: candidate.tree, verdict: 'FAIL', ordinary: true, delta: candidate.coverage.delta });
+    await f.cli('record', reportPath);
+    await writeReport({ reviewer: 'delta-pass', tree: candidate.tree, ordinary: true, delta: 'incorrect' });
+    await f.cli('record', reportPath);
+    expect(warning).toHaveBeenLastCalledWith(expect.stringContaining('Stop automatic repairs'));
+    await f.cli('status', '--explain');
+    expect(JSON.parse(vi.mocked(console.log).mock.lastCall![0])).toMatchObject({
+      status: 'invalid', reason: expect.stringContaining('exact delta'), campaignAdvisory: { stopRepairs: true },
+      nextAction: expect.stringContaining('regroup --summary'),
+    });
+    const paused = await readFile(f.statePath, 'utf8');
+    await expect(f.cli('prepare', '--new', request)).rejects.toThrow('REGROUP_REQUIRED');
+    await writeFile(join(f.cwd, 'source.txt'), 'regrouped repair\n');
+    f.commit();
+    await expect(f.cli('prepare', request)).rejects.toThrow('REGROUP_REQUIRED');
+    await expect(f.cli('prepare', '--new', request)).rejects.toThrow('REGROUP_REQUIRED');
+    expect(await readFile(f.statePath, 'utf8')).toBe(paused);
+    await f.cli('regroup', '--summary', 'Change the approach');
+    await f.cli('prepare', '--new', request);
+    const tree = f.git('rev-parse', 'HEAD^{tree}');
+    await writeReport({ reviewer: 'bad-scope', tree, ordinary: 'true' });
+    await f.cli('record', reportPath);
+    await expect(f.cli('regroup', '--summary', 'skip review')).rejects.toThrow('Restart invalid review');
+    const changed = join(f.scratch, 'changed.json');
+    await writeFile(changed, JSON.stringify({ intent }));
+    await expect(f.cli('prepare', '--new', changed)).rejects.toThrow('REGROUP_REQUIRED');
+    await f.cli('prepare', '--new', request);
+    await expect(f.cli('verify')).rejects.toThrow('independent PASS');
+    await expect(f.cli('prepare', '--new', request)).rejects.toThrow('REGROUP_REQUIRED');
+    await writeReport({ reviewer: 'failure', tree, verdict: 'FAIL' });
+    await f.cli('record', reportPath);
+    await writeReport({ reviewer: 'bad-scope-again', tree, ordinary: 'true' });
+    await f.cli('record', reportPath);
+    const failed = await readFile(f.statePath, 'utf8');
+    await expect(f.cli('prepare', '--new', request)).rejects.toThrow('REGROUP_REQUIRED');
+    await expect(f.cli('regroup', '--summary', 'waive decision')).rejects.toThrow('accountable human');
+    expect(await readFile(f.statePath, 'utf8')).toBe(failed);
+    await f.cli('regroup', '--summary', 'Approved approach', '--decision', 'PR-12-ruling-1');
+  });
+
+  it('stops automatic repairs after two failed heads and binds each regroup to one successor', async () => {
+    const { f, v3Base, request, reportPath, writeReport } = await campaignFixture();
 
     // Progress from F1 to F2 still consumes the single automatic repair.
     const warning = vi.spyOn(console, 'error').mockImplementation(() => {});
     await writeFile(join(f.cwd, 'source.txt'), 'attempt 1\n');
     f.commit();
     await f.cli('prepare', request);
-    session = JSON.parse(await readFile(f.statePath, 'utf8'));
+    let session = JSON.parse(await readFile(f.statePath, 'utf8'));
     await writeReport({ reviewer: 'rg-r1', verdict: 'FAIL', tree: session.candidate.tree, closes: ['F1'],
       findings: [{ id: 'F2', summary: 'second defect', material: true }] });
     await expect(f.cli('record', reportPath)).resolves.toBe(0);

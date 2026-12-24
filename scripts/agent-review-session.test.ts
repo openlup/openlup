@@ -782,6 +782,50 @@ describe('native review decisions', () => {
     expect(explainSession(session, third, time).nextAction).toContain('accountable human');
   });
 
+  it('keeps the failed-head count when a saved PASS has invalid scope', () => {
+    const first = { ...observed, rules: { version: 3 }, intent: { ...intent, risk: 'behavior' }, authorSessionId: 'author' };
+    const second = { ...first, head: '2'.repeat(40), tree: '3'.repeat(40) };
+    const fail = (id: string, tree: string) => report({ verdict: 'FAIL', tree, findings: [{ id, material: true, summary: id }] });
+    const badScope = (tree: string) => report({ reviewer: 'bad-scope', tree, ordinary: 'true' });
+    let session = recordReport(prepare(first), fail('F1', first.tree), time);
+    expect(explainSession(recordReport(session, badScope(first.tree), time), first, time)).toMatchObject({
+      status: 'invalid', campaignAdvisory: { stopRepairs: false }, nextAction: expect.stringContaining('prepare --new'),
+    });
+    session = recordReport(prepareCandidate(session, second, time), fail('F2', second.tree), time);
+    session = recordReport(session, badScope(second.tree), time);
+    expect(explainSession(session, second, time)).toMatchObject({
+      status: 'invalid', reason: expect.stringContaining('review scope'),
+      campaignAdvisory: { failedCandidates: 2, stopRepairs: true }, nextAction: expect.stringContaining('Stop automatic repairs'),
+    });
+  });
+
+  it('retains the carried failure through partial closure and ends escalation when the successor qualifies', () => {
+    const first = { ...observed, rules: { version: 3 }, intent: { ...intent, risk: 'behavior' }, authorSessionId: 'author' };
+    let session = recordReport(prepare(first), report({
+      verdict: 'FAIL', findings: [{ id: 'F1', summary: 'carried defect', material: true }],
+    }), time);
+    session = recordRegroup(session, 'Different approach', time);
+    const successor = { ...first, head: '2'.repeat(40), tree: '3'.repeat(40) };
+    session = recordReport(prepareCandidate(session, successor, time), report({ tree: successor.tree, verdict: 'FAIL' }), time);
+    session = recordReport(session, report({ reviewer: 'closure', tree: successor.tree, closes: ['F1'] }), time);
+    expect(explainSession(session, successor, time)).toMatchObject({
+      requirements: { missingReports: 1 }, openFindings: [],
+      campaignAdvisory: { materialAfterRegroup: true, awaitingReview: false, stopRepairs: true },
+      nextAction: expect.stringContaining('accountable human'),
+    });
+    session = recordReport(session, report({ reviewer: 'approval', tree: successor.tree }), time);
+    expect(verdict(session, successor, time).ok).toBe(true);
+    expect(explainSession(session, successor, time).campaignAdvisory).toMatchObject({ materialAfterRegroup: false, stopRepairs: false });
+    const later = { ...first, head: '4'.repeat(40), tree: '5'.repeat(40) };
+    session = recordReport(prepareCandidate(session, later, time), report({
+      tree: later.tree, verdict: 'FAIL', findings: [{ id: 'Z', summary: 'unrelated', material: true }],
+    }), time);
+    expect(explainSession(session, later, time)).toMatchObject({
+      campaignAdvisory: { failedCandidates: 2, materialAfterRegroup: false, stopRepairs: true },
+      nextAction: expect.stringContaining('campaign boundaries'),
+    });
+  });
+
   it.each([false, true])('tracks carried material findings until a cold PASS confirms deferral (regroup=%s)', regroup => {
     const first = { ...observed, rules: { version: 3 }, intent, authorSessionId: 'author' };
     let session = recordReport(prepare(first), report({

@@ -170,11 +170,20 @@ export async function handlePrepare({ cwd, env, directory, path, session, args }
     process.stderr.write(`WARNING: authored production LOC added (${locBudget.authoredProductionAdded}) exceeds target (${locBudget.target}); split the PR or document a cohesion rationale (hard cap ${locBudget.hardCap}).\n`);
   }
   const deferOptions = await sessionLegacyDeferOptions(cwd, session);
+  const sameTask = () => {
+    const lastPrepare = session.history.findLast(event => event.type === 'prepare');
+    return (lastPrepare?.authorSessionId ?? session.authorSessionId) === observed.authorSessionId &&
+      digest(lastPrepare?.intent ?? session.intent) === digest(observed.intent);
+  };
   if (session?.candidate && observed.clean) {
     const sameHead = session.candidate.head === observed.head;
-    if (fresh || !sameHead || session.candidate.base !== observed.base) {
-      const { campaignAdvisory: campaign, nextAction } = explainSession(session, observed, Date.now(), deferOptions);
-      demand(!campaign?.stopRepairs, nextAction, 'REGROUP_REQUIRED');
+    const sameBase = session.candidate.base === observed.base;
+    if (fresh || !sameHead || !sameBase) {
+      const { status, campaignAdvisory: campaign, nextAction } = explainSession(session, observed, Date.now(), deferOptions);
+      // Bad coverage cannot be corrected by appending another PASS. Keep the same successor bound.
+      const restart = fresh && status === 'invalid' && campaign?.awaitingReview && !campaign.failedCandidates &&
+        sameHead && sameBase && session.candidate.tree === observed.tree && sameTask();
+      demand(!campaign?.stopRepairs || restart, nextAction, 'REGROUP_REQUIRED');
       demand(!campaign?.regroupReady || !sameHead, 'prepare the distinct regrouped head, not a reset of the same candidate', 'REGROUP_REQUIRED');
     }
   }
@@ -185,10 +194,7 @@ export async function handlePrepare({ cwd, env, directory, path, session, args }
   if (!fresh && session?.version === 3 && session.candidate &&
     session.candidate.base === observed.base && session.candidate.head !== observed.head &&
     observed.clean) {
-    const lastPrepare = session.history?.findLast(event => event.type === 'prepare');
-    const expectedAuthor = lastPrepare?.authorSessionId ?? session.authorSessionId;
-    const expectedIntent = lastPrepare?.intent ?? session.intent;
-    if (expectedAuthor === observed.authorSessionId && digest(expectedIntent) === digest(observed.intent)) {
+    if (sameTask()) {
       const regroup = computeRegroupAdvisory(session, undefined, { supersedeTrailing: true, ...deferOptions });
       if (regroup.triggered) {
         throw new Error(`REGROUP_REQUIRED: ${regroup.reason} Run node scripts/agent-review-session.mjs regroup --summary "<root cause and new approach>" before preparing a new repair round.`);
