@@ -29,10 +29,10 @@ export const demoRecoveryConfiguration: RecoveryConfiguration = {
     expiryLabel: { en: 'Link expires', pl: 'Link wygasa' },
   },
 };
-/** The payment page and the message say the same about a card that cannot pay the renewal. */
+/** The payment page and the messages say the same about a saved card that cannot pay the renewal. */
 export const refusedCardAdvice = (locale: Locale) => (isPolish(locale)
-  ? ['Ta karta nie może już opłacić tego odnowienia.', newOrderAdvice(locale), 'Jeśli na Twoim koncie można wymienić kartę tej subskrypcji, zamiast tego wymień ją i otwórz ten link ponownie.']
-  : ['This card can no longer pay for this renewal.', newOrderAdvice(locale), 'If your account offers to replace the card of this subscription, you can instead replace it and open this link again.']).join(' ');
+  ? ['Zapisaną kartą nie można opłacić tego odnowienia.', newOrderAdvice(locale), 'Jeśli na Twoim koncie można wymienić kartę tej subskrypcji, zamiast tego wymień ją i otwórz ten link ponownie.']
+  : ['The saved card cannot pay for this renewal.', newOrderAdvice(locale), 'If your account offers to replace the card of this subscription, you can instead replace it and open this link again.']).join(' ');
 export function assertRecoveryConfiguration(config: RecoveryConfiguration | undefined, locales: readonly Locale[] = configuredLocales): void {
   // The default recovery copy is validated against the same inventory.
   const value = config ?? demoRecoveryConfiguration;

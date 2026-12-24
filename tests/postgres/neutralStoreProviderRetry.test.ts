@@ -645,8 +645,7 @@ it('leaves the retry with a person when the provider connection cannot close a p
 }, 120_000);
 
 /** The customer's mailed link: the newest one of the captured messages, and the action behind its page. */
-async function customer(subject: Subject, at: Date) {
-  const target = join(directory, `care-${randomUUID()}`);
+async function customer(subject: Subject, at: Date, target = join(directory, `care-${randomUUID()}`)) {
   let notices: { subscriptionId: string; token: string; expiresAt: string; body: string }[] = [];
   // One pass sends a bounded number of messages, and the other cases of this file left theirs in the queue.
   for (let pass = 0; pass < 5 && notices.length === 0; pass++) {
@@ -699,16 +698,20 @@ it('charges the renewal at once after the customer confirms the mailed link', ()
 
 /** An operator sends a new payment link through the real action of the panel. */
 async function operatorLink(subject: Subject) {
-  const { rows: [scope] } = await owner.query(`SELECT c.client_id, c.id AS case_id FROM public.subscription_dunning_cases c WHERE c.subscription_id=$1`, [subject.id]);
-  const operator = randomUUID();
+  const { rows: [scope] } = await owner.query(`SELECT c.client_id, c.id AS case_id, json_build_object('operationId',r.renewal_operation_id,'subscriptionId',r.subscription_id,
+      'orderId',r.order_id,'expectedAttempt',r.retry_attempt) AS renewal
+    FROM public.subscription_dunning_cases c JOIN public.subscription_retry_obligations r ON r.case_id=c.id WHERE c.subscription_id=$1`, [subject.id]);
+  const operator = randomUUID(), commandKey = randomUUID();
   await owner.query('INSERT INTO public.platform_communication_operators(principal_id,active) VALUES($1,true)', [operator]);
   const target = join(directory, `operator-${operator}`);
   const send = composeOperatorRecovery(runtime, createPrivateCapture(target))['operator.recovery']!;
-  const answer = await send({ customerRef: scope.client_id, caseRef: scope.case_id, locale: config.market.defaultLocale },
-    { actor: { operatorRef: operator, requestOrigin: 'http://localhost:4173' }, commandKey: randomUUID(), config } as never);
+  // The same request again finds its own link.
+  const replay = () => send({ customerRef: scope.client_id, caseRef: scope.case_id, locale: config.market.defaultLocale, renewal: scope.renewal },
+    { actor: { operatorRef: operator, requestOrigin: 'http://localhost:4173' }, commandKey, config } as never);
+  const answer = await replay();
   if (!answer.ok) return { answer };
   const [file] = (await readdir(target, { recursive: true })).filter(name => name.endsWith('.json'));
-  return { answer, page: await opened(subject, JSON.parse(await readFile(join(target, file!), 'utf8')).record) };
+  return { answer, replay, page: await opened(subject, JSON.parse(await readFile(join(target, file!), 'utf8')).record) };
 }
 const signedIn = (subject: Subject) => owner.query(`UPDATE public.clients c SET lifecycle_stage='customer' FROM public.subscriptions s
   WHERE s.client_id=c.id AND s.id=$1`, [subject.id]);
@@ -745,6 +748,8 @@ it('lets an operator send a payment link to a buyer who never signed in, for the
   const link = await operatorLink(subject);
   expect(link.answer).toMatchObject({ ok: true });
   expect(await link.page!.open('authorize')).toMatchObject({ ok: true, value: { state: 'authorized_retry', renewal: { phase: 'scheduled' } } });
+  // A new link would end the confirmation that the customer just gave.
+  expect((await operatorLink(subject)).answer).toMatchObject({ ok: false });
   await renewal(adapter, new Date(Date.now() + 1000));
   expect([subject.mine().length, other.mine().length]).toEqual([2, 1]);
   await paid(subject, 25);
@@ -949,7 +954,8 @@ it('lets an operator send another link after the first one was used and the paym
     expect(link.answer).toMatchObject({ ok: true });
     // The new link counts. A second one is refused while the customer can use it.
     expect((await operatorLink(subject)).answer).toMatchObject({ ok: false });
-    return link.page!;
+    expect(await link.replay!()).toMatchObject({ ok: true, replayed: true });
+    return { ...link.page!, replay: link.replay! };
   };
   await replace();
   // The new card works, so nothing tells the customer to cancel.
@@ -969,10 +975,28 @@ it('lets an operator send another link after the first one was used and the paym
   expect(await accountIssue(store, subject, last.client)).toBe('final');
   expect(await last.open('authorize')).toMatchObject({ ok: true, value: { state: 'method_unavailable' } });
   await replace();
+  expect(await last.replay()).toMatchObject({ ok: true, replayed: true });
   expect(await last.open('authorize')).toMatchObject(scheduled);
   await renewal(adapter, now());
   const all = provider.renewals().filter(row => row.customer === declined.customer);
   expect(all.map(row => row.status)).toEqual(['canceled', 'canceled', 'succeeded']);
+}), 240_000);
+
+it('still sends a stored message about a refused card when the customer replaced the card before the send', () => withStore(async (provider, store, adapter) => {
+  const subject = await subscribed(store, provider, adapter);
+  provider.state.decline = { type: 'card_error', code: 'expired_card' };
+  await decline(subject, provider, 0);
+  const target = join(directory, `care-${randomUUID()}`), link = await customer(subject, subject.at(0), target);
+  expect(link.body).toMatch(advice);
+  expect(await (await replaceCard(subject, adapter)).answer).toEqual({ status: 'replaced' });
+  // The worker stopped after it stored the message and before it recorded the send.
+  const { rows: [notice] } = await owner.query(`UPDATE public.subscription_dunning_notifications SET status='sending', attempt_count=1, sent_at=NULL,
+    claim_token=gen_random_uuid(), lease_expires_at=now()-interval '1 second' WHERE subscription_id=$1 AND notification_kind='payment_failed' RETURNING id`, [subject.id]);
+  await owner.query('DELETE FROM public.transactional_delivery_receipts WHERE idempotency_key=$1', [`subscription-notice:dunning:${notice.id}`]);
+  const status = async () => (await owner.query('SELECT status FROM public.subscription_dunning_notifications WHERE id=$1', [notice.id])).rows[0].status;
+  for (let pass = 0; pass < 5 && await status() === 'sending'; pass++) await customer(subject, subject.at(0), target);
+  expect(await status()).toBe('sent');
+  expect((await customer(subject, subject.at(0), target)).body).toBe(link.body);
 }), 240_000);
 
 it('ends the retry and the payment link when the customer cancels, and takes a new order with another card', () => withStore(async (provider, store, adapter) => {

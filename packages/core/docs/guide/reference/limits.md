@@ -488,10 +488,10 @@ shows the reason and the next step with `--diagnostics`.
 
 | Situation | What happens |
 | --- | --- |
-| The card is refused for good, or it expired | The store sends no automatic retry with this card, and the payment link does not accept it again. The starter supplies no card replacement, so the customer cannot pay this renewal with another card. The message and the payment page tell the customer to cancel the subscription and to place a new order with another card. In a store that connected its own card replacement, the customer replaces the card in the account and then confirms the link. |
+| The card is refused for good, or it expired | The store sends no automatic retry with this card, and the payment link does not accept it again. The starter supplies no card replacement, so the customer cannot pay this renewal with another card. The messages and the payment page tell the customer to cancel the subscription and to place a new order with another card. In a store that connected its own card replacement, the customer replaces the card in the account and then confirms the link. |
 | The customer replaces the card while a renewal is unpaid, in a store that connected card replacement | The next retry and all later renewals use the new card. A confirmation of the old card does not move to it, so the customer confirms a new link. The retry can come before its planned date. While a payment of the renewal is on its way, the card cannot be replaced. |
 | The provider first says that the payment is on its way, and reports the expired card later | The store retries on the next date, as after a temporary decline, and the payment link still accepts the card. |
-| The customer confirms after the last automatic retry or after a final refusal, and the payment is declined for good again | The store sends no second message. The old link no longer works, and an operator sends a new one. |
+| The customer confirms after the last automatic retry or after a final refusal, and the payment is declined again | The store sends no second message. The old link no longer works, and an operator sends a new one. |
 | The recorded expiry date of the saved card has passed | The customer cannot replace this card in the account. |
 | The renewal was declined before the upgrade to this version | Its payment has no saved account, so no retry is sent and nothing is cancelled. |
 | The payment adapter has no `close`, or it names no account in `accountScope` | No automatic retry is sent. |

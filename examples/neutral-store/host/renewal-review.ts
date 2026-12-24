@@ -35,7 +35,8 @@ export function renewalReview(sandboxOnly = false, maxAgeHours?: number) {
               WHEN decision->>'route' IN ('retry','authorized') AND ${overdue} THEN 'retry_overdue'
               ELSE COALESCE(decision->>'failureClass', r.failure_class, op.terminal_reason) END AS failure_code,
          NOT (${unavailable}) AND ${confirmationEnded} AS confirmation_ended,
-         public.subscription_method_uses_recorded_refs(s.id) AND NOT coalesce(${refusedCard('s.id', 'i.id', 'decision')},true) AS card_not_refused,
+         public.payment_method_recovery_authority_read(r.method_recovery_authority_id)->>'token_id' AS confirmed_token,
+         CASE WHEN public.subscription_method_uses_recorded_refs(s.id) THEN ${refusedCard('s.id', 'i.id', 'decision')} END AS card_refused,
          (${manual}) AS net_fixed,
          i.order_id, i.amount_minor, i.currency_code,
          GREATEST(op.updated_at, r.updated_at) AS updated_at,
@@ -93,10 +94,12 @@ export async function readRecoveryCase(db: Pool | PoolClient, actor: string, ope
             AND EXISTS (SELECT FROM public.subscription_dunning_notifications n WHERE n.case_id=d.id
               AND n.notification_kind='payment_failed' AND n.recipient_kind='customer')) IS NOT TRUE THEN 'review'
            -- A later decline makes a token that nobody receives. Only a message that is not older than the token carries it.
-           WHEN NOT r.confirmation_ended AND EXISTS (SELECT FROM public.commerce_checkout_recovery_tokens t
+           -- The link of a confirmation that no longer works cannot be used again. One that still works must not be replaced.
+           WHEN EXISTS (SELECT FROM public.commerce_checkout_recovery_tokens t
               JOIN public.subscription_dunning_notifications n ON n.case_id=d.id AND n.created_at>=t.created_at
                 AND n.notification_kind='payment_recovery' AND n.recipient_kind='customer'
-              WHERE t.order_id=o.id AND t.client_id=r.client_id AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp()) THEN 'existing'
+              WHERE t.order_id=o.id AND t.client_id=r.client_id AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp()
+                AND (t.id::text=r.confirmed_token AND (r.retry_route='customer' OR r.failure_code='retry_overdue')) IS NOT TRUE) THEN 'existing'
            ELSE 'eligible' END AS link
     FROM cases r JOIN public.subscription_dunning_cases d ON d.id=r.case_id
     JOIN public.subscriptions s ON s.id=r.subscription_id
@@ -115,6 +118,8 @@ const reconcileCauses = new Set(['payment_outcome_unconfirmed', 'failure_evidenc
 function renewalIssue(row: Record<string, unknown>): Review['issue'] {
   if (row.state === 'retry_processing' || reconcileCauses.has(String(row.failure_code))) return 'unresolved';
   if (row.state === 'delivery_hold') return 'delivery';
+  // A replaced card only waits for the customer.
+  if (['hard_do_not_retry', 'mandate_dead'].includes(String(row.failure_code)) && typeof row.card_refused === 'boolean') return row.card_refused ? 'final' : 'confirmation';
   switch (row.failure_code) {
     case 'inventory_unavailable': case 'reservation_expired': case 'insufficient_atp': return 'stock';
     case 'delivery_alignment_blocked': case 'delivery_alignment_manual_review': return 'delivery';
@@ -122,8 +127,7 @@ function renewalIssue(row: Record<string, unknown>): Review['issue'] {
     case 'sca_required': case 'payment_method_requires_action': return 'confirmation';
     case 'mandate_dead': case 'fix_and_retry_customer_action': case 'payment_method_invalid':
     case 'payment_method_revoked': case 'missing_provider_method_ref': case 'payment_method_unavailable': return 'method';
-    // The new card only waits for the customer.
-    case 'hard_do_not_retry': return row.card_not_refused === true ? 'confirmation' : 'final';
+    case 'hard_do_not_retry': return 'final';
     case 'soft_retryable': case 'soft_retry_delayed': case 'temporary': return 'transient';
     default: return 'unclassified';
   }

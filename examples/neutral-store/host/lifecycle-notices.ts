@@ -350,13 +350,14 @@ export function createLifecycleNoticeHost(input: {
           ? describeUpcoming(payload, locale, config)
           : reconcile ? [] : [`${copy.amount}: ${amount}`])];
         if (['payment_failed', 'payment_expired', 'payment_recovery'].includes(notice.kind)) {
-          // A signed event leaves the class out of the case. The retry decision reads it from the event.
-          const failureClass = current?.failure_class ?? payload.failureClass;
-          const cause = customerCauseForFailureClass(typeof failureClass === 'string' ? failureClass : null);
           const descriptions = { needs_confirmation: copy.needsConfirmation, method_cannot_recur: copy.cannotRecur,
             method_dead: copy.methodDead, method_data_invalid: copy.methodDataInvalid, method_missing: copy.methodMissing, unknown: copy.unknown };
-          lines.push(`${copy.cause}: ${descriptions[cause]}`);
-          if (current?.card_refused === true) lines.push(refusedCardAdvice(locale));
+          const cause = (failureClass: unknown) => `${copy.cause}: ${descriptions[customerCauseForFailureClass(typeof failureClass === 'string' ? failureClass : null)]}`;
+          // A signed event leaves the class out of the case. The retry decision reads it from the event.
+          // A message that is already stored keeps its text, also when the customer replaced the card in between.
+          const known = cause(current?.failure_class ?? payload.failureClass), advice = refusedCardAdvice(locale);
+          lines.push(record && !record.body.includes(known) ? cause(payload.failureClass) : known);
+          if (record ? record.body.includes(advice) : current?.card_refused === true) lines.push(advice);
         }
         if (notice.kind.startsWith('payment_') && owner.status === 'active') lines.push(copy.active);
         else if (!reconcile || (typeof payload.status === 'string' && !['subscription.address_changed', 'subscription.package_changed'].includes(kind))) {
