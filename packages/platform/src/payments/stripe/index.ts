@@ -42,10 +42,17 @@ export interface StripeRefundClient {
   listRefunds(paymentIntentId: string): Promise<{ refunds: readonly StripeRefundLike[]; complete: boolean }>;
 }
 
+/** Optional read of one payment with the facts that prove which order it belongs to and when it was charged. */
+export interface StripeRecoveryClient {
+  /** A recovery read calls this in place of `retrievePaymentIntent`. Both facts must come from the provider's record:
+   * `localIntentId` is `metadata.paymentIntentId` of the payment, `chargedAt` is `created` of its latest charge, in seconds. */
+  retrievePaymentIntentForRecovery(paymentIntentId: string): Promise<{ intent: StripeIntentLike; localIntentId: string | null; chargedAt: number | null }>;
+}
+
 /** Host-owned client, credentials, SDK construction and mode policy. clock returns UTC seconds. */
 export interface StripePaymentAdapterConfig {
   client: Omit<StripeSandboxClient, "createSetupIntent"> & Partial<Pick<StripeSandboxClient, "createSetupIntent">> & StripePaymentIntentReader
-    & Partial<StripeRefundClient>;
+    & Partial<StripeRefundClient> & Partial<StripeRecoveryClient>;
   webhookSigningSecrets: readonly string[];
   mode: "live" | "test";
   supportedCurrencies: readonly string[];
@@ -177,8 +184,13 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
     if (input.identity.provider !== stripePaymentProviderProfile.provider || !input.identity.providerPaymentRef) return { ...base, kind: "unsupported" };
     try {
       // Bind the response to the requested remote object before translating status.
-      const intent = await config.client.retrievePaymentIntent(input.identity.providerPaymentRef);
-      if (intent.id !== input.identity.providerPaymentRef) return unknownReadback(base, input.includeDiagnostic && "identity_mismatch");
+      const recovered = input.purpose === "recovery"
+        ? await config.client.retrievePaymentIntentForRecovery?.(input.identity.providerPaymentRef) : undefined;
+      const intent = recovered?.intent ?? await config.client.retrievePaymentIntent(input.identity.providerPaymentRef);
+      // Two renewals can have the same price. A payment that names another local intent is never this one.
+      if (intent.id !== input.identity.providerPaymentRef || (recovered?.localIntentId && recovered.localIntentId !== input.identity.intentRef)) {
+        return unknownReadback(base, input.includeDiagnostic && "identity_mismatch");
+      }
       if (intent.amount !== input.expectedMoney.amountMinor || intent.currency?.toUpperCase() !== input.expectedMoney.currency.toUpperCase()) {
         return unknownReadback(base, input.includeDiagnostic && "money_mismatch");
       }
@@ -195,7 +207,15 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
       const handoff: PaymentMethodHandoff | undefined = activeClientAction && clientSecret
         ? { kind: "client-confirmed" as const, payload: brandTransientSecret(clientSecret) }
         : undefined;
-      return readback(base, status, ownAccountRef, handoff, input.includeDiagnostic);
+      const answer = readback(base, status, ownAccountRef, handoff, input.includeDiagnostic);
+      if (!recovered || !("observedMoney" in answer)) return answer;
+      const { localIntentId, chargedAt } = recovered;
+      // Only a paid read gets a time. With one, a renewal run would record a refusal that it cannot classify.
+      const paidAt = answer.kind === "succeeded" && Number.isSafeInteger(chargedAt) && chargedAt! > 0 ? new Date(chargedAt! * 1000).toISOString() : null;
+      const ended = answer.kind === "succeeded" || intent.status === "canceled"
+        || (intent.status === "requires_payment_method" && Boolean(intent.last_payment_error));
+      return { ...answer, providerOccurredAt: answer.providerOccurredAt ?? paidAt,
+        ...(localIntentId ? { intentRef: localIntentId } : {}), ...(ended ? {} : { unfinished: true as const }) };
     } catch { return { ...base, kind: "unknown", reason: "indeterminate" }; }
   };
   const refunds = createStripeRefunds(config.client);
