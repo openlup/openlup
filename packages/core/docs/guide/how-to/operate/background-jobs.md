@@ -141,7 +141,7 @@ A restored database does not know what happened after its backup. A renewal that
 
    If the panel refuses a pause or a cancellation because a payment is open, first send the event with the result of that payment again, also when it was declined. Then repeat the step.
 
-   If the payment was declined and the panel still refuses, this version cannot record the decline. Correct every other case first. Then rename the previous database, as shown below, and release. While the payment is open, no job charges this subscription again. Look at it every day, and pause or cancel it as soon as the panel allows it. A decline that a later run records is charged again after the first retry delay, 24 hours by default.
+   If the payment was declined and the panel still refuses, this version cannot record the decline, and it can stay unable to pause or cancel the subscription. Correct every other case first. Then rename the previous database, as shown below, and release. While the payment is open, no job charges this subscription. That ends when the store records a result after all, for example from a late event. Look at the subscription every day, and cancel or pause it as soon as the panel allows it. Otherwise a recorded decline is tried again after the first retry delay, 24 hours by default, and a recorded payment leads to the next renewal.
 
    If a next date still has to move after the release, resume the subscription only when it cannot be charged soon:
 
@@ -158,7 +158,7 @@ A restored database does not know what happened after its backup. A renewal that
 
 The release refuses with `starter_jobs_release_differences` while a previous database shows that a customer would be charged wrongly. With several previous databases, the latest date counts. There is no option to release in spite of a case. Where nothing else removes it, pause the subscription without an end, or cancel it. Without a previous database there is nothing to compare, and the release says so.
 
-A previous database that cannot be read stops the release too. Run `./lifecycle up` once and try again. If it still cannot be read, compare the payments at the provider yourself. Then rename the database, so that the release no longer compares with it. This keeps its data:
+A previous database that cannot be read stops the release too. Run `./lifecycle up` once and try again. If it still cannot be read, compare the payments at the provider yourself. The cancellations, pauses and later dates in that database are unknown too. Pause every subscription without an end, unless another source confirms its state, such as the mails with the customer. Then rename the database, so that the release no longer compares with it. This keeps its data. After the release, resume each paused subscription when the customer confirms it:
 
 ```sh
 PROJECT=$( (cd .context && cat compose-project) 2>/dev/null) && [ -n "$PROJECT" ] ||
@@ -171,7 +171,13 @@ The release charges due renewals at the next pass and sends the waiting order ma
 
 Release before you go back to an earlier version of the starter. An earlier version ignores the hold for order mail and tax postings, but its other jobs stay paused.
 
-If the record of the hold is damaged, the commands cannot read it, and the jobs stay held. Write a new record with the time of the backup. If you do not know it exactly, use an earlier time:
+If the record of the hold is damaged, the commands cannot read it, and the jobs stay held. First read the old record:
+
+```sql
+SELECT value_text FROM public.commerce_settings WHERE key = 'starter_jobs_hold';
+```
+
+Then write a new one with the time of the backup. If you do not know it exactly, use an earlier time. If the old record shows times under `paused`, put that object in place of `{}`. These are the pauses that an operator had set before the hold:
 
 ```sql
 UPDATE public.commerce_settings SET value_text = json_build_object('backupAt', '2026-12-24T01:00:00Z',
@@ -179,4 +185,4 @@ UPDATE public.commerce_settings SET value_text = json_build_object('backupAt', '
 WHERE key = 'starter_jobs_hold';
 ```
 
-To open the database for it, use the `docker compose` command above without its last line. Then start again at step 2. The release does not give back a pause that an operator had set before the hold.
+To open the database for it, use the `docker compose` command above without its last line. Then start again at step 2. If you cannot read the earlier pauses but know of one, write it into the object as `{"<job name>": "<time>"}`, for example with the time `2027-02-01T00:00:00Z`.
