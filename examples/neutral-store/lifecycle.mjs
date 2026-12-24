@@ -442,7 +442,8 @@ if (command === 'refusals') {
       const appSince = new Date().toISOString();
       composeRun(compose, ['-f', 'compose.yaml', '-f', '-', 'up', '--wait', 'application'], JSON.stringify(override),
         () => serviceFinding(compose, 'application', appSince,
-          [runtimeReadFailed, runtimeAuthFailed, ...Object.keys(storeGuidance), ...Object.values(unusedSeamCodes)]));
+          [runtimeReadFailed, runtimeAuthFailed, 'starter_trusted_proxy_invalid', 'starter_trusted_proxy_conflict',
+            ...Object.keys(storeGuidance), ...Object.values(unusedSeamCodes)]));
       progress('runtime probe');
       composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs', 'runtime-probe'], undefined,
         ({ stdout }) => [runtimeReadFailed, runtimeAuthFailed].includes(stdout?.trim()) ? stdout.trim() : undefined);
@@ -453,12 +454,13 @@ if (command === 'refusals') {
         const say = text => process.stdout.write(text + '\n');
         const log = `Read the output of the host: docker compose --project-name ${project} logs application`;
         try {
-          const { worker } = JSON.parse(composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs',
+          const { worker, unconfirmed } = JSON.parse(composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs',
             'background-status', '--configuration', configuration]).stdout);
-          if (typeof worker !== 'boolean') throw new Error('invalid background status');
+          if (typeof worker !== 'boolean' || !Number.isInteger(unconfirmed)) throw new Error('invalid background status');
           say(worker ? `A background worker runs for the configuration ${configuration}.`
             : `No background worker is connected for the configuration ${configuration}. ${log}`);
-        } catch { say(`The background worker could not be checked. ${log}`); }
+          if (unconfirmed) say(`${unconfirmed} renewal payment${unconfirmed === 1 ? ' has' : 's have'} no final result. See Exceptions in the operator panel.`);
+        } catch { say(`The background worker and the renewal payments could not be checked. ${log}`); }
         if (!config.renewal.enabled) {
           // The skeleton keeps the renewal settings inside owned/store.config.ts.
           const file = ['owned/renewal.config.ts', 'owned/store.config.ts'].find(name => existsSync(resolve(root, name)));
@@ -502,8 +504,9 @@ if (command === 'refusals') {
   try {
     const { workerConnected } = await import('./host/background-work.ts');
     const configuration = lifecycleOptions(args);
-    const worker = await freshRuntimeRead(runtimeConnectionString(), db => workerConnected(db, configuration));
-    process.stdout.write(JSON.stringify({ worker }) + '\n');
+    const { countUnconfirmedRenewals } = await import('./host/support-exceptions.ts');
+    process.stdout.write(JSON.stringify(await freshRuntimeRead(runtimeConnectionString(), async db =>
+      ({ worker: await workerConnected(db, configuration), unconfirmed: await countUnconfirmedRenewals(db) }))) + '\n');
   } catch { process.exitCode = 2; }
 } else if (command === 'serve-demo') {
   // Internal container entry: private runtime state never enters the image or Compose values.
@@ -516,7 +519,10 @@ if (command === 'refusals') {
     const { prepareDemonstrationQuoteKey } = await import('./installation/install.ts');
     const keyFile = await freshRuntimeRead(runtimeConnectionString(options.databaseUrl),
       connection => prepareDemonstrationQuoteKey(connection, resolve(root, '.context'), config));
-    process.argv = [process.execPath, resolve(moduleDir, 'host/server.ts'), ...args,
+    const proxy = env.OPENLUP_STARTER_TRUSTED_PROXY;
+    const proxyArguments = proxy
+      ? ['--trusted-proxy', (await import('./host/requester.ts')).containerTrustedProxy(proxy)] : [];
+    process.argv = [process.execPath, resolve(moduleDir, 'host/server.ts'), ...args, ...proxyArguments,
       '--quote-acceptance-key-file', keyFile, '--worker'];
     await import('./host/server.ts');
   } catch (error) {

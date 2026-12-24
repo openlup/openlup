@@ -45,7 +45,7 @@ export function composePortablePaymentRail(input: {
         const paymentScope = await input.renewalCardScope?.(request.intentRef);
         return paymentRail.execute(paymentScope ? { ...request, paymentScope, methodSelection: { family: 'card' } } : request);
       },
-      adapter: { readbackPort: {
+      adapter: { ...(adapter.accountScope ? { accountScope: adapter.accountScope } : {}), readbackPort: {
         async readPayment(request) {
           const observed = await paymentRail.adapter.readbackPort.readPayment(request);
           if (!('observedMoney' in observed)) return observed;

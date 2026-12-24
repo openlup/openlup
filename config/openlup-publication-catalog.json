@@ -2402,6 +2402,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/requester.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/return-inspection.ts",
       "class": "public-output"
     },
@@ -3519,6 +3523,10 @@
     },
     {
       "path": "examples/neutral-store/test/renewal.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/requester.test.ts",
       "class": "public-output"
     },
     {
@@ -11042,6 +11050,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/subscriptions/renewalPaymentReference.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/subscriptions/rescheduleTimeZonePolicy.ts",
       "class": "public-output"
     },
@@ -14203,6 +14215,10 @@
     },
     {
       "path": "packages/platform/test/subscriptions/renewalKeys.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/subscriptions/renewalPaymentReference.test.ts",
       "class": "public-output"
     },
     {
