@@ -226,6 +226,7 @@
     "lifecycle.mjs",
     "starter-upgrade.mjs",
     "lifecycle-refusals.mjs",
+    "lifecycle-backup.mjs",
     "browser-groups.d.mts",
     "browser-groups.mjs",
     "test/browser-groups.test.ts",

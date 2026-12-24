@@ -348,14 +348,15 @@ async function provisionCatalogueWatchdog(connection: InstallConnection, princip
 }
 
 /** Called only by lifecycle up, once per installation invocation, before the HTTP host starts. */
-export async function installDemonstration(config: StoreConfig, bootstrap: InstallationBootstrap, progress?: NodeJS.WritableStream) {
+export async function installDemonstration(config: StoreConfig, bootstrap: InstallationBootstrap, progress?: NodeJS.WritableStream,
+  rulesFor = bootstrap === bootstrapDemonstration ? readRules : undefined) {
   config = structuredClone(config);
   assertConfig(config);
   let installation;
   try { installation = await bootstrap(config, progress); }
   catch (error) { throw readStarterDiagnostic(error) ? error : installationFailure(error); }
   return withInstallationCleanup(
-    () => applyDemoSeed(config, installation, bootstrap === bootstrapDemonstration ? readRules : undefined),
+    () => applyDemoSeed(config, installation, rulesFor),
     () => installation.close());
 }
 
@@ -739,8 +740,19 @@ export async function admitInstallation(connection: InstallConnection, config: S
 }
 
 /** Local demo only. Socket access is the install capability; the application never mounts it. */
-export async function bootstrapDemonstration(config: StoreConfig, progress: NodeJS.WritableStream = process.stdout): Promise<DemonstrationInstallation> {
-  const runtimePassword = runtimeMounted() ? mountedRuntimeLine().slice(0, -1) : undefined;
+type CreateRunner = typeof import('@openlup/platform/migrations').createPlatformPostgresMigrationRunner;
+const demonstrationRunner = (createRunner: CreateRunner, database: string) => createRunner({
+  connectionString: `postgresql://starter_install@localhost/${database}?host=/var/run/postgresql`,
+}, { installation: { generation: 'qualified-v2', roleMode: 'installer-managed', migrationLogin: 'starter_install',
+  bootstrapLogin: 'postgres', runtimeLogin: 'starter_runtime', restoreLogin: 'starter_restore' } });
+
+/** Run the installer of `up` on a loaded backup before the store uses it. A refusal there leaves the running store as it is. */
+export const installRestoredStore = (config: StoreConfig, progress: NodeJS.WritableStream) => installDemonstration(config,
+  (own, output) => bootstrapDemonstration(own, output, true), progress, readRules);
+
+/** `restored` works on the loaded backup and its builds. The passwords belong to the running store, so it leaves them alone. */
+export async function bootstrapDemonstration(config: StoreConfig, progress: NodeJS.WritableStream = process.stdout, restored = false): Promise<DemonstrationInstallation> {
+  const runtimePassword = runtimeMounted() && !restored ? mountedRuntimeLine().slice(0, -1) : undefined;
   const migrations = await import('@openlup/platform/migrations');
   if (typeof migrations.createPlatformPostgresMigrationRunner !== 'function')
     throw refusal('starter_installation_binding_required', 'installation/install.ts',
@@ -750,9 +762,11 @@ export async function bootstrapDemonstration(config: StoreConfig, progress: Node
   const createRunner = migrations.createPlatformPostgresMigrationRunner;
   const { default: pg } = await import('pg');
   const socket = '/var/run/postgresql';
-  const database = 'neutral_store';
+  const database = restored ? 'neutral_store_incoming' : 'neutral_store';
   const installRole = 'starter_install';
   const runtimeRole = 'starter_runtime';
+  const starterDir = resolve(fileURLToPath(new URL('..', import.meta.url)));
+  const builds = resolve(basename(starterDir) === '_managed' ? dirname(starterDir) : starterDir, '.context/catalogue-builds');
   const bootstrap = new pg.Client({ host: socket, database: 'postgres', user: 'postgres' });
   const connection = new pg.Client({ host: socket, database, user: installRole });
   const prepare = () => withInstallationCleanup(async () => {
@@ -770,7 +784,7 @@ export async function bootstrapDemonstration(config: StoreConfig, progress: Node
         await admitInstallation(target, config);
       }, () => target.end());
     }
-    if (!existing.rows.length) {
+    if (!existing.rows.length && !restored) {
       await bootstrap.query(`CREATE ROLE starter_install LOGIN INHERIT SUPERUSER NOCREATEROLE
         NOCREATEDB NOREPLICATION NOBYPASSRLS`);
       await bootstrap.query(`CREATE ROLE starter_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE
@@ -781,11 +795,7 @@ export async function bootstrapDemonstration(config: StoreConfig, progress: Node
       // This branch is reachable only after THIS invocation successfully created the database.
       await bootstrap.query(`COMMENT ON DATABASE neutral_store IS ${pg.escapeLiteral(storeMarker(config))}`);
     }
-    const runner = createRunner({
-      connectionString: 'postgresql://starter_install@localhost/neutral_store?host=/var/run/postgresql',
-    }, { installation: { generation: 'qualified-v2', roleMode: 'installer-managed',
-      migrationLogin: installRole, bootstrapLogin: 'postgres', runtimeLogin: runtimeRole,
-      restoreLogin: 'starter_restore' } });
+    const runner = demonstrationRunner(createRunner, database);
     const applied = await runner.apply();
     const status = await runner.status();
     if (status.pending.length) throw new Error('starter_installation_incomplete');
@@ -796,15 +806,12 @@ export async function bootstrapDemonstration(config: StoreConfig, progress: Node
       () => new pg.Client({ host: socket, database, user: installRole }), progress);
     await installManualFulfillmentPort(config, () => new pg.Client({ host: socket, database, user: installRole }), progress);
     if (runtimePassword) await provisionRuntimeVerifier(bootstrap, runtimePassword);
-    const starterDir = resolve(fileURLToPath(new URL('..', import.meta.url)));
-    const appDir = basename(starterDir) === '_managed' ? dirname(starterDir) : starterDir;
-    await provisionDemonstrationPublicationPassword(bootstrap,
-      resolve(appDir, '.context/catalogue-builds/.publication-password'));
+    if (!restored) await provisionDemonstrationPublicationPassword(bootstrap, resolve(builds, '.publication-password'));
     progress.write(JSON.stringify({ migrations: status.applied.length, newlyApplied: applied.applied.length }) + '\n');
   }, () => bootstrap.end());
   try {
     await prepare();
-    return { connection, installRole, runtimeRole, close: () => connection.end() };
+    return { connection, installRole, runtimeRole, ...(restored ? { catalogueBuildDirectory: resolve(builds, '.incoming') } : {}), close: () => connection.end() };
   } catch (error) {
     return withInstallationCleanup(async () => { throw error; }, () => connection.end());
   }

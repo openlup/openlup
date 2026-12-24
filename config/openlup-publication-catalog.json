@@ -2518,6 +2518,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/lifecycle-backup.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/lifecycle-refusals.mjs",
       "class": "public-output"
     },
@@ -34111,6 +34115,10 @@
     },
     {
       "path": "tests/postgres/shippingNative.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/starterBackup.test.ts",
       "class": "public-output"
     },
     {

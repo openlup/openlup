@@ -326,6 +326,15 @@ function databaseStorage({ services, volumes }) {
   return mount?.type === 'volume' ? volumes?.[mount.source]?.name ?? mount.source : mount?.source;
 }
 
+/** The application starts from compose.yaml alone, so an override must not move the database. */
+function assertDatabaseStorage(compose, resolved) {
+  const [used, own] = [resolved, composeConfig(compose, ['-f', 'compose.yaml'])].map(databaseStorage);
+  if (used !== own) throw refusal('starter_compose_storage_unsupported', '/installation',
+    `The installer would use the database in ${used ?? 'the container'}, and the application the one in ${own ?? 'the container'}.`,
+    'A Compose override or COMPOSE_FILE gives the database another data volume. The application starts from compose.yaml only.',
+    `Delete neither. Find out where your orders are with "Keep local stores separate" in the starter guide. If they are in ${used ?? 'the container'}, name it in compose.yaml as the guide shows, and remove the entry from the override. If they are in ${own ?? 'the container'}, remove the entry from the override.`);
+}
+
 const databaseLockHeld = 'starter_runtime_database_lock_held';
 function volumeExists(name) {
   const { status, stderr, error } = spawnSync('docker', ['volume', 'inspect', name], { encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] });
@@ -446,12 +455,7 @@ if (command === 'refusals') {
     if (recorded && recorded !== project) throw starterDiagnostic('starter_runtime_project_mismatch');
     assertProjectFolder(project, recorded);
     compose.args.push('--project-name', project);
-    // The application starts from compose.yaml alone, so an override must not move the database.
-    const [used, own] = [resolved, composeConfig(compose, ['-f', 'compose.yaml'])].map(databaseStorage);
-    if (used !== own) throw refusal('starter_compose_storage_unsupported', '/installation',
-      `The installer would use the database in ${used ?? 'the container'}, and the application the one in ${own ?? 'the container'}.`,
-      'A Compose override or COMPOSE_FILE gives the database another data volume. The application starts from compose.yaml only.',
-      `Delete neither. Find out where your orders are with "Keep local stores separate" in the starter guide. If they are in ${used ?? 'the container'}, name it in compose.yaml as the guide shows, and remove the entry from the override. If they are in ${own ?? 'the container'}, remove the entry from the override.`);
+    assertDatabaseStorage(compose, resolved);
     dataVolume = volumes?.database?.name ?? project + '_database';
     if (prepared) progress(await prepared.apply(volumeExists(dataVolume) ? dataVolume : undefined) ? 'wrote the store from the brief' : 'the brief is unchanged');
     if (prepared?.unconnected) progress(`not connected by this command: ${prepared.unconnected}`);
@@ -966,6 +970,56 @@ if (command === 'refusals') {
     process.stderr.write(`${code}\nFix: ${fix}\n`);
     process.exitCode = 2;
   } finally { await unlock?.(); }
+} else if (command === 'backup' || command === 'restore') {
+  // Loaded on demand, so that every other command starts without it.
+  const commands = await import('./lifecycle-backup.mjs');
+  try {
+    await commands[command](args, { root, admitProjectState, lockProjectOperation, recordedProject, recordProject, composeOutput, assertProjectFolder, assertDatabaseStorage,
+      async selectConfiguration(id) {
+        const owner = await import('./owned/store.config.ts');
+        if (owner.configurations && !Object.hasOwn(owner.configurations, id)) throw starterDiagnostic('starter_configuration_unknown');
+        return owner.selectConfiguration(id);
+      } });
+  } catch (error) {
+    const finding = commandRefusal(error, '/' + command);
+    process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
+    process.exitCode = 2;
+  }
+} else if (['restore-prepare', 'restore-check', 'restore-hold', 'restore-put-back'].includes(command)) {
+  // Internal one-shot Compose entries of `restore`.
+  Reflect.set(globalThis, Symbol.for('openlup.neutral-store.install-entry'), true);
+  try {
+    const backupAt = ['restore-check', 'restore-hold'].includes(command) ? args.shift() : undefined;
+    const config = (await import('./owned/store.config.ts')).selectConfiguration(lifecycleOptions(args));
+    const installation = await import('./installation/install.ts');
+    const { connectInstaller, holdStoreJobs, putBackStoreJobs } = await import('./installation/held-jobs.ts');
+    const { readJobsHold } = await import('./host/job-admission.ts');
+    const on = async (database, work) => {
+      const db = await connectInstaller(database);
+      try { return await work(db); } finally { await db.end(); }
+    };
+    if (command === 'restore-prepare') await (await installation.bootstrapDemonstration(config, process.stderr)).close();
+    else if (command === 'restore-check') {
+      await installation.installRestoredStore(config, process.stderr);
+      // A store that is held already can miss more than this backup does, so the older time counts. A damaged one cannot tell.
+      const held = await on('neutral_store', readJobsHold).catch(() => undefined);
+      await on('neutral_store_incoming', db => holdStoreJobs(db, config, { reason: 'restored', backupAt: held?.backupAt < backupAt ? held.backupAt : backupAt }));
+    } else if (command === 'restore-hold') {
+      // A restored store misses payments, also when this restore never finishes, so it keeps that reason.
+      const held = await on('neutral_store', readJobsHold).catch(() => undefined);
+      const before = await on('neutral_store', db => holdStoreJobs(db, config, { reason: held?.reason === 'restored' ? 'restored' : 'replaced', backupAt }));
+      await new Promise(done => process.stdout.write(JSON.stringify(before) + '\n', done));
+    } else {
+      const { text } = await import('node:stream/consumers');
+      const before = JSON.parse(await text(process.stdin));
+      await on('neutral_store', db => putBackStoreJobs(db, before));
+    }
+  } catch (error) {
+    process.stderr.write(installationReport(installationFailure(error)));
+    if (!installationFinding(error) && error instanceof Error) process.stderr.write(error.message.slice(0, installationHintLimit) + '\n');
+    process.exitCode = 2;
+  }
+  process.exit(process.exitCode ?? 0);
 } else if (command === 'verify') {
   const binary = resolve(root, 'node_modules/.bin/openlup');
   try { await access(binary); }
@@ -1005,7 +1059,7 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else {
-  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--brief <file> | --configuration <id>] [--json] | operator <e-mail> | sign-in-code <e-mail> | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | renewal-result --configuration <id> --operation <renewal-id> --reference <provider-payment> --operator <name> --reason <text> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | jobs [release <held-since>] [--configuration <id>] | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
+  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--brief <file> | --configuration <id>] [--json] | operator <e-mail> | sign-in-code <e-mail> | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | renewal-result --configuration <id> --operation <renewal-id> --reference <provider-payment> --operator <name> --reason <text> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | jobs [release <held-since>] [--configuration <id>] | backup [--stop] | restore <file> [--from <store>] | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
   process.exitCode = 2;
 }
 

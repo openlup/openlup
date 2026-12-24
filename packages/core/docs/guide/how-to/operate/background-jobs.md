@@ -125,47 +125,50 @@ A restored database does not know what happened after its backup. A renewal that
 
    It shows when the jobs were held and which renewals the release charges at once. It also shows the orders that were open at the backup, with the payment references of the provider. If a restore put earlier databases aside, it compares with each one that is newer than the backup. The lists hold only what the databases know, so also compare the payments at the provider since the backup. In an older database with two demos, the hold and the release cover both. The due renewals and the tax postings listed are those of the store of the command. `dueRenewalsOfOtherStore` counts the due renewals of the other demo, which its own worker charges after the release. A renewal with `waitsForStock` is charged only if its stock is back. One that a worker had started just before follows when that worker's time is over.
 3. For each successful payment since the backup, find its order in the panel. If the order is there and unpaid, send the payment event again, then look at the order. Do this before you pause a subscription, because a pause cancels a declined order. If a renewal was paid and its order is not here, follow the row for that case below, also when there is no previous database to compare with.
-4. Correct each case in the lists. If a subscription is paused here with an end, resume it before you pause it without an end. If the panel refuses the resume because the card can no longer be charged, cancel the subscription. The customer can order again with another card:
+4. Correct each case in the lists. If a subscription is paused here with an end, resume it before you pause it without an end. If the panel refuses the resume because the card can no longer be charged, cancel the subscription. The customer can order again with another card. After several restores, or after you went back to a newer backup, first settle [which state is right](../../upgrade/database-migrations.md#after-a-restore):
 
    | In the previous database | In this store |
    | --- | --- |
    | Cancelled | Repeat it. |
    | Paused, with or without an end | Pause without an end. If the pause there has an end, resume the subscription after the release and move its next date to `nextDateAfterPause` at once. Do this while a resume still gives an earlier date than that, also before `resumesAt`, because the panel only moves a date later. If the resume already gives a later date, the next delivery comes on that date. |
-   | Cancelled or paused, but that is the older state, because this backup is newer | Pause without an end. After the release, resume the subscription before its next date, which then stays. After that date, a resume moves it to the next interval. |
+   | Cancelled or paused, but that is the older state | Pause without an end. After the release, resume the subscription before its next date, which then stays. After that date, a resume moves it to the next interval, and the customer misses a delivery. |
    | Active, but paused here with an end | Resume it here, then follow the next row. |
    | A later next date | Move the date to the same day or, if the case stays, to the next one. If the panel refuses because the old date is near or the new one is too far away, pause without an end. After the release, resume the subscription and move its date. |
    | A renewal with a payment, and its order is here, also when its payment is still open here | Send the payment event again. If the order stays unpaid or the case stays, record the payment with `./lifecycle renewal-result`. The starter's support exceptions guide describes it. If that refuses too, follow the next row. |
-   | A paid renewal, and its order is not here | Pause and resume the subscription, so that it is active with the same next date as there. Without a previous database, the next date must be at least one interval after the day of the payment. If it is earlier, move it. If the case stays, move the date to the next day. If it still stays, the payment was not applied there: pause without an end or cancel, as in the next row. Send the paid parcel from the old order, or refund it. |
+   | A paid renewal, and its order is not here | Pause and resume the subscription, so that it is active with the same next date as there. Without a previous database, the next date must be at least one interval after the day of the payment. If it is earlier, move it. If the case stays, move the date to the next day. If it still stays, the payment was not applied there: pause without an end or cancel, as in the next row. Send the paid parcel from the old order, or refund it, unless one of them is already done. |
    | A renewal sent to the provider without a result, and its order is not here | Pause the subscription without an end, or cancel it. After the release, look the payment up at the provider. Resume the subscription only when the provider has a final result. If it was paid, the next date must be at least one interval after the day of the payment, and the parcel follows the row above. |
-   | An erased customer | Repeat the erasure with the application that did it, because the starter brings none. |
+   | An erased customer | Cancel the customer's active and paused subscriptions first, because they block the erasure. Then repeat the erasure with the application that did it, because the starter brings none. |
+
+   An entry with `here: null` is a subscription whose number this store does not know. The same purchase can have a new number here, because the payment event that you sent again in step 3 created the subscription again. The release does not stop for it, so find the customer by e-mail and follow the table. Change only the subscription that began with that payment. If there is none here, change nothing.
 
    If the panel refuses a pause or a cancellation because a payment is open, first send the event with the result of that payment again, also when it was declined. Then repeat the step. If the panel still refuses, record the payment with `renewal-result`, also when its order is already paid, and repeat the step. That command works while the jobs are held.
 
-   If the payment was declined and the panel still refuses, this version cannot record the decline. The open payment keeps the subscription from being charged again, and this version cannot cancel it either. Do this before the release:
+   If the payment was declined and the panel still refuses, this version cannot record the decline. It cannot cancel the open payment either. In a store that connects its own retries, the first run after the release can read the decline at the provider, and the next one charges the customer again. Do this before the release:
 
    - Look the payment up at the provider again. If it was paid after all, start again with the event and `renewal-result`, until the panel accepts the pause or the cancellation.
    - Otherwise cancel the payment at the provider, and check there that it is cancelled. It can then never be paid. If the provider cannot cancel it, do not release yet.
-   - Check at the provider that no event of this payment still waits to be sent to the store. If one waits, do not release until it has arrived here or the provider has given up on it. If it has given up, run `./lifecycle down` and `./lifecycle up`, so that no earlier request for it is still running here. Then repeat the pause or the cancellation.
+   - Check at the provider that no event of this payment still waits to be sent to the store. If one waits, do not release until it has arrived here or the provider has given up on it. If it has given up, run `./lifecycle down` and `./lifecycle up`, so that no earlier request for it is still running here, and send it again. Then repeat the pause or the cancellation. If the panel accepts it now, this payment needs no other step and no rename.
+   - If the panel still refuses, remove every saved card of this customer at the provider, so that no retry can charge it. Other subscriptions of the customer then need a new card too.
    - Correct every other case. Then rename the previous database, as shown below, and release.
 
-   After the release, look at the subscription every day, and cancel or pause it as soon as the panel allows it. Do not send an event of this payment again. If the store records the decline after all, the first retry delay, 24 hours by default, counts from the decline at the provider. For an older decline, the next run therefore tries the payment again at once.
+   After the release, look at the subscription every day, and cancel or pause it as soon as the panel allows it. Do not send an event of this payment again. If the customer was erased in the previous database, repeat the erasure after the cancellation.
 
    If a next date still has to move after the release, resume the subscription only when it cannot be charged soon:
 
-   - A resume keeps a next date in the future. It moves a past one by whole intervals to the first date in the future.
+   - A resume keeps a next date in the future. It moves a past one by whole intervals to the first date in the future. The panel only moves a date later, never back. Only the customer can choose an earlier day, in the account. By default it is at least three days ahead.
    - Resume only when the date after the resume is at least four days away. Otherwise wait until that date has passed. If you made the edit window longer than three days, add a day to your edit window.
    - Move the date at once after the resume, then compare its day and time again. If it is still earlier, move it to the next day, because a move within one day of the store's time zone changes nothing.
    - If the panel refuses the move, pause without an end again and repeat these steps later. An earlier date charges the customer too early.
 
-5. Read `./lifecycle jobs` again, then use the command that it shows:
+5. Read `./lifecycle jobs` again. Keep its output until every step after the release is done, because the lists are gone then, and you still need `nextDateAfterPause`. Then use the command that it shows:
 
    ```sh
    ./lifecycle jobs release <held-since>
    ```
 
-The release refuses with `starter_jobs_release_differences` while a previous database shows that a customer would be charged wrongly, or was erased there and is still in this store. Only the repeated erasure removes that last case. With several previous databases, the latest date counts. There is no option to release in spite of a case. Where nothing else removes the case of a subscription, pause it without an end, or cancel it. Without a previous database there is nothing to compare, and the release says so. If the shop ran after the backup, its cancellations, pauses and later dates since then are unknown. Pause every subscription without an end before the release, unless another source confirms its state.
+The release refuses with `starter_jobs_release_differences` while a previous database shows that a customer would be charged wrongly, or was erased there and is still in this store. Only the repeated erasure removes that last case. If you restored to undo a wrong erasure, do not repeat it: correct every other case, then rename the previous database as shown below. With several previous databases, the latest date counts. There is no option to release in spite of a case. Where nothing else removes the case of a subscription, pause it without an end, or cancel it. Without a previous database there is nothing to compare, and the release says so. If the shop ran after the backup, its cancellations, pauses and later dates since then are unknown. Pause every subscription without an end before the release, unless another source confirms its state.
 
-A previous database that cannot be read stops the release too. Run `./lifecycle up` once and try again. If it still cannot be read, compare the payments at the provider yourself. The cancellations, pauses and later dates in that database are unknown too. Pause every subscription without an end, unless another source confirms its state, such as the mails with the customer. Then rename the database, so that the release no longer compares with it. This keeps its data. After the release, resume each paused subscription when the customer confirms it:
+A previous database that cannot be read stops the release too. Run `./lifecycle up` once and try again. If it still cannot be read, compare the payments at the provider yourself. The cancellations, pauses, later dates and erasures in that database are unknown too. Pause every subscription without an end, unless another source confirms its state, such as the mails with the customer. Then rename the database, so that the release no longer compares with it. This keeps its data. After the release, resume each paused subscription when the customer confirms it:
 
 ```sh
 PROJECT=$( (cd .context && cat compose-project) 2>/dev/null) && [ -n "$PROJECT" ] ||
@@ -184,7 +187,7 @@ If the record of the hold is damaged, the commands cannot read it, and the jobs 
 SELECT value_text FROM public.commerce_settings WHERE key = 'starter_jobs_hold';
 ```
 
-Then write a new one with the time of the backup. If you do not know it exactly, use an earlier time. If the old record shows times under `paused`, put that object in place of `{}`. These are the pauses that an operator had set before the hold:
+Then write a new one with the time under `backupAt` in the old record, also if you have restored a newer backup since. If you cannot read it, use the time of the oldest backup that this store comes from, or an earlier time. With a later time, the release can leave out a previous database. If the old record shows times under `paused`, put that object in place of `{}`. These are the pauses that an operator had set before the hold:
 
 ```sql
 UPDATE public.commerce_settings SET value_text = json_build_object('backupAt', '2026-12-24T01:00:00Z',

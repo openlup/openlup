@@ -256,6 +256,20 @@ describe('the hold and its release', () => {
     await owner.query("UPDATE public.commerce_settings SET value_text=$1 WHERE key='starter_jobs_hold'", [good]);
     expect(await release()).toMatchObject({ released: true }); expect(await controls()).toMatchObject({ [names.renewal]: 'infinity' });
   });
+  it('the statement of the guide for an external database holds the store', async () => {
+    await owner.query(`INSERT INTO public.platform_job_controls (job_name,active_driver,enabled,paused_until) VALUES ('adopter-job','worker',true,'2030-01-01T00:00:00Z'),
+      ('platform-watchdog','scheduler',true,NULL) ON CONFLICT (job_name) DO UPDATE SET (enabled,paused_until)=(EXCLUDED.enabled,EXCLUDED.paused_until)`);
+    const before = await controls();
+    const page = await readFile(new URL('../../packages/core/docs/guide/upgrade/database-migrations.md', import.meta.url), 'utf8');
+    const [holds, releases] = [...page.split('### Hold the jobs of your own database')[1]!.matchAll(/```sql\n(.+?)```/gsu)].map(match => match[1]!);
+    await owner.query(holds!);
+    expect(await recurring()).toMatchObject({ admitted: false, code });
+    expect(await readHeldJobs(client, config, connect)).toMatchObject({ held: true, backupAt: '2027-01-10T09:15:00Z', reason: 'restored' });
+    expect(await controls()).toMatchObject({ 'adopter-job': forever, 'platform-watchdog': null });
+    await owner.query(releases!);
+    expect(await recurring()).toEqual({ admitted: true });
+    expect(await controls()).toEqual(before);
+  });
   it('a failed step of the release leaves the store held', async () => {
     await hold('replaced');
     const before = [await controls(), await record()];
@@ -495,6 +509,11 @@ describe('the release compares with the databases that a restore put aside', () 
     expect(shown.release).toMatchObject({ renewalsChargedAtOnce: 2, renewalsWithoutSentNotice: 2, totalMinor: { [config.market.currency]: 2 * chargesOf('paid')[0]!.amountMinor } });
     expect(Array.isArray(shown.previousDatabases) && shown.previousDatabases.map(row => row.database)).toEqual([first, second]);
     expect(JSON.stringify(shown)).not.toContain(ids.same);
+    // The time of the last event there tells a change after a restore from one that the older backup already had.
+    const copied = await connect(first); let cancelledAt: string;
+    try { cancelledAt = (await copied.query("SELECT occurred_at FROM public.subscription_events WHERE subscription_id=$1 AND event_type LIKE '%.cancel'", [ids.cancelled])).rows[0].occurred_at; } finally { await copied.end(); }
+    const listed = (shown.previousDatabases as { subscriptions: { subscription: string; there: { lastEvent: string; lastEventAt: string } }[] }[])[0]!.subscriptions.find(row => row.subscription === ids.cancelled)!.there;
+    expect([listed.lastEvent, new Date(listed.lastEventAt)]).toEqual(['subscription.customer_self_service.cancel', new Date(cancelledAt)]);
 
     const left = async (gone: Label[]) => { for (const key of gone) all.splice(all.findIndex(row => row.startsWith(`${key}:`)), 1); expect(await cases(), gone.join()).toEqual({ [first]: all, [second]: all }); };
     await command('cancelled', 'cancel', { reason: 'customer_request' }); await command('resumesHere', 'cancel', { reason: 'customer_request' }); await left(['cancelled', 'resumesHere']);

@@ -158,7 +158,9 @@ Restore a missing rules bundle before rerunning the
 [pack installation recipe](../extend/catalogue-extension.md#install-a-pack-in-the-starter).
 For a disposable demonstration with damaged storage, see
 [Reset an interrupted first install](#reset-an-interrupted-first-install).
-`./lifecycle down` stops the project while preserving its data. Use the demo’s
+`./lifecycle down` stops the project while preserving its data.
+[`./lifecycle backup` and `./lifecycle restore`](../../upgrade/database-migrations.md#back-up-and-restore-the-starter)
+keep a copy of the data and bring it back. Use the demo’s
 Compose file for local operation only.
 Use fictional contacts and `.test` addresses. A healthy configuration response
 does not establish a completed purchase; read the [starter limits](../../reference/limits.md).
@@ -184,8 +186,8 @@ to a store that has data: it would start with an empty database.
 
 One project holds the containers and the data of one store directory. If the
 containers of the project were started from another directory that still holds a
-store, `up`, `down`, `operator`, `sign-in-code` and `jobs` refuse with
-`starter_runtime_project_other_store` and name that directory. This also happens
+store, `up`, `down`, `operator`, `sign-in-code`, `jobs`, `backup` and `restore`
+refuse with `starter_runtime_project_other_store` and name that directory. This also happens
 when the shell still exports the name of another store. An exported name wins over
 the file. Unset it before you work in another store.
 
