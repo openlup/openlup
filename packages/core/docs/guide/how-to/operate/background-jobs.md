@@ -141,7 +141,13 @@ A restored database does not know what happened after its backup. A renewal that
 
    If the panel refuses a pause or a cancellation because a payment is open, first send the event with the result of that payment again, also when it was declined. Then repeat the step.
 
-   If the payment was declined and the panel still refuses, this version cannot record the decline. The open payment keeps the subscription from being charged again, and this version cannot cancel it either. Correct every other case first. Then rename the previous database, as shown below, and release. The payment stops being open only when the store records a result after all, for example from a late event. Look at the subscription every day, and cancel or pause it as soon as the panel allows it. Otherwise a recorded decline is tried again after the first retry delay, 24 hours by default, and a recorded payment leads to the next renewal.
+   If the payment was declined and the panel still refuses, this version cannot record the decline. The open payment keeps the subscription from being charged again, and this version cannot cancel it either. Do this before the release:
+
+   - Look the payment up at the provider again. If it was paid after all, send its event again, then pause or cancel the subscription here.
+   - Otherwise cancel the payment at the provider, and check there that it is cancelled. It can then never be paid. If the provider cannot cancel it, do not release yet.
+   - Correct every other case. Then rename the previous database, as shown below, and release.
+
+   After the release, look at the subscription every day, and cancel or pause it as soon as the panel allows it. If the store records the decline after all, it tries the payment again after the first retry delay, 24 hours by default.
 
    If a next date still has to move after the release, resume the subscription only when it cannot be charged soon:
 
