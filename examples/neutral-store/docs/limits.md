@@ -113,5 +113,8 @@ A store whose market country is `US` accepts a postal code of five digits, or of
 nine with an optional hyphen. Other codes answer `starter_input_invalid` with the
 issue path `postalCode`. Checkout does not compare the code with the state.
 
-When an `offer.validate` call exceeds its limit, `fix` says in how many minutes
-the next one is accepted.
+One requester can send `offer.validate` 40 times `purchase.attemptLimits.maxPerRequester`,
+and at least 1,200 times, in one window. In a store that adds tax at checkout, calls
+with a complete address can reach the tax service. They have their own count: four
+times `maxPerRequester`, and at least 60. When a call exceeds its limit, `fix` says
+in how many minutes the next one is accepted.

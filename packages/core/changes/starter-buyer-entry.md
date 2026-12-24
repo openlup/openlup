@@ -18,9 +18,12 @@ shortage left a cancelled order behind, and a wrong postal code an unpaid order.
   optional hyphen. The quote and a new order refuse other codes with
   `starter_input_invalid`.
 - The built-in checkout asks for a price with the buyer's details when the form is
-  complete, not after each field. After that, each changed field asks again. The
-  limit on price requests stays. A refused request now says in how many minutes to
-  try again.
+  complete, not after each field. After that, each changed field asks again. A
+  refused price request now says in how many minutes to try again.
+- In a store that adds tax at checkout, price requests without a complete address
+  no longer count against the small limit that protects the tax service. They
+  have the larger limit of other stores. Before, a buyer who opened a few long
+  product lists got no price in the cart or at checkout for up to three minutes.
 - The built-in product page asks for the price at the smallest quantity that the
   store sells. Before, a store with a minimum product amount could show no price.
 - In a store that adds tax at checkout, the main button and the offers in the
@@ -34,7 +37,8 @@ and checkout also show the notice before that. A store with its own client in
 `templates/owned-client/unit/src` shows it:
 
 - In `cart.tsx`, `onAnswer` of `createStarterQuoteSession` gives the products
-  that are short, and `shortageText` the sentence next to the quantity.
+  that are short, and `shortageText` from `@starter/shared/cart-draft` the sentence
+  next to the quantity.
 - In `checkout.tsx`, the summary shows `quote.stock`, and an unavailable total
   shows `review.explanation`.
 

@@ -15,7 +15,7 @@ import { createPostgresCheckoutRateLimit, createCheckoutAttemptBindings, admitCh
 import { installedAcquisitionPredecessors, hasOriginalCardReview, paidOrderState, createInitialPurchaseActivation, createAcquisitionRenewalBinding, type AcquisitionPredecessors, type AcquisitionRenewalBinding } from './acquisition-predecessors.ts';
 import { databaseTime } from './bundle-cards.ts';
 import { createNativeQuoteService, governedCheckoutRefusal, isInclusiveQuoteSnapshot, quoteDiagnostic, type QuoteDiagnosticSink, quoteFailure } from './quote-composition.ts';
-import { declaredMixedChannel, offlineCardProvider, referenceCardProvider, matchesMixedPaymentScope, mixedPaymentScope, validateSubdivisionCode, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
+import { declaredMixedChannel, offlineCardProvider, referenceCardProvider, matchesMixedPaymentScope, mixedPaymentScope, namesTaxAddress, validateSubdivisionCode, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import { createPostgresDestinationPort } from '@openlup/platform/commerce/server/destinations';
@@ -305,12 +305,15 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     postalCode: String(payload.postalCode), country, contactPhone: String(payload.phone),
   });
   const actions: ApplicationBindings['actions'] = {};
-  const offerValidateBuckets = new Map<string, { count: number; resetAt: number }>();
+  // Separate counts: product lists must not use up the calls that may reach the paid tax service, nor push them out.
+  type PriceBuckets = Map<string, { count: number; resetAt: number }>;
+  const estimateBuckets: PriceBuckets = new Map(), taxedBuckets: PriceBuckets = new Map();
   /** Admits a price call with null, or answers the milliseconds until the next one is admitted. */
-  const admitOfferValidate = (context: ActionContext): number | null => {
+  const admitOfferValidate = (payload: Record<string, unknown>, context: ActionContext): number | null => {
     const now = Date.now(), windowMs = context.config.purchase.attemptLimits.windowMs;
     const isTaxExclusive = context.config.purchase.taxBasis === 'tax_exclusive' || Boolean(context.config.purchase.taxExclusive);
-    const maxRequests = isTaxExclusive
+    const taxed = isTaxExclusive && namesTaxAddress(payload), offerValidateBuckets = taxed ? taxedBuckets : estimateBuckets;
+    const maxRequests = taxed
       ? Math.max(context.config.purchase.attemptLimits.maxPerRequester * 4, 60)
       : Math.max(context.config.purchase.attemptLimits.maxPerRequester * 40, 1200);
     const maxEntries = Math.max(context.config.purchase.attemptLimits.maxEntries, 256);
@@ -337,7 +340,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     } catch { /* Diagnostics cannot change a buyer response or interrupt compensation. */ }
   };
   actions['offer.validate'] = async (payload, context) => {
-    const waitMs = admitOfferValidate(context);
+    const waitMs = admitOfferValidate(payload, context);
     if (waitMs !== null) {
       const minutes = Math.ceil(waitMs / 60_000), locale = messageLocale(payload, context);
       return { ...refused('starter_attempt_limited'), fix: `Try again in ${minutes} min.`,

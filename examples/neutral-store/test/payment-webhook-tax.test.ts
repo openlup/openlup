@@ -1158,11 +1158,19 @@ test('createUsTaxLifecycleBridge evicts least-recently-used entries at maxCacheE
   exclusive.purchase.attemptLimits = { ...exclusive.purchase.attemptLimits, maxPerRequester: 1, maxEntries: 256 };
   const actions = composePurchaseCapabilities({} as never, {} as never, undefined, {} as never);
   const ctx = { config: exclusive, actor: { customerRef: null, operatorRef: null, requesterKey: 'a'.repeat(64) }, commandKey: 'k', setCookie() {}, async accept() {} };
-  for (let i = 0; i < 60; i++) {
-    const res = await actions['offer.validate']!({ cart: null }, ctx);
-    assert.notEqual(res.ok ? undefined : res.code, 'starter_attempt_limited');
-  }
-  const limited = await actions['offer.validate']!({ cart: null }, ctx);
+  // Calls that can reach the tax service have the small limit. Estimates have the large one, and neither uses up the other.
+  const addressed = { cart: null, subdivisionCode: 'NY', line1: '1 Example Lane', city: 'Example City', postalCode: '10001' };
+  const admitted = async (payload: Record<string, unknown>, count: number) => {
+    for (let i = 0; i < count; i++) {
+      const res = await actions['offer.validate']!(payload, ctx);
+      assert.notEqual(res.ok ? undefined : res.code, 'starter_attempt_limited');
+    }
+  };
+  await admitted({ cart: null }, 1199);
+  await admitted(addressed, 60);
+  const limited = await actions['offer.validate']!(addressed, ctx);
+  await admitted({ cart: null }, 1);
+  assert.deepEqual(await actions['offer.validate']!({ cart: null }, ctx), limited);
   const minutes = Math.ceil(exclusive.purchase.attemptLimits.windowMs / 60_000);
   const refusal = { ok: false, code: 'starter_attempt_limited', fix: `Try again in ${minutes} min.`,
     message: isPolish(exclusive.market.defaultLocale) ? `Zbyt wiele zapytań o cenę. Spróbuj ponownie za ${minutes} min.`

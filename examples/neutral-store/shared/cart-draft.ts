@@ -106,7 +106,7 @@ function newLineKey(): string {
   return key;
 }
 
-export { purchaseLabel } from './offer.ts';
+export { purchaseLabel, shortageText } from './offer.ts';
 
 /** Only the cart editor opts a fresh selection into line modes. The order and its replay keep their wire version. */
 export function editableCart(config: StoreConfig, cart: CheckoutSelection): CheckoutSelection {

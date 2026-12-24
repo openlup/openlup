@@ -3,11 +3,11 @@ import {
   formatAmount, storefrontAnchor,
   type QuoteSessionSnapshot, type QuoteView,
 } from '@openlup/platform/storefront';
-import { createBrowserCart, editableCart, cartModes, staleSelection, lineActions, lineCadence, selectionLineLabel, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan } from '@starter/shared/cart-draft';
+import { createBrowserCart, editableCart, cartModes, staleSelection, lineActions, lineCadence, selectionLineLabel, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan, shortageText } from '@starter/shared/cart-draft';
 import { quoteStateAnchors } from '@starter/shared/checkout-browser';
 import type { StoreConfig } from '@starter/shared/config';
 import type { Locale } from '@starter/shared/locales';
-import { shortageText, validateCheckoutCart, type CheckoutSelection, type OfferIssue } from '@starter/shared/offer';
+import { validateCheckoutCart, type CheckoutSelection, type OfferIssue } from '@starter/shared/offer';
 import { isPolish, routes } from '@starter/shared/routes';
 import {
   createStarterQuoteSession, type CartAnswer, decideSelectionEntry, defaultSellableCart, deriveQuotePresentation,

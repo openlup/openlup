@@ -214,9 +214,10 @@ const answers = String.raw`
   config.purchase.attemptLimits.maxPerRequester = 1;
   config = await mount(config);
   config.purchase.taxExclusive = {};
+  const complete = buyer(config, 'PEBBLE-DARK-250', 1, { postalCode: '10001' });
   let answer; seen.limit = { admitted: 0 };
-  while ((answer = await review(unfinished)).ok) seen.limit.admitted++;
-  seen.limit.answer = answer;
+  while ((answer = await review(complete)).ok) seen.limit.admitted++;
+  seen.limit.answer = answer; seen.limit.estimate = short(await review(unfinished));
 `;
 
 const browse = String.raw`
@@ -321,8 +322,8 @@ it.each(['10001', '10001-1234', '100011234', '10001 1234', 'elsewhere'])('a usab
   expect(seen.postal[code]).toMatchObject({ quote: { ok: true }, create: { ok: true }, orders: [{ status: 'pending_payment' }] });
 });
 it('an estimate without an address still answers', () => { expect(seen.postal.estimate).toMatchObject({ ok: true }); });
-it('the price limit keeps its size and says when to try again', () => {
-  expect(seen.limit).toMatchObject({ admitted: 60, answer: { ok: false, code: 'starter_attempt_limited', fix: expect.stringMatching(/\d+ min/u) } });
+it('the price limit of quotes with an address keeps its size and says when to try again, and an estimate still answers', () => {
+  expect(seen.limit).toMatchObject({ admitted: 60, estimate: { ok: true }, answer: { ok: false, code: 'starter_attempt_limited', fix: expect.stringMatching(/\d+ min/u) } });
 });
 it('both browser visits ran', () => { expect([seen.page.error, seen.builtIn.error]).toEqual([undefined, undefined]); });
 it('the cart and the checkout say how many are left, and the order stays possible to send', () => {
