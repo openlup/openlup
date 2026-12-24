@@ -3402,6 +3402,38 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     expect(await other.event('evt_before')).toEqual(unlinked(other.charge.remote));
   }, 240_000);
 
+  it('a later run closes a renewal whose payment was still processing when the operator recorded it', async () => {
+    tax('');
+    const { countUnconfirmedRenewals } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/support-exceptions.ts')).href);
+    const run = (command: string, ...more: string[]) => {
+      const done = spawnSync(process.execPath, ['lifecycle.mjs', command, '--configuration', 'us-owned', '--database-url', runtimeUrl, ...more],
+        { cwd: app, encoding: 'utf8', env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' } });
+      expect(done.stdout, done.stderr).not.toBe('');
+      return JSON.parse(done.stdout.trim().split('\n').at(-1)!) as object;
+    };
+    try {
+      const waiting = await lostRenewal();
+      await waiting.leaseEnds();
+      const count = await countUnconfirmedRenewals(runtime!);
+      const args = ['--operation', waiting.operation, '--reference', waiting.charge.remote, '--operator', 'Example Operator', '--reason', 'Case 42'];
+      paidReadback('paid:');
+      expect(run('renewal-result', ...args)).toMatchObject({ kind: 'refused', code: 'provider_payment_unproven' });
+      paidReadback('pending:' + waiting.intent);
+      expect(run('renewal-result', ...args)).toMatchObject({ result: 'pending', code: 'provider_processing' });
+      expect((await waiting.read()).cases).toEqual(['net_review', 'renewal_unconfirmed']);
+      // Neither an event nor a second command: the ordinary run reads the payment again.
+      paidReadback('paid:' + waiting.intent);
+      const from = new Date();
+      expect(run('renewal')).toMatchObject({ renewals: [{ operationId: waiting.operation, status: 'succeeded' }], retries: [] });
+      const read = await waiting.read();
+      expect(read).toEqual({ ...closed(waiting.charge.remote), runs: read.runs });
+      expect(await countUnconfirmedRenewals(runtime!)).toBe(count - 1);
+      const times = (await installer!.query('SELECT occurred_at,outcome,state FROM public.payment_truth_events WHERE settlement_intent_id=$1', [waiting.intent])).rows;
+      expect(times).toHaveLength(1); expect(times[0].occurred_at.getTime()).toBeGreaterThanOrEqual(from.getTime()); expect(times[0].occurred_at.getTime()).toBeLessThanOrEqual(Date.now());
+      await run('renewal'); expect(await waiting.read()).toEqual(read);
+    } finally { paidReadback(false); }
+  }, 240_000);
+
   it('records a payment that the operator found at the provider, and changes nothing for one that the store cannot settle', async () => {
     tax('');
     const command = (renewal: Lost, reference = renewal.charge.remote) => {
