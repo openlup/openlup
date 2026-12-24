@@ -912,6 +912,7 @@ describe('real Git coverage histories', () => {
     await f.cli('prepare', f.request);
     const first = await f.state();
     await f.report({ ordinary: true, delta: first.candidate.coverage.delta, verdict: 'FAIL', findings: [{ id: 'C-2', summary: 'still broken', material: true }] });
+    await f.report({ ordinary: true, delta: first.candidate.coverage.delta, verdict: 'FAIL' });
     await f.cli('regroup', '--summary', 'Fix the protected guard at its owner');
 
     await f.write('scripts/agent-review-extra.mjs', 'export const guard = 2;\n');
@@ -955,6 +956,7 @@ describe('real Git coverage histories', () => {
     await f.write(protectedPath, 'first repair\n'); f.commit(); await f.cli('prepare', f.request);
     const first = await f.state();
     await f.report({ ordinary: true, delta: first.candidate.coverage.delta, verdict: 'FAIL', findings: [{ id: 'F2', summary: 'repair still broken', material: true }] });
+    await f.report({ ordinary: true, delta: first.candidate.coverage.delta, verdict: 'FAIL' });
     await f.cli('regroup', '--summary', 'Address both findings in the cumulative repair');
     const failed = await f.state();
     await f.write('app.ts', 'second repair\n'); f.commit(); await f.cli('prepare', f.request);
