@@ -21,6 +21,6 @@ The starter still supplies no card replacement. If your store connected its own 
 
 A customer whose card was refused for good now reads in the messages, on the payment page and in the account what works in every store: cancel the subscription and place a new order with another card.
 
-An operator can now send another payment link after the customer confirmed the first one and the payment was declined again. An operator can now also send a new payment link to a buyer who never signed in. This needs the new migration of `@openlup/platform`.
+An operator can now send another payment link after the customer confirmed the first one and the payment was declined again. While a confirmation waits for the next run, the panel says so and offers no new link. An operator can now also send a new payment link to a buyer who never signed in. This needs the new migration of `@openlup/platform`.
 
 Not covered yet: paying the open renewal with another card in a store without card replacement, renewals that were declined before this upgrade, and payment adapters that cannot cancel a payment. See the limits page of the guide. If you changed `runScheduledRenewal` or the recovery handler in your store, compare your copy with the new files.

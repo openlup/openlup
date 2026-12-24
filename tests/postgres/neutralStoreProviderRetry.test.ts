@@ -19,6 +19,7 @@ import { createPrivateCapture } from '../../examples/neutral-store/host/private-
 import { createCardPaymentIntentClient, openTestProvider } from '../../examples/neutral-store/host/provider-transport.ts';
 import { readQuoteAcceptanceKeyring } from '../../examples/neutral-store/host/quote-secret.ts';
 import { runScheduledCare, runScheduledRenewal } from '../../examples/neutral-store/host/scheduled-renewal.ts';
+import { readRecoveryCase } from '../../examples/neutral-store/host/renewal-review.ts';
 import { createApplication } from '../../examples/neutral-store/host/server.ts';
 import { countUnconfirmedRenewals, readExceptions } from '../../examples/neutral-store/host/support-exceptions.ts';
 import { referenceCardProvider } from '../../examples/neutral-store/host/us-exclusive-tax.ts';
@@ -748,8 +749,6 @@ it('lets an operator send a payment link to a buyer who never signed in, for the
   const link = await operatorLink(subject);
   expect(link.answer).toMatchObject({ ok: true });
   expect(await link.page!.open('authorize')).toMatchObject({ ok: true, value: { state: 'authorized_retry', renewal: { phase: 'scheduled' } } });
-  // A new link would end the confirmation that the customer just gave.
-  expect((await operatorLink(subject)).answer).toMatchObject({ ok: false });
   await renewal(adapter, new Date(Date.now() + 1000));
   expect([subject.mine().length, other.mine().length]).toEqual([2, 1]);
   await paid(subject, 25);
@@ -982,10 +981,46 @@ it('lets an operator send another link after the first one was used and the paym
   expect(all.map(row => row.status)).toEqual(['canceled', 'canceled', 'succeeded']);
 }), 240_000);
 
+it('sends no new link while the next run will charge the confirmation, and one again after it was used or ended', () => withStore(async (provider, store, adapter) => {
+  const confirmed = async (origin: 'message' | 'operator') => {
+    const subject = await subscribed(store, provider, adapter);
+    provider.state.renewal = 'declined';
+    await decline(subject, provider, 0);
+    const sent = origin === 'operator' ? await operatorLink(subject) : undefined;
+    const link = sent?.page ?? await customer(subject, subject.at(0));
+    expect(await link.open('authorize')).toMatchObject({ ok: true, value: { state: 'authorized_retry', renewal: { phase: 'scheduled' } } });
+    // The operator repeats a command whose reply was lost, also after the customer confirmed.
+    if (sent) expect(await sent.replay!()).toMatchObject({ ok: true, replayed: true });
+    return subject;
+  };
+  const linkOf = async (subject: Subject) => {
+    const operator = randomUUID();
+    await owner.query('INSERT INTO public.platform_communication_operators(principal_id,active) VALUES($1,true)', [operator]);
+    return (await readRecoveryCase(runtime, operator, (await subject.facts()).operation, false, 72))?.link;
+  };
+  const soon = () => new Date(Date.now() + 1000);
+  for (const origin of ['message', 'operator'] as const) {
+    const subject = await confirmed(origin);
+    expect(await linkOf(subject)).toBe('confirmed');
+    expect((await operatorLink(subject)).answer).toMatchObject({ ok: false });
+    // The run uses the confirmation, and the card is declined again.
+    await renewal(adapter, soon());
+    expect(subject.mine()).toHaveLength(2);
+    expect(await subject.facts()).toMatchObject({ state: 'waiting', retry_attempt: 2 });
+    expect((await operatorLink(subject)).answer).toMatchObject({ ok: true });
+  }
+  // The run cannot use the confirmation of a replaced card, so the operator can send a link at once.
+  const replaced = await confirmed('message');
+  expect(await (await replaceCard(replaced, adapter)).answer).toEqual({ status: 'replaced' });
+  expect(await linkOf(replaced)).toBe('eligible');
+  expect((await operatorLink(replaced)).answer).toMatchObject({ ok: true });
+  expect(await ofSubject(replaced, await renewal(adapter, soon()))).toEqual([expect.objectContaining({ reason: 'customer_confirmation_ended' })]);
+  expect(await linkOf(replaced)).toBe('existing');
+}), 240_000);
+
 it('still sends a stored message about a refused card when the customer replaced the card before the send', () => withStore(async (provider, store, adapter) => {
   const subject = await subscribed(store, provider, adapter);
-  provider.state.decline = { type: 'card_error', code: 'expired_card' };
-  await decline(subject, provider, 0);
+  await declineLater(subject, provider, 0, { type: 'card_error', code: 'card_declined', decline_code: 'lost_card' });
   const target = join(directory, `care-${randomUUID()}`), link = await customer(subject, subject.at(0), target);
   expect(link.body).toMatch(advice);
   expect(await (await replaceCard(subject, adapter)).answer).toEqual({ status: 'replaced' });

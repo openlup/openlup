@@ -173,6 +173,7 @@ export function DunningView({
               pl ? 'Zleć wysłanie linku' : 'Queue recovery link'))
             : h('p', null, item.support.link === 'existing'
               ? (pl ? 'Link już istnieje. Sprawdź doręczenie.' : 'A link already exists. Verify delivery.')
+              : item.support.link === 'confirmed' ? (pl ? 'Klient już potwierdził płatność. Pobierze ją najbliższe uruchomienie odnowień.' : 'The customer has already confirmed. The next run charges.')
               : (pl ? 'Nie można wystawić linku. Sprawdź sprawę i płatność.' : 'Link unavailable. Review the case and payment.'))),
         !supportFor && canRetry && item.retryEligible && !item.netFixed && item.issue !== 'unresolved' ? h('button', {
           type: 'button',

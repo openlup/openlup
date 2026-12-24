@@ -55,7 +55,7 @@ export function composeOperatorRecovery(pool: Pool, privateCapture?: PrivateCapt
           const current = await readRecoveryCase(db, actor, expected.operationId, sandboxOnly, retryMaxAgeHours(context.config.renewal));
           if (!current || current.client_id !== customerId || current.case_id !== caseId
             || !sameUuid(current.subscription_id, expected.subscriptionId) || !sameUuid(current.order_id, expected.orderId)
-            || current.retry_attempt !== expected.expectedAttempt || current.link !== (prior ? 'existing' : 'eligible')) return refused();
+            || current.retry_attempt !== expected.expectedAttempt || !(prior ? ['existing', 'confirmed'] : ['eligible']).includes(current.link)) return refused();
         }
         const findNotice = async () => (await db.query(`SELECT notice.id,notice.recovery_url_path,notice.attempt_count,notice.status
           FROM public.subscription_dunning_notifications notice

@@ -372,7 +372,7 @@ export const dunningListResult = z.strictObject({
     attemptCount: minor.nullable(),
     automaticRetryLimit: count.optional(),
     retryEligible: z.boolean(),
-    support: z.strictObject({ caseRef: uuid, customerRef: uuid, link: z.enum(['eligible', 'existing', 'review']) }).optional(),
+    support: z.strictObject({ caseRef: uuid, customerRef: uuid, link: z.enum(['eligible', 'existing', 'confirmed', 'review']) }).optional(),
     originalPayment: z.strictObject({ orderId: uuid, amountMinor: minor, currency: bounded(3) }).optional(),
     updatedAt: date,
   })),

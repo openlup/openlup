@@ -17,8 +17,8 @@ export function renewalReview(sandboxOnly = false, maxAgeHours?: number) {
   // The host charges no provider retry after this age. The customer's confirmation sets a new date.
   const overdue = maxAgeHours === undefined ? 'false' : `coalesce(r.state='waiting' AND op.cycle_snapshot->>'settlementChannelKey'<>'sandbox'
     AND r.next_retry_at<now()-make_interval(hours=>${Number(maxAgeHours)}),false)`;
-  // The saved card is still usable and only the customer's confirmation ended. A new link asks for a new one.
-  const confirmationEnded = `coalesce((public.payment_method_recovery_authority_read(r.method_recovery_authority_id)->>'retry_attempt')::integer=r.retry_attempt
+  // The customer confirmed this attempt, and the saved card is usable. The route says whether the confirmation still works, as in the run.
+  const confirmed = `coalesce((public.payment_method_recovery_authority_read(r.method_recovery_authority_id)->>'retry_attempt')::integer=r.retry_attempt
     AND public.subscription_method_chargeable_unattended(s.id,now()),false)`;
   // A stale operation must never turn a frozen net-price obligation into an automatic retry.
   const manual = `coalesce(op.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed',false)
@@ -34,7 +34,7 @@ export function renewalReview(sandboxOnly = false, maxAgeHours?: number) {
               WHEN decision->>'methodUnavailable' = 'true' OR (${unavailable}) THEN 'payment_method_unavailable'
               WHEN decision->>'route' IN ('retry','authorized') AND ${overdue} THEN 'retry_overdue'
               ELSE COALESCE(decision->>'failureClass', r.failure_class, op.terminal_reason) END AS failure_code,
-         NOT (${unavailable}) AND ${confirmationEnded} AS confirmation_ended,
+         NOT (${unavailable}) AND ${confirmed} AS confirmed,
          public.payment_method_recovery_authority_read(r.method_recovery_authority_id)->>'token_id' AS confirmed_token,
          CASE WHEN public.subscription_method_uses_recorded_refs(s.id) THEN ${refusedCard('s.id', 'i.id', 'decision')} END AS card_refused,
          (${manual}) AS net_fixed,
@@ -85,21 +85,22 @@ export async function readRecoveryCase(db: Pool | PoolClient, actor: string, ope
   await db.query('SELECT public.communications_require_active_operator($1)', [actor]);
   const { rows } = await db.query(`${renewalReview(sandboxOnly, maxAgeHours)}
     SELECT r.*, false AS retry_eligible, 1 AS total_count,
-      CASE WHEN (d.status='open' AND s.status='active' AND c.lifecycle_stage IN ('customer','lead')
+      CASE WHEN r.confirmed AND r.state='retry_scheduled' THEN 'confirmed'
+           WHEN (d.status='open' AND s.status='active' AND c.lifecycle_stage IN ('customer','lead')
             AND d.retry_attempt=r.retry_attempt AND o.status='pending_payment' AND i.status='failed'
             AND NOT r.net_fixed AND r.retry_route IN ('retry','customer')
-            AND (r.failure_code IS DISTINCT FROM 'payment_method_unavailable' OR r.confirmation_ended)
+            AND (r.failure_code IS DISTINCT FROM 'payment_method_unavailable' OR r.confirmed)
             AND NOT EXISTS (SELECT FROM public.subscription_retry_recovery_authorizations a
               WHERE a.obligation_id=r.obligation_id AND a.retry_attempt=r.retry_attempt)
             AND EXISTS (SELECT FROM public.subscription_dunning_notifications n WHERE n.case_id=d.id
               AND n.notification_kind='payment_failed' AND n.recipient_kind='customer')) IS NOT TRUE THEN 'review'
            -- A later decline makes a token that nobody receives. Only a message that is not older than the token carries it.
-           -- The link of a confirmation that no longer works cannot be used again. One that still works must not be replaced.
+           -- The link of a confirmation that ended cannot be used again.
            WHEN EXISTS (SELECT FROM public.commerce_checkout_recovery_tokens t
               JOIN public.subscription_dunning_notifications n ON n.case_id=d.id AND n.created_at>=t.created_at
                 AND n.notification_kind='payment_recovery' AND n.recipient_kind='customer'
               WHERE t.order_id=o.id AND t.client_id=r.client_id AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp()
-                AND (t.id::text=r.confirmed_token AND (r.retry_route='customer' OR r.failure_code='retry_overdue')) IS NOT TRUE) THEN 'existing'
+                AND t.id::text IS DISTINCT FROM r.confirmed_token) THEN 'existing'
            ELSE 'eligible' END AS link
     FROM cases r JOIN public.subscription_dunning_cases d ON d.id=r.case_id
     JOIN public.subscriptions s ON s.id=r.subscription_id
