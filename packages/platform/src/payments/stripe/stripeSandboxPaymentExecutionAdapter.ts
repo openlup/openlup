@@ -97,7 +97,7 @@ export function createStripeSandboxPaymentExecutionAdapter({
             // — network, auth, config, rate limit — keeps throwing, because after
             // those the charge may still have been accepted and only the
             // fail-closed path is safe.
-            const decline = flow === "off_session_payment" ? declineFromError(error) : null;
+            const decline = flow === "off_session_payment" ? declineFromError(error, input) : null;
             if (!decline) throw error;
             return decline;
           });

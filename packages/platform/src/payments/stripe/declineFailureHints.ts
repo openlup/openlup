@@ -1,4 +1,4 @@
-import type { PaymentFailureHint } from "@openlup/core/payment";
+import { isPaymentRetryAdviceCode, PAYMENT_FAILURE_HINTS, type PaymentFailureHint } from "@openlup/core/payment";
 
 /**
  * This adapter's own translation from its opaque refusal codes to the neutral
@@ -34,6 +34,7 @@ export const DECLINE_CODE_HINT_TABLE: Readonly<Record<string, readonly PaymentFa
   card_not_supported: Object.freeze(["credentialDead"] as const),
   card_velocity_exceeded: Object.freeze(["limitExceeded"] as const),
   currency_not_supported: Object.freeze(["credentialDead"] as const),
+  debit_not_authorized: Object.freeze(["credentialDead"] as const),
   expired_card: Object.freeze(["credentialDead"] as const),
   fraudulent: Object.freeze(["credentialDead"] as const),
   highest_risk_level: Object.freeze(["credentialDead"] as const),
@@ -52,6 +53,9 @@ export const DECLINE_CODE_HINT_TABLE: Readonly<Record<string, readonly PaymentFa
   lost_card: Object.freeze(["credentialDead"] as const),
   merchant_blacklist: Object.freeze(["credentialDead"] as const),
   new_account_information_available: Object.freeze(["credentialDead"] as const),
+  payment_intent_action_required: Object.freeze(["authenticationRequired"] as const),
+  payment_intent_authentication_failure: Object.freeze(["authenticationRequired"] as const),
+  payment_intent_mandate_invalid: Object.freeze(["mandateUnsupported"] as const),
   pickup_card: Object.freeze(["credentialDead"] as const),
   pin_try_exceeded: Object.freeze(["credentialDead"] as const),
   processing_error: Object.freeze(["transient"] as const),
@@ -81,11 +85,46 @@ export function declineCodeHints(declineCode: string | undefined): readonly Paym
     : [];
 }
 
-/** A restriction can be carried by either error field or by the intent itself. */
-export function stripeRefusalHints(code: string | null | undefined, declineCode: string | null | undefined, status: unknown): PaymentFailureHint[] {
+const generic = new Set(["card_declined", "provider_declined", "do_not_honor", "generic_decline"]);
+const UNKNOWN_PRIORITY = 4;
+
+/** A specific unknown reason vetoes permission, but never overrides a restriction. */
+function priority(code: string | null): number {
+  if (!code) return 0;
+  if (generic.has(code)) return 1;
+  const hint = declineCodeHints(code)[0];
+  if (!hint) return UNKNOWN_PRIORITY;
+  if (hint === "transient") return 2;
+  if (hint === "limitExceeded") return 3;
+  return UNKNOWN_PRIORITY + PAYMENT_FAILURE_HINTS.length - PAYMENT_FAILURE_HINTS.indexOf(hint);
+}
+
+/** Keep the strongest observation for each field of a single charge. */
+export function strongerCode(outer: string | null, inner: string | null): string | null {
+  return priority(inner) > priority(outer) ? inner : outer;
+}
+
+export function strongerAdvice(outer: string | null, inner: string | null): string | null {
+  const values = [outer, inner];
+  return values.find(value => value === "do_not_try_again")
+    ?? values.find(value => value === "confirm_card_data")
+    ?? values.find(value => value && value !== "try_again_later")
+    ?? outer ?? inner;
+}
+
+/** Do not promote encouragement to authority on an unknown specific cause.
+ * The diagnostic record retains the provider's original advice. */
+export function stripeRefusalSignals(code: string | null | undefined, declineCode: string | null | undefined,
+  status: unknown, advice: string | null | undefined) {
   const hints = new Set([...declineCodeHints(declineCode ?? undefined), ...declineCodeHints(code ?? undefined)]);
   if (status === "requires_action" || status === "requires_confirmation") hints.add("authenticationRequired");
-  return [...hints];
+  const unknown = priority(code ?? null) === UNKNOWN_PRIORITY || priority(declineCode ?? null) === UNKNOWN_PRIORITY
+    || Boolean(advice && !isPaymentRetryAdviceCode(advice));
+  if (unknown) {
+    hints.delete("transient");
+    hints.delete("limitExceeded");
+  }
+  return { neutralReasonHints: [...hints], adviceCode: unknown && advice === "try_again_later" ? undefined : advice ?? undefined };
 }
 
 /** A refusal cannot settle a charge that may still collect or already collected money. */

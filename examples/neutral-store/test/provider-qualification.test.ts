@@ -598,6 +598,8 @@ test('a synchronous renewal refusal forwards only recognized issuer codes and ad
       { code: 'fix_and_retry_customer_action', hints: [], adviceCode: 'confirm_card_data' }],
     [{ code: 'authentication_required', decline_code: 'authentication_required' },
       { code: 'sca_required', hints: ['authenticationRequired'] }],
+    [{ decline_code: sentinel, advice_code: 'try_again_later' }, { code: 'indeterminate', hints: [] }],
+    [{ decline_code: 'insufficient_funds', advice_code: sentinel }, { code: 'indeterminate', hints: [] }],
     [{ decline_code: sentinel, advice_code: sentinel }, { code: 'indeterminate', hints: [] }],
     // The provider reports these refusals with their own code, and sometimes without a decline code.
     [{ code: 'expired_card' }, { code: 'hard_do_not_retry', hints: ['credentialDead'] }],
@@ -620,6 +622,29 @@ test('a synchronous renewal refusal forwards only recognized issuer codes and ad
     assert.equal(failureEvidence.providerPaymentId, 'pi_private');
     assert.doesNotMatch(JSON.stringify({ ...result, persistence: { ...result.persistence, responsePayload: response } }), /pi_private/u);
     assert.doesNotMatch(JSON.stringify(result), /SyntheticDoNotLogFixture|ch_private/u);
+  }
+});
+
+test('renewal execution preserves correlated card restrictions through the redacted transport', async () => {
+  for (const [reason, expected] of [
+    ['stolen_card', 'hard_do_not_retry'], ['payment_intent_mandate_invalid', 'mandate_dead'],
+    ['payment_intent_action_required', 'sca_required'], ['insufficient_funds', 'soft_retryable'],
+  ]) {
+    const { execute, writes } = await renewalRefusal({ decline_code: 'insufficient_funds', advice_code: 'try_again_later',
+      payment_intent: { id: 'pi_private', status: 'requires_payment_method', latest_charge: 'ch_private',
+        last_payment_error: { type: 'card_error', charge: 'ch_private', code: reason, message: sentinel } } });
+    const result = await execute();
+    assert.equal(result.outcome.kind, 'decline');
+    assert.equal(result.outcome.refusal.code, expected);
+    assert.deepEqual(writes, ['/v1/payment_intents']);
+    assert.doesNotMatch(JSON.stringify(result), /SyntheticDoNotLogFixture|ch_private/u);
+  }
+  for (const conflict of [{ charge: 'ch_other' }, { payment_method: 'pm_other' }, { code: sentinel }]) {
+    const { execute, writes } = await renewalRefusal({ decline_code: 'insufficient_funds',
+      payment_intent: { id: 'pi_private', status: 'requires_payment_method',
+        last_payment_error: { type: 'card_error', code: 'card_declined', ...conflict } } });
+    await assert.rejects(execute, ProviderUnavailable);
+    assert.deepEqual(writes, ['/v1/payment_intents']);
   }
 });
 

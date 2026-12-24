@@ -17,6 +17,18 @@ describe("Stripe diagnostic normalization", () => {
     });
   });
 
+  it.each([
+    ["payment_intent_action_required", "authentication_required", "safe"],
+    ["payment_intent_mandate_invalid", "generic_decline", "safe"],
+    ["stolen_card", "generic_decline", "restricted"],
+    ["unrecognized_reason", "generic_decline", "safe"],
+  ])("keeps %s ahead of encouragement in customer guidance", (code, cause, disclosure) => {
+    const evidence = stripeFailureEvidence(refusal({ last_payment_error: {
+      code, decline_code: "insufficient_funds", advice_code: "try_again_later" } }), { source: "readback" })!;
+    expect(normalizeStripeFailureEvidence(evidence)).toMatchObject({ cause, disclosure, advice: null });
+    expect(evidence.adviceCode).toBe("try_again_later");
+  });
+
   it("uses actual BLIK method evidence, not provider identity or card-only fallback", () => {
     const evidence = stripeFailureEvidence(refusal({ setup_future_usage: "off_session",
       last_payment_error: { code: "payment_failed", payment_method: { type: "blik" } },

@@ -13,7 +13,7 @@ import { createStripePaymentReconciliationProvider, readStripeIntentStatus, type
 import { noIssuerWasAsked } from "./stripeIntentConfirmationEvidence.js";
 import { normalizeStripeWebhookEvent } from "./stripeWebhookNormalizer.js";
 import { parseStripeSignatureHeader, verifyStripeSignature } from "./webhookSignature.js";
-import { stripeRefusalHints } from "./declineFailureHints.js";
+import { stripeRefusalSignals } from "./declineFailureHints.js";
 import type { PaymentExecutionResult } from "./donorContracts.js";
 
 /** Standalone webhook verification config; requires no Stripe API execution client. */
@@ -218,8 +218,7 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
         if (evidence?.disposition === "unreadable") return { answer: unknownReadback(base) };
         if (evidence?.refusalVerified) answer = { ...answer, refusal: neutralDecline({
           code: evidence.code ?? "provider_declined", mandateUnsupported: false,
-          neutralReasonHints: stripeRefusalHints(evidence.code, evidence.declineCode, intent.status),
-          adviceCode: evidence.adviceCode ?? undefined,
+          ...stripeRefusalSignals(evidence.code, evidence.declineCode, intent.status, evidence.adviceCode),
         }) };
       }
       if (!recovered || !("observedMoney" in answer)) return { answer, ...facts };
@@ -428,8 +427,7 @@ function mapVerifiedStripeEvent(raw: Record<string, unknown>, ownAccountRef?: st
       ...(snapshot && money ? { refund: { kind: "cumulative-snapshot" as const, operationId: snapshot.chargeId,
         originalPaymentMoney: money, refundedMoney: { amountMinor: snapshot.amountRefundedMinor, currency: money.currency } } } : {}),
       ...(failure ? { refusal: neutralDecline({ code: "provider_declined", mandateUnsupported: false,
-        neutralReasonHints: stripeRefusalHints(failure.code, failure.declineCode, object.status),
-        adviceCode: failure.adviceCode ?? undefined }) } : {}),
+        ...stripeRefusalSignals(failure.code, failure.declineCode, object.status, failure.adviceCode) }) } : {}),
     };
   }
   // The old Stripe receipt preferred the requested amount. This alternate

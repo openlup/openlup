@@ -19197,7 +19197,7 @@
     },
     {
       "path": "db/platform/migrations/20261219231833_retry_authority.sql",
-      "sha256": "6993fa993ba9b6a178ce5c701125e5cd27148c1cb1ca16c2d087034c60a60265",
+      "sha256": "dfe40658ec8487db5360a71d75966746d0b0a0079598f868291a5d7b74a934a1",
       "functions": [
         {
           "signature": "public.subscription_retry_apply_failure(uuid,text,jsonb,jsonb)",
@@ -19207,7 +19207,7 @@
         {
           "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
           "beforeSha256": "010e1f8c7b426e4cb34d7984ce733ac88d18532f11bdbb4f5f0bcafb2a397af5",
-          "afterSha256": "3bc3e70e4c8f5bd83096517b015bb57de61dbe25fc1d4b09934ce52591fe84b4"
+          "afterSha256": "6683aed703d80a58c880b51959e269971c98cd185627e7be10b5a8de851567b5"
         },
         {
           "signature": "public.subscription_try_schedule_recovery_retry(uuid,text,timestamptz,text)",

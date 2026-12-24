@@ -949,6 +949,35 @@ BEGIN
           ) AS confirmed_at) terminal
           WHERE i.subscription_cycle_id=c.id AND i.subscription_id=s.id AND (
             (binding.same_instrument AND a.failure_class IN ('hard_do_not_retry','mandate_dead'))
+            -- The synchronous result can be the only retained refusal. Also
+            -- inspect raw diagnostics hidden by an older webhook classifier.
+            OR (a.response_payload->>'providerDeclined'='true'
+              AND a.response_payload->>'providerStatus' NOT IN ('requires_payment_method','failed','canceled'))
+            OR (binding.same_instrument AND EXISTS (
+              SELECT FROM (
+                SELECT a.response_payload AS payload, NULL::text AS projected_class
+                UNION ALL SELECT w.payload,w.payload#>>'{openlupEvidence,refusal,code}' FROM public.inbound_provider_events w
+                WHERE w.payment_intent_id=i.id AND w.payment_attempt_id=a.id AND w.provider=a.provider
+                  AND w.provider_payment_id=a.provider_attempt_id AND w.signature_verified IS TRUE
+                  AND w.event_type='payment.failed'
+              ) retained
+              CROSS JOIN LATERAL (SELECT payload->'failureEvidence' AS diagnostic,
+                coalesce(payload->'providerErrorCodes','[]'::jsonb) AS errors) recorded
+              WHERE payload ? 'declineEvidence'
+                OR (payload->>'providerDeclined'='true' AND payload->>'providerStatus'='canceled')
+                OR (diagnostic IS NOT NULL AND (diagnostic->'refusalVerified' IS DISTINCT FROM 'true'::jsonb
+                  OR diagnostic->>'disposition'='unreadable' OR diagnostic->>'adviceCode'<>'try_again_later'
+                  OR diagnostic->>'adviceOrigin'='inferred'))
+                OR jsonb_typeof(errors)<>'array'
+                OR EXISTS (
+                  SELECT FROM jsonb_array_elements_text(
+                    CASE WHEN jsonb_typeof(errors)='array' THEN errors ELSE '[]' END
+                    || jsonb_build_array(nullif(diagnostic->>'code',projected_class),diagnostic->>'declineCode')) codes(value)
+                  WHERE value NOT IN ('provider_declined','card_declined','generic_decline','do_not_honor','approve_with_id',
+                    'insufficient_funds','issuer_not_available','processing_error','reenter_transaction','try_again_later')
+                    AND NOT (coalesce(a.failure_class,'')='soft_retry_delayed'
+                      AND value IN ('card_velocity_exceeded','withdrawal_count_limit_exceeded')))
+            ))
             OR EXISTS (
               SELECT FROM public.inbound_provider_events w
               CROSS JOIN LATERAL (SELECT w.payload#>'{openlupEvidence,refusal}' AS refusal) facts
@@ -1503,6 +1532,35 @@ BEGIN
     ) AS confirmed_at) terminal
     WHERE i.id=v_intent.id AND (
       (binding.same_instrument AND a.failure_class IN ('hard_do_not_retry','mandate_dead'))
+      -- The synchronous result can be the only retained refusal. Also
+      -- inspect raw diagnostics hidden by an older webhook classifier.
+      OR (a.response_payload->>'providerDeclined'='true'
+        AND a.response_payload->>'providerStatus' NOT IN ('requires_payment_method','failed','canceled'))
+      OR (binding.same_instrument AND EXISTS (
+        SELECT FROM (
+          SELECT a.response_payload AS payload, NULL::text AS projected_class
+          UNION ALL SELECT w.payload,w.payload#>>'{openlupEvidence,refusal,code}' FROM public.inbound_provider_events w
+          WHERE w.payment_intent_id=i.id AND w.payment_attempt_id=a.id AND w.provider=a.provider
+            AND w.provider_payment_id=a.provider_attempt_id AND w.signature_verified IS TRUE
+            AND w.event_type='payment.failed'
+        ) retained
+        CROSS JOIN LATERAL (SELECT payload->'failureEvidence' AS diagnostic,
+          coalesce(payload->'providerErrorCodes','[]'::jsonb) AS errors) recorded
+        WHERE payload ? 'declineEvidence'
+          OR (payload->>'providerDeclined'='true' AND payload->>'providerStatus'='canceled')
+          OR (diagnostic IS NOT NULL AND (diagnostic->'refusalVerified' IS DISTINCT FROM 'true'::jsonb
+            OR diagnostic->>'disposition'='unreadable' OR diagnostic->>'adviceCode'<>'try_again_later'
+            OR diagnostic->>'adviceOrigin'='inferred'))
+          OR jsonb_typeof(errors)<>'array'
+          OR EXISTS (
+            SELECT FROM jsonb_array_elements_text(
+              CASE WHEN jsonb_typeof(errors)='array' THEN errors ELSE '[]' END
+              || jsonb_build_array(nullif(diagnostic->>'code',projected_class),diagnostic->>'declineCode')) codes(value)
+            WHERE value NOT IN ('provider_declined','card_declined','generic_decline','do_not_honor','approve_with_id',
+              'insufficient_funds','issuer_not_available','processing_error','reenter_transaction','try_again_later')
+              AND NOT (coalesce(a.failure_class,'')='soft_retry_delayed'
+                AND value IN ('card_velocity_exceeded','withdrawal_count_limit_exceeded')))
+      ))
       OR EXISTS (
         SELECT FROM public.inbound_provider_events w
         CROSS JOIN LATERAL (SELECT w.payload#>'{openlupEvidence,refusal}' AS refusal) facts

@@ -10,7 +10,7 @@ import type {
   ProviderRecoveryAction,
 } from "./donorContracts.js";
 import { classifyDecline } from "./classifyDecline.js";
-import { conflictsWithRefusal, stripeRefusalHints } from "./declineFailureHints.js";
+import { conflictsWithRefusal, stripeRefusalSignals } from "./declineFailureHints.js";
 import { noIssuerWasAsked } from "./stripeIntentConfirmationEvidence.js";
 import type { StripeIntentLike } from "./stripeSandboxPaymentExecutionAdapter.js";
 
@@ -216,7 +216,7 @@ function failureCapture(intent: StripeIntentLike): Record<string, unknown> {
   }
   const declineCode = readCode(intent.last_payment_error?.decline_code);
   const adviceCode = readCode(intent.last_payment_error?.advice_code);
-  const neutralReasonHints = stripeRefusalHints(intent.last_payment_error?.code, declineCode, intent.status);
+  const signals = stripeRefusalSignals(intent.last_payment_error?.code, declineCode, intent.status, adviceCode);
   const classification = classifyDecline({
     // Correlation handle only — the kernel never reads it. The intent's own
     // status is the provider-native fact when the refusal named no code.
@@ -225,13 +225,12 @@ function failureCapture(intent: StripeIntentLike): Record<string, unknown> {
     // can hold a reusable mandate, so this rail never claims it.
     mandateUnsupported: false,
     ...(declineCode ? { declineCode } : {}),
-    ...(adviceCode ? { adviceCode } : {}),
-    ...(neutralReasonHints.length > 0 ? { neutralReasonHints } : {}),
+    ...signals,
   }, { failureReasonKey: failureReason(intent) ?? undefined });
   return {
     declineCode: declineCode ?? null,
     adviceCode: adviceCode ?? null,
-    neutralReasonHints,
+    neutralReasonHints: signals.neutralReasonHints,
     failureClass: classification.failureClass,
     failureClassDecidedBy: classification.decidedBy,
   };

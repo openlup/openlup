@@ -2,7 +2,7 @@
 -- Owner builds committed fixtures; all renewal calls and refusals use actual service_role.
 -- dblink follows the existing subscription_payment_lock_order_test.sql owned-test seam.
 BEGIN;
-SELECT plan(48);
+SELECT plan(71);
 CREATE EXTENSION IF NOT EXISTS dblink WITH SCHEMA extensions;
 SELECT extensions.dblink_connect('renewal_lock_a',
   'host=' || host(inet_server_addr()) || ' port=' || inet_server_port()
@@ -103,6 +103,47 @@ BEGIN
    WHERE payment_intent_id=(SELECT id FROM retry_fixture)),1::bigint,label || ' creates no attempt');
 END $$;
 GRANT EXECUTE ON FUNCTION pg_temp.retry_due(),pg_temp.assert_held(text) TO service_role;
+-- A synchronous refusal can be the only retained evidence. Earlier
+-- versions promoted numeric attempt codes or advice over restrictions.
+SAVEPOINT synchronous;
+UPDATE public.commerce_payment_attempts SET response_payload='{"declineEvidence":"attempt_code:103","providerErrorCodes":["payment_failed"]}'
+ WHERE payment_intent_id=(SELECT id FROM retry_fixture);
+SET LOCAL ROLE service_role;
+SELECT * FROM pg_temp.assert_held('synchronous attempt 103');
+ROLLBACK TO SAVEPOINT synchronous;
+UPDATE public.commerce_payment_attempts SET response_payload='{"declineEvidence":"attempt_code:104","providerErrorCodes":["payment_failed"]}'
+ WHERE payment_intent_id=(SELECT id FROM retry_fixture);
+SET LOCAL ROLE service_role;
+SELECT * FROM pg_temp.assert_held('synchronous attempt 104');
+ROLLBACK TO SAVEPOINT synchronous;
+UPDATE public.commerce_payment_attempts SET response_payload='{"declineEvidence":"attempt_code:106","providerErrorCodes":["payment_failed"]}'
+ WHERE payment_intent_id=(SELECT id FROM retry_fixture);
+SET LOCAL ROLE service_role;
+SELECT * FROM pg_temp.assert_held('synchronous attempt 106');
+ROLLBACK TO SAVEPOINT synchronous;
+UPDATE public.commerce_payment_attempts SET response_payload='{"providerDeclined":true,"providerErrorCodes":["payment_intent_action_required","try_again_later"]}'
+ WHERE payment_intent_id=(SELECT id FROM retry_fixture);
+SET LOCAL ROLE service_role;
+SELECT * FROM pg_temp.assert_held('synchronous specific action');
+ROLLBACK TO SAVEPOINT synchronous;
+UPDATE public.commerce_payment_attempts SET response_payload='{"providerDeclined":true,"failureEvidence":{"refusalVerified":true,"code":"payment_intent_mandate_invalid","adviceCode":"try_again_later"}}'
+ WHERE payment_intent_id=(SELECT id FROM retry_fixture);
+SET LOCAL ROLE service_role;
+SELECT * FROM pg_temp.assert_held('synchronous diagnostic mandate');
+ROLLBACK TO SAVEPOINT synchronous;
+UPDATE public.commerce_payment_attempts SET response_payload='{"providerDeclined":true,"providerErrorCodes":["unknown_error","try_again_later"]}'
+ WHERE payment_intent_id=(SELECT id FROM retry_fixture);
+SET LOCAL ROLE service_role;
+SELECT * FROM pg_temp.assert_held('synchronous unknown cause');
+ROLLBACK TO SAVEPOINT synchronous;
+UPDATE public.commerce_payment_attempts SET response_payload='{"providerDeclined":true,
+ "providerStatus":"requires_payment_method","providerErrorCodes":["card_declined","insufficient_funds","try_again_later"],
+ "failureEvidence":{"refusalVerified":true,"code":"card_declined","declineCode":"insufficient_funds","adviceCode":"try_again_later"}}'
+ WHERE payment_intent_id=(SELECT id FROM retry_fixture);
+SET LOCAL ROLE service_role;
+SELECT ok(pg_temp.retry_due(),'synchronous confirmed soft remains due');
+SELECT is(pg_temp.prepare_due()->>'status','created','confirmed soft admits one dispatch');
+ROLLBACK TO SAVEPOINT synchronous;
 INSERT INTO public.inbound_provider_events(provider,provider_event_id,event_type,processing_status,
  payment_intent_id,payment_attempt_id,provider_payment_id,signature_verified,amount_cents,currency,payload)
  SELECT provider,'due-stop','payment.failed','ignored',payment_intent_id,id,'another-payment',true,
@@ -143,11 +184,19 @@ SELECT * FROM pg_temp.assert_held('nested provider status is nonterminal');
 ROLLBACK TO SAVEPOINT historical;
 SAVEPOINT duplicate;
 UPDATE public.inbound_provider_events SET provider_payment_id='due-payment',
- payload='{"openlupEvidence":{"refusal":{"code":"soft_retryable","hints":["transient"]}}}'
+ payload='{"openlupEvidence":{"refusal":{"code":"soft_retryable","hints":["transient"]}},
+ "failureEvidence":{"refusalVerified":true,"code":"soft_retryable","declineCode":"insufficient_funds"}}'
  WHERE provider_event_id='due-stop';
 SET LOCAL ROLE service_role;
 SELECT ok(pg_temp.retry_due(),'matching verified soft duplicate remains due');
 SELECT is(pg_temp.prepare_due()->>'status','created','consistent evidence admits one retry');
+ROLLBACK TO SAVEPOINT duplicate;
+UPDATE public.inbound_provider_events SET provider_payment_id='due-payment',
+ payload='{"openlupEvidence":{"refusal":{"code":"soft_retryable","hints":["transient"]}},
+ "failureEvidence":{"refusalVerified":true,"code":"payment_intent_mandate_invalid","adviceCode":"try_again_later"}}'
+ WHERE provider_event_id='due-stop';
+SET LOCAL ROLE service_role;
+SELECT * FROM pg_temp.assert_held('specific restriction in historical webhook diagnostics');
 ROLLBACK TO SAVEPOINT duplicate;
 SAVEPOINT stop;
 UPDATE public.inbound_provider_events SET provider_payment_id='due-payment' WHERE provider_event_id='due-stop';

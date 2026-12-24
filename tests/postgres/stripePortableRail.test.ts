@@ -930,6 +930,38 @@ describe("reviewed native execution boundaries", () => {
   );
 
   it.each([
+    { declineEvidence: "attempt_code:104" },
+    { providerErrorCodes: ["payment_intent_action_required", "try_again_later"] },
+    { failureEvidence: { refusalVerified: true, code: "payment_intent_mandate_invalid", adviceCode: "try_again_later" } },
+  ])("rechecks historical execution evidence %o on selection and prepared dispatch", async payload => {
+    const { before, decision } = await refuseRenewal("direct", "insufficient_funds");
+    const store = createPostgresRetryStore(env.runtime);
+    const due = (await store.read(f.operation))!.nextRetryAt!;
+    const retry = { ...input(), executionIdempotencyKey: randomUUID(), externalIdempotencyKey: randomUUID() };
+    const original = (await env.owner.query("SELECT response_payload FROM public.payment_provider_attempts WHERE settlement_intent_id=$1",
+      [retry.paymentIntentId])).rows[0].response_payload;
+    const replace = (value: unknown) => env.owner.query(
+      "UPDATE public.payment_provider_attempts SET response_payload=$2 WHERE settlement_intent_id=$1", [retry.paymentIntentId, value]);
+    await replace({ ...original, ...payload });
+    expect(await decision()).toEqual([{ retry_attempt: 1, decision: { route: "reconcile", reconcileReason: "failure_evidence_inconsistent" } }]);
+    expect((await store.candidates(500, due)).some(row => row.operationId === f.operation)).toBe(false);
+    await replace(original);
+    await store.prepare(f.operation, retry.executionIdempotencyKey, {
+      paymentIntentId: retry.paymentIntentId, orderRef: retry.orderRef, amountMinor: retry.amountMinor,
+      currency: retry.currency, idempotencyKey: retry.executionIdempotencyKey, providerIdempotencyKey: retry.externalIdempotencyKey,
+      providerRequestFingerprint: retry.requestFingerprint, paymentMethodRef: primary,
+    }, due);
+    const competing = compose({ ...local, async execute(request) {
+      await replace({ ...original, ...payload });
+      return local.execute(request);
+    } });
+    await expect(competing.retryPayments.execute(retry)).rejects.toThrow("subscription_retry_recovery_not_authorized");
+    expect((await env.owner.query("SELECT id FROM public.payment_provider_attempts WHERE settlement_intent_id=$1",
+      [retry.paymentIntentId])).rows).toHaveLength(1);
+    expect(requests).toHaveLength(before + 1);
+  });
+
+  it.each([
     ["direct", "unmapped_decline", "indeterminate", "unclassified", false],
     ["webhook", "unmapped_decline", "indeterminate", "unclassified", false],
     ["webhook", null, "indeterminate", "unclassified", false],

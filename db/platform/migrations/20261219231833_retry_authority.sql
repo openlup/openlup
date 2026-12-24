@@ -184,6 +184,47 @@ BEGIN
       END IF;
       code:=coalesce(code,evidence_code);
     END IF;
+    -- The original classifier could grant a soft label from generic advice
+    -- or an attempt number. Recheck retained execution and observation facts
+    -- before selection and again when a prepared attempt is about to dispatch.
+    IF code IN ('soft_retryable','soft_retry_delayed') AND EXISTS (
+      SELECT FROM (
+        SELECT attempt.response_payload AS payload,NULL::jsonb AS refusal,false AS collected
+        UNION ALL SELECT e.payload,e.payload#>'{openlupEvidence,refusal}',false
+          FROM public.payment_provider_attempt_evidence e
+          WHERE e.settlement_intent_id=o.settlement_intent_id AND e.payment_attempt_id=attempt.id
+            AND e.provider=attempt.provider AND e.signature_verified AND e.event_type='payment.failed'
+        UNION ALL SELECT coalesce(r.payload->'providerPayload',r.payload),r.payload->'refusal',
+            r.provider_status='succeeded' OR r.payload->>'normalizedStatus'='succeeded'
+          FROM public.payment_provider_reconciliation_runs r
+          WHERE r.payment_intent_id=o.settlement_intent_id AND r.payment_attempt_id=attempt.id
+            AND r.provider=attempt.provider AND (r.provider_status IN ('failed','succeeded')
+              OR r.payload->>'normalizedStatus' IN ('failed','succeeded'))
+      ) retained
+      CROSS JOIN LATERAL (SELECT payload->'failureEvidence' AS diagnostic,
+        coalesce(payload->'providerErrorCodes','[]'::jsonb) AS errors) recorded
+      WHERE collected OR payload ? 'declineEvidence'
+        OR (payload->>'providerDeclined'='true' AND payload->>'providerStatus' NOT IN ('requires_payment_method','failed'))
+        OR payload->>'status' IN ('pending','processing','succeeded')
+        OR payload->>'failureClass'<>code OR payload->>'adviceCode'<>'try_again_later'
+        OR refusal->>'code'<>code OR refusal->>'adviceCode'<>'try_again_later'
+        OR NOT coalesce(refusal->'hints','[]') <@ CASE WHEN code='soft_retry_delayed'
+          THEN '["transient","limitExceeded"]'::jsonb ELSE '["transient"]'::jsonb END
+        OR (diagnostic IS NOT NULL AND (diagnostic->'refusalVerified' IS DISTINCT FROM 'true'::jsonb
+          OR diagnostic->>'disposition'='unreadable' OR diagnostic->>'adviceCode'<>'try_again_later'
+          OR diagnostic->>'adviceOrigin'='inferred'))
+        OR jsonb_typeof(errors)<>'array'
+        OR EXISTS (
+          SELECT FROM jsonb_array_elements_text(
+            CASE WHEN jsonb_typeof(errors)='array' THEN errors ELSE '[]' END
+            || jsonb_build_array(nullif(diagnostic->>'code',refusal->>'code'),diagnostic->>'declineCode',
+              payload->>'lastPaymentErrorCode',payload->>'declineCode')) codes(value)
+          WHERE value NOT IN ('provider_declined','card_declined','generic_decline','do_not_honor','approve_with_id',
+            'insufficient_funds','issuer_not_available','processing_error','reenter_transaction','try_again_later')
+            AND NOT (code='soft_retry_delayed' AND value IN ('card_velocity_exceeded','withdrawal_count_limit_exceeded')))
+    ) THEN
+      RETURN '{"route":"reconcile","reconcileReason":"failure_evidence_inconsistent"}'::jsonb;
+    END IF;
     -- A later signal cannot replace the receipt or authorize a fresh charge.
     IF (attempt.failure_class IS NOT NULL AND attempt.failure_class IS DISTINCT FROM code)
       OR EXISTS (SELECT FROM public.payment_provider_attempt_evidence e
