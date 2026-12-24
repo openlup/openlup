@@ -2247,7 +2247,9 @@ finishes it, also when the payment was a retry. If the provider refused the paym
 starts no retry and sends no notice by itself. If there is no final result five
 minutes after the start of that run, the operator panel shows the renewal under
 Exceptions. If the provider has the payment, record it with
-`./lifecycle renewal-result`. Nobody can close the case from the panel yet.
+`./lifecycle renewal-result`. If that payment was a retry, the command cannot
+record it. Then ask the provider to send the event of that payment again.
+Nobody can close the case from the panel yet.
 A purchase must
 complete payment and reach its scheduled cycle before it is eligible.
 Use an isolated demonstration and a successful sandbox outcome to read back
