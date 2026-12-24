@@ -297,8 +297,9 @@ function fileState(path) {
 }
 /** Refuse a project that runs the store of another directory. A directory that was moved or deleted holds no store any more. */
 function assertProjectFolder(project, recorded) {
+  // `down` leaves the containers of `docker compose run` behind, so they do not say which directory runs the store.
   const { status, stdout, stderr, error } = spawnSync('docker', ['ps', '--all', '--filter', `label=com.docker.compose.project=${project}`,
-    '--format', '{{.Label "com.docker.compose.project.working_dir"}}'], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
+    '--filter', 'label=com.docker.compose.oneoff=False', '--format', '{{.Label "com.docker.compose.project.working_dir"}}'], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
   if (status !== 0) {
     composeOutput((stderr ?? '') + (error?.code ?? ''));
     throw starterDiagnostic('starter_installation_failed');
@@ -449,7 +450,7 @@ if (command === 'refusals') {
     if (used !== own) throw refusal('starter_compose_storage_unsupported', '/installation',
       `The installer would use the database in ${used ?? 'the container'}, and the application the one in ${own ?? 'the container'}.`,
       'A Compose override or COMPOSE_FILE gives the database another data volume. The application starts from compose.yaml only.',
-      `Delete neither. Find out where your orders are with "Keep local stores separate" in the starter guide. If they are in ${used ?? 'the container'}, move the volume entry from the override to compose.yaml. If they are in ${own ?? 'the container'}, remove the entry from the override.`);
+      `Delete neither. Find out where your orders are with "Keep local stores separate" in the starter guide. If they are in ${used ?? 'the container'}, name it in compose.yaml as the guide shows, and remove the entry from the override. If they are in ${own ?? 'the container'}, remove the entry from the override.`);
     dataVolume = volumes?.database?.name ?? project + '_database';
     if (prepared) progress(await prepared.apply(volumeExists(dataVolume) ? dataVolume : undefined) ? 'wrote the store from the brief' : 'the brief is unchanged');
     if (prepared?.unconnected) progress(`not connected by this command: ${prepared.unconnected}`);

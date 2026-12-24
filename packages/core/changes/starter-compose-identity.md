@@ -7,7 +7,8 @@ The starter no longer acts on the store of another directory.
 If you use the recipe "Reset an interrupted first install" from the starter guide,
 take the current one. The former recipe went on after `./lifecycle down` had
 refused, and deleted the volumes of the project that it named. That project could
-belong to another store, with its orders. The recipe now stops at the refusal.
+belong to another store, with its orders. The recipe now stops at the refusal, and
+it has no default project name.
 
 Two store directories could use one Compose project, for example when the shell
 still exported the `COMPOSE_PROJECT_NAME` of another store. `./lifecycle operator`

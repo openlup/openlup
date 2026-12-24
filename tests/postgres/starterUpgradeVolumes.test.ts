@@ -229,13 +229,18 @@ it("continues with the volume of an override when compose.yaml names it too", ()
   succeed("up", "--json");
   placeOrder();
   writeFileSync(path, compose);
-  writeFileSync(join(store, "compose.override.yaml"), `volumes:\n  ${entry}\n`);
   const before = volumes(), running = containers();
   expect(mount()).toBe(external);
-  expect(refused(store, "up", "--json")).toBe("starter_compose_storage_unsupported");
+  for (const override of [`volumes:\n  ${entry}\n`,
+    `services:\n  database:\n    volumes: ["extra:/var/lib/postgresql/data"]\nvolumes:\n  extra: { external: true, name: ${external} }\n`]) {
+    writeFileSync(join(store, "compose.override.yaml"), override);
+    const { code, finding } = refusal(store, "up", "--json");
+    expect(code).toBe("starter_compose_storage_unsupported");
+    expect(finding.observed).toContain(external);
+  }
   expect(containers()).toBe(running);
   expectKept(before);
-  // The advice for orders in this volume: move the entry to compose.yaml.
+  // The advice for orders in this volume, the same for both forms: compose.yaml names it.
   rmSync(join(store, "compose.override.yaml"));
   writeFileSync(path, compose.replace("\n  database:\n  installation-socket:", `\n  ${entry}\n  installation-socket:`));
   for (const args of [["up", "--json"], ["down"], ["up", "--json"]]) {
@@ -286,22 +291,59 @@ it("refuses the project of a store in another directory until that store is down
   succeed("down");
 }, 240_000);
 
+it("ignores a container that docker compose run left behind", () => {
+  writeCurrent();
+  succeed("up", "--json");
+  placeOrder();
+  const first = store, before = volumes(), second = join(scratch, "second"), code = "starter_runtime_project_other_store";
+  store = second;
+  writeCurrent();
+  // From the second directory, with the exported name of the first store and without --rm.
+  writeFileSync(join(second, "handoff"), "");
+  execFileSync("docker", ["compose", "run", "--no-deps", "--no-TTY", "--entrypoint", "true", "database"],
+    { cwd: second, env: { ...env, PWD: second, OPENLUP_STARTER_PREFLIGHT_HANDOFF: join(second, "handoff") }, stdio: "pipe" });
+  const folders = () => execFileSync("docker", ["ps", "--all", "--filter", `label=com.docker.compose.project=${project}`,
+    "--format", '{{.Label "com.docker.compose.project.working_dir"}}'], { encoding: "utf8" }).split("\n");
+  expect(folders()[0]).toBe(realpathSync(second));
+  const running = containers();
+  // The guide's command still prints the volume of the running store.
+  const guide = readFileSync("packages/core/docs/guide/how-to/build/customize-the-starter.md", "utf8");
+  const inspect = /```sh\n([^`]*docker inspect[^`]*)```/u.exec(guide)![1]!;
+  expect(execFileSync("sh", ["-c", inspect], { env: { ...env, PROJECT: project }, encoding: "utf8" }).trim()).toBe(`${project}_database`);
+  // `down` in the second directory does not stop the first store.
+  const answer = refusal(second, "up", "--json");
+  expect([answer.code, refused(second, "down")]).toEqual([code, code]);
+  expect(containers()).toBe(running);
+  expectKept(before);
+  // The first store is not refused in its own directory.
+  store = first;
+  succeed("up", "--json");
+  expectKept(before);
+  // The printed command leaves that container behind, and the second directory can continue the store.
+  execFileSync("sh", ["-c", /`(docker compose --project-name \S+ down)`/u.exec(answer.finding.fix)![1]!], { cwd: second, env, stdio: "pipe" });
+  expect(folders()[0]).toBe(realpathSync(second));
+  store = second;
+  succeed("up", "--json");
+  expectKept(before);
+  succeed("down");
+}, 240_000);
+
 it("stops the printed reset recipe at a refusal, before it deletes the volumes of another store", () => {
   const guide = readFileSync("packages/core/docs/guide/how-to/build/customize-the-starter.md", "utf8");
   const section = guide.slice(guide.indexOf("## Reset an interrupted first install"));
-  const printed = /```sh\n([^`]+)```/u.exec(section)![1]!;
-  // Only the name changes, as the page asks. The default name could belong to a store on this computer.
-  const recipe = printed.replace(/^PROJECT=neutral-store$/mu, `PROJECT=${project}`);
-  expect(recipe).not.toBe(printed);
-  expect(recipe).not.toContain("neutral-store");
+  const recipe = /```sh\n([^`]+)```/u.exec(section)![1]!;
   // A shell that reads its input goes on after a failed line, as after a paste.
-  const paste = (cwd: string) => spawnSync("sh", [], { cwd, env: { ...env, PWD: cwd, PATH: `${dirname(process.execPath)}:${env.PATH}` }, input: recipe, encoding: "utf8" });
+  const paste = (cwd: string, PROJECT = project) => spawnSync("sh", [], { cwd, input: recipe, encoding: "utf8",
+    env: { ...env, PWD: cwd, PATH: `${dirname(process.execPath)}:${env.PATH}`, PROJECT } });
   writeCurrent();
   succeed("up", "--json");
   placeOrder();
   const first = store, before = volumes(), running = containers();
   store = join(scratch, "second");
   writeCurrent();
+  // Without a name, nothing runs, not even in the directory of the store.
+  for (const cwd of [first, store]) expect(paste(cwd, "").status).not.toBe(0);
+  expect(containers()).toBe(running);
   const stopped = paste(store);
   expect(stopped.stderr).toContain("starter_runtime_project_other_store");
   expect(containers()).toBe(running);

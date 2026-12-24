@@ -217,19 +217,32 @@ effect.
 
 An earlier starter did not refuse, so your orders can be in either volume. Delete
 neither. If the store is running and shows your orders, this command prints the
-volume that holds them. Set `PROJECT` to the store's Compose project name:
+volume or directory that holds them. Set `PROJECT` to the store's Compose project
+name:
 
 ```sh
 : "${PROJECT:?Set PROJECT to the existing Compose project name}"
-docker inspect --format '{{range .Mounts}}{{println .Name}}{{end}}' \
-  "$(docker compose --project-name "$PROJECT" ps --all --quiet database)"
+docker inspect --format \
+  '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{or .Name .Source}}{{end}}{{end}}' \
+  "$(docker compose --project-name "$PROJECT" ps --quiet database)"
 ```
 
 Then make both use this volume, and run `./lifecycle up`:
 
-- **The volume of the override:** move the entry under `volumes` from the override
-  to `compose.yaml`, in place of `database:`. Keep it there after every upgrade.
-- **The volume of `compose.yaml`:** remove the entry from the override.
+- **The volume of the override:** in `compose.yaml`, change the `database:` line
+  under the top-level `volumes`, the last one in the file, as shown below. Use the
+  volume name from the refusal. Then remove the volume and any mount of it from the
+  override. Keep the changed line after every upgrade.
+
+  ```yaml
+  volumes:
+    database: { external: true, name: volume-from-the-refusal }
+  ```
+
+  If the override mounts a directory instead of a volume, put that mount in place
+  of `database:/var/lib/postgresql/data` in `compose.yaml`.
+- **The volume of `compose.yaml`:** remove the volume and any mount of it from the
+  override.
 
 If the store is stopped or does not show your orders, back up both volumes and
 take the first way. If your orders are not there, undo it and take the second.
@@ -391,12 +404,15 @@ written leaves an unmarked database. Startup refuses with
 `starter_seed_demonstration_database_required` rather than adopting it. For a
 `test_store` the code is `store_marker_missing`.
 From its application directory, set `PROJECT` to the exact name selected for
-the failed startup. Read the project record if it exists. The example uses
-the default name. Substitute the name selected for a custom project.
+the failed startup. Read the project record if it exists.
+
+`./lifecycle down` recognises another store only while that store has containers.
+After a `down` in that store, these commands can delete its volumes without a
+refusal. Make sure that the name belongs to this directory before you run them:
 
 ```sh
-PROJECT=neutral-store
-COMPOSE_PROJECT_NAME="$PROJECT" ./lifecycle down &&
+: "${PROJECT:?Set PROJECT to the project name of the failed startup}" &&
+  COMPOSE_PROJECT_NAME="$PROJECT" ./lifecycle down &&
   docker compose --project-name "$PROJECT" down --volumes &&
   COMPOSE_PROJECT_NAME="$PROJECT" ./lifecycle up
 ```
@@ -404,9 +420,9 @@ COMPOSE_PROJECT_NAME="$PROJECT" ./lifecycle down &&
 If `./lifecycle down` refuses, the commands stop there. Do not remove the volumes
 yourself: the project can belong to another store. The volume removal destroys
 all data in that demonstration project. A fresh startup creates and marks a new
-demonstration database. Use this procedure
-only with the owner's approval for a disposable demonstration, including
-when correction of an invalid seed issuer changes its retained digest.
+demonstration database. Use this procedure only with the owner's approval for a
+disposable demonstration, including when correction of an invalid seed issuer
+changes its retained digest.
 
 ## Change the currency or country
 

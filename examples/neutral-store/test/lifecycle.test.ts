@@ -1602,7 +1602,11 @@ test('up, down, operator and sign-in-code refuse a Compose project that another 
         // Compose refuses such a name here, but \`down --project-name\` would change it to lowercase.
         if (selected !== selected.toLowerCase()) { process.stderr.write('invalid project name'); process.exit(1); }
         process.stdout.write(JSON.stringify({ name: selected }));
-      } else if (args[0] === 'ps') process.stdout.write(readFileSync('owner', 'utf8'));
+      } else if (args[0] === 'ps') {
+        // A container that \`docker compose run\` left behind is the newest one, unless the command leaves such containers out.
+        if (!args.includes('label=com.docker.compose.oneoff=False')) process.stdout.write(readFileSync('one-off', 'utf8'));
+        process.stdout.write(readFileSync('owner', 'utf8'));
+      }
       else process.exit(70);
     `, { mode: 0o755 });
     const run = (args: string[], selected?: string) => {
@@ -1614,7 +1618,7 @@ test('up, down, operator and sign-in-code refuse a Compose project that another 
     };
     const commands = [['up'], ['up', '--json'], ['down'], ['operator', 'owner@example.test'], ['sign-in-code', 'owner@example.test']];
     const record = join(app, '.context/compose-project');
-    mkdirSync(other, { recursive: true }); writeFileSync(join(other, 'compose.yaml'), '');
+    mkdirSync(other, { recursive: true }); writeFileSync(join(other, 'compose.yaml'), ''); writeFileSync(join(app, 'one-off'), other + '\n');
     // An exported name, the default name, and a copied directory that carries the record of the original.
     for (const [selected, recorded] of [['store-a', false], [undefined, false], ['store-a', true]] as const) for (const command of commands) {
       writeFileSync(join(app, 'owner'), other + '\n' + app + '\n');
@@ -1678,7 +1682,7 @@ test('up refuses a Compose override that gives the database another data volume,
       if (observed) {
         assert.ok(finding.observed.includes(observed) && finding.observed.includes('store-a_database'));
         assert.match(finding.fix, /Delete neither/u);
-        assert.ok(finding.fix.includes(`in ${observed}, move`) && finding.fix.includes('in store-a_database, remove'), finding.fix);
+        assert.ok(finding.fix.includes(`in ${observed}, name it in compose.yaml`) && finding.fix.includes('in store-a_database, remove'), finding.fix);
         assert.equal(existsSync(join(app, '.context/compose-project')), false);
       }
     }
