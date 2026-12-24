@@ -784,19 +784,25 @@ dated name, such as `neutral_store_before_20270110_091500`. They take disk space
 and that database contains customer data. The starter has no command that removes it.
 
 To go back to the previous database, run the command that the restore prints at
-its end. It runs a file such as `go-back-20270110_091500.sh`, which the restore
-wrote next to your backups. If you lost the output, look for it there.
+its end, for example:
 
-The file stops the shop, exchanges the databases and the catalogue builds, and
-starts the store. The restored database then gets a dated name. If a step fails,
-run the file again. Each restore writes its own file. After several restores, the
-file of the first one leads to the orders from before it.
+```sh
+./lifecycle restore --back neutral_store_before_20270110_091500
+```
+
+If you lost the output, run `./lifecycle restore --back` without a name. It lists
+the databases that you can choose. The time in a name says until when, in UTC, the
+database was in use.
+
+The command stops the shop, exchanges the databases and the catalogue builds, and
+starts the store. The other database then gets a dated name. If a step fails, run
+the same command again.
 
 The previous database is on hold too, because the restored one may have charged
 customers in the meantime. Before you release its jobs, follow
 [After a restore](#after-a-restore) for the time since the restore. If the hold
-could not be set, the restore says so. The file then does not start the store, and
-names the command that sets the hold.
+could not be set, the restore says so. `--back` then refuses that database until
+you have [set the hold](#hold-the-jobs-of-your-own-database).
 
 To move a store to another server:
 

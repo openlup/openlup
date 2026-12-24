@@ -129,9 +129,6 @@ function dockerThat(script: string, name = "docker"): NodeJS.ProcessEnv {
   writeFileSync(join(directory, name), `#!/bin/sh\nreal='${real}'\n${script}\nexec "$real" "$@"\n`, { mode: 0o755 });
   return { PATH: `${directory}:${processEnv.PATH}` };
 }
-/** Run the file that the restore wrote for the way back, in a shell that knows nothing about the store. */
-const goBack = (store: Store, file: string, extra?: NodeJS.ProcessEnv) => spawnSync("sh", [file], { cwd: store.directory, env: environment(extra), encoding: "utf8" });
-const wayBack = (store: Store) => readdirSync(join(store.directory, ".context/backups")).filter(name => name.startsWith("go-back-"));
 const application = (store: Store) => JSON.parse(execFileSync("docker", ["inspect", `${store.project}-application-1`], { encoding: "utf8" }))[0];
 const builds = (store: Store, script: string) => execFileSync("docker", ["run", "--rm", "--volumes-from", `${store.project}-installation-files`, databaseImage, "sh", "-ec", script], { encoding: "utf8" });
 function start(name: string, configuration: string) {
@@ -189,22 +186,23 @@ it("backs up and restores the store of the directory, and leaves the other store
   expect(databases(coffee)).toHaveLength(3);
   expect(builds(coffee, "ls /builds/packs").trim()).toBe("one.json");
 
-  // One file brings the previous store back with its builds, and keeps the restored one. It can run again after a failure.
-  const back = /To go back to it, run `sh (\S+)` here\.\n/u.exec(restored.stderr)![1]!;
-  expect(statSync(join(coffee.directory, back)).mode & 0o777).toBe(0o600);
-  const failed = goBack(coffee, back, dockerThat("case \"$1\" in run) exit 1 ;; esac"));
-  expect([failed.status, failed.stderr]).toEqual([1, expect.stringContaining("then run this file again")]);
-  const returned = goBack(coffee, back);
-  expect(returned.status, returned.stdout + returned.stderr).toBe(0);
+  // The printed command brings the previous store back with its builds, and keeps the restored one. It can run again after a failure.
+  const [, back] = /To go back to it, run `\.\/lifecycle (restore --back \S+ --configuration coffee)`\./u.exec(restored.stderr)!;
+  expect(refuse(coffee, back!.split(" "), "starter_restore_incomplete", dockerThat(`case "$*" in *' psql '*) cat > "$0.in"
+    if grep -q 'RENAME TO neutral_store;' "$0.in"; then exit 1; fi; exec "$real" "$@" < "$0.in" ;; esac`)).stderr).toContain("run the same command again");
+  succeed(coffee, back!.split(" "));
   expect(orders(coffee)).toBe("coffee-1,coffee-3,coffee-4");
   expect(builds(coffee, "ls /builds/packs; cat /builds/.publication-password").trim()).toBe("one.json\ntwo.json\nsecret");
   expect(held(coffee)).toBe(`replaced ${createdAt(second)}`);
   expect(databases(coffee)).toHaveLength(3);
-  // After its success it changes nothing.
-  const serving = application(coffee).State;
-  expect(goBack(coffee, back)).toMatchObject({ status: 0, stdout: expect.stringContaining("Nothing was changed.") });
-  expect(databases(coffee)).toHaveLength(3);
-  expect(application(coffee).State).toMatchObject({ Running: true, StartedAt: serving.StartedAt });
+  // After its success it changes nothing, and names the databases that can still be chosen.
+  const serving = application(coffee).State.StartedAt, [, oldest, restoredOne] = databases(coffee);
+  expect(refuse(coffee, back!.split(" "), "starter_restore_failed").stderr).toContain(`Choose one of these: ${oldest}, ${restoredOne}.`);
+  refuse(coffee, ["restore", "--back"], "starter_restore_failed");
+  expect(application(coffee).State).toMatchObject({ Running: true, StartedAt: serving });
+  succeed(coffee, ["restore", "--back", restoredOne!]);
+  expect(orders(coffee)).toBe("coffee-1,coffee-3");
+  expect(builds(coffee, "ls /builds/packs").trim()).toBe("one.json");
 
   expect(refuse(other, ["restore", second], "starter_restore_other_store").stderr).toContain(coffee.project);
   // The other store is not a demo. Its database keeps its own mark, and no demo replaces it.
@@ -230,8 +228,6 @@ it("keeps the running database and the last good file when a step fails", () => 
     expect(application(store).State.Running).toBe(true);
     // Its own jobs run again too, because this store was not replaced.
     expect(held(store)).toBe("");
-    // Nothing was replaced, so there is no way back.
-    expect(wayBack(store)).toEqual([]);
   };
   psql(store, "postgres", "postgres", "ALTER ROLE starter_install NOLOGIN");
   expect(refuse(store, ["backup", "--stop"], "starter_backup_failed").stderr).toContain("The shop is started again.");
@@ -302,14 +298,15 @@ it("keeps the running database and the last good file when a step fails", () => 
   execFileSync("sleep", ["6"]);
   unchanged();
 
-  // The databases are exchanged, but the builds stop halfway. The way back that the text names repairs both.
+  // The databases are exchanged, but the builds stop halfway. A repeated restore completes them first, so that the way
+  // back to the first database still finds its own.
   builds(store, "echo later > /builds/packs/two.json");
   const halfway = refuse(store, ["restore", good], "starter_restore_incomplete", dockerThat(`case "$*" in *'mv .incoming '*) exit 1 ;; esac`));
-  const [, back, at] = /Run `sh (\S+go-back-(\w+)\.sh)` to go back/u.exec(halfway.stderr)!;
+  const [, first, at] = /restore --back (neutral_store_before_(\w+))/u.exec(halfway.stderr)!;
   builds(store, `cd /builds; mv .incoming .incoming-${at}; mkdir .before-${at}.part; mv packs .before-${at}.part/`);
   shop(store, "INSERT INTO paid_order VALUES ('restored')");
-  const returned = goBack(store, back!);
-  expect(returned.status, returned.stdout + returned.stderr).toBe(0);
+  expect(succeed(store, ["restore", good]).stderr).toContain(`Earlier restores kept ${first}.`);
+  succeed(store, ["restore", "--back", first!]);
   expect(orders(store)).toBe("fails-1");
   expect(builds(store, "ls /builds/packs").trim()).toBe("one.json\ntwo.json");
   expect(application(store).State.Running).toBe(true);
@@ -345,15 +342,19 @@ it("finishes a restore after the connection is lost, and uses the port that was 
   const command: string[] = application(store).Config.Cmd;
   expect(command[command.indexOf("--port") + 1]).toBe(port);
 
-  // The damaged database could not take the hold of its jobs. The way back is on disk and brings its orders back, but
-  // it starts nothing that could charge a second time.
-  const [back] = wayBack(store), unheld = goBack(store, `.context/backups/${back}`);
-  expect([unheld.status, unheld.stdout]).toEqual([1, expect.stringContaining("Its recurring jobs are not held")]);
-  expect(orders(store)).toBe("connection-1,connection-2");
+  // The damaged database could not take the hold of its jobs. It never comes back into use without one, because the
+  // restored store can have charged the same renewals. That holds after a restart of the computer too.
+  const [, previous] = databases(store), containers = ["application", "database"].map(name => `${store.project}-${name}-1`);
+  expect(refuse(store, ["restore", "--back", previous!], "starter_restore_failed").stderr).toContain(`The recurring jobs of ${previous} are not held.`);
+  expect(application(store).State.Running).toBe(true);
+  execFileSync("docker", ["stop", ...containers], { stdio: "pipe" });
+  refuse(store, ["restore", "--back", previous!], "starter_restore_failed");
   expect(application(store).State.Running).toBe(false);
-  shop(store, "INSERT INTO commerce_settings VALUES ('starter_jobs_hold', 'by hand')");
-  expect(goBack(store, `.context/backups/${back}`).status).toBe(0);
+  expect(orders(store)).toBe("connection-1");
+  psql(store, "starter_install", previous!, "INSERT INTO commerce_settings VALUES ('starter_jobs_hold', 'by hand')");
+  succeed(store, ["restore", "--back", previous!]);
   expect(orders(store)).toBe("connection-1,connection-2");
+  expect(held(store)).toBe("by hand");
   expect(application(store).State.Running).toBe(true);
 }, 500_000);
 
@@ -370,7 +371,7 @@ it("gives an existing store the commands after its usual start", () => {
   expect([project, port]).toEqual([store.project, store.port]);
   succeed(store, args!.split(" "), { COMPOSE_PROJECT_NAME: project, OPENLUP_STARTER_PORT: port });
   shop(store, "CREATE TABLE commerce_settings (key text PRIMARY KEY, value_text text); CREATE TABLE damaged ()");
-  expect(succeed(store, ["restore", file]).stderr).toContain("Its recurring jobs are not held. That file does not start the store before they are.");
+  expect(succeed(store, ["restore", file]).stderr).toContain("Its recurring jobs are not held. The command refuses before they are.");
   expect(orders(store)).toBe("existing-1");
 
   writeFileSync(join(store.directory, "package-lock.json"), '{"packages":{"node_modules/@openlup/platform":{"version":"1.2.2"}}}');

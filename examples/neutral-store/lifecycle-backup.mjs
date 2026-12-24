@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
-import { basename, relative, resolve, sep } from 'node:path';
+import { basename, resolve, sep } from 'node:path';
 import process, { env, umask } from 'node:process';
 import { pipeline } from 'node:stream/promises';
 import { storeMarkerRefusal } from './host/demonstration-marker.ts';
@@ -17,10 +17,12 @@ const incoming = 'neutral_store_incoming';
 const builds = '/application/.context/catalogue-builds';
 const guide = 'node_modules/@openlup/core/docs/guide/upgrade/database-migrations.md';
 const generalSteps = `Follow “Back up and restore the database” in ${guide}.`;
+const previous = 'neutral_store_before_', keptName = /^neutral_store_before_\d{8}_\d{6}$/u;
 const projectName = /^[a-z0-9][a-z0-9_-]*$/u;
 const configurationName = /^[a-z0-9][a-z0-9_-]{0,63}$/iu;
 const versionName = /^(\d+)\.(\d+)\.(\d+)(?:-[a-zA-Z0-9.-]+)?$/u;
 const usage = { backup: './lifecycle backup [--stop]', restore: './lifecycle restore <file> [--from <store>]' };
+const backUsage = './lifecycle restore --back <database> [--configuration <name>]';
 const say = line => process.stderr.write(line + '\n');
 const sqlText = value => `'${value.replaceAll("'", "''")}'`;
 
@@ -40,10 +42,12 @@ function parse(command, argv) {
     if (value === '--database-url' || value.startsWith('--database-url=')) throw externalDatabase();
     if (command === 'backup' && value === '--stop' && !options.stop) options.stop = true;
     else if (command === 'restore' && value === '--from' && !options.from && projectName.test(argv[index + 1] ?? '')) options.from = argv[++index];
+    else if (command === 'restore' && value === '--back' && options.back === undefined) options.back = keptName.test(argv[index + 1] ?? '') ? argv[++index] : '';
+    else if (options.back !== undefined && value === '--configuration' && configurationName.test(argv[index + 1] ?? '')) options.configuration = argv[++index];
     else if (command === 'restore' && !value.startsWith('-') && !options.file) options.file = value;
     else throw invalidArguments(command);
   }
-  if (command === 'restore' && !options.file) throw invalidArguments(command);
+  if (command === 'restore' && (options.back === undefined ? !options.file : options.file || options.from)) throw invalidArguments(command);
   return options;
 }
 const upCommand = ({ project, port }, configuration) =>
@@ -63,7 +67,7 @@ async function safePoint(failure) {
   if (interrupted) throw failure('The command was interrupted.');
 }
 const invalidArguments = command => refusal('starter_argument_unknown', '/arguments', 'The arguments do not match this command.',
-  'The command accepts only its documented options.', `Use \`${usage[command]}\`.`, 'Repeat the command.');
+  'The command accepts only its documented options.', `Use \`${usage[command]}\`${command === 'restore' ? ` or \`${backUsage}\`` : ''}.`, 'Repeat the command.');
 
 /** The store in this directory, its containers and its Compose settings. Nothing is changed here. */
 async function findStore({ root, recordedProject, assertProjectFolder, assertDatabaseStorage }) {
@@ -94,17 +98,11 @@ async function findStore({ root, recordedProject, assertProjectFolder, assertDat
   const option = name => command.includes(name) ? command[command.indexOf(name) + 1] : undefined;
   const connection = option('--database-url');
   if (connection !== undefined && !/@database(?::5432)?\/neutral_store$/u.test(connection)) throw externalDatabase();
-  return { project, recorded, application, database: service('database'), image: config.services.database.image, configuration: option('--configuration'), port: option('--port'),
+  return { project, recorded, application, database: service('database'), configuration: option('--configuration'), port: option('--port'),
     volume: config.volumes?.database?.name ?? `${project}_database`,
     buildsVolume: config.volumes?.['catalogue-builds']?.name ?? `${project}_catalogue-builds`, compose };
 }
 
-async function backupDirectory({ root }) {
-  const directory = resolve(root, '.context/backups');
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  await chmod(directory, 0o700);
-  return directory;
-}
 /** With `finish`, the step runs in a session of its own. Neither Ctrl-C nor a lost connection then ends it halfway. */
 async function composeStep({ root, composeOutput }, store, argv, failed, { input = '', finish = false } = {}) {
   const child = spawn('docker', [...store.compose.args, ...argv], { cwd: root, env: store.compose.env, detached: finish });
@@ -117,7 +115,8 @@ async function composeStep({ root, composeOutput }, store, argv, failed, { input
   }
   return output.trim();
 }
-const markerQuery = "SELECT coalesce(shobj_description(oid, 'pg_database'), '-') FROM pg_database WHERE datname = 'neutral_store'";
+const markerOf = database => `SELECT coalesce(shobj_description(oid, 'pg_database'), '-') FROM pg_database WHERE datname = '${database}'`;
+const markerQuery = markerOf('neutral_store');
 const administer = ['exec', '-T', 'database', 'psql', '-XAtqw', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'postgres'];
 
 /** An interrupted stop can still take effect later. Finish it before the shop starts. */
@@ -193,7 +192,9 @@ async function writeBackup(argv, tools) {
     say(`Store: ${store.project} (${tools.root}), configuration ${store.configuration}`);
     // Customer data: only the owner of this directory may read any part of it.
     umask(0o077);
-    const directory = await backupDirectory(tools);
+    const directory = resolve(tools.root, '.context/backups');
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    await chmod(directory, 0o700);
     for (const name of await readdir(directory)) if (name.startsWith('.partial-')) await rm(resolve(directory, name), { recursive: true, force: true });
     work = await mkdtemp(resolve(directory, '.partial-'));
     const failed = observed => refusal('starter_backup_failed', '/backup', observed,
@@ -270,8 +271,9 @@ const newer = (left, right) => {
   return index >= 0 && a[index] > b[index];
 };
 
-const previous = 'neutral_store_before_', exchangeName = 'starter_restore_exchange';
+const exchangeName = 'starter_restore_exchange';
 const databaseTime = date => stamp(date).replace('T', '_').replace('Z', '');
+const keptTime = name => name.slice(previous.length).replace(/(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d)/u, '$1-$2-$3T$4:$5:$6Z');
 const exchange = ['exec', '-T', 'database', 'psql', '-XAtqw', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', `dbname=postgres application_name=${exchangeName}`];
 /** `take <new> <time>` puts the builds in use aside and takes the new ones. It can run again after it stopped halfway, and does nothing after it is complete. */
 const take = `take() {
@@ -284,43 +286,84 @@ const take = `take() {
   for entry in "$1"/*; do if [ -e "$entry" ]; then mv -- "$entry" .; fi; done
   rmdir "$1"
 }`;
-const inStore = database => ['exec', '-T', 'database', 'psql', '-XAtqw', '-v', 'ON_ERROR_STOP=1', '-U', 'starter_install', '-d', database];
-const holdQuery = "SELECT count(*) FROM public.commerce_settings WHERE key = 'starter_jobs_hold'";
-/** A script for a person. It puts the previous database and its builds back in use, and asks the database before each change. */
-function wayBack({ project, image, buildsVolume, port }, configuration, at, backupAt) {
-  const compose = `docker compose --project-name ${project}`, ask = `${compose} ${administer.join(' ')}`, asked = `${compose} ${inStore('neutral_store').join(' ')}`;
-  const kept = previous + at, start = upCommand({ project, port }, configuration);
-  return `#!/bin/sh
-# Put ${kept} back in use, the database that a restore replaced.
-set -eu
-cd "$(dirname "$0")/../.."
-progress=.context/backups/go-back-${at}.time
-found=$(${ask} -c "SELECT count(*) FROM pg_database WHERE datname = '${kept}'") || {
-  echo 'The database did not answer. Nothing was changed. Start the store with \`${start}\`, then run this file again.' >&2
-  exit 1
+/** Give the builds of the last restore their place. The next command completes a restore that ended right after its exchange. */
+const settle = at => `${take}
+cd ${builds}
+if [ ! -e .before-${at} ] && [ -e .incoming ]; then mv .incoming .incoming-${at}; fi
+take .incoming-${at} ${at}`;
+const keptDatabases = async (tools, store, failed) => (await composeStep(tools, store, administer, failed,
+  { input: `SELECT datname FROM pg_database WHERE datname ~ '^${previous}[0-9]{8}_[0-9]{6}$' ORDER BY 1` })).split('\n').filter(Boolean);
+/** '1' or '0', and anything else if the database does not say. */
+const isHeld = (tools, store, database) => composeStep(tools, store, ['exec', '-T', 'database', 'psql', '-XAtqw', '-v', 'ON_ERROR_STOP=1', '-U', 'starter_install', '-d', database],
+  undefined, { finish: true, input: "SELECT count(*) FROM public.commerce_settings WHERE key = 'starter_jobs_hold'" }).catch(() => undefined);
+/** One transaction. Its answer can get lost, and it can still take effect later. Then end its session, and ask which database is in use. */
+async function exchangeDatabases(tools, store, taken, kept) {
+  try {
+    await composeStep(tools, store, exchange, undefined, { finish: true,
+      input: `BEGIN;\nALTER DATABASE neutral_store RENAME TO ${kept};\nALTER DATABASE ${taken} RENAME TO neutral_store;\nCOMMIT;\n` });
+    return 'done';
+  } catch {
+    const [ended, exchanged] = (await composeStep(tools, store, administer, undefined, { finish: true,
+      input: `SELECT coalesce(bool_and(pg_terminate_backend(pid, 10000)), true) FROM pg_stat_activity WHERE application_name = '${exchangeName}';
+SELECT count(*) FROM pg_database WHERE datname = '${kept}';\n` }).catch(() => '')).split('\n');
+    return ended === 't' && ['0', '1'].includes(exchanged) ? exchanged === '1' ? 'done' : 'refused' : 'unknown';
+  }
 }
-if [ "$found" = 0 ] && [ ! -s $progress ]; then
-  echo 'No database is named ${kept}, so there is nothing to put back. Nothing was changed. If the shop is stopped, start it with \`${start}\`.'
-  exit 0
-fi
-trap '[ $? = 0 ] || echo "This is not finished, and the shop may be stopped. Correct the reason above, then run this file again." >&2' EXIT
-[ "$found" = 0 ] || date -u +%Y%m%d_%H%M%S > $progress
-aside=$(cat $progress)
-${compose} stop application
-[ "$found" = 0 ] || ${ask} -c BEGIN -c "ALTER DATABASE neutral_store RENAME TO ${previous}$aside" -c 'ALTER DATABASE ${kept} RENAME TO neutral_store' -c COMMIT
-docker run --rm --network none --mount source=${buildsVolume},target=${builds} --workdir ${builds} --entrypoint sh ${image} -ec '${take}
-take .incoming-${at} ${at}
-take .before-${at} "$1"' sh "$aside"
-held=$(${asked} -c "${holdQuery}")
-if [ "$held" = 0 ]; then
-  echo 'The previous database is in use, but the store is not started. Its recurring jobs are not held, so it could charge a renewal that the other database has charged already.'
-  echo 'Run the statement of “Hold the jobs of your own database” in ${guide}. Its backup time is ${backupAt}. The command for it is:'
-  echo '${asked}'
-  exit 1
-fi
-${start}
-rm $progress
-`;
+/** In a session of its own too. A lost terminal would end it with its first line. */
+async function startStore({ root }, { project, port, configuration }) {
+  say('Starting the store.');
+  const child = spawn(process.execPath, [resolve(root, 'lifecycle.mjs'), 'up', '--configuration', configuration], { cwd: root, detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, COMPOSE_PROJECT_NAME: project, OPENLUP_STARTER_PORT: String(port) } });
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => process.stderr.write(bytes));
+  return finished(child, 'up').then(() => true, () => false);
+}
+const startFailed = (next, observed) => refusal('starter_restore_start_failed', '/restore', observed, 'The start failed for the reason printed above.',
+  `Correct that reason, then run \`${upCommand(next, next.configuration)}\`. Do not repeat the restore.`, 'Check a known order in the store.');
+
+/** `restore --back`: use a database again that a restore put aside. The databases are exchanged last, so the same command can run again after any failure. */
+async function goBack({ back, configuration: named }, tools) {
+  await tools.admitProjectState();
+  const unlock = await tools.lockProjectOperation();
+  let handoff, next;
+  try {
+    const store = await findStore(tools), configuration = named ?? store.configuration;
+    say(`Store: ${store.project} (${tools.root})`);
+    if (!configuration) throw storeRequired('No container of this store names its configuration.');
+    const { parseStarterPort } = await import('./shared/config.ts');
+    const selected = await tools.selectConfiguration(configuration);
+    next = { project: store.project, configuration, port: parseStarterPort(env.OPENLUP_STARTER_PORT || store.port, selected.publicOrigin === undefined) };
+    const refused = (observed, fix = 'Check the printed output, then retry.') =>
+      refusal('starter_restore_failed', '/back', observed, 'This command changed nothing.', fix, `Run \`${backUsage}\` again.`);
+    handoff = prepareRuntimeHandoff(store.project, [tools.root]);
+    Object.assign(store.compose.env, handoff.environment);
+    if (!store.database?.State.Running) await composeStep(tools, store, ['up', '--wait', 'database'], refused('The database did not start.'));
+    const silent = refused('The database did not answer.'), kept = await keptDatabases(tools, store, silent);
+    if (!kept.includes(back)) throw refused(back ? `No database is named ${back}. It is in use already, or it was removed.` : 'The command needs the name of a kept database.',
+      `${kept.length ? `Choose one of these: ${kept.join(', ')}.` : 'This store keeps no other database.'} If the shop is stopped, start it with \`${upCommand(next, configuration)}\`.`);
+    const other = storeMarkerRefusal(await composeStep(tools, store, administer, silent, { input: markerOf(back) }), selected);
+    if (other) throw refused(other.observed, 'Name the configuration of that database with `--configuration`.');
+    // The database in use can have charged what this one still sees as due. So it never comes back without its hold.
+    const held = await isHeld(tools, store, back);
+    if (held === '0') throw refused(`The recurring jobs of ${back} are not held. They could charge a renewal that the database in use has charged already.`,
+      `Run the statement of “Hold the jobs of your own database” in ${guide}. The time of the backup in it is ${keptTime(back)}. Send it to \`docker compose --project-name ${store.project} exec -T database psql -v ON_ERROR_STOP=1 -U starter_install -d ${back}\`.`);
+    if (held !== '1') throw refused(`${back} did not say whether its recurring jobs are held.`);
+
+    await safePoint(refused);
+    committed = true;
+    const time = back.slice(previous.length), at = databaseTime(new Date());
+    const halfway = observed => refusal('starter_restore_incomplete', '/back', observed, 'The shop may be stopped, and the change is not complete.',
+      'Correct the reason printed above, then run the same command again.', 'Check a known order in the store.');
+    const files = script => composeStep(tools, store, ['run', '--rm', '--no-deps', '-T', 'installation', 'sh', '-ec', script], halfway('The catalogue builds could not be exchanged.'), { finish: true });
+    await composeStep(tools, store, ['stop', 'application'], halfway('The shop could not be stopped.'), { finish: true });
+    await files(`${settle(kept.at(-1).slice(previous.length))}\ntake .before-${time} for-${time}`);
+    if (await exchangeDatabases(tools, store, back, previous + at) !== 'done') throw halfway('The databases could not be exchanged. Another program may still use one of them.');
+    await files(`cd ${builds}; mv .before-for-${time} .before-${at}`).catch(() => {});
+    next.kept = previous + at;
+  } finally { try { handoff?.cleanup(); } finally { await unlock(); } }
+  const started = await startStore(tools, next);
+  say(`${back} is in use again. The other database is kept as ${next.kept}.`);
+  if (!started) throw startFailed(next, 'The previous database is in use, but the store did not start.');
+  say(`Its recurring jobs are held. Before you release them, follow “After a restore” in ${guide}.`);
 }
 function occupied(port) {
   return new Promise(done => {
@@ -330,7 +373,8 @@ function occupied(port) {
 
 export const restore = (argv, tools) => uninterrupted(() => loadBackup(argv, tools));
 async function loadBackup(argv, tools) {
-  const { file: given, from } = parse('restore', argv);
+  const asked = parse('restore', argv), { file: given, from } = asked;
+  if (asked.back !== undefined) return goBack(asked, tools);
   const file = resolve(tools.root, given);
   const invalid = observed => refusal('starter_restore_file_invalid', '/file', observed, 'The file is incomplete, changed or not a backup of this command. Nothing was changed.',
     `Use a complete file that \`./lifecycle backup\` wrote. For a plain dump: ${generalSteps}`, `Run \`${usage.restore}\` again.`);
@@ -417,10 +461,11 @@ async function loadBackup(argv, tools) {
     say('Loading the backup beside the current database.');
     // Only an interrupted restore leaves a database with this name. It was never in use.
     await sql(`DROP DATABASE IF EXISTS ${incoming} WITH (FORCE);\nCREATE DATABASE ${incoming} OWNER starter_install;\nCOMMENT ON DATABASE ${incoming} IS ${sqlText(manifest.databaseMarker)};\n`);
-    let swapped = false, back;
+    const earlier = await keptDatabases(tools, store, untouched('The database refused a restore step.')), last = earlier.at(-1);
+    let swapped = false;
     try {
       await load('database.dump', ['exec', '-T', 'database', 'pg_restore', '-U', 'starter_install', '--exit-on-error', '-d', incoming], 'PostgreSQL could not load the backup.');
-      await load('catalogue-builds.tar', container('sh', '-ec', `cd ${builds}; rm -rf .incoming; mkdir .incoming; tar -xf - -C .incoming`), 'The catalogue builds could not be loaded.');
+      await load('catalogue-builds.tar', container('sh', '-ec', `${last ? settle(last.slice(previous.length)) : `cd ${builds}`}\nrm -rf .incoming; mkdir .incoming; tar -xf - -C .incoming`), 'The catalogue builds could not be loaded.');
       say('Installing the restored store beside the current one.');
       await run(container('node', 'lifecycle.mjs', 'restore-check', manifest.createdAt, '--configuration', manifest.configuration),
         'The restored store did not pass the installation. The reason is printed above.');
@@ -429,73 +474,46 @@ async function loadBackup(argv, tools) {
       await safePoint(untouched);
       committed = true;
       const at = databaseTime(new Date()), kept = previous + at, stored = store.configuration ?? manifest.configuration;
-      if (existing) {
-        // On disk before the change, because the terminal can be gone after it.
-        back = resolve(await backupDirectory(tools), `go-back-${at}.sh`);
-        await writeFile(back, wayBack({ ...store, port: store.port ?? port }, stored, at, manifest.createdAt), { mode: 0o600 });
-      }
       if (running) try {
         serves = false;
         await run(['stop', 'application'], 'The shop could not be stopped.', { finish: true });
       } catch (error) { await startAgain(tools, store); throw error; }
       const jobs = (step, options) => run(container('node', 'lifecycle.mjs', step, ...step === 'restore-hold' ? [manifest.createdAt] : [], '--configuration', stored),
         'The recurring jobs of the previous database could not be changed.', { finish: true, ...options });
-      const isHeld = database => composeStep(tools, store, inStore(database), undefined, { finish: true, input: holdQuery }).catch(() => 'unknown');
       // Whoever goes back to the previous database must not charge what the restored one has charged since.
       const before = existing && await jobs('restore-hold').catch(() => undefined);
-      try {
-        await run(exchange, 'The databases could not be exchanged. Another program may still use the store database.', { finish: true,
-          input: `BEGIN;\nALTER DATABASE neutral_store RENAME TO ${kept};\nALTER DATABASE ${incoming} RENAME TO neutral_store;\nCOMMIT;\n` });
-      } catch (error) {
-        // The answer can get lost, and the exchange can still take effect later. End its session, then ask which database is in use.
-        const [ended, exchanged] = (await composeStep(tools, store, administer, undefined, { finish: true,
-          input: `SELECT coalesce(bool_and(pg_terminate_backend(pid, 10000)), true) FROM pg_stat_activity WHERE application_name = '${exchangeName}';
-SELECT count(*) FROM pg_database WHERE datname = '${kept}';\n` }).catch(() => '')).split('\n');
-        if (ended !== 't') {
-          const goBack = back && `sh ${relative(tools.root, back)}`;
-          back = undefined;
-          throw refusal('starter_restore_incomplete', '/restore', 'The database stopped answering during the exchange.',
-            `The shop is stopped. If a database named ${kept} exists, the restored one is in use, and that is the previous one.`,
-            goBack ? `Check Docker and the database, then run \`${goBack}\`. It puts the previous database back if it was replaced.` : 'Check Docker and the database, then repeat the restore with the same file.', again);
+      const toGoBack = `\`./lifecycle restore --back ${kept} --configuration ${stored}\``, result = await exchangeDatabases(tools, store, incoming, kept);
+      if (result === 'unknown') throw refusal('starter_restore_incomplete', '/restore', 'The database stopped answering during the exchange.',
+        `The shop is stopped. If a database named ${kept} exists, the restored one is in use, and that is the previous one.`,
+        existing ? `Check Docker, then run ${toGoBack}. It puts the previous database back if it was replaced.` : 'Check Docker, then repeat the restore with the same file.', again);
+      if (result === 'refused') {
+        if (existing && (!before || !await jobs('restore-put-back', { input: before }).then(() => true, () => false))) {
+          // The step can have worked without its answer. Only the database knows.
+          const held = await isHeld(tools, store, 'neutral_store');
+          if (held === '1') say('The recurring jobs of this store are held now. See `./lifecycle jobs`.');
+          else if (held !== '0') say('The database did not say whether the recurring jobs of this store are held. See `./lifecycle jobs`.');
         }
-        if (exchanged === '0') {
-          if (!before || !await jobs('restore-put-back', { input: before }).then(() => true, () => false)) {
-            // The step can have worked without its answer. Only the database knows.
-            const held = existing ? await isHeld('neutral_store') : '0';
-            if (held === '1') say('The recurring jobs of this store are held now. See `./lifecycle jobs`.');
-            else if (held !== '0') say('The database did not say whether the recurring jobs of this store are held. See `./lifecycle jobs`.');
-          }
-          if (running) await startAgain(tools, store);
-          throw error;
-        }
+        if (running) await startAgain(tools, store);
+        throw untouched('The databases could not be exchanged. Another program may still use the store database.');
       }
       swapped = true;
       next = { project: store.project, configuration: manifest.configuration, port };
-      if (back) {
-        const goBack = `sh ${relative(tools.root, back)}`, held = await isHeld(kept);
-        next.back = `The restored database is in use. The previous one is kept as ${kept}. To go back to it, run \`${goBack}\` here.${held === '1' ? ''
-          : ` ${held === '0' ? 'Its recurring jobs are not held.' : 'It did not say whether its recurring jobs are held.'} That file does not start the store before they are.`}`;
-        next.repair = `Run \`${goBack}\` to go back to the previous database. Then repeat the restore with the same file.`;
+      if (existing) {
+        const held = await isHeld(tools, store, kept);
+        next.back = `The restored database is in use. The previous one is kept as ${kept}. To go back to it, run ${toGoBack}.${held === '1' ? ''
+          : ` ${held === '0' ? 'Its recurring jobs are not held.' : 'It did not say whether its recurring jobs are held.'} The command refuses before they are.`}${last ? ` Earlier restores kept ${earlier.join(', ')}.` : ''}`;
       }
-      await composeStep(tools, store, container('sh', '-ec', `${take}\ncd ${builds}; if [ -e .incoming ]; then mv .incoming .incoming-${at}; fi; take .incoming-${at} ${at}`),
-        refusal('starter_restore_incomplete', '/restore', 'The database was exchanged, but the catalogue builds were not.',
-          `The restored database is in use. ${existing ? `The previous one is kept as ${kept}. ` : ''}The shop is stopped.`, next.repair ?? 'Repeat the restore with the same file.', again), { finish: true });
+      await composeStep(tools, store, container('sh', '-ec', settle(at)), refusal('starter_restore_incomplete', '/restore', 'The database was exchanged, but the catalogue builds were not.',
+        `The restored database is in use. ${existing ? `The previous one is kept as ${kept}. ` : ''}The shop is stopped.`,
+        `Repeat the restore with the same file.${existing ? ` To go back instead, run ${toGoBack}.` : ''}`, again), { finish: true });
       if (!existing) await run(administer, '', { finish: true, input: `DROP DATABASE ${kept}` }).catch(() => say(`The empty database ${kept} could not be removed. It holds no orders.`));
     } finally {
-      if (!swapped && back) await rm(back, { force: true });
       if (!swapped) await composeStep(tools, store, administer, undefined, { finish: true, input: `DROP DATABASE IF EXISTS ${incoming} WITH (FORCE)` }).catch(() => {});
     }
   } finally { try { handoff?.cleanup(); } finally { await unlock(); } }
 
-  say('Starting the store.');
-  // In a session of its own too. A lost terminal would end it with its first line.
-  const child = spawn(process.execPath, [resolve(tools.root, 'lifecycle.mjs'), 'up', '--configuration', next.configuration], { cwd: tools.root, detached: true,
-    stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, COMPOSE_PROJECT_NAME: next.project, OPENLUP_STARTER_PORT: String(next.port) } });
-  for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => process.stderr.write(bytes));
-  const started = await finished(child, 'up').then(() => true, () => false);
+  const started = await startStore(tools, next);
   if (next.back) say(next.back);
-  if (!started) throw refusal('starter_restore_start_failed', '/restore', 'The backup is restored, but the store did not start.',
-    'The restored database is in use and has passed the installation. The start failed for the reason printed above.',
-    `Correct that reason, then run \`${upCommand(next, next.configuration)}\`. Do not repeat the restore.`, 'Check a known order in the store.');
+  if (!started) throw startFailed(next, 'The backup is restored and in use, but the store did not start.');
   say(`Restored ${basename(file)} into store ${next.project}. Its recurring jobs are held. Before you accept sales or release them, follow “After a restore” in ${guide}.`);
 }
