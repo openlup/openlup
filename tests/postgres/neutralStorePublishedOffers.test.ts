@@ -712,7 +712,8 @@ describe('every offer that the quote accepts stays published, at its price', () 
     expect(seen.rows.filter(row => !row.quote.ok).map(row => row.quote)).toEqual(Array(3).fill({ ok: false, code: 'acquisition_terms_not_effective' }));
   }, 95_000);
   it('a store with many products, without more database statements for each page', async () => {
-    const seen = await observe<Record<string, Record<string, number>>>(join(work, 'demo'), 'offers_many', String.raw`
+    // Each size has its own database. The larger one has more products than one page of the catalogue reading holds.
+    const statementsWith = (products: number) => observe<Record<string, number>>(join(work, 'demo'), 'offers_many_' + products, String.raw`
   const { offer: { products: [first] } } = selectConfiguration();
   /** The demonstration store with this number of products. */
   function storeWith(products) {
@@ -726,21 +727,18 @@ describe('every offer that the quote accepts stays published, at its price', () 
     }
     return store;
   }
-  await install(storeWith(50));
-  for (const products of [3, 50]) {
-    await mount(storeWith(products));
-    seen[products] = {};
-    for (const path of ['/products/' + first.slug, '/', '/products', '/terms']) {
-      await (await fetch(base + path)).text(); // The first request also prepares the host.
-      statements = 0;
-      const html = await (await fetch(base + path)).text();
-      if (Object.values(stateOf(html).offersBySku).filter(offers => offers.length).length !== products) throw new Error(path);
-      seen[products][path] = statements;
-    }
+  await install(storeWith(${products}));
+  for (const path of ['/products/' + first.slug, '/', '/products', '/terms']) {
+    await (await fetch(base + path)).text(); // The first request also prepares the host.
+    statements = 0;
+    const html = await (await fetch(base + path)).text();
+    if (Object.values(stateOf(html).offersBySku).filter(offers => offers.length).length !== ${products}) throw new Error(path);
+    seen[path] = statements;
   }
 `);
-    expect(seen[3]!['/terms']).toBeGreaterThan(0);
-    expect(seen[50]).toEqual(seen[3]);
+    const few = await statementsWith(3), many = await statementsWith(120);
+    expect(few['/terms']).toBeGreaterThan(0);
+    expect(many).toEqual(few);
   }, 95_000);
   it('a tax-exclusive store', async () => {
     const store = await createStore('harbor', target => { applyChangedStore(target); });
