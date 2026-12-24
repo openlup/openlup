@@ -130,14 +130,18 @@ A restored database does not know what happened after its backup. A renewal that
    | In the previous database | In this store |
    | --- | --- |
    | Cancelled | Repeat it. |
-   | Paused, with or without an end | Pause without an end. After the release, resume the subscription when the pause there ends (`resumesAt`), then move its next date to `nextDateAfterPause`. If the panel refuses the move because the old date is near, resume after the old date. |
+   | Paused, with or without an end | Pause without an end. After the release, resume the subscription when the pause there ends (`resumesAt`), then move its next date to `nextDateAfterPause`. |
    | Cancelled or paused, but that is the older state, because this backup is newer | Pause without an end. After the release, resume the subscription before its next date, which then stays. After that date, a resume moves it to the next interval. |
    | Active, but paused here with an end | Resume it here, then follow the next row. |
-   | A later next date | Move the date to the same day or, if the case stays, to the next one. If the panel refuses because the old date is near, pause without an end and resume after the old date. |
+   | A later next date | Move the date to the same day or, if the case stays, to the next one. If the panel refuses because the old date is near or the new one is too far away, pause without an end. After the release, resume the subscription and move its date. |
    | A renewal with a payment, and its order is here | Send the payment event again. If the order stays unpaid, follow the next row. |
-   | A paid renewal, and its order is not here | Pause and resume the subscription, so that it is active with the same next date as there. Send the paid parcel from the old order, or refund it. |
+   | A paid renewal, and its order is not here | Pause and resume the subscription, so that it is active with the same next date as there. If the case stays, move the date to the next day. Send the paid parcel from the old order, or refund it. |
    | A renewal sent to the provider without a result, and its order is not here | Pause the subscription without an end, or cancel it. After the release, look the payment up at the provider before you resume it. |
    | An erased customer | Repeat the erasure. |
+
+   If the panel refuses a pause or a cancellation because a payment is open, first send the event with the result of that payment again, also when it was declined. Then repeat the step.
+
+   After each resume, compare the next date with the date in the previous database, or with `nextDateAfterPause`. If the date here is earlier, move it at once. If the panel refuses the move, pause without an end again and try later: after the old date if that one is near, or when the new date is close enough. An earlier date charges the customer too early.
 
 5. Read `./lifecycle jobs` again, then use the command that it shows:
 
