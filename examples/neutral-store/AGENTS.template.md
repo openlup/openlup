@@ -81,8 +81,14 @@ invent health claims.
 The command writes `owned/brief.ts`, so change the brief instead of that file.
 In the full layout `owned/brief-store.ts` turns it into the configuration, in the
 skeleton `owned/store.config.ts` does.
+In a store from a brief, change brand, texts, images, colors and delivery prices in
+the brief and repeat the command. The first row of the table below is then only for
+a setting that the brief does not have. `npm run settings -- show <key>` gives the
+place of a setting and the form of its value. Where a guide names an `offer` field in
+`owned/store.config.ts`, edit the function `storeFromBrief` in such a store.
 
-Read `mode` in `owned/store.config.ts` first. It sets the limits below. It gives
+Read `mode` in `owned/store.config.ts` first. In a store from a brief it is
+`store.mode` in `owned/brief.ts`. It sets the limits below. It gives
 no permission of its own: deploying still needs the owner's request.
 
 **`mode: 'demo'`, or an earlier configuration with `legal.demoOnly: true`**

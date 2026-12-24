@@ -42,6 +42,7 @@ interface AdapterLogEntry {
   key?: string;
   amount?: number;
   currency?: string;
+  intent?: string;
 }
 
 const providerKind = 'card_gateway';
@@ -118,6 +119,8 @@ function buildUsConfiguration(): StoreConfig {
     },
     purchase: {
       ...base.purchase,
+      // Every buyer of this file has the same address.
+      attemptLimits: { ...base.purchase.attemptLimits, maxPerRequester: 500 },
       tax: { vatRateBps: 0, category: 'standard', legalBasis: 'US destination sales tax' },
       taxBasis: 'tax_exclusive',
       taxExclusive: {
@@ -167,6 +170,10 @@ async function freePort(): Promise<number> {
   return address.port;
 }
 
+// A test blocks while it runs a command. The server closes an idle connection after some seconds, and a request that
+// reuses it at that moment is lost with ECONNRESET.
+const ownConnection = { Connection: 'close' };
+
 async function callAction(
   operation: string,
   data: Record<string, unknown>,
@@ -179,7 +186,7 @@ async function callAction(
     headers: {
       Origin: origin,
       'X-Starter-Request': '1',
-      'Content-Type': 'application/json',
+      ...ownConnection, 'Content-Type': 'application/json',
       'Idempotency-Key': key,
       ...(cookie ? { Cookie: cookie } : {}),
     },
@@ -333,6 +340,8 @@ ${existingPaymentRail.replace(
 const gatewaySecret = ${JSON.stringify(webhookSecret)};
 export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
   {
+    // The events name this account, so the store must know that it is its own.
+    accountScope: { accountRef: ${JSON.stringify(ownAccountRef)}, mode: 'test' },
     capabilities: {
       providerKind: ${JSON.stringify(providerKind)},
       captureFlows: [{ kind: 'card_payment', handoff: 'client-confirmed', methodFamilies: ['card'] }],
@@ -368,8 +377,11 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
         const customerRef = input.customerRef ?? 'cus_owned';
         appendFileSync(
           paymentLogFile,
-          JSON.stringify({ seam: 'payment', op: 'execute', flow, mode: input.mode, id: providerPaymentRef, amount: input.money.amountMinor, currency: input.money.currency }) + '\\n',
+          JSON.stringify({ seam: 'payment', op: 'execute', flow, mode: input.mode, id: providerPaymentRef, amount: input.money.amountMinor, currency: input.money.currency, intent: input.intentRef }) + '\\n',
         );
+        // The provider has the money now. This ends the run before the store can save the reference.
+        if (flow === 'off_session' && existsSync(${JSON.stringify(adapterLogPath + '.die-after-charge')})) process.kill(process.pid, 'SIGKILL');
+        while (flow === 'off_session' && existsSync(${JSON.stringify(adapterLogPath + '.wait-after-charge')})) await new Promise(done => setTimeout(done, 50));
         return {
           outcome: { kind: 'attempt', status: 'sent_to_provider' },
           dispatch: { kind: 'dispatched', providerPaymentRef },
@@ -420,6 +432,7 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
           intentRef: string;
           amountMinor: number;
           currency: string;
+          attemptRef?: string;
           customerRef?: string;
           paymentMethodRef?: string;
           setupFutureUsage?: 'off_session';
@@ -446,8 +459,8 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
           kind: 'money' as const,
           providerPaymentRef: parsed.providerPaymentRef,
           intentRef: parsed.intentRef,
-          attemptRef: null,
-          outcome: parsed.type === 'payment.refunded' ? 'refunded' as const : 'succeeded' as const,
+          attemptRef: parsed.attemptRef ?? null,
+          outcome: parsed.type === 'payment.refunded' ? 'refunded' as const : parsed.type === 'payment.failed' ? 'failed' as const : 'succeeded' as const,
           money,
           ...(parsed.type === 'payment.refunded' ? { refund: { kind: 'full-reversal' as const, reason: 'refund' as const,
             operationId: 're_' + parsed.providerPaymentRef, originalPaymentMoney: money } } : {}),
@@ -472,6 +485,7 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
     },
     readbackPort: {
       async readPayment(input) {
+        if (input.purpose === 'recovery') appendFileSync(${JSON.stringify(adapterLogPath + '.readbacks')}, input.identity.intentRef + '\\n');
         if (input.purpose === 'recovery' && existsSync(${JSON.stringify(adapterLogPath + '.paid-readback')})
           && readFileSync(${JSON.stringify(adapterLogPath + '.paid-readback')}, 'utf8') !== 'off') {
           return { identity: input.identity, expectedMoney: input.expectedMoney, purpose: input.purpose, kind: 'succeeded' as const,
@@ -730,7 +744,7 @@ it('wires owned tax and payment adapters automatically in host startup and lifec
     const webhook = signGatewayWebhook(payload);
     return fetch(`${baseURL}/api/webhooks/${providerKind}`, {
       method: 'POST',
-      headers: { Host: new URL(baseURL).host, 'Content-Type': 'application/json', 'x-card-gateway-signature': webhook.signature },
+      headers: { Host: new URL(baseURL).host, ...ownConnection, 'Content-Type': 'application/json', 'x-card-gateway-signature': webhook.signature },
       body: webhook.rawBody,
     });
   };
@@ -848,7 +862,7 @@ it('wires owned tax and payment adapters automatically in host startup and lifec
       method: 'POST',
       headers: {
         Host: new URL(baseURL).host,
-        'Content-Type': 'application/json',
+        ...ownConnection, 'Content-Type': 'application/json',
         'x-card-gateway-signature': renewalWebhook.signature,
       },
       body: renewalWebhook.rawBody,
@@ -1006,7 +1020,7 @@ export const providerBindings = {
   });
   const initWebhookResp = await fetch(`${slotOrigin}/api/webhooks/${providerKind}`, {
     method: 'POST',
-    headers: { Host: new URL(slotOrigin).host, 'Content-Type': 'application/json', 'x-card-gateway-signature': initWebhook.signature },
+    headers: { Host: new URL(slotOrigin).host, ...ownConnection, 'Content-Type': 'application/json', 'x-card-gateway-signature': initWebhook.signature },
     body: initWebhook.rawBody,
   });
   expect(initWebhookResp.status).toBe(200);
@@ -1334,7 +1348,7 @@ it('retains the verified channel and one consent through a promotional purchase,
   const deliver = async (host: string, event: Capture = captured) => {
     const webhook = signGatewayWebhook(event);
     const response = await fetch(`${host}/api/webhooks/${providerKind}`, { method: 'POST',
-      headers: { Host: new URL(host).host, 'Content-Type': 'application/json', 'x-card-gateway-signature': webhook.signature },
+      headers: { Host: new URL(host).host, ...ownConnection, 'Content-Type': 'application/json', 'x-card-gateway-signature': webhook.signature },
       body: webhook.rawBody, signal: AbortSignal.timeout(10_000) });
     return response.status;
   };
@@ -2856,7 +2870,7 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     const webhook = signGatewayWebhook({ id, type, createdAt, providerPaymentRef: charge.remote, intentRef: charge.intent, amountMinor: charge.amount, currency: 'USD',
       ...(card ? { customerRef: 'cus_owned', paymentMethodRef: 'pm_owned_' + charge.remote, setupFutureUsage: 'off_session' } : {}) });
     return (await fetch(`${baseURL}/api/webhooks/${providerKind}`, { method: 'POST', headers: { Host: new URL(baseURL).host,
-      'Content-Type': 'application/json', 'x-card-gateway-signature': webhook.signature }, body: webhook.rawBody })).status;
+      ...ownConnection, 'Content-Type': 'application/json', 'x-card-gateway-signature': webhook.signature }, body: webhook.rawBody })).status;
   };
   const state = async (order: string) => (await installer!.query(`SELECT to_jsonb(q) AS row FROM (SELECT o.status AS "order", i.status AS intent, a.state AS activation,
       s.status AS subscription, t.subscription_id IS NOT NULL AS terms, op.state AS renewal, public.tax_transaction_read(o.id)->>'status' AS tax
@@ -3128,5 +3142,241 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
         expect(plain.stdout.trim(), plain.stderr).toBe('disabled');
       }
     } finally { writeFileSync(mount, mountSource); }
+  }, 240_000);
+
+  // The provider has the money and the run died before the store saved the payment's reference. The provider's signed
+  // event names the store's payment intent and the payment, so it saves the reference itself and closes the case.
+  const dieFile = () => adapterLogPath + '.die-after-charge';
+  const readbacks = (intent: string) => (existsSync(adapterLogPath + '.readbacks') ? readFileSync(adapterLogPath + '.readbacks', 'utf8') : '')
+    .split('\n').filter(line => line === intent).length;
+  const waitFile = () => adapterLogPath + '.wait-after-charge';
+  const dueRenewal = async () => {
+    const { orderId, charge: initial } = await start();
+    expect(await deliver(initial, 'evt_first_' + orderId)).toBe(200);
+    const subscription = (await installer!.query('SELECT subscription_id AS id FROM public.subscription_activations WHERE order_id=$1', [orderId])).rows[0].id as string;
+    const due = new Date(Date.now() - 120_000).toISOString();
+    await installer!.query("UPDATE public.subscription_cycles SET scheduled_at=$2::timestamptz-interval '28 days' WHERE subscription_id=$1", [subscription, due]);
+    await installer!.query('UPDATE public.subscriptions SET next_cycle_at=$2::timestamptz WHERE id=$1', [subscription, due]);
+    return subscription;
+  };
+  const lostRenewal = async () => {
+    const subscription = await dueRenewal();
+    writeFileSync(dieFile(), '');
+    try {
+      const died = spawnSync(process.execPath, ['lifecycle.mjs', 'renewal', '--configuration', 'us-owned', '--database-url', runtimeUrl],
+        { cwd: app, encoding: 'utf8', env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' } });
+      expect(died.signal, died.stderr).toBe('SIGKILL');
+    } finally { rmSync(dieFile()); }
+    // The dead run also holds the lease of its job. The test ends that wait early.
+    await installer!.query("UPDATE public.platform_job_controls SET lease_until=now()-interval '1 second' WHERE lease_until>now()");
+    return renewalOf(subscription);
+  };
+  const renewalOf = async (subscription: string) => {
+    const saved = (await installer!.query(`SELECT op.id AS operation, op.operation_fingerprint AS fingerprint, i.id AS intent, i.order_id AS "order",
+        i.amount_minor::int AS amount, a.id AS attempt, a.request_payload AS request
+      FROM public.subscription_renewal_operations op JOIN public.commerce_settlement_intents i ON i.renewal_operation_id=op.id
+      JOIN public.payment_provider_attempts a ON a.settlement_intent_id=i.id WHERE op.subscription_id=$1`, [subscription])).rows;
+    expect(saved).toHaveLength(1);
+    const row = saved[0] as { operation: string; fingerprint: string; intent: string; order: string; amount: number; attempt: string; request: Record<string, string> };
+    const charges = () => readAdapterLog().filter(entry => entry.op === 'execute' && entry.intent === row.intent);
+    expect(charges()).toHaveLength(1);
+    const { readExceptions } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/support-exceptions.ts')).href);
+    return {
+      ...row, charges, charge: { intent: row.intent, amount: row.amount, remote: charges()[0]!.id! } satisfies Charge,
+      /** The lease of the last run ended, as after five minutes. */
+      leaseEnds: () => installer!.query(`UPDATE public.subscription_renewal_operations SET claimed_at=now()-interval '10 minutes',
+        attempt_prepared_at=least(attempt_prepared_at,now()-interval '10 minutes'), lease_expires_at=now()-interval '5 minutes' WHERE id=$1`, [row.operation]),
+      event: async (id: string) => (await installer!.query(`SELECT payment_attempt_id AS attempt, processing_status AS status, provider_payment_id AS remote
+        FROM public.payment_provider_attempt_evidence WHERE provider_event_id=$1`, [id])).rows,
+      read: async () => {
+        const { rows: [now] } = await installer!.query(`SELECT o.status AS "order", i.status AS intent, op.state AS renewal, op.external_attempt_ref AS reference,
+            op.claim_generation::int AS runs, a.status AS attempt, a.provider_attempt_id AS remote, s.next_cycle_at>now() AS moved,
+            (SELECT count(*)::int FROM public.commerce_orders r JOIN public.subscription_renewal_operations q ON q.id=r.renewal_operation_id WHERE q.subscription_id=s.id) AS orders
+          FROM public.subscription_renewal_operations op JOIN public.commerce_settlement_intents i ON i.renewal_operation_id=op.id
+          JOIN public.commerce_orders o ON o.id=i.order_id JOIN public.payment_provider_attempts a ON a.settlement_intent_id=i.id
+          JOIN public.subscriptions s ON s.id=op.subscription_id WHERE op.id=$1`, [row.operation]);
+        const items = (await readExceptions(runtime!, { scope: { kind: 'subscription', id: subscription } }, config.id, randomUUID()))!.items as Array<{ kind: string }>;
+        return { ...now, cases: items.map(item => item.kind).sort(), charges: charges().length };
+      },
+    };
+  };
+  const lost = { order: 'pending_payment', intent: 'created', renewal: 'attempt_prepared', reference: null, attempt: 'created', remote: null,
+    moved: false, orders: 1, cases: ['net_review', 'renewal_unconfirmed'], charges: 1 };
+  // The review of a renewal with tax on top is open for every prepared payment. It says nothing about a lost reference.
+  const review = ['net_review'];
+  const closed = (remote: string) => ({ order: 'paid', intent: 'settled', renewal: 'succeeded', reference: remote, attempt: 'succeeded', remote,
+    moved: true, orders: 1, cases: [], charges: 1 });
+  const unlinked = (remote: string) => [{ attempt: null, status: 'received', remote }];
+  type Lost = Awaited<ReturnType<typeof renewalOf>>;
+  const send = async (renewal: Lost, id: string, change: Record<string, unknown> = {}) => {
+    const webhook = signGatewayWebhook({ id, type: 'payment.succeeded', createdAt: new Date().toISOString(), providerPaymentRef: renewal.charge.remote,
+      intentRef: renewal.intent, amountMinor: renewal.amount, currency: 'USD', ...change });
+    return (await fetch(`${baseURL}/api/webhooks/${providerKind}`, { method: 'POST', headers: { Host: new URL(baseURL).host,
+      ...ownConnection, 'Content-Type': 'application/json', 'x-card-gateway-signature': webhook.signature }, body: webhook.rawBody })).status;
+  };
+
+  it.each([false, true])('closes a renewal by the late event when its run died after the charge (status check finds payments: %s)', async found => {
+    tax('');
+    paidReadback(found);
+    try {
+      const suffix = found ? '_found' : '';
+      // a. The event arrives while the lease of the dead run is live.
+      const live = await lostRenewal();
+      expect(await live.read()).toEqual({ ...lost, runs: 1, cases: review });
+      expect(await send(live, 'evt_live' + suffix)).toBe(200);
+      expect(await live.read()).toEqual({ ...closed(live.charge.remote), runs: 1 });
+      expect(await live.event('evt_live' + suffix)).toMatchObject([{ attempt: live.attempt, remote: live.charge.remote }]);
+
+      // b. The event arrives after the lease ended and before the next run.
+      const ended = await lostRenewal();
+      await ended.leaseEnds();
+      expect(await ended.read()).toEqual({ ...lost, runs: 1 });
+      expect(await send(ended, 'evt_ended' + suffix)).toBe(200);
+      expect(await ended.read()).toEqual({ ...closed(ended.charge.remote), runs: 1 });
+
+      // c. Another run took a new lease and could not confirm the payment. Then the event arrives.
+      const retaken = await lostRenewal();
+      await retaken.leaseEnds();
+      worker();
+      expect(await retaken.read()).toEqual({ ...lost, runs: 2 });
+      const at = new Date().toISOString();
+      // d. The same event twice, then a second event for the same payment.
+      for (let repeat = 0; repeat < 2; repeat += 1) {
+        expect(await send(retaken, 'evt_twice' + suffix, { createdAt: at })).toBe(200);
+        expect(await retaken.read()).toEqual({ ...closed(retaken.charge.remote), runs: 2 });
+      }
+      expect(await send(retaken, 'evt_second' + suffix)).toBe(200);
+      expect(await retaken.read()).toEqual({ ...closed(retaken.charge.remote), runs: 2 });
+
+      // The provider refused the payment. The event has no effect, as before, and the renewal is an open case.
+      const refused = await lostRenewal();
+      const failure = { type: 'payment.failed', createdAt: at };
+      await refused.leaseEnds();
+      for (let repeat = 0; repeat < 2; repeat += 1) expect(await send(refused, 'evt_refused' + suffix, failure)).toBe(200);
+      expect(await refused.read()).toEqual({ ...lost, runs: 1 });
+      expect(await refused.event('evt_refused' + suffix)).toEqual(unlinked(refused.charge.remote));
+
+      // No later run changes a result or charges again. The event alone was enough, without a status check.
+      worker();
+      for (const renewal of [live, ended, retaken]) expect(await renewal.read()).toMatchObject(closed(renewal.charge.remote));
+      expect(await refused.read()).toEqual({ ...lost, runs: 2 });
+      for (const renewal of [live, ended, retaken, refused]) expect(readbacks(renewal.intent)).toBe(0);
+    } finally { paidReadback(false); }
+  }, 240_000);
+
+  it('gives one result when the event arrives while a healthy run is between the charge and the save', async () => {
+    tax('');
+    const during = async (work: (renewal: Lost) => Promise<void>) => {
+      const subscription = await dueRenewal(), before = readAdapterLog().filter(entry => entry.flow === 'off_session').length;
+      writeFileSync(waitFile(), '');
+      const run = spawn(process.execPath, ['lifecycle.mjs', 'renewal', '--configuration', 'us-owned', '--database-url', runtimeUrl],
+        { cwd: app, stdio: ['ignore', 'pipe', 'pipe'], env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' } });
+      let output = '';
+      run.stdout!.on('data', chunk => { output += String(chunk); }); run.stderr!.on('data', chunk => { output += String(chunk); });
+      const done = new Promise<number | null>(resolve => run.once('exit', resolve));
+      try {
+        for (let i = 0; readAdapterLog().filter(entry => entry.flow === 'off_session').length === before && i < 300; i += 1) await new Promise(resolve => setTimeout(resolve, 100));
+        const renewal = await renewalOf(subscription);
+        await work(renewal);
+        rmSync(waitFile(), { force: true });
+        expect(await done, output).toBe(0);
+        return { renewal, output };
+      } finally { rmSync(waitFile(), { force: true }); }
+    };
+    // The event wins. The run cannot save over it and reports an open result.
+    const paid = await during(async renewal => {
+      expect(await send(renewal, 'evt_healthy')).toBe(200);
+      expect(await renewal.read()).toEqual({ ...closed(renewal.charge.remote), runs: 1 });
+    });
+    expect(await paid.renewal.read()).toEqual({ ...closed(paid.renewal.charge.remote), runs: 1 });
+    expect(paid.output).toContain('awaiting_provider');
+    // Both at the same moment. The run can still post the tax of the order: 503, and the provider sends the same event again.
+    let answer: Promise<number> | undefined;
+    const same = { createdAt: new Date().toISOString() };
+    const race = await during(async renewal => { answer = send(renewal, 'evt_healthy_race', same); });
+    if (await answer !== 200) expect(await send(race.renewal, 'evt_healthy_race', same)).toBe(200);
+    expect(await race.renewal.read()).toEqual({ ...closed(race.renewal.charge.remote), runs: 1 });
+  }, 240_000);
+
+  it('finishes a half-saved reference by the event', async () => {
+    tax('');
+    // An event that names the store's attempt closes the case too.
+    const named = await lostRenewal();
+    expect(await send(named, 'evt_named', { attemptRef: named.attempt })).toBe(200);
+    expect(await named.read()).toEqual({ ...closed(named.charge.remote), runs: 1 });
+
+    // A search at the provider saves the reference on the operation only. The event completes it.
+    const { runScheduledRenewal } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/scheduled-renewal.ts')).href);
+    const url = new URL(runtimeUrl); url.password = 'synthetic-conformance';
+    const searched = await lostRenewal();
+    await searched.leaseEnds();
+    await runScheduledRenewal(url.toString(), config, { searchPaymentIntentsByMetadata: async ({ value }: { value: string }) =>
+      ({ ids: value === searched.intent ? [searched.charge.remote] : [] }) });
+    expect(await searched.read()).toEqual({ ...lost, runs: 2, reference: searched.charge.remote });
+    expect(await send(searched, 'evt_searched')).toBe(200);
+    expect(await searched.read()).toEqual({ ...closed(searched.charge.remote), runs: 2 });
+
+    // A run that died between its two saves left the reference on the attempt only.
+    const half = await lostRenewal(), at = new Date().toISOString();
+    await runtime!.query('SELECT public.payment_provider_attempt_finalize($1,$2,$3,$4,$5,$6,$6,$7,NULL,$8,$8)',
+      [`half:${half.attempt}:finalize`, half.intent, half.attempt, half.request.providerIdempotencyKey,
+        half.request.providerRequestFingerprint, half.charge.remote, 'processing', '{}']);
+    // A refusal gets 503, as before: the operation has no reference yet. A success is final and completes both.
+    expect(await send(half, 'evt_half_refused', { type: 'payment.failed' })).toBe(503);
+    expect(await send(half, 'evt_half', { createdAt: at })).toBe(200);
+    expect(await half.read()).toEqual({ ...closed(half.charge.remote), runs: 1 });
+
+  }, 240_000);
+
+  it('saves nothing from an event with another amount, currency, attempt, provider or payment', async () => {
+    tax('');
+    const used = (await installer!.query("SELECT provider_attempt_id AS remote FROM public.payment_provider_attempts WHERE provider=$1 AND status='succeeded' LIMIT 1", [providerKind])).rows[0].remote as string;
+    const other = await lostRenewal();
+    await other.leaseEnds();
+    const untouched = { ...lost, runs: 1 };
+    const answers: Record<string, number> = {};
+    answers.amount = await send(other, 'evt_amount', { amountMinor: other.amount + 1 });
+    answers.currency = await send(other, 'evt_currency', { currency: 'XTS' });
+    answers.attempt = await send(other, 'evt_attempt', { attemptRef: randomUUID() });
+    answers.used = await send(other, 'evt_used', { providerPaymentRef: used });
+    expect(await other.read()).toEqual(untouched);
+    await installer!.query("UPDATE public.payment_provider_attempts SET provider='other_gateway' WHERE id=$1", [other.attempt]);
+    answers.provider = await send(other, 'evt_provider');
+    await installer!.query('UPDATE public.payment_provider_attempts SET provider=$2 WHERE id=$1', [other.attempt, providerKind]);
+    expect(await other.read()).toEqual(untouched);
+    // The same answers as before the store used a late event.
+    expect(answers).toEqual({ amount: 200, currency: 200, attempt: 503, used: 200, provider: 200 });
+  }, 240_000);
+
+  it('assigns the case, also when an earlier release accepted its event without effect', async () => {
+    tax('');
+    const other = await lostRenewal(), lead = randomUUID(), at = new Date().toISOString();
+    await other.leaseEnds();
+    // The case has an owner, and its age is the age of the attempt.
+    const { reconcileSupportAssignments } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/support-assignments.ts')).href);
+    const { exceptionSources } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/support-exceptions.ts')).href);
+    const supervisor = randomUUID();
+    for (const id of [lead, supervisor]) {
+      await installer!.query('INSERT INTO public.platform_human_principals(principal_id,email) VALUES ($1,$2)', [id, id + '@example.invalid']);
+      await installer!.query(`INSERT INTO public.platform_human_memberships(principal_id, role, membership_state, membership_provenance, membership_accepted_at)
+        VALUES ($1,'admin','active','legacy',now())`, [id]);
+    }
+    await installer!.query('INSERT INTO public.support_assignment_roster(store_id,lead_id,supervisor_id) VALUES($1,$2,$3)', [config.id, lead, supervisor]);
+    try {
+      await reconcileSupportAssignments(runtime!, config.id);
+      const { rows } = await runtime!.query(`${exceptionSources} SELECT public.support_assignment_head($1,p.reference,p.witness) AS assignment
+        FROM projected p WHERE p.reference=$2`, [config.id, 'renewal_unconfirmed:' + other.operation]);
+      expect(rows).toMatchObject([{ assignment: { status: 'assigned', ownerId: lead, ageUnknown: false } }]);
+    } finally {
+      await installer!.query('DELETE FROM public.support_assignment_roster WHERE store_id=$1', [config.id]);
+    }
+    // An event that an earlier release accepted and could not match stays without effect, and the case stays.
+    await installer!.query("UPDATE public.subscription_renewal_operations SET external_attempt_ref='pi_other', external_attempt_acknowledged_at=now() WHERE id=$1", [other.operation]);
+    expect(await send(other, 'evt_before', { createdAt: at })).toBe(200);
+    await installer!.query('UPDATE public.subscription_renewal_operations SET external_attempt_ref=NULL, external_attempt_acknowledged_at=NULL WHERE id=$1', [other.operation]);
+    expect(await other.event('evt_before')).toEqual(unlinked(other.charge.remote));
+    expect(await send(other, 'evt_before', { createdAt: at })).toBe(200);
+    expect(await other.read()).toEqual({ ...lost, runs: 1 });
+    expect(await other.event('evt_before')).toEqual(unlinked(other.charge.remote));
   }, 240_000);
 });

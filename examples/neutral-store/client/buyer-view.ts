@@ -26,7 +26,7 @@ export const buyerCopy = Object.freeze({
   downloaded: { en: 'Your download has started.', pl: 'Rozpoczęto pobieranie.' }, show: { en: 'Show saved details', pl: 'Pokaż zapisane dane' },
   nothingSaved: { en: 'Nothing is saved yet.', pl: 'Nic jeszcze nie zapisano.' }, noOrders: { en: 'You have no orders yet.', pl: 'Nie masz jeszcze zamówień.' },
   notRefreshed: { en: 'The page could not load the current details. Refresh it to see them.', pl: 'Nie udało się wczytać aktualnych danych. Odśwież stronę, aby je zobaczyć.' },
-  done: { en: 'Done.', pl: 'Gotowe.' }, noRequests: { en: 'You have no requests here yet.', pl: 'Nie masz tu jeszcze zgłoszeń.' },
+  done: { en: 'Done.', pl: 'Gotowe.' }, orderSaved: { en: 'Your order is saved.', pl: 'Zamówienie zostało zapisane.' }, noRequests: { en: 'You have no requests here yet.', pl: 'Nie masz tu jeszcze zgłoszeń.' },
   paymentFailed: { en: 'The last renewal payment did not go through.', pl: 'Ostatnia płatność za odnowienie nie powiodła się.' },
   paymentNoProblem: { en: 'No problem is known with your payment method.', pl: 'Nie ma znanych problemów z metodą płatności.' },
   frozen_obligation: { en: 'A renewal has started and its payment is pending.', pl: 'Odnowienie trwa, a jego płatność czeka na realizację.' },
