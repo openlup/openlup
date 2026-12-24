@@ -93,6 +93,18 @@ describe("createPostgresLifecycleMessages dispatch policy and error visibility",
     }
   });
 
+  it("holds a confirmation for its renewal terms only with current-state reconciliation, and counts the held ones", async () => {
+    expect(() => spreading([], { requireEnrollmentTerms: true }).run(1)).toThrow("subscription_notice_options_invalid");
+    const held = "FROM public.subscription_renewal_terms t WHERE t.subscription_id=s.id";
+    const strict = spreading([], { requireEnrollmentTerms: true, reconcileChanges: true });
+    await strict.run(1);
+    expect(strict.queries.find(text => text.includes("WITH sources AS"))).toContain(held);
+    expect(strict.queries.filter(text => text.includes('AS "oldestAt"') && text.includes(held))).toHaveLength(1);
+    const plain = spreading([], { reconcileChanges: true });
+    expect(await plain.run(1)).not.toHaveProperty("waitingForTerms");
+    expect(plain.queries.filter(text => text.includes(held))).toEqual([]);
+  });
+
   it("keeps the order and the final attempt limit without the option", async () => {
     const host = spreading([], { reconcileChanges: true, hasPriorAttempt: vi.fn() });
     await host.run(1);

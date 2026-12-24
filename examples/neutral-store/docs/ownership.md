@@ -328,7 +328,8 @@ numbers. It sends the buyer to the account.
 
 In test mode a send can be refused before the provider gets it, for example
 because the recipient is not approved. The text of a confirmation is then
-corrected before the next try. When the provider may have received a message, its
+corrected before the next try. After the quick tries, six by default, the store
+tries such a notice once a day until it is 30 days old or no longer true. When the provider may have received a message, its
 text stays as it was. In capture mode the stored text is the delivery and never
 changes.
 
