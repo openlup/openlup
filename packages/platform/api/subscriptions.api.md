@@ -2939,11 +2939,12 @@ import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 export type SkipSubscription = (subscriptionId: string) => Promise<boolean>;
 /** At most this many rows are read to find those that are not skipped. */
 export declare const longestPage = 500;
-/** Read a page of at most `limit` rows that are not skipped. Skipped rows keep their place in a queue, so each read
- * asks for as many more. The order and the size of the page stay those of the query. */
+/** Read a page of at most `limit` rows that are not skipped. Skipped rows keep their place in a queue, so a page without
+ * enough others is read again with at least twice the size. The order stays that of the query. */
 export declare function unskippedPage<T>(limit: number, skip: SkipSubscription | undefined, read: (limit: number) => Promise<T[]>, id: (row: T) => unknown): Promise<T[]>;
 /** Run a claim that passes over locked rows while a second session holds the skipped ones, so they keep their state and
- * their attempts. `due` lists `id` and `subscription_id`; `lock` takes the skipped ids. */
+ * their attempts. `due` lists `id` and `subscription_id`; `lock` takes the skipped ids. One such claim runs at a time,
+ * because two that hold each other's rows would both find nothing. */
 export declare function holdSkipped<T>(options: {
     withSession<R>(work: (db: SubscriptionQueryExecutor) => Promise<R>): Promise<R>;
     skipSubscription?: SkipSubscription;
