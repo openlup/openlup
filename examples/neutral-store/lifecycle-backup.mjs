@@ -383,7 +383,7 @@ async function loadBackup(argv, tools) {
     Object.assign(store.compose.env, handoff.environment);
     say('Building the store image.');
     await run(['build'], 'The store image could not be built.');
-    if (!store.database?.State.Running) await run(['up', '--wait', 'database'], `The database did not start. If it never starts again, follow “If the database no longer starts” in ${guide}.`);
+    if (!store.database?.State.Running) await run(['up', '--wait', 'database'], `The database did not start. \`./lifecycle up\` names the reason. Then follow “If the database does not start” in ${guide}.`);
     if (await sql(`SELECT count(*) FROM pg_hba_file_rules WHERE '${incoming}' = ANY(database)`) === '0') throw refusal('starter_restore_update_required', '/database',
       'The running database does not know the restore login rule yet.', 'The database was started by an earlier starter version. Nothing was changed.',
       `Run \`${upCommand(store, store.configuration ?? manifest.configuration)}\` once, then repeat the restore.`, again);

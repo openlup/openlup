@@ -810,12 +810,18 @@ The restore holds the recurring jobs of the previous database too, and says so i
 it could not. After several restores, the orders from before the first one are in
 the database with the oldest name.
 
-**If the database no longer starts**, `up`, `backup` and `restore` cannot use it.
-Keep your backup file, and move the store into a second directory, on the same
-server if you like:
+**If the database does not start**, it is often only a stale lock, for example after
+a power cut, and then nothing is lost. Run `./lifecycle up` and follow the reason
+that it prints. For `starter_runtime_database_lock_held`,
+[recover the lock](../how-to/build/customize-the-starter.md#recover-a-stale-database-lock)
+and keep this store. If it names no reason, read the last lines of
+`docker logs <store>-database-1`, and free the disk if it is full.
 
-1. Run `./lifecycle down`. It keeps the damaged data.
-2. Follow the steps below from step 2, with another `COMPOSE_PROJECT_NAME`.
+Only if the data itself is damaged, move the store into a second directory, on the
+same server if you like. Keep your backup file:
+
+1. Run `./lifecycle down`. It keeps the damaged data. Never start this store again.
+2. Follow steps 2 to 4 below, with another `COMPOSE_PROJECT_NAME`.
 3. Do every step of [After a restore](#after-a-restore). The new store has no
    previous database, so no list shows who cancelled or paused after the backup.
    Treat the subscriptions as for a previous database that cannot be read, in
@@ -827,9 +833,12 @@ To move a store to another server:
 2. Copy the store directory without `.context` to the new server. Copy the
    backup file too, but keep it outside the store directory.
 3. There, run `npm ci`, then `./lifecycle restore <file>`. If you use another
-   `COMPOSE_PROJECT_NAME`, set it and add `--from <store>` with the old name.
-   Set `OPENLUP_STARTER_PORT` for a port other than 4319. The restore prints the
-   port that it uses.
+   `COMPOSE_PROJECT_NAME`, write it into `.env` in the new directory, unset it in
+   your shell, and add `--from <store>` with the old name. Otherwise a later
+   command can start the old store. Set `OPENLUP_STARTER_PORT` for a port other
+   than 4319. The restore prints the port that it uses. If this first restore stops
+   early, begin again at step 2 with another directory and another name. Your
+   backup file is still complete.
 4. Send your domain and your payment provider's events to the new server.
 5. Never start the old store again. If it stayed stopped since step 1, only a
    customer who was already on the provider's page can have paid after the backup.
@@ -867,6 +876,8 @@ docker compose --project-name <store> exec database psql -U starter_install -d n
    list the successful payments since the time of the backup. Look for each order
    in the panel. With the reference card adapter, the `orderRef` in the payment's
    metadata names it. With another adapter, use the customer, amount and time.
+   Also look up every order under `openOrdersAtBackup` in `./lifecycle jobs` by its
+   payment reference, because the provider can date its payment before the backup.
 
    | In this store | What to do |
    | --- | --- |
@@ -882,10 +893,10 @@ docker compose --project-name <store> exec database psql -U starter_install -d n
 
    **After several restores, or after you went back to a newer backup, first settle
    which state of a customer is right.** It is the state in the store that you used
-   before the first of these restores. After you went back, that is this store. Add
-   what the customer asked for or paid later in another store, but not your own
-   corrections there. `lastEventAt` is the time of the last change in each previous
-   database. If this store differs from the right state, follow the table for the
+   before the first of these restores. A customer who is not listed under a database
+   has the same state there as here. Add what the customer asked for or paid later in
+   another store, but not your own corrections there. `lastEventAt` is the time of
+   the last change in each previous database. If this store differs from the right state, follow the table for the
    database that has it. If this store is right, look at the entry for the customer:
 
    - Nothing under `stopsRelease`: change nothing.
@@ -895,7 +906,10 @@ docker compose --project-name <store> exec database psql -U starter_install -d n
 
    If a customer does not fit, pause this customer without an end and decide by hand.
 5. **Repeat what no list shows.** Look in the old store or in your mailbox for new
-   addresses, cards and withdrawn consents.
+   addresses, cards, withdrawn consents and revoked operators. Look also for changed
+   products, quantities and delivery intervals of subscriptions: the next renewal
+   would use the old ones. The table `subscription_events` in the old database has
+   these changes with their times.
 6. **Correct the stock** for all payments since the backup. An event that you send
    again takes stock without asking whether it is free.
 7. **Release the jobs** with the last step of the page from step 4.
@@ -938,8 +952,8 @@ UPDATE public.platform_job_controls SET paused_until = '9999-12-31T00:00:00Z'
 
 Run it as the login that owns the tables. Then follow
 [After a restore](#after-a-restore). `./lifecycle jobs` works only on the bundled
-database, so nothing compares or lists anything for you here. When every step is
-done, release the jobs with this statement. It gives back earlier pauses, but it
+database, so compare the subscriptions with your old database yourself. When every
+step is done, release the jobs with this statement. It gives back earlier pauses, but it
 does not discard reminders that are already due:
 
 ```sql
