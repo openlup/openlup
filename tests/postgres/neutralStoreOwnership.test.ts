@@ -105,7 +105,7 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
     (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.outbox_events e) AS events, (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM public.subscriptions s) AS subscriptions,
     (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id) FROM public.commerce_orders o) AS orders, (SELECT count(*) FROM public.subscription_renewal_operations) AS renewals,
     (SELECT count(*) FROM public.transactional_delivery_receipts) AS receipts, (SELECT jsonb_agg(to_jsonb(n) ORDER BY n.id) FROM public.subscription_dunning_notifications n) AS notices,
-    (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id) FROM public.subscription_retry_obligations o) AS retries, (SELECT jsonb_agg(to_jsonb(w)-'last_selected_at' ORDER BY w.id) FROM public.subscription_stock_wait_cases w) AS waits, (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM public.commerce_promotion_claims c) AS claims`)).rows[0];
+    (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id) FROM public.subscription_retry_obligations o) AS retries, (SELECT jsonb_agg(to_jsonb(w) ORDER BY w.id) FROM public.subscription_stock_wait_cases w) AS waits, (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM public.commerce_promotion_claims c) AS claims`)).rows[0];
   const cancelled = (work: () => Promise<void>) => async () => {
     const { rows } = await owner.query("UPDATE public.subscriptions SET status='cancelled' WHERE status IN ('active','paused') RETURNING id");
     try { await work(); } finally { await owner.query("UPDATE public.subscriptions SET status='active' WHERE id=ANY($1::uuid[])", [rows.map(row => row.id)]); }
@@ -303,6 +303,10 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
       await empty.query('BEGIN; SET LOCAL session_replication_role=replica');
       await empty.query('DELETE FROM public.fulfillment_stock_current WHERE source_key=$1', [`starter-demo:${other}`]);
       await expect(admitInstallation(empty, own[other])).rejects.toMatchObject({ code: 'starter_other_store_installed' });
+      // The sales of the installed demo still name it when its stock is gone.
+      await empty.query('DELETE FROM public.fulfillment_stock_current');
+      await expect(admitInstallation(empty, own[other])).rejects.toMatchObject({ code: 'starter_other_store_installed' });
+      await admitInstallation(empty, own[seller]);
     } finally {
       await empty.query('ROLLBACK');
       for (const db of [first, second, empty]) { await db.query('SELECT pg_advisory_unlock_all()'); db.release(); }
@@ -377,6 +381,9 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
       expect(mine.release).not.toHaveProperty('dueRenewalsOfOtherStore');
       expect(theirs.dueRenewals).toEqual([]);
       expect(theirs.release).toMatchObject({ renewalsChargedAtOnce: 0, totalMinor: {}, dueRenewalsOfOtherStore: mine.dueRenewals.length });
+      // The switch of one store says nothing about the renewals of the other one.
+      expect(await readHeldJobs(client, configured(other, config => { config.enabled = false; }))).toMatchObject({ dueRenewals: [],
+        release: { renewalsAreOff: true, dueRenewalsOfOtherStore: mine.dueRenewals.length } });
     } finally {
       for (const { id, next } of dates) await owner.query('UPDATE public.subscriptions SET next_cycle_at=$2 WHERE id=$1', [id, next]);
       await putBackStoreJobs(client, state);
@@ -400,7 +407,12 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
     await owner.query("UPDATE public.subscription_retry_obligations SET next_retry_at=next_retry_at-interval '1 minute' WHERE subscription_id=$1", [first.subscriptionId]);
     await foreign([first.subscriptionId], () => renewal(configured(seller, config => { config.batchLimit = 1; }), { now }));
     expect(await renewals()).toMatchObject({ [first.subscriptionId]: 'waiting', [second.subscriptionId]: 'recovered' });
-    await renewal(own[seller], { now });
+    // The worker of the other store expires old reservations at the same moment.
+    const busy = await owner.connect();
+    try {
+      await busy.query('BEGIN; SELECT pg_advisory_xact_lock(846832106,1)');
+      await renewal(own[seller], { now });
+    } finally { await busy.query('ROLLBACK'); busy.release(); }
     expect(await renewals()).toMatchObject({ [first.subscriptionId]: 'recovered' });
   }, 60_000);
   it('payment notices: the other worker uses no attempt, and an older foreign one does not fill a batch of one', async () => {
@@ -413,7 +425,8 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
     expect(await facts()).toEqual(before);
     await foreign([first.subscriptionId], () => care(configured(seller, config => { config.subscriptionCare.batchLimit = 1; })));
     expect([await attempts(first.subscriptionId), await attempts(second.subscriptionId)]).toEqual([0, 1]);
-    await care(own[seller]);
+    // Both workers at the same moment: neither finds its rows held by the other one.
+    await Promise.all([care(own[other]), care(own[seller])]);
     expect(await attempts(first.subscriptionId)).toBe(1);
   }, 60_000);
   it('automatic resume: the other worker leaves the pause, and an older foreign one does not fill a batch of one', async () => {
@@ -445,6 +458,9 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
   }, 60_000);
   it('checkout recovery: the other worker signs no reminder', async () => {
     await owner.query("UPDATE public.commerce_orders SET created_at=now()-interval '70 minutes' WHERE id=$1", [unpaid.orderRef]);
+    // A reminder also waits until nobody has touched the payment for a quarter of an hour.
+    await owner.query(`BEGIN; SET LOCAL session_replication_role=replica;
+      UPDATE public.commerce_settlement_intents SET updated_at=now()-interval '70 minutes' WHERE order_id='${unpaid.orderRef}'; COMMIT`);
     const reminders = () => [...mail.values()].filter(record => record.kind === 'checkout_recovery');
     refusedByNobody(await recovery(other));
     expect(reminders()).toEqual([]);

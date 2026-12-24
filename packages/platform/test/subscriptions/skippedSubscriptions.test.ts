@@ -20,7 +20,7 @@ it("asks once for each subscription and stops at 500 rows", async () => {
   const skip = vi.fn(foreign), read = queue(...Array.from({ length: 500 }, () => "x"), "a");
   expect(await page(25, read, skip)).toEqual([]);
   expect(skip).toHaveBeenCalledTimes(1);
-  expect(Math.max(...read.mock.calls.map(([limit]) => limit))).toBe(500);
+  expect(read.mock.calls.map(([limit]) => limit)).toEqual([25, 50, 100, 200, 400, 500]);
 });
 it("reads on after a short page, because a query can leave out locked rows", async () => {
   const read = vi.fn(async (limit: number) => limit === 2 ? ["x1"] : ["x1", "a"]);
@@ -33,5 +33,10 @@ it("holds the skipped rows until the claim ends, also when it fails", async () =
   } };
   const options = { withSession: <T>(work: (session: typeof db) => Promise<T>) => work(db), skipSubscription: foreign };
   await expect(holdSkipped(options, "due", "lock", async () => { said.push("claim"); throw new Error("fixture"); })).rejects.toThrow("fixture");
-  expect(said).toEqual(["due LIMIT 500", "BEGIN", 'lock SKIP LOCKED [["1"]]', "claim", "ROLLBACK"]);
+  const turn = "SELECT pg_advisory_xact_lock(hashtextextended('openlup:skipped-subscriptions',0))";
+  expect(said).toEqual(["due LIMIT 500", "BEGIN", turn, 'lock [["1"]]', "claim", "ROLLBACK"]);
+  // Another claim can hold these rows as its skipped ones, so this one waits for its turn too.
+  said.length = 0;
+  await holdSkipped({ ...options, skipSubscription: async () => false }, "due", "lock", async () => said.push("claim"));
+  expect(said).toEqual(["due LIMIT 500", "BEGIN", turn, "claim", "ROLLBACK"]);
 });

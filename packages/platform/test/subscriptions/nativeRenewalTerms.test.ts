@@ -363,8 +363,8 @@ describe("retained renewal pricing characterization", () => {
     const codec = createNativeRenewalCodec(), schedule = { subscriptionId: sub, scheduledAt: at, scheduledInstant: Date.parse(at) };
     const snapshot = codec.freeze(row(), schedule);
     const wire = codec.encode(snapshot);
-    const makeDriver = (pending: boolean, restricted = false) => {
-      const withTransaction = vi.fn();
+    const makeDriver = (pending: boolean, restricted = false, addedMeanwhile = false) => {
+      const withTransaction = vi.fn(), freshOperationIds = new Set<string>();
       const transaction = {
         query: async (sql: string) => {
           if (sql.includes("subscription_retry_read")) return { rows: [{ response: null }] };
@@ -374,11 +374,12 @@ describe("retained renewal pricing characterization", () => {
         },
       };
       const driver = createNativeRetryDriver({
-        ...(restricted ? { freshOperationIds: new Set<string>() } : {}),
+        ...(restricted ? { freshOperationIds } : {}),
         executor: {
           query: vi.fn(async (sql: string) => {
             if (sql.includes("to_regprocedure")) return { rows: [{ installed: true }] };
             if (sql.includes("SELECT * FROM public.subscription_retry_job_candidates(")) {
+              if (addedMeanwhile) freshOperationIds.add("op-1");
               return { rows: [{
                 renewal_operation_id: "op-1",
                 cycle_snapshot: wire,
@@ -416,6 +417,11 @@ describe("retained renewal pricing characterization", () => {
     const restricted = makeDriver(true, true);
     expect(await restricted.driver.run(at, 10)).toEqual([]);
     expect(restricted.withTransaction).toHaveBeenCalledOnce();
+
+    // An operation that is added during the selection is not charged before the next run.
+    const added = makeDriver(true, true, true);
+    expect(await added.driver.run(at, 10)).toEqual([]);
+    expect(added.withTransaction).toHaveBeenCalledOnce();
   });
 
   it("round-trips taxPostingSnapshot through nativeRenewalCodec on net_fixed snapshots and refuses it on non-net_fixed or untaxed snapshots", () => {

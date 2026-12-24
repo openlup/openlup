@@ -252,8 +252,12 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
         if (options.reconcileChanges) rows.push(...await unskippedPage(limit, options.skipSubscription,
           page => stockNotices(db, page, dispatch.maxAttempts), row => row.subscription_id));
         for (const row of rows) {
-          // A payment message can be written between the list of the skipped ones and the claim.
-          if (row.source === "dunning" && await options.skipSubscription?.(String(row.subscription_id))) { result.skipped++; continue; }
+          // A payment message can be written between the list of the skipped ones and the claim. Give it back with its attempt.
+          if (row.source === "dunning" && await options.skipSubscription?.(String(row.subscription_id))) {
+            await db.query(`UPDATE public.subscription_dunning_notifications SET status='queued',attempt_count=attempt_count-1,
+              claim_token=NULL,lease_expires_at=NULL,payload=payload-'claimToken' WHERE id=$1::uuid AND claim_token=$2::uuid AND status='sending'`, [row.id, row.claim_token]);
+            result.skipped++; continue;
+          }
           const source = row.source as NativeLifecycleNotice["source"];
           const key = typeof row.stock_key === "string" ? row.stock_key : `subscription-notice:${source}:${row.id}`;
           const locked = (await db.query("SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked", [key])).rows[0]?.locked;

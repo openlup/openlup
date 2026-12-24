@@ -111,6 +111,24 @@ export function createNativeSubscriptionBinding(input: {
       },
     },
   };
+  /** The selection moves every row that it returns to the end of the queue. So undo it, and move only the rows that are kept. */
+  async function selectStockWaits(skip: SkipSubscription, limit: number, now: string) {
+    return input.withTransaction(async db => {
+      const bound = { ...input, executor: db, codec: input.codec, withTransaction: <T>(work: (session: SubscriptionQueryExecutor) => Promise<T>) => work(db) };
+      const scheduler = createPostgresStockWaitScheduler(bound), bounded = await scheduler.supported();
+      await db.query("SAVEPOINT stock_wait_selection");
+      const kept = await unskippedPage(limit, skip, async page => {
+        const rows = await (bounded ? scheduler.listCandidates(page, now) : createPostgresStockWaitStore(bound).listCandidates({ limit: page, asOf: now }));
+        await db.query("ROLLBACK TO SAVEPOINT stock_wait_selection");
+        return rows;
+      }, row => row.subscriptionId);
+      const cases = kept.flatMap(row => row.binding.caseId ?? []);
+      const operations = kept.filter(row => row.binding.caseId === null).map(row => input.codec.identity(row.frozenSnapshot));
+      if (cases.length) await db.query("UPDATE public.subscription_stock_wait_cases SET last_selected_at=$2::timestamptz WHERE id=ANY($1::uuid[])", [cases, now]);
+      if (operations.length) await db.query("UPDATE public.subscription_renewal_operations SET updated_at=$2::timestamptz WHERE identity_key=ANY($1::text[])", [operations, now]);
+      return kept;
+    });
+  }
   function due(snapshot: RenewalFrozenSnapshot): RenewalDue {
     return { ...snapshot, cadenceDays: snapshot.templateSnapshot.cadenceDays, currency: snapshot.pricingSnapshot.currency,
       deliveryAdmission: "allowed", deliveryBlockReason: null };
@@ -123,15 +141,17 @@ export function createNativeSubscriptionBinding(input: {
     async run() {
       return input.withRunLease(input.population, async () => {
         const now = input.now(), limit = input.batchLimit ?? 50;
-        await deps.inventory.expireReservations({ now, limit: Math.max(limit, 100) });
+        await deps.inventory.expireReservations({ now, limit: Math.max(limit, 100) }).catch((error: unknown) => {
+          // The worker of the skipped subscriptions can be expiring the same reservations just now.
+          if (!input.skipSubscription || (error as { code?: unknown } | null)?.code !== "55P03") throw error;
+        });
         const retries = await retry.run(now, limit, { diagnostics: input.retryDiagnostics });
         const renewals: AutomaticRenewalRunResult[] = [];
         const seen = new Set<string>();
         const boundedStockWait = await stockScheduler.supported();
         if (boundedStockWait) await stockScheduler.closeStale(limit, now);
-        const stockCandidates = await unskippedPage(limit, input.skipSubscription,
-          async page => boundedStockWait ? stockScheduler.listCandidates(page, now) : stock.listCandidates({ limit: page, asOf: now }),
-          row => row.subscriptionId);
+        const stockCandidates = input.skipSubscription ? await selectStockWaits(input.skipSubscription, limit, now)
+          : boundedStockWait ? await stockScheduler.listCandidates(limit, now) : await stock.listCandidates({ limit, asOf: now });
         for (const candidate of stockCandidates) {
           seen.add(candidate.subscriptionId);
           const snapshot = candidate.frozenSnapshot;

@@ -86,16 +86,21 @@ async function readStore(db: Db) {
     FROM public.subscriptions s JOIN public.clients c ON c.id=s.client_id LEFT JOIN LATERAL (SELECT p.ends_at FROM public.subscription_pause_windows p
       WHERE p.subscription_id=s.id AND s.status='paused' AND public.subscription_pause_window_is_current(p) ORDER BY p.starts_at DESC LIMIT 1) w ON true
     ORDER BY c.email,s.id`)).rows as Subscription[];
-  // The next charge belongs one interval after a renewal. One day less, because a change of the clocks can shorten it.
+  // The next charge belongs one whole interval after a renewal. `received` is a payment that the provider confirmed or that
+  // needs a review: an event is stored before it is applied, so the renewal can still look declined.
   const renewals = (await db.query(`SELECT op.subscription_id AS id,op.identity_key AS renewal,${iso('op.scheduled_at')} AS date,
-      ${iso('(op.scheduled_at+make_interval(days=>s.cadence_days-1))')} AS until,
-      op.state='succeeded' OR coalesce(r.state='recovered',false)
-        OR EXISTS (SELECT 1 FROM public.commerce_settlement_intents i WHERE i.renewal_operation_id=op.id AND i.status='settled') AS paid,
-      op.state='attempt_prepared' OR coalesce(r.state='prepared',false) AS pending,
+      ${iso('(op.scheduled_at+make_interval(days=>s.cadence_days))')} AS until,
+      op.state='succeeded' OR coalesce(r.state='recovered',false) OR coalesce(m.settled OR m.received,false) AS paid,
+      op.state='attempt_prepared' OR coalesce(r.state='prepared',false) OR coalesce(m.received AND NOT m.settled,false) AS pending,
       (op.attempt_prepared_at IS NOT NULL)::int+coalesce(r.attempt_sequence,0) AS attempts,
       coalesce(r.state='waiting' AND (SELECT c.status='payment_pending' FROM public.subscription_cycles c WHERE c.id=r.cycle_id),false) AS retried
     FROM public.subscription_renewal_operations op JOIN public.subscriptions s ON s.id=op.subscription_id
-    LEFT JOIN public.subscription_retry_obligations r ON r.renewal_operation_id=op.id ORDER BY op.scheduled_at,op.id`)).rows as Renewal[];
+    LEFT JOIN public.subscription_retry_obligations r ON r.renewal_operation_id=op.id LEFT JOIN LATERAL (
+      SELECT bool_or(i.status='settled') AS settled,bool_or(EXISTS (SELECT 1 FROM public.payment_provider_attempt_evidence e
+          WHERE e.settlement_intent_id=i.id AND e.signature_verified AND e.event_type='payment.succeeded')
+        OR EXISTS (SELECT 1 FROM public.payment_provider_attempts a WHERE a.settlement_intent_id=i.id
+          AND public.payment_provider_capture_review_required(i.id,a.id))) AS received
+      FROM public.commerce_settlement_intents i WHERE i.renewal_operation_id=op.id) m ON true ORDER BY op.scheduled_at,op.id`)).rows as Renewal[];
   const erased = (await db.query(`SELECT e.client_id AS customer,${iso('e.completed_at')} AS at FROM public.identity_privacy_erasures e
     WHERE e.client_id IS NOT NULL ORDER BY e.completed_at`)).rows as { customer: string; at: string }[];
   return { subscriptions: new Map(subscriptions.map(row => [row.id, row])), renewals: new Map(renewals.map(row => [row.renewal, row])), erased };
@@ -120,11 +125,12 @@ function compareStores(here: Store, there: Store) {
     else if (charges && !['active', 'paused'].includes(theirs.status)) stopsRelease.push(`${theirs.status} there`);
     if (charges && theirs.status === 'active' && (theirs.next ?? '') > (ours.next ?? '')) stopsRelease.push(`the next date there is ${theirs.next}`);
     const payments = unknown.get(theirs.id) ?? [];
-    for (const { renewal, date, until, paid, pending } of payments) {
+    for (const { renewal, date, until, paid, pending, attempts } of payments) {
       const known = here.renewals.get(renewal);
-      // A settled payment has moved the date there, so the dates tell. One without a result has not.
-      if (charges && (known ? known.retried || !known.attempts : pending && (ours.next ?? '') < until))
-        stopsRelease.push(`the renewal of ${date} ${paid ? 'is paid' : 'was sent to the provider'} there${known ? '' : `, so the next date here must be after ${until}`}`);
+      // A settled payment has moved the date there, so the dates tell. One without a result has not. An attempt that waits
+      // for its result here can still be declined and tried again, after a later attempt was paid there.
+      if (charges && (known ? known.retried || !known.attempts || known.pending && attempts > known.attempts : pending && (ours.next ?? '') < until))
+        stopsRelease.push(`the renewal of ${date} ${paid ? 'is paid' : 'was sent to the provider'} there${known ? '' : `, so the next date here must not be before ${until}`}`);
     }
     if (ours && !payments.length && !stopsRelease.length && JSON.stringify(side(ours)) === JSON.stringify(side(theirs))) return [];
     return [{ subscription: theirs.id, customer: theirs.customer, here: ours ? side(ours) : null, there: side(theirs),
@@ -167,8 +173,9 @@ export async function readHeldJobs(db: Db, config: StoreConfig, connect = connec
   if (!hold) return { held: false as const, observed: 'Nothing is held.' };
   if (hold === 'unreadable') return { held: true as const, ...jobsHeldGuidance(hold) };
   const list = async (text: string, values: unknown[] = []): Promise<Row[]> => (await db.query(text, values)).rows;
-  // The same choice as the renewal job, and the declined renewals whose next attempt is due.
-  const due = !config.renewal.enabled ? [] : await list(`SELECT s.id AS subscription,c.email AS customer,${iso('coalesce(r.scheduled_at,s.next_cycle_at)', 'SS.US')} AS date,
+  // The same choice as the renewal job, and the declined renewals whose next attempt is due. One that waits for the result
+  // of its payment is only read back.
+  const due = await list(`SELECT s.id AS subscription,c.email AS customer,${iso('coalesce(r.scheduled_at,s.next_cycle_at)', 'SS.US')} AS date,
       r.id IS NOT NULL AS "retryOfDeclined",EXISTS (SELECT 1 FROM public.subscription_reminder_ledger n JOIN public.transactional_delivery_receipts d
         ON d.idempotency_key='subscription-notice:reminder:'||n.id AND d.state='accepted'
         WHERE n.subscription_id=s.id AND n.reminder_kind='renewal_due_soon' AND n.renewal_at=coalesce(r.scheduled_at,s.next_cycle_at)) AS "noticeSent"
@@ -176,11 +183,11 @@ export async function readHeldJobs(db: Db, config: StoreConfig, connect = connec
     LEFT JOIN public.subscription_retry_obligations r ON r.subscription_id=s.id AND r.state='waiting' AND r.next_retry_at<=now()
       AND EXISTS (SELECT 1 FROM public.subscription_cycles y WHERE y.id=r.cycle_id AND y.status='payment_pending')
     WHERE s.status='active' AND (r.id IS NOT NULL OR s.next_cycle_at<=now() AND NOT EXISTS (SELECT 1 FROM public.subscription_renewal_operations o
-      WHERE o.subscription_id=s.id AND o.scheduled_at=s.next_cycle_at AND o.state IN ('succeeded','refused'))) ORDER BY 3,1`);
+      WHERE o.subscription_id=s.id AND o.scheduled_at=s.next_cycle_at AND o.state IN ('succeeded','refused','attempt_prepared'))) ORDER BY 3,1`);
   const dueRenewals: (Row & Awaited<ReturnType<typeof amountOf>>)[] = [];
   const other = await otherStoreSubscriptions(db, config);
   let ofOtherStore = 0;
-  for (const row of due) if (await other?.(String(row.subscription))) ofOtherStore++; else dueRenewals.push({ ...row, ...await amountOf(db, String(row.subscription), String(row.date)) });
+  for (const row of due) if (await other?.(String(row.subscription))) ofOtherStore++; else if (config.renewal.enabled) dueRenewals.push({ ...row, ...await amountOf(db, String(row.subscription), String(row.date)) });
   const totals: Record<string, number> = {};
   for (const { currency, amountMinor } of dueRenewals) if (currency) totals[currency] = (totals[currency] ?? 0) + amountMinor!;
   const openOrders = await list(`SELECT o.id AS "order",c.email AS customer,o.status,${iso('o.created_at')} AS "createdAt",o.total_amount_minor AS "amountMinor",
@@ -210,6 +217,8 @@ export async function releaseStoreJobs(db: Db, heldAt: string, { acceptDifferenc
     if (!hold) return { released: false as const, observed: 'Nothing is held.' };
     if (hold === 'unreadable') return { released: false as const, kind: 'refused' as const, ...jobsHeldGuidance(hold) };
     if (hold.heldAt !== heldAt) return { released: false as const, kind: 'refused' as const, ...jobsReleaseGuidance.time(hold.heldAt) };
+    // Nobody resumes or moves a subscription between the comparison and the release.
+    await db.query('LOCK TABLE public.subscriptions IN SHARE ROW EXCLUSIVE MODE');
     const previous = await compareWithPrevious(db, hold, connect);
     const cases = previous.flatMap((other): { database: string; subscription?: string; stopsRelease?: string[]; unreadable?: string }[] => 'unreadable' in other ? [other]
       : other.subscriptions.filter(row => row.stopsRelease.length).map(row => ({ database: other.database, ...row })));

@@ -1298,7 +1298,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   return {
     personalData,
     authHandlers,
-    admitJob: key => admitStoreJobs(pool, upkeepJobs.includes(key) ? 'upkeep' : 'recurring'),
+    admitJob: definitionId => admitStoreJobs(pool, upkeepJobs.includes(definitionId) ? 'upkeep' : 'recurring'),
     ...(activePaymentRail ? {
       paymentWebhook: {
         path: `/api/webhooks/${activePaymentRail.provider}`,

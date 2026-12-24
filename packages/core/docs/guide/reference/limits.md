@@ -220,7 +220,7 @@ In the tables, “—” means the boundary has no dedicated refusal code.
 | Seed an unmarked database | The marker of the configuration is required; the bootstrap also refuses a pre-existing unmarked database. | `starter_seed_demonstration_database_required` for a demo, `store_marker_missing` for a test store |
 | Use one database for a demo and a test store | Each [store mode](../how-to/build/customize-the-starter.md#choose-the-store-mode) has its own database. | `store_mode_mismatch` |
 | Add a second starter demo to a database | `./lifecycle up` refuses before it changes the database. | `starter_other_store_installed` |
-| Run the jobs of two demos in one older database | Each job works for its own store. It reads at most 500 due rows to find its own, so with more rows of the other demo due first, its own can wait. | — |
+| Run the jobs of two demos in one older database | Each job works for its own store. It looks past at most 500 due rows of the other demo, so with more of them due first, its own can wait. | — |
 | Keep an unpaid order in a database with two demos | The checkout recovery or the host of the other demo can close the order. Use one database for each demo. | — |
 | Run recurring jobs in a restored store | They wait until you [release them](../how-to/operate/background-jobs.md#release-held-recurring-jobs). Your own processes and an older starter do not read the hold. | `starter_jobs_held` |
 | Run a live store | `mode: 'live'` is reserved. | `store_live_not_available` |
