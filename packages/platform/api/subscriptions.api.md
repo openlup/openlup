@@ -1654,6 +1654,7 @@ export interface NativeLifecycleMessagesOptions {
      * the next charge from the same estimate as the reminder, or null when there is none. */
     requireEnrollmentTerms?: boolean;
     /** With reconcileChanges and hasPriorAttempt, a notice that keeps failing makes room and is not dropped early.
+     * The order of event, reminder and stock notices is new in each run, so none of them keeps the first place in the batch.
      * After the last attempt of the budget, an event, reminder or stock notice is tried once a day until it is 30 days old
      * or hasPriorAttempt finds transport evidence. A warning about a missing payment method waits 5 minutes after a
      * failure, then twice as long each time, at most 6 hours. Dunning and operator messages keep their own rules. */

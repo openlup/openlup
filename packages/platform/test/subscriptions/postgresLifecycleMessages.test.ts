@@ -93,10 +93,10 @@ describe("createPostgresLifecycleMessages dispatch policy and error visibility",
     }
   });
 
-  it("keeps the attempt limit final without the option", async () => {
+  it("keeps the order and the final attempt limit without the option", async () => {
     const host = spreading([], { reconcileChanges: true, hasPriorAttempt: vi.fn() });
     await host.run(1);
-    expect(host.queries.filter(text => text.includes("interval '1 day'") || text.includes("available_at"))).toEqual([]);
+    expect(host.queries.filter(text => text.includes("interval '1 day'") || text.includes("available_at") || text.includes("md5("))).toEqual([]);
   });
 
   it("gives the place of a daily try with unclear transport evidence to the next notice", async () => {

@@ -447,8 +447,8 @@ notice is 30 days old, when it is no longer true, or when `hasPriorAttempt`
 finds that the transport may already have it. A mail that was lost in an outage
 of the provider is therefore not sent again. A warning about a missing payment
 method waits 5 minutes after a failure, then twice as long each time, at most 6
-hours. The starter sets this option. The order of the notices is new in each
-run, so with a small batch the turn of a notice is likely, not guaranteed.
+hours. The starter sets this option. With it the order of the notices is new in
+each run, so with a small batch the turn of a notice is likely, not guaranteed.
 
 After binding and before dispatch, the worker checks the exact renewal
 time, projected charge including items, and current recipient again.

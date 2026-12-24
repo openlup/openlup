@@ -8,7 +8,6 @@ import { Pool } from 'pg';
 import { createPostgresAccountLinkStore } from '@openlup/platform/identity';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
-import { formatCurrencyMinor } from '@openlup/platform/market-packs';
 import { applyDemoSeed, demonstrationMarker } from '../../examples/neutral-store/installation/install.ts';
 import { closePostgres, runPostgresContainer, waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
 import { pathToFileURL } from 'node:url';
@@ -910,7 +909,8 @@ it('captures one effective package, stock and parcel notice per source across bo
     expect(await capture.read(activationKey)).toBeNull();
     expect(await receipts.readReceipt(activationKey)).toBeNull();
     await run();
-    await verify(activationKey, `Next charge: ${formatCurrencyMinor(300, { currency: config.market.currency, locale: 'en' })}`);
+    // The renewal of this fixture is overdue, so the confirmation names no amount.
+    await verify(activationKey, 'The amount and date of your next charge are in your account.');
     const resize = (await runtime.query("SELECT id FROM public.subscription_events WHERE subscription_id=$1 AND event_type='subscription.customer_self_service.resize_bundle'", [f.subscriptionId])).rows[0];
     const d = await deps(f.subscriptionId, 'succeeded');
     expect(await binding(d, () => now).services.run()).toMatchObject({ renewals: [{ reason: 'inventory_unavailable' }] });

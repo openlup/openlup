@@ -27,6 +27,9 @@ export const maxNoticeBatch = 100;
 export const noticeKey = (row: Record<string, unknown>) =>
   typeof row.stock_key === "string" ? row.stock_key : `subscription-notice:${row.source}:${row.id}`;
 
+/** SQL order that is new in each run. A fixed one would let a notice that always fails keep its place. */
+export const newOrder = (id: string) => `md5(${id}::text||now()::text)`;
+
 /** SQL for a notice whose attempt budget is used up: one try a day, counted from the last failure in its receipt `r`. */
 export const dailyTry = (noticedAt: string) =>
   `(r.updated_at<=now()-interval '1 day' AND ${noticedAt}>now()-interval '30 days')`;
@@ -387,8 +390,7 @@ export async function reconcileSystemNotices(db: SubscriptionQueryExecutor): Pro
 }
 
 /** Preserve the key read by native stock-wait history. A receipt can predate outbox completion. */
-export async function stockNotices(db: SubscriptionQueryExecutor, limit: number, maxAttempts: number,
-  turn: string, spread: boolean) {
+export async function stockNotices(db: SubscriptionQueryExecutor, limit: number, maxAttempts: number, spread: boolean) {
   return (await db.query(`SELECT e.id,'event' AS source,c.subscription_id,c.client_id,e.event_type AS kind,
     e.idempotency_key AS stock_key,e.aggregate_id AS stock_case,
     r.state IS DISTINCT FROM 'accepted' AND coalesce(r.attempt_count,0)>=$2::integer AS daily
@@ -398,7 +400,7 @@ export async function stockNotices(db: SubscriptionQueryExecutor, limit: number,
       AND e.event_type IN ('subscription_stock_wait.started','subscription_stock_wait.resumed')
       AND e.idempotency_key='subscription_stock_wait:'||c.id::text||':'||split_part(e.event_type,'.',2)
       AND (r.state='accepted' OR coalesce(r.attempt_count,0)<$2::integer${spread ? ` OR ${dailyTry("e.created_at")}` : ""})
-    ORDER BY md5(e.id::text||$3::text) LIMIT $1::integer`, [limit, maxAttempts, turn])).rows;
+    ORDER BY ${spread ? newOrder("e.id") : "e.created_at,e.id"} LIMIT $1::integer`, [limit, maxAttempts])).rows;
 }
 
 // One receipt per agreement and aligned order, even when several parcels

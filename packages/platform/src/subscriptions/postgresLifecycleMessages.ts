@@ -1,10 +1,10 @@
 import { correlation, lines } from "./nativeRenewalCodec.js";
 import { nativeRenewalPrice, nativeRetainedTerms, readGraduation } from "./nativeRenewalTerms.js";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { subscriptionLifecycleTemplate } from "./lifecycleMessages.js";
 import { SNAPSHOT_SQL, subscriptionRecord, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
-import { dailyTry, deliverySchedules, maxNoticeBatch, currentChange, noticeSuppressed, requiresNoticeReconciliation, stockNotices, completeSystemNotice, decisionProbe, paymentNoticeCurrent, reconcileSystemNotices, runAtRiskNotices, runOperatorNotices, systemNoticeIdentity, noticeKey, takeTurns } from "./postgresNoticeExtensions.js";
+import { dailyTry, deliverySchedules, maxNoticeBatch, currentChange, noticeSuppressed, requiresNoticeReconciliation, stockNotices, completeSystemNotice, decisionProbe, paymentNoticeCurrent, reconcileSystemNotices, runAtRiskNotices, runOperatorNotices, systemNoticeIdentity, newOrder, noticeKey, takeTurns } from "./postgresNoticeExtensions.js";
 
 type Recipient = { email: string; firstName: string | null; country: string | null };
 async function upcomingCharge(db: SubscriptionQueryExecutor, subscriptionId: string, renewalAt: string, clientId: string) {
@@ -119,6 +119,7 @@ export interface NativeLifecycleMessagesOptions {
    * the next charge from the same estimate as the reminder, or null when there is none. */
   requireEnrollmentTerms?: boolean;
   /** With reconcileChanges and hasPriorAttempt, a notice that keeps failing makes room and is not dropped early.
+   * The order of event, reminder and stock notices is new in each run, so none of them keeps the first place in the batch.
    * After the last attempt of the budget, an event, reminder or stock notice is tried once a day until it is 30 days old
    * or hasPriorAttempt finds transport evidence. A warning about a missing payment method waits 5 minutes after a
    * failure, then twice as long each time, at most 6 hours. Dunning and operator messages keep their own rules. */
@@ -249,8 +250,6 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
         const result: { sent: number; replayed: number; requeued: number; failed: number; skipped: number; busy: number; stale: number;
           waitingForTerms?: { count: number; oldestAt: string | null } }
           = { sent: 0, replayed: 0, requeued: 0, failed: 0, skipped: 0, busy: 0, stale: 0 };
-        // A new order in each run. A fixed one would let a notice that always fails keep its place.
-        const turn = randomUUID();
         const spread = options.spreadRetries === true;
         const enabledBySlug = new Map<string, unknown>();
         const recipientByClientId = new Map<string, Recipient | null>();
@@ -285,8 +284,8 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
         ) SELECT x.*,COALESCE(r.attempt_count,0)>=$3::integer AS daily FROM sources x LEFT JOIN public.transactional_delivery_receipts r
           ON r.idempotency_key='subscription-notice:'||x.source||':'||x.id::text
           WHERE (COALESCE(r.attempt_count,0)<$3::integer${spread ? ` OR ${dailyTry("x.noticed_at")}` : ""}) AND ${unsettled}
-          ORDER BY md5(x.id::text||$4::text) LIMIT $1::integer`,
-        [spread ? limit + maxNoticeBatch : limit, eventKinds, dispatch.maxAttempts, turn])).rows;
+          ORDER BY ${spread ? newOrder("x.id") : "x.id"} LIMIT $1::integer`,
+        [spread ? limit + maxNoticeBatch : limit, eventKinds, dispatch.maxAttempts])).rows;
         if (options.requireEnrollmentTerms) {
           result.waitingForTerms = (await db.query(`SELECT count(*)::integer AS count,to_jsonb(min(x.occurred_at))#>>'{}' AS "oldestAt"
             FROM (SELECT e.id,'event' AS source,e.subscription_id,e.occurred_at FROM public.subscription_events e
@@ -298,7 +297,7 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
           ...await takeTurns(options, limit, sources, result)];
         if (options.reconcileChanges) {
           rows.push(...await takeTurns(options, limit, await stockNotices(db, spread ? limit + maxNoticeBatch : limit,
-            dispatch.maxAttempts, turn, spread), result));
+            dispatch.maxAttempts, spread), result));
         }
         for (const row of rows) {
           if (await options.skipSubscription?.(String(row.subscription_id))) { result.skipped++; continue; }
