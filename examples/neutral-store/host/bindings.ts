@@ -110,6 +110,8 @@ export interface ApplicationBindings {
   actions: Partial<Record<ManagedOperation, ActionBinding>>;
   resolveCatalogue?: ReturnType<typeof composeCatalogueStorefront>['resolveCatalogue'];
   resolveSaleCatalogue?: ReturnType<typeof composeCatalogueStorefront>['resolveSaleCatalogue'];
+  resolvePublishedOffers?: (config: StoreConfig, shown: (products: readonly StarterCatalogueItem[]) => StarterCatalogueItem | undefined) =>
+    ReturnType<ReturnType<typeof composeCatalogueStorefront>['resolvePublishedOffers']>;
   resolveBundleCards?(config: StoreConfig, saleProducts?: readonly StarterCatalogueItem[]): Promise<StoreConfig>;
   readAvailability?(config: StoreConfig, sku: string): Promise<number | null>;
   authenticate: ((request: IncomingMessage) => Promise<VerifiedActor>) & {

@@ -183,7 +183,7 @@ describe('the hold and its release', () => {
     await putBackStoreJobs(client, await hold());
     expect(await record()).toBe('{');
     const page = await readFile(new URL('../../packages/core/docs/guide/how-to/operate/background-jobs.md', import.meta.url), 'utf8');
-    const statement = /```sql\n(.+?)```/su.exec(page.split('## Release held recurring jobs')[1]!)![1]!;
+    const statement = /```sql\n(UPDATE .+?)```/su.exec(page.split('## Release held recurring jobs')[1]!)![1]!;
     await owner.query(statement);
     // The store stays held, and the release compares as before.
     expect(await recurring()).toMatchObject({ admitted: false, code });

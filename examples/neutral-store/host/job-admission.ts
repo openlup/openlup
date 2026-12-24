@@ -121,7 +121,7 @@ export function ownOrderMail(pool: Pool, store: OutboxStore, config: StoreConfig
     const db = await pool.connect();
     let broken: Error | undefined, rows: Awaited<ReturnType<OutboxStore['claimBatch']>>;
     try {
-      await db.query('BEGIN');
+      await db.query('BEGIN ISOLATION LEVEL READ COMMITTED');
       // One such claim at a time, because a row that another one holds could be free again before the claim below. This one
       // does not wait: it would hold a connection that the other one can need. The next pass claims the mail.
       if ((await db.query("SELECT pg_try_advisory_xact_lock(hashtextextended('starter-order-mail',0)) AS free")).rows[0]?.free !== true) return [];
