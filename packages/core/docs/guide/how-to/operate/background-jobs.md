@@ -187,7 +187,7 @@ If the record of the hold is damaged, the commands cannot read it, and the jobs 
 SELECT value_text FROM public.commerce_settings WHERE key = 'starter_jobs_hold';
 ```
 
-Then write a new one with the time of the backup. If you do not know it exactly, use an earlier time. If the old record shows times under `paused`, put that object in place of `{}`. These are the pauses that an operator had set before the hold:
+Then write a new one with the time under `backupAt` in the old record, also if you have restored a newer backup since. If you cannot read it, use the time of the oldest backup that this store comes from, or an earlier time. With a later time, the release can leave out a previous database. If the old record shows times under `paused`, put that object in place of `{}`. These are the pauses that an operator had set before the hold:
 
 ```sql
 UPDATE public.commerce_settings SET value_text = json_build_object('backupAt', '2026-12-24T01:00:00Z',
