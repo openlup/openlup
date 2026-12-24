@@ -12376,6 +12376,61 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "inventory-consumption-coverage",
+        "path": "db/platform/migrations/20261219231832_inventory_consumption_coverage.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.inventory_available_to_promise(text,text,timestamptz,boolean)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "e27fdcc3840cde832b784cac4f413d0c46a79c20b2d79537e77c552a80c8f66f"
+          },
+          {
+            "signature": "public.inventory_new_purchase_stock_preview(text,jsonb,timestamptz,jsonb)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "83655f95f2de6be62fd16c14e0043b9e98d4065a93b4111942cb153771d953bb"
+          },
+          {
+            "signature": "public.subscription_retry_prepare(uuid,text,jsonb,timestamptz)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "493f05d86263a787d37faf4b8069da875940da32757b0491b4705f748b371598"
+          }
+        ],
+        "createdFunctions": [
+          {
+            "signature": "public.inventory_withhold_consumption()",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.inventory_limit_observed_stock()",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.inventory_confirm_stock_count(text,text,text,uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": [],
+        "existingTableStatements": [
+          "ALTER TABLE public.fulfillment_stock_current ADD COLUMN pending_consumption bigint NOT NULL DEFAULT 0;",
+          "ALTER TABLE public.fulfillment_stock_current ADD COLUMN sale_ceiling integer;",
+          "ALTER TABLE public.fulfillment_stock_current ADD COLUMN last_consumed_reservation_id uuid;",
+          "ALTER TABLE public.fulfillment_stock_current ADD COLUMN consumption_baseline_key text;"
+        ],
+        "createdTriggers": [
+          {
+            "name": "inventory_withhold_consumption",
+            "table": "public.fulfillment_inventory_reservations",
+            "sha256": "df5d07ba7f3dbbd3f8584d695fdb0da60aa844224909cfae5109d5556c51641d"
+          },
+          {
+            "name": "inventory_limit_observed_stock",
+            "table": "public.fulfillment_stock_current",
+            "sha256": "5d781800bf7ee8d5c19a1028b52c55a8712cd6cfbca0a210f1e8882ca9af9953"
+          }
+        ]
       }
     ]
   },
@@ -19057,6 +19112,42 @@
           "signature": "public.customer_support_issue_recovery(uuid,uuid,uuid,text,text,text,timestamptz,text)",
           "beforeSha256": "0b90fec4f9bf5046743d260f8ea948810df5566047e1291c2af2815a01a972c9",
           "afterSha256": "8571f549c9e613e2cd6384046ff204b174f539961f2c1063ecde3884cab1de58"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231832_inventory_consumption_coverage.sql",
+      "sha256": "56045882ab70d524b9e7d4e634efce54c18ff919c505e1a0f82abfc9455588a9",
+      "functions": [
+        {
+          "signature": "public.inventory_available_to_promise(text,text,timestamptz,boolean)",
+          "beforeSha256": "e27fdcc3840cde832b784cac4f413d0c46a79c20b2d79537e77c552a80c8f66f",
+          "afterSha256": "d037228e4d5d86605f351ebc15e4a6ae381bd4b025db1478115ffcfc22a4799d"
+        },
+        {
+          "signature": "public.inventory_new_purchase_stock_preview(text,jsonb,timestamptz,jsonb)",
+          "beforeSha256": "83655f95f2de6be62fd16c14e0043b9e98d4065a93b4111942cb153771d953bb",
+          "afterSha256": "247f3f8ff1ae47ad20b4c55c57ca172aff909ac1d4eff4bbf0147bc827474708"
+        },
+        {
+          "signature": "public.subscription_retry_prepare(uuid,text,jsonb,timestamptz)",
+          "beforeSha256": "493f05d86263a787d37faf4b8069da875940da32757b0491b4705f748b371598",
+          "afterSha256": "04069b69e3dac262bd24cdac787f8ca4b62e26622c66b2de22660cd95a1b3d15"
+        },
+        {
+          "signature": "public.inventory_withhold_consumption()",
+          "beforeSha256": null,
+          "afterSha256": "aee45949344c7993e809aa4e5b13bf2f96968c732b2285f300370f9101635db3"
+        },
+        {
+          "signature": "public.inventory_limit_observed_stock()",
+          "beforeSha256": null,
+          "afterSha256": "b204a44fe8decfba7387ab50c4a05afb31df836634a4b144041c869fa2eec30b"
+        },
+        {
+          "signature": "public.inventory_confirm_stock_count(text,text,text,uuid)",
+          "beforeSha256": null,
+          "afterSha256": "584feec3cad8e55e89b478e4decd367cd325d9449b617dc4bccf3866e92598b3"
         }
       ]
     }

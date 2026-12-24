@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createPostgresTransactionRunner } from '@openlup/platform/data';
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
 import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
 import { createPostgresOutboxStore } from '@openlup/outbox/postgres';
@@ -468,12 +469,28 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
     expect(await status()).toEqual(['active', 'active']);
   }, 60_000);
   it('stock wait: the other worker does not take it up when the stock is back', async () => {
-    const stock = (quantity: number) => owner.query('UPDATE public.fulfillment_stock_current SET total_quantity=$2,for_sale_quantity=$2 WHERE source_key=$1', [`starter-demo:${seller}`, quantity]);
-    await stock(0);
+    const sourceKey = `starter-demo:${seller}`, sku = own[seller].offer.products[0]!.sku;
+    const { providerRef, staleAfter } = own[seller].purchase.stock;
+    const stock = (quantity: number, collectedAt: string) => createPostgresTransactionRunner(runtime).withTransaction(async db => {
+      const { rows: [prior] } = await db.query('SELECT last_consumed_reservation_id FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=$2 FOR UPDATE', [sourceKey, sku]);
+      const writer = createPostgresFulfillmentStockSyncPort(db, { sourceKey, readLocalInventoryStock: async () => [] });
+      const requestKey = randomUUID();
+      const observed = await writer.recordProviderStockCurrent({ requestKey, inventoryClass: 'sellable', lastSyncedAt: collectedAt, staleAfter,
+        snapshot: { providerRef, collectedAt, sourceRevision: null, revisionSource: 'collection', quantityKind: 'snapshot', skuRef: sku,
+          totalQuantity: quantity, forSaleQuantity: quantity, reservedOrUnavailableQuantity: 0, syncRunId: requestKey } });
+      expect(observed).toEqual({ readBack: true, replayed: false });
+      // The restock is a fresh count covering all earlier paid renewals.
+      if (quantity > 0) {
+        const result = await db.query('SELECT public.inventory_confirm_stock_count($1,$2,$3,$4) AS confirmed',
+          [sourceKey, sku, requestKey, prior!.last_consumed_reservation_id]);
+        expect(result.rows).toEqual([{ confirmed: true }]);
+      }
+    });
+    await stock(0, days(100));
     await renewal(own[seller], { now: () => days(100) });
     const waiting = async () => (await owner.query('SELECT state,count(*)::int AS count FROM public.subscription_stock_wait_cases GROUP BY state')).rows;
     expect(await waiting()).toEqual([{ state: 'waiting', count: 3 }]);
-    await stock(1000);
+    await stock(1000, days(100, 1));
     // The list before a release names them, because the next pass charges them.
     const client = await connectInstaller('neutral_store', { connectionString: container.connectionString }), state = await holdStoreJobs(client, own[seller], { reason: 'restored', backupAt: new Date().toISOString() });
     // The renewals ran on a later clock than the database has.

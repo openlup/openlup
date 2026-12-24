@@ -206,6 +206,30 @@ its grants as they were; the
 [grant witness](../../tests/postgres/checkoutAbandonmentSafetyGrant.test.ts)
 covers each case.
 
+## Native stock after consumption
+
+`20261219231832_inventory_consumption_coverage.sql` adds a nullable sale ceiling,
+last consumption ID and baseline key plus a pending quantity starting at zero
+to each stock row. Existing observations and reservation histories stay intact.
+Drain writes, reconcile earlier consumption and verify the
+[stock owner procedure](../../packages/core/docs/guide/concepts/checkout.md#confirm-a-warehouse-count)
+before resuming sales. Preserve these columns on restore. Deleting and
+recreating a stock row discards the limit and requires reconciliation.
+
+When a held or committed reservation becomes consumed, the invoker trigger
+locks the stock rows for the purchase order or current renewal, ordered by
+source key and then SKU. It debits only the lines of the consumed reservation.
+A missing source row refuses the transaction with
+`inventory_consumption_stock_missing`. Restore the count and retry the original
+operation. The observation trigger can only lower the ceiling, even after a
+confirmed count. A stale positive following a zero cannot release stock.
+The trusted stock owner supplies the external evidence for the exact count key
+and last consumed reservation. The database checks their identities under lock.
+Keep the service role private. Custom consumption roles need stock SELECT and
+UPDATE plus SELECT on reservations and their lines. Only grant the confirmation
+function and stock write access to the trusted stock owner. Existing ATP,
+preview and retry signatures and their search paths stay in place.
+
 ## Native renewal stock protection
 
 The [renewal credit aggregation forward](../../db/platform/migrations/20261123147000_inventory_atp_aggregate_renewal_credits.sql)

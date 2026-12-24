@@ -1244,7 +1244,7 @@ it("captures and consumes committed purchase reservations in fulfillment past or
       { status: "consumed", expiresAt: null, terminalReason: null },
       { status: "consumed", expiresAt: null, terminalReason: null },
     ]);
-  expect(await budget(f, pastExpiry)).toMatchObject({ hard_hold_quantity: 0, available_quantity: 10 });
+  expect(await budget(f, pastExpiry)).toMatchObject({ for_sale_quantity: 10, hard_hold_quantity: 0, available_quantity: 5 });
 });
 
 it("releases committed purchase reservations on full provider refund while preserving partial refunds, consumed stock, and unrelated orders", async () => {
@@ -1290,7 +1290,8 @@ it("releases committed purchase reservations on full provider refund while prese
   // Mark one line's committed reservation as already consumed; full refund releases only the remaining committed hold.
   const [unshippedId, shippedId] = target.held.reservations.map(r => r.reservationId);
   await admin.query("UPDATE public.fulfillment_inventory_reservations SET status='consumed',expires_at=NULL WHERE id=$1", [shippedId]);
-  expect(await budget(f, pastExpiry)).toMatchObject({ hard_hold_quantity: 6, available_quantity: 14 });
+  // The three shipped units leave the live holds but stay outside the sale budget, even after refund.
+  expect(await budget(f, pastExpiry)).toMatchObject({ for_sale_quantity: 20, hard_hold_quantity: 6, available_quantity: 11 });
 
   const fullEvent = await call(runtime, "payment_provider_event_ingest", [
     "synthetic-provider", `evt-full:${target.input.orderId}`, "payment.refunded", `charge_${target.attemptId}`,
@@ -1305,9 +1306,9 @@ it("releases committed purchase reservations on full provider refund while prese
   expect(targetById.get(unshippedId)).toMatchObject({ status: "released", terminal_reason: "one_time_order_refunded", expires_at: null });
   expect(targetById.get(shippedId)).toMatchObject({ status: "consumed", terminal_reason: null, expires_at: null });
   expect((await rows(unrelated.input.orderId))[0].header).toMatchObject({ status: "committed", expires_at: null });
-  expect(await budget(f, pastExpiry)).toMatchObject({ hard_hold_quantity: 4, available_quantity: 16 });
+  expect(await budget(f, pastExpiry)).toMatchObject({ for_sale_quantity: 20, hard_hold_quantity: 4, available_quantity: 13 });
   const previewAfterRefund = await call(runtime, "inventory_new_purchase_stock_preview", [f.source, JSON.stringify([f.sku]), pastExpiry, JSON.stringify(14)]);
-  expect(previewAfterRefund).toMatchObject([{ sku: f.sku, activeHolds: 4, available: 16, availableForNewPurchases: 16 }]);
+  expect(previewAfterRefund).toMatchObject([{ sku: f.sku, providerForSale: 20, activeHolds: 4, available: 13, availableForNewPurchases: 13 }]);
 
   // Replaying full refund leaves every reservation intact.
   const afterRefund = await rows(target.input.orderId);
@@ -1326,7 +1327,7 @@ it("releases committed purchase reservations on full provider refund while prese
     subOrder.input.orderId,
     createHash("sha256").update(subOrder.intentId).digest("hex"),
   ]);
-  expect(await budget(f, pastExpiry)).toMatchObject({ hard_hold_quantity: 7, available_quantity: 13 });
+  expect(await budget(f, pastExpiry)).toMatchObject({ for_sale_quantity: 20, hard_hold_quantity: 7, available_quantity: 10 });
   const subRefundEvent = await call(runtime, "payment_provider_event_ingest", [
     "synthetic-provider", `evt-sub-full:${subOrder.input.orderId}`, "payment.refunded", `charge_${subOrder.attemptId}`,
     subOrder.intentId, subOrder.attemptId, subOrder.totalMinor, "XXX", true, {},
@@ -1340,7 +1341,7 @@ it("releases committed purchase reservations on full provider refund while prese
     terminal_reason: "subscription_activation_refunded",
     expires_at: null,
   });
-  expect(await budget(f, pastExpiry)).toMatchObject({ hard_hold_quantity: 4, available_quantity: 16 });
+  expect(await budget(f, pastExpiry)).toMatchObject({ for_sale_quantity: 20, hard_hold_quantity: 4, available_quantity: 13 });
 });
 
 it.each([

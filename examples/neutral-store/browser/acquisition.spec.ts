@@ -3342,12 +3342,24 @@ for (const locale of market.locales) {
     await page.goto(routes.completion[locale] + '?' + new URLSearchParams({ token: f.token }));
     if (refusal === 'stock') {
       await expect(page.getByRole('button', { name: copy[locale].recoveryPay, exact: true })).toBeVisible();
-      const saved = (await owner.query('SELECT sku,for_sale_quantity FROM public.fulfillment_stock_current WHERE source_key=$1', [`starter-demo:${material.id}`])).rows;
+      const source = `starter-demo:${material.id}`;
+      const saved = (await owner.query(`WITH original AS (
+        SELECT sku,for_sale_quantity,sale_ceiling,last_consumed_reservation_id
+        FROM public.fulfillment_stock_current WHERE source_key=$1 FOR UPDATE
+      ) UPDATE public.fulfillment_stock_current s SET for_sale_quantity=0 FROM original
+        WHERE s.source_key=$1 AND s.sku=original.sku RETURNING original.*`, [source])).rows;
       try {
-        await owner.query('UPDATE public.fulfillment_stock_current SET for_sale_quantity=0 WHERE source_key=$1', [`starter-demo:${material.id}`]);
         await page.getByRole('button', { name: copy[locale].recoveryPay, exact: true }).click();
         await expect(page.locator('main')).toContainText(copy[locale].recoveryChanged);
-      } finally { for (const row of saved) await owner.query('UPDATE public.fulfillment_stock_current SET for_sale_quantity=$3 WHERE source_key=$1 AND sku=$2', [`starter-demo:${material.id}`,row.sku,row.for_sale_quantity]); }
+      } finally {
+        // The observation trigger caps the ceiling, so restore it separately and never undo a new consumption.
+        for (const row of saved) {
+          const guard = 'WHERE source_key=$1 AND sku=$2 AND last_consumed_reservation_id IS NOT DISTINCT FROM $3';
+          const identity = [source, row.sku, row.last_consumed_reservation_id];
+          expect((await owner.query(`UPDATE public.fulfillment_stock_current SET for_sale_quantity=$4 ${guard}`, [...identity, row.for_sale_quantity])).rowCount).toBe(1);
+          expect((await owner.query(`UPDATE public.fulfillment_stock_current SET sale_ceiling=$4 ${guard}`, [...identity, row.sale_ceiling])).rowCount).toBe(1);
+        }
+      }
     } else await expect(page.locator('main')).toContainText(copy[locale].recoveryChanged);
     await expect(page.getByRole('button', { name: copy[locale].recoveryPay, exact: true })).toHaveCount(0);
     expect((await owner.query('SELECT a.id FROM public.payment_simulator_attempts a JOIN public.commerce_settlement_intents i ON i.id=a.settlement_intent_id JOIN public.commerce_orders o ON o.id=i.order_id WHERE o.recreated_from_order_id=$1', [f.orderRef])).rows).toHaveLength(0);

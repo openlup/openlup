@@ -1,3 +1,5 @@
+import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
+import { postgresBackendPid, waitForPostgresBlocker } from './postgresLockWitness.js';
 import { bundleFixture } from './checkoutBundleFixture.js';
 import { captureSandboxPurchase } from '../helpers/captureSandboxPurchase.js';
 import { createPostgresSandboxPaymentSimulator } from '@openlup/platform/payments';
@@ -332,6 +334,161 @@ for (const profile of lifecycleProfiles) describe(`operator shipment commands on
     expect((await h.owner.query('SELECT id,status FROM public.fulfillment_inventory_reservations WHERE id=ANY($1::uuid[]) ORDER BY id', [[f.reservation, unrelated]])).rows).toEqual([
       { id: f.reservation, status: 'consumed' }, { id: unrelated, status: 'held' },
     ].sort((a, b) => a.id.localeCompare(b.id)));
+  });
+  it('keeps the last unit unavailable to purchases and renewals after a racing handoff', async () => {
+    const f = await stockSubject(false);
+    await h.owner.query('UPDATE public.fulfillment_stock_current SET total_quantity=1,for_sale_quantity=1 WHERE source_key=$1', [f.source]);
+    const budget = async () => (await h.runtime.query(`SELECT
+      public.inventory_available_to_promise($1,$2,now(),false) AS purchase,
+      public.inventory_available_to_promise($1,$2,now(),true) AS renewal,
+      public.inventory_new_purchase_stock_preview($1,jsonb_build_array($2::text),now(),'14')->0 AS preview`,
+    [f.source, f.sku])).rows[0];
+    await label(f);
+    expect(await budget()).toMatchObject({ purchase: { available_quantity: 0, hard_hold_quantity: 1 } });
+    const results = await Promise.all([handoff(f), handoff(f)]);
+    expect(results.map(r => r.replayed).sort()).toEqual([false, true]);
+    const used = { for_sale_quantity: 1, hard_hold_quantity: 0, available_quantity: 0 };
+    expect(await budget()).toMatchObject({
+      purchase: used, renewal: used, preview: { providerForSale: 1, activeHolds: 0, availableForNewPurchases: 0 },
+    });
+  });
+  it('locks only the mixed-source order pairs in source then SKU order even when the last source consumes first', async () => {
+    const f = await stockSubject(false);
+    // Source order opposes SKU order. The other two combinations are unrelated stock.
+    const source = `z-${randomUUID()}`, sku = `A-${randomUUID()}`, reservation = randomUUID();
+    await h.owner.query(`INSERT INTO public.fulfillment_stock_current(source_key,sku,total_quantity,for_sale_quantity,
+      reserved_unavailable_quantity,inventory_class,last_synced_at,stale_after,sync_run_id,idempotency_key,operation_fingerprint)
+      SELECT source,sku,100,100,0,'sellable',$5,'2099-01-01',source,source||sku,repeat('a',64)
+      FROM (VALUES ($1::text,$4::text),($3::text,$2::text),($3,$4)) AS pairs(source,sku)`,
+    [f.source, f.sku, source, sku, at]);
+    await h.owner.query(`INSERT INTO public.fulfillment_inventory_reservations(id,purchase_order_id,operation_fingerprint,source_key,status)
+      VALUES($1,$2,repeat('a',64),$3,'committed')`, [reservation, f.order, source]);
+    await h.owner.query(`INSERT INTO public.fulfillment_inventory_reservation_lines(reservation_id,operation_fingerprint,sku,quantity)
+      VALUES($1,repeat('a',64),$2,1)`, [reservation, sku]);
+    const blocker = await h.owner.connect(), consumer = await h.runtime.connect(), observer = await h.owner.connect();
+    const unlocked = async () => (await observer.query(`SELECT source_key,sku,pending_consumption::int AS units
+      FROM public.fulfillment_stock_current WHERE source_key IN ($1,$2) ORDER BY source_key,sku FOR UPDATE SKIP LOCKED`,
+    [f.source, source])).rows;
+    const cross = [{ source_key: f.source, sku, units: 0 }, { source_key: source, sku: f.sku, units: 0 }];
+    try {
+      const holder = await postgresBackendPid(blocker), waiter = await postgresBackendPid(consumer);
+      await blocker.query('BEGIN');
+      await blocker.query('SELECT 1 FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=$2 FOR UPDATE', [source, sku]);
+      await consumer.query('BEGIN');
+      // Pick the first trigger invocation explicitly, independent of the planner's UPDATE order.
+      const consume = (id: string) => consumer.query("UPDATE public.fulfillment_inventory_reservations SET status='consumed',expires_at=NULL WHERE id=$1", [id]);
+      const pending = consume(reservation).catch(error => error);
+      await waitForPostgresBlocker(observer, waiter, holder);
+      expect(await unlocked()).toEqual(cross);
+      await blocker.query('ROLLBACK');
+      expect(await pending).toMatchObject({ rowCount: 1 });
+      expect(await unlocked()).toEqual(cross);
+      await consume(f.reservation);
+      await consumer.query('COMMIT');
+      expect(await unlocked()).toEqual([cross[0], { source_key: f.source, sku: f.sku, units: 1 },
+        { source_key: source, sku, units: 1 }, cross[1]]);
+    } finally {
+      await blocker.query('ROLLBACK'); await consumer.query('ROLLBACK');
+      blocker.release(); consumer.release(); observer.release();
+    }
+  });
+  it('refuses consumption without a count and leaves the reservation intact', async () => {
+    const f = await stockSubject(false);
+    await h.owner.query('DELETE FROM public.fulfillment_stock_current WHERE source_key=$1', [f.source]);
+    const status = async () => (await h.runtime.query('SELECT status FROM public.fulfillment_inventory_reservations WHERE id=$1', [f.reservation])).rows;
+    const before = await status();
+    await expect(h.runtime.query("UPDATE public.fulfillment_inventory_reservations SET status='consumed',expires_at=NULL WHERE id=$1",
+      [f.reservation])).rejects.toMatchObject({ message: 'inventory_consumption_stock_missing', hint: expect.stringContaining('Restore') });
+    expect(await status()).toEqual(before);
+  });
+  it('keeps delayed stock observations below the last safe quantity until the stock owner confirms that exact count', async () => {
+    const f = await stockSubject(false);
+    const writer = createPostgresFulfillmentStockSyncPort(h.runtime, { sourceKey: f.source, readLocalInventoryStock: async () => [] });
+    const observation = (quantity: number) => ({
+      requestKey: randomUUID(), inventoryClass: 'sellable' as const, lastSyncedAt: new Date().toISOString(), staleAfter: '2099-01-01T00:00:00Z',
+      snapshot: { skuRef: f.sku, providerRef: 'warehouse', quantityKind: 'snapshot' as const, syncRunId: randomUUID(),
+        collectedAt: at, revisionSource: 'collection' as const, sourceRevision: null, totalQuantity: quantity,
+        forSaleQuantity: quantity, reservedOrUnavailableQuantity: 0 },
+    });
+    const current = async () => (await h.runtime.query(`SELECT for_sale_quantity, pending_consumption::int, sale_ceiling,
+      last_consumed_reservation_id, idempotency_key FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=$2`,
+    [f.source, f.sku])).rows[0];
+    const confirm = async (key: string, consumed = f.reservation, source = f.source) => (await h.runtime.query(
+      'SELECT public.inventory_confirm_stock_count($1,$2,$3,$4) AS changed', [source, f.sku, key, consumed])).rows[0].changed;
+    const initial = observation(5);
+    await writer.recordProviderStockCurrent(initial);
+    await label(f);
+    await handoff(f);
+    const before = await current();
+    expect(before).toMatchObject({ for_sale_quantity: 5, pending_consumption: 1, sale_ceiling: 4, last_consumed_reservation_id: f.reservation });
+    await expect(confirm(initial.requestKey)).rejects.toThrow('inventory_stock_confirmation_stale');
+    expect((await writer.recordProviderStockCurrent(initial)).replayed).toBe(true);
+    expect(await current()).toEqual(before);
+    const lower = observation(3), delayed = observation(5);
+    await writer.recordProviderStockCurrent(lower);
+    expect((await current()).sale_ceiling).toBe(2);
+    await writer.recordProviderStockCurrentBatch!([delayed]);
+    expect((await current()).sale_ceiling).toBe(2);
+    await expect(confirm(lower.requestKey)).rejects.toThrow('inventory_stock_confirmation_stale');
+    await expect(confirm(delayed.requestKey, randomUUID())).rejects.toThrow('inventory_stock_confirmation_stale');
+    await expect(confirm(delayed.requestKey, f.reservation, randomUUID())).rejects.toThrow('inventory_stock_confirmation_stale');
+    const corrected = observation(4);
+    await writer.recordProviderStockCurrent(corrected);
+    const acl = await h.owner.query(`SELECT p.prosecdef,
+      has_function_privilege('anon',p.oid,'EXECUTE') AS anon,
+      has_function_privilege('authenticated',p.oid,'EXECUTE') AS authenticated,
+      has_function_privilege(to_regrole('service_role'),p.oid,'EXECUTE') AS service,
+      EXISTS(SELECT 1 FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) WHERE grantee=0 AND privilege_type='EXECUTE') AS public
+      FROM pg_proc p WHERE p.oid='public.inventory_confirm_stock_count(text,text,text,uuid)'::regprocedure`);
+    expect(acl.rows).toEqual([{ prosecdef: false, anon: false, authenticated: false, service: profile === 'legacy' ? null : true, public: false }]);
+    const unconfirmed = await current();
+    expect(unconfirmed).toMatchObject({ for_sale_quantity: 4, pending_consumption: 1, sale_ceiling: 2 });
+    await expect(h.actor(f.actor, db => db.query('SELECT public.inventory_confirm_stock_count($1,$2,$3,$4)',
+      [f.source, f.sku, corrected.requestKey, f.reservation]))).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('inventory_confirm_stock_count') });
+    expect(await current()).toEqual(unconfirmed);
+    expect(await confirm(corrected.requestKey)).toBe(true);
+    expect(await confirm(corrected.requestKey)).toBe(false);
+    expect(await current()).toMatchObject({ for_sale_quantity: 4, pending_consumption: 0, sale_ceiling: 4 });
+    await writer.recordProviderStockCurrent(observation(5));
+    expect((await current()).sale_ceiling).toBe(4);
+    const zero = observation(0), restock = observation(1);
+    await writer.recordProviderStockCurrentBatch!([zero, restock]);
+    expect((await current()).sale_ceiling).toBe(0);
+    await h.owner.query("UPDATE public.fulfillment_stock_current SET inventory_class='packaging' WHERE source_key=$1", [f.source]);
+    await expect(confirm(restock.requestKey)).rejects.toThrow('inventory_stock_confirmation_stale');
+    await h.owner.query("UPDATE public.fulfillment_stock_current SET last_synced_at='2000-01-01',stale_after='2000-01-02',inventory_class='sellable' WHERE source_key=$1", [f.source]);
+    await expect(confirm(restock.requestKey)).rejects.toThrow('inventory_stock_confirmation_stale');
+    const fresh = observation(1);
+    await writer.recordProviderStockCurrent(fresh);
+    expect(await confirm(fresh.requestKey)).toBe(true);
+    expect((await current()).sale_ceiling).toBe(1);
+  });
+  it('rolls back a debit and fences a count confirmation waiting behind another consumption', async () => {
+    const f = await stockSubject(false);
+    const db = await h.runtime.connect(), other = await h.runtime.connect(), observer = await h.owner.connect();
+    const update = "UPDATE public.fulfillment_inventory_reservations SET status='consumed',expires_at=NULL WHERE id=$1";
+    const read = 'SELECT pending_consumption::int AS units, sale_ceiling FROM public.fulfillment_stock_current WHERE source_key=$1';
+    try {
+      await db.query('BEGIN');
+      await db.query(update, [f.reservation]);
+      expect((await db.query(read, [f.source])).rows).toEqual([{ units: 1, sale_ceiling: 99 }]);
+      await db.query('ROLLBACK');
+      expect((await other.query(read, [f.source])).rows).toEqual([{ units: 0, sale_ceiling: null }]);
+      await db.query(update, [f.reservation]);
+      const next = randomUUID(), countKey = randomUUID();
+      await h.owner.query('UPDATE public.fulfillment_stock_current SET idempotency_key=$2 WHERE source_key=$1', [f.source, countKey]);
+      await h.owner.query(`INSERT INTO public.fulfillment_inventory_reservations(id,purchase_order_id,operation_fingerprint,source_key,status)
+        VALUES($1,$2,repeat('a',64),$3,'committed')`, [next, f.order, f.source]);
+      await h.owner.query("INSERT INTO public.fulfillment_inventory_reservation_lines(reservation_id,operation_fingerprint,sku,quantity) VALUES($1,repeat('a',64),$2,1)", [next, f.sku]);
+      const blocker = await postgresBackendPid(db), waiter = await postgresBackendPid(other);
+      await db.query('BEGIN');
+      await db.query(update, [next]);
+      const result = other.query('SELECT public.inventory_confirm_stock_count($1,$2,$3,$4)', [f.source, f.sku, countKey, f.reservation]).catch(error => error);
+      await waitForPostgresBlocker(observer, waiter, blocker);
+      await db.query('COMMIT');
+      expect(await result).toMatchObject({ message: 'inventory_stock_confirmation_stale' });
+      expect((await other.query(read, [f.source])).rows).toEqual([{ units: 2, sale_ceiling: 98 }]);
+    } finally { await db.query('ROLLBACK'); db.release(); other.release(); observer.release(); }
   });
   it('takes the exact consumer key before the parcel while a concurrent consumer resumes', async () => {
     const f = await stockSubject(false); await label(f); const key = randomUUID();

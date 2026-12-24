@@ -345,7 +345,10 @@ it('binds fresh and exact-predecessor runner histories, package bytes, live inve
     expect(operational).toBe(driver);
     expect(operational).toMatchObject({ code: '23514' });
     expect(await writer.recordProviderStockCurrent(current)).toEqual({ replayed: true, readBack: true });
-    expect(await currentState(upgrade)).toEqual(stockBefore);
+    expect(await currentState(upgrade)).toEqual({
+      ...stockBefore, stock: stockBefore.stock.map(row => ({ ...row, pending_consumption: '0',
+        sale_ceiling: null, last_consumed_reservation_id: null, consumption_baseline_key: null })),
+    });
     const session = await upgrade.connect();
     try {
       await session.query('BEGIN');

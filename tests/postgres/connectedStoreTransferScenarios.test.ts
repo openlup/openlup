@@ -947,6 +947,11 @@ it("exports class markers for restored cross-client destination links and preser
           ] } });
       }
       const upgradedCensus = await census(restored.owner, predecessorTables);
+      // Keep the census comparison in PostgreSQL's JSONB text format, including every predecessor field.
+      expect(retained.fulfillment_stock_current!.length).toBeGreaterThan(0);
+      const expectedStock = (await restored.owner.query<{ value: string }>(`SELECT (prior::jsonb || jsonb_build_object(
+        'pending_consumption',0,'sale_ceiling',NULL,'last_consumed_reservation_id',NULL,'consumption_baseline_key',NULL
+      ))::text AS value FROM unnest($1::text[]) AS stock(prior)`, [retained.fulfillment_stock_current])).rows.map(row => row.value).sort();
       const normalizedTerms = upgradedCensus.subscription_renewal_terms!.map(raw => {
         const { bundle_template, ...prior } = JSON.parse(raw);
         expect(bundle_template).toBeNull();
@@ -1000,7 +1005,7 @@ it("exports class markers for restored cross-client destination links and preser
         platform_job_controls: retained.platform_job_controls,
         subscription_renewal_terms: retained.subscription_renewal_terms,
         client_absorption_policy: upgradedCensus.client_absorption_policy!.filter(raw => retained.client_absorption_policy!.includes(raw)),
-      }).toEqual(retained);
+      }).toEqual({ ...retained, fulfillment_stock_current: expectedStock });
     } finally { await predecessor.close(); }
   });
 }, 120_000);
