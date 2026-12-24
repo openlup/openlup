@@ -473,10 +473,11 @@ is outside those grants, continue independent checks and raise only the gap.
    blocker remains do not call for more votes. Group findings by cause, check
    related paths and combine open IDs, rulings and known CI failures in one
    [repair assignment](docs/platform/contributing/delivery.md#agent-coordination-harness). Commit the fix once, then
-   review only the cumulative delta since the last candidate, with the open finding cards, the full review
+   normally review only the cumulative delta since the last candidate, with the open finding cards, the full review
    floor and one fresh reviewer (a prior reviewer may also return). Take a full
    review if no such candidate exists, the base, intent or author changed, or the
-   repair history is no longer linear and merge-free. A new protected path or
+   repair history is no longer linear and merge-free. Choose full panels on
+   both heads up front to preserve bounded continuation after regroup. A new protected path or
    mode change keeps the two-reviewer floor. For Markdown use the path
    classifications in step 6. Close each blocker explicitly and return to PASS when review
    succeeds.
@@ -492,7 +493,7 @@ is outside those grants, continue independent checks and raise only the gap.
    budget, write a one-paragraph design choice and have a fresh read-only reviewer
    challenge it once. Have the reviewer independently identify each invariant's
    authoritative owner and root cause, the smallest design that prevents recurrence
-   on every path, what survives, a PR split sized for review and the DX impact.
+   on every path (including queued work, upgrades and callbacks), what survives, a PR split sized for review and the DX impact.
    Always include byte and ordering parity with main on default and unset paths
    in the design challenge criteria. The lead may decline the proposed split
    when the parts cannot land or be reverted independently, recording the reason.

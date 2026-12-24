@@ -541,13 +541,31 @@ that candidate, stop edits and follow the decision below.
 
 ### Bounded continuation
 
-Finish every assigned review. Continue permitted read-only diagnosis during
-a repair pause. On a clean matching candidate, `status --explain` may offer
-`--progress` once after the first regroup. This requires full independent
+Finish every assigned review. Diagnose during a pause. Trace the invariant
+through its owner, old states, conflicting inputs and asynchronous callers.
+Reuse the design challenge. Before recording, use one identical finding
+object only for independently confirmed identical state, repro, cause and
+fix. Preserve both votes and separate reviewer evidence. Never rewrite
+recorded IDs, combine different failures or promote delta reports.
+
+For a fresh owner ruling explicitly covering the scope and one conditional
+repair, append `--conditional` to `regroup --summary "<approach>" --decision "<ref>"`.
+Use a unique reference. A one-round limit, plain ruling or merge grant
+cannot supply this permission. Choose full reviews ahead of time.
+Recover missing reports and reconcile stale evidence yourself. A host
+denial blocks that action even when local evidence qualifies. Continue
+independent work and escalate only the unresolved decision.
+
+On a clean matching candidate, `status --explain` may offer
+`--progress` once after the first plain regroup or the latest explicitly
+conditional ruling. An intervening regroup cannot renew that budget. This requires full independent
 reviews on both heads, explicit closure of every carried finding, fewer open
 material findings and only new IDs and summaries. Deferrals cannot earn progress.
 
-The lead checks assignments and authority. Confirm independently that the
+The lead checks assignments and authority. If the base changed before
+the second panel, verify the approved dependency landed and the ruling
+still applies. Rebuild evidence on that base, including SQL approvals.
+A base-specific grant cannot transfer. Confirm independently that the
 remaining gaps predate the repair and have a distinct cause. A lower count
 alone is insufficient. A regression, recurring cause, exhausted budget,
 unresolved financial decision or change of scope, design, risk or contract
@@ -558,7 +576,7 @@ Keep the same task, author identity and base. Prepare one
 distinct descendant without `--new`. Require full review, starting with the
 carried findings. Intervening evidence cancels the option. A fresh owner
 ruling can supersede an unused continuation if the base or task must change.
-Another material failure requires a human ruling. For that or any ineligible material failure after regroup,
+After spending the option another material failure requires a fresh ruling. For that or any ineligible material failure after regroup,
 present options and use `--decision "<fresh ruling reference>"` only after
 the ruling. An old summary or merge grant cannot substitute. Keep summaries
 and references public-safe. Neither route supplies PASS, waives checks or

@@ -364,6 +364,8 @@ describe("public agent guide pointer", () => {
       expect(refused.stderr).toContain(`${AGENT_GUIDE_PATH} differs from its generated form; run --policy --docs-update to restore the pointer page`);
       const restored = execute(["--docs-update"]);
       expect(restored.stderr).toBe(""); expect(restored.status).toBe(0); expect(guide()).toBe(generated);
+      write(temporary, "AGENTS.md", agentsFixture + "ą".repeat(6000));
+      expect(execute().stderr).toContain("bytes exceed the cap");
       const edited = agentsFixture.replace("Status: development-preview guidance.", "Status: edited.").replace("[documentation]", "[maintenance]");
       write(temporary, "AGENTS.md", edited);
       const checked = execute();

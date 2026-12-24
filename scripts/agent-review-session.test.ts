@@ -761,6 +761,31 @@ describe('native review decisions', () => {
     });
     expect(verdict(eligible, third, time).ok).toBe(false);
     expect(explainSession(eligible, second, time).campaignAdvisory.progressEligible).toBeUndefined();
+    const fourth = { ...third, head: 'a'.repeat(40), tree: 'b'.repeat(40) };
+    const successor = (ruling: typeof eligible) => {
+      const prepared = prepareCandidate(ruling, fourth, time);
+      const one = recordReport(prepared, fail('F', fourth.tree, ['D', 'E']), time);
+      return recordReport(one, { ...fail('F', fourth.tree), reviewer: 'second independent' }, time);
+    };
+    const ordinary = recordRegroup(eligible, 'Scoped repair', time, 'owner-1');
+    expect(explainSession(successor(ordinary), fourth, time).campaignAdvisory.progressBlocker).toContain('No conditional');
+    expect(() => recordRegroup(ordinary, 'Reuse', time, 'owner-1', false, true)).toThrow('fresh decision');
+    expect(() => recordRegroup(eligible, 'Missing', time, undefined, false, true)).toThrow('fresh decision');
+    const conditional = recordRegroup(eligible, 'Scoped repair', time, 'owner-2', false, true);
+    const movedBase = { ...fourth, base: '6'.repeat(40) };
+    const rebased = prepareCandidate(conditional, movedBase, time, true);
+    const checked = recordReport(recordReport(rebased, fail('F', fourth.tree, ['D', 'E']), time),
+      report({ reviewer: 'other', tree: fourth.tree }), time);
+    expect(explainSession(checked, movedBase, time).nextAction).toContain('approved landed dependency');
+    const shrunk = successor(conditional);
+    expect(explainSession(shrunk, fourth, time).campaignAdvisory.progressEligible).toBe(true);
+    expect(verdict(shrunk, fourth, time).ok).toBe(false);
+    const spent = recordRegroup(shrunk, 'New gap', time, undefined, true);
+    const fifth = { ...fourth, head: 'c'.repeat(40), tree: 'd'.repeat(40) };
+    const late = recordReport(prepareCandidate(spent, fifth, time), fail('G', fifth.tree, ['F']), time);
+    expect(explainSession(late, fifth, time).nextAction).toContain('Finish assigned reviews first');
+    const done = recordReport(late, report({ reviewer: 'other', tree: fifth.tree }), time);
+    expect(explainSession(done, fifth, time).campaignAdvisory.progressBlocker).toContain('spent');
     const pending = recordRegroup(eligible, 'Distinct pre-existing gap', time, undefined, true);
     for (const base of [third.base, '6'.repeat(40)]) {
       const moved = { ...third, head: '7'.repeat(40), tree: '8'.repeat(40), base };
