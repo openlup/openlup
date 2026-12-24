@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react';
 import { requestLiveQuote } from '@starter/shared/transport';
-import type { ProductOfferFacts } from '@openlup/platform/marketing';
 import { formatAmount, storefrontAnchor, toDisplayAmount } from '@openlup/platform/storefront';
 import { addBundle, addProduct, saleBundleCards, bundleSlots, purchaseHref, purchaseLabel, createBrowserCart, lineProductLabel, selectCatalogueProduct } from '@starter/shared/cart-draft';
 import type { StoreConfig } from '@starter/shared/config';
-import { validateCheckoutCart } from '@starter/shared/offer';
+import { smallestCart, validateCheckoutCart, type PageOffer } from '@starter/shared/offer';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
 import type { Locale } from '@starter/shared/locales';
 import { isPolish, productPath, routes } from '@starter/shared/routes';
@@ -54,10 +53,8 @@ function UnitPrice({ config, product, locale }: { config: StoreConfig; product: 
     // Seeded products carry a configured reference price that can be superseded.
     if (product.minQuantity !== undefined) return;
     let active = true;
-    const mode = !product.permittedPurchaseModes.includes('one_time') ? 'subscription' : 'one_time';
-    void requestLiveQuote({ schemaVersion: 1, configuration: config.id, mode,
-      cadenceDays: mode === 'subscription' ? config.offer.defaultCadenceDays : null,
-      lines: [{ sku: product.sku, quantity: config.offer.minUnits }] }, config.market.currency, locale).then(result => {
+    const offer = smallestCart(config, product, product.permittedPurchaseModes.includes('one_time') ? 'one_time' : 'subscription');
+    void (offer.ok ? requestLiveQuote(offer.cart, config.market.currency, locale) : Promise.resolve(offer)).then(result => {
       if (active) setAmount(result.ok ? result.quote.lines[0]!.unitMinor : null);
     });
     return () => { active = false; };
@@ -174,7 +171,7 @@ export function Prop65Warnings({ products, locale }: { products: readonly Starte
 
 export function ProductView({ config, locale, products, slug, selections, catalogueError, offers }: {
   config: StoreConfig; locale: Locale; products: readonly StarterCatalogueItem[]; slug: string; selections: readonly string[];
-  catalogueError: string | null; offers?: readonly ProductOfferFacts[] | undefined;
+  catalogueError: string | null; offers?: readonly PageOffer[] | undefined;
 }) {
   const t = uiCopy[locale];
   const product = selections.length <= 1 ? selectCatalogueProduct(products, slug, selections[0] ?? null) : undefined;
@@ -184,6 +181,8 @@ export function ProductView({ config, locale, products, slug, selections, catalo
   const minimum = product.minQuantity ?? 1;
   const siblings = products.filter(item => item.slug === slug && item.sku !== product.sku);
   const subOffer = offers?.find(o => o.mode === 'subscription');
+  const oneTimeUnits = offers?.find(o => o.mode === 'one_time')?.units;
+  const from = (units: number) => isPolish(locale) ? `od ${units} szt.` : `from ${units} units`;
   const soldOut = Boolean(offers?.length) && offers!.every(o => o.availability === 'OutOfStock');
   const recurring = product.recurring?.unitPrice;
   const subscriptionPrice = subOffer
@@ -217,15 +216,17 @@ export function ProductView({ config, locale, products, slug, selections, catalo
         {product.contents ? <p className="small">{t.packContents}: {product.contents}</p> : null}
         <Prop65Warnings products={[product]} locale={locale} />
         <UnitPrice config={config} product={product} locale={locale} />
+        {oneTimeUnits ? <p className="small">{isPolish(locale) ? 'Zakup jednorazowy' : 'One-time purchase'} {from(oneTimeUnits)}</p> : null}
         {product.permittedPurchaseModes.includes('subscription') && subscriptionPrice && (
           <p className="small">
             {t.subscribeOption}: <span {...{ [attribute.value]: 'recurring_total' }}>
               {subscriptionPrice}
             </span> {isPolish(locale) ? 'za sztukę' : 'per unit'} / {subOffer?.billingDurationDays ?? config.offer.defaultCadenceDays} {t.days}
-            {config.quote.acquisition.enabled && config.quote.acquisition.initialDiscountBps > 0
+            {subOffer?.units ? `, ${from(subOffer.units)}` : ''}
+            {subOffer?.firstOrderPercent
               ? (isPolish(locale)
-                ? ` (pierwsze zamówienie z rabatem ${Math.round(config.quote.acquisition.initialDiscountBps / 100)}% w koszyku)`
-                : ` (${Math.round(config.quote.acquisition.initialDiscountBps / 100)}% first-order discount in cart)`)
+                ? ` (pierwsze zamówienie z rabatem ${subOffer.firstOrderPercent}% w koszyku)`
+                : ` (${subOffer.firstOrderPercent}% first-order discount in cart)`)
               : ''}
           </p>
         )}
