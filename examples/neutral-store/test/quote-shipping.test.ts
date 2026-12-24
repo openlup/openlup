@@ -263,7 +263,7 @@ test('cart and consent separate each renewal, including bundle components and sh
     assert.match(consent.renderedDisclosure, /2360.*28 .*1540 .*640.*56 .*1300/u);
     assert.match(consent.renderedDisclosure, /off-session card charges|automatyczne obciążenia karty/u);
     assert.match(consent.renderedDisclosure, /tax at each renewal|podatek przy każdym odnowieniu/u);
-    assert.doesNotMatch(consent.renderedDisclosure + JSON.stringify(separate), /include tax|zawierają podatek/u);
+    assert.doesNotMatch(consent.renderedDisclosure + JSON.stringify(separate), /include (?:any )?tax|zawierają (?:ewentualny )?podatek/u);
     for (const row of separate.disclosures.filter(row => row.kind === 'renewal')) {
       assert.match(row.summary, /plus applicable tax|plus należny podatek/u);
     }

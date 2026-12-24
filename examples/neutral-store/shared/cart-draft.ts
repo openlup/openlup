@@ -308,10 +308,10 @@ export function lineProductLabel(products: readonly StarterCatalogueItem[], sku:
   return product?.variantTitle ? `${product.variantTitle} · ${sku}` : product?.name[locale] ?? sku;
 }
 
-/** Opens the cart with the smallest purchase of a product that checkout accepts, or the plain cart when there is none. */
+/** Opens the cart with the smallest purchase of a product that the store sells, or the plain cart when there is none. */
 export function purchaseHref(config: StoreConfig, product: StarterCatalogueItem, locale: Locale): string {
-  const offer = smallestCart(config, product, product.permittedPurchaseModes[0] ?? 'one_time');
-  if (!offer.ok) return routes.cart[locale];
+  const offer = product.permittedPurchaseModes.map(mode => smallestCart(config, product, mode)).find(result => result.ok);
+  if (!offer) return routes.cart[locale];
   const { mode, cadenceDays, lines: [line] } = offer.cart, href = buildSelectionEntryPath(locale, mode, line!.sku, line!.quantity);
   return cadenceDays === null ? href : `${href}&cadence=${cadenceDays}`;
 }

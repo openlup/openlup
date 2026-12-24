@@ -166,6 +166,14 @@ const answers = String.raw`
   seen.stock.unreadable = await attempt(buyer(config, sku, 1));
   stockReadFails = false;
 
+  // The operator stops new subscriptions of the product.
+  const db = await owner.connect();
+  await db.query('SET session_replication_role=replica');
+  await db.query('UPDATE public.catalog_skus SET sellable_in_subscription=false WHERE sku=$1', [sku]);
+  seen.stock.notSold = { recurring: await attempt(buyer(config, sku, 1, {}, 'subscription')), once: await attempt(buyer(config, sku, 1)) };
+  await db.query('UPDATE public.catalog_skus SET sellable_in_subscription=true WHERE sku=$1', [sku]);
+  db.release(true);
+
   // A box with a loose unit of the same product.
   const boxed = structuredClone(configurations.supplements);
   boxed.offer.purchaseSelectionVersion = 2;
@@ -283,6 +291,10 @@ it.each([['soldOut', 1, 0], ['soldOutSubscription', 1, 0], ['twoOfOne', 2, 1]] a
   'a product that is short keeps its price, and the checkout refuses before an order exists: %s', (state, wanted, available) => { short(seen.stock[state], wanted, available); });
 it('a product on two lines is short by the sum of both', () => { short(seen.stock.twoLines, 2, 1, 'PEBBLE-DARK-250');
   expect.soft(seen.stock.twoLinesEnough).toMatchObject({ quote: { ok: true }, stock: null, create: { ok: true } });
+});
+it('a product that the operator stopped selling as a subscription is named, and is still sold once', () => {
+  expect(seen.stock.notSold).toMatchObject({ once: { quote: { ok: true }, create: { ok: true } }, recurring: { create: null, orders: [],
+    quote: { ok: false, code: 'purchase_mode_unavailable', issues: [{ path: 'cart.lines.0', code: 'product_not_sold', subject: 'ASTER-NOON-60' }] } } });
 });
 it('a cart with a box is refused at the review when the box and a loose unit are short together', () => {
   expect(seen.stock.boxShort).toMatchObject({ quote: { ok: false, code: 'purchase_mode_unavailable' }, create: null, orders: [] });

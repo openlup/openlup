@@ -9,14 +9,20 @@ operator changed the price or the goods ran out, and a link could open a cart
 below the store's minimum order. The quote and the order already used the
 current price.
 
-- The price is the one that a new quote charges, for one-time purchases and
-  subscriptions. A tax-exclusive store keeps its configured prices there.
+- A product page asks the quote for each purchase mode of the product that it
+  shows. It publishes the price that the quote charges a new buyer.
+- The link opens the smallest cart that the quote accepts, on the default plan or
+  else on another plan of the product.
+- An offer is left out when the quote refuses it, for example after an operator
+  stops new subscriptions or when an introductory offer is outside its dates.
 - `InStock` means that checkout can reserve the linked quantity.
-- The link holds the smallest quantity that checkout accepts.
-- An offer is left out of the structured data when checkout would refuse it, or
-  when its current price or stock is unknown.
+- When the stock cannot be read, the page keeps its price and publishes no offer.
+  When the quote of one purchase mode cannot be read, only that offer is left out.
+  The host log then says `starter_dependency_unavailable: storefront.catalogue, offers`.
+- The catalogue of a tax-exclusive store keeps its configured prices.
 
-Migration: run `./lifecycle upgrade`. No data changes. Three changes are in the
+Migration: run `./lifecycle upgrade --to <version>`, then `./lifecycle up`. No
+database step is required. Three changes are in the
 store's own `owned/client/src`, so an existing store adds them itself;
 `templates/owned-client/unit/src` shows them:
 
@@ -27,8 +33,14 @@ store's own `owned/client/src`, so an existing store adds them itself;
 - In `main.tsx`, a product link loads the page from the host, which reads the
   stock at that moment.
 
-Check your own code if it reads `availability` from `offersBySku`. An offer that
-the page does not publish now has no `availability` there, although the type
-`ProductOfferFacts` promises one. A product page publishes the offers of its own
-product, the home and catalogue pages those of the listed products, and the
-returns and terms pages none. The other offers keep their price and link.
+Check your own code if it reads `availability` from `offersBySku`. Only a product
+page publishes offers, and only those of the product that it shows. Every other
+offer in the page state, such as those on the home and catalogue pages, keeps its
+price and link and has no `availability`, although the type `ProductOfferFacts`
+promises one.
+
+On those other pages the configuration decides which plan an offer shows. A
+product that has only another plan than the one its introductory offer continues
+on has no subscription entry there, also after an operator ended that offer. A
+client that still opens a product without loading its page then shows no
+subscription price; the change to `main.tsx` above avoids that.

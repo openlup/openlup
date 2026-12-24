@@ -51,9 +51,9 @@ test('only a United States store checks the form of a postal code', () => {
   for (const [code, usable] of [['10001', true], [' 10001 ', true], ['10001-1234', true], ['100011234', true], ['10001 1234', true],
     ['1000', false], ['10001-', false], ['10001-123', false], ['00-001', false], ['ABC', false]] as const) {
     assert.deepEqual([usablePostalCode(us, code), field.test(code)], [usable, usable], code);
-    assert.equal(usablePostalCode({ ...us, market: { ...us.market, country: 'PL' } }, code), true);
+    assert.equal(usablePostalCode({ ...us, market: { ...us.market, country: 'ZZ' } }, code), true);
   }
-  assert.equal(postalCodePattern({ ...us, market: { ...us.market, country: 'PL' } }), undefined);
+  assert.equal(postalCodePattern({ ...us, market: { ...us.market, country: 'ZZ' } }), undefined);
 });
 
 // Rule tests use the demo store with their own boundaries, so the store's settings can change freely.

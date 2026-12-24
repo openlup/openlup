@@ -13,6 +13,7 @@ import { setTimeout } from 'node:timers/promises';
 import type { PostgresContactClientRegistrar } from '@openlup/platform/identity';
 import { createPostgresCheckoutRateLimit, createCheckoutAttemptBindings, admitCheckoutAttempt, admitCheckoutReplay, type CheckoutRateLimit } from './checkout-attempts.ts';
 import { installedAcquisitionPredecessors, hasOriginalCardReview, paidOrderState, createInitialPurchaseActivation, createAcquisitionRenewalBinding, type AcquisitionPredecessors, type AcquisitionRenewalBinding } from './acquisition-predecessors.ts';
+import { databaseTime } from './bundle-cards.ts';
 import { createNativeQuoteService, governedCheckoutRefusal, isInclusiveQuoteSnapshot, quoteDiagnostic, type QuoteDiagnosticSink, quoteFailure } from './quote-composition.ts';
 import { declaredMixedChannel, offlineCardProvider, referenceCardProvider, matchesMixedPaymentScope, mixedPaymentScope, validateSubdivisionCode, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
@@ -29,11 +30,12 @@ import { createPostgresPurchaseReservationPort, createPostgresAbandonedCheckoutC
 import { createPostgresFulfillmentStockSyncPort, FulfillmentStockReplayConflictError } from '@openlup/platform/fulfillment';
 import { createPostgresSandboxPaymentSimulator, type PostgresProviderPaymentRail } from '@openlup/platform/payments';
 import { recordPendingTaxTransaction } from './tax-transactions.ts';
-import { ACQUISITION_TERMS_CAPABILITY, type CreateQuoteResponse } from '@openlup/platform/pricing';
+import { ACQUISITION_TERMS_CAPABILITY, CommerceQuoteError, type CreateQuoteResponse } from '@openlup/platform/pricing';
 import { unsupportedSelection, type ApplicationBindings, type ActionContext } from './bindings.ts';
 import { bindCatalogueOffers, checkoutOfferContext, parseCheckoutCart, selectionPaymentRestriction, isRecord, matchesExpectedTotal, shortageText, usablePostalCode, type ExpectedTotal, type StockShortage } from '../shared/offer.ts';
 import { catalogAdmissionRefusal, generateCheckoutRecoveryToken } from '@openlup/platform/commerce/server';
 import { readCheckoutGuidance } from './checkout-recovery.ts';
+import { recordOrderContact } from './order-mail.ts';
 import type { PurchaseRecovery } from './checkout-recovery.ts';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
 import { checkoutLateCreateMs } from '../shared/api.ts';
@@ -50,6 +52,17 @@ function postalRefusal(payload: Record<string, unknown>, context: ActionContext)
   return { ...refused('starter_input_invalid'), fix: 'Send a US postal code with five digits, or nine as 12345-6789.',
     issues: [{ path: 'postalCode', code: 'postal_code_invalid', message: isPolish(messageLocale(payload, context))
       ? 'Podaj kod pocztowy USA z pięciu cyfr, na przykład 10001.' : 'Enter a US postal code with five digits, for example 10001.' }] };
+}
+/** Names the product that the catalogue does not sell in the wanted mode. Other quote failures keep their own code. */
+function quoteRefusal(error: unknown, payload: Record<string, unknown>, context: ActionContext) {
+  if (!(error instanceof CommerceQuoteError) || error.code !== 'UNKNOWN_SKU' || typeof error.details.mode !== 'string') return refused(quoteFailure(error));
+  const { sku, mode } = error.details, locale = messageLocale(payload, context), recurring = mode === 'subscription';
+  const lines = isRecord(payload.cart) && Array.isArray(payload.cart.lines) ? payload.cart.lines : [], index = lines.findIndex(line => isRecord(line) && line.sku === sku && (line.mode ?? mode) === mode);
+  const name = (context.quoteProducts ?? context.config.offer.products).find(item => item.sku === sku)?.name[locale] ?? String(sku);
+  return { ...refused('purchase_mode_unavailable'), fix: 'Choose another purchase mode for the named product, or remove it.',
+    issues: [{ path: index < 0 ? 'cart.lines' : `cart.lines.${index}`, code: 'product_not_sold', subject: String(sku), message: `${name}: ${isPolish(locale)
+      ? `sprzedaż ${recurring ? 'w subskrypcji' : 'jednorazowa'} jest teraz wyłączona. Wybierz inny sposób zakupu lub usuń produkt.`
+      : `not sold as a ${recurring ? 'subscription' : 'one-time purchase'} now. Choose another purchase option or remove the product.`}` }] };
 }
 function shortageRefusal(short: readonly StockShortage[], cartLines: readonly object[], payload: Record<string, unknown>, context: ActionContext) {
   const products: readonly StarterCatalogueItem[] = context.quoteProducts ?? context.config.offer.products, locale = messageLocale(payload, context);
@@ -352,7 +365,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       // Added after signing: a shortage changes neither the price nor the acceptance.
       const short = await stockShortages(() => db.connect(), context.config, quote.lines);
       return success({ ...quote, ...(short.length && { stock: short }), ...(payload.checkoutScope === true && { checkoutScope: checkoutScope(context) }) });
-    } catch (error) { report('offer', error); return refused(quoteFailure(error)); }
+    } catch (error) { report('offer', error); return quoteRefusal(error, payload, context); }
   };
   actions['checkout.create'] = async (payload, context) => {
     const started = performance.now();
@@ -433,7 +446,11 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           acceptanceDigest = stored.acceptanceTokenDigest;
           const presented = typeof payload.quoteAcceptance === 'string' ? checkoutDigest(payload.quoteAcceptance) : null;
           if (presented !== acceptanceDigest && !(acceptanceDigest === null && isInclusiveQuoteSnapshot(prior))) {
-            try { boundQuotes.verify(await boundQuotes.quote(payload, context, prior), payload); }
+            try {
+              // The database time judges when the review of a mixed tax order ends.
+              const atTime = isInclusiveQuoteSnapshot(prior) ? undefined : await databaseTime(draftSession);
+              boundQuotes.verify(await boundQuotes.quote(payload, context, prior, atTime), payload);
+            }
             catch { acceptanceDigest = presented; }
           }
         }
@@ -594,7 +611,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         return refused(continuable(context.commandKey) ? 'starter_checkout_not_payable' : error.message);
       }
       if (isRecord(error) && (error.code === '23505' || error.message === 'starter_command_conflict')) return refused('starter_command_conflict');
-      return refused(quoteFailure(error));
+      return quoteRefusal(error, payload, context);
     }
     const attemptLimit = checkRateLimit ?? createPostgresCheckoutRateLimit(draftSession, context.config.purchase.attemptLimits);
     if (!await admitCheckoutAttempt(attemptLimit,
@@ -674,6 +691,9 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           if (recurringPins) await assertRecurringRevisions(session, context.config, recurringPins);
           await session.query('SELECT public.catalog_admission_attach_legacy_submit($1,$2,$3)',
             [key, contact.clientId, { ...submit, legacyReviewEvidence: legacyReviewEvidence(quoteSnapshot) }]);
+          // Without an admitted shop address there is no contact to keep. The purchase goes on.
+          if (context.actor.requestOrigin) await recordOrderContact(session, heldKey,
+            { email, locale: String(payload.locale), origin: context.actor.requestOrigin });
           if (requireAlignment) {
             // Share the row with other checkouts, but serialize the operator's UPDATE through this draft's COMMIT.
             const { rows } = await session.query('SELECT mode FROM public.subscription_delivery_alignment_control WHERE singleton FOR SHARE');
@@ -723,9 +743,13 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       await createPostgresDestinationPort(session).registerOrder({ idempotencyKey: `${key}:destination`, orderId, address: shipping, now: new Date().toISOString() });
       const stock = createPostgresFulfillmentStockSyncPort(session, { sourceKey: source(context), readLocalInventoryStock: async () => [] });
       writingStock = true;
+      const { rows: stocked } = await session.query('SELECT sku FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=ANY($2::text[])',
+        [source(context), quote.lines.map(line => line.sku)]);
+      const recorded = new Set(stocked.map(row => row.sku));
       for (const line of quote.lines) {
         const configuredQuantity = context.config.purchase.stock.quantities[line.sku];
-        if (configuredQuantity === undefined) continue;
+        // The configured quantity is only a first value. A stock row holds a later count or an earlier first value, and it stays.
+        if (configuredQuantity === undefined || recorded.has(line.sku)) continue;
         await stock.recordProviderStockCurrent({ requestKey: `starter-stock:${line.sku}`, snapshot: {
           providerRef: context.config.purchase.stock.providerRef, collectedAt: context.config.purchase.stock.collectedAt, sourceRevision: null,
           revisionSource: 'collection', quantityKind: 'snapshot', skuRef: line.sku,

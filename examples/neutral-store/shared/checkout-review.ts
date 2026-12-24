@@ -95,7 +95,7 @@ function observe(quote: QuoteView, binding: string) {
 /** The host's own sentence for a refusal that the buyer can correct, in the language of the request. */
 export function buyerExplanation(answer: ActionResult): string | undefined {
   if (answer.ok) return;
-  return answer.issues?.flatMap(({ code, message }) => message && ['insufficient_stock', 'postal_code_invalid'].includes(code) ? [message] : []).join(' ')
+  return answer.issues?.flatMap(({ code, message }) => message && ['insufficient_stock', 'postal_code_invalid', 'product_not_sold'].includes(code) ? [message] : []).join(' ')
     || (answer.code === 'starter_attempt_limited' ? answer.message : undefined);
 }
 

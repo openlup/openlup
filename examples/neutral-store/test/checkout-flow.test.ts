@@ -1,22 +1,20 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import type { ActionInput, ActionResult, ManagedOperation, Operation } from '../shared/api.ts';
 import { createCheckoutFlow, recoveryLineage, type CheckoutFlow, type CheckoutFlowOptions, type PaymentAction, type ReviewInput } from '../shared/checkout-flow.ts';
 import { completionHandoffPath, createCredentialStore, handoffToCompletion, purchaseRecordKey } from '../shared/checkout-credentials.ts';
 import { receiptAccountPath } from '../shared/checkout-browser.ts';
+import { act } from '../shared/transport.ts';
 import { sameCart, supportsDiscountCode } from '../shared/cart-draft.ts';
 import { routes } from '../shared/routes.ts';
 import { checkoutPending, checkoutRecordKey } from '../shared/storefront-bindings.ts';
 import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { isOfferQuoteView } from '../client/live-quote.ts';
-import { selectConfiguration } from '../owned/store.config.ts';
-import { selectDemoConfiguration } from './fixtures/demo-store.ts';
+import { demoStorefrontProof, selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { createFixtureBindings } from '@openlup/platform/storefront/testing';
 import { dispatchAction } from '../host/bindings.ts';
 import { fixtureActions } from '../host/fixture-actions.ts';
-import { readFixtureProof } from '../host/fixture-mode.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { isRecord } from '../shared/offer.ts';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
@@ -58,6 +56,7 @@ function harness(t: TestContext, options: {
   config?: typeof config;
   sandbox?: Pick<CheckoutFlowOptions, 'sandboxPayments' | 'sandboxEligibility'>;
   onPaid?: CheckoutFlowOptions['onPaid'];
+  transport?: CheckoutFlowOptions['transport'];
 }) {
   const store = options.config ?? config;
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
@@ -84,7 +83,7 @@ function harness(t: TestContext, options: {
   const replies = new Map(Object.entries(options.replies).map(([operation, queue]) => [operation, [...queue!]]));
   const flow = createCheckoutFlow({
     config: store, locale, money: String, cancelPath: '/account#subscriptions', entry: options.entry,
-    transport: async (operation, input, key, timeoutMs, scope) => {
+    transport: options.transport ?? (async (operation, input, key, timeoutMs, scope) => {
       const call: Call = { operation, body: JSON.stringify(input), key, ...(timeoutMs === undefined ? {} : { timeoutMs }),
         ...(scope === undefined ? {} : { scope }), record: tab.get(checkoutRecordKey(store.id)) ?? null };
       calls.push(call);
@@ -92,7 +91,7 @@ function harness(t: TestContext, options: {
       if (!queue?.length) return { ok: false, code: 'starter_test_unscripted' };
       const reply = queue.length > 1 ? queue.shift()! : queue[0]!;
       return typeof reply === 'function' ? await reply(input, call) : reply;
-    },
+    }),
     credentials,
     tabStorage: () => tabStorage,
     nextId: () => uuid(++ids),
@@ -451,6 +450,41 @@ const subscriptionQuote = {
     delivery2DiscountBps: 500, effectiveFrom: '2026-01-01T00:00:00Z', effectiveTo: null },
   validUntil: new Date(now + 1000).toISOString(),
 };
+
+for (const taxIncluded of [true, false]) for (const minutes of [-60, -2, 0, 2, 60]) {
+  test(`checkout judges a ${taxIncluded ? 'tax-inclusive' : 'tax-exclusive'} offer by its own lifetime with the buyer's clock ${minutes} minutes off`, async t => {
+    const { flow, calls } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' }, transport: act, replies: {
+      'checkout.create': [{ ok: true, value: pending('order-1') }] } });
+    // The host's clock is right and the device's is not. The answer takes 5 seconds.
+    const offset = minutes * 60_000, sent: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+      sent.push(url.split('/').at(-1)!);
+      if (!url.endsWith('offer.validate')) return Response.json({ ok: true, value: pending('order-1') });
+      const observed = Date.now() - offset;
+      t.mock.timers.tick(5000);
+      return Response.json({ ok: true, value: { ...quote, taxIncluded, taxMinor: 0,
+        observedAt: new Date(observed).toISOString(), validUntil: new Date(observed + 60_000).toISOString() } });
+    });
+    flow.begin();
+    await reviewed(flow);
+    assert.equal(flow.getSnapshot().review.canPlaceOrder, true);
+    t.mock.timers.tick(54_999);
+    assert.equal(flow.getSnapshot().review.canPlaceOrder, true);
+    t.mock.timers.tick(1);
+    // The offer ended: the assent for it is gone and Place order reads a new review. It creates nothing.
+    assert.deepEqual([flow.getSnapshot().review.kind, flow.getSnapshot().review.canPlaceOrder], ['refresh_required', false]);
+    await flow.placeOrder();
+    await settle();
+    assert.deepEqual(sent, ['offer.validate', 'offer.validate']);
+    assert.deepEqual([flow.getSnapshot().review.kind, flow.getSnapshot().review.consent], ['ready', false]);
+    flow.markReviewPresented(flow.getSnapshot().review.revision);
+    flow.setConsent(flow.getSnapshot().review.revision, true);
+    await flow.placeOrder();
+    await settle();
+    assert.equal(sent.at(2), 'checkout.create');
+    assert.equal(calls.length, 0);
+  });
+}
 
 test('a stale subscription review lets Place order read a fresh review, which needs fresh assent before a create', async t => {
   const scheduled = { ...subscriptionQuote, renewalSchedule: { version: 1 as const, revision: 'a'.repeat(64),
@@ -1051,11 +1085,8 @@ test('a provider continuation keeps a replacement payable and refuses an address
 
 // The repository's fixture answers a sandbox payment with its scripted provider address; on the sandbox rail that address
 // is ignored, and the page reads the attempt again and offers its settlement, as the hosted scenarios need.
-const proofFile = new URL('../owned/storefront-proof.json', import.meta.url);
-test('a sandbox payment of a fixture order reads the attempt again and settles it, whatever address its answer names',
-  { skip: !existsSync(proofFile) && 'Fixture journeys require the owned proof file.' }, async t => {
-  const proof = await readFixtureProof(proofFile);
-  const store = selectConfiguration(proof.configurations[0]);
+test('a sandbox payment of a fixture order reads the attempt again and settles it, whatever address its answer names', async t => {
+  const store = selectDemoConfiguration(demoStorefrontProof.configurations[0]);
   const clock = Date.UTC(2035, 0, 1);
   for (const [scenario, mode, outcomes, end] of [
     ['paid_pending_activation', 'subscription', ['captured'], 'paid_pending_activation'],
@@ -1066,7 +1097,7 @@ test('a sandbox payment of a fixture order reads the attempt again and settles i
       const { bindings } = fixtureActions(script, `session-${scenario}`, store, clock, false, `scenario:${scenario}`);
       const act = (operation: ManagedOperation, input: ActionInput, commandKey: string) =>
         dispatchAction(bindings, operation, input, { config: store, commandKey, actor: { customerRef: null, operatorRef: null } });
-      const parsed = parseSelectionEntry(store, new URL(proof.routes!.selectionEntry![mode]!, 'https://example.test').searchParams);
+      const parsed = parseSelectionEntry(store, new URL(demoStorefrontProof.routes!.selectionEntry![mode]!, 'https://example.test').searchParams);
       assert.ok(parsed.kind === 'read');
       const selection = { cart: parsed.candidate, email: 'buyer@example.test', termsAccepted: true, termsRevision: store.legal.revision,
         acquisitionCapability: ACQUISITION_TERMS_CAPABILITY };

@@ -10,6 +10,9 @@ shortage left a cancelled order behind, and a wrong postal code an unpaid order.
   and left. The price does not change.
 - `checkout.create` refuses a new order for more units than are left with
   `quantity_invalid`. The issue names the cart line, the SKU and the units left.
+- The quote and a new order name a product that is no longer sold in the wanted
+  purchase mode. They answer `purchase_mode_unavailable`, where the quote answered
+  `starter_quote_unavailable`. A store that adds tax at checkout does not name it yet.
 - A store with the market country `US` accepts five digits, or nine with an
   optional hyphen. The quote and a new order refuse other codes with
   `starter_input_invalid`.
@@ -30,7 +33,7 @@ itself; `templates/owned-client/unit/src` shows it:
 - In `checkout.tsx`, the summary shows `quote.stock`, the postal code field takes
   `postalCodePattern(config)`, and an unavailable total shows `review.explanation`.
 
-A client that adds up its own refusal texts gets two new issue codes:
-`insufficient_stock` and `postal_code_invalid`. An unpaid US order with an
+A client that adds up its own refusal texts gets three new issue codes:
+`insufficient_stock`, `postal_code_invalid` and `product_not_sold`. An unpaid US order with an
 impossible postal code from before the upgrade keeps its payment link, but the
 form cannot send it again.

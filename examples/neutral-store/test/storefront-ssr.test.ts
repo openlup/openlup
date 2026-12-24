@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, readdirSync, statSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { env } from 'node:process';
@@ -23,7 +23,7 @@ import { isConfiguredLocale } from '../shared/locales.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import { market } from '../owned/market.config.ts';
 import { demoConfigurations, selectDemoConfiguration } from './fixtures/demo-store.ts';
-import { evaluateOffer } from '../shared/offer.ts';
+import { smallestCart } from '../shared/offer.ts';
 import { buildSsrOffersBySku } from '../host/server.ts';
 import { paymentConfirmingCopy } from '../shared/limits.ts';
 import { productPath, routes } from '../shared/routes.ts';
@@ -114,6 +114,9 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
   try {
     await copyStore(root, target, ownership);
     await rm(join(target, 'owned/storefront-proof.json'), { force: true });
+    // An aligned store lists recurring offers only while its database confirms the mode. This host has no database.
+    await appendFile(join(target, 'owned/store.config.ts'),
+      '\nfor (const config of Object.values(configurations)) delete (config as StoreConfig).purchase.deliveryAlignment;\n');
     const scaffold = spawnSync(process.execPath, ['lifecycle.mjs', 'scaffold', 'client'], { cwd: target, encoding: 'utf8' });
     assert.equal(scaffold.status, 0, scaffold.stderr);
     const unitDir = join(target, 'owned/client');
@@ -200,32 +203,29 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
       config.subscriptionOffers.classic.checkoutMinimumBaseUnits ?? config.subscriptionOffers.classic.minimumBaseUnits,
     );
     let quotedModes = 0;
-    const expectedOffers = product.permittedPurchaseModes.map(mode => {
+    const demo = isDeepStrictEqual(config, demoConfigurations[config.id]);
+    const expectedOffers = product.permittedPurchaseModes.flatMap(mode => {
+      // An owner's plans and pack sizes decide the smallest cart, and can leave a mode without one.
+      const evaluated = smallestCart(config, product, mode);
+      if (!evaluated.ok) return [];
+      quotedModes++;
+      const { cart: { cadenceDays, lines }, quote } = evaluated;
       const minQty = 'minQuantity' in product && typeof product.minQuantity === 'number' ? product.minQuantity : 1;
-      const qty = Math.max(minQty, mode === 'subscription' ? subMin : config.offer.minUnits);
-      const evaluated = evaluateOffer(config, {
-        schemaVersion: 1, configuration: config.id, mode,
-        cadenceDays: mode === 'subscription' ? config.offer.defaultCadenceDays : null,
-        lines: [{ sku: product.sku, quantity: qty }],
-      }, config.offer.products);
-      if (evaluated.ok) quotedModes++;
-      const unitMinor = evaluated.ok ? evaluated.quote.lines[0]!.unitMinor : product.unitPrice.amountMinor;
-      const price = formatDecimalAmount(toDisplayAmount(unitMinor, config.market.currency));
-      return {
+      if (demo) assert.deepEqual([cadenceDays, lines], [mode === 'subscription' ? config.offer.defaultCadenceDays : null,
+        [{ sku: product.sku, quantity: Math.max(minQty, mode === 'subscription' ? subMin : config.offer.minUnits) }]]);
+      const price = formatDecimalAmount(toDisplayAmount(quote.lines[0]!.unitMinor, config.market.currency));
+      const units = config.purchase.stock.quantities[product.sku] ?? 0;
+      return [{
         mode,
         price,
         priceCurrency: config.market.currency,
-        availability: 'InStock' as const,
-        url: new URL(selectionEntryPath(locale, {
-          mode,
-          ...(mode === 'subscription' ? { cadenceDays: config.offer.defaultCadenceDays } : {}),
-          lines: [{ sku: product.sku, quantity: qty }],
-        }), origin).href,
-        ...(mode === 'subscription' ? { recurringPrice: price, billingDurationDays: config.offer.defaultCadenceDays } : {}),
-      };
+        availability: units >= lines[0]!.quantity ? 'InStock' as const : 'OutOfStock' as const,
+        url: new URL(selectionEntryPath(locale, { mode, ...(cadenceDays === null ? {} : { cadenceDays }), lines }), origin).href,
+        ...(cadenceDays === null ? {} : { recurringPrice: price, billingDurationDays: cadenceDays }),
+      }];
     });
-    // An owner's product rules can refuse one mode at its minimum; the shipped demo must quote both.
-    if (isDeepStrictEqual(config, demoConfigurations[config.id])) assert.equal(quotedModes, 2);
+    // The shipped store publishes both modes. An owner's rules can leave the first product without a cart of its own.
+    if (demo) assert.deepEqual(expectedOffers.map(offer => [offer.mode, offer.availability]), [['one_time', 'InStock'], ['subscription', 'InStock']]);
     if (quotedModes === 2 && config.offer.subscriptionDiscountBps > 0) {
       const oneTime = expectedOffers.find(o => o.mode === 'one_time');
       const subscription = expectedOffers.find(o => o.mode === 'subscription');
@@ -238,8 +238,10 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
       canonicalUrl: `${origin}${canonicalProductPath}`,
       requiredValueAnchors: ['unit_price'],
       expectedOffers,
+      allowZeroOffers: !expectedOffers.length,
     });
     assert.deepEqual(docCheck.findings, []);
+    assert.equal(docCheck.extractedOffersCount, expectedOffers.length);
     assert.equal(docCheck.ok, true);
 
     // Exercise the real compiled page with a sale reader distinct from the editor catalogue.
@@ -261,7 +263,8 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
       assert.equal((await fetch(base + canonicalProductPath)).status, 404);
       products = [{ ...product, permittedPurchaseModes: ['one_time'] }];
       const onceOnly = await (await fetch(base + canonicalProductPath)).text();
-      assert.match(onceOnly, /"mode":"one_time"/u);
+      assert.equal(/"mode":"one_time"/u.test(onceOnly), smallestCart(store, products[0]!, 'one_time').ok);
+      if (demo) assert.match(onceOnly, /"mode":"one_time"/u);
       assert.doesNotMatch(onceOnly, /"mode":"subscription"|billingDurationDays/u);
     } finally { saleServer.close(); }
 
@@ -283,7 +286,7 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
     const ssrStateMatch = termsHtml.match(/<script type="application\/json" data-openlup-ssr>([\s\S]*?)<\/script>/u);
     assert.ok(ssrStateMatch?.[1], 'terms SSR includes state JSON');
     const termsState = JSON.parse(ssrStateMatch[1]) as { offersBySku?: Record<string, unknown[]> };
-    assert.ok(termsState.offersBySku?.[product.sku]?.length, 'terms SSR populates offersBySku for SPA navigation');
+    assert.equal(termsState.offersBySku?.[product.sku]?.length, expectedOffers.length, 'terms SSR populates offersBySku for SPA navigation');
 
     const missing = await fetch(`${origin}${productPath('missing-product-slug', locale)}`);
     assert.equal(missing.status, 404);
@@ -324,8 +327,8 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
   }
 });
 
-test('SSR JSON-LD reports OutOfStock when product stock quantity is 0 (R-21)', () => {
-  const baseConfig = configurations[defaultConfigurationId]!;
+for (const [name, baseConfig] of [['this store', configurations[defaultConfigurationId]!], ['the shipped store', selectDemoConfiguration()]] as const)
+test(`SSR JSON-LD reports OutOfStock when product stock quantity is 0 (R-21): ${name}`, () => {
   const [firstProduct] = baseConfig.offer.products;
   assert.ok(firstProduct);
   const zeroStockConfig = {
@@ -340,12 +343,13 @@ test('SSR JSON-LD reports OutOfStock when product stock quantity is 0 (R-21)', (
   };
   const offers = buildSsrOffersBySku(zeroStockConfig, 'https://example.invalid', routes.home.en, [firstProduct]);
   const skuOffers = offers[firstProduct.sku] ?? [];
-  assert.ok(skuOffers.length > 0);
-  for (const offer of skuOffers) assert.equal(offer.availability, 'OutOfStock');
+  const modes = name === 'the shipped store' ? ['one_time', 'subscription']
+    : firstProduct.permittedPurchaseModes.filter(mode => smallestCart(zeroStockConfig, firstProduct, mode).ok);
+  assert.deepEqual(skuOffers.map(offer => [offer.mode, offer.availability]), modes.map(mode => [mode, 'OutOfStock']));
 });
 
 test('SSR offer lookup preserves the first matching SKU and publishes no offer when that SKU rejects the requested mode', () => {
-  const config = configurations[defaultConfigurationId]!;
+  const config = selectDemoConfiguration();
   const [product] = config.offer.products;
   assert.ok(product);
   const first: StarterCatalogueItem = { ...product, permittedPurchaseModes: ['one_time'] };

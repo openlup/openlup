@@ -1,5 +1,7 @@
 import { createPostgresStockAvailability } from '@openlup/platform/inventory';
 import { supportsDiscountCode } from '../shared/cart-draft.ts';
+import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
+import type { PurchaseMode } from '../shared/config.ts';
 import { operationTypes } from '../shared/operation-types.ts';
 import { resolveThresholdShipping } from '@openlup/platform/shipping';
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
@@ -19,13 +21,13 @@ import { verifyProductDocument, type MixedProductRead } from './editor-catalogue
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
 import { createQuoteShipping } from '../owned/quote-shipping.ts';
 import { isQuoteRefusalCode } from '../owned/quote-copy.ts';
-import { bundleContents, checkoutOfferContext, isPurchaseSelection, isStoredPurchaseSelection, isRecord, parseCheckoutCart, starterQuoteCatalogMaxItems, validateCart, validateCheckoutCart, type OfferQuote, type PurchaseSelection, type RenewalGroupPrice } from '../shared/offer.ts';
+import { bundleContents, checkoutOfferContext, isPurchaseSelection, isStoredPurchaseSelection, isRecord, parseCheckoutCart, starterQuoteCatalogMaxItems, productCarts, validateCart, validateCheckoutCart, type OfferQuote, type PurchaseSelection, type RenewalGroupPrice } from '../shared/offer.ts';
 import type { ActionContext } from './bindings.ts';
 import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { resolveLocale, type Locale } from '../shared/locales.ts';
 import { routes } from '../shared/routes.ts';
 import { projectStarterQuoteView } from './quote-view.ts';
-import { matchesAdmittedBox, resolveBundleCards } from './bundle-cards.ts';
+import { databaseTime, matchesAdmittedBox, resolveBundleCards } from './bundle-cards.ts';
 import { assertNoAcquisitionCampaign, type AcquisitionPredecessors } from './acquisition-predecessors.ts';
 import { ExclusiveQuoteRefusal, executeUsExclusiveQuote, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 
@@ -78,6 +80,28 @@ export function quoteFailure(error: unknown): string {
     && isQuoteRefusalCode(error.details.reason)) return error.details.reason;
   if (error instanceof Error && (isQuoteRefusalCode(error.message) || quoteErrorCodes.has(error.message))) return error.message;
   return 'starter_quote_unavailable';
+}
+
+// Another plan or quantity of the same product can avoid these refusals.
+const otherCart = new Set(['cadence_unavailable', 'quantity_invalid', 'subscription_cadence_not_permitted']);
+
+/** The first cart of a product that the quote accepts for a new buyer at this instant, with its unit price. Without an address
+ * the quote only reads. A refusal means no offer. A failure to read reaches the caller, so that it is not taken for a refusal. */
+export async function quoteProduct({ quote }: Pick<ReturnType<typeof createNativeQuoteService>, 'quote'>,
+  context: Pick<ActionContext, 'config' | 'quoteProducts' | 'recurringRevisions'>, product: StarterCatalogueItem, mode: PurchaseMode, atTime: string) {
+  for (const { cart } of productCarts(context.config, product, mode)) {
+    try {
+      const { projection } = await quote({ cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY },
+        { ...context, commandKey: '', actor: { customerRef: null, operatorRef: null } }, undefined, atTime);
+      return { cart, unitMinor: projection.lines[0]!.unitMinor };
+    } catch (error) {
+      // The catalogue sells nothing in this mode or has no price: a refusal, also where the starter has no code for it.
+      if (error instanceof CommerceQuoteError && ['UNKNOWN_SKU', 'PRICE_NOT_CONFIGURED'].includes(error.code)) return;
+      const code = quoteFailure(error);
+      if (code === 'starter_quote_unavailable') throw error;
+      if (!otherCart.has(code)) return;
+    }
+  }
 }
 
 // The operator sink is scoped by the host. Never copy an adapter message, request or remedy into it.
@@ -153,10 +177,17 @@ function orderCoupon(rows: PromotionRow[], code: string): PromotionRow {
   return row;
 }
 
+/** The database time judges a fresh offer. The browser gets the time left on the application clock, which was read with it. */
+function introductoryFreshness(terms: ResolvedAcquisitionTerms, { atTime, hostTime }: { atTime: string | undefined; hostTime: number }) {
+  const judged = acquisitionProjectionFreshness(projectAcquisitionTerms(terms), atTime ?? new Date(hostTime).toISOString());
+  return { ...judged, observedAt: new Date(hostTime).toISOString(),
+    validUntil: new Date(hostTime + Date.parse(judged.validUntil) - Date.parse(judged.observedAt)).toISOString() };
+}
+
 export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: AcquisitionPredecessors, keyring?: PromotionAcceptanceKeyring, exclusiveTax?: UsExclusiveQuoteBindings) {
   async function quote(payload: Record<string, unknown>, context: ActionContext & {
     bundleEdit?: { action: 'edit_checkout_bundle'; subscriptionId: string; expectedTemplateVersion: number; bundleLineKey: string; nextCycleAt: string | null };
-  }, replay?: QuoteSnapshot, atTime = new Date().toISOString(),
+  }, replay?: QuoteSnapshot, explicitTime?: string,
     offerContext?: ReturnType<typeof checkoutOfferContext>, options?: { requireDestination?: boolean; preview?: PromotionRow }) {
     const config = context.config;
     const selected = parseCheckoutCart(config.id, payload.cart);
@@ -190,7 +221,8 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       if ((replay.quote.context as { starterRequest?: string } | undefined)?.starterRequest !== requestIdentity) throw new Error('starter_command_conflict');
       // The accepted request is rebuilt from the stored snapshot, so a refreshed
       // acceptance can be verified against the first order's terms.
-      return { request: acceptedRequest(request, replay), snapshot: replay, token: null, terms: (replay.quote.context as { acquisitionTerms?: ResolvedAcquisitionTerms }).acquisitionTerms,
+      // A replay needs no clock. Only a caller that verifies another review gives the time that judges its expiry.
+      return { atTime: explicitTime, hostTime: Date.now(), request: acceptedRequest(request, replay), snapshot: replay, token: null, terms: (replay.quote.context as { acquisitionTerms?: ResolvedAcquisitionTerms }).acquisitionTerms,
         projection: projectQuote(replay, config.quote.acquisition.minimumProductPayableMinor), termsRevision: config.legal.revision, locale };
     }
     if (selected.cart.mode === 'subscription' && payload.acquisitionCapability !== ACQUISITION_TERMS_CAPABILITY) {
@@ -207,6 +239,8 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         delivery2DiscountBps: config.quote.acquisition.enabled ? config.quote.acquisition.delivery2DiscountBps : 0,
       });
     }
+    // Every part of a fresh quote uses this one time.
+    const atTime = explicitTime ?? await databaseTime(db), hostTime = Date.now();
     // A replay above only depends on the accepted snapshot. Resolve fresh selections on this checkout connection.
     const current = selected.selection?.lines.some(line => line.bundle) ? await resolveBundleCards(db, config, atTime) : config;
     const admitted = validateCheckoutCart(current, payload.cart, context.quoteProducts, context.bundleEdit ? 'bundle_only' : 'checkout');
@@ -222,7 +256,9 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       if (!bundleSelection) return;
       const expansion = await resolveCheckoutBundles(db, { amountKind,
         lines: bundleSelection.lines, regionCode: config.market.country, currency: config.market.currency, atTime,
-        readStock: createPostgresStockAvailability(db, { sourceKey: `starter-demo:${config.id}`, now: () => atTime }).readInstalled,
+        readStock: createPostgresStockAvailability(db, { sourceKey: `starter-demo:${config.id}`,
+          // Stock freshness keeps the application clock.
+          now: () => explicitTime ?? new Date(hostTime).toISOString() }).readInstalled,
       });
       // A stale fixed card must not promise a different composition than the catalogue will ship.
       for (const line of bundleSelection.lines) {
@@ -359,6 +395,8 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         actor: context.actor,
         requestIdentity,
         atTime,
+        // The adapter and the posting after payment use the application clock and refuse a later tax date.
+        taxTime: explicitTime ?? new Date(Math.min(Date.parse(atTime), hostTime)).toISOString(),
         offerContext,
         requireDestination: options?.requireDestination === true,
       });
@@ -366,6 +404,8 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       await retainRenewalGroups(db, snapshot, admitted.selection?.subscription);
       const accepted = acceptedRequest(request, snapshot);
       return {
+        atTime,
+        hostTime,
         request: accepted,
         snapshot,
         expectedOneTimePromotion: snapshot.quote.discounts.length ? reviewedDefinition : undefined,
@@ -454,7 +494,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       ...(terms ? { acquisitionTerms: terms } : {}),
       ...(snapshot.quote.context.shippingTerms ? { shippingTerms: snapshot.quote.context.shippingTerms } : {}),
       keyring: requireKeyring(keyring) }) : null;
-    return { request: accepted, snapshot, token, terms, recurringPins: pins, ...(coupon ? { expectedOneTimePromotion: coupon } : {}), projection: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor),
+    return { atTime, hostTime, request: accepted, snapshot, token, terms, recurringPins: pins, ...(coupon ? { expectedOneTimePromotion: coupon } : {}), projection: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor),
       termsRevision: config.legal.revision, locale };
   }
   /** Returns true only when this quote requires an acceptance and the presented one is valid. */
@@ -468,7 +508,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       const keys = requireKeyring(keyring);
       const expiry = v2 && typeof payload.quoteAcceptance === 'string'
         ? /^us-mixed-v1\.(\d{13})\.[a-f0-9]{64}$/.exec(payload.quoteAcceptance)?.[1] : undefined;
-      if (v2 && (!expiry || Number(expiry) <= Date.now())) throw new Error('starter_quote_refresh_required');
+      if (v2 && (!expiry || !(Number(expiry) > Date.parse(observed.atTime ?? '')))) throw new Error('starter_quote_refresh_required');
       const tokenMatches = (actual: unknown, expected: string) => {
         if (typeof actual !== 'string') return false;
         const left = Buffer.from(actual, 'utf8'), right = Buffer.from(expected, 'utf8');
@@ -538,8 +578,9 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       projected = inclusive;
     }
     const expires = !isInclusiveQuoteSnapshot(snap) && snap.quote.context?.reviewExpiresAt;
-    const freshness = observed.terms ? acquisitionProjectionFreshness(projectAcquisitionTerms(observed.terms), new Date().toISOString())
-      : typeof expires === 'string' ? { validUntil: expires } : undefined;
+    const freshness = observed.terms ? introductoryFreshness(observed.terms, observed)
+      // Admission judges this end by the database time, so the browser gets that reading with it.
+      : typeof expires === 'string' ? { ...(observed.atTime ? { observedAt: new Date(observed.atTime).toISOString() } : {}), validUntil: expires } : undefined;
     const { taxMinor: rawTaxMinor, ...projectionWithoutTax } = observed.projection;
     const projectionBase = taxPendingAddress
       ? projectionWithoutTax

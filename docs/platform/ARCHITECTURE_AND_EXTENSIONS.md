@@ -1405,7 +1405,8 @@ scheduler, changes no unbound fallback and establishes no hosted qualification.
 
 The existing `@openlup/platform/fulfillment/native` entry exposes
 `createPostgresFulfillmentCommerceReadPort`. It reads the native shipment spine,
-order items, settlement intent, holds, cycle and inventory reservation facts.
+order items, settlement intent, holds, cycle and inventory reservation facts, and
+`catalog_skus` for the current names on a renewal order.
 The host supplies the existing `FulfillmentCommerceReadPolicy`, authentication,
 and a consistent snapshot transaction. An optional shipment destination reader
 overrides the default nonmutating SQL view reader. Reuse

@@ -90,6 +90,11 @@ review the price again and send it under the same command key. A repeat of an
 order that already exists returns that order. A cart with a box answers
 `purchase_mode_unavailable` at the price step instead.
 
+A product that the catalogue no longer sells in the wanted purchase mode answers
+`purchase_mode_unavailable` with the issue code `product_not_sold`, its SKU in
+`subject` and its cart line in `path`. A store that adds tax at checkout answers
+without the product.
+
 If the stock cannot be read within a second, the price has no `stock` list and
 checkout continues to the reservation. Two buyers can still race for the last
 unit. The one who loses gets `starter_purchase_unavailable`.

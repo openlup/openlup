@@ -868,6 +868,46 @@ test('stock replay reports the affected SKU and succeeds after restoring its ori
   assert.equal(fixture.calls.at(-1)?.text, 'COMMIT');
 });
 
+test('the installer records a configured quantity only for a product without a stock row', async () => {
+  const config = structuredClone(selectDemoConfiguration());
+  // The last product is for sale without an entry in the editor catalogue, as after a publication from the operator panel.
+  const { offer, subscriptionEditing, subscriptionOffers } = config, published = offer.products.at(-1)!;
+  published.permittedPurchaseModes = ['one_time'];
+  subscriptionEditing.catalogue = subscriptionEditing.catalogue.filter(item => item.sku !== published.sku);
+  for (const plan of Object.values(subscriptionOffers)) plan.bySku = Object.fromEntries(Object.entries(plan.bySku).filter(([sku]) => sku !== published.sku));
+  const [installed, counted, ...others] = editorProducts(config).map(product => product.sku);
+  const run = async (rows: Record<string, unknown>[], during: Record<string, unknown>[] = [], writer = false) => {
+    const fixture = installation(), query = fixture.binding.connection.query;
+    if (!writer) delete fixture.binding.stock;
+    let locked = false;
+    fixture.binding.connection.query = async (text, values) => {
+      const answer = await query(text, values);
+      if (text.startsWith('LOCK TABLE public.fulfillment_stock_current')) locked = true;
+      return text.startsWith('SELECT stock.sku, EXISTS') ? { rows: locked ? [...rows, ...during] : rows } : answer;
+    };
+    await applyDemoSeed(config, fixture.binding);
+    const steps = fixture.calls.flatMap(({ text, values }) => text.startsWith('SELECT stock.sku, EXISTS') ? ['read']
+      : text.startsWith('SELECT pg_advisory_xact_lock') ? [`requests ${String(values?.[0])}`]
+        : text.startsWith('LOCK TABLE public.fulfillment_stock_current') ? ['table']
+          : text.startsWith('SELECT public.fulfillment_record_stock_current') ? [`record ${String(values?.[3])} ${String(values?.[4])}`] : []);
+    // A count waits from the lock until COMMIT, so nothing else stands between them.
+    assert.equal(fixture.calls[fixture.calls.findLastIndex(({ text }) => /fulfillment_(?:record_)?stock_current/u.test(text)) + 1]?.text, 'COMMIT');
+    return steps;
+  };
+  const quantity = (sku: string) => editorProducts(config).find(product => product.sku === sku)?.stockQuantity ?? config.purchase.stock.quantities[sku];
+  const row = (sku: string, configured: boolean) => ({ sku, configured }), record = (sku: string) => `record ${sku} ${quantity(sku)}`;
+  const present = [row(installed!, true), row(counted!, false)], missing = [...others, published.sku];
+  // The repeat of an installed product stays, because it refuses a changed configuration. A counted product is left alone.
+  assert.deepEqual(await run(present), ['read', `requests ${missing}`, 'table', 'read', ...[installed!, ...missing].map(record)]);
+  // A count that arrives before the lock is found by the second read.
+  assert.deepEqual(await run(present, [row(published.sku, false)]), ['read', `requests ${missing}`, 'table', 'read', ...[installed!, ...others].map(record)]);
+  // Nothing is missing, so nothing waits. A row that a first checkout recorded outside the editor catalogue is not compared either.
+  const complete = [...present, ...others.map(sku => row(sku, true)), row(published.sku, true)];
+  assert.deepEqual(await run(complete), ['read', ...[installed!, ...others].map(record)]);
+  // Another writer has its own connection, which the lock would stop forever.
+  assert.deepEqual(await run(present, [], true), ['read']);
+});
+
 test('blocked reminders report the validated count and leave unknown failures on the existing path', async () => {
   const config = Object.values(configurations)[0]!, fixture = installation();
   const query = fixture.binding.connection.query;

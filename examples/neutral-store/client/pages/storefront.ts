@@ -385,7 +385,7 @@ export function cartPage(context: PageContext): HTMLElement {
   const separate = cart.schemaVersion === 2 && (context.config.offer.independentRenewals || cart.subscription?.groups);
   const mode = modeFields(context, cart);
   if (separate) mode.node.hidden = true;
-  if (cart.schemaVersion === 2) mode.node.addEventListener('change', () => save(true));
+  mode.node.addEventListener('change', () => save(true));
   const statusLine = el('p', { role: 'status' });
   const result = el('div', { 'aria-live': 'polite' });
   const actionRow = el('div', { class: 'actions' });
@@ -410,7 +410,7 @@ export function cartPage(context: PageContext): HTMLElement {
       session.dispose();
       return;
     }
-    if (cart.lines.length > 0 && !staleSelection(context.config, context.catalogueProducts, cart)) void session.refresh(cart, { force: true });
+    if (cart.lines.length > 0 && !staleSelection(context.config, context.catalogueProducts, cart) && inputIsQuoted()) void session.refresh(cart, { force: true });
   };
   window.addEventListener('openlup:quote-sync', syncHandler);
   context.onDispose(() => {
@@ -431,6 +431,7 @@ export function cartPage(context: PageContext): HTMLElement {
       const quantity = field(context, { name: key, label: 'quantity', type: 'number',
         value: String(line.quantity), min: product?.minQuantity ?? 1, max: context.config.offer.maxUnits });
       quantities.set(key, quantity.control as HTMLInputElement);
+      quantity.control.addEventListener('change', () => save(true));
       const row = el('section', { class: 'cart-row', 'data-line-key': 'lineKey' in line ? key : undefined },
         el('h2', {}, selectionLineLabel(context.catalogueProducts, line, context.locale)), quantity.wrapper);
       if (cart.schemaVersion === 2 && 'lineKey' in line) {
@@ -448,7 +449,6 @@ export function cartPage(context: PageContext): HTMLElement {
         choice.control.disabled = !actions.canChange;
         choice.control.setAttribute('data-line-mode', '');
         choice.control.addEventListener('change', () => edit('change'));
-        quantity.control.addEventListener('change', () => save(true));
         append(row, choice.wrapper);
         if (separate && !actions.stale && line.mode === 'subscription') {
           const interval = field(context, { name: `interval-${key}`, label: 'cadence', type: 'select',
@@ -543,7 +543,7 @@ export function cartPage(context: PageContext): HTMLElement {
       if (offer === storefrontAnchor.action.proceed_to_checkout) {
         const proceed = button(context.t('checkout'), () => {
           const checked = session.checkExpiry();
-          if (checked.status === 'current' && checked.quote && save(false)) context.navigate(routes.checkout[context.locale]);
+          if (checked.status === 'current' && checked.quote && inputIsQuoted() && save(false)) context.navigate(routes.checkout[context.locale]);
         });
         proceed.setAttribute(storefrontAnchor.attribute.action, storefrontAnchor.action.proceed_to_checkout);
         offeredButtons.push(proceed);
@@ -589,6 +589,11 @@ export function cartPage(context: PageContext): HTMLElement {
     }, 'secondary'));
     actionRow.replaceChildren(...offeredButtons);
   }
+  /** The quote on the page is for `cart`. The fields can already hold another selection. */
+  function inputIsQuoted(): boolean {
+    const value = validateCheckoutCart(context.config, currentCart(), context.catalogueProducts);
+    return value.ok && cartKey(value.selection ?? value.cart) === cartKey(cart);
+  }
   function save(showTotal: boolean, force = false): boolean {
     const next = currentCart();
     const value = validateCheckoutCart(context.config, next, context.catalogueProducts);
@@ -604,6 +609,11 @@ export function cartPage(context: PageContext): HTMLElement {
     return true;
   }
   session.subscribe(renderSnapshot);
+  // An edit withdraws the quote at once, also one still on its way. The finished edit asks for its own.
+  for (const fields of [rows, mode.node]) fields.addEventListener('input', () => {
+    if (inputIsQuoted()) void session.refresh(cart);
+    else session.invalidateRequest();
+  });
   append(page, statusLine, rows, mode.node, actionRow, result,
     context.catalogueError ? refusal(context, context.catalogueError, context.t('applicationUnavailable')) : null,
     link(context.t('builder'), routes.builder[context.locale]));

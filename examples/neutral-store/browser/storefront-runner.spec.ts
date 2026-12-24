@@ -14,11 +14,13 @@ import { createPageHandle, readPostgresStorefrontPurchase, readPostgresStorefron
 import { ACQUISITION_TERMS_CAPABILITY, commerceQuoteV2Schema } from '@openlup/platform/pricing';
 import { installExternalGateImportGuard } from './external-gate-guard.ts';
 import {
-  assertRunnerIsolates, checkoutProofFile, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict,
+  assertRunnerIsolates, checkoutProofFile, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict, proofFileWithState,
   failedStorefrontVerdict, fixtureOutcomes, fixtureRecheck, fixtureScenarioSession, loadProofConfigurations, openStorefrontObserver, positiveStorefrontVerdict, proofOwnsCheckout, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, needsPurchaseProbe, postgresProofOutcomes, storefrontProofWidths,
   starterStorefrontCommands, starterStorefrontKeyHeader, startFixtureHost, storefrontBuildIdentity, storefrontRunnerOptions, storefrontTestTimeoutMs, summaryClientDigest, writeStorefrontVerdict,
-  type CheckoutCreate, type StorefrontProof,
+  storeScenario, unsoldModeCart, type CheckoutCreate, type StorefrontProof,
 } from './storefront-proof-kit.ts';
+import { sellsMode } from '../shared/subscription-offer.ts';
+import { buildRoscaDisclosure, type RoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { matchesClientPrefix, ownedAssetPrefix } from '../client-unit.mjs';
 import { fixtureScenarioAddress, fixtureStateList } from '../host/fixture-states.ts';
 import { clientBuildHeader } from '../host/client-builds.ts';
@@ -172,6 +174,23 @@ for (const mode of fixtureProject || externalTarget ? [] : ['one_time', 'subscri
   test(`storefront proof price parity ${mode}`, async ({ baseURL, playwright }, info) => {
     test.skip(info.project.name !== proof.configuration, `the storefront proof runs only in ${proof.configuration}`);
     const config = configurations[proof.configuration]!;
+    if (!sellsMode(config, mode)) {
+      // Both hosts refuse the mode that the store does not sell, for the same reason.
+      const host = await startFixtureHost(root, config.id);
+      const [fixture, native] = [await playwright.request.newContext(), await playwright.request.newContext()];
+      try {
+        const browse = fixtureStateList().find(state => state.id === 'browse.default')!;
+        expect((await fixture.get(host.origin + browse.address, { maxRedirects: 0 })).status()).toBe(303);
+        const cart = unsoldModeCart(config, mode);
+        const refuse = async (client: APIRequestContext, origin: string) => (await client.post(origin + actionPath('offer.validate'), {
+          data: { cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY }, headers: { origin, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() },
+        })).json();
+        const refused = await refuse(native, baseURL!);
+        expect(refused).toMatchObject({ ok: false, code: 'purchase_mode_unavailable' });
+        expect(await refuse(fixture, host.origin)).toEqual(refused);
+      } finally { await Promise.all([fixture.dispose(), native.dispose(), host.close()]); }
+      return;
+    }
     test.skip(config.purchase.taxBasis === 'tax_exclusive', 'needs_provider: exclusive fixture tax is fictional and has no native destination-tax parity');
     const entry = proof.proofFile.routes?.selectionEntry?.[mode];
     expect(entry, `Set routes.selectionEntry.${mode} in the store proof file`).toBeDefined();
@@ -238,16 +257,20 @@ for (const mode of fixtureProject || externalTarget ? [] : ['one_time', 'subscri
 if (!fixtureProject && !externalTarget) test('storefront proof replays a historical checkout without a reviewed total', async ({ request, baseURL }, info) => {
   test.skip(info.project.name !== proof.configuration, `the storefront proof runs only in ${proof.configuration}`);
   const config = configurations[proof.configuration]!;
-  const entry = proof.proofFile.routes?.selectionEntry?.one_time;
+  const mode = sellsMode(config, 'one_time') ? 'one_time' : 'subscription';
+  const entry = proof.proofFile.routes?.selectionEntry?.[mode];
   expect(entry).toBeDefined();
   const selection = (await import('../shared/selection-entry.ts'))
     .parseSelectionEntry(config, new URL(entry!, baseURL).searchParams);
-  if (selection.kind !== 'read' || selection.candidate.mode !== 'one_time') throw new Error('invalid one-time proof selection');
+  if (selection.kind !== 'read' || selection.candidate.mode !== mode) throw new Error(`invalid ${mode} proof selection`);
+  const region = proofFileWithState(proof.proofFile, config).buyer?.address_region;
   const input = {
     cart: selection.candidate, locale: config.market.defaultLocale, configuration: config.id,
     firstName: 'Example', lastName: 'Buyer', email: `legacy-${randomUUID()}@example.test`,
     country: config.market.country, line1: '1 Example Lane',
-    city: 'Example', ...(config.market.country === 'US' ? { subdivisionCode: 'NY' } : {}), postalCode: config.market.country === 'US' ? '10001' : '00-001', phone: '123456789', termsRevision: config.legal.revision,
+    city: 'Example', postalCode: config.market.country === 'US' ? '10001' : '00-001', phone: '123456789', termsRevision: config.legal.revision,
+    ...(region === undefined ? {} : { subdivisionCode: region }),
+    ...(mode === 'subscription' ? { acquisitionCapability: ACQUISITION_TERMS_CAPABILITY } : {}),
   };
   const post = async (operation: ManagedOperation, data: unknown, key: string = randomUUID()) => {
     const response = await request.post(baseURL! + actionPath(operation), {
@@ -258,15 +281,24 @@ if (!fixtureProject && !externalTarget) test('storefront proof replays a histori
   const quote = await post('offer.validate', input);
   expect(quote.status).toBe(200);
   const expectedTotal = quote.answer.value.expectedTotal as { amountMinor: number; currency: string };
-  const historical = { ...input, termsAccepted: true };
+  // A subscription always carried its disclosure and its signed offer. Only the reviewed total came later.
+  const { quoteAcceptance } = quote.answer.value;
+  const { disclosureVersion, renderedDisclosure } = mode === 'one_time' ? {} as Partial<RoscaDisclosure>
+    : quote.answer.value.renewalNotice as RoscaDisclosure | undefined ?? buildRoscaDisclosure({ quote: quote.answer.value,
+      locale: config.market.defaultLocale, legalRevision: config.legal.revision, money: String,
+      cancelPath: `${routes.account[config.market.defaultLocale]}#subscriptions` });
+  const historical = { ...input, termsAccepted: true, ...(mode === 'subscription' ? { disclosureVersion, renderedDisclosure } : {}) };
+  const accepted = mode === 'subscription' && quoteAcceptance ? { quoteAcceptance } : {};
   for (const [body, code] of [[historical, 'starter_expected_total_required'],
     [{ ...historical, expectedTotal: null }, 'starter_expected_total_required'],
-    [{ ...historical, expectedTotal: { ...expectedTotal, amountMinor: expectedTotal.amountMinor + 1 } }, 'starter_quote_price_changed']] as const) {
-    expect(await post('checkout.create', body)).toEqual({ status: 409, answer: { ok: false, code } });
+    [{ ...historical, expectedTotal: { ...expectedTotal, amountMinor: expectedTotal.amountMinor + 1 } },
+      // A signed offer carries its own total, so the host refuses the changed one while it checks the signature.
+      quoteAcceptance && !String(quoteAcceptance).startsWith('us-order-v1.') ? 'starter_quote_refresh_required' : 'starter_quote_price_changed']] as const) {
+    expect(await post('checkout.create', { ...body, ...accepted })).toEqual({ status: 409, answer: { ok: false, code } });
   }
   const key = randomUUID();
   const submitted = { ...historical, expectedTotal };
-  const created = await post('checkout.create', submitted, key);
+  const created = await post('checkout.create', { ...submitted, ...accepted }, key);
   expect(created.status).toBe(200);
   const { orderRef, token } = created.answer.value;
   const owner = new pg.Client({ connectionString: material.ownerUrl });
@@ -296,10 +328,10 @@ if (!fixtureProject && !externalTarget) test('storefront proof replays a histori
     const before = await effects();
     expect(before.orders).toBe(1);
     expect(before.holds).toBe(1);
-    const replay = await post('checkout.create', historical, key);
+    const replay = await post('checkout.create', { ...historical, ...accepted }, key);
     expect(replay.status).toBe(200);
     expect(replay.answer).toMatchObject({ ok: true, replayed: true, value: { orderRef, total: expectedTotal } });
-    expect(await post('checkout.create', submitted, key))
+    expect(await post('checkout.create', { ...submitted, ...accepted }, key))
       .toEqual({ status: 409, answer: { ok: false, code: 'starter_checkout_changed' } });
     expect((await post('checkout.read', { orderRef, token })).answer)
       .toMatchObject({ ok: true, value: { orderRef, total: expectedTotal } });
@@ -618,12 +650,14 @@ function measureCheckout(page: Page, origin: string, matchesCreate: typeof start
   } };
 }
 
-for (const scenario of storefrontScenarios) {
+for (const catalogued of storefrontScenarios) {
   const widths = declaredWidths();
   for (const width of storefrontProofWidths(fixtureProject ? 'fixture_preview' : 'postgres_sandbox', widths)) {
-    test(`storefront proof ${scenario.id} at ${String(width)}`, async ({ page, baseURL }, info) => {
+    test(`storefront proof ${catalogued.id} at ${String(width)}`, async ({ page, baseURL }, info) => {
       const fixture = info.project.metadata.dataMode === 'fixture';
       test.skip(!fixture && (!widths.includes(width) || info.project.name !== proof.configuration), `The database proof uses the declared configuration and widths.`);
+      const scenario = storeScenario(catalogued, configurations[proof.configuration]) ?? catalogued;
+      test.skip(!storeScenario(catalogued, configurations[proof.configuration]), `${proof.configuration} sells no ${catalogued.purchaseMode} purchases`);
       test.setTimeout(storefrontTestTimeoutMs(scenario));
       await page.setViewportSize({ width, height: 900 });
       const tier = fixture ? 'fixture_preview' : 'postgres_sandbox';
@@ -653,6 +687,8 @@ for (const scenario of storefrontScenarios) {
         if (path !== null) documentBuilds.push({ path, build: documentBuild });
         return path;
       } };
+      // An owned checkout names its own fields, so only its own proof file can declare a state.
+      const buyerFile = proofOwnsCheckout(proof) ? proof.proofFile : proofFileWithState(proof.proofFile, configurations[proof.configuration]!);
       const read = scenario.budget.creates === 0
         ? (request: Parameters<typeof starterStorefrontCommands.read>[0]) =>
           starterStorefrontCommands.read(request) || (request.method === 'POST' && request.path === actionPath('offer.validate'))
@@ -662,7 +698,7 @@ for (const scenario of storefrontScenarios) {
         scenario, profile: proof.configuration, width, page: measuredPage, observer: session.observer, tier,
         commands: { ...starterStorefrontCommands, create, read }, keyHeader: starterStorefrontKeyHeader,
         proofFile: fixture ? { ...proof.proofFile, recheck: fixtureRecheck(scenario.id, width) }
-          : probe ? await checkoutProofFile(proof.proofFile, configurations[proof.configuration]!) : proof.proofFile,
+          : probe ? await checkoutProofFile(buyerFile, configurations[proof.configuration]!) : buyerFile,
         build: identity.build, harness: identity.harness,
         runId, clock: { now: () => Date.now() },
         outcomes: session.outcomes,
@@ -672,6 +708,8 @@ for (const scenario of storefrontScenarios) {
         checkout?.close();
       });
       if (result.kind !== 'verdict') throw new Error('starter_storefront_run_stopped');
+      // A guest buys in every purchase mode: no scenario on the database may depend on an account session.
+      if (!fixture) expect((await page.context().cookies()).filter(cookie => cookie.name === 'starter_session'), 'the buyer stays a guest').toEqual([]);
       const observed = documentBuilds.values();
       const verdict = { ...result.verdict, ...(purchaseEvidence ? { purchaseEvidence } : {}), ...(checkout ? { checkoutCreates: checkout.creates } : {}), steps: result.verdict.steps.map(step => {
         if (step.path === null) return { ...step, clientBuild: null };
@@ -1535,10 +1573,11 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarg
     });
 
     // The host prices each phase, including delivery, for the selection the buyer made.
-    const subReply = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
-      && response.request().postDataJSON().postalCode === '00-001');
     await page.evaluate(() => localStorage.clear());
     await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
+    // Wait only now, so that an answer to the page before cannot be taken.
+    const subReply = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
+      && response.request().postDataJSON().postalCode === '00-001');
     await page.locator(consentSelector).check();
     await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
     await fillCheckoutByKeyboard(page, `terms-sub-${randomUUID()}@example.test`);
@@ -1779,10 +1818,11 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarg
     });
     await assertRejectsControl(() => assertQuoteTermsPresented(page, boundedTerms));
 
-    const subReply = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
-      && response.request().postDataJSON().postalCode === '00-001');
     await page.evaluate(() => localStorage.clear());
     await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
+    // Wait only now, so that an answer to the page before cannot be taken.
+    const subReply = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
+      && response.request().postDataJSON().postalCode === '00-001');
     await page.locator(`[${attribute.field}="${field.terms_accepted}"]`).check();
     await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
     await fillCheckoutByKeyboard(page, `defect-sub-${randomUUID()}@example.test`);
@@ -1850,8 +1890,8 @@ for (const condition of ['enabled', 'disabled', 'moving'] as const) {
     test.skip(info.project.metadata.dataMode !== 'fixture' || Boolean(proof.client), 'The planted offer runs against the managed fixture client.');
     const width = proof.proofFile.widths[0]!;
     await page.setViewportSize({ width, height: 900 });
-    const scenario = 'lost_response_reload';
-    const session = fixtureScenarioSession(page, baseURL!, scenario, proof.configuration);
+    const scenario = storeScenario(storefrontScenarios.find(item => item.id === 'lost_response_reload')!, configurations[proof.configuration])!;
+    const session = fixtureScenarioSession(page, baseURL!, scenario.id, proof.configuration);
     const offer = '[data-openlup-action="continue_payment"]';
     let planted = false;
     let clicks = 0;

@@ -2,6 +2,7 @@ import { formatCurrencyMinor } from '@openlup/platform/market-packs';
 import { operationTypes } from '../shared/operation-types.ts';
 import type { Locale } from '../shared/locales.ts';
 import { createPrivateCapture, type PrivateCapture } from './private-capture.ts';
+import { mailedLinkRefusal, readContactAddress, type LinkContactRefusal } from './order-mail.ts';
 import type { PostgresCheckoutRecoveryTokenPort } from '@openlup/platform/commerce/server';
 import type { ActionContext } from './bindings.ts';
 import type { ActionInput, ActionResult } from '../shared/api.ts';
@@ -43,7 +44,7 @@ async function captureRecoveryMessage(message: CheckoutRecoveryMessage): Promise
   if (!committed) throw new Error('starter_private_capture_unavailable');
 }
 
-/** The original immutable capture is this application's frozen re-quote email source.
+/** For an order from an earlier release, the immutable capture is the frozen re-quote email source.
  * Missing, erased, malformed or foreign captures are never repaired from a profile. */
 export async function readFrozenCheckoutEmail(orderRef: string, capture = createPrivateCapture()): Promise<string | null> {
   try {
@@ -55,6 +56,10 @@ export async function readFrozenCheckoutEmail(orderRef: string, capture = create
     return value.email;
   } catch { return null; }
 }
+
+/** The address of the original checkout, or null when a new price for the order must be refused. */
+export const originalCheckoutEmail = (pool: Pool, orderId: string, capture?: PrivateCapture) =>
+  readContactAddress(pool, orderId, root => readFrozenCheckoutEmail(root, capture));
 
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import type { Pool } from 'pg';
@@ -129,9 +134,9 @@ export const sandboxDisabledRefusal = {
   message: 'Sandbox payment simulation is disabled because this host selects a payment provider rail. Pay through the configured provider flow, or recheck on an isolated sandbox host.',
 } as const;
 /** Composition options shared by the starter's sandbox payment owners. `sandboxWrites` defaults to true. */
-export interface SandboxWriteOptions { sandboxWrites?: boolean }
+export interface SandboxWriteOptions { sandboxWrites?: boolean; capture?: PrivateCapture }
 
-export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTransactionLane, 'run'>, tokens: PurchaseRecovery['tokens'], keyring?: PromotionAcceptanceKeyring, options?: { channelKey?: string; capture?: PrivateCapture } & SandboxWriteOptions): ApplicationBindings['actions'] {
+export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTransactionLane, 'run'>, tokens: PurchaseRecovery['tokens'], keyring?: PromotionAcceptanceKeyring, options?: { channelKey?: string } & SandboxWriteOptions): ApplicationBindings['actions'] {
   const channelKey = options?.channelKey ?? 'sandbox';
   const sandboxWrites = options?.sandboxWrites ?? true;
   const capture = options?.capture;
@@ -150,7 +155,7 @@ export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTr
       quoteRequest: order => order,
       quotePort: { async createQuote(order) {
         const frozen = order.quoteSnapshot!;
-        const email = await readFrozenCheckoutEmail(order.recoveryRootOrderId ?? order.orderId, capture);
+        const email = await originalCheckoutEmail(pool, order.orderId, capture);
         if (!email) throw new ExpiredCheckoutRecoveryError('unavailable');
         const mode = order.mode === 'subscription_cycle' ? 'subscription' : 'one_time';
         const result = await createNativeQuoteService(pool, predecessors, keyring).quote({ email,
@@ -344,7 +349,7 @@ export async function readCheckoutGuidance(pool: Pool, tokens: PurchaseRecovery[
 
 import { createCheckoutRecoveryTokenPay, createCheckoutRecoveryPayService, withCheckoutRecoveryPaymentHold,
   createCheckoutInlineRecovery, createCheckoutPaymentContinuationCodec, mintPaymentContinuationOnFreshAction,
-  createCheckoutPaymentLinkHandler, createPostgresBuyerCheckoutLinkPort } from '@openlup/platform/commerce/server';
+  createCheckoutPaymentLinkHandler, createPostgresBuyerCheckoutLinkPort, CheckoutLinkNotRecoverableError } from '@openlup/platform/commerce/server';
 import type { SandboxMethodFacts } from '@openlup/platform/payments/contracts';
 import { createPostgresSandboxCheckoutRecoveryAttemptPort, createPostgresSandboxInlineRecoveryAttemptPort } from '@openlup/platform/payments';
 import { sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
@@ -503,11 +508,16 @@ export function composeSandboxRecoveryPayments(pool: Pool, lane: Pick<PostgresRo
     'checkout.paymentLink': async (payload, context) => {
       if (!fields(payload,[])) return refused('starter_input_invalid');
       const response = { result: refused() as Awaited<ReturnType<NonNullable<ApplicationBindings['actions']['checkout.paymentLink']>>> };
+      let contactRefusal: LinkContactRefusal | undefined;
       const handler = createCheckoutPaymentLinkHandler<typeof response>({ codec, respond: portalResponder,
-        createPort: () => ({ issue: input => lane.run(db => createPostgresBuyerCheckoutLinkPort(db as PgGatewayClient,{ lifetimeMs: sandboxRecoveryPolicy.buyerLifetimeMs,
-          sendBucketMs: sandboxRecoveryPolicy.buyerSendBucketMs }).issue(input)) }) });
+        createPort: () => ({ async issue(input) {
+          contactRefusal = await mailedLinkRefusal(pool, options?.capture ?? createPrivateCapture(), input.orderId);
+          if (contactRefusal) throw new CheckoutLinkNotRecoverableError();
+          return lane.run(db => createPostgresBuyerCheckoutLinkPort(db as PgGatewayClient,{ lifetimeMs: sandboxRecoveryPolicy.buyerLifetimeMs,
+            sendBucketMs: sandboxRecoveryPolicy.buyerSendBucketMs }).issue(input));
+        } }) });
       await handler({ method: 'POST', headers: { cookie: context.requestCookie }, body: {} },response);
-      return response.result;
+      return contactRefusal ? refused(contactRefusal) : response.result;
     },
   };
 }

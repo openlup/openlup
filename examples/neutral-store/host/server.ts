@@ -9,9 +9,9 @@ import { fileURLToPath } from 'node:url';
 import type { ProductOfferFacts } from '@openlup/platform/marketing';
 import { formatDecimalAmount, toDisplayAmount } from '@openlup/platform/storefront';
 import { assertConfig, fixtureRefusal, fixtureStartupError, hostArgumentFlags, parseHostArguments, type StoreConfig } from '../shared/config.ts';
-import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
+import { selectCatalogueProduct, type StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import type { CurrentOffers } from './catalogue-storefront.ts';
-import { isRecord, smallestCart } from '../shared/offer.ts';
+import { isRecord, smallestCart, type Cart } from '../shared/offer.ts';
 import { nonSsrOwnedPaths, resolveRoute } from '../shared/routes.ts';
 import { selectionEntryPath } from '../shared/selection-entry.ts';
 import { applicationRoot, clientRefusal, isWithin, matchesClientPrefix, readClientUnit } from '../client-unit.mjs';
@@ -357,38 +357,38 @@ const matchesSubtreePrefix = (path: string, prefix: string) => {
 type SsrRenderFn = (input: { url: string; origin: string; config: StoreConfig; catalogueProducts: readonly StarterCatalogueItem[]; catalogueError: string | null; offersBySku: Readonly<Record<string, readonly ProductOfferFacts[]>> }) =>
   { status: 200 | 404; lang: string; title: string; canonicalUrl: string | null; appHtml: string; jsonLd: string | null; stateJson: string };
 
-/** A product page publishes its own offers and a list the offers of its products. Other pages publish none. */
-const publishesOffer = ({ key, slug }: ReturnType<typeof resolveRoute>, product: StarterCatalogueItem) =>
-  key === 'product' ? product.slug === slug : key === 'home' || key === 'catalog';
-
-/** Leaves out an offer that checkout would refuse, and one whose current price or stock is unknown. Without `current` the
- * configured prices and quantities stand, as in a preview without a database. */
+/** With `current` a product carries the offers that its page publishes, and the other products only their price and link. Without
+ * it the configured prices and quantities stand, as in a preview without a database. */
 export function buildSsrOffersBySku(activeConfig: StoreConfig, origin: string, path: string, products: readonly StarterCatalogueItem[],
   current?: CurrentOffers) {
-  const route = resolveRoute(path, activeConfig.market), { locale } = route;
+  const { locale } = resolveRoute(path, activeConfig.market);
   const offersBySku: Record<string, readonly ProductOfferFacts[]> = {};
   const firstProductBySku = new Map<string, StarterCatalogueItem>();
   for (const product of products) {
     if (!firstProductBySku.has(product.sku)) firstProductBySku.set(product.sku, product);
   }
   for (const product of products) {
-    offersBySku[product.sku] = product.permittedPurchaseModes.flatMap((mode): ProductOfferFacts[] => {
-      // A single-SKU estimate can only resolve this product by its first catalogue match.
-      const evaluated = smallestCart(activeConfig, firstProductBySku.get(product.sku)!, mode);
-      if (!evaluated.ok) return [];
-      const { cart, quote } = evaluated, facts = current?.get(product.sku);
-      const unitMinor = facts?.unitMinor ? facts.unitMinor[mode] : quote.lines[0]!.unitMinor;
-      const sellable = current ? facts?.sellable : activeConfig.purchase.stock.quantities[product.sku] ?? Infinity;
-      if (unitMinor === undefined || current && !facts || sellable === undefined && publishesOffer(route, product)) return [];
-      const price = formatDecimalAmount(toDisplayAmount(unitMinor, product.unitPrice.currency));
-      const offer: Omit<ProductOfferFacts, 'availability'> = {
-        mode, price, priceCurrency: product.unitPrice.currency,
+    const facts = current?.get(product.sku), { currency } = product.unitPrice;
+    const offer = (cart: Cart, unitMinor: number, inStock?: boolean): ProductOfferFacts => {
+      const price = formatDecimalAmount(toDisplayAmount(unitMinor, currency));
+      return {
+        mode: cart.mode, price, priceCurrency: currency,
         url: new URL(selectionEntryPath(locale, cart), origin).href,
         ...(cart.cadenceDays !== null ? { recurringPrice: price, billingDurationDays: cart.cadenceDays } : {}),
-      };
-      // The page does not publish this offer. Its state only carries the price for the client's own navigation.
-      if (sellable === undefined) return [offer as ProductOfferFacts];
-      return [{ ...offer, availability: sellable >= cart.lines[0]!.quantity ? 'InStock' : 'OutOfStock' }];
+        ...(inStock !== undefined ? { availability: inStock ? 'InStock' : 'OutOfStock' } : {}),
+      } as ProductOfferFacts; // Without a stock fact the page does not publish the offer.
+    };
+    offersBySku[product.sku] = product.permittedPurchaseModes.flatMap(mode => {
+      if (facts?.published) {
+        const published = facts.published[mode];
+        return published ? [offer(published.cart, published.unitMinor, published.inStock)] : [];
+      }
+      // A single-SKU estimate can only resolve this product by its first catalogue match.
+      const estimate = smallestCart(activeConfig, firstProductBySku.get(product.sku)!, mode);
+      const unitMinor = facts?.unitMinor ? facts.unitMinor[mode] : estimate.ok ? estimate.quote.lines[0]!.unitMinor : undefined;
+      if (!estimate.ok || unitMinor === undefined || current && !facts) return [];
+      const units = activeConfig.purchase.stock.quantities[product.sku] ?? Infinity;
+      return [offer(estimate.cart, unitMinor, current ? undefined : units >= estimate.cart.lines[0]!.quantity)];
     });
   }
   return offersBySku;
@@ -416,8 +416,10 @@ async function renderOwnedSsrDocument(url: URL, path: string, html: string, orig
   if (!required && bindings.resolveBundleCards) activeConfig = await bindings.resolveBundleCards(activeConfig);
   let catalogueProducts: readonly StarterCatalogueItem[] = activeConfig.offer.products, catalogueError: string | null = null;
   let current: CurrentOffers | undefined;
-  const publish = bindings.resolvePublishedOffers;
-  const read = publish ? (config: StoreConfig) => publish(config, product => publishesOffer(route, product)) : (required ? bindings.resolveSaleCatalogue : bindings.resolveCatalogue);
+  const publish = bindings.resolvePublishedOffers, variants = url.searchParams.getAll('sku');
+  // Only a product page publishes offers, and only those of the variant that it shows.
+  const read = publish ? (config: StoreConfig) => publish(config, products => route.key === 'product' && variants.length <= 1
+    ? selectCatalogueProduct(products, route.slug ?? '', variants[0] ?? null) : undefined) : (required ? bindings.resolveSaleCatalogue : bindings.resolveCatalogue);
   if (read || required) {
     const resolved = await read?.(activeConfig);
     if (resolved?.ok) {
