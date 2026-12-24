@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { createPostgresProviderRenewalBinding, type ProviderRenewalPaymentPorts } from "../../src/subscriptions/postgresProviderRenewalBinding.js";
 import type { NativeRetryPreparation } from "../../src/subscriptions/postgresRetryStore.js";
@@ -228,3 +230,33 @@ describe("postgresProviderRenewalBinding read deduplication", () => {
   });
 
 });
+
+// A store of an earlier 1.x release builds this binding itself, so a further required member would stop its compile.
+const fiveMembers = "{ rail, paymentRails, lifecycle, retryPayments, composeWebhook }";
+const consumer = `import type { PostgresProviderRenewalBinding } from "../../src/subscriptions/index.js";
+declare const created: PostgresProviderRenewalBinding;
+const ${fiveMembers} = created;
+export const own: PostgresProviderRenewalBinding = ${fiveMembers};
+interface Grown extends PostgresProviderRenewalBinding { sixth(): void }
+// @ts-expect-error TS2741 one more required member refuses the same consumer
+export const refused: Grown = ${fiveMembers};
+`;
+
+it("compiles a consumer that supplies the five members of 1.17.1", () => {
+  const filename = fileURLToPath(new URL("./renewal-binding-consumer-virtual.mts", import.meta.url));
+  const options: ts.CompilerOptions = {
+    strict: true, exactOptionalPropertyTypes: true, noEmit: true, target: ts.ScriptTarget.ES2022, skipLibCheck: true,
+    module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, types: [],
+    lib: ["lib.es2022.d.ts", "lib.dom.d.ts"],
+  };
+  const compile = (text: string) => {
+    const host = ts.createCompilerHost(options);
+    const read = host.readFile.bind(host), exists = host.fileExists.bind(host);
+    host.readFile = path => path === filename ? text : read(path);
+    host.fileExists = path => path === filename || exists(path);
+    return ts.getPreEmitDiagnostics(ts.createProgram([filename], options, host)).filter(item => item.file?.fileName === filename)
+      .map(item => `${item.file!.getLineAndCharacterOfPosition(item.start!).line + 1}:TS${item.code}`);
+  };
+  expect(compile(consumer)).toEqual([]);
+  expect(compile(consumer.replace("@ts-expect-error", "without suppression"))).toEqual(["7:TS2741"]);
+}, 45_000);
