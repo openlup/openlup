@@ -8,15 +8,8 @@ import type { PaymentFailureHint } from "@openlup/core/payment";
  * neutral kernel: the kernel classifies evidence, and this file is what turns
  * one acquirer's vocabulary into that evidence.
  *
- * It follows the published scheme research collected for the dunning programme.
- * The class these hints produce is DISPLAY-load-bearing: it reaches the payer as
- * the sentence explaining why the charge could not happen. It is still not a
- * cadence input (nothing in the retry ladder branches on it), so a wrong row
- * here costs a wrong sentence, not a wrong charge.
- *
- * Precedence note: this table is consulted only when the refusal carries NO
- * issuer advice code. Advice is the verdict of the party that would refuse the
- * next attempt, so it outranks anything read locally.
+ * The class controls both customer messaging and automatic eligibility.
+ * Keep specific restrictions even when the issuer also suggests trying later.
  *
  * Two deliberate silences, both from the research:
  *   - `do_not_honor` and `generic_decline` get NO entry. They are the issuer's
@@ -86,4 +79,17 @@ export function declineCodeHints(declineCode: string | undefined): readonly Paym
   return Object.prototype.hasOwnProperty.call(DECLINE_CODE_HINT_TABLE, declineCode)
     ? DECLINE_CODE_HINT_TABLE[declineCode]
     : [];
+}
+
+/** A restriction can be carried by either error field or by the intent itself. */
+export function stripeRefusalHints(code: string | null | undefined, declineCode: string | null | undefined, status: unknown): PaymentFailureHint[] {
+  const hints = new Set([...declineCodeHints(declineCode ?? undefined), ...declineCodeHints(code ?? undefined)]);
+  if (status === "requires_action" || status === "requires_confirmation") hints.add("authenticationRequired");
+  return [...hints];
+}
+
+/** A refusal cannot settle a charge that may still collect or already collected money. */
+export function conflictsWithRefusal(status: unknown, received: unknown): boolean {
+  return (received != null && received !== 0) || (status != null && status !== "requires_payment_method"
+    && status !== "requires_action" && status !== "requires_confirmation" && status !== "canceled" && status !== "failed");
 }

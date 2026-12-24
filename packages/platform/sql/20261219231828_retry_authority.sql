@@ -569,3 +569,391 @@ BEGIN
  RETURN result;
 END;
 $$;
+
+CREATE OR REPLACE FUNCTION public.payment_provider_attempt_prepare(
+  p_idempotency_key text,
+  p_settlement_intent_id uuid,
+  p_provider text,
+  p_provider_idempotency_key text,
+  p_provider_request_fingerprint text,
+  p_provider_flow text,
+  p_payment_method_ref text,
+  p_request_payload jsonb
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_scope constant text := 'commerce.payment_attempt.prepare_provider';
+  v_request_fingerprint text;
+  v_existing public.payment_provider_receipts%ROWTYPE;
+  v_intent record;
+  v_attempt public.payment_provider_attempts%ROWTYPE;
+  v_attempt_id uuid;
+  v_request_payload jsonb;
+  v_response jsonb;
+  v_order public.commerce_orders%ROWTYPE;
+  v_active_attempt public.payment_provider_attempts%ROWTYPE;
+  v_observed_success_attempt public.payment_provider_attempts%ROWTYPE;
+  v_subscription_status text;
+  payment_scope jsonb;
+  v_inline_retry boolean := COALESCE(p_request_payload->>'source','')='commerce.checkout-inline-recovery.prepare.v1';
+  v_expected_attempt_id uuid;
+  v_hold record;
+BEGIN
+  IF v_inline_retry THEN
+   IF NOT regexp_like(COALESCE(p_request_payload->>'expectedPaymentAttemptId',''),
+     '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$')
+    OR NOT regexp_like(COALESCE(p_request_payload->>'retryRequestId',''),
+     '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$')
+    OR COALESCE(p_request_payload->>'purchaseContext','') NOT IN ('one_time','subscription_initial') THEN
+    RAISE EXCEPTION 'payment_control_inline_retry_invalid_context' USING ERRCODE='22023'; END IF;
+   v_expected_attempt_id:=(p_request_payload->>'expectedPaymentAttemptId')::uuid;
+  END IF;
+  IF p_idempotency_key IS NULL OR btrim(p_idempotency_key) = '' OR length(p_idempotency_key) < 8
+    OR p_settlement_intent_id IS NULL
+    OR p_provider IS NULL OR btrim(p_provider) = ''
+    OR p_provider_idempotency_key IS NULL OR btrim(p_provider_idempotency_key) = ''
+    OR p_provider_request_fingerprint IS NULL OR btrim(p_provider_request_fingerprint) = ''
+    OR p_provider_flow IS NULL OR btrim(p_provider_flow) = ''
+  THEN
+    RAISE EXCEPTION 'payment_control_provider_attempt_prepare_invalid_input' USING ERRCODE = '22023';
+  END IF;
+
+  IF p_provider_flow NOT IN (
+    'one_time_payment',
+    'setup_reusable_method',
+    'off_session_payment',
+    'blik_one_time',
+    'blik_one_click',
+    'pbl_one_time',
+    'blik_recurring_activation',
+    'recurring_charge'
+  ) THEN
+    RAISE EXCEPTION 'payment_control_provider_attempt_prepare_invalid_flow' USING ERRCODE = '22023';
+  END IF;
+
+  PERFORM public.payment_provider_lock_aggregate(p_settlement_intent_id);
+  payment_scope:=public.commerce_checkout_payment_scope_v1(p_settlement_intent_id);
+  IF payment_scope IS NOT NULL AND (
+    payment_scope IS DISTINCT FROM p_request_payload->'paymentScope'
+    OR p_provider IS DISTINCT FROM payment_scope->>'providerKey'
+    OR p_request_payload->>'mode' IS DISTINCT FROM 'test'
+    OR NOT EXISTS (
+      SELECT FROM public.commerce_settlement_intents i JOIN public.payment_provider_states ps ON ps.id=i.id JOIN public.commerce_orders o ON o.id=i.order_id
+      WHERE i.id=p_settlement_intent_id AND i.channel_key=p_provider
+        AND p_request_payload->'amountMinor'=to_jsonb(i.amount_minor) AND i.amount_minor=o.total_amount_minor
+        AND p_request_payload->>'currency'=i.currency_code AND i.currency_code=o.currency_code
+        AND i.currency_code=payment_scope->>'currency'
+        AND p_request_payload#>>'{methodSelection,family}'=payment_scope->>'methodKey' AND
+        (ps.target_kind='subscription_cycle' AND p_request_payload->>'purpose'='renewal-unattended'
+         OR ps.target_kind='one_time_order' AND p_request_payload->>'purpose'='initial'
+           AND p_request_payload->>'clientId'=o.client_id::text AND p_request_payload->>'orderRef'=o.id::text))
+    OR EXISTS (SELECT FROM public.payment_provider_attempts a WHERE a.settlement_intent_id=p_settlement_intent_id
+      AND a.idempotency_key IS DISTINCT FROM p_idempotency_key)
+  ) THEN
+    RAISE EXCEPTION 'payment_provider_scope_mismatch' USING ERRCODE='22023';
+  END IF;
+  v_request_payload := COALESCE(p_request_payload, '{}'::jsonb) || jsonb_build_object(
+    'providerIdempotencyKey', p_provider_idempotency_key,
+    'providerRequestFingerprint', p_provider_request_fingerprint,
+    'providerFlow', p_provider_flow,
+    'paymentMethodRef', p_payment_method_ref
+  );
+
+  v_request_fingerprint := md5(
+    p_settlement_intent_id::text || '|' ||
+    p_provider || '|' ||
+    p_provider_idempotency_key || '|' ||
+    p_provider_request_fingerprint || '|' ||
+    p_provider_flow || '|' ||
+    COALESCE(p_payment_method_ref, '') || '|' ||
+    v_request_payload::text
+  );
+
+  IF v_inline_retry AND EXISTS(SELECT 1 FROM public.commerce_settlement_intents i
+    JOIN public.commerce_orders o ON o.id=i.order_id WHERE i.id=p_settlement_intent_id
+     AND (o.status<>'pending_payment' OR o.metadata->>'paymentStatus'='expired')) THEN
+    RAISE EXCEPTION 'payment_control_inline_retry_order_not_payable' USING ERRCODE='55000';
+  END IF;
+
+  SELECT *
+    INTO v_existing
+    FROM public.payment_provider_receipts
+   WHERE scope = v_scope
+     AND idempotency_key = p_idempotency_key
+   FOR UPDATE;
+
+  IF FOUND THEN
+    IF v_existing.status = 'completed'
+      AND v_existing.request_fingerprint = v_request_fingerprint
+      AND v_existing.response_payload IS NOT NULL
+    THEN
+      v_attempt_id := (v_existing.response_payload -> 'paymentAttempt' ->> 'id')::uuid;
+      SELECT *
+        INTO v_attempt
+        FROM public.payment_provider_attempts
+       WHERE id = v_attempt_id;
+
+      IF FOUND THEN
+        RETURN jsonb_build_object(
+          'contractVersion', 'commerce.v0',
+          'paymentAttempt', jsonb_build_object(
+            'id', v_attempt.id,
+            'paymentIntentId', v_attempt.settlement_intent_id,
+            'status', v_attempt.status,
+            'provider', v_attempt.provider,
+            'providerAttemptId', v_attempt.provider_attempt_id,
+            'providerSessionId', v_attempt.provider_session_id,
+            'nextActionKind', v_attempt.next_action_kind,
+            'idempotencyKey', p_idempotency_key,
+            'replayed', true
+          )
+        );
+      END IF;
+
+      RETURN jsonb_set(v_existing.response_payload, '{paymentAttempt,replayed}', 'true'::jsonb, false);
+    END IF;
+
+    RAISE EXCEPTION 'payment_control_provider_attempt_prepare_idempotency_conflict' USING ERRCODE = '23505';
+  END IF;
+
+  SELECT ps.*,i.amount_minor,i.currency_code AS currency,i.order_id,i.status AS settlement_status
+    INTO v_intent FROM public.payment_provider_states ps
+    JOIN public.commerce_settlement_intents i ON i.id=ps.id
+    WHERE ps.id=p_settlement_intent_id FOR UPDATE OF ps;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'payment_control_provider_attempt_prepare_intent_not_found' USING ERRCODE = '22023';
+  END IF;
+  IF v_intent.status IN ('succeeded', 'cancelled', 'refunded', 'partially_refunded', 'disputed')
+    OR v_intent.settlement_status IN ('settled','cancelled') THEN
+    RAISE EXCEPTION 'payment_control_provider_attempt_prepare_intent_not_retryable' USING ERRCODE = '22023';
+  END IF;
+
+  -- Exact persisted receipts have already replayed above. A fresh browser key
+  -- cannot authorize another provider call while any exact attempt is unresolved.
+  SELECT a.* INTO v_observed_success_attempt FROM public.payment_provider_attempts a
+  WHERE a.settlement_intent_id=v_intent.id AND a.payment_id=v_intent.payment_id AND EXISTS(
+   SELECT 1 FROM public.payment_provider_attempt_evidence e WHERE e.settlement_intent_id=a.settlement_intent_id
+    AND e.payment_attempt_id=a.id AND e.provider=a.provider AND e.provider_payment_id=a.provider_attempt_id
+    AND e.signature_verified IS TRUE AND e.event_type='payment.succeeded')
+  ORDER BY a.created_at DESC,a.id DESC LIMIT 1 FOR UPDATE;
+  IF FOUND THEN
+   RETURN jsonb_set(public.payment_provider_attempt_read(v_intent.id,v_observed_success_attempt.id),'{paymentAttempt,replayed}','true'::jsonb,false);
+  END IF;
+  SELECT * INTO v_order FROM public.commerce_orders WHERE id=v_intent.order_id;
+  SELECT status INTO v_subscription_status FROM public.subscriptions WHERE id=v_intent.subscription_id;
+  IF v_inline_retry THEN
+   IF v_order.status<>'pending_payment' OR v_order.metadata->>'paymentStatus'='expired' THEN
+    RAISE EXCEPTION 'payment_control_inline_retry_order_not_payable' USING ERRCODE='55000'; END IF;
+   IF v_intent.status<>'failed' OR v_intent.active_attempt_id IS DISTINCT FROM v_expected_attempt_id THEN
+    RAISE EXCEPTION 'payment_control_inline_retry_predecessor_mismatch' USING ERRCODE='55000'; END IF;
+   SELECT * INTO v_active_attempt FROM public.payment_provider_attempts WHERE id=v_expected_attempt_id
+    AND settlement_intent_id=v_intent.id AND payment_id=v_intent.payment_id FOR UPDATE;
+   IF NOT FOUND OR v_active_attempt.status<>'failed' THEN
+    RAISE EXCEPTION 'payment_control_inline_retry_predecessor_mismatch' USING ERRCODE='55000'; END IF;
+   IF p_request_payload->>'purchaseContext'='subscription_initial' THEN
+    IF NOT EXISTS(SELECT 1 FROM public.subscription_activations activation WHERE activation.order_id=v_order.id
+     AND activation.client_id=v_order.client_id AND activation.state='provisional' AND activation.subscription_id IS NULL)
+     OR NOT EXISTS(SELECT 1 FROM public.payment_provider_profile(p_provider) policy WHERE policy.initial_flow=p_provider_flow) THEN
+     RAISE EXCEPTION 'payment_control_inline_retry_context_mismatch' USING ERRCODE='55000'; END IF;
+   ELSIF v_intent.target_kind<>'one_time_order' OR EXISTS(SELECT 1 FROM public.subscription_activations WHERE order_id=v_order.id)
+    OR NOT EXISTS(SELECT 1 FROM public.payment_provider_profile(p_provider) policy WHERE policy.one_time_flow=p_provider_flow) THEN
+    RAISE EXCEPTION 'payment_control_inline_retry_context_mismatch' USING ERRCODE='55000'; END IF;
+  END IF;
+  IF v_intent.target_kind='subscription_cycle' AND (v_subscription_status IS NULL OR v_subscription_status<>'active') THEN
+   IF NOT EXISTS(SELECT 1 FROM public.payment_provider_attempts WHERE settlement_intent_id=v_intent.id
+    AND status NOT IN ('blocked_preflight','failed','cancelled','expired')) THEN
+    UPDATE public.payment_provider_states SET status='cancelled',failure_reason='subscription_not_chargeable',updated_at=now()
+     WHERE id=v_intent.id AND status IN ('created','failed');
+    UPDATE public.commerce_settlement_intents SET status='cancelled',failure_reason='subscription_not_chargeable',updated_at=now()
+     WHERE id=v_intent.id AND status IN ('created','failed');
+    UPDATE public.subscription_cycles SET status='cancelled',updated_at=now() WHERE id=v_intent.subscription_cycle_id
+     AND subscription_id=v_intent.subscription_id AND status IN ('planned','payment_pending');
+    UPDATE public.subscription_retry_obligations SET next_retry_at=NULL,updated_at=now() WHERE cycle_id=v_intent.subscription_cycle_id AND state='waiting';
+    -- Local renewal preparation commits stock before provider preparation. A
+    -- definite no-dispatch refusal belongs to the renewal outcome owner, which
+    -- releases that committed reservation as well as terminalizing the operation.
+    IF EXISTS(SELECT 1 FROM public.subscription_renewal_operations
+      WHERE id=v_order.renewal_operation_id AND state='attempt_prepared') THEN
+     PERFORM public.commerce_record_subscription_renewal_outcome(
+      v_order.renewal_operation_id,'not-chargeable:'||v_intent.id,
+      v_order.renewal_operation_fingerprint,'refused',NULL,'subscription_not_chargeable',now());
+     UPDATE public.commerce_settlement_intents SET status='cancelled',failure_reason='subscription_not_chargeable',updated_at=now()
+      WHERE id=v_intent.id AND status='failed';
+    END IF;
+    UPDATE public.commerce_orders SET status='cancelled',updated_at=now(),metadata=metadata||jsonb_build_object('paymentStatus','cancelled','cancelReason','subscription_not_chargeable','source','payment.control.prepare')
+     WHERE id=v_intent.order_id AND status='pending_payment';
+    FOR v_hold IN SELECT id FROM public.fulfillment_inventory_reservations
+     WHERE purchase_order_id=v_intent.order_id AND status='held' ORDER BY id FOR UPDATE LOOP
+     PERFORM public.fulfillment_release_purchase_reservation(
+      'not-chargeable:'||v_hold.id,v_hold.id,'subscription_not_chargeable','{}'::jsonb,now());
+    END LOOP;
+   END IF;
+   RETURN jsonb_build_object('contractVersion','commerce.v0','paymentAttemptAdmission',jsonb_build_object(
+    'status','skipped_not_chargeable','reason','payment_control_subscription_not_chargeable','paymentIntentId',v_intent.id));
+  END IF;
+  IF v_intent.active_attempt_id IS NOT NULL THEN
+   SELECT * INTO v_active_attempt FROM public.payment_provider_attempts WHERE id=v_intent.active_attempt_id FOR UPDATE;
+   IF FOUND AND v_active_attempt.status NOT IN ('blocked_preflight','failed','cancelled','expired') THEN
+    RETURN jsonb_set(public.payment_provider_attempt_read(v_intent.id,v_active_attempt.id),'{paymentAttempt,replayed}','true'::jsonb,false);
+   END IF;
+  END IF;
+
+  -- Aggregate and predecessor locks are held. Re-read the exact frozen
+  -- request and refusal history here, after replay but before dispatch.
+  IF v_intent.target_kind='subscription_cycle' AND (
+    v_intent.status='failed' OR v_intent.settlement_status='failed'
+    OR EXISTS (SELECT FROM public.subscription_retry_obligations WHERE settlement_intent_id=v_intent.id)
+  ) THEN
+    -- Method rotation can commit independently of the aggregate. Lock the
+    -- addressed credential without waiting behind a concurrent lifecycle event.
+    IF public.subscription_method_has_recorded_ref(v_intent.subscription_id) THEN
+      PERFORM 1 FROM public.payment_method_refs m
+        WHERE m.id=public.subscription_active_method_id(v_intent.subscription_id)
+          AND m.provider_kind=p_provider AND m.provider_method_ref=p_payment_method_ref
+          AND (NOT (v_request_payload ? 'customerRef')
+            OR m.provider_customer_ref IS NOT DISTINCT FROM v_request_payload->>'customerRef')
+          AND public.subscription_method_chargeable_unattended(v_intent.subscription_id,clock_timestamp())
+        FOR SHARE NOWAIT;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'subscription_retry_recovery_not_authorized' USING ERRCODE='22023';
+      END IF;
+    END IF;
+    PERFORM 1 FROM public.subscription_retry_obligations o
+      JOIN public.subscription_retry_receipts r ON r.obligation_id=o.id AND r.kind='prepare'
+        AND r.attempt_sequence=o.attempt_sequence
+      JOIN public.subscription_cycles c ON c.id=o.cycle_id AND c.status='payment_pending'
+      JOIN public.subscription_renewal_operations op ON op.id=o.renewal_operation_id AND op.state='refused'
+      WHERE o.settlement_intent_id=v_intent.id AND o.state='prepared'
+        AND o.subscription_id=v_intent.subscription_id AND o.cycle_id=v_intent.subscription_cycle_id
+        AND o.order_id=v_intent.order_id AND o.renewal_operation_id=v_order.renewal_operation_id
+        AND v_intent.status='failed' AND v_intent.settlement_status='failed'
+        AND v_active_attempt.status='failed' AND v_active_attempt.provider=p_provider
+        AND r.input->>'idempotencyKey'=p_idempotency_key
+        AND r.input->>'providerIdempotencyKey'=p_provider_idempotency_key
+        AND r.input->>'paymentMethodRef'=p_payment_method_ref
+        AND r.input->>'providerRequestFingerprint'=p_provider_request_fingerprint
+        AND public.subscription_retry_decision(o.id,clock_timestamp(),p_payment_method_ref)->>'reconcileReason'='prepared'
+      FOR UPDATE OF o,c;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'subscription_retry_recovery_not_authorized' USING ERRCODE='22023';
+    END IF;
+  END IF;
+
+  INSERT INTO public.payment_provider_receipts (
+    scope,
+    idempotency_key,
+    request_fingerprint,
+    status,
+    metadata
+  )
+  VALUES (
+    v_scope,
+    p_idempotency_key,
+    v_request_fingerprint,
+    'in_progress',
+    jsonb_build_object('boundary', 'payment_provider_attempt_prepare')
+  );
+
+  INSERT INTO public.payment_provider_attempts (
+    settlement_intent_id,
+    payment_id,
+    provider,
+    provider_attempt_id,
+    provider_session_id,
+    idempotency_key,
+    status,
+    amount_minor,
+    currency,
+    next_action_kind,
+    request_payload,
+    response_payload
+  )
+  VALUES (
+    v_intent.id,
+    v_intent.payment_id,
+    p_provider,
+    NULL,
+    NULL,
+    p_idempotency_key,
+    'created',
+    v_intent.amount_minor,
+    v_intent.currency,
+    NULL,
+    v_request_payload,
+    jsonb_build_object('providerCallPlanned', true, 'providerCall', false)
+  )
+  RETURNING * INTO v_attempt;
+
+  UPDATE public.payment_provider_states
+     SET active_attempt_id = v_attempt.id,
+         status = 'processing',
+         updated_at = now()
+   WHERE id = v_intent.id;
+
+  UPDATE public.payment_provider_states
+     SET payment_status = 'pending',
+         provider = p_provider,
+         metadata = metadata || jsonb_build_object(
+           'paymentIntentId', v_intent.id,
+           'paymentAttemptId', v_attempt.id,
+           'source', 'payment.control.v0'
+         ),
+         updated_at = now()
+   WHERE payment_id = v_intent.payment_id;
+
+  INSERT INTO public.payment_provider_transitions (
+    settlement_intent_id,
+    payment_attempt_id,
+    transition_kind,
+    from_status,
+    to_status,
+    reason,
+    idempotency_key,
+    payload
+  )
+  VALUES (
+    v_intent.id,
+    v_attempt.id,
+    'attempt',
+    'created',
+    'created',
+    'provider_attempt_prepared',
+    p_idempotency_key || ':attempt_prepared',
+    jsonb_build_object(
+      'provider', p_provider,
+      'providerIdempotencyKey', p_provider_idempotency_key,
+      'providerRequestFingerprint', p_provider_request_fingerprint,
+      'providerFlow', p_provider_flow
+    )
+  )
+  ON CONFLICT (idempotency_key) DO NOTHING;
+
+  v_response := jsonb_build_object(
+    'contractVersion', 'commerce.v0',
+    'paymentAttempt', jsonb_build_object(
+      'id', v_attempt.id,
+      'paymentIntentId', v_intent.id,
+      'status', v_attempt.status,
+      'provider', v_attempt.provider,
+      'providerAttemptId', v_attempt.provider_attempt_id,
+      'providerSessionId', v_attempt.provider_session_id,
+      'nextActionKind', v_attempt.next_action_kind,
+      'idempotencyKey', p_idempotency_key,
+      'replayed', false
+    )
+  );
+
+  UPDATE public.payment_provider_receipts
+     SET status = 'completed',
+         response_payload = v_response,
+         metadata = metadata || jsonb_build_object('paymentIntentId', v_intent.id, 'paymentAttemptId', v_attempt.id)
+   WHERE scope = v_scope
+     AND idempotency_key = p_idempotency_key;
+
+  RETURN v_response;
+END;
+$$;

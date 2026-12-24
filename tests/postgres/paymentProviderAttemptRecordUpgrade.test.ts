@@ -940,6 +940,21 @@ async function portableRenewalOrRetry(store: AccountMutationsStore, f: Declined,
     original: original && normalizedCensus(original, values, persistedClocks) };
 }
 
+it("cannot dispatch a provider retry on a predecessor without the admission function", async () => {
+  const seed = await installAccountMutationsBeforeForward(manifest, forward, "bootstrap", "portable-retry-admission");
+  try {
+    const fixture = await portableRetrySubject(seed);
+    const { next_retry_at: due } = (await seed.owner.query(
+      "SELECT next_retry_at FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1", [fixture.operation])).rows[0];
+    const { worker, prepared, fake } = portableWorker(seed, fixture, new Date(due.getTime() + 1000).toISOString(), true);
+    expect(await worker.services.run()).toMatchObject({ retries: [{ status: "error" }] });
+    expect((await seed.owner.query("SELECT to_regprocedure('public.subscription_retry_decision(uuid,timestamptz,text)') AS decision")).rows)
+      .toEqual([{ decision: null }]);
+    expect(prepared).toEqual([]);
+    expect(fake.calls.filter(entry => entry.call === "create")).toEqual([]);
+  } finally { await seed.close(); }
+}, timeout);
+
 it.each(["next renewal after resume", "same-intent dunning retry"] as const)("preserves the composed %s", async scenario => {
   const seed = await installAccountMutationsBeforeForward(manifest, forward, "bootstrap", "portable-renewal");
   try {
@@ -954,6 +969,14 @@ it.each(["next renewal after resume", "same-intent dunning retry"] as const)("pr
     const { predecessor, candidate, close } = await forkSeededStore(seed);
     try {
       await upgrade(candidate);
+      if (isRetry) {
+        // Both workers need the later retry admission function. Isolate the
+        // recorder change by restoring its exact predecessor on the reference fork.
+        const original = await routine(predecessor.owner);
+        await upgrade(predecessor);
+        await predecessor.migrator.query(sourceBodies().before.replace(/^CREATE /u, "CREATE OR REPLACE "));
+        expect(await routine(predecessor.owner)).toEqual(original);
+      }
       const before = await portableRenewalOrRetry(predecessor, fixture, isRetry);
       expect(await portableRenewalOrRetry(candidate, fixture, isRetry)).toEqual(before);
     } finally { await close(); }

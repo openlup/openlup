@@ -1,7 +1,7 @@
 import { stripeFailureEvidence } from "./stripeFailureEvidence.js";
 import { failureEvidencePayload, type PaymentFailureEvidence } from "./paymentFailureEvidence.js";
 import type { PaymentExecutionResult } from "./donorContracts.js";
-import { declineCodeHints } from "./declineFailureHints.js";
+import { conflictsWithRefusal, stripeRefusalHints } from "./declineFailureHints.js";
 
 /**
  * Normalization of a refusal the provider throws instead of returning.
@@ -52,15 +52,14 @@ export function declineFromError(error: unknown): ExecutionDecline | null {
   const adviceCode = readOptionalString(raw, "advice_code");
   // Translated here, where the code vocabulary is owned, so the control plane
   // classifies the refusal without ever seeing an acquirer code.
-  const neutralReasonHints = declineCodeHints(declineCode);
+  const code = readOptionalString(raw, "code") ?? UNSPECIFIED_DECLINE_CODE;
+  const neutralReasonHints = stripeRefusalHints(code, declineCode, intent?.status);
   const evidence = stripeFailureEvidence(raw, { source: "execution" });
-  if (evidence?.disposition === "unreadable" || intent?.status === "succeeded"
-    || intent?.status === "processing" || intent?.status === "requires_capture"
-    || (typeof intent?.amount_received === "number" && intent.amount_received > 0)) return null;
+  if (evidence?.disposition === "unreadable" || conflictsWithRefusal(intent?.status, intent?.amount_received)) return null;
   return {
     ...(evidence ? { diagnosticFailureEvidence: evidence } : {}),
     decline: {
-      code: readOptionalString(raw, "code") ?? UNSPECIFIED_DECLINE_CODE,
+      code,
       // Reserved for a payer bank that cannot hold a reusable mandate at all.
       // A refused charge on an already-registered method proves the opposite,
       // so this rail never claims it.

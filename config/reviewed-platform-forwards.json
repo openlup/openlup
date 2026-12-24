@@ -12328,6 +12328,11 @@
             "signature": "public.payment_reconciliation_open_dunning_from_failed_result(text,uuid,text,text,timestamptz,text,uuid,text,text)",
             "beforeSha256": "485d359ab53c4a5a200e8152a0f431366303acdbe3ce62109b5917da0cf7e0a8",
             "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.payment_provider_attempt_prepare(text,uuid,text,text,text,text,text,jsonb)",
+            "beforeSha256": "494ebde16eb75171a05c5174850f642960cd2d3b467173a59e21a6446bef5982",
+            "searchPath": "pg_catalog, pg_temp"
           }
         ],
         "createdFunctions": [],
@@ -18942,7 +18947,7 @@
     },
     {
       "path": "db/platform/migrations/20261219231828_retry_authority.sql",
-      "sha256": "404d847b981b51e754a74aeec0e0551c54ca5d4c83269de4fea55d83e426e0fd",
+      "sha256": "6993fa993ba9b6a178ce5c701125e5cd27148c1cb1ca16c2d087034c60a60265",
       "functions": [
         {
           "signature": "public.subscription_retry_apply_failure(uuid,text,jsonb,jsonb)",
@@ -18973,6 +18978,11 @@
           "signature": "public.payment_reconciliation_open_dunning_from_failed_result(text,uuid,text,text,timestamptz,text,uuid,text,text)",
           "beforeSha256": "485d359ab53c4a5a200e8152a0f431366303acdbe3ce62109b5917da0cf7e0a8",
           "afterSha256": "e45ddf96d90b93068d10269071cd9685c080e2f3c533fd7bdeabac3c9ebaab0c"
+        },
+        {
+          "signature": "public.payment_provider_attempt_prepare(text,uuid,text,text,text,text,text,jsonb)",
+          "beforeSha256": "494ebde16eb75171a05c5174850f642960cd2d3b467173a59e21a6446bef5982",
+          "afterSha256": "f96e59bee2a7b011a1606c382ebfb26838e280563a88527e1c949e22dfe9714e"
         }
       ]
     }

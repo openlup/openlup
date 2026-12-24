@@ -134,15 +134,20 @@ export function createPostgresRetryLifecycleBinding(options: NativeRetryLifecycl
         const proposed = nextRetryAttemptAt(input.occurredAt, input.retryAttempt,
           cadence ?? DEFAULT_CYCLE_RETRY_CADENCE, input.failureClass);
         const promised = input.nextRetryAt;
-        const nextRetryAt = proposed && promised && Number.isFinite(Date.parse(promised))
-          ? Date.parse(promised) > Date.parse(proposed) ? promised : proposed
-          : null;
+        // A JS Date drops sub-millisecond digits. Anchor the configured delay
+        // to the original PostgreSQL instant so the first notice, case and
+        // obligation agree exactly, even when the promise is later by microseconds.
+        const eligible = proposed && promised && Number.isFinite(Date.parse(promised));
+        const configuredHours = (cadence ?? DEFAULT_CYCLE_RETRY_CADENCE).backoffHours[input.retryAttempt - 1];
+        const delayHours = eligible ? Math.max(configuredHours, (Date.parse(proposed) - Date.parse(input.occurredAt)) / 3_600_000) : null;
         const result = await options.executor.query(`SELECT public.dunning_lifecycle_open_case(
-          $1::text,$2::uuid,$3::uuid,$4::uuid,$5::integer,$6::timestamptz,$7::text,$8::text,
-          $9::timestamptz,$10::bigint,$11::text,$12::text,$13::text) AS response`,
+          $1::text,$2::uuid,$3::uuid,$4::uuid,$5::integer,
+          CASE WHEN $6::timestamptz IS NOT NULL THEN greatest($6::timestamptz,
+            $9::timestamptz + $14::numeric * interval '1 hour') END,
+          $7::text,$8::text,$9::timestamptz,$10::bigint,$11::text,$12::text,$13::text) AS response`,
         [input.idempotencyKey, input.subscriptionId, input.cycleId, input.clientId, input.retryAttempt,
-          nextRetryAt, input.failureClass, input.failureReason, input.occurredAt, input.amountMinor,
-          input.currency, options.failureTemplate, options.recoveryPath]);
+          eligible ? promised : null, input.failureClass, input.failureReason, input.occurredAt, input.amountMinor,
+          input.currency, options.failureTemplate, options.recoveryPath, delayHours]);
         const row = subscriptionRecord(result.rows[0]?.response);
         return { caseId: String(row.caseId), replayed: row.replayed === true };
       },

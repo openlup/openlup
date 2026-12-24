@@ -1719,7 +1719,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
           const id = 'pi_' + randomUUID();
           attempts.push({ ...request, id, key: options.idempotencyKey });
           if (createResponse === 'lost') throw new ProviderUnavailable();
-          if (decline) throw new CardRejection('card_declined');
+          if (decline) throw new CardRejection('card_declined', cardFailure);
           return { id, status: request.off_session ? 'processing' : 'requires_payment_method', amount: request.amount,
             currency: request.currency, customer: request.customer, payment_method: request.payment_method,
             client_secret: request.off_session ? null : 'synthetic_handoff', ...createResponse };

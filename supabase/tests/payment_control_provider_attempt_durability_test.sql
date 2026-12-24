@@ -926,7 +926,7 @@ SELECT ok((SELECT retry_attempt = 1 AND next_retry_at IS NULL
   'initial decline records the failed attempt without scheduling a renewal');
 
 SELECT throws_like($$SELECT public.commerce_payment_control_prepare_provider_attempt(
-  'inline-cas-sub-unattended', (SELECT intent_id FROM _inline_sub_intent), 'tpay',
+  'inline-cas-sub-unattended', (SELECT intent_id FROM _inline_sub_intent), (SELECT response #>> '{paymentAttempt,provider}' FROM _inline_sub_old),
   'inline-cas-sub-auto-provider', 'inline-cas-sub-auto-fingerprint',
   'blik_recurring_activation', NULL, '{}'::jsonb
 )$$, '%payment_control_recovery_authority_invalid%',

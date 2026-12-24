@@ -29,13 +29,8 @@ export function declineFailureReason(decline: PaymentExecutionProviderDecline): 
  * here rather than per adapter means a second adapter setting the same flag gets
  * the same class without repeating the mapping.
  *
- * DISPLAY-LOAD-BEARING, and NOT a cadence input. Three live readers turn the
- * class this seam decides into what the payer is told: `dunningFailureClassPort`
- * reads it off the case, `customerAccountActionRequiredReadModel` selects it into
- * the account surface, and `paymentRecoverySetupHandler` renders it as the cause
- * sentence on the recovery page. What still does NOT read it is the retry ladder:
- * no cadence, retry decision or scheduling branch consults the class, and that
- * wave stays gated on validating this taxonomy against the historical corpus.
+ * Customer messages and renewal scheduling both consume the class. A
+ * specific restriction takes precedence over generic encouragement.
  *
  * `failureReasonKey` overrides the reason this seam would derive itself, and is
  * supplied by a rail that persists a DIFFERENT reason string with the attempt:

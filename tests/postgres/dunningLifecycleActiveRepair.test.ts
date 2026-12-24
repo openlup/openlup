@@ -65,7 +65,7 @@ async function asRuntime(sql: string, values: unknown[]) {
 
 function fail(next: string | null = null, attempt = 3) {
   // A lower supplied attempt must not lower the stored last rung (4) on exhaustion.
-  return asRuntime(failureSql, [caseId, at, "temporary", "synthetic refusal", attempt, next, "synthetic-notice", "/account/recovery"]);
+  return asRuntime(failureSql, [caseId, at, "soft_retryable", "synthetic refusal", attempt, next, "synthetic-notice", "/account/recovery"]);
 }
 
 describe("real PostgreSQL portable dunning forward", () => {

@@ -865,8 +865,12 @@ describe("reviewed native execution boundaries", () => {
     return { before, remoteId, decision };
   }
 
-  it.each(["payment_intent.succeeded", "payment_intent.payment_failed"])(
-    "stops a prepared dispatch when %s arrives before execution", async eventType => {
+  it.each([
+    ["payment_intent.succeeded", "before execution"],
+    ["payment_intent.payment_failed", "before execution"],
+    ["payment_intent.payment_failed", "after the outer authority check"],
+    ["method revocation", "after the outer authority check"],
+  ])("stops a prepared dispatch when %s arrives %s", async (eventType, timing) => {
       const { before, remoteId } = await refuseRenewal("webhook", "insufficient_funds");
       const store = createPostgresRetryStore(env.runtime);
       const due = (await store.read(f.operation))!.nextRetryAt!;
@@ -880,8 +884,29 @@ describe("reviewed native execution boundaries", () => {
         metadata: { paymentIntentId: prepared.settlementIntentId },
         ...(eventType === "payment_intent.succeeded" ? { amount_received: 200 }
           : { last_payment_error: { code: "card_declined", decline_code: "stolen_card" } }) });
-      expect(await local.ingress.receive(late)).toMatchObject({ status: 200 });
-      await expect(selected.retryPayments.execute(retry)).rejects.toThrow(/subscription_retry_recovery_not_authorized|subscription_renewal_provider_result_required/);
+      const deliver = async () => {
+        if (eventType === "method revocation") {
+          const method = await createPostgresPaymentMethodStore(env.runtime).read(rail.provider, primary);
+          await call(env.runtime, "payment_method_ref_deactivate", [`deactivate:${f.subscription}`, method!.id, "revoked", {}]);
+        } else {
+          expect(await local.ingress.receive(late)).toMatchObject({ status: 200 });
+        }
+      };
+      if (timing === "before execution") {
+        await deliver();
+        await expect(selected.retryPayments.execute(retry)).rejects.toThrow(/subscription_retry_recovery_not_authorized|subscription_renewal_provider_result_required/);
+      } else {
+        let entered = false;
+        const competing = compose({ ...local, async execute(request) {
+          entered = true;
+          await deliver();
+          return local.execute(request);
+        } });
+        await expect(competing.retryPayments.execute(retry)).rejects.toThrow("subscription_retry_recovery_not_authorized");
+        expect(entered).toBe(true);
+        expect((await env.owner.query("SELECT id FROM public.payment_provider_attempts WHERE settlement_intent_id=$1",
+          [retry.paymentIntentId])).rows).toHaveLength(1);
+      }
       expect(requests).toHaveLength(before + 1);
     },
   );
@@ -1113,10 +1138,16 @@ describe("reviewed native execution boundaries", () => {
       fake.enqueue("create", { kind: "success", value: { ...payment(`pi_${f.operation}`, "processing"), payment_method: primary } });
       await selected.rail.execute(input());
       await local.control.applyPaymentResult({ idempotencyKey: `review-decline:${f.operation}`, paymentIntentId: prepared.settlementIntentId,
-        paymentEventId: null, resultStatus: "failed", occurredAt: time, failureReason: "declined" });
-      await local.control.prepareProviderAttempt({ idempotencyKey: `review-next:${f.operation}`, paymentIntentId: prepared.settlementIntentId,
+        paymentEventId: null, resultStatus: "failed", occurredAt: time, failureReason: "declined", failureClass: "soft_retryable" });
+      const attempt = { idempotencyKey: `review-next:${f.operation}`, paymentIntentId: prepared.settlementIntentId,
         provider: rail.provider, providerIdempotencyKey: `review-next-provider:${f.operation}`, providerRequestFingerprint: f.fingerprint,
-        providerFlow: "off_session_payment", paymentMethodRef: primary, requestPayload: {} });
+        providerFlow: "off_session_payment", paymentMethodRef: primary, requestPayload: {} };
+      await expect(local.control.prepareProviderAttempt(attempt)).rejects.toThrow("subscription_retry_recovery_not_authorized");
+      const store = createPostgresRetryStore(env.runtime);
+      const due = (await store.read(f.operation))!.nextRetryAt!;
+      await store.prepare(f.operation, attempt.idempotencyKey, { ...attempt, orderRef: prepared.orderId,
+        amountMinor: 200, currency: "XXX" }, due);
+      await local.control.prepareProviderAttempt(attempt);
       event = signed("payment_intent.succeeded", { id: kind === "superseded" ? `pi_${f.operation}` : `pi_unknown_${f.operation}`,
         amount: 200, amount_received: 200, currency: "xxx", metadata: { paymentIntentId: prepared.settlementIntentId } });
     });

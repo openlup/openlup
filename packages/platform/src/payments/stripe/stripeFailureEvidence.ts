@@ -1,3 +1,4 @@
+import { conflictsWithRefusal } from "./declineFailureHints.js";
 import { isPaymentRetryAdviceCode, type PaymentRecoveryEvidence, type PaymentRecoveryMethod,
   type PaymentRecoveryOperation } from "@openlup/core/payment";
 import { evidenceRecord, evidenceToken, failureEvidencePayload, serializeFailureEvidence,
@@ -60,7 +61,8 @@ export function stripeFailureEvidence(input: unknown, options: {
   const latestCharge = typeof intent.latest_charge === "string" ? intent.latest_charge : evidenceRecord(intent.latest_charge).id;
   const errorCharge = typeof error.charge === "string" ? error.charge : evidenceRecord(error.charge).id;
   // A last error tied to another charge cannot explain the currently observed charge.
-  const conflictingEvidence = conflictingMethod || Boolean(latestCharge && errorCharge && latestCharge !== errorCharge);
+  const conflictingEvidence = conflictingMethod || Boolean(latestCharge && errorCharge && latestCharge !== errorCharge)
+    || (refusalVerified && conflictsWithRefusal(intent.status, intent.amount_received));
   return serializeFailureEvidence({
     version: 1, source: options.source,
     disposition: conflictingEvidence ? "unreadable" : Object.keys(error).length ? "present" : "absent",

@@ -586,6 +586,13 @@ describe("stripe sandbox payment execution adapter", () => {
     expect(result.providerDecline).toBeUndefined();
   });
 
+  it("rejects a failed webhook with collected money", () => {
+    expect(() => parseStripePaymentWebhookEvent({
+      id: "evt_conflict", type: "payment_intent.payment_failed",
+      data: { object: { id: "pi_conflict", amount: 200, amount_received: 200, status: "requires_payment_method" } },
+    })).toThrow("Contradictory Stripe payment failure");
+  });
+
   it("parses provider webhook payloads into canonical payment events without storing raw payload", () => {
     const event = parseStripePaymentWebhookEvent({
       id: "evt_123",

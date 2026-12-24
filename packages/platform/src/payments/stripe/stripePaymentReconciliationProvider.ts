@@ -9,7 +9,7 @@ import type {
   ProviderRecoveryAction,
 } from "./donorContracts.js";
 import { classifyDecline } from "./classifyDecline.js";
-import { declineCodeHints } from "./declineFailureHints.js";
+import { conflictsWithRefusal, stripeRefusalHints } from "./declineFailureHints.js";
 import { noIssuerWasAsked } from "./stripeIntentConfirmationEvidence.js";
 import type { StripeIntentLike } from "./stripeSandboxPaymentExecutionAdapter.js";
 
@@ -54,7 +54,7 @@ export function createStripePaymentReconciliationProvider(
       const intent = await client.retrievePaymentIntent(input.providerPaymentId);
       let status = bindAccount(normalizeStripeIntent(intent));
       let clientAction: ProviderRecoveryAction | null = null;
-      if (intent.status === "processing" || intent.status === "requires_capture") {
+      if (status.status === "unknown" || intent.status === "processing" || intent.status === "requires_capture") {
         clientAction = null;
       } else if (input.purpose === "active_checkout" && noIssuerWasAsked(intent)) {
         clientAction = embeddedAction(intent.client_secret);
@@ -121,13 +121,15 @@ export function readStripeIntentStatus(
   // unsettled, not refused. Only `active_checkout` gets this reading, so
   // the reconciliation worker — which names no purpose — goes on
   // terminalizing abandonment exactly as before.
-  return purpose === "active_checkout" && noIssuerWasAsked(intent)
+  return status.status !== "unknown" && purpose === "active_checkout" && noIssuerWasAsked(intent)
     ? { ...status, status: "pending" }
     : status;
 }
 
 export function normalizeStripeIntent(intent: StripeIntentLike): ProviderReconciliationStatus {
-  const status = normalizeStripeStatus(intent.status);
+  const observed = normalizeStripeStatus(intent.status);
+  const status = observed === "failed" && (conflictsWithRefusal(intent.status, intent.amount_received)
+    || intent.diagnosticFailureEvidence?.disposition === "unreadable") ? "unknown" : observed;
   const configuredAmountMinor = intent.amount;
   const collectedAmount = intent.amount_received === 0 ? 0 : capturedAmountMinor(intent.amount_received);
   const amountMinor = status === "succeeded" ? collectedAmount : readAmountMinor(intent);
@@ -138,7 +140,7 @@ export function normalizeStripeIntent(intent: StripeIntentLike): ProviderReconci
     ...(status === "succeeded" && amountMinor !== null && amountMinor > 0 ? { capturedAmountBasis: "provider_capture_v1" as const } : {}),
     providerStatus: intent.status,
     occurredAt: null,
-    failureReason: failureReason(intent),
+    failureReason: status === "failed" ? failureReason(intent) : null,
     amountMinor,
     currency: typeof intent.currency === "string" ? intent.currency.toUpperCase() : null,
     rawPayload: {
@@ -149,7 +151,7 @@ export function normalizeStripeIntent(intent: StripeIntentLike): ProviderReconci
       nextActionType: intent.next_action?.type ?? null,
       lastPaymentErrorCode: intent.last_payment_error?.code ?? null,
       lastPaymentErrorType: intent.last_payment_error?.type ?? null,
-      ...failureCapture(intent),
+      ...(status === "failed" ? failureCapture(intent) : {}),
       ...failureEvidencePayload(intent.diagnosticFailureEvidence),
     },
   };
@@ -190,31 +192,16 @@ function embeddedAction(clientSecret: unknown): ProviderRecoveryAction | null {
 /**
  * The refusal evidence this rail can state, and the class it produces.
  *
- * This rail births most production failure rows, and it used to keep only
- * `last_payment_error.code` — the coarse bucket ("card_declined") — while
- * dropping `decline_code`, the fine code the adapter's hint table is written
- * against, and `advice_code`, the issuer's own retry verdict. With both gone the
- * taxonomy had nothing to read here, so the programme's classification telemetry
- * stayed empty no matter how many refusals arrived.
- *
- * Classification goes through the shared `classifyDecline` seam, the same one
- * the synchronous decline path uses, so there is exactly one place a refusal
- * becomes a class. Only neutral evidence crosses: this provider's own code
- * vocabulary is translated here, by this adapter's table, and travels no further.
- *
- * The class does not stop here. Since wave 3i-b it reaches the attempt and the
- * dunning case through the terminal write's two classification parameters, and
- * from there it becomes the cause sentence the payer is shown. It remains no
- * part of any retry cadence.
+ * Use the same evidence as synchronous execution and verified webhooks.
+ * The terminal write persists the class used for dunning and retry admission.
  */
 function failureCapture(intent: StripeIntentLike): Record<string, unknown> {
-  if (normalizeStripeStatus(intent.status) !== "failed") return {};
   if (abandonedBeforeConfirmation(intent)) {
     return { nonDeclineDisposition: ABANDONED_BEFORE_CONFIRMATION };
   }
   const declineCode = readCode(intent.last_payment_error?.decline_code);
   const adviceCode = readCode(intent.last_payment_error?.advice_code);
-  const neutralReasonHints = declineCodeHints(declineCode);
+  const neutralReasonHints = stripeRefusalHints(intent.last_payment_error?.code, declineCode, intent.status);
   const classification = classifyDecline({
     // Correlation handle only — the kernel never reads it. The intent's own
     // status is the provider-native fact when the refusal named no code.

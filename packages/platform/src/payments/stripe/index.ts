@@ -13,7 +13,7 @@ import { createStripePaymentReconciliationProvider, readStripeIntentStatus, type
 import { noIssuerWasAsked } from "./stripeIntentConfirmationEvidence.js";
 import { normalizeStripeWebhookEvent } from "./stripeWebhookNormalizer.js";
 import { parseStripeSignatureHeader, verifyStripeSignature } from "./webhookSignature.js";
-import { declineCodeHints } from "./declineFailureHints.js";
+import { stripeRefusalHints } from "./declineFailureHints.js";
 import type { PaymentExecutionResult } from "./donorContracts.js";
 
 /** Standalone webhook verification config; requires no Stripe API execution client. */
@@ -184,6 +184,7 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
         return unknownReadback(base, input.includeDiagnostic && "money_mismatch");
       }
       const rawStatus = readStripeIntentStatus(intent, input.identity.providerPaymentRef, input.purpose);
+      if (rawStatus.status === "unknown") return unknownReadback(base);
       const activeClientAction = input.purpose === "active_checkout"
         && (noIssuerWasAsked(intent) || declinedAwaitingAnotherMethod(intent)
           || intent.status === "requires_action" || intent.status === "requires_confirmation");
@@ -202,7 +203,7 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
       if (evidence?.disposition === "unreadable") return unknownReadback(base);
       return evidence?.refusalVerified ? { ...result, refusal: neutralDecline({
         code: evidence.code ?? "provider_declined", mandateUnsupported: false,
-        neutralReasonHints: declineCodeHints(evidence.declineCode ?? undefined),
+        neutralReasonHints: stripeRefusalHints(evidence.code, evidence.declineCode, intent.status),
         adviceCode: evidence.adviceCode ?? undefined,
       }) } : result;
     } catch { return { ...base, kind: "unknown", reason: "indeterminate" }; }
@@ -396,11 +397,12 @@ function mapVerifiedStripeEvent(raw: Record<string, unknown>, ownAccountRef?: st
     if (outcome === "refunded" && (!snapshot || !money)) return refusal("malformed");
     const failure = outcome === "failed" && object.last_payment_error
       ? stripeFailureEvidence(object, { source: "webhook", confirmedFailureEvent: true }) : null;
+    if (failure?.disposition === "unreadable") return refusal("malformed");
     result = { ...identity, ...(normalized.reusableMethod ? { reusableMethod: registrationFacts(normalized.reusableMethod) } : {}), kind: "money", providerPaymentRef: normalized.providerPaymentId, intentRef, attemptRef: null, outcome, money,
       ...(snapshot && money ? { refund: { kind: "cumulative-snapshot" as const, operationId: snapshot.chargeId,
         originalPaymentMoney: money, refundedMoney: { amountMinor: snapshot.amountRefundedMinor, currency: money.currency } } } : {}),
       ...(failure ? { refusal: neutralDecline({ code: "provider_declined", mandateUnsupported: false,
-        neutralReasonHints: declineCodeHints(failure.declineCode ?? undefined),
+        neutralReasonHints: stripeRefusalHints(failure.code, failure.declineCode, object.status),
         adviceCode: failure.adviceCode ?? undefined }) } : {}),
     };
   }

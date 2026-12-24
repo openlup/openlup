@@ -1,3 +1,4 @@
+import { conflictsWithRefusal } from "./declineFailureHints.js";
 import { capturedAmountMinor } from "./intentMapper.js";
 import { failureEvidencePayload } from "./paymentFailureEvidence.js";
 import { declineFromError, declinedExecutionFacts } from "./executionDecline.js";
@@ -139,6 +140,9 @@ export function parseStripePaymentWebhookEvent(rawPayload: Record<string, unknow
   const object = readObject(data, "object");
   const providerPaymentId = readString(object, "id");
   const canonicalEventType = canonicalStripeEventType(eventType, object);
+  if (canonicalEventType === "payment.failed" && conflictsWithRefusal(object.status, object.amount_received)) {
+    throw new Error("Contradictory Stripe payment failure");
+  }
   const amount = canonicalEventType === "payment.succeeded"
     ? capturedAmountMinor(object.amount_received) ?? undefined
     : readOptionalNumber(object, "amount_received") ?? readOptionalNumber(object, "amount");

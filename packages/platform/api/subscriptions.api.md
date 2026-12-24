@@ -1763,7 +1763,7 @@ export declare function createPostgresNativeCheckoutSubscriptionPort(executor: S
 ## dist/subscriptions/postgresProviderRenewalBinding.d.ts
 
 ```ts
-import type { PaymentFailureClass } from "@openlup/core/payment";
+import { type PaymentFailureClass } from "@openlup/core/payment";
 import { type NativeRenewalCodec, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 import type { RenewalPaymentRail, RenewalSettlementPort } from "./contracts/renewal.js";
 import type { RenewalFailureHandoffPort } from "./contracts/dunning.js";

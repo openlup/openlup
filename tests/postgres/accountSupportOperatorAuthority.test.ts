@@ -125,7 +125,7 @@ it("admin dunning lists only unresolved renewals, with the recorded retry schedu
     const failed = await call(h.pool, "subscription_retry_apply_failure", [f.operation, randomUUID(), failure(sequence, at)]);
     await call(h.pool, "subscription_retry_open_case", [f.operation, "failed", "/recover"]);
     const next = failed.next_retry_at ? new Date(failed.next_retry_at).toISOString() : null;
-    expect(await list()).toMatchObject({ items: [{ operationId: f.operation, cycleId: original.cycleId, failureCode: "temporary",
+    expect(await list()).toMatchObject({ items: [{ operationId: f.operation, cycleId: original.cycleId, failureCode: "soft_retryable",
       attemptCount: sequence + 1, nextRetryAt: next, state: next ? "retry_scheduled" : "review_required" }], totalCount: 1 });
     expect(await account()).toMatchObject({ operationId: f.operation, issue: "transient", nextRetryAt: next });
     if (sequence === 0) {
