@@ -99,14 +99,12 @@ description: Use when writing, checking, or handing off a repository contributio
    within the agreed delivery scope. Follow [Deliver a change](../../../CONTRIBUTING.md#deliver-a-change)
    through the authorized endpoint without repeating approval requests.
 
-7. Record the assigned batch on one stable head. Check `status --explain`
-   before assigning a fresh writer one combined fix for all open cards,
-   rulings and known CI failures. Keep the same worktree and session.
-   Two FAIL votes on one head count once. At the second failed head stop
-   before editing. Follow `nextAction` and the repair rules below. After regroup, pause edits
-   on material failure. Check [bounded continuation](../../../docs/platform/contributing/delivery.md#bounded-continuation)
-   only when offered. Otherwise take options to the owner. At about 150 turns,
-   stop and report progress and remaining work. [Repair rules](../../../CONTRIBUTING.md#deliver-a-change) · [Session limits](../../../docs/platform/contributing/delivery.md#agent-coordination-harness)
+7. Record the whole assigned batch on one stable head before editing.
+   Follow `status --explain` and the [repair rules](../../../CONTRIBUTING.md#deliver-a-change).
+   Count distinct failed heads. Pause edits at the second and on material
+   failure after regroup. The lead checks [bounded continuation](../../../docs/platform/contributing/delivery.md#bounded-continuation)
+   only when offered. A suggestion grants no authority.
+   Keep the same worktree and review history across [writer handoffs](../../../docs/platform/contributing/delivery.md#agent-coordination-harness).
 8. Follow the [landing merge rule](../../../docs/platform/contributing/delivery.md#when-to-run-the-landing-helper).
    Use the verified receipt and queue steps within merge authority.
    [Merge queue](../../../docs/platform/contributing/delivery.md#merge-queue)

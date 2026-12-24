@@ -630,6 +630,8 @@ function campaignAdvice(session, options, needsReview) {
   return { findings, campaignAdvisory };
 }
 
+export const PROGRESS_REPAIR = 'Preserve your work. Prepare a distinct descendant with the same base, author, risk and intent. If a change is necessary, obtain a fresh owner ruling and record it with regroup --summary "<cause and repair>" --decision "<fresh ruling reference>".';
+
 export function explainSession(session, observed = session?.candidate, now = Date.now(), options = {}) {
   stateValid(session); candidateValid(session.candidate); demand(Number.isFinite(now), 'verification time is invalid');
   const hasObserved = Boolean(observed && !observed.error && ['base', 'head', 'tree'].every(key => SHA.test(observed[key])) && Array.isArray(observed.changedPaths));
@@ -716,6 +718,9 @@ export function explainSession(session, observed = session?.candidate, now = Dat
               ].filter(Boolean).join(' and ') + '.'
             : 'Run node scripts/agent-review-session.mjs verify to confirm the local review evidence.';
   let nextAction = ordinaryAction;
+  if (candidateStatus === 'stale' && campaignAdvisory?.regroupReady && session.history.at(-1)?.progress === true) {
+    nextAction = PROGRESS_REPAIR;
+  }
   if (!invalidReason && candidateStatus === 'clean' && openMaterial?.length && campaignAdvisory?.failedHeads.includes(session.candidate.head)) {
     nextAction = 'Finish assigned reviews. Resolve open findings together: ' + openMaterial.map(item => item.id).join(', ') + '.';
     if (deferAction) nextAction += ' Still required: ' + deferAction + '.';

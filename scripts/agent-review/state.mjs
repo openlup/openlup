@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { open, rename, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import {
+  PROGRESS_REPAIR,
   classifyRisk,
   computeRegroupAdvisory,
   deferFinding,
@@ -196,7 +197,10 @@ export async function handlePrepare({ cwd, env, directory, path, session, args }
   }
   if (!fresh && session?.candidate && session.candidate.head !== observed.head) {
     try { await git(cwd, 'merge-base', '--is-ancestor', session.candidate.head, observed.head); }
-    catch { throw new Error('invalid: rebased history; use prepare --new'); }
+    catch {
+      const action = session.history.at(-1)?.progress === true ? PROGRESS_REPAIR : 'use prepare --new';
+      throw new Error(`invalid: rebased history; ${action}`);
+    }
   }
   if (!fresh && session?.version === 3 && session.candidate &&
     session.candidate.base === observed.base && session.candidate.head !== observed.head &&

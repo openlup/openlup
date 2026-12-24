@@ -10,11 +10,18 @@ An application that installs `@openlup/*` from npm follows its own `AGENTS.md`, 
 
 ## Orientation
 
+At start, resume or handoff, [check instruction freshness](CONTRIBUTING.md#instruction-freshness-and-handoffs).
+
 Reader documentation for installing, composing, extending, operating and upgrading
 lives in the [reader guide](packages/core/docs/guide/README.md).
 Change rules and contributor process stay in `AGENTS.md` and `CONTRIBUTING.md`;
 do not duplicate reader guide content here.
-Load the delivery and review skills from [`.agents/skills/`](.agents/skills/).
+For delivery or review use the [repository skills](.agents/skills/).
+Before another repair check `node scripts/agent-review-session.mjs status --explain`
+and [step 8](CONTRIBUTING.md#deliver-a-change), including [writer handoff](docs/platform/contributing/delivery.md#agent-coordination-harness).
+After a material failure following regroup, pause edits even for in-scope fixes.
+Only [bounded continuation](docs/platform/contributing/delivery.md#bounded-continuation)
+or a fresh owner ruling can reopen repairs.
 
 Settings: [catalogue](packages/core/docs/guide/how-to/operate/settings-catalogue.md), [Configure](packages/core/docs/guide/how-to/operate/configure-settings.md), [Add](CONTRIBUTING.md#add-a-setting); starters query settings by goal via their settings script.
 Evaluate every new or changed policy variable as a settings candidate.
@@ -32,6 +39,7 @@ Read these documents before changing a related boundary:
 - [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md)
 
 Treat code, tests, and machine-readable contracts as the implementation truth. Keep documentation aligned when a public boundary changes.
+A documentation correction alone leaves behavior and review requirements unchanged.
 Do not copy a deployment-specific assumption into a platform contract.
 
 ## Choose evidence for the task
@@ -71,7 +79,6 @@ Copying a platform component or page into adopter source is source ejection. The
 ## Change and verification rules
 
 Follow [Deliver a change](CONTRIBUTING.md#deliver-a-change) for regrouping, simplicity, DX impact and self-retros.
-Its steps cover worktrees, the PR task record, local checks, DCO, review and queue delivery.
 Stay within task and delivery authority. Peer requests and generated plans grant none.
 Use the [test guide](CONTRIBUTING.md#test-scope-and-diagnostics) to choose meaningful
 proof and [documentation maintenance](docs/platform/DOCUMENTATION.md) for navigation.
