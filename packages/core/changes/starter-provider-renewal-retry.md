@@ -11,4 +11,6 @@ New optional setting: `renewal.retryMaxAgeHours` (72 when it is absent). A payme
 
 To cancel a payment that the card issuer declined in the direct reply, the starter now keeps the ID of that payment from the provider's error. For this reason two tests of the provider connection expect one more field. The ID must have the form of a payment ID, it is stored only with the payment attempt, and nothing else of the error is kept.
 
+If a reply is lost after a retry was sent, the provider's signed event pays the renewal once. Until then the operator panel shows the renewal under Exceptions, and the background worker counts it. For a retry that is too late, or whose confirmation ended, an operator can send a new payment link.
+
 Not covered yet: a renewal whose card is refused for good, renewals that were declined before this upgrade, and payment adapters that cannot cancel a payment. See the limits page of the guide. If you changed `runScheduledRenewal` or the recovery handler in your store, compare your copy with the new files.

@@ -12,6 +12,9 @@ export function renewalReview(sandboxOnly = false, maxAgeHours?: number) {
   // The host charges no provider retry after this age. The customer's confirmation sets a new date.
   const overdue = maxAgeHours === undefined ? 'false' : `coalesce(r.state='waiting' AND op.cycle_snapshot->>'settlementChannelKey'<>'sandbox'
     AND r.next_retry_at<now()-make_interval(hours=>${Number(maxAgeHours)}),false)`;
+  // The saved card is still usable and only the customer's confirmation ended. A new link asks for a new one.
+  const confirmationEnded = `coalesce((public.payment_method_recovery_authority_read(r.method_recovery_authority_id)->>'retry_attempt')::integer=r.retry_attempt
+    AND public.subscription_method_chargeable_unattended(s.id,now()),false)`;
   // A stale operation must never turn a frozen net-price obligation into an automatic retry.
   const manual = `coalesce(op.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed',false)
            OR coalesce(r.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed',false)`;
@@ -23,7 +26,7 @@ export function renewalReview(sandboxOnly = false, maxAgeHours?: number) {
            AND r.order_id=i.order_id AND r.settlement_intent_id=i.id THEN d.id END AS case_id,
          decision->>'route' AS retry_route,
          CASE WHEN decision->>'route' = 'reconcile' AND decision->>'reconcileReason' <> 'prepared' THEN decision->>'reconcileReason'
-              WHEN decision->>'methodUnavailable' = 'true' OR (${unavailable}) THEN 'payment_method_unavailable'
+              WHEN (decision->>'methodUnavailable' = 'true' AND NOT (${confirmationEnded})) OR (${unavailable}) THEN 'payment_method_unavailable'
               WHEN decision->>'route' IN ('retry','authorized') AND ${overdue} THEN 'retry_overdue'
               ELSE COALESCE(decision->>'failureClass', r.failure_class, op.terminal_reason) END AS failure_code,
          (${manual}) AS net_fixed,

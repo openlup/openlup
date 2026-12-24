@@ -12,12 +12,14 @@ import { applyDemoSeed, demonstrationMarker, provisionDemonstrationPublicationPa
 import { composeAuthenticatedRecovery } from '../../examples/neutral-store/host/authenticated-recovery.ts';
 import { readStarterCatalogueRules } from '../../examples/neutral-store/host/editor-catalogue.ts';
 import { composeNativeBindings } from '../../examples/neutral-store/host/native-composition.ts';
+import { composeOperatorRecovery } from '../../examples/neutral-store/host/operator-recovery.ts';
 import { createOriginPolicy } from '../../examples/neutral-store/host/origin-policy.ts';
 import { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
 import { createCardPaymentIntentClient, openTestProvider } from '../../examples/neutral-store/host/provider-transport.ts';
 import { readQuoteAcceptanceKeyring } from '../../examples/neutral-store/host/quote-secret.ts';
 import { runScheduledCare, runScheduledRenewal } from '../../examples/neutral-store/host/scheduled-renewal.ts';
 import { createApplication } from '../../examples/neutral-store/host/server.ts';
+import { countUnconfirmedRenewals, readExceptions } from '../../examples/neutral-store/host/support-exceptions.ts';
 import { referenceCardProvider } from '../../examples/neutral-store/host/us-exclusive-tax.ts';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
 import type { StoreConfig } from '../../examples/neutral-store/shared/config.ts';
@@ -109,6 +111,7 @@ async function buy(store: Store) {
 }
 
 const secret = 'synthetic-signature', account = 'acct_OwnerSample01', hour = 3_600_000;
+const expired = { type: 'card_error', code: 'card_declined', decline_code: 'expired_card' };
 const insufficient = { type: 'card_error', code: 'card_declined', decline_code: 'insufficient_funds' };
 interface Row { id: string; status: string; amount: number; amount_received: number; currency: string; customer: string | null;
   payment_method: string | null; metadata: Record<string, string>; setup_future_usage: string | null; off: boolean; last_payment_error?: object; latest_charge: string | null }
@@ -116,7 +119,9 @@ interface Row { id: string; status: string; amount: number; amount_received: num
 /** The provider at its HTTP boundary. The real transport, SDK client and card adapter run above it. */
 function cardProvider() {
   const intents: Row[] = [];
-  const state: { renewal: 'declined' | 'processing' | 'succeeded' | 'lost'; before?: (call: 'create' | 'read' | 'cancel', row?: Row) => void } = { renewal: 'declined' };
+  const state: { renewal: 'declined' | 'processing' | 'succeeded' | 'lost'; before?: (call: 'create' | 'read' | 'cancel', row?: Row) => void;
+    /** Runs after the provider has the payment and before its reply arrives. It can change the reply. */
+    reply?: (row: Row) => Promise<Row>; decline: typeof insufficient } = { renewal: 'declined', decline: insufficient };
   const reply = (body: object, status = 200) => Object.assign(new sdk.HttpClientResponse(status, {}), { toJSON: async () => structuredClone(body), getRawResponse: () => ({}) });
   const shown = (row: Row) => reply({ ...row, object: 'payment_intent', client_secret: `${row.id}_secret` });
   const http = async (_host: string, _port: string, path: string, method: string, _headers: object, data?: string) => {
@@ -134,12 +139,12 @@ function cardProvider() {
       if (!row.off) return shown(row);
       if (state.renewal === 'lost') throw new Error('synthetic lost reply');
       if (state.renewal === 'declined') {
-        row.last_payment_error = insufficient;
-        return reply({ error: { ...insufficient, message: 'synthetic', payment_intent: row } }, 402);
+        row.last_payment_error = state.decline;
+        return reply({ error: { ...state.decline, message: 'synthetic', payment_intent: row } }, 402);
       }
       row.status = state.renewal;
       if (row.status === 'succeeded') Object.assign(row, { amount_received: row.amount, latest_charge: 'ch_renewal' });
-      return shown(row);
+      return shown(await state.reply?.(row) ?? row);
     }
     const [, id, verb] = /^\/v1\/payment_intents\/([^/?]+)(?:\/(\w+))?/u.exec(path) ?? [];
     const row = intents.find(item => item.id === id)!;
@@ -415,16 +420,124 @@ it('sends the payment once when the provider answers no question right after the
   await paid(subject, 25);
 }), 120_000);
 
-it('sends nothing more after a reply was lost', () => withStore(async (provider, store, adapter) => {
+/** A retry that was sent and whose reply was lost. The provider took the money. */
+async function lost(subject: Subject, provider: Provider, hours: number) {
+  provider.state.renewal = 'lost';
+  await subject.run(hours);
+  provider.state.renewal = 'succeeded';
+  const row = subject.mine().at(-1)!;
+  Object.assign(row, { status: 'succeeded', amount_received: row.amount, latest_charge: 'ch_renewal' });
+  delete row.last_payment_error;
+  expect(await subject.facts()).toMatchObject({ state: 'prepared' });
+  return row;
+}
+const exceptions = async (subject: Subject) => {
+  const { items } = (await readExceptions(runtime, { scope: { kind: 'subscription', id: subject.id } } as never, config.id, randomUUID()))!;
+  return items.map(item => item.kind);
+};
+/** Five minutes pass for a run that asked for the payment now. */
+const minutesPass = (subject: Subject) => owner.query(`BEGIN; SET LOCAL session_replication_role=replica;
+  UPDATE public.subscription_retry_receipts r SET created_at=now()-interval '6 minutes' FROM public.subscription_retry_obligations o
+    WHERE o.id=r.obligation_id AND r.kind='prepare' AND o.subscription_id='${subject.id}'; COMMIT`);
+
+it('books the payment of a retry once when its reply was lost, and shows the renewal until then', () => withStore(async (provider, store, adapter) => {
   const subject = await subscribed(store, provider, adapter);
   await decline(subject, provider, 0);
-  provider.state.renewal = 'lost';
-  await subject.run(25);
+  const row = await lost(subject, provider, 25);
   expect(subject.mine()).toHaveLength(2);
-  expect(await subject.facts()).toMatchObject({ state: 'prepared', attempt_sequence: 1 });
-  provider.state.renewal = 'succeeded';
   for (const hours of [26, 48, 8 * 24]) await subject.run(hours);
   expect(subject.mine()).toHaveLength(2);
+  const open = await countUnconfirmedRenewals(runtime);
+  expect(await exceptions(subject)).toEqual([]);
+  await minutesPass(subject);
+  expect(await exceptions(subject)).toEqual(['renewal_unconfirmed']);
+  expect(await countUnconfirmedRenewals(runtime)).toBe(open + 1);
+  const event = provider.event('payment_intent.succeeded', row, subject.at(25));
+  for (let times = 0; times < 2; times++) expect(await store.webhook(event)).toBe(200);
+  const booked = await subject.facts();
+  expect(booked).toMatchObject({ state: 'recovered', cycle: 'paid', failures: 1, notices: 1 });
+  expect(await exceptions(subject)).toEqual([]);
+  // Another event of the same payment, and the next run.
+  await paid(subject, 8 * 24);
+  expect((await subject.facts()).next_cycle_at).toEqual(booked.next_cycle_at);
+  expect(subject.mine()).toHaveLength(2);
+}), 120_000);
+
+it('books no payment on a retry when it could belong to an earlier charge', () => withStore(async (provider, store, adapter) => {
+  for (const [name, change] of [
+    ['the event names the earlier payment', async (_subject: Subject, first: Row) => Object.assign(first, { status: 'succeeded', amount_received: first.amount })],
+    ['an earlier payment has no saved reference', async (subject: Subject) => {
+      await attempts(subject, "response_payload=a.response_payload||'{\"providerAttemptId\":null}'");
+      return subject.mine().at(-1)!;
+    }],
+    ['the active attempt is not the payment of the prepared retry', async (subject: Subject) => {
+      await owner.query(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.subscription_retry_receipts r SET input=r.input||'{"idempotencyKey":"another-request"}'
+        FROM public.subscription_retry_obligations o WHERE o.id=r.obligation_id AND r.kind='prepare' AND o.subscription_id='${subject.id}'; COMMIT`);
+      return subject.mine().at(-1)!;
+    }],
+  ] as const) {
+    const subject = await subscribed(store, provider, adapter);
+    const first = await decline(subject, provider, 0);
+    await lost(subject, provider, 25);
+    const row = await change(subject, first);
+    expect(await subject.event('payment_intent.succeeded', row, 25), name).toBe(200);
+    expect(await subject.facts(), name).toMatchObject({ state: 'prepared', cycle: 'payment_pending', failures: 1 });
+    await minutesPass(subject);
+    expect(await exceptions(subject), name).toContain('renewal_unconfirmed');
+  }
+}), 180_000);
+
+it('accepts the reply that comes after the signed event of the same payment', () => withStore(async (provider, store, adapter) => {
+  const subject = await subscribed(store, provider, adapter);
+  await decline(subject, provider, 0);
+  provider.state.reply = async row => {
+    expect(await subject.event('payment_intent.succeeded', row, 25)).toBe(200);
+    return row;
+  };
+  // The answer of every accepted payment here, because this provider reads back no time of the payment. It is no fault.
+  expect(await ofSubject(subject, await subject.run(25))).toEqual([expect.objectContaining({ status: 'awaiting_provider', reason: 'provider_evidence_unavailable' })]);
+  delete provider.state.reply;
+  expect(await subject.facts()).toMatchObject({ state: 'recovered', cycle: 'paid' });
+  expect(await ofSubject(subject, await subject.run(26))).toEqual([]);
+  expect(subject.mine()).toHaveLength(2);
+  await paid(subject, 25);
+  expect(await subject.facts()).toMatchObject({ failures: 1, notices: 1 });
+}), 120_000);
+
+it('books the first charge of a renewal once when its signed event comes before the reply', () => withStore(async (provider, store, adapter) => {
+  const subject = await subscribed(store, provider, adapter);
+  provider.state.renewal = 'succeeded';
+  provider.state.reply = async row => {
+    expect(await subject.event('payment_intent.succeeded', row, 0)).toBe(200);
+    return row;
+  };
+  await subject.run(0);
+  delete provider.state.reply;
+  const renewed = async () => (await owner.query(`SELECT op.state, c.status AS cycle, s.next_cycle_at>$2 AS moved, s.next_cycle_at FROM public.subscriptions s
+    JOIN public.subscription_renewal_operations op ON op.subscription_id=s.id
+    JOIN public.subscription_cycles c ON c.renewal_operation_id=op.id WHERE s.id=$1`, [subject.id, subject.renewalDate])).rows;
+  const booked = await renewed();
+  expect(booked).toEqual([expect.objectContaining({ state: 'succeeded', cycle: 'paid', moved: true })]);
+  expect(await subject.event('payment_intent.succeeded', subject.mine()[0]!, 0)).toBe(200);
+  await subject.run(1);
+  expect(await renewed()).toEqual(booked);
+  expect(subject.mine()).toHaveLength(1);
+}), 120_000);
+
+it('books one payment and names the other one when the late reply has another payment', () => withStore(async (provider, store, adapter) => {
+  const subject = await subscribed(store, provider, adapter);
+  await decline(subject, provider, 0);
+  provider.state.reply = async row => {
+    expect(await subject.event('payment_intent.succeeded', row, 25)).toBe(200);
+    return { ...row, id: 'pi_SecondPayment01' };
+  };
+  expect(await ofSubject(subject, await subject.run(25))).toEqual([expect.objectContaining({ status: 'error' })]);
+  delete provider.state.reply;
+  expect(await ofSubject(subject, await subject.run(26))).toEqual([]);
+  await paid(subject, 26);
+  const { rows } = await owner.query("SELECT payload FROM public.subscription_events WHERE subscription_id=$1 AND event_type='subscription.renewal_payment_review'", [subject.id]);
+  expect(rows).toEqual([{ payload: { renewalOperationId: (await subject.facts()).operation, provider: referenceCardProvider,
+    providerPaymentRef: 'pi_SecondPayment01', paymentAttemptId: null } }]);
 }), 120_000);
 
 it('charges a retry only within 72 hours of its date, also behind retries that are blocked', () => withStore(async (provider, store, adapter) => {
@@ -432,6 +545,17 @@ it('charges a retry only within 72 hours of its date, also behind retries that a
   await decline(overdue, provider, 0);
   expect(await ofSubject(overdue, await overdue.run(24 + 73))).toEqual([expect.objectContaining({ status: 'deferred', reason: 'retry_overdue' })]);
   expect(overdue.mine()).toHaveLength(1);
+  // An overdue payment that nobody can close needs another way to pay. A new link would not help.
+  const { rows: [{ saved }] } = await owner.query(`SELECT a.request_payload->'providerAccount' AS saved FROM public.payment_provider_attempts a
+    JOIN public.subscription_retry_obligations o ON o.settlement_intent_id=a.settlement_intent_id WHERE o.subscription_id=$1`, [overdue.id]);
+  await attempts(overdue, "request_payload=a.request_payload-'providerAccount'");
+  const asked: string[] = [];
+  provider.state.before = call => { asked.push(call); };
+  expect(await ofSubject(overdue, await overdue.run(24 + 73))).toEqual([expect.objectContaining({ reason: 'earlier_payment_account_unknown' })]);
+  await attempts(overdue, `request_payload=a.request_payload||'${JSON.stringify({ providerAccount: saved })}'`);
+  expect(await ofSubject(overdue, await overdue.run(24 + 73))).toEqual([expect.objectContaining({ reason: 'retry_overdue', nextStep: 'send_a_new_payment_link' })]);
+  expect(asked).toEqual([]);
+  delete provider.state.before;
   const longer = structuredClone(config);
   longer.renewal.retryMaxAgeHours = 74;
   await overdue.run(24 + 73, longer);
@@ -505,10 +629,14 @@ async function customer(subject: Subject, at: Date) {
       .map(async file => JSON.parse(await readFile(join(target, file), 'utf8')).record))).filter(record => record?.subscriptionId === subject.id && record.token);
   }
   expect(notices).toHaveLength(1);
+  return await opened(subject, notices[0]!);
+}
+/** The page behind one captured link, for its signed-in customer. */
+async function opened(subject: Subject, notice: { token: string; expiresAt: string }) {
   const { rows: [client] } = await owner.query(`UPDATE public.clients c SET principal_id=coalesce(c.principal_id, gen_random_uuid())
     FROM public.subscriptions s WHERE s.client_id=c.id AND s.id=$1 RETURNING c.id, c.principal_id`, [subject.id]);
   const recover = composeAuthenticatedRecovery(runtime, { channelKey: referenceCardProvider })['payment.recover']!;
-  return { expiresAt: new Date(notices[0]!.expiresAt), open: (action: 'read' | 'authorize') => recover({ token: notices[0]!.token, action, includeDetails: true,
+  return { expiresAt: new Date(notice.expiresAt), open: (action: 'read' | 'authorize') => recover({ token: notice.token, action, includeDetails: true,
     locale: config.market.defaultLocale }, { actor: { customerRef: client.id, principalRef: client.principal_id }, config } as never) };
 }
 
@@ -541,6 +669,61 @@ it('charges the renewal at once after the customer confirms the mailed link', ()
   await subject.run(26);
   expect(subject.mine()).toHaveLength(2);
   expect(await subject.facts()).toMatchObject({ state: 'recovered', cycle: 'paid', failures: 1 });
+}), 120_000);
+
+/** An operator sends a new payment link through the real action of the panel. */
+async function operatorLink(subject: Subject) {
+  const { rows: [scope] } = await owner.query(`SELECT c.client_id, c.id AS case_id FROM public.subscription_dunning_cases c WHERE c.subscription_id=$1`, [subject.id]);
+  const operator = randomUUID();
+  await owner.query('INSERT INTO public.platform_communication_operators(principal_id,active) VALUES($1,true)', [operator]);
+  const target = join(directory, `operator-${operator}`);
+  const send = composeOperatorRecovery(runtime, createPrivateCapture(target))['operator.recovery']!;
+  const answer = await send({ customerRef: scope.client_id, caseRef: scope.case_id, locale: config.market.defaultLocale },
+    { actor: { operatorRef: operator, requestOrigin: 'http://localhost:4173' }, commandKey: randomUUID(), config } as never);
+  if (!answer.ok) return { answer };
+  const [file] = (await readdir(target, { recursive: true })).filter(name => name.endsWith('.json'));
+  return { answer, page: await opened(subject, JSON.parse(await readFile(join(target, file!), 'utf8')).record) };
+}
+const signedIn = (subject: Subject) => owner.query(`UPDATE public.clients c SET lifecycle_stage='customer' FROM public.subscriptions s
+  WHERE s.client_id=c.id AND s.id=$1`, [subject.id]);
+
+for (const [name, reason] of [
+  ['the retry is overdue', 'retry_overdue'],
+  ['the confirmation ended before the charge', 'customer_confirmation_ended'],
+] as const) it(`charges the renewal once after a new payment link when ${name}`, () => withStore(async (provider, store, adapter) => {
+  const subject = await subscribed(store, provider, adapter);
+  await decline(subject, provider, 0);
+  await signedIn(subject);
+  if (reason === 'customer_confirmation_ended') {
+    const link = await customer(subject, subject.at(0));
+    expect(await link.open('authorize')).toMatchObject({ ok: true, value: { state: 'authorized_retry' } });
+    await owner.query("UPDATE public.commerce_checkout_recovery_tokens SET expires_at=now()+interval '1 second' WHERE id=(SELECT token_id FROM public.payment_method_recovery_authorities WHERE subscription_id=$1 AND used_at IS NOT NULL)", [subject.id]);
+    await new Promise(done => setTimeout(done, 1_100));
+  }
+  const at = reason === 'retry_overdue' ? subject.at(24 + 73) : new Date(Date.now() + 1000);
+  expect(await ofSubject(subject, await renewal(adapter, at))).toEqual([expect.objectContaining({ status: 'deferred', reason, nextStep: 'send_a_new_payment_link' })]);
+  const link = await operatorLink(subject);
+  expect(link.answer).toMatchObject({ ok: true });
+  expect(await link.page!.open('authorize')).toMatchObject({ ok: true, value: { state: 'authorized_retry', renewal: { phase: 'scheduled' } } });
+  await renewal(adapter, new Date(Date.now() + 1000));
+  expect(subject.mine()).toHaveLength(2);
+  await paid(subject, 25);
+}), 120_000);
+
+it('charges no second time when the expired card was collected after all and the customer confirms a later message', () => withStore(async (provider, store, adapter) => {
+  const subject = await subscribed(store, provider, adapter);
+  provider.state.decline = expired;
+  const collected = await decline(subject, provider, 0);
+  const { rows } = await owner.query('SELECT next_retry_at FROM public.subscription_retry_obligations WHERE subscription_id=$1', [subject.id]);
+  expect(rows).toEqual([{ next_retry_at: null }]);
+  Object.assign(collected, { status: 'succeeded', amount_received: collected.amount });
+  // The message was queued with the decline. It goes out only now.
+  const link = await customer(subject, subject.at(0));
+  // A card that was refused for good cannot be confirmed again.
+  expect(await link.open('authorize')).toMatchObject({ ok: false });
+  for (let run = 0; run < 2; run++) expect(await ofSubject(subject, await renewal(adapter, new Date(Date.now() + 1000)))).toEqual([]);
+  expect(subject.mine()).toEqual([expect.objectContaining({ status: 'succeeded' })]);
+  expect(await subject.facts()).toMatchObject({ state: 'waiting', attempt_sequence: 0 });
 }), 120_000);
 
 it('charges nothing without a retry date, and no confirmation charges beside a collected payment', () => withStore(async (provider, store, adapter) => {

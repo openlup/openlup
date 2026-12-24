@@ -182,6 +182,14 @@ needs its captured amount and a provider time. An event that was recorded with a
 without effect when it arrives again. A failure without a saved reference
 keeps its earlier answer and has no effect: the renewal waits.
 
+For a retry, the binding also takes the reference from such a success, but only while the
+retry is prepared and every earlier attempt has a saved reference that differs from it.
+
+The retry driver of the package does not ask the provider about earlier payments. Before
+your host lets it send a retry, ask the provider for the state of each earlier payment of
+that renewal, and send nothing while one of them can still collect money. The starter does
+this in `examples/neutral-store/host/provider-retry.ts` (`createProviderRetry`).
+
 This needs `ingestPaymentEvent` on the control that the rail's `controlFor(executor)`
 returns. `createPostgresProviderPaymentRail` supplies it. A rail that you write without
 it keeps the earlier behaviour: a late success without a saved reference keeps its

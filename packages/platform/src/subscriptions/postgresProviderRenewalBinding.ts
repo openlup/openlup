@@ -167,7 +167,15 @@ export function createPostgresProviderRenewalBinding(input: {
         fingerprint: request.requestFingerprint, providerIdempotencyKey: request.externalIdempotencyKey,
         money: { amountMinor: request.amountMinor, currency: request.currency }, mode: payments.mode, purpose: "renewal-unattended",
         orderRef: request.orderRef, clientId: request.clientId, customerRef: request.customerRef ?? undefined,
-        storedMethod: { reference: request.paymentMethodRef, mandate: { recurringModel: request.recurringModel } } });
+        storedMethod: { reference: request.paymentMethodRef, mandate: { recurringModel: request.recurringModel } } }).catch(async (error: unknown) => {
+        const second = error instanceof Error && "secondPaymentRef" in error ? error.secondPaymentRef : null;
+        // Two payments of one renewal: a person has to return one of them.
+        if (second) await db.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload,occurred_at)
+          VALUES($1::uuid,'subscription.renewal_payment_review',$2,$3::jsonb,$4::timestamptz) ON CONFLICT DO NOTHING`, [row.subscription_id,
+          `renewal-payment-review:${String(row.id)}:${String(second)}`, JSON.stringify({ renewalOperationId: row.id, provider: payments.provider,
+            providerPaymentRef: second, paymentAttemptId: null }), input.now()]);
+        throw error;
+      });
       const { execution, attempt } = result;
       const remote = execution.dispatch.kind === "dispatched" ? execution.dispatch.providerPaymentRef : null;
       // A nullable remote decline handle stays nullable. The native attempt UUID
@@ -423,12 +431,14 @@ export function createPostgresProviderRenewalBinding(input: {
         && a.requestPayload.providerIdempotencyKey === request.providerIdempotencyKey
         && a.requestPayload.providerRequestFingerprint === request.providerRequestFingerprint
         && a.orderId === request.orderRef && a.amountMinor === request.amountMinor && a.currency === request.currency;
-      // A fresh synchronous decline has already transitioned to waiting;
-      // it can still return the exact recorded outcome for this generation.
+      // A fresh synchronous decline has already transitioned to waiting, and a signed
+      // event can have recovered this generation before the reply. Both still return
+      // the exact recorded outcome for this generation.
       const current = matches && (await db.query(`SELECT id FROM public.subscription_retry_obligations
         WHERE id=$1::uuid AND settlement_intent_id=$2::uuid AND attempt_sequence=$3::integer
-          AND (state='prepared' OR ($4::boolean AND state='waiting'))`,
-      [prepared.obligationId, intent, prepared.attemptSequence, !prepared.replayed && a.paymentAttempt.status === "failed"])).rows.length === 1;
+          AND (state='prepared' OR ($4::boolean AND state='waiting') OR ($5::boolean AND state='recovered'))`,
+      [prepared.obligationId, intent, prepared.attemptSequence, !prepared.replayed && a.paymentAttempt.status === "failed",
+        !prepared.replayed && a.paymentAttempt.status === "succeeded"])).rows.length === 1;
       return observe(intent, current ? a.paymentAttempt.providerAttemptId : null, true,
         { attempt: a, pinned: { id: current ? a.paymentAttempt.id : null, prepared } });
     },

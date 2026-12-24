@@ -131,7 +131,8 @@ the store's volume before adopting the query.
 
 **Renewal payment not confirmed** means that a run asked for this payment more than
 five minutes ago, and the store has no final result. The payment may already have been taken.
-Often the run ended before the store saved the provider's reference. A payment that
+Often the run ended before the store saved the provider's reference. The payment can be the first
+charge of the renewal or a later retry. A payment that
 the provider still processes appears here too, after five minutes and until its event
 arrives. The store does not charge this renewal
 again by itself, and the case stays until the renewal has a final result.
@@ -153,6 +154,7 @@ notice by itself. Nobody was charged.
    event of that payment again, if the store never received it.
 4. In every other case, give the case reference and the provider's answer to the
    person who operates the store. Do not create a new order for the same delivery.
+   While the case of a retry is open, the customer cannot pause or cancel the subscription.
 
 A search at the provider is not part of the starter. The renewal binding accepts
 one. A reference that it finds does not finish the renewal by itself, so the case

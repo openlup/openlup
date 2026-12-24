@@ -12,7 +12,7 @@ interface Due {
 
 /** Why a due retry was not sent, and what a person does next. Nothing here ends the retry: the next run checks it again. */
 const nextSteps = {
-  retry_overdue: 'ask_customer_to_confirm_the_payment_link',
+  retry_overdue: 'send_a_new_payment_link',
   renewal_consent_withdrawn: 'ask_customer_to_allow_renewal_charges',
   payment_method_unavailable: 'review_saved_payment_method',
   customer_confirmation_ended: 'send_a_new_payment_link',
@@ -77,7 +77,7 @@ export function createProviderRetry(input: {
     return history?.historyComplete === true && history.observedSuccess === false ? (history.attempts ?? []).map(attempt => attempt.id) : [];
   }
   /** Cancel one earlier payment. Only the provider's own answer that it is cancelled with nothing collected clears it. */
-  async function close(due: Due, id: string): Promise<Reason | null> {
+  async function close(due: Due, id: string, ask = true): Promise<Reason | null> {
     const saved = await input.rail.readAttempt(due.intentId, id);
     const scope = adapter.accountScope, account = saved?.requestPayload.providerAccount as Partial<NonNullable<typeof scope>> | undefined;
     // Ask nothing and cancel nothing in an account that did not take the payment.
@@ -86,23 +86,25 @@ export function createProviderRetry(input: {
     const reference = saved?.paymentAttempt.providerAttemptId
       ?? (saved?.responsePayload.providerDeclined === true ? saved.responsePayload.providerAttemptId : null);
     if (saved?.paymentAttempt.provider !== provider || typeof reference !== 'string' || !reference) return 'earlier_payment_unresolved';
+    if (!ask) return null;
     const answer = await adapter.readbackPort.close!({ identity: { provider, intentRef: due.intentId, attemptRef: id, providerPaymentRef: reference },
       expectedMoney: { amountMinor: Number(due.amountMinor), currency: due.currency }, purpose: 'recovery' }).catch(() => null);
     return answer?.kind === 'failed' && answer.identity.providerPaymentRef === reference
       && answer.observedMoney.amountMinor === Number(due.amountMinor) && answer.observedMoney.currency === due.currency ? null : 'earlier_payment_unresolved';
   }
   async function clear(due: Due): Promise<Reason | null> {
-    if (due.overdue) return 'retry_overdue';
     if (!due.consent) return 'renewal_consent_withdrawn';
     const { methodRef } = due;
     if (!due.chargeable || !methodRef) return 'payment_method_unavailable';
     if (adapter.capabilities.close !== 'supported' || !adapter.readbackPort.close) return 'provider_close_unsupported';
     const attempts = await attemptsOf(due);
     if (attempts.length !== due.attemptSequence + 1) return 'earlier_payment_unresolved';
+    // The customer's confirmation renews an overdue retry. So first name what no confirmation can repair.
     for (const id of attempts) {
-      const reason = await close(due, id);
+      const reason = await close(due, id, !due.overdue);
       if (reason) return reason;
     }
+    if (due.overdue) return 'retry_overdue';
     cleared.set(due.intentId, { ...due, methodRef, attempts });
     return null;
   }

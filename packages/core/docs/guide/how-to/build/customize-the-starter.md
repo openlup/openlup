@@ -2214,7 +2214,7 @@ command, in the sandbox or with the connected payment provider. If you start the
 host without `--worker`, only the renewal command above does this. If the process
 ends before the store saved the payment reference, that renewal waits. It is not
 charged again. If the payment succeeded, the provider's signed event normally
-finishes it. If the provider refused the payment, its event has no effect: the store
+finishes it, also when the payment was a retry. If the provider refused the payment, its event has no effect: the store
 starts no retry and sends no notice by itself. If there is no final result five
 minutes after the start of that run, the operator panel shows the renewal under
 Exceptions. Nobody can close it from the panel yet.
@@ -2248,10 +2248,10 @@ sent. Each run checks it again:
 
 | Reason of a deferred retry | Next step |
 | --- | --- |
-| `earlier_payment_unresolved` | Check the earlier payment of this renewal at the provider. If it is open, cancel it there. If it collected money, wait for the provider's event or record the payment. |
+| `earlier_payment_unresolved` | Check the earlier payment of this renewal at the provider. If it is open, cancel it there. If it collected money, wait for the provider's event. Send no new payment request. |
 | `earlier_payment_account_unknown` | The earlier payment has no saved account, or it belongs to another account or mode. Nothing cancels it. Agree another way to pay with the customer. |
 | `provider_close_unsupported` | The payment adapter cannot cancel a payment. Agree another way to pay with the customer. |
-| `retry_overdue` | The retry is older than `renewal.retryMaxAgeHours`. Ask the customer to confirm the payment link. |
+| `retry_overdue` | The retry is older than `renewal.retryMaxAgeHours`, and the link in the customer's message has ended. Send a new payment link. |
 | `renewal_consent_withdrawn` | The terms no longer hold the permission that the renewal started with. Ask the customer to allow renewal charges. |
 | `payment_method_unavailable` | Check the saved payment method of this subscription. |
 | `customer_confirmation_ended` | The confirmation of the customer can no longer be used. Send a new payment link. |
