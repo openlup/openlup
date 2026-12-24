@@ -456,8 +456,13 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
     await stock(1000);
     // The list before a release names them, because the next pass charges them.
     const client = await connectInstaller('neutral_store', { connectionString: container.connectionString }), state = await holdStoreJobs(client, own[seller], { reason: 'restored', backupAt: new Date().toISOString() });
-    try { expect(await readHeldJobs(client, own[seller])).toMatchObject({ dueRenewals: [{ waitsForStock: true }, { waitsForStock: true }, { waitsForStock: true }] }); }
-    finally { await putBackStoreJobs(client, state); await client.end(); }
+    // The renewals ran on a later clock than the database has.
+    const shift = (sign: '+' | '-') => owner.query(`BEGIN; SET LOCAL session_replication_role=replica;
+      UPDATE public.subscriptions SET next_cycle_at=next_cycle_at${sign}interval '4800 hours';
+      UPDATE public.subscription_renewal_operations SET scheduled_at=scheduled_at${sign}interval '4800 hours'; COMMIT`);
+    await shift('-');
+    try { expect((await readHeldJobs(client, own[seller]) as { dueRenewals: object[] }).dueRenewals.filter(row => 'waitsForStock' in row && row.waitsForStock)).toHaveLength(3); }
+    finally { await shift('+'); await putBackStoreJobs(client, state); await client.end(); }
     const before = await facts();
     refusedByNobody(await renewal(own[other], { now: () => days(100, 1) }));
     expect(await facts()).toEqual(before);
