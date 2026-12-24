@@ -1246,9 +1246,13 @@
       {
         "file": "db/platform/migrations/20261219231828_us_tax_order_refunds.sql",
         "sha256": "7654a7f12e0c95354d0ab3142ee1c9cb78c1b51ef0b270cb3d542cf21c650b3c"
+      },
+      {
+        "file": "db/platform/migrations/20261219231831_operator_recovery_link_lead.sql",
+        "sha256": "84894e37abe9a7ffa1df9aa8c90713e7f99b10c7fdc2542153a4b0be7901432b"
       }
     ],
-    "objectInventorySha256": "9fb4bad644607f1726e8f0e0bf745db9f66ce9c5e78daf69eeefb49f8a2a14bb",
+    "objectInventorySha256": "82138e81c08874a5290aeac438f0398dc1f627df0a76a0ce4b5a520432ec42cc",
     "qualified": {
       "baseline": {
         "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2518,14 +2522,18 @@
         {
           "file": "db/platform/migrations/20261219231828_us_tax_order_refunds.sql",
           "sha256": "7654a7f12e0c95354d0ab3142ee1c9cb78c1b51ef0b270cb3d542cf21c650b3c"
+        },
+        {
+          "file": "db/platform/migrations/20261219231831_operator_recovery_link_lead.sql",
+          "sha256": "84894e37abe9a7ffa1df9aa8c90713e7f99b10c7fdc2542153a4b0be7901432b"
         }
       ],
       "objectInventorySha256": {
         "bootstrapMigrator": {
-          "withRestore": "717f6ddc3456588149003e1fdd121e6dcd723b06e7e9852de2e26a39b2f1964f"
+          "withRestore": "235bde18fe8f10f89998c1608c046594d6278d19efdd157781cfe1376bf56d70"
         },
         "separateMigrator": {
-          "withRestore": "bacfe463287a9466cadead9b53d6b62fadb31e5cf666c13cfa693de8c6f8f77d"
+          "withRestore": "4035db7a68eb43e9e3f67877b44fdca04af7d8d21220b08e4227fe55e7102a17"
         }
       }
     },
@@ -3790,11 +3798,15 @@
         {
           "file": "db/platform/migrations/20261219231828_us_tax_order_refunds.sql",
           "sha256": "7654a7f12e0c95354d0ab3142ee1c9cb78c1b51ef0b270cb3d542cf21c650b3c"
+        },
+        {
+          "file": "db/platform/migrations/20261219231831_operator_recovery_link_lead.sql",
+          "sha256": "84894e37abe9a7ffa1df9aa8c90713e7f99b10c7fdc2542153a4b0be7901432b"
         }
       ],
       "objectInventorySha256": {
-        "installerManaged": "97c92c070e75eb32f47c03a69636439918c7c626e9a0cc802cb792b55632eaf1",
-        "operatorProvisioned": "18c5c857d660b4abfa2ffa72d172c25470d8944b4efaca8188c56b750b6bd838"
+        "installerManaged": "d218af4f948324cfaaa52d4f4b61f65173164e32afc2c1fa11923f0448247a22",
+        "operatorProvisioned": "4bebd7c09300dab591815cf81d5ddedf38b70aa282a074af2414f6d1eeb27f6f"
       }
     }
   },
@@ -5353,6 +5365,11 @@
       "file": "20261219231828_us_tax_order_refunds.sql",
       "source": "db/platform/migrations/20261219231828_us_tax_order_refunds.sql",
       "sha256": "7654a7f12e0c95354d0ab3142ee1c9cb78c1b51ef0b270cb3d542cf21c650b3c"
+    },
+    {
+      "file": "20261219231831_operator_recovery_link_lead.sql",
+      "source": "db/platform/migrations/20261219231831_operator_recovery_link_lead.sql",
+      "sha256": "84894e37abe9a7ffa1df9aa8c90713e7f99b10c7fdc2542153a4b0be7901432b"
     },
     {
       "file": "q2_00000000000000_platform_baseline.sql",

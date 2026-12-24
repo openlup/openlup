@@ -2370,6 +2370,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/provider-retry.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/provider-transport.ts",
       "class": "public-output"
     },
@@ -33727,6 +33731,14 @@
     },
     {
       "path": "tests/postgres/neutralStorePaymentRecipes.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreProviderRetry.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStorePublishedOffers.test.ts",
       "class": "public-output"
     },
     {

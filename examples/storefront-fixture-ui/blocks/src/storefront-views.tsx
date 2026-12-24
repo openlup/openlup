@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react';
 import { requestLiveQuote } from '@starter/shared/transport';
-import type { ProductOfferFacts } from '@openlup/platform/marketing';
 import { formatAmount, storefrontAnchor, toDisplayAmount } from '@openlup/platform/storefront';
-import { addBundle, addProduct, saleBundleCards, bundleSlots, purchaseLabel, createBrowserCart, lineProductLabel, selectCatalogueProduct } from '@starter/shared/cart-draft';
+import { addBundle, addProduct, saleBundleCards, bundleSlots, purchaseHref, purchaseLabel, createBrowserCart, lineProductLabel, selectCatalogueProduct } from '@starter/shared/cart-draft';
 import type { StoreConfig } from '@starter/shared/config';
-import { validateCheckoutCart } from '@starter/shared/offer';
+import { validateCheckoutCart, type PageOffer } from '@starter/shared/offer';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
 import type { Locale } from '@starter/shared/locales';
 import { isPolish, productPath, routes } from '@starter/shared/routes';
@@ -18,10 +17,7 @@ const uiCopy = {
 
 function defaultSelectionHref(config: StoreConfig, locale: Locale, products: readonly StarterCatalogueItem[]): string {
   const first = products[0];
-  if (!first) return routes.cart[locale];
-  const mode = first.permittedPurchaseModes[0] ?? 'one_time';
-  const cadence = mode === 'subscription' ? `&cadence=${config.offer.defaultCadenceDays}` : '';
-  return `${routes.cart[locale]}?mode=${mode}${cadence}&line=${encodeURIComponent(`${first.sku}:${first.minQuantity ?? 1}`)}`;
+  return first ? purchaseHref(config, first, locale) : routes.cart[locale];
 }
 
 const itemHref = (p: StarterCatalogueItem, locale: Locale) =>
@@ -50,12 +46,16 @@ export function NotFoundView({ locale, alert }: { locale: Locale; alert?: boolea
   );
 }
 
-function UnitPrice({ config, product, locale }: { config: StoreConfig; product: StarterCatalogueItem; locale: Locale }) {
+const offerPrice = (offer: PageOffer, locale: Locale) =>
+  new Intl.NumberFormat(locale, { style: 'currency', currency: offer.priceCurrency }).format(Number(offer.price));
+
+/** With `offer`, the price that the server's quote accepted for this page. */
+function UnitPrice({ config, product, locale, offer }: { config: StoreConfig; product: StarterCatalogueItem; locale: Locale; offer?: PageOffer | undefined }) {
   const [amount, setAmount] = useState<number | null>(product.unitPrice.amountMinor);
   useEffect(() => {
     // Published variants already carry the price from the catalogue reader.
     // Seeded products carry a configured reference price that can be superseded.
-    if (product.minQuantity !== undefined) return;
+    if (offer || product.minQuantity !== undefined) return;
     let active = true;
     const mode = !product.permittedPurchaseModes.includes('one_time') ? 'subscription' : 'one_time';
     void requestLiveQuote({ schemaVersion: 1, configuration: config.id, mode,
@@ -64,9 +64,9 @@ function UnitPrice({ config, product, locale }: { config: StoreConfig; product: 
       if (active) setAmount(result.ok ? result.quote.lines[0]!.unitMinor : null);
     });
     return () => { active = false; };
-  }, [config, product, locale]);
+  }, [config, product, locale, offer]);
   return <p className="price" aria-live="polite" {...{ [attribute.value]: 'unit_price' }}>
-    {amount === null ? (isPolish(locale) ? 'Cena niedostępna' : 'Price unavailable')
+    {offer ? offerPrice(offer, locale) : amount === null ? (isPolish(locale) ? 'Cena niedostępna' : 'Price unavailable')
       : formatAmount(toDisplayAmount(amount, product.unitPrice.currency), { locale })}
   </p>;
 }
@@ -177,7 +177,7 @@ export function Prop65Warnings({ products, locale }: { products: readonly Starte
 
 export function ProductView({ config, locale, products, slug, selections, catalogueError, offers }: {
   config: StoreConfig; locale: Locale; products: readonly StarterCatalogueItem[]; slug: string; selections: readonly string[];
-  catalogueError: string | null; offers?: readonly ProductOfferFacts[] | undefined;
+  catalogueError: string | null; offers?: readonly PageOffer[] | undefined;
 }) {
   const t = uiCopy[locale];
   const product = selections.length <= 1 ? selectCatalogueProduct(products, slug, selections[0] ?? null) : undefined;
@@ -187,9 +187,12 @@ export function ProductView({ config, locale, products, slug, selections, catalo
   const minimum = product.minQuantity ?? 1;
   const siblings = products.filter(item => item.slug === slug && item.sku !== product.sku);
   const subOffer = offers?.find(o => o.mode === 'subscription');
+  const oneTimeOffer = offers?.find(o => o.mode === 'one_time');
+  const from = (units: number) => isPolish(locale) ? `od ${units} szt.` : `from ${units} units`;
+  const soldOut = Boolean(offers?.length) && offers!.every(o => o.availability === 'OutOfStock');
   const recurring = product.recurring?.unitPrice;
   const subscriptionPrice = subOffer
-    ? new Intl.NumberFormat(locale, { style: 'currency', currency: subOffer.priceCurrency }).format(Number(subOffer.recurringPrice ?? subOffer.price))
+    ? offerPrice(subOffer, locale)
     : recurring && formatAmount(toDisplayAmount(recurring.amountMinor, recurring.currency), { locale });
   const add = () => {
     const count = Number(qtyText);
@@ -218,21 +221,23 @@ export function ProductView({ config, locale, products, slug, selections, catalo
         {product.details[locale] ? <p>{product.details[locale]}</p> : null}
         {product.contents ? <p className="small">{t.packContents}: {product.contents}</p> : null}
         <Prop65Warnings products={[product]} locale={locale} />
-        <UnitPrice config={config} product={product} locale={locale} />
+        <UnitPrice config={config} product={product} locale={locale} offer={product.permittedPurchaseModes.includes('one_time') ? oneTimeOffer : subOffer} />
+        {oneTimeOffer?.units ? <p className="small">{isPolish(locale) ? 'Zakup jednorazowy' : 'One-time purchase'} {from(oneTimeOffer.units)}</p> : null}
         {product.permittedPurchaseModes.includes('subscription') && subscriptionPrice && (
           <p className="small">
             {t.subscribeOption}: <span {...{ [attribute.value]: 'recurring_total' }}>
               {subscriptionPrice}
             </span> {isPolish(locale) ? 'za sztukę' : 'per unit'} / {subOffer?.billingDurationDays ?? config.offer.defaultCadenceDays} {t.days}
-            {config.quote.acquisition.enabled && config.quote.acquisition.initialDiscountBps > 0
+            {subOffer?.units ? `, ${from(subOffer.units)}` : ''}
+            {subOffer?.firstOrderPercent
               ? (isPolish(locale)
-                ? ` (pierwsze zamówienie z rabatem ${Math.round(config.quote.acquisition.initialDiscountBps / 100)}% w koszyku)`
-                : ` (${Math.round(config.quote.acquisition.initialDiscountBps / 100)}% first-order discount in cart)`)
+                ? ` (pierwsze zamówienie z rabatem ${subOffer.firstOrderPercent}% w koszyku)`
+                : ` (${subOffer.firstOrderPercent}% first-order discount in cart)`)
               : ''}
           </p>
         )}
         <div className="field"><label htmlFor="product-quantity">{t.quantity}</label><input id="product-quantity" type="number" min={minimum} max={config.offer.maxUnits} value={qtyText} onChange={e => setQtyText(e.target.value)} /></div>
-        <div className="actions"><button type="button" onClick={add}>{t.addToCart}</button><a className="button-link secondary" href={routes.cart[locale]} {...{ [attribute.action]: action.proceed_to_checkout }}>{t.cart}</a></div>
+        <div className="actions"><button type="button" onClick={add} disabled={soldOut}>{soldOut ? (isPolish(locale) ? 'Brak w magazynie' : 'Out of stock') : t.addToCart}</button><a className="button-link secondary" href={routes.cart[locale]} {...{ [attribute.action]: action.proceed_to_checkout }}>{t.cart}</a></div>
         <div aria-live="polite">{feedback === 'added' ? <p className="notice">{t.added} <a href={routes.cart[locale]}>{t.cart}</a></p> : feedback === 'qty_invalid' ? <p className="refusal">{t.qtyInvalid}</p> : feedback === 'max_units' ? <p className="refusal">{t.maxUnits}</p> : feedback === 'unavailable' ? <p className="refusal">{t.unavailable}</p> : null}</div>
       </div>
     </article></main>

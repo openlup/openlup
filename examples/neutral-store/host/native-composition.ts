@@ -29,7 +29,7 @@ import {
   type PostgresProviderRenewalBinding,
 } from '@openlup/platform/subscriptions';
 import type { ActionResult } from '../shared/api.ts';
-import { admitCareCommand, assertSubscriptionCare, nativePauseChoices, type SubscriptionCareConfig } from '../shared/renewal-config.ts';
+import { admitCareCommand, assertSubscriptionCare, nativePauseChoices, retryMaxAgeHours, type SubscriptionCareConfig } from '../shared/renewal-config.ts';
 import { isRecord } from '../shared/offer.ts';
 import { matchesShipmentSuggestion } from './support.ts';
 import { careTransaction, checkCareRevision, CareRefusal, readAccountRenewal } from './account-renewal.ts';
@@ -88,6 +88,8 @@ import { accountPolicyForMarket, portalResponder, composePortalCapabilities, com
 import { composeExistingCapabilities } from './e-composition.ts';
 import { composeSubscriptionEditors, readEditorSubscriptions } from './subscription-editors.ts';
 import { composeCatalogueStorefront } from './catalogue-storefront.ts';
+import { installedAcquisitionPredecessors } from './acquisition-predecessors.ts';
+import { createNativeQuoteService, quoteProduct } from './quote-composition.ts';
 import { refuseUnusedProviderSeams } from './store-operations.ts';
 import { resolveBundleCards } from './bundle-cards.ts';
 import { catalogueWatchdogPrincipalId, startCatalogueReadinessJobs } from './catalogue-readiness-jobs.ts';
@@ -897,7 +899,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     }));
     // Release the actor transaction before the projection borrows this pool.
     const renewal = actor && await readAccountRenewal(pool, { principalId: actor.actorId, clientId: actor.clientId,
-      sandboxRetriesOnly: sandboxWrites && config.renewal.enabled });
+      sandboxRetriesOnly: sandboxWrites && config.renewal.enabled, retryMaxAgeHours: retryMaxAgeHours(config.renewal) });
     const ids = renewal ? renewal.subscriptions.map(row => String(row.subscriptionId)) : [];
     const cards = actor && await readCardBindings(pool, { principalId: actor.actorId, clientId: actor.clientId }, ids, cardSetup?.provider);
     const offers = actor && await offerAcceptor(pool, context.config.renewal.subscriptionCare).readPresentations({
@@ -1312,6 +1314,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     scopedMixedQuotes: !!exclusiveTax && !!taxPosting && activePaymentRail?.mode === 'test' && channelKey === referenceCardProvider,
     resolveCatalogue: storefront.resolveCatalogue,
     resolveSaleCatalogue: storefront.resolveSaleCatalogue,
+    resolvePublishedOffers: (config, shown) => storefront.resolvePublishedOffers(config, shown, (db, ...offer) =>
+      quoteProduct(createNativeQuoteService(db, installedAcquisitionPredecessors(), quoteAcceptanceKeyring, exclusiveTax), ...offer)),
     resolveBundleCards: (config, products) => resolveBundleCards(pool, config, undefined, undefined, undefined, products),
     async readAvailability(config, sku) {
       const stock = await createPostgresStockAvailability(pool, { sourceKey: `starter-demo:${config.id}`,

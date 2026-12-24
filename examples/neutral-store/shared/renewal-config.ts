@@ -21,6 +21,8 @@ export interface RenewalConfig {
   subscriptionCare: SubscriptionCareConfig;
   enabled: boolean;
   retryBackoffHours: number[];
+  /** Hours after its planned date in which a retry may still be charged by a payment provider. The default is 72. */
+  retryMaxAgeHours?: number;
   population: string;
   cadenceSeconds: number;
   batchLimit: number;
@@ -30,12 +32,15 @@ export interface RenewalConfig {
   notices: { locale: Locale; countryLocales?: Record<string, Locale>; copy: LocaleCopy<RenewalNoticeText> };
 }
 
+export const retryMaxAgeHours = (config: Pick<RenewalConfig, 'retryMaxAgeHours'>) => config.retryMaxAgeHours ?? 72;
+
 export function assertRenewalConfig(config: RenewalConfig, locales: readonly Locale[] = configuredLocales): void {
   if (!config || !Array.isArray(config.retryBackoffHours) || config.retryBackoffHours.some(value => !Number.isInteger(value) || value < 1 || value > 2147483647) || typeof config.enabled !== 'boolean' || typeof config.population !== 'string'
     || !/^[a-zA-Z0-9:-]{1,100}$/.test(config.population)
     || [config.cadenceSeconds, config.leaseSeconds, config.recovery?.activeGraceSeconds,
       config.recovery?.exhaustedTtlSeconds].some(value => !Number.isSafeInteger(value) || value < 1 || value > 2147483647)
     || config.leaseSeconds < 60 || config.leaseSeconds > 3600
+    || !Number.isInteger(retryMaxAgeHours(config)) || retryMaxAgeHours(config) < 1 || retryMaxAgeHours(config) > 8760
     || !Number.isSafeInteger(config.batchLimit) || config.batchLimit < 1 || config.batchLimit > 100
     || !['succeeded', 'declined', 'ambiguous'].includes(config.sandbox?.initial)
     || !['succeeded', 'declined', 'ambiguous'].includes(config.sandbox?.retry)

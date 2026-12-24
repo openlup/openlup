@@ -86,7 +86,8 @@ export function declineFromError(error: unknown): ExecutionDecline | null {
  * second rung, rewriting the failure reason, and sending the customer a second
  * dunning email minutes after the first. Until that branch is idempotent
  * (planned PR-0c), a refusal this rail already reported must stay uncorrelated,
- * and the callback must stay inert.
+ * and the callback must stay inert. A retry reads the stored id to close the
+ * refused intent before it charges again.
  */
 export function declinedExecutionFacts(declined: ExecutionDecline): DeclinedExecutionFacts {
   const { decline, providerAttemptId, providerStatus } = declined;
@@ -104,9 +105,8 @@ export function declinedExecutionFacts(declined: ExecutionDecline): DeclinedExec
     webhookExpected: false,
     recoveryRequired: false,
     responsePayload: {
-      // Forensics only. This payload is stored on the attempt but nothing joins
-      // on it, so an operator can still trace the refused intent by hand without
-      // the ingest matcher ever finding it.
+      // Stored on the attempt, and no ingest matcher joins on it. A retry closes
+      // the refused intent by this id, and an operator can trace it by hand.
       providerStatus,
       providerAttemptId,
       providerDeclined: true,

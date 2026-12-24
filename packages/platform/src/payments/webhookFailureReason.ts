@@ -175,9 +175,10 @@ const REASONS = new Set([
   "subscription_offer_policy_pair_invalid", "subscription_starter_pack_immutable", "subscription_template_snapshot_no_lines",
   "subscription_template_snapshot_subscription_not_found",
   // The native rail, renewals and the starter's own steps after a payment.
-  "payment_provider_attempt_readback_invalid", "payment_provider_mode_mismatch", "payment_reconciliation_evidence_readback_invalid",
+  "payment_provider_attempt_readback_invalid", "payment_provider_mode_mismatch", "payment_provider_second_payment", "payment_reconciliation_evidence_readback_invalid",
   "provider_attempt_in_flight", "refund_reconciliation_required", "starter_acquisition_admission_binding_required",
-  "starter_acquisition_eligibility_binding_required", "starter_payment_intent_missing", "starter_quote_refresh_required", "starter_subscription_channel_required",
+  "starter_acquisition_eligibility_binding_required", "starter_pause_preset_not_admitted", "starter_payment_intent_missing", "starter_quote_refresh_required",
+  "starter_subscription_action_not_admitted", "starter_subscription_channel_required",
   "starter_subscription_settlement_mismatch", "subscription_disclosure_mismatch", "subscription_provider_channel_required",
   "subscription_renewal_external_attempt_ref_required", "subscription_renewal_prepare_response_invalid",
   "subscription_renewal_provider_intent_mismatch", "subscription_renewal_provider_request_mismatch",

@@ -11,9 +11,11 @@ import type { NativeLifecycleNotice, NativeLifecycleMessagesOptions, NativeWinba
 import type { TransactionalDeliveryCommand, TransactionalDeliveryReceiptStore } from '@openlup/platform/communications/contracts';
 import { createPrivateCapture, type PrivateCapture, type CaptureValue } from './private-capture.ts';
 import { createNoticeArtifacts, isNoticeKind, type NoticeArtifactV1 } from './notice-artifact.ts';
-import { assertRenewalConfig, declinedRenewalAdvice, pauseOffered } from '../shared/renewal-config.ts';
+import { assertRenewalConfig, declinedRenewalAdvice, pauseOffered, retryMaxAgeHours } from '../shared/renewal-config.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { copy as portalCopy } from '../owned/copy.ts';
+import { refusedCardAdvice } from '../shared/recovery-config.ts';
+import { refusedCard } from './renewal-review.ts';
 import type { StoreEmailDelivery, StoreEmailMessage } from './email-delivery.ts';
 import { routes } from '../shared/routes.ts';
 
@@ -141,13 +143,16 @@ export function createLifecycleNoticeHost(input: {
       obligation.renewal_operation_id AS operation_id,obligation.order_id,
       n.recovery_url_path,n.payload,obligation.state AS obligation_state,
       public.subscription_retry_decision(obligation.id,now())->>'route' AS route,
+      public.subscription_retry_decision(obligation.id,now())->>'failureClass' AS failure_class,
+      ${refusedCard('s.id', 'intent.id', 'public.subscription_retry_decision(obligation.id,now())')} AS card_refused,
       operation.cycle_snapshot#>>'{pricingSnapshot,pricingMode}' AS pricing_mode,
       EXISTS (SELECT FROM public.subscription_dunning_notifications link
         WHERE link.case_id=n.case_id AND link.recipient_kind='customer' AND link.recipient_ref=n.recipient_ref
           AND link.notification_kind='payment_recovery' AND link.created_at>=n.created_at) AS superseded,
       to_char((CASE WHEN n.notification_kind='payment_expired'
         THEN n.created_at+make_interval(secs=>$4::integer)
-        ELSE COALESCE((n.payload->>'nextRetryAt')::timestamptz,n.created_at)+make_interval(secs=>$5::integer) END)
+        ELSE COALESCE((n.payload->>'nextRetryAt')::timestamptz,n.created_at)+make_interval(secs=>
+          CASE WHEN operation.cycle_snapshot->>'settlementChannelKey'='sandbox' THEN $5::integer ELSE greatest($5::integer,$6::integer) END) END)
         AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expires_at
       FROM public.subscription_dunning_notifications n
       JOIN public.subscription_dunning_cases c ON c.id=n.case_id
@@ -163,7 +168,9 @@ export function createLifecycleNoticeHost(input: {
       WHERE n.id=$1::uuid AND s.id=$2::uuid AND s.client_id=$3::uuid
         AND n.status='sending' AND n.lease_expires_at>clock_timestamp()
       FOR UPDATE OF o`, [notice.id, notice.subscriptionId, notice.clientId,
-    config.renewal.recovery.exhaustedTtlSeconds, config.renewal.recovery.activeGraceSeconds])).rows[0];
+    config.renewal.recovery.exhaustedTtlSeconds, config.renewal.recovery.activeGraceSeconds,
+    // The link of a provider retry lives as long as that retry can be charged.
+    retryMaxAgeHours(config.renewal) * 3600])).rows[0];
     if (!row || row.subscription_status !== 'active' || !['open', 'expired'].includes(String(row.case_status))
       || row.obligation_state === 'recovered' || row.notification_kind !== notice.kind) return fail();
     // Issuing a token revokes every prior link for the order. Under the case
@@ -378,10 +385,14 @@ export function createLifecycleNoticeHost(input: {
           ? describeUpcoming(payload, locale, config)
           : reconcile ? [] : [`${copy.amount}: ${amount}`])];
         if (['payment_failed', 'payment_expired', 'payment_recovery'].includes(notice.kind)) {
-          const cause = customerCauseForFailureClass(typeof payload.failureClass === 'string' ? payload.failureClass : null);
           const descriptions = { needs_confirmation: copy.needsConfirmation, method_cannot_recur: copy.cannotRecur,
             method_dead: copy.methodDead, method_data_invalid: copy.methodDataInvalid, method_missing: copy.methodMissing, unknown: copy.unknown };
-          lines.push(`${copy.cause}: ${descriptions[cause]}`);
+          const cause = (failureClass: unknown) => `${copy.cause}: ${descriptions[customerCauseForFailureClass(typeof failureClass === 'string' ? failureClass : null)]}`;
+          // A signed event leaves the class out of the case. The retry decision reads it from the event.
+          // A message that is already stored keeps its text, also when the customer replaced the card in between.
+          const known = cause(current?.failure_class ?? payload.failureClass), advice = refusedCardAdvice(locale);
+          lines.push(record && !record.body.includes(known) ? cause(payload.failureClass) : known);
+          if (record ? record.body.includes(advice) : current?.card_refused === true) lines.push(advice);
         }
         if (notice.kind.startsWith('payment_') && owner.status === 'active') lines.push(copy.active);
         else if (!reconcile || (typeof payload.status === 'string' && !['subscription.address_changed', 'subscription.package_changed'].includes(kind))) {

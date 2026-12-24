@@ -19,12 +19,13 @@ import {
   type NativeRetryDiagnosticReason,
   type NativeRetryDriverOptions,
 } from '@openlup/platform/subscriptions';
-import type { RenewalDynamicTaxPort, RenewalPaymentRail, RenewalSettlementPort } from '@openlup/platform/subscriptions/contracts';
+import type { RenewalDynamicTaxPort, RenewalExecutionRequest, RenewalFrozenSnapshot, RenewalPaymentRail, RenewalSettlementPort } from '@openlup/platform/subscriptions/contracts';
 import type { RenewalFailureHandoffPort } from '@openlup/platform/subscriptions/contracts';
 import { createPostgresRenewalReservationPort } from '@openlup/platform/inventory';
 import type { StoreConfig } from '../shared/config.ts';
-import { assertRenewalConfig, assertSubscriptionCare } from '../shared/renewal-config.ts';
+import { assertRenewalConfig, assertSubscriptionCare, retryMaxAgeHours } from '../shared/renewal-config.ts';
 import { ensureStarterRenewalEvidence } from './acquisition-predecessors.ts';
+import { createProviderRetry } from './provider-retry.ts';
 import { createRenewalJob, renewalLedgerReady, summarizeRenewalRun } from './renewal-job.ts';
 import { retryHours } from './renewal-review.ts';
 import { composeRenewalSandbox } from './renewal-sandbox.ts';
@@ -50,7 +51,7 @@ export interface ScheduledRenewalProviderRail {
       failureHandoff: RenewalFailureHandoffPort;
       settlement: RenewalSettlementPort;
     };
-    readonly retry: Pick<NativeRetryDriverOptions, 'readFrozenMandate' | 'retryInput' | 'payments' | 'recoveredTemplate' | 'retryCadence'>;
+    readonly retry: Pick<NativeRetryDriverOptions, 'readFrozenMandate' | 'retryInput' | 'payments' | 'recoveredTemplate' | 'retryCadence' | 'freshOperationIds'>;
   };
 }
 
@@ -86,7 +87,7 @@ const recordFix: Record<Extract<RecordAnswer, { kind: 'refused' }>['reason'] | E
   operation_unknown: 'Copy the renewal ID from the case reference in the operator panel.',
   already_settled: 'This renewal is paid with another payment. If the provider took this payment too, refund it there.',
   payment_not_prepared: 'No payment of this renewal waits for a result. ' + compareAtProvider,
-  payment_ambiguous: 'Money may have been taken twice. This renewal has more than one payment attempt. Look at the provider for every payment of this order, collect nothing else and refund a second payment there.',
+  payment_ambiguous: 'Look at the provider for every payment of this order, not only the last one, and collect nothing else. This renewal has more than one payment attempt, and this command cannot record any of them. If one payment took the money, have the provider send its event again. Refund only if two payments took money.',
   provider_mismatch: 'Select the configuration whose payment provider took this payment.',
   another_reference_saved: 'The store has another payment reference for this renewal. If the provider took two payments, refund one there.',
   reference_in_use: 'This payment belongs to another order. ' + compareAtProvider,
@@ -254,6 +255,28 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
         providerMethods.set(id, method);
       }
     }
+    /** What the first charge and every retry of a renewal have in common. */
+    function providerCharge(snapshot: RenewalFrozenSnapshot,
+      order: { settlementIntentId: string; orderId: string; identityKey: string; requestFingerprint: string },
+      saved: { methodRef: string; customerRef: string | null }): Omit<RenewalExecutionRequest, 'executionIdempotencyKey' | 'externalIdempotencyKey'> {
+      if (snapshot.cycle.status !== 'correlated') throw new Error('subscription_renewal_cycle_correlation_required');
+      return {
+        cycleIdempotencyKey: order.identityKey,
+        requestFingerprint: order.requestFingerprint,
+        paymentIntentId: order.settlementIntentId,
+        orderRef: order.orderId,
+        orderId: order.orderId,
+        amountMinor: snapshot.pricingSnapshot.totalAmountMinor,
+        currency: snapshot.pricingSnapshot.currency,
+        mode: 'subscription',
+        flow: 'off_session',
+        clientId: snapshot.clientId,
+        customerRef: saved.customerRef ?? snapshot.payerAccountRef,
+        paymentMethodRef: saved.methodRef,
+        recurringModel: 'unscheduled',
+        payer: null,
+      };
+    }
     const { configuredPaymentAdapter } = resolveOwnedPaymentComposition(await loadOwnedPaymentRailModule(), {
       ...(options.paymentAdapter
         ? { paymentAdapter: options.paymentAdapter }
@@ -265,6 +288,7 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
       ?? options.composeProviderRail?.({ executor: pool, withTransaction, codec, now });
     let offlineMixedCard = false;
     let stripeAdapter: PaymentAdapter | undefined;
+    let providerRetry: ReturnType<typeof createProviderRetry> | undefined;
     if (!providerRail && configuredPaymentAdapter) {
       const mode = options.paymentRailMode ?? slot?.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test';
       const composed = composePortablePaymentRail({
@@ -287,10 +311,8 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
         ensureCustomer: async () => { throw new Error('starter_renewal_customer_setup_unsupported'); },
         resolveMethodOwner: async () => null,
         resolveSavedMethodOwner: async () => null,
-        retry: {
-          readFrozenMandate: sandbox.retry.readFrozenMandate,
-          retryInput: sandbox.retry.retryInput,
-        },
+        // Replaced below by the retries that can read this provider's payments.
+        retry: sandbox.retry,
         failureTemplate: config.purchase.sandbox.dunningTemplateSlug,
         recoveredTemplate: config.purchase.sandbox.recoveryTemplateSlug,
         recoveryPath: config.purchase.sandbox.recoveryUrlPath,
@@ -301,6 +323,9 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
         && composed.paymentRail.adapter === options.paymentAdapter && composed.paymentRail.provider === 'card_gateway'
         && configuredPaymentAdapter.capabilities.unattended === 'supported' && configuredPaymentAdapter.capabilities.readback === 'supported';
       if (mode === 'test' && composed.paymentRail.provider === referenceCardProvider) stripeAdapter = composed.paymentRail.adapter;
+      providerRetry = createProviderRetry({ executor: pool, rail: composed.paymentRail, payments: composed.subscriptionPorts.retry.payments,
+        failures: composed.subscriptionPorts.providerLifecycle.failureHandoff, simulator: sandbox.retry, charge: providerCharge, skipSubscription: other, maxAgeHours: retryMaxAgeHours(config.renewal), limit: config.renewal.batchLimit,
+        leaseSeconds: config.renewal.leaseSeconds, now });
       providerRail = {
         recordProviderPayment: composed.recordProviderPayment,
         subscriptionPorts: {
@@ -308,6 +333,7 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
           providerLifecycle: composed.subscriptionPorts.providerLifecycle,
           retry: {
             ...composed.subscriptionPorts.retry,
+            ...providerRetry.retry,
             retryCadence: { backoffHours: config.renewal.retryBackoffHours },
           },
         },
@@ -333,27 +359,11 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
         if (snapshot.settlementChannelKey === 'sandbox') {
           return sandbox.policy.executionInput(due, operation, prepared);
         }
-        if (snapshot.cycle.status !== 'correlated') throw new Error('subscription_renewal_cycle_correlation_required');
         const saved = providerMethods.get(snapshot.subscriptionId);
         if (!saved) throw new Error('starter_renewal_method_unavailable');
-        return {
-          cycleIdempotencyKey: operation.identityKey,
+        return { ...providerCharge(snapshot, { ...prepared, identityKey: operation.identityKey, requestFingerprint: operation.operationFingerprint }, saved),
           executionIdempotencyKey: `${operation.identityKey}:initial`,
-          externalIdempotencyKey: `${operation.identityKey}:${snapshot.settlementChannelKey}`,
-          requestFingerprint: operation.operationFingerprint,
-          paymentIntentId: prepared.settlementIntentId,
-          orderRef: prepared.orderId,
-          orderId: prepared.orderId,
-          amountMinor: snapshot.pricingSnapshot.totalAmountMinor,
-          currency: snapshot.pricingSnapshot.currency,
-          mode: 'subscription',
-          flow: 'off_session',
-          clientId: snapshot.clientId,
-          customerRef: saved.customerRef ?? snapshot.payerAccountRef,
-          paymentMethodRef: saved.methodRef,
-          recurringModel: 'unscheduled',
-          payer: null,
-        };
+          externalIdempotencyKey: `${operation.identityKey}:${snapshot.settlementChannelKey}` };
       },
     };
     let dynamicTax: RenewalDynamicTaxPort | undefined = options.dynamicTax;
@@ -442,6 +452,7 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
       beforeRun: async () => {
         await sandbox.refresh();
         await refreshProviderMethods();
+        await providerRetry?.refresh();
       },
       // Loaded here, so that a module that cannot load holds no paid sale back.
       afterRun: (await import('../owned/renewal-policy.ts')).renewalPolicy,
@@ -486,11 +497,11 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
     if (!options.diagnostics) return { ...result, paidMail, taxPosting };
     if (result === null) return { paidMail, taxPosting, diagnostics: { state: 'busy' as const } };
     if ('kind' in result) return { ...result, paidMail, taxPosting, diagnostics: { state: 'refused' as const } };
-    const counts = summarizeRenewalRun(result);
+    const held = providerRetry?.held() ?? [];
+    const retries = [...result.retries.filter(retry => !held.some(row => row.operationId === retry.operationId))
+      .map(retry => retry.reason ? { ...retry, nextStep: retryNextStep[retry.reason] } : retry), ...held];
+    const counts = summarizeRenewalRun({ ...result, retries });
     const state = counts.errors > 0 ? 'row_failure' : counts.checked === 0 ? 'idle' : 'completed';
-    const retries = result.retries.map(retry => retry.reason
-      ? { ...retry, nextStep: retryNextStep[retry.reason] }
-      : retry);
     return { ...result, retries, paidMail, taxPosting, diagnostics: { state, ...counts } };
   } catch (error) {
     // No failure of mail or renewals holds a paid sale back. It discards this run's result, so report the sales on their own.

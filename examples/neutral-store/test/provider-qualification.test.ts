@@ -568,14 +568,24 @@ async function renewalRefusal(error: object | null, status = 402) {
 
 test('the card refusal carries only the decoded fields across the transport boundary', async () => {
   const allowed = { code: 'card_declined', decline_code: 'insufficient_funds', advice_code: 'try_again_later' };
-  const { provider } = await renewalRefusal(allowed);
-  await assert.rejects(provider.card.confirm('pi_fixture', {}, { idempotencyKey: 'confirm' }), error => {
-    assert.ok(error instanceof CardRejection);
-    assert.deepEqual({ ...error }, allowed);
-    assert.equal(error.message, 'Check the original test intent in the bound account.');
-    assert.equal(error.cause, undefined);
-    return true;
-  });
+  const declined = { id: 'pi_private', status: 'requires_payment_method', client_secret: sentinel, latest_charge: 'ch_private' };
+  for (const [source, fields] of [
+    // The declined payment keeps its ID, so that a later charge can close it. Nothing else of the payment crosses.
+    [{ payment_intent: declined }, { payment_intent: { id: 'pi_private' } }],
+    // An ID of another form is dropped.
+    ...[`pi_${sentinel} `, 'pi_private_secret/x', 'ch_private', 'pi', '', 7, null, { id: 'pi_private' }]
+      .map(id => [{ payment_intent: { ...declined, id } }, {}] as const),
+    [{ payment_intent: 'pi_private' }, {}], [{ payment_intent: null }, {}],
+  ] as const) {
+    const { provider } = await renewalRefusal({ ...allowed, ...source });
+    await assert.rejects(provider.card.confirm('pi_fixture', {}, { idempotencyKey: 'confirm' }), error => {
+      assert.ok(error instanceof CardRejection);
+      assert.deepEqual({ ...error }, { ...allowed, ...fields });
+      assert.equal(error.message, 'Check the original test intent in the bound account.');
+      assert.equal(error.cause, undefined);
+      return true;
+    });
+  }
 });
 
 test('a synchronous renewal refusal forwards only recognized issuer codes and advice takes precedence', async () => {
@@ -589,6 +599,11 @@ test('a synchronous renewal refusal forwards only recognized issuer codes and ad
     [{ code: 'authentication_required', decline_code: 'authentication_required' },
       { code: 'sca_required', hints: ['authenticationRequired'] }],
     [{ decline_code: sentinel, advice_code: sentinel }, { code: 'indeterminate', hints: [] }],
+    // The provider reports these refusals with their own code, and sometimes without a decline code.
+    [{ code: 'expired_card' }, { code: 'hard_do_not_retry', hints: ['credentialDead'] }],
+    [{ code: 'expired_card', decline_code: sentinel }, { code: 'hard_do_not_retry', hints: ['credentialDead'] }],
+    [{ code: 'processing_error' }, { code: 'soft_retryable', hints: ['transient'] }],
+    [{ code: 'incorrect_cvc' }, { code: 'fix_and_retry_customer_action', hints: ['dataInvalid'] }],
   ] as const) {
     const { execute, writes, evidence } = await renewalRefusal(error);
     const result = await execute();
@@ -596,7 +611,15 @@ test('a synchronous renewal refusal forwards only recognized issuer codes and ad
     assert.deepEqual(result.dispatch, { kind: 'unknown' });
     assert.deepEqual(writes, ['/v1/payment_intents']);
     assert.deepEqual(evidence, []);
-    assert.doesNotMatch(JSON.stringify(result), /SyntheticDoNotLogFixture|pi_private|ch_private/u);
+    // The ID of the declined payment stands in the stored response, for the retry that closes it, and nowhere else.
+    const at: string[] = [];
+    JSON.stringify(result, (key, value) => { if (typeof value === 'string' && value.includes('pi_private')) at.push(key); return value; });
+    assert.deepEqual(at, ['providerAttemptId', 'providerPaymentId']);
+    const { providerAttemptId, failureEvidence, ...response } = result.persistence!.responsePayload as { failureEvidence: { providerPaymentId: string } } & Record<string, unknown>;
+    assert.equal(providerAttemptId, 'pi_private');
+    assert.equal(failureEvidence.providerPaymentId, 'pi_private');
+    assert.doesNotMatch(JSON.stringify({ ...result, persistence: { ...result.persistence, responsePayload: response } }), /pi_private/u);
+    assert.doesNotMatch(JSON.stringify(result), /SyntheticDoNotLogFixture|ch_private/u);
   }
 });
 
@@ -727,6 +750,20 @@ test('a store refund is sent once with its request key and only a definite refus
   // The provider has older refunds that this page does not show.
   assert.deepEqual(await find('request-3'), { kind: 'unknown' });
   assert.equal(writes.length, 3);
+});
+
+test('a cancellation that failed once can be sent again by the same process', async () => {
+  const keys: unknown[] = [];
+  const provider = await open(async (...request) => {
+    if (request[3] === 'GET') return health(...request);
+    keys.push(Object.entries(request[4]).find(([name]) => name.toLowerCase() === 'idempotency-key')?.[1]);
+    if (keys.length === 1) throw new Error(sentinel);
+    return reply({ id: 'pi_test', object: 'payment_intent', status: 'canceled', amount: 4719, amount_received: 0, currency: 'usd' });
+  });
+  const client = createCardPaymentIntentClient(provider);
+  await assert.rejects(client.cancelPaymentIntent('pi_test'), ProviderUnavailable);
+  assert.equal((await client.cancelPaymentIntent('pi_test')).status, 'canceled');
+  assert.equal(new Set(keys).size, 2);
 });
 
 test('a reversal that never reached the tax provider is looked up, then sent again under the same reference', async () => {
