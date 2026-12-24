@@ -2290,6 +2290,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/job-admission.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/lifecycle-notices.ts",
       "class": "public-output"
     },
@@ -2483,6 +2487,10 @@
     },
     {
       "path": "examples/neutral-store/installation/brief.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/installation/held-jobs.ts",
       "class": "public-output"
     },
     {
@@ -11106,6 +11114,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/subscriptions/skippedSubscriptions.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/subscriptions/stockWaitReadQueries.ts",
       "class": "public-output"
     },
@@ -14239,6 +14251,10 @@
     },
     {
       "path": "packages/platform/test/subscriptions/sizedParcelProjection.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/subscriptions/skippedSubscriptions.test.ts",
       "class": "public-output"
     },
     {
@@ -33670,7 +33686,15 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/neutralStoreJobsHold.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/neutralStoreOwnedAdapters.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreOwnership.test.ts",
       "class": "public-output"
     },
     {

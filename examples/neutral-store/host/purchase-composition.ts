@@ -13,6 +13,7 @@ import { setTimeout } from 'node:timers/promises';
 import type { PostgresContactClientRegistrar } from '@openlup/platform/identity';
 import { createPostgresCheckoutRateLimit, createCheckoutAttemptBindings, admitCheckoutAttempt, admitCheckoutReplay, type CheckoutRateLimit } from './checkout-attempts.ts';
 import { installedAcquisitionPredecessors, hasOriginalCardReview, paidOrderState, createInitialPurchaseActivation, createAcquisitionRenewalBinding, type AcquisitionPredecessors, type AcquisitionRenewalBinding } from './acquisition-predecessors.ts';
+import { databaseTime } from './bundle-cards.ts';
 import { createNativeQuoteService, governedCheckoutRefusal, isInclusiveQuoteSnapshot, quoteDiagnostic, type QuoteDiagnosticSink, quoteFailure } from './quote-composition.ts';
 import { declaredMixedChannel, offlineCardProvider, referenceCardProvider, matchesMixedPaymentScope, mixedPaymentScope, validateSubdivisionCode, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
@@ -34,6 +35,7 @@ import { unsupportedSelection, type ApplicationBindings, type ActionContext } fr
 import { bindCatalogueOffers, checkoutOfferContext, parseCheckoutCart, selectionPaymentRestriction, isRecord, matchesExpectedTotal, type ExpectedTotal } from '../shared/offer.ts';
 import { catalogAdmissionRefusal, generateCheckoutRecoveryToken } from '@openlup/platform/commerce/server';
 import { readCheckoutGuidance } from './checkout-recovery.ts';
+import { recordOrderContact } from './order-mail.ts';
 import type { PurchaseRecovery } from './checkout-recovery.ts';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
 import { checkoutLateCreateMs } from '../shared/api.ts';
@@ -398,7 +400,11 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           acceptanceDigest = stored.acceptanceTokenDigest;
           const presented = typeof payload.quoteAcceptance === 'string' ? checkoutDigest(payload.quoteAcceptance) : null;
           if (presented !== acceptanceDigest && !(acceptanceDigest === null && isInclusiveQuoteSnapshot(prior))) {
-            try { boundQuotes.verify(await boundQuotes.quote(payload, context, prior), payload); }
+            try {
+              // The database time judges when the review of a mixed tax order ends.
+              const atTime = isInclusiveQuoteSnapshot(prior) ? undefined : await databaseTime(draftSession);
+              boundQuotes.verify(await boundQuotes.quote(payload, context, prior, atTime), payload);
+            }
             catch { acceptanceDigest = presented; }
           }
         }
@@ -632,6 +638,9 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           if (recurringPins) await assertRecurringRevisions(session, context.config, recurringPins);
           await session.query('SELECT public.catalog_admission_attach_legacy_submit($1,$2,$3)',
             [key, contact.clientId, { ...submit, legacyReviewEvidence: legacyReviewEvidence(quoteSnapshot) }]);
+          // Without an admitted shop address there is no contact to keep. The purchase goes on.
+          if (context.actor.requestOrigin) await recordOrderContact(session, heldKey,
+            { email, locale: String(payload.locale), origin: context.actor.requestOrigin });
           if (requireAlignment) {
             // Share the row with other checkouts, but serialize the operator's UPDATE through this draft's COMMIT.
             const { rows } = await session.query('SELECT mode FROM public.subscription_delivery_alignment_control WHERE singleton FOR SHARE');

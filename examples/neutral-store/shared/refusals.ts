@@ -33,7 +33,7 @@ export function refusal(code: string, path: string, observed: string, causeText:
   return error;
 }
 
-const databaseFix = 'Use the database that belongs to this configuration. For a local store, start it under a separate Compose project name, or reset a disposable demonstration with the installed starter guide.';
+const databaseFix = 'Use the database that belongs to this configuration. For a local store, start it under a separate Compose project name, or reset a disposable demonstration with the installed starter guide. If you did not expect that database, check COMPOSE_PROJECT_NAME: a value exported in the shell wins over `.env`.';
 /** Shared by the errors and by the refusal catalogue of the lifecycle command. */
 export const storeGuidance = {
   store_marker_missing: {
@@ -54,7 +54,7 @@ export const storeGuidance = {
     recheck: up,
   },
 };
-const separateStore = 'start it as a new store: extract another starter directory, set COMPOSE_PROJECT_NAME to a new name and OPENLUP_STARTER_PORT to a free port, and run the same command there.';
+const separateStore = 'start it as a new store: create another starter directory. If the shell exports COMPOSE_PROJECT_NAME, unset it. If the directory has no `.env` with that name, set it to a new one. Set OPENLUP_STARTER_PORT to a free port, and run the same command there.';
 const briefUp = 'Run `./lifecycle up --brief <file>`.';
 /** Refusals of `up --brief` after the brief itself passed its check. */
 export const briefGuidance = {
@@ -66,6 +66,10 @@ export const briefGuidance = {
     cause: 'The installed database keeps the products, prices, stock, plans and market of the first brief. Orders and subscriptions depend on them.',
     fix: `Restore the named fields. You can still change texts, images, colors, delivery prices, warnings and the target. For the changed brief, ${separateStore} To replace a disposable local store instead, first follow “Reset an interrupted first install” in the installed starter guide.`, recheck: briefUp,
   },
+  starter_brief_image_changed: {
+    cause: 'Another program replaced or removed the image after its check. No file of the store was changed.',
+    fix: 'Finish the edit of the image, then repeat the command.', recheck: briefUp,
+  },
   starter_brief_configuration_conflict: {
     cause: 'A brief defines the only configuration of its store.', fix: 'Remove `--configuration`.', recheck: briefUp,
   },
@@ -76,6 +80,25 @@ export const briefGuidance = {
   starter_brief_dependencies_missing: {
     cause: 'The check of the brief is part of the installed @openlup packages.', fix: 'Run `npm ci` in the starter directory.', recheck: briefUp,
   },
+};
+
+/** A restored database does not know what happened after its backup, so its jobs wait for the operator. */
+export const jobsHeldCode = 'starter_jobs_held';
+const holdGuide = '“Release held recurring jobs” in node_modules/@openlup/core/docs/guide/how-to/operate/background-jobs.md';
+export function jobsHeldGuidance(hold: { heldAt: string; reason: string } | 'unreadable') {
+  const stopped = 'No renewal, automatic resume, reminder, order mail or tax posting runs, also not for new orders.';
+  return hold === 'unreadable' ? { code: jobsHeldCode, observed: `Recurring jobs are held, because the record of the hold cannot be read. ${stopped}`,
+    fix: `Check the database. If the record is damaged, follow ${holdGuide}.` }
+    : { code: jobsHeldCode, observed: `Recurring jobs are held since ${hold.heldAt}. ${stopped}${hold.reason === 'replaced'
+      ? ' This store was to be replaced by a restore. If that restore never finished, nothing is missing here: release now. Otherwise, orders and changes of the restored store are not in it.' : ''}`,
+    fix: 'See `./lifecycle jobs`.' };
+}
+export const jobsReleaseGuidance = {
+  time: (heldAt: string) => ({ code: 'starter_jobs_release_time', observed: `The jobs are held since ${heldAt}, not since the given time. Nothing was released.`,
+    fix: 'Read `./lifecycle jobs` again. Then use the command that it shows.' }),
+  differences: (count: number) => ({ code: 'starter_jobs_release_differences',
+    observed: `${count} ${count === 1 ? 'case' : 'cases'} in a previous database can charge a customer wrongly here. Nothing was released.`,
+    fix: `For each case, follow ${holdGuide}. If you have checked every case, repeat the command with \`--accept-differences\`.` }),
 };
 
 export type StoreRefusalCode = keyof typeof storeGuidance;

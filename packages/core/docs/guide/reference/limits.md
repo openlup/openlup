@@ -219,6 +219,10 @@ In the tables, “—” means the boundary has no dedicated refusal code.
 | Seed through a different install identity | Both the login and current role must match the install identity. | `starter_seed_install_role_required` |
 | Seed an unmarked database | The marker of the configuration is required; the bootstrap also refuses a pre-existing unmarked database. | `starter_seed_demonstration_database_required` for a demo, `store_marker_missing` for a test store |
 | Use one database for a demo and a test store | Each [store mode](../how-to/build/customize-the-starter.md#choose-the-store-mode) has its own database. | `store_mode_mismatch` |
+| Add a second starter demo to a database | `./lifecycle up` refuses before it changes the database. | `starter_other_store_installed` |
+| Run the jobs of two demos in one older database | Each job works for its own store. It reads at most 500 due rows to find its own, so with more rows of the other demo due first, its own can wait. | — |
+| Keep an unpaid order in a database with two demos | The checkout recovery or the host of the other demo can close the order. Use one database for each demo. | — |
+| Run recurring jobs in a restored store | They wait until you [release them](../how-to/operate/background-jobs.md#release-held-recurring-jobs). Your own processes and an older starter do not read the hold. | `starter_jobs_held` |
 | Run a live store | `mode: 'live'` is reserved. | `store_live_not_available` |
 | Mount a payment adapter in a store with `mode` | The host cannot see which key the adapter holds. Use the payment simulator. | `payment_test_key_required` |
 | Keep demonstration sessions across a restart | Sessions live in the current process, have a bounded lifetime and disappear on restart. Issuance stops when the session store is full. | `starter_session_capacity_exceeded` at capacity |
@@ -496,7 +500,8 @@ duty, retry and delivery evidence, including for guest orders.
 | Change the installed schedule or run a reminder producer at `REPEATABLE READ` or `SERIALIZABLE` | Use `READ COMMITTED` for these operations. Identical schedule replay works at any isolation level. | `checkout_recovery_schedule_isolation_unsupported` |
 | Pay a paid, manually cancelled or revoked checkout through recovery | No new payment can start. Expired source orders must qualify for recreation as a fresh order; the source itself is not paid. | `starter_recovery_paid` for an already-paid target; `starter_recovery_unavailable` for unavailable authority |
 | Recreate after commercial changes, unsupported content, unavailable stock or uncertain prior settlement | Recreation must pass frozen re-quote, content, stock and prior non-settlement checks before replacement payment. | `starter_recovery_order_changed` or `starter_recovery_unavailable` |
-| Recreate without the original private checkout capture | A missing, corrupt or erased original email capture refuses before a new quote or payment; current profile data cannot replace it. | `starter_recovery_unavailable` |
+| Recreate an order whose original checkout address is unknown or differs from the customer's present one | The starter refuses before a new quote or payment; current profile data cannot replace the original address. The buyer places a new order. | `starter_recovery_order_changed` |
+| Mail a payment link for such an order | A reminder, expiry notice or decline notice is recorded as skipped and is not tried again. A mailed link that a buyer or an operator requests is refused before the earlier links end. An operator can still copy a link while the order is unpaid and not expired. For an older order with a private checkout file, an automatic notice fails with `starter_checkout_mail_identity_changed` instead and is tried again. A requested link is refused at once. | `starter_checkout_mail_contact_missing` or `starter_checkout_mail_contact_changed` |
 | Place or release an order hold without human-admin authority and a provisioned commerce operator | Both checks repeat for every command, including replay. | `operator_required` |
 | Select a saved subscription address while the upcoming cycle is locked | A fresh selection refuses; existing order and parcel destinations stay unchanged. | `starter_payment_blocked` |
 
@@ -506,12 +511,16 @@ replacement reads that attempt independently of the source link's continuation
 lifetime. Simulator controls require the inspected bearer/lineage/receipt and
 disappear after capture.
 
-Recovery uses the email from the original immutable private checkout capture,
-not a current account email or later profile edit. Deleting that capture makes
-recreation refuse; later notices cannot reconstruct it. Captures are personal
-data. The application owner must provide mailbox access, retention and deletion;
-the starter supplies no mailbox export/erasure procedure. Private captures stay
-outside served assets, logs, traces and public reports.
+Recovery uses the address of the original checkout. Each order stores a digest of
+that address. A new price needs a customer address that matches it, so a later
+profile edit cannot replace the original one. Deleting private captures does not
+stop recreation. An erasure of the customer does: it removes the digest, and an
+erased customer gets no new price. An order placed before the digest existed uses
+the email in its private checkout capture, and without that capture recreation
+refuses. Captures are personal data. The application owner must provide mailbox
+access, retention and deletion; the starter supplies no mailbox export/erasure
+procedure. Private captures stay outside served assets, logs, traces and public
+reports.
 
 Distributors and administrators without the provisioned Commerce row cannot
 issue or replay holds. Release targets the exact hold reference. A locked

@@ -108,7 +108,8 @@ export function quoteRows(context: PageContext,current: PackageEditMoney,next: P
   const deferred = taxMinor === null || taxMinor === undefined && context.config.purchase.taxBasis === 'tax_exclusive';
   rows.append(el('dt', {}, pl ? 'Podatek' : 'Tax'), el('dd', {}, deferred
     ? pl ? 'Do obliczenia przy odnowieniu' : 'Calculated at renewal'
-    : (pl ? 'Podatek w cenie' : 'Tax included') + (taxMinor == null ? '' : ' · ' + money({ ...next, amountMinor: taxMinor }))));
+    : taxMinor === undefined ? pl ? 'Z ewentualnym podatkiem' : 'Including any tax'
+      : (pl ? 'Podatek w cenie' : 'Tax included') + ' · ' + money({ ...next, amountMinor: taxMinor })));
   return rows;
 }
 /** Keep keyboard focus when a selected variant changes and the row is redrawn. */

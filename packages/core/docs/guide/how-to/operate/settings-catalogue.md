@@ -689,7 +689,7 @@ Search terms include sized editing, intro phase, fixed cycle, graduation cycle, 
 - Default uses the documented behavior below.
 - Basis `neutral`.
 - The platform provides no implicit introductory phase cutoff; stores must explicitly install fixedThroughCycle and graduationCycle (positive 32-bit integers with graduationCycle > fixedThroughCycle) in commerce_settings when introductory subscriptions use sized editing.
-- When absent, introductory starter-pack subscriptions fail closed in SQL with subscription_edit_invalid_sized_configuration when no valid JSON row is installed in commerce_settings.value_text. In the starter, owned/subscription-editing.ts holds the code copy while owned/demo-seed.ts installs the matching database copy; keep both aligned.
+- When absent, introductory starter-pack subscriptions fail closed in SQL with subscription_edit_invalid_sized_configuration when no valid JSON row is installed in commerce_settings.value_text. In the starter, subscriptionEditing.sized of the store configuration holds the code copy, and the install seed writes the matching database copy; keep both aligned.
 
 Show offline: `show subscription_sized_intro_phase --json`.
 

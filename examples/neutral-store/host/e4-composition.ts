@@ -1,4 +1,7 @@
 import { customerSupport, submitRequest } from './support.ts';
+import { mailedLinkRefusal, type LinkContactRefusal } from './order-mail.ts';
+import { originalCheckoutEmail } from './checkout-recovery.ts';
+import { createPrivateCapture } from './private-capture.ts';
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import * as operatorSchemas from '../shared/operator-operation-schemas.ts';
 import { createPostgresCustomerSavedAddressPort, CustomerSavedAddressRefused, createPostgresCustomerPreferencePort, createCustomerPreferenceSchemas } from '@openlup/platform/shipping';
@@ -159,7 +162,8 @@ export function accountPolicyForMarket(country: string, owned: {
 }
 
 /** Narrow account and operator bindings; installed ports own writes and receipts. */
-export function composePortalCapabilities(pool: Pool, authorizeOperator: (context: ActionContext) => Promise<boolean>, keyring?: PromotionAcceptanceKeyring): ApplicationBindings['actions'] {
+export function composePortalCapabilities(pool: Pool, authorizeOperator: (context: ActionContext) => Promise<boolean>, keyring?: PromotionAcceptanceKeyring,
+  capture = createPrivateCapture()): ApplicationBindings['actions'] {
   const account = (correction: boolean): ActionBinding => async (payload, context) => {
     const { principalRef, customerRef } = context.actor;
     if (!principalRef || !customerRef) return refused('customer_session_required');
@@ -272,6 +276,12 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
         ORDER BY EXISTS(SELECT 1 FROM public.commerce_orders o JOIN public.subscription_cycles c ON c.id=o.subscription_cycle_id
           WHERE o.id=$1 AND c.subscription_id=s.id) DESC, s.id FOR UPDATE OF s`, [orderRef]);
       await db.query('SELECT id FROM public.commerce_orders WHERE id=$1 FOR UPDATE', [orderRef]);
+      const answer = (released: number, replayed: boolean) => ({ ok: true as const, value: { orderRef: orderRef.toLowerCase(), released }, replayed });
+      // A key covers what waited when it first succeeded. A renewal that is held later needs a new decision.
+      const { rows: [prior] } = await db.query(`SELECT (metadata->'releaseCommands'->$2::text->>'released')::int AS released
+        FROM public.subscription_delivery_alignment_cases WHERE predecessor_order_id=$1 AND metadata->'releaseCommands' ? $2::text LIMIT 1`,
+      [orderRef, context.commandKey]);
+      if (prior) return answer(prior.released, true);
       const { rows: [parcel] } = await db.query(`SELECT 1 FROM public.fulfillment_shipments s JOIN public.commerce_orders o ON o.id=s.order_id
         WHERE o.id=$1 AND o.subscription_cycle_id IS NOT NULL AND s.delivered_at IS NULL
           AND NOT EXISTS(SELECT 1 FROM public.fulfillment_shipments r WHERE r.replaces_shipment_id=s.id) LIMIT 1`, [orderRef]);
@@ -279,13 +289,23 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
       const { rows } = await db.query(`SELECT id, state, metadata ? 'manualResolution' AS by_operator
         FROM public.subscription_delivery_alignment_cases WHERE predecessor_order_id=$1 ORDER BY subscription_id`, [orderRef]);
       const waiting = rows.filter(row => ['protected', 'manual_review'].includes(row.state));
+      const ended: string[] = [];
+      for (const { id } of waiting) {
+        const { rows: [{ result }] } = await db.query("SELECT public.subscription_delivery_alignment_resolve_case($1,'operator_confirmed',$2) AS result",
+          [id, `${note} (operator ${context.actor.operatorRef})`]);
+        if (result.resolved) ended.push(id);
+      }
       // Only an earlier release by an operator makes this call a repeat. A delivery or a later paid cycle also ends a wait.
-      if (!waiting.length && !rows.some(row => row.state === 'released' && row.by_operator)) return refused('starter_renewal_hold_not_found');
-      for (const { id } of waiting) await db.query("SELECT public.subscription_delivery_alignment_resolve_case($1,'operator_confirmed',$2)",
-        [id, `${note} (operator ${context.actor.operatorRef})`]);
+      const recordOn = ended.length ? ended : rows.filter(row => row.state === 'released' && row.by_operator).map(row => row.id);
+      if (!recordOn.length) return refused('starter_renewal_hold_not_found');
+      // One case can hold the answers of several commands, so add this key to the others.
+      const { rowCount } = await db.query(`UPDATE public.subscription_delivery_alignment_cases SET metadata=metadata || jsonb_build_object('releaseCommands',
+          coalesce(metadata->'releaseCommands','{}') || jsonb_build_object($2::text, jsonb_build_object('released',$3::int))) WHERE id=ANY($1::uuid[])`,
+      [recordOn, context.commandKey, ended.length]);
+      if (!rowCount) throw new Error('starter_renewal_release_not_recorded');
       await db.query('COMMIT');
       committed = true;
-      return { ok: true, value: { orderRef: orderRef.toLowerCase(), released: waiting.length }, replayed: !waiting.length };
+      return answer(ended.length, !ended.length);
     } finally {
       try { if (!committed) await db.query('ROLLBACK'); } finally { db.release(); }
     }
@@ -301,16 +321,31 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
       // Keep the starter's original coercive admission and the native handler's typed delivery refusal.
       if (!parsed.success || !['copy', 'email'].includes(String(parsed.data.delivery))) return refused('starter_input_invalid');
       const response: { result: Awaited<ReturnType<ActionBinding>> } = { result: refused('starter_payment_link_unavailable') };
+      const store = createPostgresOperatorCheckoutLinkStore(pool);
+      let contactRefusal: LinkContactRefusal | undefined;
       const handler = createAdminCheckoutPaymentLinkHandler<typeof response>({
         authorizeAdmin: async () => ({ ok: true, userId: context.actor.operatorRef!, isMachineActor: false }),
         respond: portalResponder, orderPort: { getRecoveryOrder: ({ orderId }) => readRecoveryOrder(pool, orderId) },
-        tokenStore: createPostgresOperatorCheckoutLinkStore(pool), policy: checkoutLinkPolicy,
+        tokenStore: { ...store, async recordReceipt(receipt) {
+          // The next step revokes every earlier link, so an undeliverable mail is refused before it.
+          if (receipt.outcome === 'admitted' && receipt.emailRequested) {
+            contactRefusal = await mailedLinkRefusal(pool, capture, receipt.orderId);
+            if (contactRefusal) throw new Error(contactRefusal);
+          }
+          await store.recordReceipt(receipt);
+        } }, policy: checkoutLinkPolicy,
         async validateRecreate(order) {
           try {
+            // The buyer gets no new price without this address. The earlier links stay when the new one would lead nowhere.
+            const email = await originalCheckoutEmail(pool, order.orderId, capture);
+            if (!email) {
+              contactRefusal = await mailedLinkRefusal(pool, capture, order.orderId);
+              return false;
+            }
             const frozen = order.quoteSnapshot as CreateQuoteResponse;
             const mode = order.mode === 'subscription_cycle' ? 'subscription' : 'one_time';
             const fresh = await createNativeQuoteService(pool, installedAcquisitionPredecessors(), keyring).quote({
-              email: order.customerEmail, configuration: context.config.id, country: context.config.market.country,
+              email, configuration: context.config.id, country: context.config.market.country,
               ...(mode === 'subscription' ? { acquisitionCapability: 'subscription-acquisition.v1' } : {}),
               cart: { schemaVersion: 1, configuration: context.config.id, mode, cadenceDays: order.cadenceDays,
                 lines: frozen.quote.lines.map(line => ({ sku: line.sku, quantity: line.quantity })) },
@@ -321,7 +356,7 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
         },
       });
       await handler({ method: 'POST', body: { orderId: parsed.data.orderRef, delivery: parsed.data.delivery } }, response);
-      return response.result;
+      return contactRefusal ? refused(contactRefusal) : response.result;
     },
   };
 }

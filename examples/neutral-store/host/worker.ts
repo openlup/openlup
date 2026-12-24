@@ -124,7 +124,7 @@ export function storeWorkerJobs(connectionString: string, config: StoreConfig, p
         const delivery = await composeStoreEmail(connectionString, pool, config, { env });
         const result = await runCheckoutRecovery({ executor: pool, config, publicOrigin, delivery });
         // The command reports this failure in its result.
-        if (!result.enqueued.ok) throw new Error('checkout_recovery_enqueue_failed');
+        if (!('kind' in result) && !result.enqueued.ok) throw new Error('checkout_recovery_enqueue_failed');
         return result;
       } finally { await pool.end(); }
     } },

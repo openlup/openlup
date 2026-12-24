@@ -19,7 +19,7 @@ services:
     env_file: *starter-handoff
     labels:
       # Compose does not recreate the database when only `database_auth` below changes. Raise this number with it.
-      com.openlup.starter.login-rules: '2'
+      com.openlup.starter.login-rules: '3'
     entrypoint:
       - /bin/sh
       - -ec
@@ -117,6 +117,7 @@ configs:
       local postgres postgres trust
       local neutral_store starter_install trust
       local neutral_store_incoming starter_install trust
+      local "/^neutral_store_before_[0-9]{8}_[0-9]{6}$$" starter_install trust
       local all all reject
       host neutral_store openlup_catalog_publication all scram-sha-256
       host neutral_store starter_runtime all scram-sha-256

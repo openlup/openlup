@@ -18992,6 +18992,11 @@
       "path": "supabase/migrations/20261219231825_require_captured_amount.sql",
       "sha256": "50c55269b31588bfeecb384df04ceceb581fba42a5d9d580b4dcec2c72e4be36",
       "prefixSha256": "ba30b21a87ca83a8ecfaed5e2c71e2c4dbbfa480766f92c465d977d7ebf575b5"
+    },
+    {
+      "path": "supabase/migrations/20261219231829_managed_retry_authority.sql",
+      "sha256": "e5cbff95c4c75f6fdf6e4faf41304edc360da7a8263177f55102fb0b0c7bb4c2",
+      "prefixSha256": "88a364166832839c8b14918228b72476652fc9c7d64415634d77b3bf6f45f206"
     }
   ]
 }

@@ -2380,7 +2380,7 @@
       ],
       "fallback": null,
       "absentMeans": {
-        "description": "Introductory starter-pack subscriptions fail closed in SQL with subscription_edit_invalid_sized_configuration when no valid JSON row is installed in commerce_settings.value_text. In the starter, owned/subscription-editing.ts holds the code copy while owned/demo-seed.ts installs the matching database copy; keep both aligned.",
+        "description": "Introductory starter-pack subscriptions fail closed in SQL with subscription_edit_invalid_sized_configuration when no valid JSON row is installed in commerce_settings.value_text. In the starter, subscriptionEditing.sized of the store configuration holds the code copy, and the install seed writes the matching database copy; keep both aligned.",
         "source": "no installed row (fail-closed refusal subscription_edit_invalid_sized_configuration)",
         "value": null
       },
@@ -2389,7 +2389,7 @@
       },
       "whyThisDefault": "The platform provides no implicit introductory phase cutoff; stores must explicitly install fixedThroughCycle and graduationCycle (positive 32-bit integers with graduationCycle > fixedThroughCycle) in commerce_settings when introductory subscriptions use sized editing.",
       "effect": {
-        "appliesTo": "Sized subscription edit commands for introductory starter-pack subscriptions evaluate fixedThroughCycle and graduationCycle (positive 32-bit integers with graduationCycle > fixedThroughCycle) from the installed commerce_settings row in SQL alongside the configured SizedEditPolicy in TypeScript (in the starter, keep owned/subscription-editing.ts aligned with the database row seeded by owned/demo-seed.ts).",
+        "appliesTo": "Sized subscription edit commands for introductory starter-pack subscriptions evaluate fixedThroughCycle and graduationCycle (positive 32-bit integers with graduationCycle > fixedThroughCycle) from the installed commerce_settings row in SQL alongside the configured SizedEditPolicy in TypeScript (in the starter, keep subscriptionEditing.sized of the store configuration aligned with the database row that the install seed writes).",
         "frozenOn": [
           "Already completed edit command receipts and past paid cycles retain their recorded state."
         ],

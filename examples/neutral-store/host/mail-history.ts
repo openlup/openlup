@@ -5,7 +5,7 @@ import type { OperationInput } from '../shared/operation-types.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { isPolish } from '../shared/locales.ts';
 import type { StoreEmailDelivery, StoreEmailMessage } from './email-delivery.ts';
-import { signedBody } from './order-mail.ts';
+import { linkContactRefusals, signedBody } from './order-mail.ts';
 import { parcelDetails, subjects } from './post-purchase-mail.ts';
 import type { PrivateCapture } from './private-capture.ts';
 import { paidMailKey } from './paid-mail-artifact.ts';
@@ -22,7 +22,8 @@ const skipped = new Set(['recipient_unresolved', 'channel_policy_unknown', 'chan
   'internal_fulfillment_hold', 'parcel_unconfirmed', 'refund_unconfirmed', 'checkout_recovery_no_longer_allowed',
   'order_not_cancelled', 'method_risk_resolved', 'change_superseded', 'pause_window_resolved', 'renewal_no_longer_eligible', 'notice_capture_obsolete',
   'notice_recovery_ineligible', 'notice_source_unavailable', 'notice_payment_ineligible', 'notice_already_settled',
-  'renewal_capture_obsolete', 'notice_policy_refused', 'recipient_suppressed']);
+  'renewal_capture_obsolete', 'notice_policy_refused', 'recipient_suppressed',
+  ...Object.values(linkContactRefusals)]);
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const copyId = (id: string) => 'copy:' + id;
 const iso = (value: Date | null) => value?.toISOString() ?? null;

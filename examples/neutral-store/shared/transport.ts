@@ -45,6 +45,23 @@ type TypedActionResult<K extends TypedAction> =
   | Extract<ActionResult, { ok: false }>;
 
 /**
+ * Moves the end of a quote to the clock of this device, so that every later check compares like with like. Each call
+ * sends one uncached request and the host reads its clock for that request, so the send time is never later than the
+ * host's reading: an offer cannot live longer here than there, also after a slow answer. `observedAt` is removed. The
+ * end is no longer a host time then, and no second conversion can move it.
+ */
+function quoteOnDeviceClock(value: unknown, sentAt: number): unknown {
+  const observed = isRecord(value) && typeof value.observedAt === 'string' ? Date.parse(value.observedAt) : NaN;
+  if (!isRecord(value) || !Number.isFinite(observed)) return value;
+  const moved = <T extends Record<string, unknown>>(record: T): T => {
+    const until = typeof record.validUntil === 'string' ? Date.parse(record.validUntil) : NaN;
+    return Number.isFinite(until) ? { ...record, validUntil: new Date(until - observed + sentAt).toISOString() } : record;
+  };
+  const { observedAt: _hostTime, ...quote } = moved(value);
+  return { ...quote, ...(isRecord(value.quoteView) ? { quoteView: moved(value.quoteView) } : {}) };
+}
+
+/**
  * Sends one starter action under `commandKey` and reads its answer. It never throws: a lost or unreadable answer
  * resolves `starter_transport_unavailable` or `starter_response_invalid`. `timeoutMs` bounds the request; a
  * replay passes its own deadline. A managed create can carry its reviewed scope in a separate header.
@@ -57,6 +74,7 @@ export async function act(operation: Operation, input: unknown, commandKey: stri
   timeoutMs: number = actionRequestTimeoutMs, checkoutScope?: string, signal?: AbortSignal): Promise<ActionResult> {
   const changesSession = operation === 'auth.signOut' || operation === 'auth.verify' || operation === 'auth.callback'
     || (operation === 'auth.operator' && isRecord(input) && 'token' in input);
+  const sentAt = Date.now();
   try {
     const response = await fetch(actionPath(operation), {
       method: 'POST',
@@ -82,7 +100,7 @@ export async function act(operation: Operation, input: unknown, commandKey: stri
         ...(typeof result.subject === 'string' ? { subject: result.subject } : {}) };
     }
     if (response.ok && isRecord(result) && result.ok === true && 'value' in result) {
-      return { ok: true, value: result.value, ...(result.replayed === true ? { replayed: true } : {}) };
+      return { ok: true, value: operation === 'offer.validate' ? quoteOnDeviceClock(result.value, sentAt) : result.value, ...(result.replayed === true ? { replayed: true } : {}) };
     }
     return { ok: false, code: 'starter_response_invalid' };
   } catch {

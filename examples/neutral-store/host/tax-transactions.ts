@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { orderOwner } from './job-admission.ts';
 import type { Pool, PoolClient } from 'pg';
 import type { PgQueryExecutor } from '@openlup/platform/data';
 import {
@@ -631,11 +632,15 @@ function refundOperationId(event: NormalizedProviderPaymentWebhook): string {
 type UnpostedSale = { id: string; source_event_id: string | null; occurred_at: Date | null };
 type RefundInput = Parameters<TaxTransactionWebhookProcessor['onPaymentRefunded']>[0];
 
+/** Leave out the orders that another demo sold in the same database. Its own worker posts them. */
+const ownSales = (others: readonly string[], values: string) => others.length
+  ? ` AND coalesce(${orderOwner('o')},'')<>ALL(${values}::text[])` : '';
+
 /** Paid orders whose sale is not posted yet: one order, or all of them. A fully refunded order needs no posting.
  * An order cancelled after its payment does, until the money is returned.
  * A mixed or grouped order does, because the operator refund procedure corrects its posted sale position by position.
  * The settled payment event names the capture, so every repeat sends the same request. */
-async function unpostedSales(db: PgQueryExecutor, orderId: string | null) {
+async function unpostedSales(db: PgQueryExecutor, orderId: string | null, others: readonly string[] = []) {
   const { rows } = await db.query(
     `SELECT o.id, o.status, o.metadata, truth.source_event_id, truth.occurred_at
      FROM public.commerce_orders o
@@ -647,9 +652,9 @@ async function unpostedSales(db: PgQueryExecutor, orderId: string | null) {
      WHERE o.tax_calculation_id IS NOT NULL AND (o.status IN ('paid','fulfillment_pending','fulfilled','refunded')
          OR (o.status='cancelled' AND truth.source_event_id IS NOT NULL))
        AND coalesce(public.tax_transaction_read(o.id)->>'status','pending')='pending'
-       AND ($1::uuid IS NULL OR o.id=$1::uuid)
+       AND ($1::uuid IS NULL OR o.id=$1::uuid)${ownSales(others, '$2')}
      ORDER BY o.paid_at, o.id`,
-    [orderId],
+    [orderId, ...(others.length ? [others] : [])],
   );
   return (rows as unknown as (UnpostedSale & Pick<OrderTaxRow, 'status' | 'metadata'>)[])
     .filter(sale => sale.status !== 'refunded' || usesRefundPositions(sale));
@@ -657,12 +662,12 @@ async function unpostedSales(db: PgQueryExecutor, orderId: string | null) {
 
 /** Fully refunded orders whose sale is posted, or was never confirmed, and has no reversal. The refund procedure for
  * mixed and grouped orders lists its own corrections. */
-async function unreversedRefunds(db: PgQueryExecutor) {
+async function unreversedRefunds(db: PgQueryExecutor, others: readonly string[]) {
   const { rows } = await db.query(
     `SELECT o.id, o.metadata, public.tax_transaction_read(o.id)->>'status' AS tax FROM public.commerce_orders o
      WHERE o.tax_calculation_id IS NOT NULL AND o.status='refunded'
-       AND public.tax_transaction_read(o.id)->>'status' IS DISTINCT FROM 'reversed'
-     ORDER BY o.paid_at, o.id`, []);
+       AND public.tax_transaction_read(o.id)->>'status' IS DISTINCT FROM 'reversed'${ownSales(others, '$1')}
+     ORDER BY o.paid_at, o.id`, others.length ? [others] : []);
   return (rows as unknown as (Pick<OrderTaxRow, 'metadata'> & { id: string; tax: string | null })[]).filter(order => !usesRefundPositions(order))
     .map(({ id, tax }) => ({ orderRef: id, reason: tax === 'committed' ? 'tax_reversal_missing' : 'tax_sale_unconfirmed' }));
 }
@@ -732,14 +737,14 @@ export function createTaxPosting({ pool, taxLifecycle, includeSubscriptions }: {
     },
 
     /** One worker pass. It covers a refused posting, a payment settled by readback and an event that is never delivered again. */
-    async postUnposted() {
+    async postUnposted(others: readonly string[] = []) {
       let posted = 0;
       const unposted: { orderRef: string; reason: string }[] = [];
-      for (const { id } of await unpostedSales(pool, null)) {
+      for (const { id } of await unpostedSales(pool, null, others)) {
         try { posted += await post(id); }
         catch (error) { unposted.push({ orderRef: id, reason: postingReason(error) }); }
       }
-      return { posted, unposted, unreversed: await unreversedRefunds(pool) };
+      return { posted, unposted, unreversed: await unreversedRefunds(pool, others) };
     },
 
     /** Reverse the sale of a full refund that is already recorded. It throws while the order is busy, so the event comes again. */
@@ -752,12 +757,12 @@ export function createTaxPosting({ pool, taxLifecycle, includeSubscriptions }: {
 }
 
 /** One worker pass that composes the tax adapter only for a pending sale, and lists such a sale when the adapter is missing. */
-export async function postPendingSales(pool: Pool, composeTax: () => Promise<UsTaxLifecycleBridge | undefined>) {
-  const sales = await unpostedSales(pool, null);
-  if (!sales.length) return { posted: 0, unposted: [], unreversed: await unreversedRefunds(pool) };
+export async function postPendingSales(pool: Pool, composeTax: () => Promise<UsTaxLifecycleBridge | undefined>, others: readonly string[] = []) {
+  const sales = await unpostedSales(pool, null, others);
+  if (!sales.length) return { posted: 0, unposted: [], unreversed: await unreversedRefunds(pool, others) };
   const taxLifecycle = await composeTax().catch(() => undefined);
-  if (!taxLifecycle) return { posted: 0, unreversed: await unreversedRefunds(pool), unposted: sales.map(({ id }) => ({ orderRef: id, reason: 'tax_adapter_unavailable' })) };
-  return createTaxPosting({ pool, taxLifecycle, includeSubscriptions: true }).postUnposted();
+  if (!taxLifecycle) return { posted: 0, unreversed: await unreversedRefunds(pool, others), unposted: sales.map(({ id }) => ({ orderRef: id, reason: 'tax_adapter_unavailable' })) };
+  return createTaxPosting({ pool, taxLifecycle, includeSubscriptions: true }).postUnposted(others);
 }
 
 /** Wrap a payment rail's webhook control port so verified full refunds drive the tax reversal. Sales post after activation. */

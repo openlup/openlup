@@ -11,10 +11,11 @@ import { pathToFileURL } from 'node:url';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type * as Identity from '@openlup/platform/identity';
-import type { TaxReverseRequestV1 } from '@openlup/platform/tax/contracts';
+import type { TaxCommitRequestV1, TaxReverseRequestV1 } from '@openlup/platform/tax/contracts';
 import type * as Migrations from '@openlup/platform/migrations';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
+import type * as ProviderTransport from '../../examples/neutral-store/host/provider-transport.ts';
 import type { StoreConfig } from '../../examples/neutral-store/shared/config.ts';
 import type { OfferQuote } from '../../examples/neutral-store/shared/offer.ts';
 import { buildRoscaDisclosure } from '../../examples/neutral-store/shared/rosca-disclosure.ts';
@@ -976,6 +977,9 @@ export const providerBindings = {
   expect(created.body, JSON.stringify({ status: created.response.status, body: created.body, stderr: errorText.slice(-1200) })).toMatchObject({ ok: true });
   expect(quoteValue.shippingMinor).toBe(0);
   const slotOrderId = String(created.body.value!.orderRef);
+  // The tax-exclusive draft keeps its original contact in the same transaction.
+  expect((await installer!.query("SELECT metadata#>>'{starterContact,origin}' AS origin FROM public.commerce_orders WHERE id=$1", [slotOrderId])).rows)
+    .toEqual([{ origin: slotOrigin }]);
   expect(readAdapterLog().some(entry => entry.seam === 'tax' && entry.op === 'quote')).toBe(true);
   expect(readAdapterLog().some(entry => entry.seam === 'payment' && entry.op === 'execute' && entry.flow === 'initial' && entry.mode === 'live')).toBe(true);
 
@@ -1100,7 +1104,8 @@ it('reviews mixed US lines with separate CA tax, net renewals and no order or pa
   const lifecycle = createUsTaxLifecycleBridge({ config });
   const bindings = { ...lifecycle, pool: runtime, privacyRegistry: createStarterPersonalDataRegistry(),
     lane: createPostgresRoleFreeTransactionLane({ connectionString: runtimeUrl }, { pool: runtime }) };
-  const quotes = createNativeQuoteService(runtime, {}, { current: randomUUID() }, bindings);
+  const keyring = { current: randomUUID() };
+  const quotes = createNativeQuoteService(runtime, {}, keyring, bindings);
   const context = { config, actor: { customerRef: null } };
   const subscription = { offerVersion: 'classic', cadenceDays: 28 };
   const renew = { sku: main, mode: 'subscription', lineKey: 'renew', quantity: 1 };
@@ -1217,9 +1222,42 @@ it('reviews mixed US lines with separate CA tax, net renewals and no order or pa
   expect(original.projection.lines).toMatchObject([{ ...renew, unitMinor: 5000 }, { ...once, sku: main, unitMinor: 5264 }]);
   const reviewed = { quoteAcceptance: original.token };
   quotes.verify(await quotes.quote(both, context, undefined, new Date(Date.now() + 1000).toISOString()), reviewed);
-  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(quotes.public(original).validUntil));
+  // A one-time net price is chosen at the quote time too. No price was valid at this earlier time.
+  const onlyOnce = { ...payload, cart: { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null,
+    lines: [{ sku: main, quantity: config.offer.minUnits }] } };
+  expect((await quotes.quote(onlyOnce, context)).projection.lines).toMatchObject([{ sku: main, unitMinor: 5264 }]);
+  await expect(quotes.quote(onlyOnce, context, undefined, '1999-01-01T00:00:00.000Z')).rejects.toThrow('base_price_not_found');
+  // The review ends at the time of the new quote. The application clock does not end it early or keep it open.
+  const { validUntil } = quotes.public(original);
+  // The browser gets the database time that judges this end, also when the application clock is wrong.
+  for (const minutes of [-60, -2, 0, 2, 60]) {
+    const real = Date.now, wrong = vi.spyOn(Date, 'now').mockImplementation(() => real() + minutes * 60_000);
+    try {
+      const skewed = await quotes.quote(both, context), offer = quotes.public(skewed);
+      expect(offer.observedAt).toBe(new Date(skewed.atTime!).toISOString());
+      expect(Math.abs(Date.parse(offer.observedAt as string) - real())).toBeLessThan(30_000);
+      // The tax date is the earlier of the two times, so tax can be posted when the application clock is behind.
+      const { rows: [tax] } = await installer!.query("SELECT pin#>>'{request,input,taxDate}' AS date FROM public.tax_calculations WHERE calculation_id=$1",
+        [skewed.snapshot.quote.context!.taxCalculationId]);
+      expect(Math.abs(Date.parse(tax.date) - real() - Math.min(minutes, 0) * 60_000)).toBeLessThan(30_000);
+    } finally { wrong.mockRestore(); }
+  }
+  const late = await quotes.quote(both, context, undefined, validUntil);
+  expect(() => quotes.verify(late, reviewed)).toThrow('starter_quote_refresh_required');
+  // An exact retry works from the stored quote without a clock. Judging another review needs a time, and has none without it.
+  const reads: string[] = [];
+  const timeless = createNativeQuoteService({ query: (sql: string, values?: unknown[]) => {
+    reads.push(sql);
+    return runtime!.query(sql, values);
+  } }, {}, keyring, bindings);
+  const replayed = await timeless.quote(both, context, original.snapshot);
+  expect(replayed.projection).toEqual(original.projection);
+  expect(reads.filter(sql => sql.includes('clock_timestamp'))).toEqual([]);
+  expect(() => timeless.verify(replayed, reviewed)).toThrow('starter_quote_refresh_required');
+  timeless.verify(await timeless.quote(both, context, original.snapshot, original.atTime), reviewed);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(validUntil));
   try {
-    expect(() => quotes.verify(original, reviewed)).toThrow('starter_quote_refresh_required');
+    quotes.verify(original, reviewed);
   } finally { clock.mockRestore(); }
   for (const change of [{ ...both, line1: '202 Market St' }, { ...both, cart: { ...both.cart, lines: [
     { ...renew, mode: 'one_time' }, { ...once, sku: main, mode: 'subscription' },
@@ -1553,6 +1591,86 @@ describe.sequential('binds a mixed test card capture to its original card and re
   it('fences a group before its method receipt', () => exerciseCard('fence'), 120_000);
   it('renews choice boxes alone and in groups', () => exerciseCard('boxes'), 120_000);
 });
+
+it('posts the tax of a paid subscription through the real tax adapter when the application clock differs from the database', async () => {
+  const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
+  const { composeNativeBindings } = await installed('host/native-composition.ts');
+  const { dispatchAction } = await installed('host/bindings.ts');
+  const { buildUsTaxMarketPack, createDeterministicUsTaxClient, createUsTaxLifecycleBridge } = await installed('host/us-exclusive-tax.ts');
+  const { ownedPaymentAdapters: [paymentAdapter] } = await installed('owned/payment-rail.ts');
+  for (const file of ['host/provider-response.ts', 'host/provider-transport.ts'])
+    cpSync(join('examples/neutral-store', file), join(app, file));
+  const { composeProviderTaxClient, makeReportingDigest }: typeof ProviderTransport = await installed('host/provider-transport.ts');
+  type Commit = NonNullable<ReturnType<Parameters<typeof composeProviderTaxClient>[0]['effects']['commit']>>;
+  const config = buildUsConfiguration();
+  const connection = new URL(runtimeUrl);
+  connection.password = 'synthetic-conformance';
+  const actor = { customerRef: null, operatorRef: null, requesterKey: 'c'.repeat(64), requestOrigin: baseURL };
+  const now = () => new Date();
+  // One provider account. It never repeats a calculation ID.
+  const client = createDeterministicUsTaxClient({ accountRef: ownAccountRef, mode: 'test' }, undefined, now);
+  const observed: unknown[] = [];
+  for (const [clock, seconds] of [['behind', -120], ['ahead', 120]] as const) {
+    // The adapter reads the bridge's accepted quotes and the captures that the webhook reserves.
+    const reservations = new Map<string, Commit>();
+    const lifecycle = createUsTaxLifecycleBridge({ config, now, adapter: composeProviderTaxClient({
+      installationRef: config.purchase.taxExclusive!.installationRef, marketPack: buildUsTaxMarketPack(config), now,
+      client,
+      effects: {
+        accepted: ref => lifecycle.getAcceptedByEvidenceDigest(ref.evidenceDigest),
+        commit: ref => reservations.get(ref), reverse: () => undefined, findTransactionIdByReference: () => undefined,
+      },
+    }) });
+    const taxLifecycle = { ...lifecycle, reserveCommit(request: TaxCommitRequestV1, capture: Commit['capture'], before: string) {
+      reservations.set(request.transactionRef, { capture, send: { kind: 'ready', before },
+        requestDigest: makeReportingDigest({ operation: 'commit', request, capture }) });
+    } };
+    const input = {
+      configuration: config.id, locale: 'en', acquisitionCapability: ACQUISITION_TERMS_CAPABILITY,
+      country: 'US', subdivisionCode: 'CA', email: `clock-${clock}@example.test`, phone: '4155550123',
+      firstName: 'Example', lastName: 'Buyer', line1: '1 Market Street', city: 'San Francisco', postalCode: '94105',
+      termsAccepted: true, termsRevision: config.legal.revision,
+      cart: { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays,
+        lines: [{ sku: config.offer.products[0]!.sku, quantity: 2 }] },
+    };
+    const commandKey = randomUUID(), started = Date.now();
+    // Move only the application clock. PostgreSQL and the payment provider keep the real time.
+    vi.useFakeTimers({ toFake: ['Date'], now: started + seconds * 1000 });
+    const bindings = await composeNativeBindings(connection.href, { secureCookies: false, originFor: () => null },
+      config, { current: randomUUID() }, undefined, { taxLifecycle, paymentAdapter, paymentRailMode: 'test', captureDirectory: join(scratch, 'clock-mail') });
+    const call = (operation: string, payload: object) => dispatchAction(bindings, operation, payload, { actor, commandKey, config });
+    try {
+      const quote = await call('offer.validate', input);
+      expect(quote, quote.code).toMatchObject({ ok: true });
+      const { expectedTotal, quoteAcceptance, renewalNotice: { disclosureVersion, renderedDisclosure } } = quote.value;
+      const made = await call('checkout.create', { ...input, expectedTotal, quoteAcceptance, disclosureVersion, renderedDisclosure });
+      expect(made, made.code).toMatchObject({ ok: true });
+      const { rows: [attempt] } = await installer!.query(`SELECT i.id, pa.provider_attempt_id FROM public.commerce_settlement_intents i
+        JOIN public.payment_provider_attempts pa ON pa.settlement_intent_id=i.id WHERE i.order_id=$1`, [made.value.orderRef]);
+      vi.setSystemTime(started + (seconds + 30) * 1000);
+      const { rawBody, signature } = signGatewayWebhook({ id: `evt_clock_${clock}`, type: 'payment.succeeded',
+        createdAt: new Date(started).toISOString(), providerPaymentRef: attempt.provider_attempt_id, intentRef: attempt.id,
+        amountMinor: expectedTotal.amountMinor, currency: 'USD', customerRef: `cus_clock_${clock}`,
+        paymentMethodRef: `pm_clock_${clock}`, setupFutureUsage: 'off_session' });
+      const deliver = async () => {
+        const paid = await bindings.paymentWebhook.receive({ rawBody, receivedAt: new Date().toISOString(),
+          headers: { 'x-card-gateway-signature': signature } });
+        const { rows: [order] } = await installer!.query(`SELECT o.status, t.status AS tax,
+          EXISTS (SELECT 1 FROM public.subscription_activations a WHERE a.order_id=o.id) AS active
+          FROM public.commerce_orders o LEFT JOIN public.tax_transactions t ON t.order_id=o.id WHERE o.id=$1`, [made.value.orderRef]);
+        observed.push([clock, paid.status, order]);
+      };
+      await deliver();
+      // A clock behind the capture asks for the event again. The repeat posts the sale once that clock has passed the capture.
+      if (clock === 'behind') { vi.setSystemTime(started + 5_000); await deliver(); }
+    } finally {
+      await bindings.close();
+      vi.useRealTimers();
+    }
+  }
+  const posted = { status: 'paid', tax: 'committed', active: true };
+  expect(observed).toEqual([['behind', 503, { ...posted, tax: 'pending' }], ['behind', 200, posted], ['ahead', 200, posted]]);
+}, 120_000);
 
 async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
   const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
