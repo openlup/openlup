@@ -456,9 +456,12 @@ is outside those grants, continue independent checks and raise only the gap.
    receipt as a PR comment, then request auto-merge once within merge authority.
    Pending checks may finish afterwards; required source and group checks must
    pass before the queue merges. Confirm the merge on `main`.
-8. **Record FAIL and repair within two rounds.** Run `record` for every FAIL
-   before starting repairs. Start each repair round in a fresh writer session
-   with the open findings and rulings in its brief. Commit the fix once, then
+8. **Record FAIL and repair within two rounds.** Aim for one initial commit
+   and one combined repair. Give the required reviewers the same stable head.
+   Record the whole assigned batch before editing. Missing approvals while a
+   blocker remains do not call for more votes. Group findings by cause, check
+   related paths and give a fresh writer all open IDs, rulings and known CI
+   failures in one brief. Commit the fix once, then
    review only the cumulative delta since the last candidate, with the open finding cards, the full review
    floor and one fresh reviewer (a prior reviewer may also return). Take a full
    review if no such candidate exists, the base, intent or author changed, or the
@@ -467,8 +470,10 @@ is outside those grants, continue independent checks and raise only the gap.
    delta reviewer. Close each blocker explicitly and return to PASS when review
    succeeds.
 
-   Count at most two review rounds per campaign. After a second FAIL, stop
-   repairing and simplify, split or regroup. A delta-only closure round beyond
+   Count distinct failed heads, even if the remaining findings change or
+   shrink. At the second, stop before another writer, commit or preflight.
+   Finish the reviews on that head. If further edits are needed, simplify,
+   split or regroup. A delta-only closure round beyond
    the cap requires a recorded ruling by the accountable human, and any new
    material finding blocks the PR. A repair fails to converge when a
    finding class recurs on another path, the count of material findings fails to
@@ -485,7 +490,9 @@ is outside those grants, continue independent checks and raise only the gap.
    implementing the regrouped approach once. Carry prior open findings and rulings
    into the next campaign's brief and check them in its first round before
    reviewing the rest of the change. If the regrouped approach still fails on
-   a material finding, stop and give the accountable human options.
+   a material finding, stop and give the accountable human options. Follow the
+   [local review commands](docs/platform/contributing/delivery.md#native-review-and-accountability)
+   to record the decision and continue only within that ruling.
 9. **Preserve review coverage after PASS.** A test-only CI fix gets one reviewer
    on the delta only and uses no review round. A delta that removes or weakens
    an assertion, changes an expected value or adds a skip is a repair delta.

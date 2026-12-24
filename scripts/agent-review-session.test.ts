@@ -751,7 +751,10 @@ describe('native review decisions', () => {
     let session = recordReport(prepare(first), fail('A'), time);
     session = recordReport(session, fail('B'), time);
     session = recordReport(prepareCandidate(session, first, time, true), fail('C'), time);
-    expect(explainSession(session, first, time).campaignAdvisory).toMatchObject({ failedCandidates: 1, stopRepairs: false });
+    expect(explainSession(session, first, time)).toMatchObject({
+      campaignAdvisory: { failedCandidates: 1, stopRepairs: false },
+      nextAction: expect.stringContaining('Resolve open findings together: A, B, C'),
+    });
     const second = { ...first, head: '2'.repeat(40), tree: '3'.repeat(40) };
     session = recordReport(prepareCandidate(session, second, time), fail('D', second.tree), time);
     expect(explainSession(session, second, time)).toMatchObject({
@@ -764,11 +767,18 @@ describe('native review decisions', () => {
     expect(unchanged.history).toEqual(session.history);
     const sameHead = recordReport(unchanged, fail('E', second.tree), time);
     expect(explainSession(sameHead, second, time)).toMatchObject({
-      campaignAdvisory: { failedCandidates: 1, materialAfterRegroup: true, stopRepairs: true },
-      nextAction: expect.stringContaining('accountable human'),
+      campaignAdvisory: { failedCandidates: 0, regroupReady: true, materialAfterRegroup: false, stopRepairs: false },
+      openFindings: expect.arrayContaining([expect.objectContaining({ id: 'E' })]),
     });
     const third = { ...first, head: '4'.repeat(40), tree: '5'.repeat(40) };
-    session = recordReport(prepareCandidate(session, third, time), fail('E', third.tree), time);
+    session = prepareCandidate(sameHead, third, time);
+    expect(explainSession(session, third, time).campaignAdvisory).toMatchObject({ awaitingReview: true, stopRepairs: true });
+    session = recordReport(session, fail('E', third.tree), time);
+    expect(explainSession(session, third, time).campaignAdvisory).toMatchObject({
+      failedCandidates: 1, materialAfterRegroup: true, stopRepairs: true,
+    });
+    const ruled = recordRegroup(session, 'Owner-directed fix', time, 'ruling-1');
+    expect(() => recordRegroup(ruled, 'Again', time, ' ruling-1 ')).toThrow('fresh decision reference');
     expect(explainSession(session, third, time).nextAction).toContain('accountable human');
   });
 

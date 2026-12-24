@@ -169,11 +169,19 @@ export async function handlePrepare({ cwd, env, directory, path, session, args }
   if (locBudget.status === 'warn') {
     process.stderr.write(`WARNING: authored production LOC added (${locBudget.authoredProductionAdded}) exceeds target (${locBudget.target}); split the PR or document a cohesion rationale (hard cap ${locBudget.hardCap}).\n`);
   }
+  const deferOptions = await sessionLegacyDeferOptions(cwd, session);
+  if (session?.candidate && observed.clean) {
+    const sameHead = session.candidate.head === observed.head;
+    if (fresh || !sameHead || session.candidate.base !== observed.base) {
+      const { campaignAdvisory: campaign, nextAction } = explainSession(session, observed, Date.now(), deferOptions);
+      demand(!campaign?.stopRepairs, nextAction, 'REGROUP_REQUIRED');
+      demand(!campaign?.regroupReady || !sameHead, 'prepare the distinct regrouped head, not a reset of the same candidate', 'REGROUP_REQUIRED');
+    }
+  }
   if (!fresh && session?.candidate && session.candidate.head !== observed.head) {
     try { await git(cwd, 'merge-base', '--is-ancestor', session.candidate.head, observed.head); }
     catch { throw new Error('invalid: rebased history; use prepare --new'); }
   }
-  const deferOptions = await sessionLegacyDeferOptions(cwd, session);
   if (!fresh && session?.version === 3 && session.candidate &&
     session.candidate.base === observed.base && session.candidate.head !== observed.head &&
     observed.clean) {
