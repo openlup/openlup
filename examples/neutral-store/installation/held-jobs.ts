@@ -67,13 +67,13 @@ export async function holdStoreJobs(db: Db, config: StoreConfig, { reason, backu
   });
 }
 
-/** Undo `holdStoreJobs`: a store that was held before stays held. */
+/** Undo `holdStoreJobs`: a store that was held before stays held. A pause that an operator has set since the hold stays too. */
 export async function putBackStoreJobs(db: Db, state: JobsHoldState): Promise<void> {
   await change(db, async () => {
     if (state.record) await write(db, state.record);
     else await db.query('DELETE FROM public.commerce_settings WHERE key=$1', [jobsHoldKey]);
-    await db.query('UPDATE public.platform_job_controls SET paused_until=($1::jsonb->>job_name)::timestamptz WHERE job_name<>ALL($2::text[])',
-      [JSON.stringify(state.pauses), upkeepJobs]);
+    await db.query('UPDATE public.platform_job_controls SET paused_until=($1::jsonb->>job_name)::timestamptz WHERE paused_until=$2',
+      [JSON.stringify(state.pauses), forever]);
   });
 }
 

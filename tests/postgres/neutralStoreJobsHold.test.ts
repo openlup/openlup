@@ -172,6 +172,15 @@ describe('the hold and its release', () => {
     expect(await release()).toMatchObject({ released: true });
     expect(await controls()).toMatchObject({ [names.renewal]: last, [names.care]: last, [names.checkout]: null });
   });
+  it('a restore that fails keeps a pause that an operator set during it', async () => {
+    const set = (job: string, until: string) => owner.query('UPDATE public.platform_job_controls SET paused_until=$2 WHERE job_name=$1', [job, until]);
+    const first = await hold(); await set(names.renewal, '2030-01-01T00:00:00Z');
+    const second = await hold('replaced'); await set(names.care, '2031-01-01T00:00:00Z');
+    await putBackStoreJobs(client, second);
+    expect(await controls()).toMatchObject({ [names.renewal]: '2030-01-01 00:00:00+00', [names.care]: '2031-01-01 00:00:00+00', [names.checkout]: forever });
+    await putBackStoreJobs(client, first);
+    expect(await controls()).toMatchObject({ [names.renewal]: '2030-01-01 00:00:00+00', [names.care]: '2031-01-01 00:00:00+00', [names.checkout]: null });
+  });
   it('no operator changes a pause between the reading of the pauses and the hold', async () => {
     const blocked: string[] = [];
     const watched = { query: async (text: string, values?: unknown[]) => {
