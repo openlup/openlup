@@ -158,11 +158,12 @@ notice by itself. Nobody was charged.
    for the same delivery.
    While the case of a retry is open, the customer cannot pause or cancel the subscription.
 
-Ask for the event as soon as you see the case. A provider sends an event again only for a
-limited time. The card provider of the starter's adapter allows it for 15 days after the
+For a retry, ask for the event as soon as you see the case. A provider sends an event again
+only for a limited time. The card provider of the starter's adapter allows it for 15 days after the
 event in its dashboard, and for 30 days with its command-line tool. After that time the
 payment stays at the provider and the renewal stays on this list. Do not refund or collect
-on suspicion.
+on suspicion. If the provider shows that the payment succeeded, agree with the customer how
+to continue.
 
 ```sh
 ./lifecycle renewal-result --configuration <id> --operation <renewal ID> \
@@ -218,7 +219,7 @@ answer in `payment_provider_reconciliation_runs`.
 
 A search at the provider is not part of the starter. The renewal binding accepts
 one. A reference that it finds does not finish the renewal by itself, so the case
-stays on this list. The provider's next event or the command finishes it.
+stays on this list. The provider's next event finishes it, or for a first charge the command.
 
 ### A paid renewal that the store cannot settle
 

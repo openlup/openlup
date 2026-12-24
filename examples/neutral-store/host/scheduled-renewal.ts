@@ -85,7 +85,7 @@ const recordFix: Record<Extract<RecordAnswer, { kind: 'refused' }>['reason'] | E
   operation_unknown: 'Copy the renewal ID from the case reference in the operator panel.',
   already_settled: 'This renewal is paid with another payment. If the provider took this payment too, refund it there.',
   payment_not_prepared: 'No payment of this renewal waits for a result. ' + compareAtProvider,
-  payment_ambiguous: 'Look at the provider for every payment of this order, not only the last one, and collect nothing else. This renewal has more than one payment attempt, and this command cannot record one of them. If one payment took the money, have the provider send its event again. Refund only if two payments took money.',
+  payment_ambiguous: 'Look at the provider for every payment of this order, not only the last one, and collect nothing else. This renewal has more than one payment attempt, and this command cannot record any of them. If one payment took the money, have the provider send its event again. Refund only if two payments took money.',
   provider_mismatch: 'Select the configuration whose payment provider took this payment.',
   another_reference_saved: 'The store has another payment reference for this renewal. If the provider took two payments, refund one there.',
   reference_in_use: 'This payment belongs to another order. ' + compareAtProvider,
