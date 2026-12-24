@@ -56,9 +56,31 @@ export function createPostgresProviderRenewalPaymentRecorder(input: ProviderRene
     const row = await readRenewalPayment(db, { operationId: request.operationId });
     if (!row) return refuse("operation_unknown");
     const issue = unusable(row, payments.provider, reference);
-    if (issue === "already_settled" && row.attemptRef === reference && row.provider === payments.provider) return { kind: "recorded", result: "succeeded", replayed: true };
+    const intent = row.intentId, attempt = row.attemptId!, refused = row.state === "refused", at = nativeInstant(input.now());
+    /** Runs on one transaction, only when the renewal is still as it was when the command read it. */
+    const unchanged = (work: (tx: SubscriptionQueryExecutor) => Promise<ProviderRenewalRecordResult>) => input.withTransaction(async tx => {
+      await tx.query("SELECT public.payment_provider_lock_aggregate($1::uuid)", [intent]);
+      const now = await readRenewalPayment(tx, { operationId: row.operationId });
+      return JSON.stringify(now) === JSON.stringify(row) ? work(tx) : refuse("renewal_changed");
+    });
+    const audit = (tx: SubscriptionQueryExecutor, stored: string, result: string, facts: object = {}) => input.reconciliationFor(tx).recordEvidence({
+      idempotencyKey: `operator-renewal-payment:${attempt}:${randomUUID()}`, provider: payments.provider, providerPaymentId: reference,
+      paymentIntentId: intent, paymentAttemptId: attempt, localStatus: row.attemptStatus!, providerStatus: result, correctionStatus: "observed", checkedAt: at,
+      payload: { source: "operator_renewal_payment", operator, reason, renewalOperationId: row.operationId, providerPaymentRef: reference, result, stored, ...facts } });
+    const unsettled = new Error("The store did not settle this payment");
+    /** Ends the renewal of a settled payment. The store's own rows give the printed word. Neither the person nor the provider's answer does. */
+    const close = async (tx: SubscriptionQueryExecutor, facts?: object): Promise<ProviderRenewalRecordResult> => {
+      await closePaidRenewal(tx, intent, reference, outcome => input.settlement(tx).recordTerminalOutcome(outcome));
+      const stored = await readRenewalPayment(tx, { operationId: row.operationId });
+      if (stored?.intentStatus !== "settled" || (stored.state !== "succeeded" && stored.retry !== "recovered")) throw unsettled;
+      await audit(tx, "succeeded", "succeeded", facts);
+      return { kind: "recorded", result: "succeeded", replayed: false };
+    };
+    if (issue === "already_settled" && row.attemptRef === reference && row.provider === payments.provider) {
+      // A run can end after it settled the payment and before it closed the renewal. The settled payment is the proof.
+      return row.state === "attempt_prepared" && !row.retry ? unchanged(close) : { kind: "recorded", result: "succeeded", replayed: true };
+    }
     if (issue) return refuse(issue);
-    const intent = row.intentId, attempt = row.attemptId!, refused = row.state === "refused";
 
     // The only provider read, before any transaction. The proof, the result and its time all come from this answer.
     const read = await payments.adapter.readbackPort.readPayment({ identity: { provider: payments.provider, intentRef: intent,
@@ -85,28 +107,17 @@ export function createPostgresProviderRenewalPaymentRecorder(input: ProviderRene
     if (!paid && refused) return unfinished ? refuse("provider_payment_unfinished") : { kind: "recorded", result: "failed", replayed: true };
     if (!paid && !unfinished) return refuse("refusal_not_supported_yet");
 
-    const at = nativeInstant(input.now()), occurredAt = paid && read.providerOccurredAt ? nativeInstant(read.providerOccurredAt) : null;
-    /** Runs on one transaction, only when the renewal is still as it was before the provider was asked. */
-    const unchanged = (work: (tx: SubscriptionQueryExecutor) => Promise<ProviderRenewalRecordResult>) => input.withTransaction(async tx => {
-      await tx.query("SELECT public.payment_provider_lock_aggregate($1::uuid)", [intent]);
-      const now = await readRenewalPayment(tx, { operationId: row.operationId });
-      return JSON.stringify(now) === JSON.stringify(row) ? work(tx) : refuse("renewal_changed");
-    });
-    const audit = (tx: SubscriptionQueryExecutor, stored: string) => input.reconciliationFor(tx).recordEvidence({
-      idempotencyKey: `operator-renewal-payment:${attempt}:${randomUUID()}`, provider: payments.provider, providerPaymentId: reference,
-      paymentIntentId: intent, paymentAttemptId: attempt, localStatus: row.attemptStatus!, providerStatus: read.kind, correctionStatus: "observed", checkedAt: at,
-      payload: { source: "operator_renewal_payment", operator, reason, renewalOperationId: row.operationId, providerPaymentRef: reference,
-        result: read.kind, stored, observedMoney: read.observedMoney, providerOccurredAt: occurredAt } });
+    const occurredAt = paid && read.providerOccurredAt ? nativeInstant(read.providerOccurredAt) : null;
+    const facts = { observedMoney: read.observedMoney, providerOccurredAt: occurredAt };
 
     // The store settles beside a refusal only the refused attempt's own payment, and only with its time.
     if (refused && (row.attemptRef !== reference || !occurredAt)) return refuse("payment_not_recordable");
 
-    const unsettled = new Error("The store did not settle this payment");
     try {
       return await unchanged(async tx => {
         if (!refused) await saveRenewalReference(tx, row, { reference, at, acknowledge: ack => input.settlement(tx).acknowledgeExternalAttempt(ack) });
         if (!occurredAt) {
-          await audit(tx, "pending");
+          await audit(tx, "pending", read.kind, facts);
           return { kind: "recorded", result: "pending", replayed: false,
             reason: paid ? "provider_time_missing" : read.kind === "pending" ? "provider_processing" : "provider_unfinished" };
         }
@@ -116,12 +127,7 @@ export function createPostgresProviderRenewalPaymentRecorder(input: ProviderRene
           providerStatus: read.kind, resultStatus: "succeeded", occurredAt, failureReason: null, checkedAt: at,
           payload: { observedMoney: read.observedMoney, providerOccurredAt: occurredAt, capturedAmountBasis: "provider_capture_v1",
             ...(read.providerAccountRef ? { providerAccountRef: read.providerAccountRef } : {}) } });
-        await closePaidRenewal(tx, intent, reference, outcome => input.settlement(tx).recordTerminalOutcome(outcome));
-        // The store's own rows give the printed word. Neither the person nor the provider's answer does.
-        const stored = await readRenewalPayment(tx, { operationId: row.operationId });
-        if (stored?.intentStatus !== "settled" || (stored.state !== "succeeded" && stored.retry !== "recovered")) throw unsettled;
-        await audit(tx, "succeeded");
-        return { kind: "recorded", result: "succeeded", replayed: false };
+        return close(tx, facts);
       });
     } catch (error) {
       if (referenceInUse(error)) return refuse("reference_in_use");

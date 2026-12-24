@@ -202,7 +202,8 @@ answer in `payment_provider_reconciliation_runs`.
 | `provider_money_mismatch`, `provider_capture_review` | The provider has another amount or currency, or did not take the whole amount. |
 | `provider_mismatch`, `payment_scope_mismatch`, `payment_rail_unavailable` | The selected configuration has another payment provider, account or mode. |
 | `readback_unsupported` | The payment adapter cannot read a payment. |
-| `provider_result_unknown`, `renewal_changed` | There is no usable answer, for example because the reference is wrong. Check it and repeat the command. |
+| `provider_result_unknown` | There is no usable answer, for example because the reference is wrong. Check it and repeat the command. |
+| `renewal_changed` | The renewal changed while the provider was asked. Repeat the command. |
 | `payment_not_prepared`, `input_invalid` | No payment of this renewal waits for a result, or an option is not valid. |
 
 A search at the provider is not part of the starter. The renewal binding accepts

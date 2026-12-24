@@ -1135,6 +1135,33 @@ describe("reviewed native execution boundaries", () => {
       }
       expect((await settled()).intent).toBe("settled");
     });
+    it("closes a renewal whose run ended between the payment and the end of the renewal", async () => {
+      await lose();
+      answer = found({ status: "processing", amount_received: 0 });
+      expect(await record()).toMatchObject({ result: "pending" });
+      answer = found();
+      await compose({ ...local, adapter: adapterFor() } as typeof local).rail.readOutcome({ settlementIntentId: prepared.settlementIntentId, orderId: prepared.orderId,
+        subscriptionId: f.subscription, amountMinor: 200, currency: "XXX", externalAttemptRef: `pi_${f.operation}` });
+      expect(await settled()).toMatchObject({ intent: "settled", operation: "attempt_prepared" });
+      const asked = reads;
+      expect(await record({ reference: "pi_other" })).toEqual(refusedAs("already_settled"));
+      expect(await record({ operator: "Second" })).toEqual({ kind: "recorded", result: "succeeded", replayed: false });
+      expect(await settled()).toEqual({ intent: "settled", operation: "succeeded", reference: `pi_${f.operation}` });
+      expect(await audits()).toEqual([{ operator: "Example", stored: "pending" }, { operator: "Second", stored: "succeeded" }]);
+      expect(await record()).toEqual({ kind: "recorded", result: "succeeded", replayed: true });
+      expect(reads).toBe(asked);
+    });
+    it("changes nothing for the paid payment of a refused attempt after the subscription was paused", async () => {
+      await refuseRenewal("webhook", "insufficient_funds");
+      const care = configurations.supplements!.renewal.subscriptionCare, actorId = randomUUID();
+      await createPostgresSubscriptionCommandStore({ lifecycleTerms: care.terms, withTransaction: transaction,
+        admitSubscriptionCommand: facts => admitCareCommand(care, facts) }).apply({ actorId, clientId: f.client, idempotencyKey: `operator:${randomUUID()}`,
+        subscriptionId: f.subscription, now: new Date().toISOString(), action: "pause",
+        payload: { actorKind: "operator", operatorId: actorId, reason: "Case 42", pausePreset: "indefinite" } });
+      const before = [await state(), await recovery()];
+      expect(await record()).toEqual(refusedAs("payment_not_recordable"));
+      expect([await state(), await recovery()]).toEqual(before); expect(await audits()).toEqual([]);
+    });
     it("records a refusal event after a pending answer as an ordinary refusal", async () => {
       await lose();
       answer = found({ status: "processing", amount_received: 0 });
