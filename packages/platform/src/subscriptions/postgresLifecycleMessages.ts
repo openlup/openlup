@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { subscriptionLifecycleTemplate } from "./lifecycleMessages.js";
 import { SNAPSHOT_SQL, subscriptionRecord, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
-import { dailyTry, deliverySchedules, maxNoticeBatch, currentChange, noticeSuppressed, requiresNoticeReconciliation, stockNotices, completeSystemNotice, decisionProbe, paymentNoticeCurrent, reconcileSystemNotices, runAtRiskNotices, runOperatorNotices, systemNoticeIdentity, newOrder, noticeKey, takeTurns } from "./postgresNoticeExtensions.js";
+import { dailyTry, declinedRenewals, deliverySchedules, maxNoticeBatch, currentChange, noticeSuppressed, requiresNoticeReconciliation, stockNotices, completeSystemNotice, decisionProbe, paymentNoticeCurrent, reconcileSystemNotices, runAtRiskNotices, runOperatorNotices, systemNoticeIdentity, newOrder, noticeKey, takeTurns } from "./postgresNoticeExtensions.js";
 
 type Recipient = { email: string; firstName: string | null; country: string | null };
 async function upcomingCharge(db: SubscriptionQueryExecutor, subscriptionId: string, renewalAt: string, clientId: string) {
@@ -132,6 +132,10 @@ export interface NativeLifecycleMessagesOptions {
   skipSubscription?(subscriptionId: string): Promise<boolean>;
   /** With reconcileChanges, report the current later schedule after all active parcels arrive. */
   reconcileDeliverySchedule?: boolean;
+  /** With reconcileChanges, tell the customer once about a declined renewal that is never tried again, because its tax is
+   * added on top of the price. `bind` gets the kind `subscription.renewal_declined` with `operationId`, `amountMinor`,
+   * `currency` and `temporary`: true only when the same card can be expected to pay the next delivery. */
+  reportDeclinedRenewals?: boolean;
   /** Stop dispatch only for a proven stale capture or changed frozen recipient. Preserve prior attempts for reconciliation. */
   isObsoleteCapture?(error: unknown): boolean;
   /** With reconcileChanges, check separate durable transport evidence before suppression or refusal
@@ -262,6 +266,8 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
         await runOperatorNotices(options, db, limit, policy, result);
         const dunning = (await db.query(`SELECT *,${decisionProbe} FROM public.subscription_dunning_claim_batch($1::integer,$2::integer,$3::integer)`,
           [limit, dispatch.leaseSeconds, dispatch.maxAttempts])).rows;
+        const declines = options.reconcileChanges && options.reportDeclinedRenewals
+          && (await db.query(`SELECT ${decisionProbe}`)).rows[0]?.decision_installed === true;
         const sources = (await db.query(`WITH sources AS (
           SELECT e.id,'event' AS source,e.subscription_id,s.client_id,e.event_type AS kind,e.payload,false AS outbox,e.occurred_at AS noticed_at
           FROM public.subscription_events e JOIN public.subscriptions s ON s.id=e.subscription_id
@@ -272,6 +278,9 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
           ${options.reconcileChanges && options.reconcileDeliverySchedule ? `
           UNION ALL SELECT id,'event',subscription_id,client_id,'subscription.delivery_rescheduled','{}'::jsonb,false,("changedAt"#>>'{}')::timestamptz
           FROM (${deliverySchedules}) schedule` : ""}
+          ${declines ? `
+          UNION ALL SELECT id,'event',subscription_id,client_id,'subscription.renewal_declined','{}'::jsonb,false,created_at
+          FROM (${declinedRenewals}) declined` : ""}
           UNION ALL SELECT r.id,'reminder',r.subscription_id,s.client_id,
           CASE r.reminder_kind WHEN 'pause_ending' THEN 'subscription.pause_reminder_due' ELSE 'subscription.renewal_upcoming' END,
           jsonb_build_object('reminderDay',r.reminder_day)||CASE WHEN r.renewal_at IS NOT NULL

@@ -1667,6 +1667,10 @@ export interface NativeLifecycleMessagesOptions {
     skipSubscription?(subscriptionId: string): Promise<boolean>;
     /** With reconcileChanges, report the current later schedule after all active parcels arrive. */
     reconcileDeliverySchedule?: boolean;
+    /** With reconcileChanges, tell the customer once about a declined renewal that is never tried again, because its tax is
+     * added on top of the price. `bind` gets the kind `subscription.renewal_declined` with `operationId`, `amountMinor`,
+     * `currency` and `temporary`: true only when the same card can be expected to pay the next delivery. */
+    reportDeclinedRenewals?: boolean;
     /** Stop dispatch only for a proven stale capture or changed frozen recipient. Preserve prior attempts for reconciliation. */
     isObsoleteCapture?(error: unknown): boolean;
     /** With reconcileChanges, check separate durable transport evidence before suppression or refusal

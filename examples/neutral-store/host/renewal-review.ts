@@ -109,6 +109,8 @@ function renewalIssue(row: Record<string, unknown>): Review['issue'] {
     case 'payment_method_revoked': case 'missing_provider_method_ref': case 'payment_method_unavailable': return 'method';
     case 'hard_do_not_retry': return 'final';
     case 'soft_retryable': case 'soft_retry_delayed': case 'temporary': return 'transient';
+    // A decline without a usable reason. With tax on top the customer has to act on it.
+    case 'indeterminate': return row.net_fixed === true ? 'final' : 'unclassified';
     default: return 'unclassified';
   }
 }

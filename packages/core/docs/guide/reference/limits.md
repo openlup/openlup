@@ -425,6 +425,7 @@ nor blocks the paid receipt.
 | --- | --- | --- |
 | Collect retention consent in the portal | No retention-consent capture is provided. Newsletter preferences do not grant retention consent; scheduled winback uses the native retention gate. | —; no consent capture control |
 | Use signed unsubscribe or a legacy participant unsubscribe source | Signed unsubscribe is unbound. The legacy action has no participant source and refuses locally. | `host_binding_required` for signed unsubscribe; `native_legacy_tester_source_unavailable` for the legacy action |
+| Retry a declined renewal with tax added on top | A store with a payment provider sends the customer one notice and does not try the payment again. The notice and the account name what helps: after a temporary refusal a pause, otherwise cancelling and a new order with another card. The operator panel lists the renewal under **Exceptions** and **Dunning & Failed Renewals**, but cannot charge, pause or cancel it. If earlier payment evidence is incomplete, no notice goes out. | `subscription_lifecycle_payment_blocked` |
 
 The starter requests a current price with `requireUpcomingCharge` on
 `createPostgresLifecycleMessages`. Other hosts retain the original payload
@@ -763,7 +764,9 @@ order](../how-to/build/checkout-recovery.md) has separate admission rules.
 The US tax-exclusive example uses a seeded product. A quote marked
 `tax_calculated_at_address` can open the address form. Review the updated
 total including tax before accepting terms. An expired quote requires a
-refresh. These demonstrations use simulated payments.
+refresh. These demonstrations use simulated payments. With the supplied tax
+setup, a store that adds sales tax sells only to the states in
+`registeredSubdivisions`.
 
 For a US one-time order, the native starter accepts one automatic
 `promotion-engine.v2` fixed amount on the order's products. Configure

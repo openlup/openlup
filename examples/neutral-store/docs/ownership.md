@@ -278,6 +278,12 @@ produce a new forecast. Check the subscription and
 `subscription-delivery-rescheduled` mail controls before retrying. Never
 confirm a replacement to clear a queue entry before actual arrival.
 
+The worker also enables `reportDeclinedRenewals`. When a renewal with tax on
+top is declined, the customer gets one notice, because no retry follows. A
+decline older than 72 hours stays silent. `declinedRenewalAdvice` in
+`shared/renewal-config.ts` holds the advice for the notice and the account.
+Switch the mail off with the `subscription-renewal-declined` control.
+
 To change reminder timing, run
 `npm run settings -- list --goal 'at-risk notices' --json` and
 `npm run settings -- show renewal.subscriptionCare.notices --json`.

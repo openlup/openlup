@@ -11,7 +11,7 @@ import type { NativeLifecycleNotice, NativeLifecycleMessagesOptions, NativeWinba
 import type { TransactionalDeliveryCommand, TransactionalDeliveryReceiptStore } from '@openlup/platform/communications/contracts';
 import { createPrivateCapture, type PrivateCapture, type CaptureValue } from './private-capture.ts';
 import { createNoticeArtifacts, isNoticeKind, type NoticeArtifactV1 } from './notice-artifact.ts';
-import { assertRenewalConfig } from '../shared/renewal-config.ts';
+import { assertRenewalConfig, declinedRenewalAdvice, pauseOffered } from '../shared/renewal-config.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { copy as portalCopy } from '../owned/copy.ts';
 import type { StoreEmailDelivery, StoreEmailMessage } from './email-delivery.ts';
@@ -312,8 +312,8 @@ export function createLifecycleNoticeHost(input: {
       // A pending failure can outlive its retry permission. Re-render with
       // the frozen token and compare before reusing the captured command.
       // A confirmation without an earlier attempt never left the store, so its text can still be corrected below.
-      // In capture mode the stored text is the delivery itself.
-      const correctable = existing && reconcile && kind === 'subscription.created' && input.email?.mode === 'test';
+      // The same holds for the only message about a declined renewal. In capture mode the stored text is the delivery itself.
+      const correctable = existing && reconcile && ['subscription.created', 'subscription.renewal_declined'].includes(kind) && input.email?.mode === 'test';
       if (!record || (refreshable && !priorEmail) || kind === 'payment_failed') {
         let token = record?.token ?? null, expiresAt = record?.expiresAt ?? null;
         if (needsToken && !record) {
@@ -359,6 +359,7 @@ export function createLifecycleNoticeHost(input: {
             'subscription.cycle_skipped': change.skip,
             'subscription.delivery_rescheduled': notice.payload.afterDelivery === true
               ? (pl ? 'Harmonogram po doręczeniu' : 'Schedule after delivery') : change.slide,
+            'subscription.renewal_declined': pl ? 'Płatność za odnowienie nie powiodła się' : 'Your renewal payment did not go through',
             'subscription_stock_wait.started': change.waiting,
             'subscription_stock_wait.resumed': change.resumed,
           } : {}),
@@ -423,6 +424,12 @@ export function createLifecycleNoticeHost(input: {
           else if (payload.pauseEndsAt === null) lines.push(change.paused);
         }
         if (reconcile && (notice.kind === 'subscription.resumed' || notice.kind === 'subscription.pause_reminder_due')) lines.push(change.payment);
+        if (reconcile && notice.kind === 'subscription.renewal_declined') {
+          const unpaid = formatCurrencyMinor(Number(payload.amountMinor), { currency: String(payload.currency), locale });
+          lines.push(...declinedRenewalAdvice(locale, payload.temporary === true && pauseOffered(config.renewal.subscriptionCare)),
+            `${pl ? 'Nieopłacona dostawa' : 'Unpaid delivery'}: ${unpaid}`, `${pl ? 'Numer odnowienia' : 'Renewal reference'}: ${payload.operationId}`);
+          if (config.supportEmail) lines.push(`${pl ? 'Pytania' : 'Questions'}: ${config.supportEmail}`);
+        }
         if (notice.kind.startsWith('subscription_stock_wait.')) {
           lines.push(`${change.cycle} #${payload.cycleNumber}`);
           when(change.cycle, payload.scheduledAt);
@@ -440,7 +447,7 @@ export function createLifecycleNoticeHost(input: {
             when(portalCopy[locale].careNext, payload.nextCycleAt);
           }
         }
-        if (['subscription.renewal_upcoming', 'subscription.pause_reminder_due', 'subscription.renewal_at_risk'].includes(notice.kind)) {
+        if (['subscription.renewal_upcoming', 'subscription.pause_reminder_due', 'subscription.renewal_at_risk', 'subscription.renewal_declined'].includes(notice.kind)) {
           const account = new URL(routes.account[locale], input.publicOrigin);
           account.searchParams.set('sub', notice.subscriptionId);
           if (notice.kind === 'subscription.renewal_at_risk') account.searchParams.set('sekcja', 'payments');

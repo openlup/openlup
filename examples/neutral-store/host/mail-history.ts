@@ -40,6 +40,8 @@ async function sources(pool: Pool, lookup: Lookup | { messageId: string }) {
         AND event_type IN ('subscription.pause_reminder_due','subscription.notice.at_risk')
       UNION ALL SELECT id,subscription_id,'event',aligned_at,'subscription.change',0,'recorded'
         FROM public.subscription_delivery_alignment_cases WHERE subscription_id=$1 AND state='aligned'
+      UNION ALL SELECT id,subscription_id,'event',created_at,'subscription.change',0,'recorded'
+        FROM public.subscription_retry_obligations WHERE subscription_id=$1 AND case_id IS NULL
       UNION ALL SELECT id,subscription_id,'reminder',enqueued_at,
         CASE reminder_kind WHEN 'pause_ending' THEN 'subscription.pause_reminder_due' ELSE 'subscription.renewal_upcoming' END,0,'recorded'
         FROM public.subscription_reminder_ledger WHERE subscription_id=$1

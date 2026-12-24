@@ -346,6 +346,14 @@ one aligned order and agreement share one receipt. The first run can pick
 up existing eligible cases with a future date. Leave the option unset to
 omit this scan. See [arrival and subscriptions](fulfillment.md#arrival-and-subscriptions).
 
+The starter also enables `reportDeclinedRenewals`, together with
+`reconcileChanges`. A declined renewal with tax on top is not tried again and
+opens no dunning case. The worker then binds one `subscription.renewal_declined`
+notice with `operationId`, `amountMinor`, `currency` and `temporary`. Only a
+`temporary` refusal leaves the same card usable for the next delivery. Your
+`bind` must render this kind before you enable the option. A decline older
+than 72 hours stays silent.
+
 The account reads winback status, refusal and receipt reference;
 that read grants no consent writer. The starter leaves the native default
 retention gate in place. Arbitrary future-term edits refuse with
