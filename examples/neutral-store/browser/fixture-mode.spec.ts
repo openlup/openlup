@@ -425,11 +425,13 @@ for (const version of [1, 2] as const) test(`an edited version ${version} cart w
     // The answer for four units arrives only after the buyer has asked for five.
     let release = () => {};
     const five = new Promise<void>(resolve => { release = resolve; });
+    let held: Promise<void> | undefined;
     await page.route('**/api/actions/offer.validate', async route => {
       const { cart } = route.request().postDataJSON();
       quoted.push(cart);
       const response = await route.fetch();
       if (cart.lines[0].quantity === 4) await five;
+      await held;
       await route.fulfill({ response }).catch(() => {});
       if (cart.lines[0].quantity === 5) release();
     });
@@ -466,14 +468,24 @@ for (const version of [1, 2] as const) test(`an edited version ${version} cart w
     await page.waitForTimeout(300);
     expect(await total.innerText()).toBe(second);
 
-    if (version === 1) for (const [name, value, expected] of [['mode', 'subscription', { mode: 'subscription' }],
-      ['cadenceDays', '56', { mode: 'subscription', cadenceDays: 56 }]] as const) {
+    // A version 2 cart keeps the mode in its line and the interval in its plan.
+    for (const [field, value, expected] of [
+      version === 1 ? ['select[name="mode"]', 'subscription', { mode: 'subscription' }] as const
+        : ['select[data-line-mode]', 'subscription', { lines: [{ mode: 'subscription' }] }] as const,
+      ['select[name="cadenceDays"]', '56', version === 1 ? { mode: 'subscription', cadenceDays: 56 }
+        : { lines: [{ mode: 'subscription' }], subscription: { cadenceDays: 56 } }] as const,
+    ]) {
       const before = quoted.length;
-      const answered = page.waitForResponse(response => response.url().endsWith('/api/actions/offer.validate'));
-      await page.locator(`select[name="${name}"]`).selectOption(value);
-      await answered;
-      expect(quoted.slice(before)).toMatchObject([expected]);
+      let answer = () => {};
+      held = new Promise<void>(resolve => { answer = resolve; });
+      await page.locator(field).selectOption(value);
+      // The old price and the way to checkout are gone while the new selection has no answer.
+      await expect(proceed, `${field} withdraws the offer`).toHaveCount(0);
+      await expect(total).toHaveCount(0);
+      await expect.poll(() => quoted.slice(before)).toMatchObject([expected]);
+      answer();
       await expect(proceed).toBeVisible();
+      await expect(total).toBeVisible();
     }
     // Checkout by keyboard takes the selection that the page quoted, and back shows it again.
     await proceed.focus();
