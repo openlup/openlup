@@ -276,6 +276,7 @@ test('an old payment link says that a newer one was sent, and other refusals kee
     const renewal = { orderRef: 'order', subscriptionRef: 'subscription', failedAttempts: 1, automaticRetryLimit: 3, nextRetryAt: null, total: { amountMinor: 100, currency: 'USD' } };
     const card = pl ? /wymień ją i otwórz ten link ponownie/u : /replace it and open this link again/u;
     assert.match(recoveryDetail({ state: 'method_unavailable', renewal }, locale), card);
+    assert.match(recoveryDetail({ state: 'method_unavailable', renewal }, locale), pl ? /Anuluj subskrypcję .+ nowe zamówienie z inną kartą/u : /Cancel the subscription .+ new order with another card/u);
     assert.doesNotMatch(recoveryDetail({ state: 'awaiting_confirmation', renewal }, locale), card);
   }
 });

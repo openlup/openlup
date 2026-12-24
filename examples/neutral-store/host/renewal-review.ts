@@ -5,6 +5,11 @@ import { createPostgresCommerceSettlementReadPort } from '@openlup/platform/comm
 import type { OperationValue } from '../shared/api.ts';
 import type { PortalSubscription } from '../shared/renewal-config.ts';
 
+/** SQL: the saved card is the one that the last payment of this renewal refused for good. It is never charged for this renewal again. */
+export const refusedCard = (subscription: string, intent: string, decision: string) => `(public.subscription_method_uses_recorded_refs(${subscription})
+  AND ${decision}->>'failureClass' IN ('hard_do_not_retry','mandate_dead') AND public.subscription_method_health_read(${subscription})->>'provider_method_ref'
+    =public.payment_provider_attempt_read(${intent},NULL)#>>'{requestPayload,paymentMethodRef}')`;
+
 // A refused original can outlive a recovered retry. Only the current unpaid
 // obligation can establish a schedule. The retry owner still rechecks at dispatch.
 export function renewalReview(sandboxOnly = false, maxAgeHours?: number) {
@@ -30,6 +35,7 @@ export function renewalReview(sandboxOnly = false, maxAgeHours?: number) {
               WHEN decision->>'route' IN ('retry','authorized') AND ${overdue} THEN 'retry_overdue'
               ELSE COALESCE(decision->>'failureClass', r.failure_class, op.terminal_reason) END AS failure_code,
          NOT (${unavailable}) AND ${confirmationEnded} AS confirmation_ended,
+         public.subscription_method_uses_recorded_refs(s.id) AND NOT coalesce(${refusedCard('s.id', 'i.id', 'decision')},true) AS card_not_refused,
          (${manual}) AS net_fixed,
          i.order_id, i.amount_minor, i.currency_code,
          GREATEST(op.updated_at, r.updated_at) AS updated_at,
@@ -86,10 +92,11 @@ export async function readRecoveryCase(db: Pool | PoolClient, actor: string, ope
               WHERE a.obligation_id=r.obligation_id AND a.retry_attempt=r.retry_attempt)
             AND EXISTS (SELECT FROM public.subscription_dunning_notifications n WHERE n.case_id=d.id
               AND n.notification_kind='payment_failed' AND n.recipient_kind='customer')) IS NOT TRUE THEN 'review'
-           WHEN EXISTS (SELECT FROM public.subscription_dunning_notifications n WHERE n.case_id=d.id
-              AND n.notification_kind='payment_recovery' AND n.recipient_kind='customer')
-            AND EXISTS (SELECT FROM public.commerce_checkout_recovery_tokens t WHERE t.order_id=o.id
-              AND t.client_id=r.client_id AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp()) THEN 'existing'
+           -- A later decline makes a token that nobody receives. Only a message that is not older than the token carries it.
+           WHEN NOT r.confirmation_ended AND EXISTS (SELECT FROM public.commerce_checkout_recovery_tokens t
+              JOIN public.subscription_dunning_notifications n ON n.case_id=d.id AND n.created_at>=t.created_at
+                AND n.notification_kind='payment_recovery' AND n.recipient_kind='customer'
+              WHERE t.order_id=o.id AND t.client_id=r.client_id AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp()) THEN 'existing'
            ELSE 'eligible' END AS link
     FROM cases r JOIN public.subscription_dunning_cases d ON d.id=r.case_id
     JOIN public.subscriptions s ON s.id=r.subscription_id
@@ -115,7 +122,8 @@ function renewalIssue(row: Record<string, unknown>): Review['issue'] {
     case 'sca_required': case 'payment_method_requires_action': return 'confirmation';
     case 'mandate_dead': case 'fix_and_retry_customer_action': case 'payment_method_invalid':
     case 'payment_method_revoked': case 'missing_provider_method_ref': case 'payment_method_unavailable': return 'method';
-    case 'hard_do_not_retry': return 'final';
+    // The new card only waits for the customer.
+    case 'hard_do_not_retry': return row.card_not_refused === true ? 'confirmation' : 'final';
     case 'soft_retryable': case 'soft_retry_delayed': case 'temporary': return 'transient';
     default: return 'unclassified';
   }

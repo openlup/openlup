@@ -9,6 +9,7 @@ import type { StoreConfig } from '../shared/config.ts';
 import { createNativeRenewalCodec, createPostgresRetryStore } from '@openlup/platform/subscriptions';
 import type { ApplicationBindings, ActionContext } from './bindings.ts';
 import { isUuid, sameUuid } from './recurring-fence.ts';
+import { refusedCard } from './renewal-review.ts';
 
 const refused = (code = 'starter_recovery_unavailable') => ({ ok: false as const, code });
 export const isRecoveryToken = (value: unknown): value is string => operationTypes['payment.recover'].input.shape.token.safeParse(value, { jitless: true }).success;
@@ -36,8 +37,7 @@ async function readOwned(db: PoolClient, tokenHash: string, context: ActionConte
       CASE WHEN saved.recorded THEN CASE WHEN saved.card->>'subscription_id'=subscription.id::text
         AND public.subscription_method_chargeable_unattended(subscription.id,now()) THEN 'healthy' END ELSE method.health_state END AS health_state,
       -- SQL never charges a card again after a refusal for good. Say so before the customer confirms it.
-      saved.recorded AND public.subscription_retry_decision(obligation.id,now())->>'failureClass' IN ('hard_do_not_retry','mandate_dead') AND saved.card->>'provider_method_ref'
-        =public.payment_provider_attempt_read(intent.id,NULL)#>>'{requestPayload,paymentMethodRef}' AS card_refused,
+      ${refusedCard('subscription.id', 'intent.id', 'public.subscription_retry_decision(obligation.id,now())')} AS card_refused,
       CASE WHEN saved.recorded THEN saved.card->>'provider_method_ref' ELSE method.method_ref END AS method_ref,
       CASE WHEN saved.recorded THEN saved.card->>'id' ELSE method.evidence_ref END AS evidence_ref,
       saved.recorded AND token.revoked_at IS NOT NULL AND EXISTS (SELECT FROM public.commerce_checkout_recovery_tokens newer

@@ -100,8 +100,8 @@ async function host(paymentAdapter?: PaymentAdapter) {
 }
 type Store = Awaited<ReturnType<typeof host>>;
 
-async function buy(store: Store) {
-  const details = { email: `buyer-${randomUUID()}@example.test`, locale: config.market.defaultLocale, configuration: config.id,
+async function buy(store: Store, email = `buyer-${randomUUID()}@example.test`) {
+  const details = { email, locale: config.market.defaultLocale, configuration: config.id,
     acquisitionCapability: 'subscription-acquisition.v1', country: config.market.country, termsAccepted: true, termsRevision: config.legal.revision,
     firstName: 'Example', lastName: 'Buyer', phone: '000000000', line1: '1 Example Lane', city: 'Example City', postalCode: '00-001',
     cart: { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays,
@@ -181,8 +181,8 @@ async function cardAdapter(provider: Provider) {
 
 interface Retry { operationId: string; status: string; reason?: string; nextStep?: string }
 /** One paid subscription, and runs of the real renewal command at a chosen hour after its renewal date. */
-async function subscribed(store: Store, provider: Provider, adapter: PaymentAdapter) {
-  const order = await buy(store);
+async function subscribed(store: Store, provider: Provider, adapter: PaymentAdapter, email?: string) {
+  const order = await buy(store, email);
   const first = provider.intents.at(-1)!;
   Object.assign(first, { status: 'succeeded', amount_received: first.amount, payment_method: `pm_${randomUUID().replaceAll('-', '')}`, latest_charge: 'ch_first' });
   expect(await store.webhook(provider.event('payment_intent.succeeded', first))).toBe(200);
@@ -647,7 +647,7 @@ it('leaves the retry with a person when the provider connection cannot close a p
 /** The customer's mailed link: the newest one of the captured messages, and the action behind its page. */
 async function customer(subject: Subject, at: Date) {
   const target = join(directory, `care-${randomUUID()}`);
-  let notices: { subscriptionId: string; token: string; expiresAt: string }[] = [];
+  let notices: { subscriptionId: string; token: string; expiresAt: string; body: string }[] = [];
   // One pass sends a bounded number of messages, and the other cases of this file left theirs in the queue.
   for (let pass = 0; pass < 5 && notices.length === 0; pass++) {
     await runScheduledCare(runtimeUrl, config, { publicOrigin: 'http://localhost:4173', capture: createPrivateCapture(target), now: () => at.toISOString() });
@@ -658,11 +658,11 @@ async function customer(subject: Subject, at: Date) {
   return await opened(subject, notices[0]!);
 }
 /** The page behind one captured link, for its signed-in customer. */
-async function opened(subject: Subject, notice: { token: string; expiresAt: string }) {
+async function opened(subject: Subject, notice: { token: string; expiresAt: string; body: string }) {
   const { rows: [client] } = await owner.query(`UPDATE public.clients c SET principal_id=coalesce(c.principal_id, gen_random_uuid())
     FROM public.subscriptions s WHERE s.client_id=c.id AND s.id=$1 RETURNING c.id, c.principal_id`, [subject.id]);
   const recover = composeAuthenticatedRecovery(runtime, { channelKey: referenceCardProvider })['payment.recover']!;
-  return { client: client as { id: string; principal_id: string }, expiresAt: new Date(notice.expiresAt), open: (action: 'read' | 'authorize') => recover({ token: notice.token, action, includeDetails: true,
+  return { client: client as { id: string; principal_id: string }, body: notice.body, expiresAt: new Date(notice.expiresAt), open: (action: 'read' | 'authorize') => recover({ token: notice.token, action, includeDetails: true,
     locale: config.market.defaultLocale }, { actor: { customerRef: client.id, principalRef: client.principal_id }, config } as never) };
 }
 
@@ -929,6 +929,80 @@ it('charges a new card on the date of the next retry, and moves no confirmation 
   expect(await fresh.page!.open('authorize')).toMatchObject({ ok: true, value: { state: 'authorized_retry', renewal: { phase: 'scheduled' } } });
   await renewal(adapter, new Date(Date.now() + 1000));
   await paidWith(confirmed, provider, adapter, next.reference, old);
+}), 240_000);
+
+const advice = /Cancel the subscription in your account and place a new order with another card|Anuluj subskrypcję na swoim koncie i złóż nowe zamówienie z inną kartą/u;
+/** The reason that the customer reads in the account. */
+async function accountIssue(store: Store, subject: Subject, client: { id: string; principal_id: string }) {
+  const { value } = await store.as('account.read', client, {}) as unknown as { value: { renewal: { subscriptions: { subscriptionId: string; review?: { issue: string } }[] } } };
+  return value.renewal.subscriptions.find(row => row.subscriptionId === subject.id)?.review?.issue;
+}
+
+it('lets an operator send another link after the first one was used and the payment was declined for good again', () => withStore(async (provider, store, adapter) => {
+  const subject = await subscribed(store, provider, adapter);
+  provider.state.decline = { type: 'card_error', code: 'expired_card' };
+  const declined = await decline(subject, provider, 0);
+  const replace = async () => expect(await (await replaceCard(subject, adapter)).answer).toEqual({ status: 'replaced' });
+  const now = () => new Date(Date.now() + 1000), scheduled = { ok: true, value: { state: 'authorized_retry', renewal: { phase: 'scheduled' } } };
+  const send = async () => {
+    const link = await operatorLink(subject);
+    expect(link.answer).toMatchObject({ ok: true });
+    // The new link counts. A second one is refused while the customer can use it.
+    expect((await operatorLink(subject)).answer).toMatchObject({ ok: false });
+    return link.page!;
+  };
+  await replace();
+  // The new card works, so nothing tells the customer to cancel.
+  const first = await send();
+  expect(first.body).not.toMatch(advice);
+  expect(await accountIssue(store, subject, first.client)).toBe('confirmation');
+  expect(await first.open('authorize')).toMatchObject(scheduled);
+  // The customer changes the card after the confirmation, which ends the confirmation.
+  await replace();
+  expect(await (await send()).open('authorize')).toMatchObject(scheduled);
+  provider.state.renewal = 'declined';
+  await renewal(adapter, now());
+  provider.state.renewal = 'succeeded';
+  expect(await subject.facts()).toMatchObject({ state: 'waiting', retry_attempt: 2, decision: { route: 'customer', failureClass: 'hard_do_not_retry' } });
+  const last = await send();
+  expect(last.body).toMatch(advice);
+  expect(await accountIssue(store, subject, last.client)).toBe('final');
+  expect(await last.open('authorize')).toMatchObject({ ok: true, value: { state: 'method_unavailable' } });
+  await replace();
+  expect(await last.open('authorize')).toMatchObject(scheduled);
+  await renewal(adapter, now());
+  const all = provider.renewals().filter(row => row.customer === declined.customer);
+  expect(all.map(row => row.status)).toEqual(['canceled', 'canceled', 'succeeded']);
+}), 240_000);
+
+it('ends the retry and the payment link when the customer cancels, and takes a new order with another card', () => withStore(async (provider, store, adapter) => {
+  for (const final of [false, true]) {
+    const subject = await subscribed(store, provider, adapter);
+    provider.state.decline = final ? { type: 'card_error', code: 'expired_card' } : insufficient;
+    const declined = await decline(subject, provider, 0);
+    const link = await customer(subject, subject.at(0));
+    if (final) expect(link.body).toMatch(advice); else expect(link.body).not.toMatch(advice);
+    expect(await store.as('subscription.cancelDirect', link.client, { subscriptionRef: subject.id })).toMatchObject({ ok: true });
+    const { rows: [state] } = await owner.query(`SELECT s.status AS subscription, d.status AS case, o.status AS order, c.status AS cycle, client.email,
+        (SELECT count(*)::int FROM public.commerce_checkout_recovery_tokens t WHERE t.order_id=o.id AND t.revoked_at IS NULL) AS links
+      FROM public.subscriptions s JOIN public.clients client ON client.id=s.client_id JOIN public.subscription_dunning_cases d ON d.subscription_id=s.id
+      JOIN public.subscription_cycles c ON c.id=d.cycle_id JOIN public.commerce_orders o ON o.subscription_cycle_id=c.id WHERE s.id=$1`, [subject.id]);
+    expect(state).toMatchObject({ subscription: 'cancelled', case: 'cancelled', order: 'cancelled', cycle: 'cancelled', links: 0 });
+    for (const action of ['read', 'authorize'] as const) expect(await link.open(action)).toMatchObject({ ok: false });
+    expect((await operatorLink(subject)).answer).toMatchObject({ ok: false });
+    for (const hours of [25, 24 * 5]) await subject.run(hours);
+    await renewal(adapter, new Date(Date.now() + 1000));
+    expect(subject.mine()).toEqual([declined]);
+    expect(await exceptions(subject)).toEqual([]);
+    // The same buyer orders again. The new subscription renews with the new card.
+    const next = await subscribed(store, provider, adapter, state.email);
+    const { rows } = await owner.query('SELECT s.status FROM public.subscriptions s JOIN public.clients c ON c.id=s.client_id WHERE c.email=$1 ORDER BY s.created_at', [state.email]);
+    expect(rows).toEqual([{ status: 'cancelled' }, { status: 'active' }]);
+    await next.run(0);
+    expect(next.mine()).toEqual([expect.objectContaining({ status: 'succeeded' })]);
+    expect(next.mine()[0]!.payment_method).not.toBe(declined.payment_method);
+    expect(subject.mine()).toEqual([declined]);
+  }
 }), 240_000);
 
 it('keeps the card while a payment of the renewal has no result, and when a run prepares one at the same moment', () => withStore(async (provider, store, adapter) => {

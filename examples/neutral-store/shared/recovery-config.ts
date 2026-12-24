@@ -1,5 +1,6 @@
 import { starterDiagnostic } from './refusals.ts';
-import { assertLocalized, configuredLocales, type Locale, type Localized } from './locales.ts';
+import { assertLocalized, configuredLocales, isPolish, type Locale, type Localized } from './locales.ts';
+import { newOrderAdvice } from './renewal-config.ts';
 
 export type RecoveryState = 'login_required' | 'unavailable' | 'method_unavailable'
   | 'awaiting_confirmation' | 'authorized_retry' | 'recovered' | 'exhausted' | 'support';
@@ -15,7 +16,7 @@ export const demoRecoveryConfiguration: RecoveryConfiguration = {
   states: {
     login_required: { en: 'Sign in to continue this payment recovery.', pl: 'Zaloguj się, aby kontynuować naprawę płatności.' },
     unavailable: { en: 'This recovery link is unavailable.', pl: 'Ten link do naprawy płatności jest niedostępny.' },
-    method_unavailable: { en: 'A usable saved payment method is required. Contact support.', pl: 'Potrzebna jest aktywna zapisana metoda płatności. Skontaktuj się z obsługą.' },
+    method_unavailable: { en: 'A usable saved payment method is required.', pl: 'Potrzebna jest aktywna zapisana metoda płatności.' },
     awaiting_confirmation: { en: 'Confirm retry of the original unpaid payment.', pl: 'Potwierdź ponowienie pierwotnej niezapłaconej płatności.' },
     authorized_retry: { en: 'Retry authorized. Payment confirmation is pending.', pl: 'Ponowienie zatwierdzone. Oczekiwanie na potwierdzenie płatności.' },
     recovered: { en: 'The original payment is confirmed recovered.', pl: 'Potwierdzono odzyskanie pierwotnej płatności.' },
@@ -28,6 +29,10 @@ export const demoRecoveryConfiguration: RecoveryConfiguration = {
     expiryLabel: { en: 'Link expires', pl: 'Link wygasa' },
   },
 };
+/** The payment page and the message say the same about a card that cannot pay the renewal. */
+export const refusedCardAdvice = (locale: Locale) => (isPolish(locale)
+  ? ['Ta karta nie może już opłacić tego odnowienia.', newOrderAdvice(locale), 'Jeśli na Twoim koncie można wymienić kartę tej subskrypcji, zamiast tego wymień ją i otwórz ten link ponownie.']
+  : ['This card can no longer pay for this renewal.', newOrderAdvice(locale), 'If your account offers to replace the card of this subscription, you can instead replace it and open this link again.']).join(' ');
 export function assertRecoveryConfiguration(config: RecoveryConfiguration | undefined, locales: readonly Locale[] = configuredLocales): void {
   // The default recovery copy is validated against the same inventory.
   const value = config ?? demoRecoveryConfiguration;

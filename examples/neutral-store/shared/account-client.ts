@@ -6,8 +6,8 @@ import type { StoreConfig } from './config.ts';
 import { localTime, readDate, type Locale } from './locales.ts';
 import { isRecord } from './offer.ts';
 import type { OperationValue } from './operation-types.ts';
-import { demoRecoveryConfiguration, type RecoveryState } from './recovery-config.ts';
-import { careAvailability, type CareAction, type PortalSubscription } from './renewal-config.ts';
+import { demoRecoveryConfiguration, refusedCardAdvice, type RecoveryState } from './recovery-config.ts';
+import { careAvailability, newOrderAdvice, type CareAction, type PortalSubscription } from './renewal-config.ts';
 import { resolveRoute, routes } from './routes.ts';
 import { cartSessionEvent, act, actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction } from './transport.ts';
 
@@ -254,10 +254,7 @@ export function recoveryDetail(view: RecoveryView, locale: Locale): string {
       'Confirming requests one retry now. It can happen before the scheduled date.',
       'Po potwierdzeniu zlecisz jedną próbę teraz. Może nastąpić przed planowanym terminem.',
     ], locale) : '',
-    view.state === 'method_unavailable' ? pick([
-      'If your account offers to replace the card of this subscription, replace it and open this link again.',
-      'Jeśli na Twoim koncie można wymienić kartę tej subskrypcji, wymień ją i otwórz ten link ponownie.',
-    ], locale) : ''].filter(Boolean).join(' ');
+    view.state === 'method_unavailable' ? refusedCardAdvice(locale) : ''].filter(Boolean).join(' ');
 }
 const errorPairs: Record<string, readonly [string, string]> = {
   starter_subscription_stale: ['This subscription or address changed. Refresh and review it again.', 'Subskrypcja lub adres uległy zmianie. Odśwież dane i sprawdź je ponownie.'],
@@ -407,6 +404,7 @@ function renewalGuidance(review: NonNullable<PortalSubscription['review']>, loca
     ? t('Check the original payment with the store.', 'Sprawdź w sklepie pierwotną płatność.')
     : review.netFixed ? t('Contact the store for manual review. No automatic retry.', 'Skontaktuj się ze sklepem. Płatność nie zostanie ponowiona automatycznie.')
     : review.nextRetryAt ? t('Next eligible attempt', 'Najbliższa możliwa próba') + ' ' + localTime(review.nextRetryAt, locale)
+    : review.issue === 'final' ? newOrderAdvice(locale)
     : t('Contact the store with this reference.', 'Podaj sklepowi ten numer sprawy.');
   return [issue, next, t('Renewal reference', 'Numer odnowienia') + ' ' + review.operationId];
 }

@@ -3,7 +3,7 @@ import { starterDiagnostic } from './refusals.ts';
 import type { SubscriptionCommandAdmission, SubscriptionLifecycleTerms } from '@openlup/platform/subscriptions/contracts';
 import type { NativeLifecycleMessagesOptions } from '@openlup/platform/subscriptions';
 import { assertChoice, type Choice } from './policy.ts';
-import { assertLocaleCopy, supportedLocales, configuredLocales, type Locale, type LocaleCopy } from './locales.ts';
+import { assertLocaleCopy, supportedLocales, configuredLocales, isPolish, type Locale, type LocaleCopy } from './locales.ts';
 
 export interface RenewalNoticeText {
   upcoming?: { shipping: string; cutoff: string; prior: string; cadence: string; estimated: string; changed: string; expired: string };
@@ -154,6 +154,10 @@ export function careAvailability(row: PortalSubscription, action: CareAction, co
   if (!row.nextCycleAt || row.editCutoffAt && Date.parse(row.editCutoffAt) <= now) return 'edit_window_closed';
   return null;
 }
+/** What works in every store when a card is refused for good. Replacing the card needs an adapter that the store writes itself. */
+export const newOrderAdvice = (locale: Locale) => isPolish(locale)
+  ? 'Anuluj subskrypcję na swoim koncie i złóż nowe zamówienie z inną kartą. Obowiązuje w nim cena z dnia zakupu.'
+  : 'Cancel the subscription in your account and place a new order with another card. The new order has the price of that day.';
 export type SaveOfferKind = 'skip' | 'reschedule' | 'pause';
 export function assertRetention(config: SubscriptionCareConfig): void {
   const policy = config.retention;
