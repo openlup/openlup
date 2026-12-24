@@ -577,6 +577,8 @@ Some work is still shared in such a database:
   the other store fill them, its own can wait. An automatic resume can also resume a
   subscription of the other store when a pause ends or changes, or its own one is locked by
   another action, during the pass. Only the warning about a renewal at risk looks further.
+- The care job of either store marks the notices of the other one as done when that store
+  already sent, refused or suppressed them. It sends nothing.
 - The renewal job of either store releases expired stock reservations and closes stock
   waits that no longer apply. The other store takes such a renewal up again by itself.
 
@@ -596,7 +598,8 @@ it ends, and missed starts are not made up.
 You can start more than one host for the same store. One worker holds a lock in
 the database and works. The others stand by and take over when it stops. Each
 worker occupies one connection for that lock. If the worker crashes, the host starts it again,
-after one second at first and at most one minute later.
+after one second at first and at most one minute later. A worker that waits for the lock runs no job,
+so it reports a hold only after it takes the lock.
 
 Give the host a direct database connection, or a pooler in session mode. The worker
 and its jobs hold session locks, and a pooler in transaction mode breaks them.
