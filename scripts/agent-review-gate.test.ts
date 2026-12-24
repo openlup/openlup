@@ -686,6 +686,89 @@ describe('six real Git witnesses', () => {
     await f.cli('regroup', '--summary', 'Approved approach', '--decision', 'PR-12-ruling-1');
   });
 
+  it('holds floor-2 delta panel after invalid digest/scope on both prepare modes and recovers after valid delta vote', async () => {
+    const f = await fixture('native-review-delta-hold-');
+    f.git('checkout', '-q', '--detach', f.base);
+    await mkdir(join(f.cwd, 'scripts'), { recursive: true });
+    await writeFile(join(f.cwd, 'scripts/agent-review-decide.mjs'), 'export const REVIEW_RULES_VERSION = 3;\n');
+    f.git('add', 'scripts/agent-review-decide.mjs');
+    f.git('commit', '-qm', 'enable v3 rules on main');
+    f.git('update-ref', 'refs/remotes/origin/main', f.git('rev-parse', 'HEAD'));
+    const request = join(f.scratch, 'intent.json');
+    await writeFile(request, JSON.stringify({ intent: { risk: 'behavior', criteria: 'Exercise floor-2 delta panel hold and recovery' } }));
+    const reportPath = join(f.scratch, 'report.json');
+    const writeReport = (payload: Record<string, unknown>) => writeFile(reportPath, JSON.stringify({
+      cold: true, verdict: 'PASS', findings: [], closes: [],
+      documentation: 'Fixture assessment: reviewed canonical guidance; no impact.',
+      ...payload,
+    }));
+
+    await writeFile(join(f.cwd, 'source.txt'), 'anchor\n');
+    f.commit();
+    await f.cli('prepare', request);
+    const anchor = JSON.parse(await readFile(f.statePath, 'utf8'));
+    await writeReport({ reviewer: 'a1', verdict: 'FAIL', tree: anchor.candidate.tree, findings: [{ id: 'D-1', summary: 'anchor bug', material: true }] });
+    await f.cli('record', reportPath);
+    await writeReport({ reviewer: 'a2', verdict: 'FAIL', tree: anchor.candidate.tree });
+    await f.cli('record', reportPath);
+
+    await writeFile(join(f.cwd, 'package.json'), '{"name":"protected-delta-fixture"}\n');
+    f.git('add', 'package.json');
+    f.commit();
+    await f.cli('prepare', request);
+    const deltaSession = JSON.parse(await readFile(f.statePath, 'utf8'));
+    const deltaHead = f.git('rev-parse', 'HEAD');
+    expect(deltaSession.candidate.coverage.kind).toBe('repair');
+
+    await writeReport({ reviewer: 'df-1', verdict: 'FAIL', tree: deltaSession.candidate.tree,
+      ordinary: true, delta: deltaSession.candidate.coverage.delta, findings: [{ id: 'D-2', summary: 'delta flaw', material: true }], closes: ['D-1'] });
+    await f.cli('record', reportPath);
+    await f.cli('regroup', '--summary', 'Delta regroup');
+
+    await writeReport({ reviewer: 'df-bad-digest', tree: deltaSession.candidate.tree, ordinary: true, delta: 'incorrect' });
+    await f.cli('record', reportPath);
+    await f.cli('status', '--explain');
+    expect(JSON.parse(vi.mocked(console.log).mock.lastCall![0])).toMatchObject({
+      status: 'invalid',
+      requirements: { floor: 2 },
+      campaignAdvisory: { panelPending: true, regroupReady: false, stopRepairs: true },
+    });
+
+    const pausedState = await readFile(f.statePath, 'utf8');
+    await writeFile(join(f.cwd, 'source.txt'), 'premature delta change\n');
+    f.commit();
+    await expect(f.cli('prepare', request)).rejects.toThrow('REGROUP_REQUIRED');
+    await expect(f.cli('prepare', '--new', request)).rejects.toThrow('REGROUP_REQUIRED');
+    expect(await readFile(f.statePath, 'utf8')).toBe(pausedState);
+
+    f.git('checkout', '-q', '--detach', deltaHead);
+    const beforeRecovery = await readFile(f.statePath, 'utf8');
+    // Recovery path A: valid delta PASS from fresh reviewer unlocks regroupReady without auto-PASS.
+    await writeReport({ reviewer: 'df-2-pass', tree: deltaSession.candidate.tree,
+      ordinary: true, delta: deltaSession.candidate.coverage.delta, closes: ['D-2'] });
+    await f.cli('record', reportPath);
+    await f.cli('status', '--explain');
+    expect(JSON.parse(vi.mocked(console.log).mock.lastCall![0])).toMatchObject({
+      status: 'invalid',
+      requirements: { floor: 2 },
+      campaignAdvisory: { regroupReady: true, stopRepairs: false },
+    });
+    await expect(f.cli('verify')).rejects.toThrow('exact delta');
+
+    // Recovery path B: valid delta FAIL from fresh reviewer also unlocks regroupReady without auto-PASS.
+    await writeFile(f.statePath, beforeRecovery);
+    await writeReport({ reviewer: 'df-2-fail', verdict: 'FAIL', tree: deltaSession.candidate.tree,
+      ordinary: true, delta: deltaSession.candidate.coverage.delta });
+    await f.cli('record', reportPath);
+    await f.cli('status', '--explain');
+    expect(JSON.parse(vi.mocked(console.log).mock.lastCall![0])).toMatchObject({
+      status: 'invalid',
+      requirements: { floor: 2 },
+      campaignAdvisory: { regroupReady: true, stopRepairs: false },
+    });
+    await expect(f.cli('verify')).rejects.toThrow('exact delta');
+  });
+
   it.each(['continue', 'late report', 'owner', 'full review'] as const)('bounds a progress regroup (%s)', async scenario => {
     const { f, request, writeReport, reportPath } = await campaignFixture();
     const advance = async (label: string) => {
