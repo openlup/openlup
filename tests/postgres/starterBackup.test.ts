@@ -118,7 +118,7 @@ const backup = (store: Store, ...args: string[]) => succeed(store, ["backup", ..
 const psql = (store: Store, login: string, database: string, sql: string) => execFileSync("docker", ["exec", `${store.project}-database-1`,
   "psql", "-XAtqw", "-v", "ON_ERROR_STOP=1", "-U", login, "-d", database, "-c", sql], { encoding: "utf8" }).trim();
 const shop = (store: Store, sql: string) => psql(store, "starter_install", "neutral_store", sql);
-const orders = (store: Store) => shop(store, "SELECT string_agg(id, ',' ORDER BY id) FROM paid_order");
+const orders = (store: Store, database = "neutral_store") => psql(store, "starter_install", database, "SELECT string_agg(id, ',' ORDER BY id) FROM paid_order");
 const databases = (store: Store) => psql(store, "postgres", "postgres", "SELECT datname FROM pg_database WHERE datname LIKE 'neutral%' ORDER BY 1").split("\n");
 /** The stand-in image writes down which hold it was asked for. The hold itself has its own test. */
 const held = (store: Store, database = "neutral_store") => psql(store, "starter_install", database, "SELECT value_text FROM commerce_settings WHERE key = 'starter_jobs_hold'");
@@ -128,12 +128,6 @@ function dockerThat(script: string, name = "docker"): NodeJS.ProcessEnv {
   const directory = mkdtempSync(join(scratch, "bin-")), real = execFileSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).trim();
   writeFileSync(join(directory, name), `#!/bin/sh\nreal='${real}'\n${script}\nexec "$real" "$@"\n`, { mode: 0o755 });
   return { PATH: `${directory}:${processEnv.PATH}` };
-}
-/** The commands of “Go back to the previous database”, with the names of this store. */
-function wayBack(store: Store, kept: string) {
-  const guide = readFileSync(resolve("packages/core/docs/guide/upgrade/database-migrations.md"), "utf8").split("### Go back to the previous database\n")[1]!.split("\n### ")[0]!;
-  return [...guide.matchAll(/```sh\n([\s\S]*?)```/gu)].map(([, command]) => () => execFileSync("sh", ["-ec", command!.replaceAll("<store>", store.project).replaceAll("20270110_091500", kept.slice(-15))],
-    { cwd: store.directory, env: environment(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim());
 }
 const application = (store: Store) => JSON.parse(execFileSync("docker", ["inspect", `${store.project}-application-1`], { encoding: "utf8" }))[0];
 const builds = (store: Store, script: string) => execFileSync("docker", ["run", "--rm", "--volumes-from", `${store.project}-installation-files`, databaseImage, "sh", "-ec", script], { encoding: "utf8" });
@@ -157,7 +151,9 @@ it("backs up and restores the store of the directory, and leaves the other store
   expect(statSync(dirname(first)).mode & 0o777).toBe(0o700);
   expect(JSON.parse(execFileSync("tar", ["-xOf", first, "manifest.json"], { encoding: "utf8" }))).toMatchObject({
     kind: "openlup-store-backup", store: coffee.project, configuration: "coffee", openlupVersion: "1.2.3", createdAt: expect.stringMatching(/^\d{4}-/u) });
-  expect(spawnSync("sh", ["-c", `tar -xOf '${first}' catalogue-builds.tar | tar -tf -`], { encoding: "utf8" }).stdout).not.toContain("password");
+  const packed = spawnSync("sh", ["-c", `tar -xOf '${first}' catalogue-builds.tar | tar -tf -`], { encoding: "utf8" }).stdout;
+  expect(packed).toContain("one.json");
+  expect(packed).not.toContain("password");
   expect(application(coffee).State.Running).toBe(true);
 
   shop(coffee, "INSERT INTO paid_order VALUES ('coffee-2')");
@@ -192,21 +188,12 @@ it("backs up and restores the store of the directory, and leaves the other store
   expect(databases(coffee)).toHaveLength(3);
   expect(builds(coffee, "ls /builds/packs").trim()).toBe("one.json");
 
-  // The commands of the guide bring the previous store back with its builds, and keep the restored one.
-  const [oldest, previous] = databases(coffee).slice(1), [isHeld, ...steps] = wayBack(coffee, previous!);
-  expect(restored.stderr).toContain(`The previous one is kept as ${previous}. To go back to it, follow “Go back to the previous database”`);
-  expect(restored.stderr).toContain(`Earlier restores kept ${oldest}.`);
-  expect(isHeld!()).toBe("1");
-  expect(steps).toHaveLength(3);
-  for (const step of steps) step();
-  // A second run changes nothing, and says what the guide explains.
-  expect(steps[1]).toThrow("already exists");
-  expect(steps[2]).toThrow("File exists");
-  succeed(coffee, ["up", "--configuration", "coffee"], { COMPOSE_PROJECT_NAME: coffee.project, OPENLUP_STARTER_PORT: coffee.port });
-  expect(orders(coffee)).toBe("coffee-1,coffee-3,coffee-4");
-  expect(builds(coffee, "ls /builds/packs; cat /builds/.publication-password").trim()).toBe("one.json\ntwo.json\nsecret");
-  expect(held(coffee)).toBe(`replaced ${createdAt(second)}`);
-  expect(databases(coffee)).toHaveLength(3);
+  const [oldest, previous] = databases(coffee).slice(1);
+  expect(restored.stderr).toContain(`The previous one is kept as ${previous}. Earlier restores kept ${oldest}.`);
+  expect(held(coffee, previous)).toBe(`replaced ${createdAt(second)}`);
+  expect(orders(coffee, previous)).toBe("coffee-1,coffee-3,coffee-4");
+  expect(builds(coffee, `cat /builds/.publication-password; ls /builds/.before-${previous!.slice(-15)}/packs`).trim()).toBe("secret\none.json\ntwo.json");
+
   expect(refuse(other, ["restore", second], "starter_restore_other_store").stderr).toContain(coffee.project);
   // The other store is not a demo. Its database keeps its own mark, and no demo replaces it.
   expect(refuse(other, ["restore", second, "--from", coffee.project], "store_mode_mismatch").stderr).toContain("The database belongs to `test_store` store `northleaf`");
@@ -303,18 +290,21 @@ it("keeps the running database and the last good file when a step fails", () => 
   unchanged();
 
   // The exchange works, but its answer is lost and the database does not say which one is in use. Then a restore exchanges the
-  // databases, but the builds stop halfway. Each repeated restore first completes the one before, so every database keeps its own builds.
+  // databases, but not the builds. The next restore completes both, so that every database keeps its own builds.
   builds(store, "echo later > /builds/packs/two.json");
   expect(refuse(store, ["restore", good], "starter_restore_incomplete", dockerThat(`case "$*" in *' psql '*) [ ! -e "$0.silent" ] || exit 1; cat > "$0.in"
     if grep -q 'RENAME TO neutral_store;' "$0.in"; then "$real" "$@" < "$0.in"; touch "$0.silent"; exit 1; fi; exec "$real" "$@" < "$0.in" ;; esac`)).stderr).toContain("The database stopped answering during the exchange.");
-  const [, first] = databases(store);
-  refuse(store, ["restore", good], "starter_restore_incomplete", dockerThat(`case "$*" in *'tar -xf -'*) ;; *'mv .incoming '*) exit 1 ;; esac`));
-  const [, , second] = databases(store), at = second!.slice(-15);
-  builds(store, `cd /builds; mv .incoming .incoming-${at}; mkdir .before-${at}.part; mv packs .before-${at}.part/; echo own > .before-${at}.part/packs/second.json`);
+  refuse(store, ["restore", good], "starter_restore_incomplete", dockerThat(`case "$*" in *'take() {'*) exit 1 ;; esac`));
+  // A refused restore in between does not say that the orders from before are back, and moves no builds that are in use.
+  expect(refuse(store, ["restore", broken], "starter_restore_failed").stderr).toContain("The store uses the same database as before this command.");
+  expect(builds(store, "ls /builds/packs").trim()).toBe("one.json\ntwo.json");
+  // The first attempt can also have stopped in the middle of its work, and a start after that has written a new build.
+  const [first, second] = databases(store).slice(1).map(name => name.slice(-15));
+  builds(store, `cd /builds; echo own > .incoming-${first}/packs/second.json; mkdir .before-${first}.part; mv packs .before-${first}.part/; mkdir packs; echo new > packs/new.json`);
   succeed(store, ["restore", good]);
   expect(orders(store)).toBe("fails-1");
-  expect(builds(store, `cd /builds; ls packs .before-${first!.slice(-15)}/packs .before-${at}/packs`).trim().split(/\n+/u)).toEqual(
-    [`.before-${first!.slice(-15)}/packs:`, "one.json", "two.json", `.before-${at}/packs:`, "one.json", "second.json", "packs:", "one.json"]);
+  expect(builds(store, `cd /builds; ls packs .before-${first}/packs .before-${second}/packs; ls -d .incoming* || true`).trim().split(/\n+/u)).toEqual(
+    [`.before-${first}/packs:`, "new.json", "one.json", "two.json", `.before-${second}/packs:`, "one.json", "second.json", "packs:", "one.json"]);
   expect(application(store).State.Running).toBe(true);
 }, 600_000);
 
@@ -348,8 +338,6 @@ it("finishes a restore after the connection is lost, and uses the port that was 
   const command: string[] = application(store).Config.Cmd;
   expect(command[command.indexOf("--port") + 1]).toBe(port);
 
-  // The damaged database could not take the hold of its jobs. The first command of the way back shows that.
-  expect(wayBack(store, databases(store)[1]!)[0]!()).toBe("0");
 }, 500_000);
 
 it("gives an existing store the commands after its usual start", () => {
@@ -365,7 +353,7 @@ it("gives an existing store the commands after its usual start", () => {
   expect([project, port]).toEqual([store.project, store.port]);
   succeed(store, args!.split(" "), { COMPOSE_PROJECT_NAME: project, OPENLUP_STARTER_PORT: port });
   shop(store, "CREATE TABLE commerce_settings (key text PRIMARY KEY, value_text text); CREATE TABLE damaged ()");
-  expect(succeed(store, ["restore", file]).stderr).toContain("Its recurring jobs are not held. Do not start the store with it before they are.");
+  expect(succeed(store, ["restore", file]).stderr).toContain("Its recurring jobs are not held. Do not start a store with it.");
   expect(orders(store)).toBe("existing-1");
 
   writeFileSync(join(store.directory, "package-lock.json"), '{"packages":{"node_modules/@openlup/platform":{"version":"1.2.2"}}}');

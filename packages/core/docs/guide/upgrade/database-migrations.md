@@ -751,7 +751,7 @@ Run both commands in the store's directory. They work only on the store that
 `./lifecycle up` started there, and name it before they do anything.
 
 A store from an earlier version gets the commands with the starter files upgrade.
-Run its usual `./lifecycle up` once before the first restore.
+Run its usual `./lifecycle up` once before you use them.
 
 ```sh
 ./lifecycle backup
@@ -783,8 +783,21 @@ longer in the shop. The previous database and its catalogue builds stay under a
 dated name, such as `neutral_store_before_20270110_091500`. They take disk space,
 and that database contains customer data. The starter has no command that removes it.
 
-The restore prints the name of the previous database at its end. If you change your
-mind, you can [go back to it](#go-back-to-the-previous-database).
+To be able to go back, make a backup right before the restore:
+
+1. Run `./lifecycle backup --stop`. The shop stops, so no order is missed.
+2. Restore the older file.
+3. To go back, restore the file from step 1. Then follow
+   [After a restore](#after-a-restore) for the time since step 1.
+
+If that backup fails because the database is damaged, you can still restore the
+older file.
+
+**Do not put a previous database in use by hand.** The restored store can have
+charged the same renewals, and the catalogue builds must move with the database.
+The restore holds the recurring jobs of the previous database too, and says so if
+it could not. After several restores, the orders from before the first one are in
+the database with the oldest name.
 
 To move a store to another server:
 
@@ -856,55 +869,6 @@ Some things can still reach a customer twice:
   has passed, the customer gets no new notice.
 - A tax posting that is repeated can end as `tax_reference_conflict`.
 
-### Go back to the previous database
-
-The previous database is on hold too, because the restored one may have charged
-customers in the meantime. There is no single command for the way back. Run these
-steps in the store's directory, and stop at the first one that fails. Replace
-`<store>` with the name that the restore prints first, `20270110_091500` with the
-time in the name of the previous database, and `20270112_080000` with the present
-time in UTC. Keep the same times until the last step. If the database does not run,
-start the store with its usual `./lifecycle up` first.
-
-1. Check the hold of the previous database:
-
-   ```sh
-   docker compose --project-name <store> exec -T database psql -XAtq -U starter_install -d neutral_store_before_20270110_091500 -c "SELECT count(*) FROM commerce_settings WHERE key = 'starter_jobs_hold'"
-   ```
-
-   The answer must be `1`. **With another answer, do not go on.** The store would
-   charge renewals again that the restored one has charged already. First
-   [set the hold](#hold-the-jobs-of-your-own-database) in that database.
-
-2. Stop the shop:
-
-   ```sh
-   docker compose --project-name <store> stop application
-   ```
-
-3. Exchange the databases. This changes both names or none. If you do not see the
-   answer, run the step again: `already exists` means that the first run worked.
-
-   ```sh
-   docker compose --project-name <store> exec -T database psql -v ON_ERROR_STOP=1 -U postgres -d postgres -c BEGIN \
-     -c 'ALTER DATABASE neutral_store RENAME TO neutral_store_before_20270112_080000' \
-     -c 'ALTER DATABASE neutral_store_before_20270110_091500 RENAME TO neutral_store' -c COMMIT
-   ```
-
-4. Exchange the catalogue builds. Do this only after step 3 has worked. If you do
-   not see the answer, run the step again: `File exists` means that the first run
-   worked.
-
-   ```sh
-   docker run --rm --network none -v <store>_catalogue-builds:/builds -w /builds --entrypoint sh \
-     "$(docker inspect -f '{{.Config.Image}}' <store>-database-1)" -ec \
-     'mkdir .before-20270112_080000; mv * .before-20270112_080000/; mv .before-20270110_091500/* .; rmdir .before-20270110_091500'
-   ```
-
-5. Run the store's usual `./lifecycle up`.
-6. Before you release the jobs, follow [After a restore](#after-a-restore) for the
-   time since the restore.
-
 ### Hold the jobs of your own database
 
 `./lifecycle restore` sets the hold by itself. If you restored an external
@@ -928,10 +892,7 @@ UPDATE public.platform_job_controls SET paused_until = '9999-12-31T00:00:00Z'
  WHERE job_name NOT IN ('promotion-claim-sweep', 'platform-watchdog');
 ```
 
-Run it as the login that owns the tables. For a previous database of the starter,
-use the time in its name as the time of the backup, and send the statement to
-`docker compose --project-name <store> exec -T database psql -v ON_ERROR_STOP=1 -U starter_install -d <database>`.
-Then follow
+Run it as the login that owns the tables. Then follow
 [After a restore](#after-a-restore). `./lifecycle jobs` works only on the bundled
 database. To release the jobs of your own database, use the statement at the end of
 [Release held recurring jobs](../how-to/operate/background-jobs.md#release-held-recurring-jobs).

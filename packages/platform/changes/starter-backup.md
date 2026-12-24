@@ -6,8 +6,8 @@ The starter can now back up and restore its bundled database.
 `./lifecycle backup` writes one checked file while the shop runs, and never
 replaces an earlier one. `./lifecycle restore <file>` loads the backup beside the
 current database and installs it there before the shop stops. It keeps the
-previous database under a dated name, and the guide describes the way back to it.
-The backup file and the store directory move a store to another server.
+previous database under a dated name. The same file and the store directory move a
+store to another server.
 
 A restored store does not know the payments and cancellations after its backup.
 It therefore starts with its recurring jobs on hold: it charges no renewal and
