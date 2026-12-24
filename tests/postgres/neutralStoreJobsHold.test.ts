@@ -31,7 +31,7 @@ import { createCardFormAdapter, createCardFormProvider } from '../helpers/recipe
 import { closePostgres, postgresTeardownTimeoutMs, runPostgresContainer, waitForPostgresTcpReady,
   type PostgresContainer } from '../helpers/postgresContainer.js';
 
-const day = 86_400_000, name = 'neutral_store', forever = '9999-12-31 00:00:00+00', code = 'starter_jobs_held';
+const day = 86_400_000, name = 'neutral_store', forever = '9999-12-30 23:59:58.417233+00', code = 'starter_jobs_held';
 const publicOrigin = 'http://127.0.0.1:4871', cronSecret = 'synthetic-cron-secret';
 const config: StoreConfig = structuredClone(Object.values(configurations)[0]!);
 config.renewal.enabled = true;
@@ -164,11 +164,23 @@ describe('the hold and its release', () => {
     expect(await readHeldJobs(client, config, connect)).toEqual({ held: false, observed: 'Nothing is held.' });
     expect(await recurring()).toEqual({ admitted: true });
   });
-  it('keeps a pause that an operator had set to the time of the hold itself', async () => {
-    await owner.query('INSERT INTO public.platform_job_controls (job_name,active_driver,paused_until) VALUES ($1,$3,$2) ON CONFLICT (job_name) DO UPDATE SET paused_until=EXCLUDED.paused_until', [names.renewal, forever, 'scheduler']);
+  it('keeps a pause to the last day of all, set before the hold or during it', async () => {
+    const last = '9999-12-31 00:00:00+00';
+    await owner.query('INSERT INTO public.platform_job_controls (job_name,active_driver,paused_until) VALUES ($1,$3,$2) ON CONFLICT (job_name) DO UPDATE SET paused_until=EXCLUDED.paused_until', [names.renewal, last, 'scheduler']);
     await hold(); await hold('replaced');
+    await owner.query('UPDATE public.platform_job_controls SET paused_until=$2 WHERE job_name=$1', [names.care, last]);
     expect(await release()).toMatchObject({ released: true });
-    expect(await controls()).toMatchObject({ [names.renewal]: forever, [names.care]: null });
+    expect(await controls()).toMatchObject({ [names.renewal]: last, [names.care]: last, [names.checkout]: null });
+  });
+  it('no operator changes a pause between the reading of the pauses and the hold', async () => {
+    const blocked: string[] = [];
+    const watched = { query: async (text: string, values?: unknown[]) => {
+      if (text.includes('UPDATE public.platform_job_controls')) await owner.query("BEGIN; SET LOCAL lock_timeout='100ms'; UPDATE public.platform_job_controls SET paused_until='2030-01-01T00:00:00Z'; COMMIT")
+        .then(() => blocked.push('changed'), error => blocked.push(error.code));
+      return client.query(text, values);
+    } };
+    await holdStoreJobs(watched as never, config, { reason: 'restored', backupAt: new Date().toISOString() });
+    expect(blocked).toEqual(['55P03']);
   });
   it('one of two releases at once releases', async () => {
     await hold();

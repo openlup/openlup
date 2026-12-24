@@ -955,7 +955,7 @@ WITH paused AS (
     FROM paused
   ON CONFLICT (key) DO NOTHING
 )
-UPDATE public.platform_job_controls SET paused_until = '9999-12-31T00:00:00Z'
+UPDATE public.platform_job_controls SET paused_until = '9999-12-30T23:59:58.417233Z'
  WHERE job_name NOT IN ('promotion-claim-sweep', 'platform-watchdog');
 ```
 
@@ -971,7 +971,7 @@ WITH released AS (
   RETURNING value_text::jsonb -> 'paused' AS paused
 )
 UPDATE public.platform_job_controls SET paused_until = (released.paused ->> job_name)::timestamptz
-  FROM released WHERE paused_until = '9999-12-31T00:00:00Z';
+  FROM released WHERE paused_until = '9999-12-30T23:59:58.417233Z';
 ```
 
 ### Restore with 1.17.1 or earlier
