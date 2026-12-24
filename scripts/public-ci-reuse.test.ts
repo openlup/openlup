@@ -396,7 +396,7 @@ function squashFixture(f = mergeGroupFixture()) {
   const entry = {
     id: "entry-1", enqueuedAt: "2026-12-24T11:23:00Z", baseCommit: { oid: baseSha },
     headCommit: { oid: groupHeadSha, tree: { oid: treeSha }, parents: { totalCount: 1, nodes: [{ oid: baseSha }] },
-      messageHeadline: "Update checkout (#1359)", signature: { isValid: true, wasSignedByGitHub: true } },
+      message: "Update checkout (#1359)", signature: { isValid: true, wasSignedByGitHub: true } },
   };
   const databaseId = input.event.repository.id;
   const pullRequest = { number: state.pr.number, state: "OPEN", isDraft: false, baseRefName: "main",
