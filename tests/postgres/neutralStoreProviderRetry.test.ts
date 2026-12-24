@@ -5,11 +5,9 @@ import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Pool } from 'pg';
-import Sdk from 'stripe';
 import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
 import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
-import { createStripePaymentAdapter } from '@openlup/platform/payments/stripe';
 import { applyDemoSeed, demonstrationMarker, provisionDemonstrationPublicationPassword } from '../../examples/neutral-store/installation/install.ts';
 import { composeAuthenticatedRecovery } from '../../examples/neutral-store/host/authenticated-recovery.ts';
 import { readStarterCatalogueRules } from '../../examples/neutral-store/host/editor-catalogue.ts';
@@ -20,12 +18,15 @@ import { createCardPaymentIntentClient, openTestProvider } from '../../examples/
 import { readQuoteAcceptanceKeyring } from '../../examples/neutral-store/host/quote-secret.ts';
 import { runScheduledCare, runScheduledRenewal } from '../../examples/neutral-store/host/scheduled-renewal.ts';
 import { createApplication } from '../../examples/neutral-store/host/server.ts';
+import { referenceCardProvider } from '../../examples/neutral-store/host/us-exclusive-tax.ts';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
 import type { StoreConfig } from '../../examples/neutral-store/shared/config.ts';
 import { createCardFormAdapter, createCardFormProvider } from '../helpers/recipeShapedPaymentAdapter.js';
 import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer, waitForPostgresTcpReady,
   type PostgresContainer } from '../helpers/postgresContainer.js';
 
+const { default: sdk } = await import(referenceCardProvider) as { default: { HttpClientResponse: new (status: number, headers: object) => object } };
+const { createStripePaymentAdapter } = await import(`@openlup/platform/payments/${referenceCardProvider}`) as { createStripePaymentAdapter(options: object): PaymentAdapter };
 let container: PostgresContainer | undefined;
 let owner: Pool, migration: Pool, runtime: Pool;
 let runtimeUrl = '', directory = '', publicationPassword = '', keyring: Awaited<ReturnType<typeof readQuoteAcceptanceKeyring>>;
@@ -116,8 +117,7 @@ interface Row { id: string; status: string; amount: number; amount_received: num
 function cardProvider() {
   const intents: Row[] = [];
   const state: { renewal: 'declined' | 'processing' | 'succeeded' | 'lost'; before?: (call: 'create' | 'read' | 'cancel', row?: Row) => void } = { renewal: 'declined' };
-  const reply = (body: object, status = 200) => Object.assign(new (Sdk as unknown as { HttpClientResponse: new (status: number, headers: object) => object })
-    .HttpClientResponse(status, {}), { toJSON: async () => structuredClone(body), getRawResponse: () => ({}) });
+  const reply = (body: object, status = 200) => Object.assign(new sdk.HttpClientResponse(status, {}), { toJSON: async () => structuredClone(body), getRawResponse: () => ({}) });
   const shown = (row: Row) => reply({ ...row, object: 'payment_intent', client_secret: `${row.id}_secret` });
   const http = async (_host: string, _port: string, path: string, method: string, _headers: object, data?: string) => {
     if (path === '/v1/account') return reply({ object: 'account', id: account });
@@ -158,7 +158,7 @@ function cardProvider() {
     const body = JSON.stringify({ id: `evt_${randomUUID()}`, type, created: Math.floor(at.getTime() / 1000), livemode: false,
       data: { object: { ...object, object: 'payment_intent', payment_method_types: ['card'] } } });
     return { body, headers: { 'content-type': 'application/json',
-      'stripe-signature': `t=${now},v1=${createHmac('sha256', secret).update(`${now}.${body}`).digest('hex')}` } };
+      [`${referenceCardProvider}-signature`]: `t=${now},v1=${createHmac('sha256', secret).update(`${now}.${body}`).digest('hex')}` } };
   };
   return { intents, state, http, event, renewals: () => intents.filter(row => row.off) };
 }
@@ -507,7 +507,7 @@ async function customer(subject: Subject, at: Date) {
   expect(notices).toHaveLength(1);
   const { rows: [client] } = await owner.query(`UPDATE public.clients c SET principal_id=coalesce(c.principal_id, gen_random_uuid())
     FROM public.subscriptions s WHERE s.client_id=c.id AND s.id=$1 RETURNING c.id, c.principal_id`, [subject.id]);
-  const recover = composeAuthenticatedRecovery(runtime, { channelKey: 'stripe' })['payment.recover']!;
+  const recover = composeAuthenticatedRecovery(runtime, { channelKey: referenceCardProvider })['payment.recover']!;
   return { expiresAt: new Date(notices[0]!.expiresAt), open: (action: 'read' | 'authorize') => recover({ token: notices[0]!.token, action, includeDetails: true,
     locale: config.market.defaultLocale }, { actor: { customerRef: client.id, principalRef: client.principal_id }, config } as never) };
 }
