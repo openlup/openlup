@@ -1364,32 +1364,40 @@ BEGIN
       OR v_recovery_case.metadata->>'recoveryRetryAttempt'=v_recovery_cycle.retry_attempt::text) THEN
     SELECT * INTO v_recovery_token FROM public.subscription_payment_recovery_tokens
      WHERE id::text=v_recovery_case.metadata->>'recoveryTokenId' FOR UPDATE;
-    -- Keep this exact method usable until admission commits. Canonical method
-    -- rotation writes this row without the subscription lock, so an unlocked
-    -- observation could become stale while we wait for a predecessor attempt.
-    SELECT pm.* INTO v_recovery_method FROM public.commerce_payment_method_refs pm
-     WHERE pm.id::text=v_recovery_case.metadata->>'recoveryMethodId' FOR SHARE;
     IF v_recovery_cycle.status <> 'retry_scheduled' OR v_recovery_cycle.next_retry_at IS NULL
        OR v_recovery_token.purpose IS DISTINCT FROM 'repair_payment'
        OR v_recovery_token.metadata->>'authorizedMethodRef' IS DISTINCT FROM p_payment_method_ref
        OR v_recovery_token.id IS NULL OR v_recovery_token.revoked_at IS NOT NULL
-       OR v_recovery_token.expires_at <= now() OR v_recovery_token.used_at IS NULL
+       OR v_recovery_token.used_at IS NULL
        OR v_recovery_token.case_id IS DISTINCT FROM v_recovery_case.id
        OR v_recovery_token.subscription_id IS DISTINCT FROM v_intent.subscription_id
        OR v_recovery_token.cycle_id IS DISTINCT FROM v_recovery_cycle.id
        OR v_recovery_token.client_id IS DISTINCT FROM v_order.client_id
        OR v_recovery_token.order_id IS DISTINCT FROM v_order.id
        OR v_recovery_token.metadata->>'authorizedRetryAttempt' IS DISTINCT FROM v_recovery_cycle.retry_attempt::text
-       OR (v_recovery_token.metadata ? 'dispatchKey' AND v_recovery_token.metadata->>'dispatchKey' <> p_idempotency_key)
-       OR v_recovery_method.id IS NULL
-       OR v_recovery_method.provider_kind IS DISTINCT FROM p_provider
-       OR v_recovery_method.provider_method_ref IS DISTINCT FROM p_payment_method_ref
-       OR v_recovery_method.subscription_id IS DISTINCT FROM v_intent.subscription_id
-       OR v_recovery_method.client_id IS DISTINCT FROM v_order.client_id
-       OR v_recovery_method.active IS DISTINCT FROM true OR v_recovery_method.status <> 'active'
-       OR (v_recovery_method.expires_at IS NOT NULL AND v_recovery_method.expires_at<=now()) THEN
+       OR (v_recovery_token.metadata ? 'dispatchKey' AND v_recovery_token.metadata->>'dispatchKey' <> p_idempotency_key) THEN
       RAISE EXCEPTION 'payment_control_recovery_authority_invalid' USING ERRCODE='55000';
     END IF;
+  END IF;
+
+  -- Both scheduled retries and scoped repairs must still own the exact
+  -- usable method. Rotation can write this row without the subscription
+  -- lock. Lock it after any token and hold it through attempt admission.
+  IF v_recovery_token.id IS NOT NULL OR (v_recovery_cycle.retry_attempt > 0
+      AND v_recovery_cycle.status = 'retry_scheduled' AND NOT v_inline_retry) THEN
+    SELECT pm.* INTO v_recovery_method FROM public.commerce_payment_method_refs pm
+     WHERE pm.provider_kind=p_provider AND pm.provider_method_ref=p_payment_method_ref FOR SHARE;
+    IF v_recovery_method.id IS NULL
+       OR (v_recovery_token.id IS NOT NULL AND (v_recovery_token.expires_at <= clock_timestamp()
+           OR v_recovery_method.id::text IS DISTINCT FROM v_recovery_case.metadata->>'recoveryMethodId'))
+       OR v_recovery_method.subscription_id IS DISTINCT FROM v_intent.subscription_id
+       OR v_recovery_method.client_id IS DISTINCT FROM v_order.client_id
+       OR v_recovery_method.active IS DISTINCT FROM true OR v_recovery_method.status IS DISTINCT FROM 'active'
+       OR (v_recovery_method.expires_at IS NOT NULL AND v_recovery_method.expires_at<=clock_timestamp()) THEN
+      RAISE EXCEPTION 'payment_control_recovery_authority_invalid' USING ERRCODE='55000';
+    END IF;
+  END IF;
+  IF v_recovery_token.id IS NOT NULL THEN
     UPDATE public.subscription_payment_recovery_tokens SET metadata=metadata ||
       jsonb_build_object('dispatchKey',p_idempotency_key),updated_at=now() WHERE id=v_recovery_token.id;
   END IF;

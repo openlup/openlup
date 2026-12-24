@@ -39,7 +39,8 @@ export function stripeFailureEvidence(input: unknown, options: {
   if (!thrown && !options.confirmedFailureEvent && Object.keys(error).length === 0) return null;
   const refusalVerified = thrown || options.confirmedFailureEvent === true
     || (intent.status === "requires_payment_method" && Object.keys(error).length > 0
-      && (error.type === "card_error" || error.code === "card_declined" || Boolean(intent.latest_charge)));
+      && (error.type === "card_error"
+        || (error.type == null && (error.code === "card_declined" || Boolean(intent.latest_charge)))));
   const errorMethod = evidenceRecord(error.payment_method);
   const currentMethod = evidenceRecord(intent.payment_method);
   const errorMethodId = typeof error.payment_method === "string" ? error.payment_method : errorMethod.id;

@@ -124,10 +124,16 @@ UPDATE public.subscription_payment_recovery_tokens
  WHERE case_id = (SELECT id FROM _cancel_dunning_case)
    AND used_at IS NULL;
 
+INSERT INTO public.commerce_payment_method_refs(id,client_id,subscription_id,provider_kind,method_kind,provider_customer_ref,provider_method_ref,status,active,consent_snapshot)
+SELECT 'ca600000-0000-4000-8000-000000000001', client_id, id,
+  'stripe',
+  payment_method_kind, 'cus_cancel_dunning', payment_method_ref, 'active', true, '{}'
+FROM public.subscriptions WHERE id='ca200000-0000-4000-8000-000000000001';
+
 SELECT public.commerce_payment_control_prepare_provider_attempt(
   'cancel-dunning-active-attempt',
   (SELECT intent_id FROM _cancel_dunning_intent),
-  'stripe',
+  (SELECT provider_kind FROM public.commerce_payment_method_refs WHERE id='ca600000-0000-4000-8000-000000000001'),
   'cancel-dunning-provider-key',
   'cancel-dunning-request-fingerprint',
   'off_session_payment',

@@ -34,8 +34,8 @@ export function createTpayPaymentReconciliationProvider(
     },
     async readRecoveryPayment(input) {
       const transaction = await client.getTransaction(input.providerPaymentId);
-      const status = normalizeTpayTransaction(transaction);
       const identityMatches = tpayIdentityMatches(transaction, input.providerPaymentId);
+      const status = normalizeTpayTransaction(identityMatches ? transaction : {});
       const configuredMoneyMatches = tpayConfiguredMoneyMatches(transaction, input.attempt);
       const manualReviewRequired = tpayMoneyMoved(transaction) || status.failureReason === "provider_amount_mismatch";
       let clientAction: ProviderRecoveryAction | null = null;
@@ -47,13 +47,12 @@ export function createTpayPaymentReconciliationProvider(
     },
     async readPayment(input) {
       const transaction = await client.getTransaction(input.providerPaymentId);
-      const status = normalizeTpayTransaction(transaction);
-      if (status.status === "succeeded" && !tpayIdentityMatches(transaction, input.providerPaymentId)) {
+      if (!tpayIdentityMatches(transaction, input.providerPaymentId)) {
         throw Object.assign(new Error("tpay_readback_payment_identity_mismatch"), {
           code: "provider_payment_identity_mismatch",
         } satisfies PaymentReadbackIdentityMismatch);
       }
-      return status;
+      return normalizeTpayTransaction(transaction);
     },
   };
 }
@@ -113,19 +112,23 @@ export function normalizeTpayTransaction(
   // An attempt can fail while the transaction remains payable. Only a
   // terminal transaction can confirm a refusal for renewal recovery.
   const payments = record(transaction.payments);
-  const refusal = statusFromField === "failed"
+  const evidence = statusFromField === "failed" || statusFromField === "succeeded"
+    ? readTransactionAmountEvidence(transaction, payments) : null;
+  const conflictingPayment = statusFromField === "failed"
+    && evidence?.paid.some(field => "malformed" in field || field.amountMinor !== 0);
+  const status = conflictingPayment ? "unknown" : statusFromField;
+  const refusal = status === "failed"
     ? lastRefusal(payments.attempts, "paymentErrorCode") ?? lastRefusal(payments.errors, "errorCode")
     : null;
-  const status = statusFromField;
-  const evidence = status === "succeeded" ? readTransactionAmountEvidence(transaction, payments) : null;
-  const amountEvidence = evidence ? [...evidence.configured, ...evidence.paid] : [];
-  const validPaid = evidence?.paid.filter(field => "amountMinor" in field) ?? [];
+  const amountEvidence = evidence && (status === "succeeded" || conflictingPayment) ? [...evidence.configured, ...evidence.paid] : [];
+  const validPaid = status === "succeeded" && evidence ? evidence.paid.filter(field => "amountMinor" in field) : [];
   const firstPaid = validPaid[0]?.amountMinor ?? 0;
   const agreedPaid = firstPaid > 0 && validPaid.every(field => field.amountMinor === firstPaid) ? firstPaid : null;
-  const amountMismatch = amountEvidence.some(field => "malformed" in field)
+  const amountMismatch = conflictingPayment || amountEvidence.some(field => "malformed" in field)
     || (validPaid.length > 0 && (agreedPaid === null
       || evidence?.configured.some(field => "amountMinor" in field && field.amountMinor !== agreedPaid)));
-  const amountMinor = status === "succeeded" ? agreedPaid : readAmountMinor(transaction);
+  const amountMinor = status === "succeeded" ? agreedPaid
+    : statusFromField === "failed" ? readConfiguredAmountMinor(transaction) : readAmountMinor(transaction);
   const configuredAmountMinor = status === "succeeded" && amountMinor === null && !amountMismatch
     ? readConfiguredAmountMinor(transaction) : null;
   return {
@@ -140,7 +143,7 @@ export function normalizeTpayTransaction(
     amountMinor,
     currency: readCurrency(transaction),
     rawPayload: {
-      ...sanitizedTpayTransaction(transaction, providerStatus, amountMinor, refusal),
+      ...sanitizedTpayTransaction(transaction, providerStatus, amountMinor, refusal, conflictingPayment),
       ...(amountMismatch ? { amountEvidence } : {}),
     },
   };
@@ -295,10 +298,11 @@ function sanitizedTpayTransaction(
   transaction: Record<string, unknown>,
   providerStatus: string,
   amountMinor: number | null,
-  refusal: AttemptRefusal | null = null,
+  refusal: AttemptRefusal | null,
+  conflictingPayment = false,
 ): Record<string, unknown> {
   const observation = refusal ? { code: refusal.code, disposition: "present" as const } : attemptDeclineObservation(transaction);
-  const confirmed = !!refusal || ["failed", "failure", "error", "false", "declined", "rejected"].includes(providerStatus.trim().toLowerCase());
+  const confirmed = !conflictingPayment && (!!refusal || ["failed", "failure", "error", "false", "declined", "rejected"].includes(providerStatus.trim().toLowerCase()));
   const pendingAttempt = normalizeTpayStatus(providerStatus) === "pending" && observation.code !== null;
   return {
     ...(refusal ? refusalCapture(refusal, `tpay_decline_${refusal.code}`) : {}),

@@ -370,6 +370,25 @@ describe("attempt refusal read", () => {
     payments: { attempts: [{ date: "12.08.2026 12:00", paymentErrorCode: "103" }] },
   });
 
+  it.each([
+    { paidAmount: "2.00" }, { amountPaid: 2 }, { tr_paid: "2.00" },
+    { paidAmountMinor: 200 }, { tr_paid_minor: "200" },
+    { payments: { amountPaid: 2 } }, { payments: { paidAmount: "2.00" } },
+    { paidAmount: "0.00", payments: { amountPaid: "2.00" } },
+    { paidAmountMinor: 0, tr_paid: "invalid" }, { tr_paid: "0.001" },
+  ])("holds contradictory paid evidence %j on a dated refusal", async fields => {
+    const payments = { ...refused.payments, ...fields.payments };
+    const transaction = { ...refused, amount: 2, currency: "PLN", requestId: null, transactionPaymentUrl: null, ...fields, payments };
+    const provider = createTpayPaymentReconciliationProvider({ getTransaction: async () => transaction });
+    const result = await provider.readPayment({ providerPaymentId: refused.transactionId });
+    expect(result).toMatchObject({ status: "unknown", failureReason: "provider_amount_mismatch", amountMinor: 200 });
+    expect(result.rawPayload).not.toHaveProperty("failureClass");
+    expect(result.rawPayload).not.toHaveProperty("failureEvidence.refusalVerified", true);
+    await expect(provider.readPayment({ providerPaymentId: "another" })).rejects.toMatchObject({
+      code: "provider_payment_identity_mismatch",
+    });
+  });
+
   it.each(["103", "104", "106"])("reconciles pending %s until a later success", async paymentErrorCode => {
     let status = "pending";
     const provider = createTpayPaymentReconciliationProvider({

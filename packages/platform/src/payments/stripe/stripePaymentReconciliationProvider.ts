@@ -1,4 +1,5 @@
 import type { PaymentReadbackIdentityMismatch } from "../contracts/reconciliation.js";
+import { stripeFailureEvidence } from "./stripeFailureEvidence.js";
 import { capturedAmountMinor } from "./intentMapper.js";
 import { failureEvidencePayload } from "./paymentFailureEvidence.js";
 import type {
@@ -52,6 +53,10 @@ export function createStripePaymentReconciliationProvider(
     },
     async readRecoveryPayment(input) {
       const intent = await client.retrievePaymentIntent(input.providerPaymentId);
+      if (intent.id !== input.providerPaymentId) {
+        return { status: normalizeStripeIntent({ id: intent.id, status: "unknown" }), identityMatches: false,
+          configuredMoneyMatches: stripeConfiguredMoneyMatches(intent, input.attempt), manualReviewRequired: false, clientAction: null };
+      }
       let status = bindAccount(normalizeStripeIntent(intent));
       let clientAction: ProviderRecoveryAction | null = null;
       if (status.status === "unknown" || intent.status === "processing" || intent.status === "requires_capture") {
@@ -73,7 +78,7 @@ export function createStripePaymentReconciliationProvider(
       }
       return {
         status,
-        identityMatches: intent.id === input.providerPaymentId,
+        identityMatches: true,
         configuredMoneyMatches: stripeConfiguredMoneyMatches(intent, input.attempt),
         manualReviewRequired: false,
         clientAction,
@@ -86,7 +91,7 @@ export function createStripePaymentReconciliationProvider(
     ...(cancel
       ? {
         async closePayment(input): Promise<ProviderReconciliationStatus> {
-          return normalizeStripeIntent(await cancel(input.providerPaymentId));
+          return readStripeIntentStatus(await cancel(input.providerPaymentId), input.providerPaymentId);
         },
       }
       : {}),
@@ -110,12 +115,12 @@ export function readStripeIntentStatus(
   providerPaymentId: string,
   purpose?: string,
 ): ProviderReconciliationStatus {
-  const status = normalizeStripeIntent(intent);
-  if (status.status === "succeeded" && intent.id !== providerPaymentId) {
+  if (intent.id !== providerPaymentId) {
     throw Object.assign(new Error("stripe_readback_payment_identity_mismatch"), {
       code: "provider_payment_identity_mismatch",
     } satisfies PaymentReadbackIdentityMismatch);
   }
+  const status = normalizeStripeIntent(intent);
   // Same rule as the recovery read above, on the rail the buyer's own
   // "check it now" travels: an intent no issuer has been asked about is
   // unsettled, not refused. Only `active_checkout` gets this reading, so
@@ -128,8 +133,18 @@ export function readStripeIntentStatus(
 
 export function normalizeStripeIntent(intent: StripeIntentLike): ProviderReconciliationStatus {
   const observed = normalizeStripeStatus(intent.status);
+  // Cancellation is a closure. A previous payment error is not its cause.
+  // Action states supply their own authentication constraint, even if an old
+  // error suggests that a background retry would be safe.
+  const evidence = intent.diagnosticFailureEvidence ?? (observed === "failed"
+    ? stripeFailureEvidence(intent, { source: "readback" }) : null);
+  const canceled = intent.status === "canceled";
+  const unverified = intent.status === "requires_payment_method" && Boolean(intent.last_payment_error)
+    && !evidence?.refusalVerified;
   const status = observed === "failed" && (conflictsWithRefusal(intent.status, intent.amount_received)
-    || intent.diagnosticFailureEvidence?.disposition === "unreadable") ? "unknown" : observed;
+    || (!canceled && evidence?.disposition === "unreadable") || unverified) ? "unknown" : observed;
+  const refusal = observed === "failed" && (canceled || !evidence?.refusalVerified)
+    ? { ...intent, last_payment_error: null } : intent;
   const configuredAmountMinor = intent.amount;
   const collectedAmount = intent.amount_received === 0 ? 0 : capturedAmountMinor(intent.amount_received);
   const amountMinor = status === "succeeded" ? collectedAmount : readAmountMinor(intent);
@@ -140,7 +155,7 @@ export function normalizeStripeIntent(intent: StripeIntentLike): ProviderReconci
     ...(status === "succeeded" && amountMinor !== null && amountMinor > 0 ? { capturedAmountBasis: "provider_capture_v1" as const } : {}),
     providerStatus: intent.status,
     occurredAt: null,
-    failureReason: status === "failed" ? failureReason(intent) : null,
+    failureReason: status === "failed" ? failureReason(refusal) : null,
     amountMinor,
     currency: typeof intent.currency === "string" ? intent.currency.toUpperCase() : null,
     rawPayload: {
@@ -149,10 +164,10 @@ export function normalizeStripeIntent(intent: StripeIntentLike): ProviderReconci
       status: intent.status,
       latestChargePresent: Boolean(intent.latest_charge),
       nextActionType: intent.next_action?.type ?? null,
-      lastPaymentErrorCode: intent.last_payment_error?.code ?? null,
-      lastPaymentErrorType: intent.last_payment_error?.type ?? null,
-      ...(status === "failed" ? failureCapture(intent) : {}),
-      ...failureEvidencePayload(intent.diagnosticFailureEvidence),
+      lastPaymentErrorCode: refusal.last_payment_error?.code ?? null,
+      lastPaymentErrorType: refusal.last_payment_error?.type ?? null,
+      ...(status === "failed" && !canceled ? failureCapture(refusal) : {}),
+      ...failureEvidencePayload(canceled ? undefined : intent.diagnosticFailureEvidence),
     },
   };
 }

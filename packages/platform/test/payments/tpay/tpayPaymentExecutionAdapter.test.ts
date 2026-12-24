@@ -847,6 +847,20 @@ describe("synchronous decline handling", () => {
       listPaymentChannels: vi.fn(),
     } as unknown as TpayHttpClient);
 
+    it.each([
+      ["01HX", "failed", "2.00"], ["01HX", "correct", undefined], ["another", "failed", "0.00"],
+    ] as const)("reconciles conflicting rejection lookup %s %s %s", async (transactionId, status, amountPaid) => {
+      const client = decliningWithAttempts([]);
+      vi.mocked(client.getTransaction).mockResolvedValueOnce({ transactionId, title: "TR-123", status,
+        amount: 2, currency: "PLN", payments: { amountPaid, attempts: [{ paymentErrorCode: "104" }] },
+        transactionPaymentUrl: null, requestId: null });
+      const result = await adapter(client).execute(recurringBlikInput);
+      expect(result).toMatchObject({ providerDecline: null, attemptStatus: "processing", recoveryRequired: true });
+      expect(result.responsePayload).not.toHaveProperty("failureEvidence.refusalVerified", true);
+      expect(client.createTransaction).toHaveBeenCalledTimes(1);
+      expect(client.getTransaction).toHaveBeenCalledTimes(1);
+    });
+
     it("retains the last attempt code without inventing a mandate refusal", async () => {
       const client = decliningWithAttempts([
         { paymentErrorCode: "100", date: "26.08.2026 09:14" },

@@ -100,7 +100,7 @@ export function createTpayConformanceFixture() {
     return { verificationFixture: verification, certificate, timestamp, subjectId: fixture.attemptRef, adapter, executionInput,
       readbackInput: { identity, expectedMoney: money, purpose: "active_checkout" },
       verification: [success, { ...success, input: { ...success.input, receivedAt: new Date((timestamp + 60) * 1000).toISOString() } },
-        verification("FALSE", "failed"), chargeback,
+        verification("FALSE", "failed", { tr_paid: undefined }), chargeback,
         { input: { ...success.input, headers: {} }, expected: { kind: "refusal", reason: "signature" } },
         { input: { ...success.input, rawBody: Buffer.from(missingMoney), headers: { "x-jws-signature": certificate.signature(missingMoney, undefined, timestamp) } },
           expected: { kind: "refusal", reason: "malformed" } },

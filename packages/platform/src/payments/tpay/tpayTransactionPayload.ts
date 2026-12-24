@@ -237,6 +237,8 @@ function amountField(field: string, value: unknown, unit: "major" | "minor"): Tr
   if (unit === "major") {
     const amount = readNullableTransactionAmount(value);
     amountMinor = amount === null ? null : Math.round(amount * 100);
+    // A nonzero paid amount must never round into proof of zero collection.
+    if (amountMinor === 0 && amount !== 0) return { field, malformed: true };
   } else if (typeof value === "string") {
     const text = value.trim();
     amountMinor = /^[0-9]+$/.test(text) ? Number(text) : null;

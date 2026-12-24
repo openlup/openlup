@@ -364,8 +364,8 @@ export function createTpayPaymentAdapter(config: TpayPaymentAdapterConfig): Paym
           if (reading.manualReviewRequired) return unknownReadback(base, input.includeDiagnostic && "capture_review");
           if (!Number.isSafeInteger(input.expectedMoney.amountMinor) || input.expectedMoney.amountMinor <= 0
             || observed.status === "unknown") return unknownReadback(base);
-          // Success and nonzero refused money must match; unpaid refusals retain the configured obligation.
-          if ((observed.status === "succeeded" || (observed.status === "failed" && observed.amountMinor !== null && observed.amountMinor !== 0))
+          // The shared reader quarantines paid refusals and reports configured money for unpaid ones.
+          if ((observed.status === "succeeded" || observed.status === "failed")
             && (observed.amountMinor !== input.expectedMoney.amountMinor
             || observed.currency !== input.expectedMoney.currency.toUpperCase())) return unknownReadback(base, input.includeDiagnostic && "money_mismatch");
           const adviceCode = observed.rawPayload?.adviceCode;
