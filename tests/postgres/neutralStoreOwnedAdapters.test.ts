@@ -1690,7 +1690,7 @@ it('posts the tax of a paid subscription through the real tax adapter when the a
   expect(observed).toEqual([['behind', 503, { ...posted, tax: 'pending' }], ['behind', 200, posted], ['ahead', 200, posted]]);
 }, 120_000);
 
-it('lets a buyer read many product lists and still buy, while the tax service keeps its own limit', async () => {
+it('lets a buyer read many product lists and still buy, while price requests with an address keep their own limit', async () => {
   const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
   const { composeNativeBindings } = await installed('host/native-composition.ts');
   const { dispatchAction } = await installed('host/bindings.ts');

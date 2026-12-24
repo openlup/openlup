@@ -227,7 +227,8 @@ const browse = String.raw`
   let calls = 0;
   tab.on('request', request => { if (request.url().endsWith('/api/actions/offer.validate')) calls++; });
   const main = async () => (await tab.locator('main').innerText()).replace(/\s+/gu, ' ');
-  const settle = async () => { await tab.waitForLoadState('networkidle'); await tab.waitForTimeout(700); };
+  const settle = async () => { await tab.waitForLoadState('networkidle'); await tab.waitForTimeout(700);
+    await tab.waitForFunction(() => !document.querySelector('main').innerText.includes('Loading…')); };
   const details = () => Object.entries({ firstName: 'Example', lastName: 'Buyer', email: 'browser-' + randomUUID() + '@example.test', phone: '00000', line1: '1 Example Lane', city: 'Example', postalCode: '00000' });
 `;
 
