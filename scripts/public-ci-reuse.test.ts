@@ -509,7 +509,7 @@ describe("exact-tree merge_group reuse", () => {
     ".github/workflows/published-tree-ci.yml",
     ".github/AI_CONTRIBUTION_POLICY.md",
     "scripts/public-ci-reuse.mjs",
-    "scripts/merge-queue-source.mjs",
+    "scripts/agent-review-queue-source.mjs",
     "scripts/ci-artifact-zip.mjs",
     "scripts/ci-test-scope.mjs",
     "scripts/ci-vitest-shard.mjs",

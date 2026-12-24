@@ -8,7 +8,7 @@ import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { env as processEnvironment } from 'node:process';
-import { readSquashSource } from './merge-queue-source.mjs';
+import { readSquashSource } from './agent-review-queue-source.mjs';
 import { extractSingleZipEntry, ReuseEvidenceError, shortStatus } from './ci-artifact-zip.mjs';
 export { extractSingleZipEntry } from './ci-artifact-zip.mjs';
 import { REQUIRED_CONTEXTS } from './packages/release-gate.ts';
@@ -29,7 +29,7 @@ const JOBS_PER_PAGE = 50;
 export const SENSITIVE_CI_REUSE_PREFIXES = ['.github/'];
 export const SENSITIVE_CI_REUSE_FILES = new Set([
   'scripts/public-ci-reuse.mjs',
-  'scripts/merge-queue-source.mjs',
+  'scripts/agent-review-queue-source.mjs',
   'scripts/ci-artifact-zip.mjs',
   'scripts/ci-test-scope.mjs',
   'scripts/ci-vitest-shard.mjs',

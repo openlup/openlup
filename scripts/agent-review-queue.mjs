@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { gunzipSync, inflateRawSync } from 'node:zlib';
 import { admit, demand, RECEIPT_MARKER, ECONOMY_RECEIPT_MARKER, COMPRESSED_RECEIPT_MARKER, RECEIPT_DETAILS_HEADER } from './agent-review-decide.mjs';
 import { captureCommittedReviewCandidate, captureReviewRules, carryOverSourceReview, git, sessionLegacyDeferOptions, validateEconomySession } from './agent-review-session.mjs';
-import { captureSquashSource, effectiveQueueMethod, PendingSquashEvidence, verifySquashReview } from './merge-queue-source.mjs';
+import { captureSquashSource, effectiveQueueMethod, PendingSquashEvidence, verifySquashReview } from './agent-review-queue-source.mjs';
 import { SIGN_OFF } from './dco-signoff-check.ts';
 import { RECEIPT_MARKER_PREFIX } from './ci-receipt-rerun.mjs';
 import { assertCoLocatedForwardApproval, hasExactManagedForward, isNativeStoreMigrationPath, PG_SUITE_CLOSURES_PATH, REVIEWED_FORWARD_PATH } from './reviewed-platform-forward.ts';
@@ -306,8 +306,11 @@ export async function waitNativeAdmission({ event, env = processEnvironment, api
   const prNumber = group ? Number(match?.[1]) : event.number;
   demand(Number.isSafeInteger(prNumber) && prNumber > 0, 'event must name one PR on main');
   if (group) demand(event.action === 'checks_requested' && group.base_ref === 'refs/heads/main' && SHA.test(group.head_sha) && SHA.test(group.base_sha) && (!env.GITHUB_SHA || env.GITHUB_SHA === group.head_sha) && (!env.GITHUB_REF || env.GITHUB_REF === group.head_ref), 'merge group identity differs from the event');
-  const permissions = new Map();
-  const start = now(); let reason = 'post a current receipt comment from a user with write, maintain or admin permission';
+  // A group can wait for the original source record. Resolve the receipt
+  // author's current authority on every poll, deduplicating within that poll.
+  const permissions = group ? undefined : new Map();
+  const missingReceipt = 'post a current receipt comment from a user with write, maintain or admin permission';
+  const start = now(); let reason = missingReceipt;
   let invalidCommentNotice = '';
   while (now() - start < deadlineMs) {
     const pr = await api.get(`${root}/pulls/${prNumber}`);
@@ -318,6 +321,7 @@ export async function waitNativeAdmission({ event, env = processEnvironment, api
     const receiptIds = new Map();
     const receiptAuthors = new Map();
     const receipts = await readReceipts(api, root, prNumber, pr.head.sha, now(), permissions, invalidComments, currentHeadComments, { readComments, receiptIds, receiptAuthors });
+    if (receipts.length === 0) reason = missingReceipt;
     for (const receipt of receipts) {
       const main = (await api.get(`${root}/git/ref/heads/main`)).object?.sha; demand(SHA.test(main) && (expectedMain === undefined || expectedMain === main), 'main commit identity is invalid or changed');
       const historical = receipt.version === 3 ? receipt.session.history.flatMap(event => event.type === 'prepare' ? [event.candidate.base, event.candidate.head] : event.type === 'renew' ? [event.proof.main] : []) : [];
@@ -399,7 +403,8 @@ export function readLatestSourceJobs(source, jobs) {
     const selected = matches.filter(job => job.run_attempt === latest);
     demand(selected.length <= 1, `source requires one actual successful latest ${name} check`);
     const job = selected[0];
-    return { id: job?.id, name, attempt: latest, status: job?.status, conclusion: job?.conclusion };
+    return { id: job?.id, name, attempt: latest, status: job?.status, conclusion: job?.conclusion,
+      startedAt: job?.started_at, completedAt: job?.completed_at };
   });
 }
 

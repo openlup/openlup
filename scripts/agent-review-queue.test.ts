@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { captureSquashSource, verifySquashReview } from './merge-queue-source.mjs';
+import { captureSquashSource, verifySquashReview } from './agent-review-queue-source.mjs';
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,7 +8,7 @@ import { env as processEnvironment } from 'node:process';
 import { gzipSync } from 'node:zlib';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
-import { admit, carryOver, COMPRESSED_RECEIPT_MARKER, DEFER_HARDENING, deferFinding, digest, ECONOMY_RECEIPT_MARKER, integrationReviewContext, prepareCandidate, receiptBody, RECEIPT_DETAILS_HEADER, RECEIPT_MARKER, receiptSummary, recordReport } from './agent-review-decide.mjs';
+import { admit, candidateFloor, carryOver, COMPRESSED_RECEIPT_MARKER, DEFER_HARDENING, deferFinding, deltaFloor, digest, ECONOMY_RECEIPT_MARKER, integrationReviewContext, prepareCandidate, protectedCoveragePath, receiptBody, RECEIPT_DETAILS_HEADER, RECEIPT_MARKER, receiptSummary, recordReport } from './agent-review-decide.mjs';
 import { carryOverSourceReview, createGitHubReadApi, diagnoseReceipt, enqueueAfterChecks, EXIT_AWAITING_RECEIPT, isMigrationQueueSerializedPath, parseReceipt, probeToolchainNeeded, readReceipts, reportQueueCliError, waitNativeAdmission } from './agent-review-queue.mjs';
 import { captureCommittedReviewCandidate, captureReviewRules, captureCoverageEdge, git as sourceGit } from './agent-review-session.mjs';
 import { createLocalQueueReadAdapter, observeQueueAdmission, parseQueueCommand, verifyQueueReview } from './agent-review-queue-planner.mjs';
@@ -1770,7 +1770,7 @@ function armFixture() {
   const olderHead = 'd'.repeat(40);
   const repository = { id: 1376035358, private: false };
   const pr = { id: 'PR_38', number, state: 'OPEN', isDraft: false, merged: false, baseRefName: 'main',
-    headRefOid: head, headRepository: { databaseId: repository.id }, mergeable: 'MERGEABLE', autoMergeRequest: null, mergeQueueEntry: null,
+    headRefOid: head, headRefName: 'work', headRepository: { databaseId: repository.id }, mergeable: 'MERGEABLE', autoMergeRequest: null, mergeQueueEntry: null,
     title: 'Prepare release notes', body: 'Summary\n\nSigned-off-by: Example Maintainer <maintainer@example.com>' };
   const removal = { __typename: 'RemovedFromMergeQueueEvent', id: 'R_1', createdAt: '2099-11-20T10:00:00Z',
     reason: 'failed_checks', beforeCommit: { oid: group, signature: { isValid: true, wasSignedByGitHub: true } } };
@@ -1802,7 +1802,8 @@ function armFixture() {
       } else {
         f.onLive(++liveReads);
         evidence = { isPrivate: false, squashMergeCommitTitle: f.squashTitle, squashMergeCommitMessage: f.squashMessage, mergeCommitTitle: 'PR_TITLE', mergeCommitMessage: 'PR_BODY',
-          mergeQueue: { configuration: { mergeMethod: f.mergeMethod } }, ref: { target: { oid: f.main } }, pullRequest: f.pr };
+          mergeQueue: { configuration: { mergeMethod: f.mergeMethod } }, ref: { target: { oid: f.main } },
+          pullRequest: { ...f.pr, headRefName: path.includes('headRefName') ? f.pr.headRefName : undefined } };
       }
       return structuredClone({ data: { repository: { nameWithOwner: 'openlup/openlup', databaseId: repository.id, ...evidence } } });
     }
@@ -2294,7 +2295,19 @@ function squashProof(number = receipt.pr, head = receipt.head, base = receipt.ba
 }
 
 describe('squash review and retry proof', () => {
-  it('records only the original locked entry and admits the ordinary native review with mandatory reconstruction', async () => {
+  it('requires two reviewers and snapshots the squash source owner even when it changes alone', async () => {
+    const path = 'scripts/agent-review-queue-source.mjs';
+    expect(collectImportClosure(resolve('scripts/agent-review-queue.mjs'))).toContain(resolve(path));
+    expect(protectedCoveragePath(path)).toBe(true);
+    expect(candidateFloor({ changedPaths: [path] }, 'routine')).toBe(2);
+    expect(deltaFloor([path])).toBe(2);
+    const rules = await captureReviewRules('.', receipt, async (_cwd, ...args) => {
+      if (args[0] === 'show') return 'export const REVIEW_RULES_VERSION = 3;';
+      return `100644 blob ${args.at(-1)}\t${path}\0`;
+    });
+    expect(rules!.head).not.toBe(rules!.base);
+  });
+  it.each(['retained', 'revoked'])('refreshes receipt authority during publication with %s access', async access => {
     const f = squashProof();
     expect(await captureSquashSource(f.observer)).toEqual(f.record);
     const runGit = vi.fn(async (_cwd, ...args) => {
@@ -2308,14 +2321,28 @@ describe('squash review and retry proof', () => {
     const event = { repository: f.repository, action: 'checks_requested', merge_group: f.group };
     let lookups = 0;
     let receipts = 0;
+    let permissions = 0;
     const get = async (path: string) => {
       if (path.includes('/issues/')) receipts++;
+      if (path.includes('/collaborators/')) {
+        permissions++;
+        return { permission: access === 'revoked' && clock > time ? 'read' : 'write' };
+      }
       if (path.includes('/artifacts?') && ++lookups === 1) return { total_count: 0, artifacts: [] };
       if (path.endsWith('/runs/2001') && lookups === 2) return { ...f.producer, status: 'in_progress', conclusion: null };
       return f.get(path);
     };
-    await expect(waitNativeAdmission({ api: { get }, env: f.env, event, runGit, now: () => clock,
-      sleep: async ms => { clock += ms; }, deadlineMs: 45000 })).resolves.toEqual(receipt);
+    const admission = waitNativeAdmission({ api: { get }, env: f.env, event, runGit, now: () => clock,
+      sleep: async ms => { clock += ms; }, deadlineMs: 45000 });
+    if (access === 'revoked') {
+      await expect(admission).rejects.toThrow('receipt wait expired; post a current receipt');
+      expect(permissions).toBeGreaterThan(1);
+      expect(lookups).toBe(1);
+      expect(f.reconstruct).not.toHaveBeenCalled();
+      return;
+    }
+    await expect(admission).resolves.toEqual(receipt);
+    expect(permissions).toBe(3);
     expect(receipts).toBe(3);
     expect(clock).toBe(time + 30000);
     expect(f.reconstruct).toHaveBeenCalledOnce();
@@ -2386,9 +2413,12 @@ describe('squash review and retry proof', () => {
     f.pullRequest.mergeQueueEntry = { ...f.entry, id: 'new' };
     await expect(f.verify()).rejects.toThrow('entry differs');
   });
-  it('allows a passing exact retest through rollback and blocks a replacement run', async () => {
+  function squashRetest() {
     const { read, head, removal, f } = armFixture();
     f.removals = [removal];
+    const native = Object.assign(f.jobs.find(job => job.name === 'native-review')!, {
+      started_at: '2099-11-20T10:11:00Z', completed_at: '2099-11-20T10:12:00Z',
+    });
     const proof = squashProof(f.pr.number, head, f.main, f.run.head_sha);
     const get = async (args: string[]) => {
       const path = args.at(-1) ?? '';
@@ -2398,10 +2428,37 @@ describe('squash review and retry proof', () => {
       return read(args);
     };
     const check = () => checkQueueArm({ number: f.pr.number, head, read: get, now: () => f.now });
+    return { check, f, native, removal };
+  }
+  it('allows a passing exact retest through rollback and blocks a replacement run', async () => {
+    const { check, f, removal } = squashRetest();
+    f.jobs[0]!.run_attempt = 1; // An unrelated successful check can be carried.
     await expect(check()).resolves.toMatchObject({ status: 'ready', retest: { group: removal.beforeCommit.oid } });
     f.run.run_attempt = 3;
     await expect(check()).resolves.toMatchObject({ status: 'held', detail: expect.stringContaining('only one') });
     f.run.id += 1;
     await expect(check()).resolves.toMatchObject({ status: 'held', detail: expect.stringContaining('original recorded run') });
+  });
+  it.each([
+    ['previous native attempt', { run_attempt: 1 }],
+    ['carried native job', { started_at: '2099-11-20T09:45:00Z', completed_at: '2099-11-20T09:46:00Z' }],
+    ['start before the rerun', { started_at: '2099-11-20T10:09:59Z' }],
+    ['missing start', { started_at: null }],
+    ['invalid finish', { completed_at: 'unknown' }],
+    ['reversed execution', { completed_at: '2099-11-20T10:10:59Z' }],
+    ['future finish', { completed_at: '2099-11-22T10:10:59Z' }],
+    ['failed review', { conclusion: 'failure' }],
+  ] as const)('holds a removed squash group with %s', async (_label, change) => {
+    const { check, native } = squashRetest();
+    Object.assign(native, change);
+    await expect(check()).resolves.toMatchObject({ status: 'held', reason: 'operator_diagnosis' });
+  });
+  it('requires the original squash source branch and repository even after rollback to MERGE', async () => {
+    const { check, f } = squashRetest();
+    f.pr.headRefName = 'replacement';
+    await expect(check()).resolves.toMatchObject({ status: 'held', reason: 'operator_diagnosis' });
+    f.pr.headRefName = 'work';
+    f.pr.headRepository.databaseId++;
+    await expect(check()).resolves.toMatchObject({ status: 'held', reason: 'operator_diagnosis' });
   });
 });

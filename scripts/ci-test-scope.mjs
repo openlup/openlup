@@ -31,7 +31,7 @@ const SCRIPT_TEST_FILE = /^scripts\/.+\.(?:test|spec)\.[cm]?[jt]sx?$/u;
 export const NON_BAILOUT_SCRIPTS = [
   'scripts/ast-grep/',
   'scripts/ci-artifact-zip.mjs',
-  'scripts/merge-queue-source.mjs',
+  'scripts/agent-review-queue-source.mjs',
   'scripts/public-ci-reuse.mjs',
   'scripts/merge-queue-check-arm.mjs',
   'scripts/ci-receipt-rerun.mjs',
@@ -107,7 +107,7 @@ const NATIVE_STORE_CATALOG_SHARED_INPUTS = [
   'server/adapters/postgres/qualifiedInstall.ts',
   'server/adapters/postgres/selectedCatalogProjection.ts',
 ];
-const QUEUE_SOURCE_SCRIPTS = ['scripts/ci-artifact-zip.mjs', 'scripts/merge-queue-source.mjs'];
+const QUEUE_SOURCE_SCRIPTS = ['scripts/ci-artifact-zip.mjs', 'scripts/agent-review-queue-source.mjs'];
 const AGENT_REVIEW_QUEUE_SCRIPTS = [
   ...QUEUE_SOURCE_SCRIPTS,
   'scripts/agent-review-queue.mjs',

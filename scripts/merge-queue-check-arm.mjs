@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { demand } from './agent-review-decide.mjs';
 import { findBlockingQueuePrs, QUEUE_MESSAGE_FIELDS, queueMessageMethod, readLatestSourceJobs,
   readPullRequestChangedPaths } from './agent-review-queue.mjs';
-import { readSquashRecord } from './merge-queue-source.mjs';
+import { readSquashRecord } from './agent-review-queue-source.mjs';
 import { githubRead, graphRead, observeTimeline, timestamp } from './merge-queue-churn.mjs';
 
 const root = '/repos/openlup/openlup';
@@ -17,7 +17,7 @@ const removalEvidenceMs = 30 * 24 * 60 * 60 * 1000;
 
 async function livePull(read, number) {
   return graphRead(read, `isPrivate ${QUEUE_MESSAGE_FIELDS}
-    ref(qualifiedName:"refs/heads/main"){target{oid}} pullRequest(number:${number}){id number state isDraft merged baseRefName headRefOid headRepository{databaseId} mergeable title body
+    ref(qualifiedName:"refs/heads/main"){target{oid}} pullRequest(number:${number}){id number state isDraft merged baseRefName headRefOid headRefName headRepository{databaseId} mergeable title body
       autoMergeRequest{enabledAt} mergeQueueEntry{id}}`);
 }
 
@@ -86,7 +86,7 @@ async function removalGroups(read, number, head, now) {
       && group.commit.message?.split('\n', 1)[0].endsWith(` (#${number})`)) {
       const record = await readSquashRecord({ get: path => read([path]), number, base: base.sha, head: event.beforeCommit });
       demand(record.binding.tree === group.commit.tree.sha, 'historical squash tree changed');
-      groups.push({ ...event, head: record.binding.head, base: base.sha, runId: record.run });
+      groups.push({ ...event, head: record.binding.head, ref: record.binding.ref, base: base.sha, runId: record.run });
       continue;
     }
     // Use the historical group, even after a method change. Only a verified
@@ -101,7 +101,9 @@ async function removalGroups(read, number, head, now) {
   return groups;
 }
 
-async function passingRetest(read, removal, number) {
+async function passingRetest(read, removal, pr, now) {
+  const { number } = pr;
+  if (removal.runId !== undefined && (pr.headRefName !== removal.ref || pr.headRepository?.databaseId !== repositoryId)) return null;
   const branch = `gh-readonly-queue/main/pr-${number}-${removal.base}`;
   const listing = await read([`${root}/actions/workflows/published-tree-ci.yml/runs?event=merge_group&head_sha=${removal.beforeCommit}&per_page=100`]);
   const runs = listing?.workflow_runs;
@@ -132,7 +134,19 @@ async function passingRetest(read, removal, number) {
       page.jobs.length === Math.min(100, total - index * 100)), 'exact group jobs are incomplete');
   const checks = readLatestSourceJobs(run, pages.flatMap(page => page.jobs));
   if (checks.some(job => job.status !== 'completed' || job.conclusion !== 'success')) return null;
+  let nativeExecution;
+  if (removal.runId !== undefined) {
+    // A partial rerun can give a carried job a new ID and attempt. Only a
+    // fresh execution verifies the signed eviction and current receipt.
+    const native = checks.find(job => job.name === 'native-review');
+    const start = timestamp(native?.startedAt);
+    const finish = timestamp(native?.completedAt);
+    if (native?.attempt !== run.run_attempt || start === null || finish === null ||
+      start < startedAt || finish < start || finish > now()) return null;
+    nativeExecution = { attemptStartedAt: startedAt, startedAt: start, completedAt: finish };
+  }
   return {
+    nativeExecution,
     witness: { group: removal.beforeCommit, runId: run.id, attempt: run.run_attempt },
     jobs: checks.map(({ id, name, attempt }) => ({ id, name, attempt })),
   };
@@ -163,7 +177,7 @@ export async function checkQueueArm({ number, head, read = githubRead, now = Dat
     const removals = (await removalGroups(read, number, head, now)).filter(event => event.head === head);
     if (removals.length >= 2) return outcome('held', 'repeated_same_head_removal');
     const removal = removals[0];
-    const retest = removal && failedRemoval.has(removal.reason) ? await passingRetest(read, removal, number) : null;
+    const retest = removal && failedRemoval.has(removal.reason) ? await passingRetest(read, removal, pr, now) : null;
     if (removal && !retest) return outcome('held', 'operator_diagnosis', { removal: removal.reason, group: removal.beforeCommit });
 
     const api = { get: path => path.startsWith('/graphql?query=')

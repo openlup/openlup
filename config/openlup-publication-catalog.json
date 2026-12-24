@@ -14582,6 +14582,10 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/agent-review-queue-source.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/agent-review-queue.mjs",
       "class": "public-output"
     },
@@ -15575,10 +15579,6 @@
     },
     {
       "path": "scripts/merge-queue-churn.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "scripts/merge-queue-source.mjs",
       "class": "public-output"
     },
     {

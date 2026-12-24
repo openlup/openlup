@@ -599,13 +599,20 @@ sharded unit/integration suite on the new merged tree, and reuses only unaffecte
 heavy lanes (`install-proof`, `managed-services`, `pgtap`, `blob-s3`) when the
 merged-tree and base-move diffs stay outside their scope inputs and attempt-1
 evidence is intact; whenever evidence is absent or any control path changes, the
-queue runs the full suite. Native admission requires the group parents to
-match the event base and reviewed source in that order. A group with only one
-parent lacks this proof, even when the trees match. A source review carries over
-when its base is on main and the group tree is the reviewed tree or the clean
-`git merge-tree` result on the queue base. A clean registry-carrier union or verified derived landing also
-preserves review; only the remaining resolution needs review. The required checks
-on that tree cover interaction with main.
+queue runs the full suite.
+
+For MERGE, native admission requires the event base and reviewed source as
+the two group parents, in that order. A source review carries over when its
+base is on main and the group tree is the reviewed tree or the clean
+`git merge-tree` result on the queue base. A clean registry-carrier union or
+verified derived landing also preserves review. Only the remaining resolution
+needs review. The required checks on that tree cover interaction with main.
+
+For SQUASH, the event base must be the signed group's only parent. Native
+admission checks the locked queue entry against the original Queue Handoff
+record, reconstructs the tree from the base and reviewed source even when
+the trees match, then checks the entry again. See the
+[CI evidence requirements](ci-checks.md#required-and-raw-checks).
 
 Before each external write, recheck actual authority, the live head and the
 applicable receipt. A known failed required check needs diagnosis. Conflicting
@@ -638,9 +645,13 @@ record. A rerun cannot create one. Preserve the records during rollback.
 A squash group must come from this repository. A fork needs a separately
 reviewed same-repository branch. If the record is missing or expired, hold
 admission. Check the original `source` job and the signed removal before
-deciding whether to submit a fresh PR. A failed-check retest must use the
-same run and head with a current receipt. A successful retest still needs
-fresh delivery authority. Never automatically resubmit a manual withdrawal.
+deciding whether to submit a fresh PR. For an authorized retest after a
+failed check or timeout, rerun all jobs on the original squash group once.
+Keep the same source branch, repository and head. Attempt two must run
+`native-review` after eviction and pass with a current receipt. A partial
+rerun can carry an earlier success and consume the only retest. A successful
+retest still needs fresh delivery authority. Never automatically resubmit a
+manual withdrawal.
 
 Where activated, trusted `Queue Handoff` can insert a still-armed exact head once
 after the required source successes and current native proof. At each of its two

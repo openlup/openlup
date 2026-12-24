@@ -763,8 +763,12 @@ checks the signed group and its locked entry before and after reconstructing
 the tree and checking the PR run. A missing source or changed entry runs the
 normal checks. Native admission also requires the trusted original Queue
 Handoff record. It independently reconstructs the tree even when both trees
-match. A retest after eviction requires the exact signed removal, record and
-unchanged source. Push reuse requires the exact successful
+match. While waiting for the original record, native admission refreshes the
+receipt and its author's permission. A squash retest after eviction requires
+the exact signed removal, record and unchanged source. The arm preflight
+checks that the successful `native-review` job ran during attempt two of the
+original run, after eviction. A carried result or missing job timestamps
+hold the request. Push reuse requires the exact successful
 group SHA. Pull-request attribution uses `GITHUB_SHA` and
 the exact event-base and head parents; `merge_commit_sha` in a synchronize payload
 may lag. The optional local mirror runs raw diagnostics only on request or when
