@@ -683,6 +683,65 @@ describe('six real Git witnesses', () => {
     await f.cli('regroup', '--summary', 'Approved approach', '--decision', 'PR-12-ruling-1');
   });
 
+  it.each(['continue', 'late report', 'owner', 'full review'] as const)('bounds a progress regroup (%s)', async scenario => {
+    const { f, request, writeReport, reportPath } = await campaignFixture();
+    const advance = async (label: string) => {
+      await writeFile(join(f.cwd, 'source.txt'), label);
+      f.commit();
+    };
+    const fail = async (id: string, closes: string[] = []) => {
+      await writeReport({ reviewer: id, verdict: 'FAIL', tree: f.git('rev-parse', 'HEAD^{tree}'),
+        findings: [{ id, material: true, summary: id }], closes });
+      await f.cli('record', reportPath);
+    };
+    const progress = () => f.cli('regroup', '--summary', 'Independent pre-existing gap, unchanged task', '--progress');
+    await advance('second');
+    await f.cli('prepare', request);
+    await fail('second');
+    await expect(progress()).rejects.toThrow('progress');
+    await f.cli('regroup', '--summary', 'Address both findings');
+    await advance('successor');
+    await f.cli('prepare', request);
+    await fail('new-gap', ['F1', 'second']);
+    await writeFile(join(f.cwd, 'source.txt'), 'dirty');
+    await expect(progress()).rejects.toThrow('progress');
+    await writeFile(join(f.cwd, 'source.txt'), 'successor');
+    await progress();
+    await expect(f.cli('verify')).rejects.toThrow();
+    if (scenario === 'owner') {
+      await f.cli('regroup', '--summary', 'Change of base approved', '--decision', 'PR-12-ruling');
+      await advance('owner repair');
+      await f.cli('prepare', '--new', request);
+      return;
+    }
+    if (scenario === 'late report') await fail('late');
+    await advance('last');
+    const changedTask = join(f.scratch, 'different-task.json');
+    await writeFile(changedTask, JSON.stringify({ intent }));
+    await expect(f.cli('prepare', changedTask)).rejects.toThrow('REGROUP_REQUIRED');
+    await expect(f.cli('prepare', '--new', request)).rejects.toThrow('REGROUP_REQUIRED');
+    if (scenario === 'late report') {
+      await expect(f.cli('prepare', request)).rejects.toThrow('REGROUP_REQUIRED');
+      await f.cli('regroup', '--summary', 'Owner reassessed', '--decision', 'PR-12-ruling');
+      return;
+    }
+    await f.cli('prepare', request);
+    if (scenario === 'full review') {
+      const { candidate } = JSON.parse(await readFile(f.statePath, 'utf8'));
+      expect(candidate.coverage).toBeUndefined();
+      await writeReport({ reviewer: 'delta', tree: candidate.tree, ordinary: true, closes: ['new-gap'] });
+      await f.cli('record', reportPath);
+      await expect(f.cli('verify')).rejects.toThrow('independent PASS');
+      await writeReport({ reviewer: 'full', tree: candidate.tree, closes: ['new-gap'] });
+      await f.cli('record', reportPath);
+      await expect(f.cli('verify')).resolves.toBe(0);
+      return;
+    }
+    await fail('another', ['new-gap']);
+    await expect(progress()).rejects.toThrow('progress');
+    await expect(f.cli('regroup', '--summary', 'again')).rejects.toThrow('accountable human');
+  });
+
   async function regroupedFixture() {
     const campaign = await campaignFixture();
     const { f, request, reportPath, writeReport } = campaign;
