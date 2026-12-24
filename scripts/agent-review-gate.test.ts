@@ -978,6 +978,13 @@ describe('six real Git witnesses', () => {
     expect(JSON.parse(vi.mocked(console.log).mock.lastCall![0])).toMatchObject({
       status: 'invalid', campaignAdvisory: { regroupReady: false, stopRepairs: true },
     });
+    await writeF2Report({ reviewer: 'bad-scope', tree: f2Session.candidate.tree, ordinary: 'true' });
+    await f2.cli('record', f2Report);
+    await f2.cli('status', '--explain');
+    expect(JSON.parse(vi.mocked(console.log).mock.lastCall![0])).toMatchObject({
+      status: 'invalid', nextAction: expect.stringContaining('1/2 full'),
+      campaignAdvisory: { regroupReady: false, stopRepairs: true },
+    });
     const invalidHeld = await readFile(f2.statePath, 'utf8');
     const heldHead = f2.git('rev-parse', 'HEAD');
     await writeFile(join(f2.cwd, 'source.txt'), 'premature change');
@@ -995,6 +1002,13 @@ describe('six real Git witnesses', () => {
     await f2.cli('status', '--explain');
     expect(JSON.parse(vi.mocked(console.log).mock.lastCall![0]).campaignAdvisory)
       .toMatchObject({ regroupReady: true, stopRepairs: false });
+    await writeFile(f2.statePath, invalidHeld);
+    await writeF2Report({ reviewer: 'explicit-full', tree: f2Session.candidate.tree, ordinary: false, verdict: 'FAIL' });
+    await f2.cli('record', f2Report);
+    await f2.cli('status', '--explain');
+    expect(JSON.parse(vi.mocked(console.log).mock.lastCall![0])).toMatchObject({
+      status: 'invalid', campaignAdvisory: { regroupReady: true, stopRepairs: false },
+    });
     // Restore the independent no-ruling scenario in this disposable fixture.
     await writeFile(f2.statePath, partialPanel);
     const stopped = f2.git('rev-parse', 'HEAD');

@@ -689,10 +689,11 @@ export function explainSession(session, observed = session?.candidate, now = Dat
   const missingReports = Math.max(0, floor - reports.length);
   // A full FAIL starts a full panel even while PASS credit could use a cheaper delta.
   const votes = currentReports(session);
-  const fullPanel = session.version === 3 &&
-    votes.some(report => report.verdict === 'FAIL' && report.ordinary !== true);
+  const fullVotes = votes.filter(report => report.ordinary === undefined || report.ordinary === false);
+  const fullPanel = session.version === 3 && fullVotes.some(report => report.verdict === 'FAIL');
   const panelFloor = fullPanel ? Math.max(floor, candidateFloor(session.candidate, intent.risk)) : floor;
-  const panelVotes = fullPanel ? votes.filter(report => report.ordinary !== true) : votes;
+  const panelVotes = fullPanel ? fullVotes : votes.filter(report =>
+    session.version !== 3 || report.ordinary === undefined || typeof report.ordinary === 'boolean');
   const panelIncomplete = panelVotes.length < panelFloor;
   try {
     // Invalid coverage prevents qualification, but does not erase the finding history.
