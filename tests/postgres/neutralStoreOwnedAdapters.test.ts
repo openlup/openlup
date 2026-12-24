@@ -301,6 +301,7 @@ export const taxQuoteAdapter: TaxCalculationPortV1 = {
     record({ op: 'commit', calculationRef: request.calculationRef.ref, request });
     const fault = existsSync(${JSON.stringify(adapterLogPath + '.tax-fault')}) ? readFileSync(${JSON.stringify(adapterLogPath + '.tax-fault')}, 'utf8') : '';
     if (fault === 'slow') await new Promise(resolve => setTimeout(resolve, 2_000));
+    if (fault.startsWith('silent:') && request.transactionRef.endsWith(fault.slice(7))) await new Promise(() => {});
     if (fault === 'lost') throw new Error('synthetic_secret_from_provider');
     if (fault === 'refuse') {
       return { kind: 'refused', code: 'tax_calculation_unusable', field: 'calculationRef', remedy: 'Synthetic lasting refusal.' };
@@ -2970,7 +2971,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
 }
 
 describe.sequential('keeps paid subscriptions independent of tax', () => {
-  const tax = (fault: '' | 'refuse' | 'unsent' | 'slow' | 'lost') => writeFileSync(adapterLogPath + '.tax-fault', fault);
+  const tax = (fault: '' | 'refuse' | 'unsent' | 'slow' | 'lost' | `silent:${string}`) => writeFileSync(adapterLogPath + '.tax-fault', fault);
   const paidReadback = (on: boolean | string) => writeFileSync(adapterLogPath + '.paid-readback', on === true ? 'on' : on || 'off');
   const config = buildUsConfiguration();
   // Each purchase has its own buyer, so the attempt limit per email never applies.
@@ -3616,4 +3617,75 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
       expect(await off.read()).toEqual({ ...closed(off.charge.remote), runs: 1 });
     } finally { paidReadback(false); }
   }, 240_000);
+
+  it('sends order mail and starts a renewal while the tax provider never answers for one sale, and still posts the next sale', async () => {
+    tax('refuse');
+    const silent = await start(), behind = await start();
+    for (const { orderId, charge } of [silent, behind]) expect(await deliver(charge, 'evt_waits_' + orderId)).toBe(200);
+    tax(`silent:${silent.orderId}`);
+    const from = commits(), asked = () => sent(from).map(request => request!.transactionRef), sale = (order: { orderId: string }) => `sale:${order.orderId}`;
+    // The jobs of the store's own worker, each in its own loop. Only the pause between two passes is shorter.
+    const child = spawn(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
+      const { runWorker, storeWorkerJobs } = await import('./host/worker.ts');
+      const { selectConfiguration } = await import('./owned/store.config.ts');
+      const { env } = await import('node:process');
+      const config = structuredClone(selectConfiguration('us-owned'));
+      config.renewal.cadenceSeconds = 1;
+      await runWorker({ connectionString: env.WORKER_DATABASE, configuration: config.id, jobs: storeWorkerJobs(env.WORKER_DATABASE, config, env.WORKER_ORIGIN),
+        signal: new AbortController().signal, ready() {}, print: line => console.log(line), lost: () => process.exit(1) });`],
+    { cwd: app, env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance', WORKER_DATABASE: runtimeUrl, WORKER_ORIGIN: baseURL }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let said = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', text => { said += String(text); });
+    try {
+      await vi.waitFor(() => expect(asked(), said).toEqual([sale(silent)]), { timeout: 30_000, interval: 100 });
+      // Paid and due only now, so a pass that began earlier cannot have done this work.
+      const next = await start();
+      expect(await deliver(next.charge, 'evt_next_' + next.orderId)).toBe(200);
+      const subscription = (await installer!.query('SELECT subscription_id AS id FROM public.subscription_activations WHERE order_id=$1', [next.orderId])).rows[0].id;
+      const at = new Date(Date.now() - 120_000).toISOString();
+      await installer!.query("UPDATE public.subscription_cycles SET scheduled_at=$2::timestamptz-interval '28 days' WHERE subscription_id=$1", [subscription, at]);
+      await installer!.query('UPDATE public.subscriptions SET next_cycle_at=$2::timestamptz WHERE id=$1', [subscription, at]);
+      await vi.waitFor(async () => {
+        expect(await paidMail(next.orderId), said).toEqual([{ status: 'processed', attempts: 1 }]);
+        const renewals = await installer!.query('SELECT o.status FROM public.commerce_orders o JOIN public.subscription_renewal_operations op ON op.id=o.renewal_operation_id WHERE op.subscription_id=$1', [subscription]);
+        expect(renewals.rows, said).toEqual([{ status: 'pending_payment' }]);
+      }, { timeout: 20_000, interval: 200 });
+      // The tax job still waits for its first answer: it has not reached the second sale. The webhook posted the new one.
+      expect(asked()).toEqual([sale(silent), sale(next)]);
+      await vi.waitFor(async () => expect(await state(behind.orderId), said).toMatchObject({ tax: 'committed' }), { timeout: 40_000, interval: 500 });
+      expect(await state(silent.orderId)).toMatchObject({ ...started, tax: 'pending' });
+    } finally {
+      child.kill('SIGKILL');
+      if (child.exitCode === null && child.signalCode === null) await once(child, 'exit');
+    }
+    // The command still posts tax itself, with the same request.
+    tax('');
+    expect(worker().taxPosting).toMatchObject({ posted: 1, unposted: [] });
+    const requests = sent(from).filter(request => request!.transactionRef === sale(silent));
+    expect(requests.length).toBeGreaterThan(1);
+    for (const request of requests) expect(request).toEqual(requests[0]);
+    expect(asked().filter(ref => ref === sale(behind))).toHaveLength(1);
+  }, 180_000);
+
+  it('posts a sale once when two tax jobs and the renewal command meet, and posts none while the jobs are held', async () => {
+    const { runScheduledTaxPosting } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/scheduled-renewal.ts')).href);
+    const url = new URL(runtimeUrl); url.password = 'synthetic-conformance';
+    const job = () => runScheduledTaxPosting(url.toString(), config);
+    tax('refuse');
+    const shared = await start();
+    expect(await deliver(shared.charge, 'evt_two_jobs')).toBe(200);
+    tax('slow');
+    const before = commits();
+    await installer!.query("INSERT INTO public.commerce_settings (key,value_text) VALUES ('starter_jobs_hold',$1)", [JSON.stringify({
+      backupAt: new Date(Date.now() - 60_000).toISOString(), heldAt: new Date().toISOString(), reason: 'restored', paused: {} })]);
+    try { expect(await job()).toMatchObject({ kind: 'refused', code: 'starter_jobs_held' }); }
+    finally { await installer!.query("DELETE FROM public.commerce_settings WHERE key='starter_jobs_hold'"); }
+    expect(commits()).toBe(before);
+    const runs = await Promise.all([job(), job(), direct({ renewal: false }).then(run => run.taxPosting)]);
+    expect(runs.reduce((sum, run) => sum + run.posted, 0)).toBe(1);
+    expect(commits()).toBe(before + 1);
+    expect(await state(shared.orderId)).toMatchObject({ ...started, tax: 'committed' });
+    expect(await job()).toMatchObject(nothing);
+    expect(commits()).toBe(before + 1);
+  }, 120_000);
 });

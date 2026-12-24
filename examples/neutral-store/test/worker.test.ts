@@ -44,6 +44,10 @@ test('care and checkout recovery run every 300 seconds, renewal at the configure
     const config = store(changed => { changed.renewal.cadenceSeconds = cadence; });
     assert.deepEqual(storeWorkerJobs(start.connectionString, config, start.publicOrigin).map(job => [job.name, job.everySeconds, job.stuckAfterSeconds]),
       [['renewal', cadence, stuck], ['care', 300, 900], ['checkout-recovery', 300, 900]]);
+    // Only a store that adds sales tax has sales to post. That job never waits for the renewal pass, nor the pass for it.
+    config.purchase.taxBasis = 'tax_exclusive';
+    assert.deepEqual(storeWorkerJobs(start.connectionString, config, start.publicOrigin).map(job => [job.name, job.everySeconds, job.stuckAfterSeconds]),
+      [['renewal', cadence, stuck], ['tax', cadence, stuck], ['care', 300, 900], ['checkout-recovery', 300, 900]]);
   }
 });
 

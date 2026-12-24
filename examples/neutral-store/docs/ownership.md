@@ -540,7 +540,8 @@ that option. The worker needs no other command or scheduler.
 
 | Job | When it runs | What it does |
 | --- | --- | --- |
-| `renewal` | Every `renewal.cadenceSeconds`, 90 seconds by default | Writes order mail, posts pending tax sales and renews due subscriptions. |
+| `renewal` | Every `renewal.cadenceSeconds`, 90 seconds by default | Writes order mail and renews due subscriptions. |
+| `tax` | As often as `renewal`, in a store that adds sales tax to its prices | Posts pending tax sales and corrects the tax of refunds that the store sent. The `renewal` command does this work itself. |
 | `care` | Every five minutes | Resumes paused subscriptions, sends subscription notices and checks staffed exceptions. |
 | `checkout-recovery` | Every five minutes | Sends checkout reminders and closes expired checkouts. |
 
