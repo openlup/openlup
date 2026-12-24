@@ -4,7 +4,7 @@ import { appendFile, readFile } from 'node:fs/promises';
 import { env as processEnvironment } from 'node:process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isDeepStrictEqual, promisify } from 'node:util';
+import { promisify } from 'node:util';
 import { gunzipSync, inflateRawSync } from 'node:zlib';
 import { admit, demand, RECEIPT_MARKER, ECONOMY_RECEIPT_MARKER, COMPRESSED_RECEIPT_MARKER, RECEIPT_DETAILS_HEADER } from './agent-review-decide.mjs';
 import { captureCommittedReviewCandidate, captureReviewRules, carryOverSourceReview, git, sessionLegacyDeferOptions, validateEconomySession } from './agent-review-session.mjs';
@@ -484,6 +484,8 @@ export async function enqueueAfterChecks({ event, env, api, enqueue, cwd = proce
     sleep: () => { throw new Error('Current native review is unavailable at CI completion; no enqueue retry'); } });
   demand(Array.isArray(admittedCandidate?.changedPaths) && positive(receiptId) && receiptAuthor,
     'native admission did not yield candidate paths and a review receipt');
+  // The v3 session digest binds JSON key order. Compare the parsed payload independently of display text.
+  const admittedPayload = JSON.stringify(receipt);
   let blockers;
   const pr = await readMergeable(currentIntent => {
     demand(currentIntent.enabledAt === intent.enabledAt && currentIntent.enabledBy?.login === login,
@@ -500,7 +502,7 @@ export async function enqueueAfterChecks({ event, env, api, enqueue, cwd = proce
     ]);
     demand(allowed, 'auto-merge authority changed before enqueue');
     demand(trusted && comment?.id === receiptId && comment.user?.type === 'User' && comment.user.login === receiptAuthor
-      && isDeepStrictEqual(parseReceipt(comment.body), receipt), 'native review receipt or authority changed before enqueue; refresh review');
+      && JSON.stringify(parseReceipt(comment.body)) === admittedPayload, 'native review receipt or authority changed before enqueue; refresh review');
   });
   if (!pr) return skipped;
   if (attempted(pr)) return { status: 'skipped', reason: 'this merge intent already entered the queue; no automatic requeue' };

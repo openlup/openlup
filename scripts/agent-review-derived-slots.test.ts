@@ -333,9 +333,23 @@ it('replays only the signed child of a verified squash into a fresh unreviewed b
     await expect(replay('new-grandchild', grandchild, child)).rejects.toThrow('exact stack pin');
     pr.headRefOid = pin;
     f.git('checkout', '-q', '--detach', child);
-    const unsigned = f.git('commit-tree', `${child}^{tree}`, '-p', pin, '-m', 'no sign-off');
-    f.git('checkout', '-q', '--detach', unsigned);
-    await expect(replay('invalid-child', unsigned)).rejects.toThrow('signed-off linear');
+    const refuseRange = async (head: string) => {
+      f.git('checkout', '-q', '--detach', head);
+      await expect(replay('invalid-child', head)).rejects.toThrow('signed-off linear');
+      expect(f.git('branch', '--list', 'invalid-child')).toBe('');
+      expect(f.git('rev-parse', 'HEAD')).toBe(head);
+    };
+    const unsigned = f.git('commit-tree', `${partial}^{tree}`, '-p', pin, '-m', 'no sign-off');
+    await refuseRange(unsigned);
+    const signed = 'Fixture child\n\nSigned-off-by: Fixture <fixture@example.invalid>';
+    const signedTip = f.git('commit-tree', `${child}^{tree}`, '-p', unsigned, '-m', signed);
+    await refuseRange(signedTip);
+    const side = f.git('commit-tree', `${child}^{tree}`, '-p', pin, '-m', signed);
+    const signedMerge = f.git('commit-tree', `${child}^{tree}`, '-p', partial, '-p', side, '-m', signed);
+    await refuseRange(signedMerge);
+    // Same tree and parent, but only the local replacement carries a sign-off.
+    f.git('replace', unsigned, partial);
+    try { await refuseRange(unsigned); } finally { f.git('replace', '-d', unsigned); }
     f.git('checkout', '-q', '--detach', child);
     const dropped = f.git('commit-tree', `${partial}^{tree}`, '-p', squash, '-m', 'main already includes part of the child');
     f.setMain(dropped);

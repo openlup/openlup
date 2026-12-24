@@ -155,11 +155,15 @@ describe('hosted receipt comments', () => {
     now: () => f.state.clock, sleep: async ms => { f.state.clock += ms; }, deadlineMs: 15000,
   });
 
-  const waitFor = async (...bodies: string[]) => {
+  const receiptFixture = (...bodies: string[]) => {
     const f = handoffFixture();
     f.state.comments = bodies.map((body, index) => comment({ id: 42 + index, body }));
     const original = f.runGit.getMockImplementation()!;
     f.runGit.mockImplementation(async (cwd, ...args) => args[0] === 'show' ? 'export const REVIEW_RULES_VERSION = 3;\n' : original(cwd, ...args));
+    return f;
+  };
+  const waitFor = async (...bodies: string[]) => {
+    const f = receiptFixture(...bodies);
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
       return await wait(f);
@@ -188,6 +192,26 @@ describe('hosted receipt comments', () => {
     expect(rendered).toContain(`\n\`\`\`json\n${JSON.stringify(summary)}\n\`\`\`\n`);
     expect(parseReceipt(rendered)).toEqual(summary);
     await expect(waitFor(rendered)).resolves.toEqual(summary);
+  });
+
+  it.each([false, true])('checks v3 session key order after peer inspection with reordered=%s', async reordered => {
+    const summary = modernReceipt();
+    const rendered = historicalRawReceipt(summary);
+    const f = receiptFixture(rendered);
+    if (reordered) {
+      const session = Object.fromEntries(Object.entries(summary.session).reverse());
+      const edited = rendered.replace(JSON.stringify(summary.session), JSON.stringify(session));
+      expect(admit({ receipt: parseReceipt(edited), observed: { ...observed, modeChanged: false }, now: time }))
+        .toMatchObject({ ok: false, reason: 'invalid: v3 history digest differs' });
+      f.state.getHook = path => {
+        if (decodeURIComponent(path).includes('entries(first:')) f.state.comments[0]!.body = edited;
+      };
+      await expect(f.execute()).rejects.toThrow('native review receipt or authority changed');
+      expect(f.enqueue).not.toHaveBeenCalled();
+    } else {
+      await expect(f.execute()).resolves.toMatchObject({ status: 'enqueued' });
+      expect(f.enqueue).toHaveBeenCalledOnce();
+    }
   });
 
   it.each([false, true])('ignores a changed verdict cell, a deleted row and a fake row with gzip=%s', async gzip => {
