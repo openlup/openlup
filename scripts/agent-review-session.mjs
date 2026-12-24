@@ -94,7 +94,7 @@ export async function sessionMain(argv = process.argv.slice(2), { cwd = process.
       const observed = progress ? await captureSessionCandidate(cwd, undefined, { env }) : session.candidate;
       const { campaignAdvisory: campaign, nextAction } = explainSession(session, observed, Date.now(), options);
       demand(!progress || campaign?.progressEligible, 'progress unavailable. Check status --explain and the repair rules.');
-      demand(!campaign?.awaitingReview, nextAction);
+      demand(!campaign?.awaitingReview && !campaign?.panelPending, nextAction);
       const superseding = session.history.at(-1)?.progress === true && decision;
       demand(!campaign?.regroupReady || superseding, 'regroup already recorded; prepare the new candidate');
       demand(!campaign?.materialAfterRegroup || !campaign.stopRepairs || decision || progress, nextAction);

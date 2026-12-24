@@ -590,7 +590,7 @@ function progressBlocker(session, options) {
 
 // A regroup is about the next distinct candidate. Remaining votes still
 // describe the old head. Only a successful prepare can spend the continuation.
-function campaignAdvice(session, options, needsReview) {
+function campaignAdvice(session, options, needsReview, panelIncomplete) {
   const failed = new Set();
   const qualifiedBefore = index => {
     const prior = prefixSession(session, session.history[index - 1]?.type === 'rules' ? index - 1 : index);
@@ -635,11 +635,17 @@ function campaignAdvice(session, options, needsReview) {
   const pending = unresolved || needsReview;
   const materialAfterRegroup = reviewingRegroup && pending && failed.size > 0;
   const awaitingReview = reviewingRegroup && pending && failed.size === 0;
-  const stopRepairs = materialAfterRegroup || awaitingReview ||
+  // Keep the recorded decision, but finish the failed panel before releasing a writer.
+  // PASS credit and completed reviews are different counts.
+  const panel = currentReports(session);
+  // A legacy replacement may carry an earlier failure with no panel of its own.
+  const panelPending = regroupReady && panel.some(report => report.verdict === 'FAIL') && panelIncomplete;
+  const stopRepairs = panelPending || materialAfterRegroup || awaitingReview ||
     (failed.size >= 2 && (unresolved || (failed.has(head) && needsReview)));
   const campaignAdvisory = {
     failedCandidates: failed.size, failedHeads: [...failed].slice(-2), materialAfterRegroup,
-    awaitingReview, regroupReady: regroupReady && pending, stopRepairs,
+    awaitingReview, regroupReady: regroupReady && pending && !panelPending, stopRepairs,
+    ...(panelPending ? { panelPending: true } : {}),
   };
   return { findings, campaignAdvisory };
 }
@@ -681,9 +687,17 @@ export function explainSession(session, observed = session?.candidate, now = Dat
   let regroupAdvisory = null;
   let campaignAdvisory = null;
   const missingReports = Math.max(0, floor - reports.length);
+  // A full FAIL starts a full panel even while PASS credit could use a cheaper delta.
+  const votes = currentReports(session);
+  const fullVotes = votes.filter(report => report.ordinary === undefined || report.ordinary === false);
+  const fullPanel = session.version === 3 && fullVotes.some(report => report.verdict === 'FAIL');
+  const panelFloor = fullPanel ? Math.max(floor, candidateFloor(session.candidate, intent.risk)) : floor;
+  const panelVotes = fullPanel ? fullVotes : votes.filter(report =>
+    session.version !== 3 || report.ordinary === undefined || typeof report.ordinary === 'boolean');
+  const panelIncomplete = panelVotes.length < panelFloor;
   try {
     // Invalid coverage prevents qualification, but does not erase the finding history.
-    const campaign = campaignAdvice(session, options, Boolean(invalidReason) || missingReports > 0);
+    const campaign = campaignAdvice(session, options, Boolean(invalidReason) || missingReports > 0, panelIncomplete);
     campaignAdvisory = campaign.campaignAdvisory;
     const { findings } = campaign;
     openMaterial = [...findings.open.values()];
@@ -710,7 +724,7 @@ export function explainSession(session, observed = session?.candidate, now = Dat
         : missingReports > 0 || openMaterial?.length || unconfirmedDefers?.length ? 'needs_agent_review' : 'verify_required';
   if (campaignAdvisory?.materialAfterRegroup) {
     const blocker = status !== 'needs_agent_review' ? 'Reconcile candidate and review evidence.'
-      : currentReports(session).length < floor ? 'Finish assigned reviews first.'
+      : panelIncomplete ? 'Finish assigned reviews first.'
         : progressBlocker(session, options);
     if (blocker) campaignAdvisory.progressBlocker = blocker;
     else campaignAdvisory.progressEligible = true;
@@ -756,7 +770,7 @@ export function explainSession(session, observed = session?.candidate, now = Dat
       const baseCheck = prior?.candidate.base === session.candidate.base ? '' :
         'Verify the changed base is an approved landed dependency within the grant, otherwise obtain a ruling. ';
       escalation = baseCheck + 'Check authority and independent diagnosis under Bounded continuation. Only for distinct pre-existing gaps within unchanged scope use regroup --summary "<cause and repair>" --progress once. Otherwise seek a fresh human ruling.';
-    } else if (status === 'needs_agent_review' && currentReports(session).length < floor) {
+    } else if (status === 'needs_agent_review' && panelIncomplete) {
       escalation = 'Finish assigned reviews first and recheck status before taking an unresolved failure to the accountable human.';
     }
     nextAction = [
@@ -773,6 +787,13 @@ export function explainSession(session, observed = session?.candidate, now = Dat
           ? escalation
           : 'Check campaign boundaries and rulings. Before further repairs, challenge the design and run regroup --summary "<root cause and new approach>".',
     ].filter(Boolean).join(' ');
+  }
+  if (campaignAdvisory?.panelPending) {
+    nextAction = `Stop automatic repairs. Regroup already recorded. Finish assigned reviews on the recorded head (${panelVotes.length}/${panelFloor}${fullPanel ? ' full' : ''}) before preparing a successor.`;
+  } else if (candidateStatus === 'clean' && !invalidReason && coverage?.ordinaryAllowed &&
+    coverage.kind === 'repair' && !currentReports(session).length && !campaignAdvisory?.regroupReady) {
+    const fullFloor = candidateFloor(session.candidate, intent.risk);
+    nextAction += ` Delta review (minimum ${floor}) can qualify for PASS but rules out bounded continuation on this panel. To preserve that option if otherwise eligible, use only full reviews (minimum ${fullFloor}) on both heads.`;
   }
   return {
     version: session.version,

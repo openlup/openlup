@@ -88,29 +88,15 @@ it rewrites only `current` in the shared inventory data file.
 Keep changes small, test the affected public contract, and make failures actionable. An adapter must demonstrate its declared capabilities and refusal behaviour without relying on live provider access.
 A migration, status mapping, or idempotency rule needs a regression test for its failure or replay boundary.
 
-`npm run lint` is the required `typecheck` job's command. It rejects first-line
-file-wide ignores, scans with `scripts/ast-grep/rules` while rejecting bare and
-unused suppressions, then runs the rule tests and ESLint. Portable core/UI production
-source has provider import boundaries, and every package's production source
-has industry-neutral contract-name checks; opaque adopter data remains generic. The industry rule covers TS/TSX
-syntax, not arbitrary values or semantic analysis.
-Run `npx --no -- ast-grep scan --error=no-suppress-all
---error=unused-suppression` after each change and `npm run lint` before committing.
-These rules catch ordinary mistakes. Review handles deliberate evasion. Keep
-`--no --` to prevent npx from fetching an unrelated package of the same name if
-the local binary is missing. A refusal names the rule, the platform rule behind it and the fix:
-change the code, not the rule, and never add a file to a rule's `ignores`. A
-justified exception is an `ast-grep-ignore` comment naming the rule on the line
-immediately before the code, with the reason in a comment above it. Do not put
-a blank line after a first-line ignore: that makes it file-wide and lint rejects
-it, including BOM-prefixed and triple-slash comments. A new rule cites the
-platform rule it enforces and ships valid and invalid cases in
-`scripts/ast-grep/rule-tests`. Use `npx --no -- ast-grep run --pattern '<code
-pattern>'` to find every structural occurrence before and after a change, and
-add `--rewrite '<replacement>' --update-all` for a mechanical edit across the
-tree;
-[contribution checks](CONTRIBUTING.md#contribution-checks) describe the rules and
-their exceptions.
+After each change run `npx --no -- ast-grep scan --error=no-suppress-all
+--error=unused-suppression`. Before committing run `npm run lint` (the
+required typecheck job). Keep `--no --` to prevent downloads. Fix the
+code and never add files to ignores. Follow [lint rules and exceptions](docs/platform/contributing/ci-checks.md#commands-and-lint-rules)
+for import boundaries, neutral naming and justified line suppressions.
+New rules cite their platform requirement and include valid and invalid
+cases in `scripts/ast-grep/rule-tests`. For structural changes use
+`npx --no -- ast-grep run --pattern '<code pattern>'` before and after,
+adding `--rewrite '<replacement>' --update-all` for mechanical edits.
 
 Use only the configuration and test fixtures supplied for the selected development profile. Do not place sensitive values in source, fixtures, logs, or documentation.
 Follow [SECURITY.md](SECURITY.md) for reporting and handling a suspected vulnerability; this guide intentionally supplies no reporting address of its own.
