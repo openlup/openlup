@@ -870,6 +870,8 @@ export { createPostgresSandboxRenewalRail, createSandboxRenewalPolicy } from "./
 export type { SandboxRenewalScenario } from "./sandboxRenewalRail.js";
 export { createNativeSubscriptionBinding } from "./nativeSubscriptionBinding.js";
 export { createPostgresProviderRenewalBinding } from "./postgresProviderRenewalBinding.js";
+export { createPostgresProviderRenewalPaymentRecorder } from "./postgresProviderRenewalPayment.js";
+export type { ProviderRenewalPaymentRecorder, ProviderRenewalPaymentRecorderOptions, ProviderRenewalRecordRefusal, ProviderRenewalRecordResult } from "./postgresProviderRenewalPayment.js";
 export type { PostgresProviderRenewalBinding, ProviderRenewalPaymentPorts, ProviderRenewalResultInput } from "./postgresProviderRenewalBinding.js";
 export { createNativeRetryDriver } from "./nativeRetryDriver.js";
 export type { NativeRetryDiagnosticReason, NativeRetryDriverOptions, NativeRetryPreparedEscalationAlert } from "./nativeRetryDriver.js";
@@ -1112,6 +1114,7 @@ export declare function createNativeRenewalCodec(): NativeRenewalCodec;
 ```ts
 import type { CycleRetryCadence } from "@openlup/core/subscription";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
+import { type SkipSubscription } from "./skippedSubscriptions.js";
 import type { NativeRetryFailure, NativeRetryPreparation, NativeRetryRow } from "./postgresRetryStore.js";
 import type { RenewalExecutionRequest, RenewalFrozenSnapshot, RenewalPaymentEvidence, RenewalPaymentRail } from "./contracts/renewal.js";
 export type NativeRetryDiagnosticReason = "provider_pending" | "provider_evidence_unavailable" | "provider_attempt_missing" | "provider_capture_manual_review" | "provider_money_mismatch" | "prepared_receipt_missing" | "prepared_attempt_mismatch" | "prepared_timeout_escalated" | "recovery_requires_review" | "retry_row_failed";
@@ -1132,6 +1135,8 @@ export interface NativeRetryDriverOptions {
     /** Canonical renewal operation UUIDs admitted by the host for fresh attempts.
      * Snapshot on each run. Restriction leaves readback and failure propagation active. */
     freshOperationIds?: ReadonlySet<string>;
+    /** Return true to leave a subscription for another worker. Its attempts are neither started nor read back. */
+    skipSubscription?: SkipSubscription;
     /** Elapsed ms after prepare before an unresolved prepared attempt escalates out of polling (default: 15m). */
     preparedTimeoutMs?: number;
     /** Optional elapsed ms before an acknowledged `provider_pending` attempt escalates (unset keeps long-running async polling active). */
@@ -1195,6 +1200,7 @@ import type { RenewalDynamicTaxPort, RenewalSettlementPort } from "./contracts/r
 import type { SubscriptionCapabilities } from "./contracts/commands.js";
 import type { ReadinessReport, RequiredSchema } from "@openlup/core/readiness";
 import { type NativeRetryDriverOptions } from "./nativeRetryDriver.js";
+import { type SkipSubscription } from "./skippedSubscriptions.js";
 /** Explicit native selection under a host-owned population lease; construction mounts nothing. */
 export declare function createNativeSubscriptionBinding(input: {
     enabled?: boolean;
@@ -1221,6 +1227,9 @@ export declare function createNativeSubscriptionBinding(input: {
     /** Optional host check for the original purchase before any fresh charge.
      * Return a safe reason code to defer. Prepared attempts still reconcile. */
     initialPurchaseIssue?: (subscriptionId: string) => Promise<string | null>;
+    /** Return true to leave a subscription for another worker. No renewal, stock wait or retry of it is claimed or read back,
+     * and it takes no place in the batch. Expired holds and superseded waits are closed as before. */
+    skipSubscription?: SkipSubscription;
     /** Optional dynamic tax resolver for net_fixed renewals. */
     dynamicTax?: RenewalDynamicTaxPort;
     retry: Pick<NativeRetryDriverOptions, "readFrozenMandate" | "retryInput" | "payments" | "recoveredTemplate" | "retryCadence" | "freshOperationIds">;
@@ -1473,9 +1482,15 @@ export declare function previewShipping(group: GroupEditPricing | undefined, pro
 ## dist/subscriptions/postgresAutoResume.d.ts
 
 ```ts
+import { type SkipSubscription } from "./skippedSubscriptions.js";
 import { type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 /** Trusted scheduled job. The host owns scheduling, enablement and run-ledger binding. */
-export declare function createPostgresSubscriptionAutoResume(executor: SubscriptionQueryExecutor): {
+export declare function createPostgresSubscriptionAutoResume(executor: SubscriptionQueryExecutor, options?: {
+    /** Return true to leave a paused subscription for another worker. */
+    skipSubscription?: SkipSubscription;
+    /** A second session beside `executor`. It holds the skipped subscriptions while the others resume. */
+    withSession<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T>;
+}): {
     run(limit?: number, now?: string): Promise<{
         ok: boolean;
         scanned: number;
@@ -1605,6 +1620,7 @@ export declare function withNativeDeliveryAlignmentRenewalAdmission(store: Renew
 ## dist/subscriptions/postgresLifecycleMessages.d.ts
 
 ```ts
+import { type SkipSubscription } from "./skippedSubscriptions.js";
 import { type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 /** Read the estimated starter charges for a verified customer and current schedule. Frozen payments take precedence. */
 export declare function readStarterRenewalEstimate(db: SubscriptionQueryExecutor, input: {
@@ -1661,10 +1677,10 @@ export interface NativeLifecycleMessagesOptions {
     spreadRetries?: boolean;
     /** Native care worker owns stock outbox messages, reactivations and current-state reconciliation. */
     reconcileChanges?: boolean;
-    /** Return true to leave the customer messages of a subscription for another worker. No text, receipt or refusal is written.
-     * A payment message keeps its claim until the lease ends, and that claim counts as an attempt.
+    /** Return true to leave the customer messages of a subscription for another worker. No text, receipt, refusal or attempt is
+     * written, and they take no place in the batch. `withSession` must then give a second session while the first one is in use.
      * It does not apply to the messages for operators. */
-    skipSubscription?(subscriptionId: string): Promise<boolean>;
+    skipSubscription?: SkipSubscription;
     /** With reconcileChanges, report the current later schedule after all active parcels arrive. */
     reconcileDeliverySchedule?: boolean;
     /** With reconcileChanges, tell the customer once about a declined renewal that is never tried again, because its tax is
@@ -1804,11 +1820,16 @@ export interface ProviderRenewalResultInput {
 type ProviderRenewalWebhookIngest = (input: ProviderRenewalWebhook & {
     provider: string;
     occurredAt: string;
+    paymentIntentId?: string | null;
+    paymentAttemptId?: string | null;
+    amountMinor?: number | null;
+    currency?: string | null;
     eventType: "payment.succeeded" | "payment.failed" | "payment.refunded" | "payment.requires_action" | "payment.disputed" | "setup.succeeded" | "setup.failed" | "setup.requires_action";
 }) => Promise<{
     paymentEventId: string;
     paymentIntentId: string | null;
     paymentAttemptId: string | null;
+    occurredAt?: string | null;
 }>;
 type ProviderRenewalWebhookControl = {
     ingestPaymentEvent?: ProviderRenewalWebhookIngest;
@@ -1862,7 +1883,10 @@ export interface ProviderRenewalPaymentPorts {
             kind?: string;
         }>;
     };
-    controlFor(executor: SubscriptionQueryExecutor): ProviderRenewalPaymentPorts["control"];
+    /** With `ingestPaymentEvent`, a signed event can be stored on the caller's transaction. Without it, a late event keeps its unmatched result. */
+    controlFor(executor: SubscriptionQueryExecutor): ProviderRenewalPaymentPorts["control"] & {
+        ingestPaymentEvent?: ProviderRenewalWebhookIngest;
+    };
     readAttempt(intentId: string, attemptId?: string | null): Promise<ProviderRenewalAttempt | null>;
     execute(input: {
         attemptRef: string;
@@ -1910,6 +1934,11 @@ export interface ProviderRenewalPaymentPorts {
         };
     }>;
     adapter: {
+        /** The store's own provider account. Without it, an event that names an account saves no lost reference. */
+        readonly accountScope?: Readonly<{
+            accountRef: string;
+            mode: "test" | "live";
+        }>;
         readbackPort: {
             readPayment(input: {
                 identity: {
@@ -1933,6 +1962,8 @@ export interface ProviderRenewalPaymentPorts {
                 providerOccurredAt: string | null;
                 capturedAmountBasis?: "provider_capture_v1";
                 providerAccountRef?: string;
+                intentRef?: string;
+                unfinished?: true;
             } | {
                 kind: "unknown" | "unsupported" | "absent";
                 diagnostic?: "identity_mismatch" | "money_mismatch" | "capture_review";
@@ -2008,6 +2039,53 @@ export declare function createPostgresProviderRenewalBinding(input: {
     now(): string;
 }): PostgresProviderRenewalBinding;
 export {};
+```
+## dist/subscriptions/postgresProviderRenewalPayment.d.ts
+
+```ts
+import type { createPostgresProviderRenewalBinding, ProviderRenewalPaymentPorts } from "./postgresProviderRenewalBinding.js";
+import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
+export type ProviderRenewalRecordRefusal = "input_invalid" | "operation_unknown" | "already_settled" | "payment_not_prepared" | "payment_ambiguous" | "provider_mismatch" | "another_reference_saved" | "reference_in_use" | "renewal_changed" | "readback_unsupported" | "provider_payment_absent" | "provider_payment_unproven" | "provider_payment_mismatch" | "provider_account_mismatch" | "provider_money_mismatch" | "provider_capture_review" | "provider_result_unknown" | "provider_payment_unfinished"
+/** The provider refused the payment. This version does not record a refusal, so it saves nothing. */
+ | "refusal_not_supported_yet"
+/** The provider was paid, but the store cannot settle this payment. It saves nothing, and an automatic retry can still charge. */
+ | "payment_not_recordable";
+export type ProviderRenewalRecordResult =
+/** The result that the store holds after the command. A repeated command that writes nothing has `replayed: true`. */
+{
+    kind: "recorded";
+    result: "succeeded" | "failed";
+    replayed: boolean;
+}
+/** The reference is saved and the renewal stays open. `reason` says what it waits for. */
+ | {
+    kind: "recorded";
+    result: "pending";
+    replayed: false;
+    reason: "provider_processing" | "provider_unfinished" | "provider_time_missing";
+} | {
+    kind: "refused";
+    reason: ProviderRenewalRecordRefusal;
+};
+export interface ProviderRenewalPaymentRecorder {
+    /**
+     * Records a payment that a person found at the provider on the renewal that has no result. The provider's readback gives
+     * the result, never the caller. Its record must name the renewal's payment intent, unless the store saved this reference
+     * already. The reference, the audit entry and the result commit together. It starts no charge.
+     */
+    recordProviderPayment(input: {
+        operationId: string;
+        providerPaymentRef: string;
+        operator: string;
+        reason: string;
+    }): Promise<ProviderRenewalRecordResult>;
+}
+/** The input of the renewal binding, and the payment owner's reconciliation on the caller's transaction. */
+export type ProviderRenewalPaymentRecorderOptions = Parameters<typeof createPostgresProviderRenewalBinding>[0] & {
+    reconciliationFor(executor: SubscriptionQueryExecutor): ProviderRenewalPaymentPorts["reconciliation"];
+};
+/** For an operator, beside the binding of the same input. It starts no charge and no schedule. */
+export declare function createPostgresProviderRenewalPaymentRecorder(input: ProviderRenewalPaymentRecorderOptions): ProviderRenewalPaymentRecorder;
 ```
 ## dist/subscriptions/postgresRenewalSettlement.d.ts
 
@@ -2270,6 +2348,7 @@ export declare function createPostgresStockWaitStore(options: NativeStockWaitBin
 ## dist/subscriptions/postgresWinback.d.ts
 
 ```ts
+import { type SkipSubscription } from "./skippedSubscriptions.js";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 type WinbackCommand = {
     idempotencyKey: string;
@@ -2291,7 +2370,7 @@ export interface SubscriberWinbackPolicy {
 }
 export interface NativeWinbackOptions {
     /** Return true to leave the message of a subscription for another worker. The planner still records which subscriptions are due. */
-    skipSubscription?(subscriptionId: string): Promise<boolean>;
+    skipSubscription?: SkipSubscription;
     /** An exclusive autocommit session, never a transaction spanning transport. */
     withSession<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T>;
     /** The existing durable delivery rail owns ambiguous acceptance and retries. */
@@ -2920,6 +2999,26 @@ export declare function createSizedParcelProjection(ports: SizedParcelProjection
     }[];
     cadenceDays: number | null;
 } | null>;
+```
+## dist/subscriptions/skippedSubscriptions.d.ts
+
+```ts
+import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
+/** Return true to leave a subscription for another worker, for example of another store in the same database. */
+export type SkipSubscription = (subscriptionId: string) => Promise<boolean>;
+/** One query reads at most this many rows, those that are not skipped included. */
+export declare const longestPage = 500;
+/** Read a page of at most `limit` rows that are not skipped. Skipped rows keep their place in a queue, so a page without
+ * enough others is read again with at least twice the size. The order stays that of the query. */
+export declare function unskippedPage<T>(limit: number, skip: SkipSubscription | undefined, read: (limit: number) => Promise<T[]>, id: (row: T) => unknown): Promise<T[]>;
+/** Run a claim that passes over locked rows while a second session holds the skipped ones, so they keep their state and
+ * their attempts. `due` lists `id` and `subscription_id`; `lock` takes the skipped ids. One such claim runs at a time,
+ * because two that hold each other's rows would both find nothing. Behind a full page may be more skipped rows, so the claim
+ * then gets no more places than the page has others. Without any it does not run, and the answer is undefined. */
+export declare function holdSkipped<T>(options: {
+    withSession<R>(work: (db: SubscriptionQueryExecutor) => Promise<R>): Promise<R>;
+    skipSubscription?: SkipSubscription;
+}, due: string, lock: string, limit: number, claim: (limit: number) => Promise<T>): Promise<T | undefined>;
 ```
 ## dist/subscriptions/subscriptionSizing.d.ts
 

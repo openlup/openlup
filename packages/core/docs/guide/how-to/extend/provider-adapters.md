@@ -147,6 +147,13 @@ Refund creation is available only when your client has `createRefund` and
 `listRefunds`. Exact absence of a payment and separate authorization/capture are
 unavailable. Establish account-specific readiness before live use.
 
+Implement the optional `retrievePaymentIntentForRecovery` in your client. In one read
+it returns the payment, the store's payment ID from its metadata and the time of its
+charge. Without it, an operator cannot record a renewal payment that they found at the
+provider, and a renewal run cannot settle a payment whose event never came. In your own
+adapter, return `intentRef` from the readback for the same proof, and only as the
+provider reports it: a copy of the ID that the store asked for proves nothing.
+
 For portable PostgreSQL, the 0.42.0 source example
 `examples/neutral-store/host/provider-portable.ts` (`composeStripePortableRail`)
 binds the neutral factory to the native payment and renewal owners. Keep its
@@ -166,7 +173,28 @@ persisted refusal path; ordinary readback cannot supply its missing event time.
 Let native result validation acknowledge superseded and unresolved events before
 attempt-specific recovery bookkeeping. Route by the evidence's committed attempt
 link; a matching handle finalized later cannot resolve an event whose link was
-recorded as null. Pass ingestion through the composed control before applying
+recorded as null. A renewal run can end after the charge and before it saves the
+provider's reference. The renewal binding then takes the reference from the first
+signed success that names the local intent, if the intent has exactly one
+attempt without a reference and the provider, account, amount and currency match. The
+account is the one that the purchase fixed, else `accountScope` of your adapter. An event
+that names no account is signed for your endpoint and counts as your own, unless the
+purchase fixed an account: then your adapter must report that account for the event. The
+card adapter reports your configured account when a signed event names none. An event that
+names an account saves nothing when the store does not know its own, so declare
+`accountScope` and pass it on in the binding's `paymentRail.adapter`. The binding saves
+the reference, ingests the event and applies it in one transaction, so a fault leaves no
+reference: the answer is 503, and the provider must send the event again. A success
+needs its captured amount and a provider time. An event that was recorded with a null link stays
+without effect when it arrives again. A failure without a saved reference
+keeps its earlier answer and has no effect: the renewal waits.
+
+This needs `ingestPaymentEvent` on the control that the rail's `controlFor(executor)`
+returns. `createPostgresProviderPaymentRail` supplies it. A rail that you write without
+it keeps the earlier behaviour: a late success without a saved reference keeps its
+earlier answer and has no effect, and the renewal waits.
+
+Pass ingestion through the composed control before applying
 its result, so the renewal binding consumes the native ingestion receipt on each
 delivery rather than inferring attribution from provider metadata.
 

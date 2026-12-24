@@ -29,7 +29,9 @@ and `docker version` from the same shell. Check free disk space for the
 images and a writable npm cache. If the default cache is unavailable, choose
 a private writable directory with `npm_config_cache`.
 
-Open the new application directory. Follow its `AGENTS.md`. Change the
+Open the new application directory. Follow its `AGENTS.md`. To start with your own
+brand, products and prices, [write a brief](../../start/store-from-a-brief.md) and use
+it for the first start. To work from the example store instead, change the
 example products and brand in `owned/`. Check the selected profile before
 the first local purchase. Run `./lifecycle up --configuration supplements`
 for a database-backed store. Use `npm run dev` for layout preview only.
@@ -130,8 +132,8 @@ install and at each later start. One database serves one demo.
 To use another free local port, export `OPENLUP_STARTER_PORT=4320` in the shell
 that runs `./lifecycle up` and `npm run catalogue:apply`. Use a decimal port
 from 1024 to 65535. With the default origin, exclude [ports blocked by Fetch](https://fetch.spec.whatwg.org/#port-blocking).
-An unset or empty value uses 4319. A Compose-only `.env`
-value does not configure either lifecycle command. Use a separate application
+An unset or empty value uses 4319. A port in
+`.env` does not configure either lifecycle command. Use a separate application
 directory, `COMPOSE_PROJECT_NAME`, and port for each demo.
 A configured `publicOrigin` still governs request authority.
 
@@ -175,10 +177,25 @@ owns their defaults. Stop with Ctrl-C before reusing the port. Use the
 
 ### Keep local stores separate
 
-Give each store its own directory, `COMPOSE_PROJECT_NAME` and free port. Two
-directories with one project name share containers and volumes, and the starter
-does not refuse this. Before you start a second store, check
-`docker compose ls --all` for the name.
+Give each store its own directory, `COMPOSE_PROJECT_NAME` and free port.
+`npx @openlup/platform create` writes a separate name to `.env`. In another store,
+add the line yourself before the first start, and keep it. Do not add a new name
+to a store that has data: it would start with an empty database.
+
+One project holds the containers and the data of one store directory. If the
+containers of the project were started from another directory that still holds a
+store, `up`, `down`, `operator`, `sign-in-code` and `jobs` refuse with
+`starter_runtime_project_other_store` and name that directory. This also happens
+when the shell still exports the name of another store. An exported name wins over
+the file. Unset it before you work in another store.
+
+If you copy a store's directory for a second store, then in the copy, before its
+first start, change the name in `.env` and delete `.context`. To continue the same
+store in a new directory, stop its containers first, with `./lifecycle down` in
+the old directory or with the command that the refusal prints. Both keep the data.
+
+After `down`, the starter can't tell to which directory the volumes belong.
+Before you use a name again, look for it in `docker volume ls`.
 
 While a lifecycle command runs, a second one in the same directory is refused.
 Let the first command finish, then repeat the second. After an interruption,
@@ -188,34 +205,50 @@ retry from the same directory.
 project uses them again. This also applies to a store that an earlier starter
 created, whether it runs or is stopped during the upgrade.
 
-Keep the `volumes` entries in `compose.yaml` unchanged. If the settings of an
-existing volume differ, Compose asks `Recreate (data will be lost)?`. Answer no
-and restore the earlier entries.
+Except for the case below, keep the `volumes` entries in `compose.yaml`
+unchanged. If the settings of an existing volume differ, Compose asks
+`Recreate (data will be lost)?`. Answer no and restore the earlier entries.
 
-Do not name another database volume in a Compose override. The installer updates
-the volume that the override names, but the application starts from
-`compose.yaml` and uses the original one. Other application settings in an
-override, such as `ports`, have no effect either. After an upgrade, the
-application may then run on a database without the new migrations, or fail to
-start. To check, set `PROJECT` to the store's Compose project name:
+Do not name another database volume in a Compose override. The installer would
+update the volume that the override names, but the application starts from
+`compose.yaml` and uses the original one. `up` refuses this with
+`starter_compose_storage_unsupported` before it changes anything, and names both
+volumes. Other application settings in an override, such as `ports`, have no
+effect.
+
+An earlier starter did not refuse, so your orders can be in either volume. Delete
+neither. If the store is running and shows your orders, this command prints the
+volume or directory that holds them. Set `PROJECT` to the store's Compose project
+name:
 
 ```sh
 : "${PROJECT:?Set PROJECT to the existing Compose project name}"
-docker inspect --format '{{range .Mounts}}{{println .Name}}{{end}}' \
-  "$(docker compose --project-name "$PROJECT" ps --all --quiet database)"
-docker compose --project-name "$PROJECT" config --no-env-resolution
+docker inspect --format \
+  '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{or .Name .Source}}{{end}}{{end}}' \
+  "$(docker compose --project-name "$PROJECT" ps --quiet database)"
 ```
 
-The first command prints the volume in use. The second prints the settings;
-read `volumes.database.name`. If the names differ, find your orders before you
-change anything:
+Then make both use this volume, and run `./lifecycle up`:
 
-- The running store shows your orders: they are in the volume in use. Remove the
-  `database` volume from the override and run `./lifecycle up` again. The
-  installer then updates the volume in use.
-- The store does not start or does not show your orders: they can be in the
-  volume that the override names. Keep the override and both volumes, and back
-  that volume up. Removing the entry would start an empty store.
+- **The volume of the override:** in `compose.yaml`, change the `database:` line
+  under the top-level `volumes`, the last one in the file, as shown below. Use the
+  volume name from the refusal. Then remove the volume and any mount of it from the
+  override. Keep the changed line after every upgrade.
+
+  ```yaml
+  volumes:
+    database: { external: true, name: volume-from-the-refusal }
+  ```
+
+  If the override mounts a directory instead of a volume, put that mount in place
+  of `database:/var/lib/postgresql/data` in `compose.yaml`.
+- **The volume of `compose.yaml`:** remove the volume and any mount of it from the
+  override.
+
+If the store is stopped or does not show your orders, back up both volumes and
+take the first way. If your orders are not there, undo it and take the second.
+Neither way deletes a volume, but `up` can create an empty store in a volume that
+has none.
 
 ## Database login
 
@@ -372,20 +405,25 @@ written leaves an unmarked database. Startup refuses with
 `starter_seed_demonstration_database_required` rather than adopting it. For a
 `test_store` the code is `store_marker_missing`.
 From its application directory, set `PROJECT` to the exact name selected for
-the failed startup. Read the project record if it exists. The example uses
-the default name. Substitute the name selected for a custom project.
+the failed startup. Read the project record if it exists.
+
+`./lifecycle down` recognises another store only while that store has containers.
+After a `down` in that store, these commands can delete its volumes without a
+refusal. Make sure that the name belongs to this directory before you run them:
 
 ```sh
-PROJECT=neutral-store
-COMPOSE_PROJECT_NAME="$PROJECT" ./lifecycle down
-docker compose --project-name "$PROJECT" down --volumes
-COMPOSE_PROJECT_NAME="$PROJECT" ./lifecycle up
+: "${PROJECT:?Set PROJECT to the project name of the failed startup}" &&
+  COMPOSE_PROJECT_NAME="$PROJECT" ./lifecycle down &&
+  docker compose --project-name "$PROJECT" down --volumes &&
+  COMPOSE_PROJECT_NAME="$PROJECT" ./lifecycle up
 ```
 
-The volume removal destroys all data in that demonstration project. A fresh
-startup creates and marks a new demonstration database. Use this procedure
-only with the owner's approval for a disposable demonstration, including
-when correction of an invalid seed issuer changes its retained digest.
+If `./lifecycle down` refuses, the commands stop there. Do not remove the volumes
+yourself: the project can belong to another store. The volume removal destroys
+all data in that demonstration project. A fresh startup creates and marks a new
+demonstration database. Use this procedure only with the owner's approval for a
+disposable demonstration, including when correction of an invalid seed issuer
+changes its retained digest.
 
 ## Change the currency or country
 
@@ -2153,7 +2191,7 @@ While the store runs, its background worker repeats these passes for the served
 configuration. It stands by when another worker holds the lock, and it restarts
 after a crash. The output of the host shows one line when the result of a job changes, when the worker stops and when a pass does not end. Give the host
 a direct database connection or a pooler in session mode, because these jobs hold
-session locks. Use a command below for one pass at once, or when the host
+session locks. Use a command below for one pass at once, for another configuration, or when the host
 runs without `--worker`.
 
 From the application directory, load the recorded project name and set
@@ -2204,8 +2242,13 @@ After that start, the background worker charges due subscriptions without a furt
 command, in the sandbox or with the connected payment provider. If you start the
 host without `--worker`, only the renewal command above does this. If the process
 ends before the store saved the payment reference, that renewal waits. It is not
-charged again. The renewal command above lists it with the reason `prepared_attempt_ack_missing`, and a
-person must check it at the provider. A purchase must
+charged again. If the payment succeeded, the provider's signed event normally
+finishes it. If the provider refused the payment, its event has no effect: the store
+starts no retry and sends no notice by itself. If there is no final result five
+minutes after the start of that run, the operator panel shows the renewal under
+Exceptions. If the provider has the payment, record it with
+`./lifecycle renewal-result`. Nobody can close the case from the panel yet.
+A purchase must
 complete payment and reach its scheduled cycle before it is eligible.
 Use an isolated demonstration and a successful sandbox outcome to read back
 one paid renewal and its later cycle date. Running the pass again before that

@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { getSystemErrorMap } from 'node:util';
 import pg from 'pg';
 import type { StoreConfig } from '../shared/config.ts';
-import { otherStoreCode, starterDiagnosticCode } from '../shared/refusals.ts';
+import { starterDiagnosticCode } from '../shared/refusals.ts';
 import { workerLock, type WorkerStart } from './background-work.ts';
 
 /** `run` is one pass of an existing command. It returns the result of that command. */
@@ -12,21 +12,22 @@ export interface WorkerJob {
   name: string; everySeconds: number; run(): Promise<object>;
   /** A pass that runs longer than this is named once. Nothing stops it. */
   stuckAfterSeconds: number;
+  /** Read after each pass: the renewals without a final payment result. */
+  unconfirmed?(): Promise<number>;
 }
 
 /** The line of one pass. `ended` says only that the pass ended, `failed` that it threw or that the command reported
  * a failure as a whole. The code of a result is a fixed word of the command or of
  * the job ledger. The text of an error can be private, so only the code that the starter gave the error is shown, without
  * the configuration text that can follow it. */
-async function pass({ name: job, run }: WorkerJob): Promise<string> {
+async function pass({ name: job, run, unconfirmed: count }: WorkerJob): Promise<string> {
+  const open = async () => count && { unconfirmed: await count().catch(() => 'unknown') || undefined };
   try {
-    const result: { kind?: unknown; code?: unknown; observed?: unknown; fix?: unknown; enqueued?: { reason?: unknown } } = await run();
+    const result: { kind?: unknown; code?: unknown; enqueued?: { reason?: unknown } } = await run();
     const code = result.kind === 'refused' ? result.code : result.enqueued?.reason;
-    // The starter wrote this text itself: the name of the other demo, a count and the way out.
-    const { observed, fix } = code === otherStoreCode ? result : {};
-    return JSON.stringify({ job, state: 'ended', code, observed, fix });
+    return JSON.stringify({ job, state: 'ended', code, ...await open() });
   } catch (error) {
-    return JSON.stringify({ job, state: 'failed', code: starterDiagnosticCode(error)?.split(':')[0] ?? 'starter_worker_job_failed' });
+    return JSON.stringify({ job, state: 'failed', code: starterDiagnosticCode(error)?.split(':')[0] ?? 'starter_worker_job_failed', ...await open() });
   }
 }
 
@@ -111,6 +112,11 @@ export function storeWorkerJobs(connectionString: string, config: StoreConfig, p
     { name: 'renewal', everySeconds: config.renewal.cadenceSeconds, async run() {
       const { runScheduledRenewal } = await import('./scheduled-renewal.ts');
       return runScheduledRenewal(connectionString, config, { publicOrigin, email: { env } });
+    }, async unconfirmed() {
+      const { countUnconfirmedRenewals } = await import('./support-exceptions.ts');
+      const db = new pg.Client({ connectionString, connectionTimeoutMillis: 10_000, query_timeout: 10_000 });
+      db.on('error', () => {}); // The query reports a lost connection itself.
+      try { await db.connect(); return await countUnconfirmedRenewals(db); } finally { await db.end(); }
     } },
     { name: 'care', everySeconds: 300, async run() {
       const { runScheduledCare } = await import('./scheduled-renewal.ts');

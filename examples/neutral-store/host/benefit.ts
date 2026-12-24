@@ -9,6 +9,7 @@ import type { benefitInput } from '../shared/operator-catalogue-operation-schema
 import { benefitRestriction, emptyCart } from '../shared/offer.ts';
 import { installedAcquisitionPredecessors } from './acquisition-predecessors.ts';
 import type { ActionContext } from './bindings.ts';
+import { databaseTime } from './bundle-cards.ts';
 import { createNativeQuoteService } from './quote-composition.ts';
 
 export async function reviewBenefit(db: PgQueryExecutor, context: ActionContext, input: z.infer<typeof benefitInput>,
@@ -34,7 +35,9 @@ export async function reviewBenefit(db: PgQueryExecutor, context: ActionContext,
   // Ask the owner for the prospective definition, then price a sample without signing a checkout.
   const proposal = await writer.preview(command, '0'.repeat(64));
   await db.query('RESET ROLE');
-  const atTime = new Date(Math.max(Date.now(), Date.parse(input.validFrom ?? '2000-01-01'))).toISOString();
+  const now = await databaseTime(db);
+  // A benefit that starts later is priced at its start.
+  const atTime = input.validFrom && Date.parse(input.validFrom) > Date.parse(now) ? new Date(input.validFrom).toISOString() : now;
   // Use the catalogue writer's per-list and SKU lock before reading the price.
   const lock = await db.query(`SELECT pg_advisory_xact_lock(hashtextextended(
     'catalog-price-setup:' || l.id::text || ':' || s.id::text,0))

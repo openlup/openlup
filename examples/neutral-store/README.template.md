@@ -15,6 +15,10 @@ npm ci
 ./lifecycle up
 ```
 
+To start your own store instead of the demonstration, write a brief first and run
+`./lifecycle up --brief brief.json`. See
+`node_modules/@openlup/core/docs/guide/start/store-from-a-brief.md`.
+
 Use Node 24, npm 11.19.0 and Docker with Compose and Buildx. The lifecycle installs the
 packaged PostgreSQL history and fictional catalogue, then serves
 `http://127.0.0.1:4319`. Run `./lifecycle operator <e-mail>` once to create the
@@ -37,9 +41,11 @@ See [email delivery and preview](docs/ownership.md#email-delivery-and-preview)
 for provider test settings, replay rules and the producer inventory.
 
 Restart from the same directory with the same project name. For an independent
-demo choose a fresh directory, a unique `COMPOSE_PROJECT_NAME` and a free
-`OPENLUP_STARTER_PORT`: two directories with one project name share containers
-and volumes. See “Keep local stores separate” in the installed starter guide.
+demo choose a fresh directory, a unique `COMPOSE_PROJECT_NAME` (`create` writes
+one to `.env`; unset a name that the shell exports, because it wins) and a free
+`OPENLUP_STARTER_PORT`. The starter refuses a project whose containers were
+started from another store directory. See “Keep local stores separate” in the
+installed starter guide.
 
 With runtime database access, run
 `./lifecycle activation-gaps --configuration supplements` for the selected profile.
@@ -75,8 +81,8 @@ application container with the original order ID and configuration. See
 To use another free local port, export `OPENLUP_STARTER_PORT=4320` in the shell
 that runs `./lifecycle up` and `npm run catalogue:apply`. Use a decimal port
 from 1024 to 65535. With the default origin, exclude [ports blocked by Fetch](https://fetch.spec.whatwg.org/#port-blocking).
-An unset or empty value uses 4319. A Compose-only `.env`
-value does not configure either lifecycle command. Use a separate application
+An unset or empty value uses 4319. A port in
+`.env` does not configure either lifecycle command. Use a separate application
 directory, `COMPOSE_PROJECT_NAME`, and port for each concurrent demo.
 A configured `publicOrigin` still governs request authority.
 
@@ -223,7 +229,9 @@ Never combine a database edit with this branch operation.
 Commit the initial application files before previewing a change.
 Run `node host/shipping-change.ts supplements 6500 default` with your profile
 and target minor units. The last argument confirms your inspection. The tool
-only supports literal thresholds in the starter's `inputs` object.
+only supports literal thresholds in the starter's `inputs` object. It refuses a
+store from a brief: change `shipping.freeFrom` in the brief, which takes an
+amount as text such as `"50.00"`, and run `./lifecycle up --brief <file>` again.
 Each sample shows the discounted product subtotal, old shipping and proposed
 shipping in minor units. These estimates exclude any additional promotions,
 carrier adjustments and tax. Verify the profile, currency, policy date, base

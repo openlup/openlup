@@ -132,12 +132,16 @@ attempt on a recreated target; explicit token pay or exact-cookie retry can act
 on the same pending replacement. Token hash lookup carries no constant-time
 guarantee.
 
-Re-quoting uses the email in the original immutable private checkout capture,
-selected by the root order. Current account email, profile edits or later notices
-cannot replace it. A missing, erased or malformed capture refuses with
-`starter_recovery_unavailable` before quote, draft or payment work. Deleting the
-capture therefore disables future recreation. The starter supplies no mailbox
-export or erasure workflow; implement your privacy policy around those files.
+Re-quoting uses the address of the original checkout, selected by the root order.
+The root order stores a digest of that address. The customer's present address is
+used only when it matches the digest, so a profile edit cannot replace the original
+one. An order placed before the digest existed uses the email in its private checkout
+capture. An unknown or changed address refuses with `starter_recovery_order_changed`
+before quote, draft or payment work. Deleting a private capture stops recreation only
+for such an older order. The `starter-checkout-contacts` contributor removes the
+digest when a customer is erased, and an erased customer gets no new price. The
+starter supplies no export or erasure workflow for the capture files; implement your
+privacy policy around them.
 
 ## Checkout admission limits
 
@@ -150,12 +154,72 @@ key, never against the buyer's email. Changing the identity under a retained
 binding refuses even with a replacement quota callback. Denied quota attempts
 add no quota count. Your host owns retention of unpurchased contacts.
 
-A host behind a trusted proxy can pass `requesterKey` to
-`composeNativeBindings`: a function that returns a lowercase 64-hex SHA-256
+### Behind a reverse proxy
+
+The host counts attempts by the address that connects to it. Behind a reverse
+proxy that is one address for all buyers, so one buyer can use up the checkout,
+price, intake and sign-in limits of the store. Name the proxy when you start the
+host:
+
+- **Compose store:** set `OPENLUP_STARTER_TRUSTED_PROXY=gateway` in `.env` when the
+  proxy runs on the same machine, then run `./lifecycle up`. The container reads
+  the address of its own default gateway at each start. For a proxy in another
+  container of the same network, give that proxy a fixed address and set it.
+  A store that keeps its own `compose.yaml` first adds the variable to the
+  environment of the `application` service; otherwise it has no effect.
+- **Direct host with a database:** pass `--trusted-proxy <address>`, the one IP
+  address from which the proxy connects.
+
+Without this option the header is ignored. With it, the host reads the last
+address of `X-Forwarded-For`, and only from that proxy. IPv6 buyers count per
+/64 network.
+
+The proxy must set or append `X-Forwarded-For` with the address of its client. In
+nginx, use `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. The host
+cannot see that a proxy passes on the header of its client unchanged. Then a
+client can choose an address, avoid the limits and use up the limit of another
+buyer. When the proxy names no address, its requests share one limit, and the
+host logs `OPENLUP_W_STARTER_FORWARDED_ADDRESS_MISSING` once per start. Behind a
+CDN, configure the proxy to read the client address from the CDN; otherwise
+buyers share the limits of the CDN's addresses.
+
+`gateway` trusts each program on the machine, because Compose publishes the port
+on `127.0.0.1` only. Keep it there. If you publish the port on another address,
+visitors who pass around the proxy can arrive from the same gateway and choose
+their address in the header.
+
+Check the public address of a test store after each change of the proxy. The
+limit is 20 sign-in requests per 10 minutes. Each request sends another forged
+address, so the last answer must still be `429`:
+
+```sh
+STORE=https://store.example.test
+for n in $(seq 1 21); do
+  curl --silent --output /dev/null --write-out '%{http_code}\n' \
+    --header "Origin: $STORE" --header 'X-Starter-Request: 1' \
+    --header 'Content-Type: application/json' \
+    --header "X-Forwarded-For: 198.51.100.$n" \
+    --data "{\"email\":\"limit-$n@example.test\"}" \
+    "$STORE/api/auth/customer/otp/request"
+done
+```
+
+Then send one request from another network. It must answer `202`. If it answers
+`429`, the two buyers still share one limit. Either the option does not name the
+address from which the proxy connects, or the proxy names no client address. In
+the second case the application log has the warning above.
+
+A store with another rule can add `requesterKey` to the `providerBindings` of its
+owned host mount; the host refuses it together with a trusted proxy. The sign-in
+limits use it too; visitors for whom it returns `undefined` share one sign-in
+limit. A custom host can pass `requesterKey` to `composeNativeBindings`, and sets
+it on the returned bindings to use it for sign-in. It is a function that returns a lowercase 64-hex SHA-256
 digest of the verified client, or `undefined`. A value that is not a function is
 refused at composition; a returned value that is not such a digest makes every
 request answer 503 `starter_dependency_unavailable`, and the host logs
 `OPENLUP_E_STARTER_REQUESTER_KEY_INVALID` to stderr.
+
+### After a refused attempt
 
 For `starter_attempt_limited`, wait for the quota window or retained attempts
 to age out. A limited repeat of a completed order still returns the order,

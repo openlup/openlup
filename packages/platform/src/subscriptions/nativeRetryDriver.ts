@@ -2,6 +2,7 @@ import { PAYMENT_FAILURE_CLASSES, failureClassDecision } from "@openlup/core/pay
 import type { CycleRetryCadence } from "@openlup/core/subscription";
 import { nativeInstant } from "./nativeInstant.js";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
+import { unskippedPage, type SkipSubscription } from "./skippedSubscriptions.js";
 import { createPostgresRetryStore, retryRowUpdatedAt } from "./postgresRetryStore.js";
 import type { NativeRetryFailure, NativeRetryPreparation, NativeRetryRow, NativeRetryRequest } from "./postgresRetryStore.js";
 import type { RenewalExecutionRequest, RenewalFrozenSnapshot, RenewalPaymentEvidence, RenewalPaymentRail } from "./contracts/renewal.js";
@@ -49,6 +50,8 @@ export interface NativeRetryDriverOptions {
   /** Canonical renewal operation UUIDs admitted by the host for fresh attempts.
    * Snapshot on each run. Restriction leaves readback and failure propagation active. */
   freshOperationIds?: ReadonlySet<string>;
+  /** Return true to leave a subscription for another worker. Its attempts are neither started nor read back. */
+  skipSubscription?: SkipSubscription;
   /** Elapsed ms after prepare before an unresolved prepared attempt escalates out of polling (default: 15m). */
   preparedTimeoutMs?: number;
   /** Optional elapsed ms before an acknowledged `provider_pending` attempt escalates (unset keeps long-running async polling active). */
@@ -138,22 +141,21 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
   let queueInstalled = false;
   let decisionInstalled = false;
   let escalationInstalled = false;
-  async function run(now: string, limit: number, config: { diagnostics?: boolean } = {}) {
-    // Classify before limiting. Prepared reconciliation must never consume the
-    // fresh queue, even when the caller can process only one row per invocation.
+  async function probe() {
     // A native driver can also operate against a supported predecessor. Retain
     // a positive probe for this binding and recheck after a forward migration.
-    if (!decisionInstalled) {
-      const schema = (await options.executor.query(`SELECT
-      to_regprocedure('public.subscription_retry_job_candidates(timestamp with time zone,integer,text)') IS NOT NULL
-      AND to_regprocedure('public.subscription_retry_job_claim_readback(uuid,integer,timestamp with time zone)') IS NOT NULL
-      AND to_regprocedure('public.subscription_retry_job_current_deadline(uuid,integer)') IS NOT NULL AS installed,
-      to_regprocedure('public.subscription_retry_decision(uuid,timestamp with time zone,text)') IS NOT NULL AS decision_installed`,
-      )).rows[0];
-      queueInstalled = schema?.installed === true;
-      decisionInstalled = schema?.decision_installed === true;
-    }
-    const fresh = options.freshOperationIds && new Set(options.freshOperationIds);
+    const schema = (await options.executor.query(`SELECT
+    to_regprocedure('public.subscription_retry_job_candidates(timestamp with time zone,integer,text)') IS NOT NULL
+    AND to_regprocedure('public.subscription_retry_job_claim_readback(uuid,integer,timestamp with time zone)') IS NOT NULL
+    AND to_regprocedure('public.subscription_retry_job_current_deadline(uuid,integer)') IS NOT NULL AS installed,
+    to_regprocedure('public.subscription_retry_decision(uuid,timestamp with time zone,text)') IS NOT NULL AS decision_installed`,
+    )).rows[0];
+    queueInstalled = schema?.installed === true;
+    decisionInstalled = schema?.decision_installed === true;
+  }
+  async function select(now: string, limit: number, fresh: ReadonlySet<string> | undefined): Promise<Record<string, unknown>[]> {
+    // Classify before limiting. Prepared reconciliation must never consume the
+    // fresh queue, even when the caller can process only one row per invocation.
     const queued = queueInstalled;
     const population = options.population ?? "native";
     const selected = !queued ? [] : decisionInstalled
@@ -202,6 +204,16 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
       ORDER BY o.next_retry_at NULLS FIRST,o.id LIMIT $2::integer`, values);
       rows.push(...extra.rows);
     }
+    return rows;
+  }
+  async function run(now: string, limit: number, config: { diagnostics?: boolean } = {}) {
+    // No wait once it is known, so the copy below shows the operations at the moment of the call.
+    if (!decisionInstalled) await probe();
+    // One copy for the whole run, so an operation that is added meanwhile waits for the next one.
+    const fresh = options.freshOperationIds && new Set(options.freshOperationIds);
+    const rows = await unskippedPage(limit, options.skipSubscription, page => select(now, page, fresh),
+      row => (row.cycle_snapshot as { subscriptionId?: unknown }).subscriptionId);
+    const queued = queueInstalled;
     const results: { operationId: string; status: string; reason?: NativeRetryDiagnosticReason }[] = [];
     function addResult(operationId: string, status: string, reason?: NativeRetryDiagnosticReason) {
       results.push({ operationId, status, ...(config.diagnostics && reason ? { reason } : {}) });

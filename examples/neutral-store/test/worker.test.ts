@@ -220,6 +220,20 @@ test('a pass that runs too long is named once, is not stopped and then ends with
   assert.deepEqual(worker.lines.slice(2), ['{"job":"care","state":"ended"}']);
 });
 
+test('the line of a pass has the number of renewals without a final result, also after a failed pass', async t => {
+  lockSession(t);
+  const counts = [0, 1, 1, new Error('private text'), 1, 2];
+  let passes = 0;
+  const worker = running(t, [{ name: 'renewal', everySeconds: 0.02, async run() { if (++passes === 6) throw new Error('private text'); return {}; },
+    async unconfirmed() { const next = counts.shift() ?? 0; if (next instanceof Error) throw next; return next; } }]);
+  await until(() => worker.lines.length === 6);
+  worker.stop();
+  await worker.done;
+  const line = (unconfirmed: string) => `{"job":"renewal","state":"ended"${unconfirmed}}`;
+  assert.deepEqual(worker.lines, [line(''), line(',"unconfirmed":1'), line(',"unconfirmed":"unknown"'), line(',"unconfirmed":1'),
+    '{"job":"renewal","state":"failed","code":"starter_worker_job_failed","unconfirmed":2}', line('')]);
+});
+
 test('the host names a worker that ended and the next start, and says nothing when it stops the worker itself', async t => {
   const printed: string[] = [], write = process.stdout.write.bind(process.stdout);
   t.mock.method(process.stdout, 'write', ((text: string, ...rest: []) => {

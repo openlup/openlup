@@ -22,6 +22,7 @@ import type { EmailTransport } from '@openlup/platform/communications';
 import type { InvoiceProviderPort } from '@openlup/platform/invoicing/contracts';
 import { sandboxDisabledRefusal } from './checkout-recovery.ts';
 import type { HostAuthHandlers } from './auth-routes.ts';
+import type { StoreJobAdmission } from './job-admission.ts';
 
 export interface VerifiedActor {
   kind?: 'anonymous' | 'customer' | 'operator' | 'delegate';
@@ -72,6 +73,8 @@ export interface PaymentWebhookBinding {
 export interface ApplicationBindings {
   /** Programmatic owner composition only; never serialized as an HTTP action. */
   personalData?: PersonalDataContributorRegistry<PgQueryExecutor>;
+  /** Asked by an authenticated `/api/cron/<instanceKey>` call before its job runs. */
+  admitJob?(definitionId: string): Promise<StoreJobAdmission>;
   /** Optional provider webhook ingress routed before same-origin browser admission. */
   paymentWebhook?: PaymentWebhookBinding;
   /** Optional Payment Element CSP directive additions when an interactive card rail is mounted. */
@@ -102,6 +105,8 @@ export interface ApplicationBindings {
   scopedMixedQuotes?: boolean;
   /** Optional programmatic auth handlers & capabilities manifest; never serialized directly over HTTP. */
   authHandlers?: HostAuthHandlers;
+  /** The requester key of this host for the sign-in limits; requesterKeyFor when absent. */
+  requesterKey?: ((request: IncomingMessage) => string | undefined) | undefined;
   actions: Partial<Record<ManagedOperation, ActionBinding>>;
   resolveCatalogue?: ReturnType<typeof composeCatalogueStorefront>['resolveCatalogue'];
   resolveSaleCatalogue?: ReturnType<typeof composeCatalogueStorefront>['resolveSaleCatalogue'];
@@ -117,15 +122,17 @@ export interface ApplicationBindings {
 }
 
 /** The default per-requester quota key: a digest of the socket peer address.
- * This local host trusts its socket peer only, never forwarding headers or a
- * contact supplied by the caller, so requests behind one proxy share its quota.
- * A host behind a trusted proxy replaces this function in one place. A
+ * It trusts the socket peer only, never forwarding headers or a contact supplied
+ * by the caller, so requests behind one proxy share its quota. `--trusted-proxy`
+ * and a store's own `requesterKey` replace it in host/requester.ts. A
  * replacement returns a lowercase 64-hex SHA-256 digest, or `undefined` when it
  * cannot identify the requester; quotas then fail closed. */
 export function requesterKeyFor(request: IncomingMessage): string | undefined {
   const peer = request.socket.remoteAddress;
-  return peer ? createHash('sha256').update(peer.toLowerCase()).digest('hex') : undefined;
+  return peer ? digestAddress(peer.toLowerCase()) : undefined;
 }
+
+export const digestAddress = (address: string) => createHash('sha256').update(address).digest('hex');
 
 export const requesterKeyRefusal = () => new Error('OPENLUP_E_STARTER_REQUESTER_KEY_INVALID\n'
   + 'Observed: The requesterKey option of composeNativeBindings is not a function or returned a value that is not a digest.\n'

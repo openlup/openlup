@@ -92,6 +92,11 @@ async function fixture(status: 'paid' | 'pending_payment' | 'cancelled', currenc
   } catch (error) { await db.query('ROLLBACK'); throw error; } finally { db.release(); }
   return { clientId, orderId, email };
 }
+/** What a purchase stores with its order. A fixture order without it may not receive a payment link. */
+const originalContact = (f: { orderId: string; email: string }, locale = 'en', origin = 'http://127.0.0.1:4319') => ({ version: 1,
+  emailDigest: createHash('sha256').update(f.orderId.toLowerCase() + ':' + f.email.trim().toLowerCase()).digest('hex'), locale, origin });
+const keepContact = (f: { orderId: string; email: string }) => owner.query(
+  "UPDATE public.commerce_orders SET metadata=metadata||jsonb_build_object('starterContact',$2::jsonb) WHERE id=$1", [f.orderId, originalContact(f)]);
 async function local<T>(work: (directory: string) => Promise<T>): Promise<T> {
   const directory = await mkdtemp(join(tmpdir(), 'starter-paid-mail-'));
   try { return await work(directory); } finally { await rm(directory, { recursive: true, force: true }); }
@@ -951,6 +956,9 @@ it.each(['expired', 'paid'])('uses the Polish guest contact for a real %s replac
       await expire(orderRef!);
       if (outcome === 'expired') {
         const original = { kind: 'checkout-recovery', orderRef: orderRef!, email: address, locale: 'pl' };
+        // An order from an earlier release has only its private record.
+        await owner.query("UPDATE public.commerce_orders SET metadata=metadata-'starterContact' WHERE id=$1", [orderRef]);
+        await capture.writeOnce('checkout-recovery:' + orderRef, { ...original, origin: publicOrigin, channelKey: 'sandbox' });
         // Re-claim the same expiry under legacy, incomplete and mismatched private records.
         const contacts: Record<string, string>[] = [
           { completionUrl: 'http://127.0.0.1:4319/' }, { origin: publicOrigin }, { channelKey: 'sandbox' },
@@ -1018,6 +1026,263 @@ it.each(['expired', 'paid'])('uses the Polish guest contact for a real %s replac
   }).finally(() => receipts.close());
 }, 10_000);
 
+/** One open order through the real purchase, with the owned ports of a store that sends test mail. */
+async function openOrder(work: (order: Awaited<ReturnType<typeof placeOpenOrder>>) => Promise<void>, email?: string) {
+  const receipts = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
+  try { await local(async directory => {
+    const order = await placeOpenOrder(directory, receipts, email);
+    try { await work(order); } finally { for (const close of order.closing) await close(); }
+  }); } finally { await receipts.close(); }
+}
+async function administrator() {
+  const id = randomUUID();
+  await owner.query('INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)', [id, `${id}@example.invalid`]);
+  await owner.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+    VALUES($1,'admin','active','legacy',now())`, [id]);
+  await owner.query('INSERT INTO public.platform_communication_operators(principal_id,active) VALUES($1,true) ON CONFLICT (principal_id) DO UPDATE SET active=true', [id]);
+  return id;
+}
+const recoveryKeyring = { current: 'fixture-only-acceptance-key-00000000000000' };
+async function placeOpenOrder(directory: string, receipts: ReturnType<typeof createPostgresTransactionalDeliveryStore>, profileEmail?: string) {
+  const { composeNativeBindings } = await import('../../examples/neutral-store/host/native-composition.ts');
+  const { composePortalCapabilities } = await import('../../examples/neutral-store/host/e4-composition.ts');
+  const { createOriginPolicy } = await import('../../examples/neutral-store/host/origin-policy.ts');
+  const { dispatchAction } = await import('../../examples/neutral-store/host/bindings.ts');
+  const { runCheckoutRecovery } = await import('../../examples/neutral-store/host/paid-mail.ts');
+  const { createPostgresAccountLinkStore } = await import('@openlup/platform/identity');
+  const store = config(), publicOrigin = 'http://localhost:4319', closing: (() => Promise<unknown>)[] = [];
+  const operatorRef = await administrator();
+  let address = randomUUID() + '@example.test', customer: { principalRef: string; customerRef: string } | undefined;
+  if (profileEmail) {
+    const accounts = createPostgresAccountLinkStore({ connectionString: runtimeUrl }), principalRef = randomUUID();
+    try {
+      const { id } = await accounts.createAccount({ email: address, principalId: principalRef, acquisitionSource: 'fixture', lifecycleStage: 'customer' });
+      await owner.query('UPDATE public.clients SET email=$2 WHERE id=$1', [id, profileEmail]);
+      customer = { principalRef, customerRef: id }; address = profileEmail.toLowerCase();
+    } finally { await accounts.close(); }
+  }
+  const inbox = createInMemoryEmailTransport();
+  const email = { env: { OPENLUP_EMAIL_MODE: 'test', OPENLUP_EMAIL_FROM: 'store@example.test',
+    OPENLUP_EMAIL_TEST_RECIPIENT: address, OPENLUP_EMAIL_API_KEY: 'synthetic' },
+  createTransport: (policy: import('@openlup/platform/communications').EmailEgressPolicy) =>
+    createGuardedEmailTransport({ policy, providerKind: 'synthetic', send: message => inbox.send(message) }) };
+  const delivery = createStoreEmailDelivery({ ...email, receipts });
+  let captureDirectory = join(directory, 'first'), cookie = '';
+  const compose = async () => {
+    const composed = await composeNativeBindings(runtimeUrl, createOriginPolicy(store, 4319), store,
+      recoveryKeyring, undefined, { email, captureDirectory });
+    closing.push(() => composed.close());
+    return composed;
+  };
+  let bindings = await compose();
+  const actor = { customerRef: null, operatorRef: null, ...customer, requestOrigin: publicOrigin,
+    requesterKey: createHash('sha256').update(randomUUID()).digest('hex') };
+  const call = async (operation: Parameters<typeof dispatchAction>[1], payload: Record<string, unknown>,
+    commandKey: string = randomUUID(), as: Parameters<typeof dispatchAction>[3]['actor'] = actor) => {
+    const result = await dispatchAction(bindings, operation, payload, { config: store, commandKey, actor: as,
+      requestCookie: cookie, setCookie: value => { cookie = value.split(';')[0]!; } });
+    return result as { ok: boolean; code?: string; replayed?: boolean; value: Record<string, string> };
+  };
+  const input = { locale: 'pl', ...(profileEmail ? {} : { email: address }), configuration: store.id, country: store.market.country,
+    termsAccepted: true, termsRevision: store.legal.revision, firstName: 'Example', lastName: 'Buyer',
+    phone: '000000000', line1: '1 Example Lane', city: 'Example City', postalCode: '00000',
+    cart: { schemaVersion: 1, configuration: store.id, mode: 'one_time', cadenceDays: null,
+      lines: [{ sku: store.offer.products[0]!.sku, quantity: 1 }] } };
+  const quote = await call('offer.validate', input);
+  const purchase = { ...input, expectedTotal: quote.value.expectedTotal }, commandKey = randomUUID();
+  const created = await call('checkout.create', purchase, commandKey);
+  if (!created.ok) throw new Error('open_order_' + created.code);
+  const orderId = created.value.orderRef!, token = created.value.token!;
+  const checkoutMail = (mode: 'test' | 'capture' = 'test') => runCheckoutRecovery({ executor: runtime, config: store, publicOrigin,
+    capture: createPrivateCapture(captureDirectory), ...(mode === 'test' ? { delivery } : {}) });
+  return { orderId, token, address, publicOrigin, store, inbox, call, purchase, commandKey, actor, closing, delivery,
+    capture: () => createPrivateCapture(captureDirectory),
+    /** A new container starts with an empty private folder. */
+    async loseFolder() { captureDirectory = join(directory, randomUUID()); bindings = await compose(); },
+    async operatorLink(channel: 'copy' | 'email') {
+      const actions = composePortalCapabilities(runtime, async () => true, recoveryKeyring, createPrivateCapture(captureDirectory));
+      return actions['operator.paymentLink']!({ orderRef: orderId, delivery: channel }, { config: store, commandKey: randomUUID(),
+        actor: { ...actor, operatorRef } });
+    },
+    metadata: async (id = orderId) => (await owner.query("SELECT metadata->'starterContact' AS contact FROM public.commerce_orders WHERE id=$1", [id])).rows[0].contact,
+    dropContact: () => owner.query("UPDATE public.commerce_orders SET metadata=metadata-'starterContact' WHERE id=$1", [orderId]),
+    moveAddress: (to: string) => owner.query(`UPDATE public.clients SET email=$2
+      WHERE id=(SELECT client_id FROM public.commerce_orders WHERE id=$1)`, [orderId, to]),
+    async waitForReminder() {
+      await owner.query("UPDATE public.commerce_orders SET created_at=now()-interval '2 hours' WHERE id=$1", [orderId]);
+      await owner.query("UPDATE public.commerce_settlement_intents SET updated_at=now()-interval '2 hours' WHERE order_id=$1", [orderId]);
+      await owner.query(`UPDATE public.fulfillment_inventory_reservations SET expires_at=now()+interval '1 day' WHERE purchase_order_id=$1`, [orderId]);
+    },
+    async expire() {
+      // A new price needs a declined payment and a closed order.
+      expect(await call('payment.simulate', { orderRef: orderId, token, outcome: 'refused' })).toMatchObject({ ok: true });
+      await owner.query("UPDATE public.commerce_orders SET created_at=now()-interval '30 minutes' WHERE id=$1", [orderId]);
+      await owner.query(`UPDATE public.fulfillment_inventory_reservations SET created_at=now()-interval '30 minutes',
+        expires_at=now()-interval '5 minutes' WHERE purchase_order_id=$1`, [orderId]);
+      await checkoutMail();
+    },
+    checkoutMail,
+    events: async (kind = 'commerce.checkout_recovery') => (await owner.query(`SELECT id,status,attempts,error,metadata->>'skipped' AS skipped
+      FROM public.outbox_events WHERE aggregate_id=$1 AND event_type=$2 ORDER BY created_at,id`, [orderId, kind])).rows,
+  };
+}
+
+it('reminds the buyer and offers a new price after the private folder is gone', async () => {
+  await openOrder(async order => {
+    // A repeat from another shop address keeps the first contact.
+    const repeat = await order.call('checkout.create', order.purchase, order.commandKey, { ...order.actor, requestOrigin: 'http://127.0.0.1:4319' });
+    expect(repeat).toMatchObject({ ok: true, replayed: true, value: { orderRef: order.orderId } });
+    await order.loseFolder();
+    await order.waitForReminder();
+    const before = order.inbox.sent.length;
+    await order.checkoutMail();
+    expect(await order.events()).toMatchObject([{ status: 'processed', skipped: null }]);
+    expect(order.inbox.sent).toHaveLength(before + 1);
+    expect(order.inbox.sent.at(-1)).toMatchObject({ to: order.address, text: expect.stringContaining('Kwota: ') });
+    expect(order.inbox.sent.at(-1)?.text).toContain(order.publicOrigin + routes.completion.pl + '?token=');
+    await order.expire();
+    const priced = await order.call('checkout.recovery', { action: 'pay', token: order.token });
+    expect(priced).toMatchObject({ ok: true, value: { originalOrderRef: order.orderId } });
+    expect(await order.metadata()).toEqual(originalContact({ orderId: order.orderId, email: order.address }, 'pl', order.publicOrigin));
+    // The replacement follows the contact of its first order and needs no copy.
+    expect(await order.metadata(priced.value.latestOrderRef)).toBeNull();
+    // A purchase without an admitted shop address still works. Its order has no contact.
+    const unaddressed = await order.call('checkout.create', order.purchase, randomUUID(), { ...order.actor, requestOrigin: undefined });
+    expect(unaddressed).toMatchObject({ ok: true });
+    expect(await order.metadata(unaddressed.value.orderRef)).toBeNull();
+  });
+}, 20_000);
+
+it.each(['test', 'capture'] as const)('refuses a %s payment link once by name when the original address is unknown or changed', async mode => {
+  for (const [change, code] of [['lost', 'starter_checkout_mail_contact_missing'], ['changed', 'starter_checkout_mail_contact_changed']] as const) {
+    await openOrder(async order => {
+      if (change === 'lost') { await order.dropContact(); await order.loseFolder(); }
+      await order.moveAddress(randomUUID() + '@example.test');
+      await order.waitForReminder();
+      const before = order.inbox.sent.length;
+      for (let pass = 0; pass < 2; pass++) await order.checkoutMail(mode);
+      const [event, ...others] = await order.events();
+      expect(others).toEqual([]);
+      expect(event).toMatchObject({ status: 'processed', attempts: 1, skipped: code });
+      expect(order.inbox.sent).toHaveLength(before);
+      expect(await order.capture().read('checkout-mail:' + event.id)).toBeNull();
+      expect((await mailHistory(runtime, { capture: order.capture(), delivery: order.delivery }, order.store,
+        { scope: 'order', reference: order.orderId })).items.find(item => item.messageId === event.id)).toMatchObject({ suppression: code });
+      await order.expire();
+      expect(await order.events('commerce.checkout.expired')).toMatchObject([{ status: 'processed', attempts: 1, skipped: code }]);
+      expect(order.inbox.sent).toHaveLength(before);
+      expect(await order.call('checkout.recovery', { action: 'pay', token: order.token })).toMatchObject({ ok: false, code: 'starter_recovery_order_changed' });
+    });
+  }
+}, 40_000);
+
+it('refuses a requested mail link before it revokes the earlier links and still lets the operator copy one', async () => {
+  for (const [change, code] of [['lost', 'starter_checkout_mail_contact_missing'], ['changed', 'starter_checkout_mail_contact_changed']] as const) {
+    await openOrder(async order => {
+      const live = async () => (await owner.query(`SELECT count(*)::int AS count FROM public.commerce_checkout_recovery_tokens
+        WHERE order_id=$1 AND revoked_at IS NULL`, [order.orderId])).rows[0].count;
+      expect(await order.call('checkout.tokenPay', { token: order.token, methodKey: 'primary' })).toMatchObject({ ok: true });
+      if (change === 'lost') { await order.dropContact(); await order.loseFolder(); }
+      else await order.moveAddress(randomUUID() + '@example.test');
+      const links = await live();
+      expect(links).toBeGreaterThan(0);
+      expect(await order.operatorLink('email')).toEqual({ ok: false, code });
+      expect(await order.call('checkout.paymentLink', {})).toMatchObject({ ok: false, code });
+      expect(await live()).toBe(links);
+      expect(await order.events()).toEqual([]);
+      // The link that the buyer already has still opens the order.
+      expect(await order.call('checkout.recovery', { action: 'inspect', token: order.token })).toMatchObject({ ok: true });
+      const copied = await order.operatorLink('copy');
+      expect(copied).toMatchObject({ ok: true, value: { emailQueued: false } });
+    });
+  }
+  // The same requests work for an unchanged contact without its private folder.
+  await openOrder(async order => {
+    expect(await order.call('checkout.tokenPay', { token: order.token, methodKey: 'primary' })).toMatchObject({ ok: true });
+    await order.loseFolder();
+    expect(await order.call('checkout.paymentLink', {})).toMatchObject({ ok: true, value: { sent: true } });
+    expect(await order.operatorLink('email')).toMatchObject({ ok: true, value: { emailQueued: true } });
+  });
+}, 40_000);
+
+it('refuses every requested link of an expired order that can get no new price, and copies one that can', async () => {
+  for (const [change, code] of [['lost', 'starter_checkout_mail_contact_missing'], ['changed', 'starter_checkout_mail_contact_changed']] as const) {
+    await openOrder(async order => {
+      const live = async () => (await owner.query(`SELECT count(*)::int AS count FROM public.commerce_checkout_recovery_tokens
+        WHERE order_id=$1 AND revoked_at IS NULL`, [order.orderId])).rows[0].count;
+      await order.expire();
+      if (change === 'lost') { await order.dropContact(); await order.loseFolder(); }
+      else await order.moveAddress(randomUUID() + '@example.test');
+      const links = await live();
+      expect(links).toBeGreaterThan(0);
+      expect(await order.operatorLink('copy')).toEqual({ ok: false, code });
+      expect(await order.operatorLink('email')).toEqual({ ok: false, code });
+      expect(await live()).toBe(links);
+    });
+  }
+  // An order from before the stored contact keeps the address of its private record, also after a profile change.
+  for (const legacy of [false, true]) await openOrder(async order => {
+    await order.expire();
+    if (legacy) {
+      await order.dropContact(); await order.loseFolder();
+      await order.capture().writeOnce('checkout-recovery:' + order.orderId, { kind: 'checkout-recovery', orderRef: order.orderId, email: order.address, locale: 'pl' });
+      await order.moveAddress(randomUUID() + '@example.test');
+    }
+    const copied = await order.operatorLink('copy') as { ok: boolean; value: { token: string } };
+    expect(copied).toMatchObject({ ok: true, value: { emailQueued: false } });
+    expect(await order.call('checkout.recovery', { action: 'pay', token: copied.value.token }))
+      .toMatchObject({ ok: true, value: { originalOrderRef: order.orderId } });
+  });
+}, 60_000);
+
+it('offers a new price to a signed-in customer whose profile address has capital letters, and shows no contact data', async () => {
+  await openOrder(async order => {
+    await order.expire();
+    expect(await order.call('checkout.recovery', { action: 'pay', token: order.token })).toMatchObject({ ok: true, value: { originalOrderRef: order.orderId } });
+    const { emailDigest } = await order.metadata();
+    expect(emailDigest).toBe(originalContact({ orderId: order.orderId, email: order.address }).emailDigest);
+    for (const read of [await order.call('account.orders', {}), await order.call('account.orderDetail', { orderRef: order.orderId }),
+      await order.call('checkout.recovery', { action: 'inspect', token: order.token })]) {
+      expect(read).toMatchObject({ ok: true });
+      expect(JSON.stringify(read)).not.toMatch(new RegExp('starterContact|' + emailDigest, 'u'));
+    }
+  }, `Mixed.Case-${randomUUID()}@Example.test`);
+}, 20_000);
+
+it('removes the contact with a customer erasure and never falls back to the private record', async () => {
+  const { createStarterPersonalDataRegistry } = await import('../../examples/neutral-store/host/native-composition.ts');
+  const { createAccountEventPrivacyContributor } = await import('@openlup/platform/account-support');
+  const { createPersonalDataContributorRegistry, createPostgresPrivacyStore, createPostgresPrivacyUnitOfWork, createPrivacyOperations } = await import('@openlup/platform/identity');
+  const unitOfWork = createPostgresPrivacyUnitOfWork({ connectionString: runtimeUrl });
+  try { await openOrder(async order => {
+    const clientId = (await owner.query('SELECT client_id FROM public.commerce_orders WHERE id=$1', [order.orderId])).rows[0].client_id;
+    const actor = { principalId: await administrator() };
+    // The starter leaves the policy for account events to the store, which refuses an erasure until it is decided.
+    const decided = createAccountEventPrivacyContributor({ read: async () => ({ available: true, data: [] }), assess: async () => 'retain' as const });
+    const registry = createPersonalDataContributorRegistry(createStarterPersonalDataRegistry().contributors.map(contributor =>
+      contributor.id === decided.id ? decided : contributor), { requiredContributorIds: [] });
+    const privacy = createPrivacyOperations({ store: createPostgresPrivacyStore(), registry, unitOfWork,
+      now: () => new Date(), randomId: randomUUID });
+    const subject = { kind: 'contact' as const, contactId: clientId };
+    expect((await privacy.export(actor, subject)).documents.find(document => document.contributorId === 'starter-checkout-contacts'))
+      .toMatchObject({ data: [{ orderRef: order.orderId, locale: 'pl', origin: order.publicOrigin }] });
+    const { emailDigest } = await order.metadata();
+    await order.capture().writeOnce('checkout-recovery:' + order.orderId, { kind: 'checkout-recovery', orderRef: order.orderId,
+      email: order.address, locale: 'pl', origin: order.publicOrigin, channelKey: 'sandbox' });
+    await owner.query("UPDATE public.commerce_orders SET status='cancelled' WHERE id=$1", [order.orderId]);
+    expect(await privacy.erase(actor, { subject, idempotencyKey: randomUUID() })).toMatchObject({ outcome: 'ERASED' });
+    const row = (await owner.query('SELECT to_jsonb(o)::text AS row FROM public.commerce_orders o WHERE id=$1', [order.orderId])).rows[0].row;
+    for (const value of ['starterContact', emailDigest, order.address]) expect(row).not.toContain(value);
+    // Even the original address, set again by hand, does not bring the private record back.
+    await order.moveAddress(order.address);
+    const { mailedLinkRefusal } = await import('../../examples/neutral-store/host/order-mail.ts');
+    const { originalCheckoutEmail, readFrozenCheckoutEmail } = await import('../../examples/neutral-store/host/checkout-recovery.ts');
+    expect(await mailedLinkRefusal(runtime, order.capture(), order.orderId)).toBe('starter_checkout_mail_contact_changed');
+    expect(await readFrozenCheckoutEmail(order.orderId, order.capture())).toBe(order.address);
+    expect(await originalCheckoutEmail(runtime, order.orderId, order.capture())).toBeNull();
+  }); } finally { await unitOfWork.close(); }
+}, 20_000);
+
 it('dispatches the installed paid-to-cancelled trigger while leaving unpaid cancellations silent', async () => {
   const { runCheckoutRecovery } = await import('../../examples/neutral-store/host/paid-mail.ts');
   const f = await fixture('paid');
@@ -1080,10 +1345,12 @@ it('rechecks the initial decline link and paid state, and dispatches native chec
   const { runCheckoutRecovery } = await import('../../examples/neutral-store/host/paid-mail.ts');
   const { generateCheckoutRecoveryToken, hashCheckoutRecoveryToken } = await import('@openlup/platform/commerce/server');
   const expired = await fixture('pending_payment');
+  await keepContact(expired);
   await owner.query("UPDATE public.commerce_orders SET status='expired',created_at=now()-interval '2 days' WHERE id=$1", [expired.orderId]);
   const events: string[] = [], orders: string[] = [];
   for (const status of ['live', 'stale', 'paid']) {
     const f = await fixture(status === 'paid' ? 'paid' : 'pending_payment');
+    await keepContact(f);
     const token = generateCheckoutRecoveryToken();
     await owner.query(`INSERT INTO public.commerce_checkout_recovery_tokens(order_id,client_id,token_hash,created_at,expires_at)
       VALUES($1,$2,$3,now()-interval '2 hours',now() + $4::interval)`,
@@ -1326,6 +1593,12 @@ it('routes post-purchase mail by parcel and paid component and requires independ
       };
       await refuseRefund(await request('approved', 'none'));
       await refuseRefund(await request('approved', 'partial', item.amount + 1));
+      // An equal amount does not name the return. The operator confirms which refund paid it.
+      await refuseRefund(returnRequestId);
+      await expect(enqueuePartialRefund(runtime, returnRequestId)).rejects.toThrow('starter_refund_unconfirmed');
+      const { rows: [{ linked }] } = await runtime.query(`SELECT public.payment_return_refund_link($1,
+        (public.payment_return_refund($2,$1)#>>'{refunds,0,refundId}')::uuid) AS linked`, [returnRequestId, orderId]);
+      expect(linked).toMatchObject({ orderId, amountMinor: item.amount, approvedMinor: item.amount, replayed: false });
       const partialId = await enqueuePartialRefund(runtime, returnRequestId.toUpperCase());
       expect(await enqueuePartialRefund(runtime, returnRequestId)).toBe(partialId);
       const partial = await persisted(refund.event_type, orderId);
@@ -1346,10 +1619,11 @@ it('routes post-purchase mail by parcel and paid component and requires independ
         { entityId: invoiceId, invoiceOrderRef: orderId, status: 'forwarded' }] } });
       expect((await runtime.query('SELECT id,status FROM public.accounting_documents WHERE order_id=$1', [orderId])).rows)
         .toEqual([{ id: invoiceId, status: 'issued' }]);
-      // A second compatible approval makes the one settlement ambiguous for both requests.
-      await refuseRefund(await request('approved'));
-      await refuseRefund(returnRequestId);
-      await expect(enqueuePartialRefund(runtime, returnRequestId)).rejects.toThrow('starter_refund_unconfirmed');
+      // A second equal approval has no refund of its own, and it cannot take the one of the first.
+      const equal = await request('approved');
+      await refuseRefund(equal);
+      await expect(enqueuePartialRefund(runtime, equal)).rejects.toThrow('starter_refund_unconfirmed');
+      expect(await enqueuePartialRefund(runtime, returnRequestId)).toBe(partialId);
       await payment.refund('refunded', 7799 - item.amount, 'last');
       const [full] = (await owner.query(`SELECT * FROM public.outbox_events
         WHERE aggregate_id=$1 AND event_type='commerce.order.refund_processed' AND NOT payload ? 'returnRequestId'`, [orderId])).rows;
@@ -1436,6 +1710,7 @@ it('captures the installed dispatch event once and keeps it local after a mode c
 it('separates draft marketing from pending payment and requires first-wave acceptance on the same profile', async () => {
   const { runCheckoutRecovery } = await import('../../examples/neutral-store/host/paid-mail.ts');
   const draft = await fixture('pending_payment'), pending = await fixture('pending_payment');
+  await keepContact(pending);
   const start = Date.now() - 2 * 3600000;
   const at = (hours: number, delta = 0) => new Date(start + hours * 3600000 + delta).toISOString();
   await owner.query('UPDATE public.commerce_orders SET created_at=$1 WHERE id=ANY($2::uuid[])', [at(0), [draft.orderId, pending.orderId]]);
@@ -1543,6 +1818,7 @@ it('respects active payment and operator precedence, then rechecks conversion af
 it('a failed first capture never unlocks the final wave and owned schedule drift refuses before dispatch', async () => {
   const { runCheckoutRecovery } = await import('../../examples/neutral-store/host/paid-mail.ts');
   const f = await fixture('pending_payment');
+  await keepContact(f);
   await owner.query("UPDATE public.commerce_orders SET created_at=now()-interval '21 hours' WHERE id=$1", [f.orderId]);
   await owner.query(`INSERT INTO public.commerce_settlement_intents(order_id,channel_key,amount_minor,currency_code,open_idempotency_key,updated_at)
     VALUES($1,'sandbox',2000,$2,$3,now()-interval '21 hours')`, [f.orderId, config().market.currency, randomUUID()]);

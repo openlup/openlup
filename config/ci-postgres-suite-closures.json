@@ -775,6 +775,11 @@
     "tests/postgres/neutralStoreCataloguePacks.test.ts": [
       "@starter"
     ],
+    "tests/postgres/neutralStoreJobsHold.test.ts": [
+      "@starter",
+      "packages/core/docs/guide/how-to/operate/background-jobs.md",
+      "tests/helpers/recipeShapedPaymentAdapter.ts"
+    ],
     "tests/postgres/neutralStoreLifecycleMail.test.ts": [
       "@starter"
     ],

@@ -103,6 +103,7 @@ test('mapped action inputs pass the database composition’s request checks', as
     if (sql.includes('oms_control_resolve_operator') || sql.includes('WHERE orders.id = $1')
       || sql.includes('FROM public.catalog_bundles')) return { rows: [] };
     if (stopAt && sql.includes(stopAt)) throw reachedLane;
+    if (sql.includes('AS as_of')) return { rows: [{ as_of: new Date().toISOString() }] };
     if (sql.includes('rolsuper, rolbypassrls')) return { rows: [{ login: 'starter_runtime', role: 'starter_runtime', rolsuper: false, rolbypassrls: false }] };
     if (sql.includes('AS checkout_ledger')) return { rows: [{ present: true, executable: true }] };
     if (sql.includes('FROM public.commerce_settings')) return { rows: [{ value_text: JSON.stringify(settings[values?.[0] as keyof typeof settings]) }] };
@@ -342,8 +343,8 @@ test('mapped action inputs pass the database composition’s request checks', as
       const reviewGrant = `review-grant:${reference}`;
       const partner = { company: 'Example', country: 'ZZ', firstName: 'Alex', lastName: 'Example', email: contact };
       const transition = { id: 'case', expectedVersion: 1, status: 'contacted' };
-      // The postal code follows the store's own address policy, which an upgrade does not replace.
-      const savedPostalCode = savedAddressValidation(config.market.country).local.isValidPostalCode('10001') ? '10001' : 'AB1234';
+      const { local } = savedAddressValidation(config.market.country);
+      const postalCode = ['AB1234', '12345', '00-950', 'SW1A 1AA', '1234 AB'].find(value => local.isValidPostalCode(local.normalizePostalCode(value)));
       const rows = {
         'account.read': withExtra(accountSchemas.nativeAccountReadInput, {}),
         'account.orders': { gate: accountSchemas.accountOrdersInput, admitted: {}, body: { orderRef: false }, lane: 'FROM owned_orders' },
@@ -353,8 +354,10 @@ test('mapped action inputs pass the database composition’s request checks', as
           { subscriptionRef: reference, shipmentRef: reference, deliveredConfirmed: true }, 'FROM public.fulfillment_shipments'),
         'account.consent': { gate: accountSchemas.consentInput, admitted: {}, body: { purpose: false }, lane: 'connect', refusal: 'host_binding_required' },
         'account.billing': withExtra(accountSchemas.billingInput, { action: 'delete', profileId: reference }, 'customer_billing_profile_delete'),
-        'account.addresses': withExtra(accountSchemas.addressesInput, { action: 'upsert', kind: 'shipping',
-          line1: 'Example', city: 'Example', postalCode: savedPostalCode }, 'customer_saved_address_upsert_atomic'),
+        // A store whose policy accepts none of these postal codes deletes an address instead.
+        'account.addresses': postalCode === undefined
+          ? withExtra(accountSchemas.addressesInput, { action: 'delete', addressId: reference }, 'customer_saved_address')
+          : withExtra(accountSchemas.addressesInput, { action: 'upsert', kind: 'shipping', line1: 'Example', city: 'Example', postalCode }, 'customer_saved_address_upsert_atomic'),
         'account.defaults': withExtra(accountSchemas.defaultsInput, { checkoutKind: 'one_time' }, 'customer_default_address_hints'),
         'account.paymentPreference': withExtra(accountSchemas.paymentPreferenceInput, { action: 'read' }, 'customer_preferences_read'),
         'account.deliveryPreference': withExtra(accountSchemas.deliveryPreferenceInput, { action: 'read' }, 'customer_preferences_read'),
@@ -730,7 +733,7 @@ test('managed dispatch retains the original ordered names and admission', async 
   'operator.dunningList', 'operator.dunningRetry',
   'operator.support', 'operator.adminList', 'operator.adminInvite', 'operator.adminRemove', 'operator.workspaceMetadata',
   'operator.returnsList', 'operator.returnInspect', 'operator.returnRecordReceipt', 'operator.returnDecideStock',
-  'operator.refundPreview', 'operator.refundOrder', 'operator.refundCheck', 'operator.returnIssueRefund',
+  'operator.refundPreview', 'operator.refundOrder', 'operator.refundCheck', 'operator.returnLinkRefund', 'operator.returnIssueRefund',
   'operator.commsHistory', 'operator.commsCopy', 'operator.commsPreview', 'operator.commsOutboxList', 'operator.commsOutboxReplay',
   'operator.privacyListRequests', 'operator.privacyApproveExport', 'operator.privacyExecuteErasure',
   'operator.settingsRead', 'operator.catalogStockList', 'operator.stockCount', 'operator.systemDiagnostics',
@@ -1171,6 +1174,7 @@ test('all declared managed wire contracts are enforced', async t => {
     'operator.refundPreview': { orderRef: reference },
     'operator.refundOrder': { orderRef: reference, target: { kind: 'remaining' }, amountMinor: 100, refundedMinor: 0, reason: 'refund', confirmed: true },
     'operator.refundCheck': { orderRef: reference },
+    'operator.returnLinkRefund': { returnRef: reference, refundRef: reference, confirmed: true },
     'operator.commsHistory': { scope: 'order', reference },
     'operator.commsCopy': { messageId: reference, reason: 'customer_request', confirmed: true },
     'operator.commsPreview': { templateKey: 'order.paid' },
@@ -1186,7 +1190,7 @@ test('all declared managed wire contracts are enforced', async t => {
   };
   const atBinding = operations.filter(name => managedOperations[name].request === null);
   const limits = Object.keys(operationLimits);
-  assert.equal(operations.length, 128);
+  assert.equal(operations.length, 129);
   assert.deepEqual([...Object.keys(samples), ...limits, ...atBinding].sort(), [...operations].sort());
   t.mock.method(console, 'error', () => {});
   for (const operation of operations) {

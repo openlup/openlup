@@ -101,6 +101,15 @@ test('only the catalogue and remainder selections prepare the template database'
   assert.match(source, /databaseBrowserRecipe\(selection, browserGroupNeedsCatalogueTemplate\(index\)/u);
 });
 
+test('the proof database gets the delivery alignment and the manual parcel port that the installer gives a store', () => {
+  // Without both a store that declares alignment sells no subscription, so a proof would open an empty catalogue.
+  const source = readFileSync(join(root, 'lifecycle.mjs'), 'utf8');
+  const recipe = source.slice(source.indexOf('async function databaseBrowserRecipe('));
+  const seeded = recipe.indexOf('await applyDemoSeed(config'), aligned = recipe.indexOf('await installDemonstrationAlignment(config, true,');
+  const port = recipe.indexOf('await installManualFulfillmentPort(');
+  assert.ok(seeded > 0 && aligned > seeded && port > aligned && port < recipe.indexOf("resolve(moduleDir, 'host/server.ts')"));
+});
+
 // Each title of a database journey in the acquisition spec, as Playwright greps it, with `${locale}` read as both locales.
 async function acquisitionTitles(): Promise<string[]> {
   const source = await readFile(join(root, 'browser/acquisition.spec.ts'), 'utf8');

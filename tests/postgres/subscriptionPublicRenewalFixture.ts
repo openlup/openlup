@@ -528,8 +528,9 @@ export async function transaction<T>(work: (db: SubscriptionQueryExecutor) => Pr
   catch (error) { await db.query("ROLLBACK"); throw error; } finally { db.release(); }
 }
 export async function retire() {
-  const rows = (await runtime.query("SELECT id,client_id FROM public.subscriptions WHERE status='active'")).rows;
-  for (const row of rows) await rpc("subscription_apply_lifecycle_action", [row.client_id, `fixture-cancel:${row.id}`, row.id, "cancel", "{}", new Date().toISOString()]);
+  // The time of the database, because its clock can be ahead of this process and it refuses a request older than the last change.
+  const rows = (await runtime.query("SELECT id,client_id,clock_timestamp()::text AS now FROM public.subscriptions WHERE status='active'")).rows;
+  for (const row of rows) await rpc("subscription_apply_lifecycle_action", [row.client_id, `fixture-cancel:${row.id}`, row.id, "cancel", "{}", row.now]);
 }
 export async function stock(quantity: number, key = randomUUID(), db = executor, sku = "G7-REFILL") {
   return fulfillment.createPostgresFulfillmentStockSyncPort(db, { sourceKey: facts.stockSourceKey, readLocalInventoryStock: async () => [] })

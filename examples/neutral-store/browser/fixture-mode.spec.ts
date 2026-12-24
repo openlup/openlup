@@ -11,45 +11,73 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'vite';
+import type { StorefrontProofFile } from '@openlup/platform/lifecycle';
 import { ACQUISITION_TERMS_CAPABILITY, commerceQuoteV2Schema } from '@openlup/platform/pricing';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { createPageHandle, runStorefrontScenario, storefrontFixtureStates, storefrontScenarios } from '@openlup/platform/storefront/testing';
 import { purchaseRecordKey } from '../client/purchase.ts';
-import { readStorefrontProof, starterStorefrontCommands, starterStorefrontKeyHeader, storefrontBuildIdentity, storefrontTestTimeoutMs } from './storefront-proof-kit.ts';
+import { starterStorefrontCommands, starterStorefrontKeyHeader, storefrontBuildIdentity, storefrontTestTimeoutMs, unsoldModeCart, type StorefrontProof } from './storefront-proof-kit.ts';
 import { bindOfflineCardElement, offlineCardModule } from './card-payment-element.ts';
 import { buildSsrOffersBySku, createApplication } from '../host/server.ts';
 import { createFixtureHost, readFixtureProof } from '../host/fixture-mode.ts';
 import { projectStarterQuoteView } from '../host/quote-view.ts';
 import { fixtureQuote } from '../host/fixture-quote.ts';
 import { makeRenewalSchedule, renewalNotice } from '../host/quote-composition.ts';
+import { copy } from '../owned/copy.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
+import { demoConfigurations, demoStorefrontProof, selectDemoConfiguration } from '../test/fixtures/demo-store.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { stubFirst } from './route-stub.ts';
 import { editorComponent, fixtureId } from './editor-component-fixtures.ts';
 import { captureState, writeStatesSheet } from './states-sheet.ts';
 
 test.skip(!existsSync(new URL('../owned/storefront-proof.json', import.meta.url)), 'Fixture journeys require the owned proof file.');
-let host: ReturnType<typeof createApplication>;
+type Store = ReturnType<typeof selectConfiguration>;
+type Host = Awaited<ReturnType<typeof openStore>>;
+// The tests of the managed pages and host use the fixed demo store, so an owner's prices, products and purchase modes
+// never change their result. The tests in "this store" open the store of this application.
+const config: Store = selectDemoConfiguration();
+const demoProof: StorefrontProof = { source: 'shipped', proofFile: demoStorefrontProof, digest: null, configuration: config.id, configurations: demoConfigurations };
+const useDemoStore = ['--import', new URL('../test/fixtures/use-demo-store.ts', import.meta.url).href];
+let host: Host;
 let origin: string;
-let config: ReturnType<typeof selectConfiguration>;
 let states: { id: string; address: string }[];
+// The store of this application. Read its purchase modes from the products, not through the host code under test.
+let store: Store;
+let storeProof: StorefrontProofFile;
+let storeHost: Host;
+// The store owns its texts, also when the products are the demonstration ones.
+const ownedLabel = (key: 'shipping' | 'subtotal') => new RegExp(`^(?:${[copy.en, copy.pl].map(text => text[key].replace(/[\\^$.*+?()[\]{}|]/gu, '\\$&')).join('|')})$`, 'u');
+const sells = (mode: 'one_time' | 'subscription') => store.offer.products.some(product => product.permittedPurchaseModes.includes(mode));
 
 test.beforeAll(async () => {
   states = JSON.parse(execFileSync(process.execPath, ['lifecycle.mjs', 'preview', '--states', '--json'], { encoding: 'utf8' }));
   expect(states).toEqual(storefrontFixtureStates.map(({ clock: _clock, seed: _seed, ...state }) => ({
     ...state, address: `/api/fixtures/state/${state.id}`,
   })));
-  config = selectConfiguration((await readFixtureProof()).configurations[0]);
-  const fixture = await createFixtureHost(config);
-  host = createApplication(undefined, config, 0, { dataMode: 'fixture', fixture }).listen(0, '127.0.0.1');
-  await once(host, 'listening');
-  const address = host.address();
+  host = await openStore(config);
+  origin = host.base;
+  storeProof = await readFixtureProof();
+  store = selectConfiguration(storeProof.configurations[0]);
+  storeHost = await openStore(store, storeProof);
+});
+test.afterAll(async () => { await Promise.all([host?.close(), storeHost?.close()]); });
+
+async function openStore(store: Store, proof: StorefrontProofFile = demoStorefrontProof) {
+  const directory = await mkdtemp(join(tmpdir(), 'openlup-fixture-proof-'));
+  const proofFile = join(directory, 'storefront-proof.json');
+  await writeFile(proofFile, JSON.stringify(proof));
+  const fixture = await createFixtureHost(store, 'browse.default', pathToFileURL(proofFile)).finally(() => rm(directory, { recursive: true }));
+  const server = createApplication(undefined, store, 0, { dataMode: 'fixture', fixture }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
   if (!address || typeof address === 'string') throw new Error('test port unavailable');
-  origin = `http://127.0.0.1:${address.port}`;
-});
-test.afterAll(async () => {
-  if (host) await new Promise<void>(resolve => host.close(() => resolve()));
-});
+  return { base: `http://127.0.0.1:${address.port}`, close: () => new Promise<void>(resolve => {
+    server.close(() => resolve());
+    // Playwright closes its pages after the hooks. Close their remaining connections now.
+    server.closeAllConnections();
+  }) };
+}
 
 test('owned client uses shared transport on a supplied build', async ({ page }) => {
   // Vite derives the output filename from the resolved HTML entry and the build root.
@@ -76,7 +104,7 @@ test('owned client uses shared transport on a supplied build', async ({ page }) 
       void start();
     `);
     await build({ root: source, configFile: false, publicDir: false, build: { outDir: dist } });
-    const child = spawn(process.execPath, ['host/server.ts', '--configuration', config.id,
+    const child = spawn(process.execPath, [...useDemoStore, 'host/server.ts', '--configuration', config.id,
       '--listen', '127.0.0.1', '--port', '0', '--data-mode', 'fixture', '--static-root', dist]);
     const closed = once(child, 'close');
     const lines = createInterface({ input: child.stdout });
@@ -163,19 +191,25 @@ test('fixture HTTP intake retains unavailable bindings and operator admission', 
   expect(await post('tracking.read', { shipmentRef: randomUUID() })).toEqual({ ok: false, code: 'starter_tracking_access_unavailable' });
 });
 
+// The next two groups open the store of this application, whatever it sells.
 for (const mode of ['one_time', 'subscription'] as const) {
   test(`fixture HTTP quote contract ${mode}`, async ({ request }) => {
-    const declaration = await readFixtureProof();
-    const entry = declaration.routes?.selectionEntry?.[mode];
-    expect(entry).toBeDefined();
-    const selection = parseSelectionEntry(config, new URL(entry!, origin).searchParams);
+    const { base } = storeHost;
+    expect((await request.get(base + '/api/fixtures/state/browse.default', { maxRedirects: 0 })).status()).toBe(303);
+    const validate = (cart: unknown) => request.post(base + '/api/actions/offer.validate', {
+      headers: { origin: base, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() },
+      data: { cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY },
+    });
+    if (!sells(mode)) {
+      expect(await (await validate(unsoldModeCart(store, mode))).json()).toEqual({ ok: false, code: 'purchase_mode_unavailable' });
+      return;
+    }
+    const entry = storeProof.routes?.selectionEntry?.[mode];
+    expect(entry, `Set routes.selectionEntry.${mode} in owned/storefront-proof.json`).toBeDefined();
+    const selection = parseSelectionEntry(store, new URL(entry!, base).searchParams);
     if (selection.kind !== 'read') throw new Error('invalid proof selection');
     expect(selection.candidate.mode).toBe(mode);
-    expect((await request.get(origin + '/api/fixtures/state/browse.default', { maxRedirects: 0 })).status()).toBe(303);
-    const response = await request.post(origin + '/api/actions/offer.validate', {
-      headers: { origin, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() },
-      data: { cart: selection.candidate, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY },
-    });
+    const response = await validate(selection.candidate);
     expect(response.status()).toBe(200);
     const { ok, value } = await response.json();
     expect(ok).toBe(true);
@@ -187,11 +221,14 @@ for (const mode of ['one_time', 'subscription'] as const) {
   });
 }
 
+/** The states that show a subscription cart. A store without subscriptions refuses them by name. */
+const subscriptionStates = ['cart.disclosures_and_consent', 'cart.sign_in_before_recurring_assent', 'cart.mode_switch_conflict'];
 for (const state of storefrontFixtureStates) {
   test(`fixture address opens ${state.id}`, async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 900 });
-    const response = await page.goto(origin + states.find(value => value.id === state.id)!.address);
-    const refusal = state.id === 'checkout.tax_added' ? 'starter_fixture_tax_adapter_required' : null;
+    const response = await page.goto(storeHost.base + states.find(value => value.id === state.id)!.address);
+    const refusal = state.id === 'checkout.tax_added' && store.purchase.taxBasis !== 'tax_exclusive' ? 'starter_fixture_tax_adapter_required'
+      : subscriptionStates.includes(state.id) && !sells('subscription') ? 'starter_fixture_selection_entry_required' : null;
     if (refusal) {
       expect(response?.status()).toBe(409);
       expect(await response?.json()).toMatchObject({ ok: false, code: refusal, observed: expect.any(String),
@@ -210,12 +247,19 @@ for (const state of storefrontFixtureStates) {
     }
     if (state.id === 'checkout.recovery_link_expired') await expect(page.getByText('starter_recovery_expired', { exact: true })).toBeVisible();
     if (state.id === 'checkout.consent_required') await expect(page.locator('[data-openlup-field="terms_accepted"]')).not.toBeChecked();
-    if (state.id === 'account.signed_in') {
-      const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('subscription'))!;
+    if (state.id === 'account.signed_in' && !sells('subscription')) {
+      // The account opens without a subscription, and its read says why.
+      await expect(page.getByText('33333333-3333-4333-8333-333333333333').first()).toBeVisible();
+      await expect(page.locator('[data-care-state], [data-editor-subscription]')).toHaveCount(0);
+      const { base } = storeHost;
+      const read = await page.request.post(base + '/api/actions/account.read', { headers: { origin: base, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() }, data: {} });
+      expect(await read.json()).toMatchObject({ ok: false, code: 'starter_fixture_subscription_product_required', fix: expect.any(String) });
+    } else if (state.id === 'account.signed_in') {
+      const product = store.offer.products.find(item => item.permittedPurchaseModes.includes('subscription'))!;
       await expect(page.locator('[data-care-state="active"]')).toHaveCount(1);
-      await expect(page.getByTestId('subscription-editor-entries')).toContainText(product.name[config.market.defaultLocale]);
+      await expect(page.getByTestId('subscription-editor-entries')).toContainText(product.name[store.market.defaultLocale]);
       const { amountMinor, currency } = product.unitPrice;
-      const price = new Intl.NumberFormat(config.market.defaultLocale, { style: 'currency', currency }).format(amountMinor / 100);
+      const price = new Intl.NumberFormat(store.market.defaultLocale, { style: 'currency', currency }).format(amountMinor / 100);
       const recurring = page.getByTestId('subscription-editor-entries').locator('[data-editor-subscription] > p').nth(1);
       await expect(recurring, 'account.signed_in recurring_price_missing').toBeVisible();
       await expect(recurring, 'account.signed_in stale_recurring_price').toHaveText(price);
@@ -241,17 +285,9 @@ for (const status of ['paused', 'cancelled'] as const) {
 }
 
 for (const policy of ['refuse_changed', 'update_in_place'] as const) {
-  test(`fixture checkout checks fresh totals and preserves ${policy} replay`, async ({ request }, info) => {
-    const proof = await readFixtureProof();
-    const proofFile = info.outputPath('fixture-proof.json');
-    await mkdir(info.outputDir, { recursive: true });
-    await writeFile(proofFile, JSON.stringify({ ...proof, changedPayloadPolicy: policy }));
-    const fixture = await createFixtureHost(config, 'browse.default', pathToFileURL(proofFile));
-    const server = createApplication(undefined, config, 0, { dataMode: 'fixture', fixture }).listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    const address = server.address();
-    if (!address || typeof address === 'string') throw new Error('test port unavailable');
-    const base = `http://127.0.0.1:${address.port}`;
+  test(`fixture checkout checks fresh totals and preserves ${policy} replay`, async ({ request }) => {
+    const proof = { ...demoStorefrontProof, changedPayloadPolicy: policy };
+    const { base, close } = await openStore(config, proof);
     const headers = { origin: base, 'x-starter-request': '1' };
     const email = 'buyer@example.test';
     const empty = { orders: 0, payableOrders: 0, holds: 0, attempts: 0, captures: 0 };
@@ -323,13 +359,13 @@ for (const policy of ['refuse_changed', 'update_in_place'] as const) {
         expect(await (await submit(key, refreshed)).json()).toMatchObject({ ok: true, replayed: true, value: { orderRef } });
         expect(await observe()).toEqual({ ...empty, orders: 1, payableOrders: 1, holds: 1 });
       }
-    } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+    } finally { await close(); }
   });
 }
 
 test('the state sheet captures staged card retry and resumed handoff', async ({ browser }, info) => {
   const ids = ['checkout.declined_retry_same_attempt', 'checkout.handoff_resumed'];
-  const configured = await readStorefrontProof(process.cwd(), 'fixture_preview');
+  const configured = demoProof;
   const identity = await storefrontBuildIdentity(process.cwd(), configured, undefined, 'fixture_preview');
   await writeStatesSheet(info.outputDir, identity, (state, width, scenario) =>
     ids.includes(state.id) ? captureState(browser, origin, configured, identity, state, width, scenario)
@@ -373,6 +409,80 @@ test('fixture price change requires a second review before creating an order', a
   const accepted = page.waitForResponse(response => response.url().endsWith('/api/actions/checkout.create'));
   await submit.click();
   expect(await (await accepted).json()).toMatchObject({ ok: true });
+});
+
+for (const version of [1, 2] as const) test(`an edited version ${version} cart withdraws its quote until the new selection has one`, async ({ page }) => {
+  const store = structuredClone(selectDemoConfiguration());
+  if (version === 2) store.offer.purchaseSelectionVersion = 2;
+  const { base, close } = await openStore(store);
+  try {
+    const { sku } = store.offer.products[0]!;
+    const quantity = page.locator('.cart-lines input[type="number"]');
+    const proceed = page.locator('[data-openlup-action="proceed_to_checkout"]');
+    const total = page.locator('.cart-lines ~ [aria-live] .summary');
+    const quoted: { lines: { quantity: number }[]; mode?: string; cadenceDays?: number }[] = [];
+    // The answer for four units arrives only after the buyer has asked for five.
+    let release = () => {};
+    const five = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/actions/offer.validate', async route => {
+      const { cart } = route.request().postDataJSON();
+      quoted.push(cart);
+      const response = await route.fetch();
+      if (cart.lines[0].quantity === 4) await five;
+      await route.fulfill({ response }).catch(() => {});
+      if (cart.lines[0].quantity === 5) release();
+    });
+    const saved = () => page.evaluate(() => Object.entries(localStorage).filter(([key]) => key.includes(':cart:')).map(([, value]) => JSON.parse(value))[0]);
+    await page.goto(`${base}/api/fixtures/state/browse.default`);
+    await page.goto(`${base}/cart?mode=one_time&line=${sku}%3A1`);
+    await expect(proceed).toBeVisible();
+    const first = await total.innerText();
+
+    // The edit is not finished: no quote, no way to checkout, and the saved cart is untouched.
+    await quantity.focus();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('2');
+    await expect(proceed).toHaveCount(0);
+    await expect(total).toHaveCount(0);
+    expect((await saved()).lines[0].quantity).toBe(1);
+    // The buyer types the quoted selection again and gets its quote back.
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('1');
+    await expect(total).toHaveText(first, { useInnerText: true });
+
+    for (const units of ['4', '5']) {
+      await quantity.focus();
+      await page.keyboard.press('ControlOrMeta+a');
+      await page.keyboard.type(units);
+      await page.keyboard.press('Tab');
+    }
+    await five;
+    await expect(proceed).toBeVisible();
+    const second = await total.innerText();
+    expect(second).not.toBe(first);
+    expect(quoted.at(-1)!.lines[0]!.quantity).toBe(5);
+    // The late answer changes nothing.
+    await page.waitForTimeout(300);
+    expect(await total.innerText()).toBe(second);
+
+    if (version === 1) for (const [name, value, expected] of [['mode', 'subscription', { mode: 'subscription' }],
+      ['cadenceDays', '56', { mode: 'subscription', cadenceDays: 56 }]] as const) {
+      const before = quoted.length;
+      const answered = page.waitForResponse(response => response.url().endsWith('/api/actions/offer.validate'));
+      await page.locator(`select[name="${name}"]`).selectOption(value);
+      await answered;
+      expect(quoted.slice(before)).toMatchObject([expected]);
+      await expect(proceed).toBeVisible();
+    }
+    // Checkout by keyboard takes the selection that the page quoted, and back shows it again.
+    await proceed.focus();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(/\/checkout/u);
+    expect((await saved()).lines[0].quantity).toBe(5);
+    await page.goBack();
+    await expect(quantity).toHaveValue('5');
+    await expect(proceed).toBeVisible();
+  } finally { await close(); }
 });
 
 // The managed pages always show sandbox controls, but the host's answer decides the rail: an order the host does not
@@ -453,7 +563,7 @@ test('the fixture element reload and return scenario passes at 320 pixels', asyn
   test.setTimeout(storefrontTestTimeoutMs(scenario));
   page.setDefaultNavigationTimeout(5_000);
   const address = `/api/fixtures/scenario/${scenario.id}`;
-  const configured = await readStorefrontProof(process.cwd(), 'fixture_preview');
+  const configured = demoProof;
   const identity = await storefrontBuildIdentity(process.cwd(), configured, undefined, 'fixture_preview');
   await page.setViewportSize({ width: 320, height: 900 });
   await page.goto(origin + address);
@@ -506,7 +616,7 @@ test('the fixture element reload and return scenario passes at 320 pixels', asyn
 
 test.describe(() => {
   let owned: typeof config;
-  let exclusiveHost: typeof host;
+  let exclusiveHost: Host | undefined;
   let base: string;
   const empty = { orders: 0, payableOrders: 0, holds: 0, attempts: 0, captures: 0 };
   const actionPath = (operation: string) => `/api/actions/${operation}`;
@@ -537,22 +647,11 @@ test.describe(() => {
     owned.offer.products[0]!.unitPrice.amountMinor = 4000;
     owned.offer.shippingMinor = 6;
     owned.offer.freeShippingFromMinor = 20_000;
-    const fixture = await createFixtureHost(owned);
-    exclusiveHost = createApplication(undefined, owned, 0, { dataMode: 'fixture', fixture }).listen(0, '127.0.0.1');
-    await once(exclusiveHost, 'listening');
-    const address = exclusiveHost.address();
-    if (!address || typeof address === 'string') throw new Error('test port unavailable');
-    base = `http://127.0.0.1:${address.port}`;
+    exclusiveHost = await openStore(owned);
+    base = exclusiveHost.base;
   });
 
-  test.afterEach(async () => {
-    if (!exclusiveHost) return;
-    await new Promise<void>(resolve => {
-      exclusiveHost.close(() => resolve());
-      // Playwright tears down the page after this hook. Close its remaining fixture connections now.
-      exclusiveHost.closeAllConnections();
-    });
-  });
+  test.afterEach(async () => { await exclusiveHost?.close(); });
 
   async function expectQuote(page: Page, value: { taxMinor: number; totalMinor: number }, showsTax = true,
     totalLabel = /^(Estimated total|Szacowana suma)$/u) {
@@ -569,7 +668,7 @@ test.describe(() => {
   }
 
   test('exclusive fixture quotes render tax and payable', async ({ browser }) => {
-    const proof = await readFixtureProof();
+    const proof = demoStorefrontProof;
     const [first, , small] = owned.offer.products;
     for (const width of [320, 1280]) {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
@@ -732,7 +831,7 @@ test.describe(() => {
         }
         await route.fulfill({ response, json: answer });
       });
-      const proof = await readFixtureProof();
+      const proof = demoStorefrontProof;
       const query = new URL(proof.routes!.selectionEntry!.subscription!, base).search;
       await page.goto(stateAddress('browse.default'));
       await page.goto(base + '/checkout' + query);
@@ -773,7 +872,7 @@ test.describe(() => {
   }
 
   test('exclusive tax-added state sheet captures both widths', async ({ browser }) => {
-    const proof = await readStorefrontProof(process.cwd(), 'fixture_preview');
+    const proof = demoProof;
     const identity = await storefrontBuildIdentity(process.cwd(), proof, undefined, 'fixture_preview');
     const variants = [
       { name: 'shipped total reordered', layout: 'reordered', widths: [320, 1280] },
@@ -862,13 +961,13 @@ test.describe(() => {
             await expect(amount).toHaveText(money(value!.totalMinor));
             await expect(payable).toHaveCSS('font-weight', '700');
             if (!markedAmount) await expect(page.locator('.summary [data-quote-tax] + [data-quote-payable]')).toBeVisible();
-            const shippingLabel = /^(Demo delivery|Dostawa testowa)$/u;
+            const shippingLabel = ownedLabel('shipping');
             const shipping = page.locator('.summary dl > div').filter({ has: page.locator('dt').filter({ hasText: shippingLabel }) });
             await expect(shipping).toHaveCSS('font-weight', '400');
             const lastRow = page.locator('.summary dl > div:last-child');
             if (layout === 'hidden-subtotal') {
               await expect(lastRow).toBeHidden();
-              await expect(lastRow.locator('dt')).toHaveText(/^(Products|Produkty)$/u);
+              await expect(lastRow.locator('dt')).toHaveText(ownedLabel('subtotal'));
               await expect(lastRow.locator('dd')).toHaveText(money(value!.totalMinor));
             } else if (layout === 'reordered') {
               await expect(lastRow.locator('dt')).toHaveText(shippingLabel);
@@ -943,7 +1042,7 @@ test.describe(() => {
   });
 
   test('exclusive embedded orders retain frozen tax and payable', async ({ page }) => {
-    const proof = await readFixtureProof();
+    const proof = demoStorefrontProof;
     const selection = parseSelectionEntry(owned, new URL(proof.routes!.selectionEntry!.one_time!, base).searchParams);
     if (selection.kind !== 'read') throw new Error('invalid proof selection');
     const cart = selection.candidate;
@@ -1119,7 +1218,7 @@ test.describe(() => {
   test('single-port Vite dev loads starter modules and refuses unresolved module requests with 404', async ({ page }) => {
     const child = spawn(process.execPath, [
       '--experimental-strip-types', 'dev.mjs', '--serve-single-port',
-      '--configuration', config.id, '--port', '0', '--data-mode', 'fixture',
+      '--configuration', (await readFixtureProof()).configurations[0]!, '--port', '0', '--data-mode', 'fixture',
     ]);
     const closed = once(child, 'close');
     const lines = createInterface({ input: child.stdout });
@@ -1203,7 +1302,7 @@ test.describe(() => {
       build: { outDir: distDir },
     });
     const ownedChild = spawn(process.execPath, [
-      'host/server.ts', '--configuration', config.id,
+      ...useDemoStore, 'host/server.ts', '--configuration', config.id,
       '--listen', '127.0.0.1', '--port', '0', '--data-mode', 'fixture', '--static-root', distDir,
     ]);
     const ownedClosed = once(ownedChild, 'close');
@@ -1436,16 +1535,18 @@ test.describe(() => {
       expect(signedIn.status()).toBe(303);
       const accounts = [
         {
-          path: '/account', instruction: 'Contact the store by email',
+          locale: 'en', path: '/account', instruction: 'Contact the store by email',
           support: 'You can’t send a support request here.',
           privacy: 'You can’t request a data export or account deletion here.',
         },
         {
-          path: '/konto', instruction: 'Skontaktuj się ze sklepem e-mailem',
+          locale: 'pl', path: '/konto', instruction: 'Skontaktuj się ze sklepem e-mailem',
           support: 'Tutaj nie można wysłać zgłoszenia do obsługi sklepu.',
           privacy: 'Tutaj nie można zgłosić prośby o eksport danych ani usunięcie konta.',
         },
-      ];
+      ].filter(({ locale }) => (config.market.locales as readonly string[]).includes(locale));
+      // The demo store has the languages of owned/market.config.ts.
+      expect(accounts.length).toBeGreaterThan(0);
       for (const contact of [undefined, 'help@example.test']) {
         await page.route('**/api/config', async route => {
           const response = await route.fetch();
@@ -2235,9 +2336,10 @@ for (const [mode, handoff, guestQuote] of [
       const response = await route.fetch();
       const answer = await response.json();
       expect(answer).toMatchObject({ ok: true, replayed: true, value: original });
-      // Only the native host can attest the original review. Preserve the fixture's order, attempt and frozen amount.
+      // The host attests the original review with the payment form. Preserve the fixture's order, attempt and frozen amount.
       expect(answer.value.paymentHandoff).toEqual(original.paymentHandoff);
-      if (handoff === 'accepted') answer.value.originalReviewAccepted = true;
+      expect(answer.value.originalReviewAccepted).toBe(true);
+      if (handoff !== 'accepted') delete answer.value.originalReviewAccepted;
       if (handoff === 'absent') delete answer.value.paymentHandoff;
       await route.fulfill({ response, json: answer });
     });
@@ -2596,6 +2698,23 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   const refundAmount = (await refundForm.getByTestId('refund-amount').locator('strong').innerText()).trim();
   const sendRefund = refundForm.getByRole('button', { name: 'Refund', exact: true });
   await expect(sendRefund).toBeDisabled();
+  // An ordinary order with sales tax is refunded only as a whole. A part names the reviewed procedure before any confirmation.
+  await stubFirst(page, '**/api/actions/operator.refundPreview', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.value.wholeOnly = true;
+    await route.fulfill({ response, json });
+  });
+  const scope = (name: string) => refundForm.getByRole('radio', { name });
+  await scope('Selected items').check();
+  await scope('Everything that is left').check();
+  await expect(refundForm.getByTestId('refund-amount')).toBeVisible();
+  await scope('Selected items').check();
+  await expect(refundForm).toContainText('A part needs the reviewed procedure');
+  await expect(refundForm.getByRole('combobox')).toHaveCount(0);
+  await expect(sendRefund).toBeDisabled();
+  await scope('Everything that is left').check();
+  await expect(refundForm.getByTestId('refund-amount')).toBeVisible();
   await refundForm.getByRole('textbox', { name: 'Reason' }).fill('Damaged in transit');
   await refundForm.getByRole('checkbox', { name: 'I confirm the refund of ' + refundAmount }).check();
   const refundKeys: (string | undefined)[] = [];
@@ -2605,18 +2724,30 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
     const { orderRef, amountMinor } = route.request().postDataJSON() as { orderRef: string; amountMinor: number };
     await route.fulfill({ json: { ok: true, value: { orderId: orderRef, status: 'settled', amountMinor, currency: 'EUR' } } });
   });
-  // After the refund the store reports an order whose tax needs the reviewed procedure.
+  // After the refund the store first reports a waiting tax correction, then an order that needs the reviewed procedure.
   await sendRefund.click();
   await expect(refundForm.getByTestId('refund-status')).toContainText('will not be sent twice');
+  await stubFirst(page, '**/api/actions/operator.refundPreview', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    Object.assign(json.value, { blocked: 'tax_correction', offer: null });
+    await route.fulfill({ response, json });
+  });
+  await refundForm.getByRole('button', { name: 'Repeat the same request' }).click();
+  await expect(refundForm).toHaveAttribute('data-refund-blocked', 'tax_correction');
+  await expect(refundForm.getByTestId('refund-status')).toContainText('Refund completed');
+  await expect(refundForm).toContainText('Do not refund the amount again');
   await stubFirst(page, '**/api/actions/operator.refundPreview', async route => {
     const response = await route.fetch();
     const json = await response.json();
     Object.assign(json.value, { blocked: 'tax_items', offer: null });
     await route.fulfill({ response, json });
   });
-  await refundForm.getByRole('button', { name: 'Repeat the same request' }).click();
+  await stubFirst(page, '**/api/actions/operator.refundCheck', route => route.fulfill({ json: { ok: true,
+    value: { orderId: route.request().postDataJSON().orderRef, status: 'settled', tax: 'pending' } } }));
+  await refundForm.getByRole('button', { name: 'Check the outcome' }).click();
   await expect(refundForm).toHaveAttribute('data-refund-blocked', 'tax_items');
-  await expect(refundForm.getByTestId('refund-status')).toContainText('Refund completed');
+  await expect(refundForm.getByTestId('refund-status')).toContainText('Refund completed. The tax is still waiting. This check sent no money');
   await expect(refundForm).toContainText('reconcileStripeOrderRefund');
   await expect(refundForm.getByRole('button')).toHaveCount(0);
   expect(refundKeys).toHaveLength(2);
@@ -2965,6 +3096,76 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await row.getByRole('link', { name: returnId }).click();
   await expect(page).toHaveURL(origin + '/admin?return=' + returnId + '#returns');
   await expect(row).toBeInViewport();
+  // Another refund may have paid this return. The operator names it, sees both amounts, and no money is sent.
+  const other = randomUUID(), paidBy = randomUUID(), links: unknown[] = [];
+  let before: Record<string, unknown> | null = null;
+  let answer: 'refused' | 'lost' | 'recorded' = 'refused';
+  const change = (operation: string, value: () => Record<string, unknown>) => page.route('**/api/actions/' + operation, async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    Object.assign(json.value, value());
+    await route.fulfill({ response, json });
+  });
+  const createdAt = new Date().toISOString();
+  await change('operator.returnInspect', () => ({ status: 'approved', receivedAt: createdAt }));
+  await change('operator.refundPreview', () => links.length ? { blocked: 'refunded', offer: null, approvedMinor: 500, paidMinor: 2500, refundedMinor: 1000 }
+    : before ?? { blocked: 'return_refund_found', offer: null, approvedMinor: 500,
+      found: [{ refundId: other, amountMinor: 1500, createdAt }, { refundId: paidBy, amountMinor: 1000, createdAt }] });
+  await page.route('**/api/actions/operator.returnLinkRefund', async route => {
+    if (answer === 'refused') return route.fulfill({ json: { ok: false, code: 'order_refund_return_changed' } });
+    if (answer === 'lost') return route.abort('connectionreset');
+    links.push(route.request().postDataJSON());
+    await route.fulfill({ json: { ok: true, value: { returnRequestId: returnId, refundId: paidBy, amountMinor: 1000, approvedMinor: 500 } } });
+  });
+  await returns.getByRole('button', { name: 'Refresh' }).click();
+  await row.getByRole('button', { name: 'Refund', exact: true }).click();
+  const payout = row.getByTestId('refund-form'), record = payout.getByRole('button', { name: 'Record this refund' });
+  // Without one refund for all units there is nothing to choose, and the form asks for no second payment.
+  for (const [blocked, texts] of [
+    ['return_refund_found', ['none covers all of them', 'only what is still missing, or nothing', 'this one stays in the list']],
+    ['return_amount', ['The store cannot connect such a refund to this return', 'the return stays in the list']],
+    ['pending', ['If the answer stays the same']],
+  ] as const) {
+    before = { blocked, offer: null, found: [], approvedMinor: 500 };
+    await returns.getByRole('button', { name: 'Refresh' }).click();
+    await expect(payout).toHaveAttribute('data-refund-blocked', blocked);
+    for (const text of texts) await expect(payout).toContainText(text);
+    await expect(payout.getByRole('radio')).toHaveCount(0);
+  }
+  before = null;
+  await returns.getByRole('button', { name: 'Refresh' }).click();
+  await expect(payout).toHaveAttribute('data-refund-blocked', 'return_refund_found');
+  await expect(payout).toContainText('Nothing was sent');
+  const choices = payout.getByRole('radio'), agree = payout.getByRole('checkbox');
+  await expect(choices).toHaveCount(2);
+  await expect(agree).toHaveCount(0);
+  await expect(record).toBeDisabled();
+  await choices.last().check();
+  await expect(payout).toContainText(/the refund of .*10[.,]00.* paid for this return, although .*5[.,]00.* was approved. This cannot be undone/u);
+  await agree.check();
+  // Another choice needs its own confirmation.
+  await choices.first().check();
+  await expect(agree).not.toBeChecked();
+  await expect(record).toBeDisabled();
+  // A refusal recorded nothing. A lost reply says only that the state below decides.
+  for (const [reply, message] of [['refused', 'Nothing was recorded'], ['lost', 'The store did not confirm the result']] as const) {
+    answer = reply;
+    await choices.last().check();
+    await agree.check();
+    await record.click();
+    await expect(payout.getByTestId('refund-status')).toContainText(message);
+    await expect(payout).toHaveAttribute('data-refund-blocked', 'return_refund_found');
+    await expect(agree).toHaveCount(0);
+  }
+  answer = 'recorded';
+  await choices.last().check();
+  await agree.check();
+  await record.click();
+  await expect(payout).toHaveAttribute('data-refund-blocked', 'refunded');
+  await expect(payout).toContainText('A recorded refund paid this return');
+  await expect(record).toHaveCount(0);
+  expect(links).toMatchObject([{ returnRef: returnId, refundRef: paidBy, confirmed: true }]);
+  for (const operation of ['returnInspect', 'refundPreview', 'returnLinkRefund']) await page.unroute('**/api/actions/operator.' + operation);
   await stubFirst(page, '**/api/actions/operator.returnInspect', async route => {
     const response = await route.fetch();
     const json = await response.json();

@@ -192,7 +192,8 @@ const REASONS = new Set([
   "payment_truth_currency_invalid", "payment_truth_failure_only_for_refusal", "payment_truth_idempotency_key_invalid",
   "payment_truth_payload_fingerprint_invalid", "payment_truth_settlement_intent_required",
   "payment_truth_source_event_id_required", "payment_truth_source_evidence_invalid", "payment_truth_source_kind_invalid",
-  "payment_truth_time_invalid", "purchase_mode_unavailable", "starter_exclusive_tax_config_required", "starter_input_invalid",
+  "payment_truth_time_invalid", "purchase_mode_unavailable", "starter_configuration_unknown", "starter_exclusive_tax_config_required", "starter_input_invalid",
+  "starter_mail_pool_too_small",
   "starter_quote_unavailable", "starter_subscription_offer_invalid", "subscription_activation_declaration_conflict",
   "subscription_activation_not_ready", "subscription_activation_owner_unknown", "subscription_disclosure_required",
   "subscription_disclosure_too_large", "subscription_purchase_groups_required", "subscription_renewal_attachment_not_active",
@@ -215,7 +216,7 @@ const REASONS = new Set([
     "snapshot_frozenRevision", "snapshot_frozenFingerprint", "snapshot_stockSourceKey", "snapshot_settlementChannelKey",
     "snapshot_authorizationRef", "snapshot_unattendedChargeAuthorizedAt"].map(field => `subscription_renewal_${field}_invalid`),
   // Tax transaction recorded after a verified result.
-  "tax_call_timed_out", "tax_posting_failed", "tax_posting_in_progress",
+  "tax_call_timed_out", "tax_posting_failed", "tax_posting_in_progress", "tax_sale_not_postable",
   "tax_transaction_capture_time_invalid", "tax_transaction_posting_not_due",
   "tax_transaction_accepted_quote_missing", "tax_transaction_calculation_not_found", "tax_transaction_committed_snapshot_missing",
   "tax_transaction_conflict", "tax_transaction_increment_unsupported", "tax_transaction_invalid_input", "tax_transaction_invalid_transition",

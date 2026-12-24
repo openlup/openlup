@@ -11,6 +11,8 @@ function netFixedCandidateFixture(options: {
   terminalReason?: string | null;
   claimAcquired?: boolean;
   predecessor?: boolean;
+  skipSubscription?: (id: string) => Promise<boolean>;
+  caseId?: null;
 }) {
   const f = effectsFixture();
   const scheduledAt = "2026-10-20T12:00:00.000Z";
@@ -41,7 +43,7 @@ function netFixedCandidateFixture(options: {
   };
   const wire = { wire: "net-fixed-stock-wait", scheduledAt };
   const bindingRef = {
-    caseId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    caseId: options.caseId === null ? null : "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
     cycleId: null,
     orderId: null,
     paymentId: null,
@@ -144,6 +146,7 @@ function netFixedCandidateFixture(options: {
     enabled: true,
     population: "net-fixed-stock-wait",
     executor: { query },
+    ...(options.skipSubscription ? { skipSubscription: options.skipSubscription } : {}),
     withTransaction: async work => work({ query }),
     withRunLease: async (_population, work) => work(),
     codec,
@@ -178,6 +181,23 @@ describe("SUB-3: native stock-wait recovery for net_fixed renewals with expired 
     expect(await fx.binding.services.run()).toEqual({ retries: [], renewals: [] });
     expect(fx.calls.filter(c => c.sql.includes("subscription_stock_wait_candidates("))).toHaveLength(1);
     expect(fx.calls.filter(c => c.sql.startsWith("SELECT public.subscription_stock_wait_job_"))).toHaveLength(0);
+  });
+
+  it.each([
+    ["a waiting case", undefined, "UPDATE public.subscription_stock_wait_cases SET last_selected_at", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"],
+    ["an operation without a case", null, "UPDATE public.subscription_renewal_operations SET updated_at", undefined],
+  ] as const)("moves %s to the end of the queue only when it is not skipped", async (_name, caseId, statement, id) => {
+    for (const skipped of [false, true]) {
+      const now = "2026-10-20T14:00:00.000Z";
+      const fx = netFixedCandidateFixture({ now, taxCalculationExpiresAt: "2026-10-20T13:00:00.000Z", operationState: "refused",
+        terminalReason: "inventory_unavailable", skipSubscription: async () => skipped, ...(caseId === null ? { caseId } : {}) });
+      expect((await fx.binding.services.run() as { renewals: unknown[] }).renewals).toHaveLength(skipped ? 0 : 1);
+      // The selection itself is undone each time that it has run.
+      const selection = fx.calls.map(c => c.sql).filter(sql => sql.includes("SAVEPOINT") || sql.startsWith("SELECT public.subscription_stock_wait_job_candidates"));
+      expect(selection[0]).toBe("SAVEPOINT stock_wait_selection");
+      expect(selection.at(-1)).toBe("ROLLBACK TO SAVEPOINT stock_wait_selection");
+      expect(fx.calls.filter(c => c.sql.startsWith(statement)).map(c => c.values)).toEqual(skipped ? [] : [[[id ?? fx.operation.identityKey], now]]);
+    }
   });
 
   it.each(["refused", "reserved"] as const)(

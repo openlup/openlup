@@ -11,9 +11,8 @@ import { formatCurrencyMinor } from '@openlup/platform/market-packs';
 import type { Locale, StoreConfig } from '../shared/config.ts';
 import { isPolish, resolveLocale } from '../shared/locales.ts';
 import type { StoreEmailDelivery } from './email-delivery.ts';
-import { checkoutContact, contactOrder, signedBody, type OrderMailKind } from './order-mail.ts';
+import { checkoutContact, contactColumns, contactOrder, signedBody, type OrderMailKind } from './order-mail.ts';
 import type { PrivateCapture } from './private-capture.ts';
-import { returnQuantities } from './return-inspection.ts';
 import { isUuid } from './recurring-fence.ts';
 
 // Only the financial event may bind the refund handler. The order status
@@ -44,8 +43,23 @@ interface Dependencies {
   emailPort: TransactionalEmailPort<Locale>;
 }
 
-// Settlement positions carry no return ID. Require exactly one matching
-// request and settlement pair before naming a return. Full refunds are cumulative.
+// Refund summaries identify a source ordinal, not a physical item. A subset
+// of a split ordinal could belong to a different paid item. Return NULL for
+// the entire match in that case.
+const returnQuantities = `(
+  SELECT CASE WHEN bool_and(items=1 OR qty=paid) THEN jsonb_object_agg(ordinal,qty) END
+  FROM (
+    SELECT coalesce(i.source_line_ordinal,i.line_ordinal) AS ordinal, count(*) AS items,
+      sum(i.quantity) AS paid, sum((l->>'quantity')::int) AS qty
+    FROM public.commerce_order_items i
+    LEFT JOIN jsonb_array_elements(contents->'lines') l ON i.id=(l->>'orderItemId')::uuid
+    WHERE i.order_id=o.id GROUP BY 1 HAVING count(l)>0
+  ) positions)`;
+
+// Name a received return only when its own refund is stored with it, settled and
+// equal to the approved amount. One refund that paid two returns names neither.
+// Without a receipt nothing can be stored. Such a return is named, as before,
+// by exactly one matching request and settlement pair. Full refunds are cumulative.
 export async function confirmedRefund(db: SqlExecutor, orderId: string, payload: OutboxEventRow['payload']) {
   const request = payload.returnRequestId;
   if (payload.refundEvidenceVersion !== 'provider-refund.v2' || !Number.isSafeInteger(payload.refundCents)
@@ -58,17 +72,21 @@ export async function confirmedRefund(db: SqlExecutor, orderId: string, payload:
       AND CASE WHEN $4::uuid IS NULL THEN o.status='refunded' AND o.total_amount_minor=$3
         AND public.commerce_order_provider_refund_evidence(o.id) @> jsonb_build_object(
           'currency',o.currency_code,'refundCents',$3::bigint,'refundEvidenceVersion','provider-refund.v2')
-      ELSE public.payment_order_refund_balance(o.id)->>'status'='confirmed' AND (
-        SELECT array_agg(r.id)=ARRAY[$4::uuid]
-        FROM public.commerce_return_requests r
-        CROSS JOIN LATERAL public.commerce_return_contents(r.id) contents
-        CROSS JOIN LATERAL jsonb_array_elements(public.payment_order_refunds(o.id)) f
-        WHERE r.order_id=o.id AND r.requested_by=o.client_id AND r.status='approved'
-          AND r.refund_mode='partial' AND r.refund_amount_minor=$3
-          AND f->>'status'='settled' AND (f->>'amountMinor')::bigint=$3 AND f->>'currency'=o.currency_code
-          AND (SELECT jsonb_object_agg(p->>'sourceOrdinal',p->'quantity') FROM jsonb_array_elements(f->'positions') p)
-            = ${returnQuantities}
-      ) END`, [orderId, payload.currency, payload.refundCents, request ?? null]);
+      ELSE EXISTS (SELECT FROM public.commerce_return_requests r
+        CROSS JOIN LATERAL public.payment_return_refund(o.id,r.id) decision
+        WHERE r.id=$4 AND r.requested_by=o.client_id AND r.refund_mode='partial' AND r.refund_amount_minor=$3
+          AND decision->>'state'='refunded' AND (decision->>'refundedMinor')::bigint=$3)
+        OR (public.commerce_return_contents($4)->>'receivedAt' IS NULL AND public.payment_order_refund_balance(o.id)->>'status'='confirmed' AND (
+          SELECT array_agg(r.id)=ARRAY[$4::uuid]
+          FROM public.commerce_return_requests r
+          CROSS JOIN LATERAL public.commerce_return_contents(r.id) contents
+          CROSS JOIN LATERAL jsonb_array_elements(public.payment_order_refunds(o.id)) f
+          WHERE r.order_id=o.id AND r.requested_by=o.client_id AND r.status='approved'
+            AND r.refund_mode='partial' AND r.refund_amount_minor=$3
+            AND f->>'status'='settled' AND (f->>'amountMinor')::bigint=$3 AND f->>'currency'=o.currency_code
+            AND (SELECT jsonb_object_agg(p->>'sourceOrdinal',p->'quantity') FROM jsonb_array_elements(f->'positions') p)
+              = ${returnQuantities}
+        )) END`, [orderId, payload.currency, payload.refundCents, request ?? null]);
   return rows.length === 1;
 }
 
@@ -147,7 +165,7 @@ export function postPurchaseHandlers(input: Dependencies): OutboxHandler[] {
         || (p.orderId !== undefined && p.orderId !== 'order_' + orderUuid)
         || (isReturn ? row.aggregate_type !== 'commerce_return' || row.aggregate_id !== request || !isUuid(request)
           : row.aggregate_type !== 'commerce_order' || row.aggregate_id !== orderUuid)) return invalid;
-      const order = (await executor.query(`SELECT o.source_kind,c.email,c.country,c.principal_id,s.buyer_comms_owner,root.id AS contact_id
+      const order = (await executor.query(`SELECT o.source_kind,c.email,c.country,c.principal_id,s.buyer_comms_owner,${contactColumns}
         FROM public.commerce_orders o ${contactOrder} JOIN public.clients c ON c.id=o.client_id
         LEFT JOIN public.sales_channels s ON s.id=o.source_channel_id WHERE o.id=$1`, [orderUuid])).rows[0];
       if (!order || typeof order.email !== 'string' || !order.email.trim()) return skip('recipient_unresolved');
@@ -157,8 +175,8 @@ export function postPurchaseHandlers(input: Dependencies): OutboxHandler[] {
         return skip('channel_owns_buyer_comms');
 
       const recipient = { email: order.email, firstName: null };
-      const original = await checkoutContact(capture, String(order.contact_id), recipient.email, eventType, executor);
-      const locale = resolveLocale(original?.locale ?? input.runtime.resolveLocale(
+      const original = await checkoutContact(capture, order, recipient.email, eventType);
+      const locale = resolveLocale(original.locale ?? input.runtime.resolveLocale(
         typeof order.country === 'string' ? order.country : null), config.market);
       const pl = isPolish(locale), subject = subjects[eventType][pl ? 1 : 0];
       const orderId = 'order_' + orderUuid;

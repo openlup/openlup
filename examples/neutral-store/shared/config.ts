@@ -553,7 +553,7 @@ export function parseStarterPort(value = String(defaultStarterPort), localFetch 
 }
 
 const fixtureCredentialFlags = ['--database-url', '--database-url-file', '--quote-acceptance-key-file', '--catalogue-publication-password-file'];
-const hostOnlyFlags = ['--managed-cutover-file', '--public-origin', '--static-root', '--database-url-file',
+const hostOnlyFlags = ['--managed-cutover-file', '--trusted-proxy', '--public-origin', '--static-root', '--database-url-file',
   '--dev-origin', '--data-mode', '--fixture-default-state', '--allow-fixture-non-loopback', '--fixture-frame-ancestor', '--worker'];
 const switchFlags = ['--allow-fixture-non-loopback', '--worker'];
 export const hostArgumentFlags = new Set([
@@ -578,7 +578,7 @@ export function parseHostArguments(args: readonly string[], allowHostOnlyOptions
   configuration: string | undefined; port: number; listen: '127.0.0.1' | '0.0.0.0'; databaseUrl?: string; quoteAcceptanceKeyFile?: string;
   databaseUrlFile?: string; staticRoot?: string; managedCutoverFile?: string;
   cataloguePublicationPasswordFile?: string; dataMode?: 'fixture'; fixtureDefaultState?: string;
-  publicOrigins?: string[]; fixtureFrameAncestor?: string; devOrigin?: string; worker?: true;
+  publicOrigins?: string[]; fixtureFrameAncestor?: string; devOrigin?: string; trustedProxy?: string; worker?: true;
 } {
   let configuration: string | undefined;
   let databaseUrl: string | undefined;
@@ -586,6 +586,7 @@ export function parseHostArguments(args: readonly string[], allowHostOnlyOptions
   let staticRoot: string | undefined;
   let managedCutoverFile: string | undefined;
   let devOrigin: string | undefined;
+  let trustedProxy: string | undefined;
   let quoteAcceptanceKeyFile: string | undefined;
   let cataloguePublicationPasswordFile: string | undefined;
   let port = defaultStarterPort;
@@ -621,6 +622,7 @@ export function parseHostArguments(args: readonly string[], allowHostOnlyOptions
     else if (flag === '--managed-cutover-file') managedCutoverFile = value;
     else if (flag === '--static-root') staticRoot = value;
     else if (flag === '--dev-origin') devOrigin = value;
+    else if (flag === '--trusted-proxy') trustedProxy = value;
     else if (flag === '--data-mode') {
       if (value !== 'fixture') fixtureArgumentError('starter_data_mode_unknown', 'The data mode is unknown.',
         'The only explicit data mode is fixture.', 'Pass --data-mode fixture, or omit --data-mode.');
@@ -671,6 +673,9 @@ export function parseHostArguments(args: readonly string[], allowHostOnlyOptions
       'A database target and a preview origin or framing option were supplied.', 'Database hosts use their configured origin and forbid framing.',
       'Remove --public-origin and --fixture-frame-ancestor from the database host command.');
   }
+  if (trustedProxy !== undefined && databaseUrl === undefined && databaseUrlFile === undefined && !mountedDatabaseTarget)
+    fixtureArgumentError('starter_trusted_proxy_invalid', 'A trusted proxy was named for a host without a database.',
+      'The option counts the attempts of real buyers, which a database host keeps.', 'Supply the database target, or remove --trusted-proxy.');
   if (!fixture && publicOrigins.length > 1) duplicate();
   if (!fixture && (fixtureDefaultState !== undefined || allowNonLoopback || fixtureFrameAncestor !== undefined)) fixtureArgumentError('starter_fixture_option_requires_mode',
     'A fixture-only option was supplied.', 'Fixture options apply only to synthetic sessions.',
@@ -687,5 +692,5 @@ export function parseHostArguments(args: readonly string[], allowHostOnlyOptions
     ...(cataloguePublicationPasswordFile ? { cataloguePublicationPasswordFile } : {}), ...(fixture ? { dataMode: 'fixture' } : {}),
     ...(fixtureDefaultState === undefined ? {} : { fixtureDefaultState }), ...(publicOrigins.length ? { publicOrigins } : {}),
     ...(fixtureFrameAncestor === undefined ? {} : { fixtureFrameAncestor }),
-    ...(devOrigin === undefined ? {} : { devOrigin }), ...(staticRoot === undefined ? {} : { staticRoot }), ...(databaseUrlFile === undefined ? {} : { databaseUrlFile }) };
+    ...(devOrigin === undefined ? {} : { devOrigin }), ...(trustedProxy === undefined ? {} : { trustedProxy }), ...(staticRoot === undefined ? {} : { staticRoot }), ...(databaseUrlFile === undefined ? {} : { databaseUrlFile }) };
 }

@@ -185,6 +185,7 @@ const databaseOpeners: Record<string, string> = {
   'host/scheduled-renewal.ts': 'checks first',
   'host/server.ts': 'checks before it composes the bindings',
   'host/worker.ts': 'started by the host after its check, and each job checks again before its work',
+  'installation/held-jobs.ts': 'called by the jobs command after its check; it only reads the databases that a restore put aside',
   'installation/install.ts': 'the installer checks or writes the marker',
   'lifecycle.mjs': 'commands check first; mark-disposable and the proof recipe write the marker',
 };

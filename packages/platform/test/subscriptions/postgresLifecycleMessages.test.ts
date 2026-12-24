@@ -440,9 +440,13 @@ describe("createPostgresLifecycleMessages dispatch policy and error visibility",
     let scans = 0;
     const warning = { subscription_id: "sub-other", client_id: "cli-1", health_state: "method_missing", renewal_at: "2999-12-26T00:00:00.000000Z", next_cycle_at: "2999-12-26" };
     const notice = { id: "evt-1", source: "event", subscription_id: "sub-other", client_id: "cli-1", kind: "subscription.activated", payload: {}, outbox: false };
+    const late = { id: "late-1", claim_token: "token-1", subscription_id: "sub-other", recipient_kind: "customer" }, given: unknown[] = [];
     const db: SubscriptionQueryExecutor = {
-      async query(text) {
+      async query(text, values) {
         texts.push(text);
+        // Written after the list of the skipped ones, so the claim takes it.
+        if (text.includes("subscription_dunning_claim_batch(")) return { rows: [late] };
+        if (text.includes("attempt_count=attempt_count-1")) given.push(values);
         if (text.includes("pg_try_advisory_lock")) return { rows: [{ locked: true }] };
         if (text.includes("WITH sources AS")) return { rows: [notice] };
         if (text.includes("subscriber_retention_plan_due")) return { rows: [{ plan: {} }] };
@@ -455,8 +459,9 @@ describe("createPostgresLifecycleMessages dispatch policy and error visibility",
     const delivery = { readReceipt: vi.fn().mockResolvedValue(null), send: vi.fn() }, bind = vi.fn();
     const options = { withSession: <T>(work: (session: SubscriptionQueryExecutor) => Promise<T>) => work(db), skipSubscription, delivery, bind };
     expect(await createPostgresLifecycleMessages(options).run(10)).toMatchObject({ sent: 0, failed: 0, skipped: 2 });
-    expect(await createPostgresSubscriptionWinback(options).run(10)).toMatchObject({ sent: 0, failed: 0, refused: 1 });
-    expect(skipSubscription).toHaveBeenCalledTimes(3);
+    expect(given).toEqual([["late-1", "token-1"]]);
+    expect(await createPostgresSubscriptionWinback(options).run(10)).toMatchObject({ sent: 0, failed: 0, scanned: 0 });
+    expect(skipSubscription).toHaveBeenCalledTimes(4);
     expect([delivery.readReceipt, delivery.send, bind].map((call) => call.mock.calls.length)).toEqual([0, 0, 0]);
     expect(texts.filter((text) => text.includes("pg_try_advisory_lock"))).toEqual([]);
   });

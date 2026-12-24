@@ -552,27 +552,39 @@ Order mail and tax posting do not wait for this setting. After you set it, the
 next start of the store charges due subscriptions without a further command.
 
 `./lifecycle up` refuses to add a second demo to a database. An older database can
-still have both. When it has active or
-paused subscriptions of another demo, no job starts and the result names
-`starter_other_store_active` and that configuration. Run the job with
-`--configuration` set to it, or give each demo its own directory, project name
-and port. If both demos have such subscriptions, no job runs for either. Then cancel
-the subscriptions of one demo, with the host started for it, or leave this database
-and start in a fresh directory. Keep the other configuration in `owned/store.config.ts`. Without it,
-its orders count as those of the running store. A finished history does not stop
-the jobs. Order mail and tax posting of the other demo wait for its own worker.
+still have both. Each job then works only for its own store and leaves the
+subscriptions, order mail and tax posting of the other demo to that demo's worker.
+A host works for one demo, so run the jobs of the other one with
+`--configuration <id>`, or start a host for it. Keep both
+configurations in `owned/store.config.ts`. Without one, its orders count as those
+of the running store.
+
 In such a database the mail claim needs a pool of at least two connections, and
 stops with `starter_mail_pool_too_small` otherwise. The starter's pools have more.
-A job asks once, when a pass starts. It sees a subscription that becomes active
-later in its next pass.
-Some limits stay when the other demo has no active or paused subscription. The
-checkout recovery, the host's timer or the panel of the running store can close
-its unpaid orders. The recovery plans their reminders with the running store's
-schedule and mail profile. A payment notice of a
-cancelled subscription can use up its attempts. A skipped notice counts against
-the size of a pass. The win-back plan is made by whichever store runs first, with
-the consent known then. Support cases and messages to your staff can come from
-the running store.
+
+Some work is still shared in such a database:
+
+- The checkout recovery, the host's timer or the panel of either store can close an
+  unpaid order. The recovery, and the reminders before a renewal and before the end of
+  a pause, are planned with the running store's schedule. Their own store sends them. Use the same
+  mail mode, sender and test recipient in both stores, or a checkout reminder that the other one planned is discarded.
+- Whichever store runs first makes the win-back plan, with the consent known then.
+- Support cases and messages to your staff can come from either store.
+- A job looks only at the first 500 rows that are due, its own included. When rows of
+  the other store fill them, its own can wait. An automatic resume can also resume a
+  subscription of the other store when a pause ends or changes, or its own one is locked by
+  another action, during the pass. Only the warning about a renewal at risk looks further.
+- The renewal job of either store releases expired stock reservations and closes stock
+  waits that no longer apply. The other store takes such a renewal up again by itself.
+
+A store that was restored from a backup can hold its jobs. Then `./lifecycle up`
+says since when, every job answers `starter_jobs_held`, and `./lifecycle jobs`
+shows what waits. Read “Release held recurring jobs” in
+`node_modules/@openlup/core/docs/guide/how-to/operate/background-jobs.md` before
+you release them. An authenticated `/api/cron/<instanceKey>` call answers `503`
+with the same code. A checkout recovery that
+the configuration switches off says that instead. The upkeep jobs `promotion-claim-sweep` and
+`platform-watchdog` go on.
 
 Each job repeats by itself, so a slow job delays no other job. The time counts
 from start to start. A job that takes longer than its interval starts again when
@@ -594,13 +606,14 @@ with the supplied settings, and longer with a larger `renewal.leaseSeconds`:
   the result at the provider. It finishes the renewal when the provider has a
   result, and asks again later when it has none.
 - If the reference was not saved, the worker cannot know whether the provider took
-  the payment. The renewal waits, and the store
-  does not charge it again. The worker's lines do not name such a renewal, so
-  a person must look for it and check it at the payment provider. A renewal pass by
-  hand lists it with the reason `prepared_attempt_ack_missing`, or as `lease_active`
-  while a run still holds it. For the supplied container, run
-  `docker compose --project-name "$(cat .context/compose-project)" exec -T application ./lifecycle renewal --configuration "$CONFIGURATION"`
-  from the application directory, with the ID of your configuration.
+  the payment. The renewal waits, and the store does not charge it again. The
+  provider's signed event normally finishes it if the payment succeeded. If no event
+  comes, `./lifecycle renewal-result` records the payment after it reads it at the
+  provider. After a refusal the case stays open, and nobody can close it from the
+  panel yet. An event that an earlier release accepted has no effect.
+
+Until the renewal has a final result, the operator panel shows it under Exceptions as
+**Renewal payment not confirmed**. The [exceptions guide](support-exceptions.md) gives the steps.
 
 To see that the worker runs, read the output of the host. For the supplied
 container, use `docker logs` with the container's name, or
@@ -610,17 +623,20 @@ message that a pass still runs:
 
 ```text
 background work: {"job":"renewal","state":"ended","code":"disabled"}
+background work: {"job":"renewal","state":"ended","unconfirmed":2}
 background work: {"job":"care","state":"ended"}
 background work: {"job":"checkout-recovery","state":"failed","code":"starter_worker_job_failed"}
 ```
 
 - `ended` says only that the pass ended. It does not mean that all mail was sent or
   every renewal was paid. The code is the command's own reason for doing less, for
-  example `disabled`, `busy`, `lease_active` or `inactive_driver`. With
-  `starter_other_store_active` the line also names the other demo and the way out.
+  example `disabled`, `busy`, `lease_active` or `inactive_driver`.
 - `failed` means that the pass stopped on an error or that the command reported a
   failure as a whole. The code is a diagnostic code of
   the starter, or `starter_worker_job_failed` for every other error.
+- `unconfirmed` is the number of renewal payments without a final result, counted after
+  the pass over the whole database. They are the cases under Exceptions. The line has no
+  such field when there is none, and `"unknown"` when the count failed.
 
 A worker that stands by prints no job line. A worker that cannot go on prints one
 line without a job, with a code, and starts again. Two messages are in plain words:
@@ -631,7 +647,8 @@ line without a job, with a code, and starts again. Two messages are in plain wor
   than two of its intervals if that is more. Nothing stops it. If it does not end,
   start the store again.
 
-`./lifecycle up` says after a start whether a worker runs for the configuration.
+`./lifecycle up` says after a start whether a worker runs for the configuration, and how
+many renewal payments have no final result if there are any.
 With `--json` it does not.
 
 None of these lines holds the text of an error, an order or a customer. Some
@@ -691,9 +708,15 @@ For partial refunds and documents, connect these server functions from
 no automatic producer for either source.
 
 - After recording a partial settlement, call `enqueuePartialRefund(db, returnRequestId)`.
-  The settled amount, currency and paid quantities must identify exactly one
-  approved partial return and settlement pair. The function queues
-  `commerce.order.refund_processed` for that return.
+  After the goods have arrived, the settled refund must be recorded for this
+  return and equal its approved amount. **Refund** on the return records it. For
+  any other refund, first
+  [match it to the return](customization.md#match-a-refund-to-the-return-that-it-paid).
+  Before the goods arrive nothing can be recorded. Then exactly one settled
+  refund must have the same units and amount, and no other partial approval may
+  match it. The return stays open. The function queues
+  `commerce.order.refund_processed` for that return. The worker checks the rule
+  again before it sends.
 - After confirming a captured document, call
   `enqueueAvailableDocument(db, config, orderId, documentRef)` with its document
   UUID. The account must have download access through the configured sandbox
@@ -710,9 +733,11 @@ and historical scans. The worker checks the source again before sending.
 The host reads the email mode at startup. The `renewal`, `care` and
 `checkout-recovery` commands read it on each invocation. Keep them aligned.
 Set `supportEmail` in the selected store profile to include a contact.
-The guest link uses the admitted checkout origin. Keep the private mailbox
-on a shared, persistent volume. In test mode it preserves the checkout
-address, locale, origin and payment channel without storing the link.
+The guest link uses the admitted checkout origin. Each order keeps its original
+contact in the database, under `starterContact` in the order's metadata: the
+language, the origin and a digest of the address. A new container therefore still
+sends reminders and offers a new price. The key holds no address, link or message.
+The `starter-checkout-contacts` contributor removes it when a customer is erased.
 A replacement uses the same customer's original checkout contact and language.
 The worker checks the live token and settlement channel against the order
 named in the link. Use the same public origin for the host and worker.
@@ -720,12 +745,25 @@ Each order message kind declares in `orderMailAccess` whether it carries a
 link or token. After a buyer corrects the address, a message without one goes
 to the new address in the original checkout language. These are the one-time
 receipt, cancellation, shipment, return, refund and document notices.
-Checkout recovery, checkout expiry, payment failure and the renewal receipt
-carry a link and stay held. Every kind stays held for an erased customer.
-If the origin, channel or address changes, inspect the held notice before
-retrying. Test delivery holds links for older contacts missing the original
-origin or channel. Restore the original binding from the private volume if
-available. Otherwise start a fresh checkout.
+Every kind stays held for an erased customer.
+Checkout recovery, checkout expiry and payment failure can carry a payment link.
+That link goes only to the address of the original checkout. If the address is a
+different one now, the message is not sent and its reason is
+`starter_checkout_mail_contact_changed`. If the original contact is unknown, the
+reason is `starter_checkout_mail_contact_missing`. The checkout worker does not
+try such a message again. A link that the buyer or an operator asks to have mailed
+is refused with the same code before it replaces the earlier links. While the order
+is unpaid and not expired, an operator can still copy a link and give it to a buyer
+whose identity is confirmed. An expired order gets no new price in both cases. The
+buyer sees `starter_recovery_order_changed`, a copied link is refused too, and the
+buyer places a new order. If the expired order already has an open replacement order,
+copy the link of the replacement.
+
+An order that was placed before this key existed uses its private checkout record,
+as long as that private folder still exists. Such an order's link stays held after a
+changed address. A changed origin in `test` mode or a changed channel holds the link
+of every order. Links in subscription notices follow the
+customer's present address, because that customer manages the subscription there.
 
 Only the paid event produces a receipt. The checkout worker handles
 `commerce.order.cancelled` from the installed order trigger. Unpaid

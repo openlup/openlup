@@ -259,7 +259,7 @@ test('resolveProp65Warning and paid-mail host render sales tax and Prop 65 notic
       if (sql.includes('COALESCE(o.tax_minor,0)')) {
         return {
           rows: [{
-            contact_id: orderUuid,
+            contact_id: orderUuid, erased: false,
             email: 'buyer@example.test',
             currency_code: 'USD',
             country: 'US',
@@ -291,7 +291,7 @@ test('resolveProp65Warning and paid-mail host render sales tax and Prop 65 notic
         return {
           rows: [{
             client_id: clientId,
-            contact_id: orderUuid,
+            contact_id: orderUuid, erased: false,
             currency_code: 'USD',
             shipping_minor: 0,
             metadata: { orderDraftSnapshot: { lines: [{ sku: firstProduct.sku, title: firstProduct.slug }] } },

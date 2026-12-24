@@ -1,6 +1,6 @@
 import type { UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { readBundlePackages, editBundle, sameBundleVersion } from './bundle-editor.ts';
-import { resolveBundleCards } from './bundle-cards.ts';
+import { databaseTime, resolveBundleCards } from './bundle-cards.ts';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { isDeepStrictEqual } from 'node:util';
@@ -37,11 +37,13 @@ export async function readEditorSubscriptions(db: SubscriptionQueryExecutor, act
   const [lines,blockers,methods,packages] = await Promise.all([sources.readSubscriptionLines(ids),
     sources.readSubscriptionBlockers(ids,cycles),sources.readPaymentEvidence(ids),selected?.packages ?? readBundlePackages(db,ids)]);
   // Only a buyer-facing read needs choices. Preview and apply resolve the selected basket again.
-  const offers = config && !selected && [...packages.values()].some(entry => entry.bundle)
-    ? await listCheckoutBundles(db, { mode: 'subscription', amountKind: config.purchase.taxBasis === 'tax_exclusive' ? 'net' : 'gross',
-      currency: config.market.currency, regionCode: config.market.country, atTime: new Date().toISOString() }).catch(() => [])
+  const atTime = config && !selected && [...packages.values()].some(entry => entry.bundle)
+    ? await databaseTime(db).catch(() => null) : undefined;
+  const offers = config && atTime !== undefined
+    ? atTime === null ? [] : await listCheckoutBundles(db, { mode: 'subscription', amountKind: config.purchase.taxBasis === 'tax_exclusive' ? 'net' : 'gross',
+      currency: config.market.currency, regionCode: config.market.country, atTime }).catch(() => [])
     : undefined;
-  const current = config && offers ? await resolveBundleCards(db, config, undefined, offers) : config;
+  const current = config && offers ? await resolveBundleCards(db, config, atTime ?? undefined, offers) : config;
   return rows.map(row => {
     const id = String(row.id), nextCycleAt = cycles.get(id) ?? null, cutoff = editCutoff(nextCycleAt,Number(row.edit_window_hours));
     if (row.configured_offer_version !== 'classic' && row.configured_offer_version !== 'sized.v1') throw new Error('subscription_edit_invalid_offer_binding');

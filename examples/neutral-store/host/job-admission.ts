@@ -1,14 +1,15 @@
 import type { OutboxDispatchRunResult, OutboxStore } from '@openlup/outbox';
 import type { Pool } from 'pg';
+import { z } from 'zod';
 import { configurations } from '../owned/store.config.ts';
 import type { StoreConfig } from '../shared/config.ts';
-import { otherStoreGuidance } from '../shared/refusals.ts';
+import { jobsHeldGuidance } from '../shared/refusals.ts';
 import { demonstrationMarker, storeMarker } from './demonstration-marker.ts';
 
 type Reader = { query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> };
 
-/** `operator_repair` is a repair that an operator starts for one order. Every other job is `recurring`. */
-export type StoreWork = 'recurring' | 'operator_repair';
+/** `upkeep` keeps the shop ready and reaches no buyer, so a hold leaves it out. */
+export type StoreWork = 'recurring' | 'upkeep';
 export type StoreJobAdmission = { admitted: true }
   | { admitted: false; code: string; observed: string; fix: string };
 
@@ -34,9 +35,14 @@ async function usedBy(db: Reader, others: readonly string[]): Promise<boolean> {
 /** Another demo that was installed in this database, when this one never was. */
 export async function otherInstalledStore(db: Reader, config: StoreConfig): Promise<string | undefined> {
   const others = otherStores(config);
-  if (!others.length || !(await db.query("SELECT to_regclass('public.fulfillment_stock_current') AS found")).rows[0]?.found) return;
-  const { rows } = await db.query('SELECT DISTINCT source_key FROM public.fulfillment_stock_current WHERE source_key=ANY($1::text[]) ORDER BY 1',
-    [[stockSource(config.id), ...others]]);
+  if (!others.length) return;
+  // Its stock can be gone while its sales stay. A table can be missing before the migrations.
+  const traces = Object.entries({ fulfillment_stock_current: 'source_key', subscription_renewal_terms: 'stock_source_key',
+    fulfillment_inventory_reservations: 'source_key', commerce_orders: admittedBy('commerce_orders') });
+  const present = (await db.query('SELECT name FROM unnest($1::text[]) name WHERE to_regclass(\'public.\'||name) IS NOT NULL', [traces.map(([name]) => name)])).rows.map(row => row.name);
+  const read = traces.filter(([name]) => present.includes(name)).map(([name, source]) => `SELECT ${source} AS source_key FROM public.${name} WHERE ${source}=ANY($1::text[])`);
+  if (!read.length) return;
+  const { rows } = await db.query(`${read.join(' UNION ')} ORDER BY 1`, [[stockSource(config.id), ...others]]);
   const found = rows.map(row => String(row.source_key));
   return found.length && !found.includes(stockSource(config.id)) ? found[0]!.slice(stockSource('').length) : undefined;
 }
@@ -54,20 +60,27 @@ export const orderOwner = (order: string) => `coalesce(
   (SELECT ${subscriptionOwner('op.subscription_id')} FROM public.subscription_renewal_operations op WHERE op.id=${order}.renewal_operation_id),
   ${purchaseOwner(order)})`;
 
-/**
- * Ask before a job acts on the store. Both demos can be in one database, and a job selects by its due time, not by its
- * store. Pass a refusal on as it is, and never decide by its code.
- */
-export async function admitStoreJobs(db: Reader, config: StoreConfig, _work: StoreWork): Promise<StoreJobAdmission> {
-  const others = otherStores(config);
-  if (!await usedBy(db, others)) return { admitted: true };
-  const { rows } = await db.query(`SELECT owner, count(*)::int AS open FROM (SELECT ${subscriptionOwner('s.id')} AS owner
-      FROM public.subscriptions s WHERE s.status IN ('active','paused')) sold GROUP BY owner ORDER BY owner`);
-  const found = rows.filter(row => others.includes(String(row.owner)))
-    .map(row => ({ id: String(row.owner).slice(stockSource('').length), open: Number(row.open) }));
-  if (!found.length) return { admitted: true };
-  // Every other owner, also an unknown one, counts as this store. Only its own ones stop the other store too.
-  return { admitted: false, ...otherStoreGuidance(config.id, found, rows.some(row => row.owner === stockSource(config.id))) };
+/** What the restore writes. `paused` holds the time until which each job was paused before. */
+export interface JobsHold { backupAt: string; heldAt: string; reason: 'restored' | 'replaced'; paused: Record<string, string | null> }
+export const jobsHoldKey = 'starter_jobs_hold';
+/** They act on no buyer, so a hold leaves them out. */
+export const upkeepJobs = ['promotion-claim-sweep', 'platform-watchdog'];
+const holdRecord: z.ZodType<JobsHold> = z.object({ backupAt: z.iso.datetime(), heldAt: z.iso.datetime(), reason: z.enum(['restored', 'replaced']),
+  paused: z.record(z.string(), z.string().nullable()) });
+
+export async function readJobsHold(db: Reader): Promise<JobsHold | 'unreadable' | undefined> {
+  const { rows: [row] } = await db.query('SELECT value_text FROM public.commerce_settings WHERE key=$1', [jobsHoldKey]);
+  if (!row) return undefined;
+  try { return holdRecord.parse(JSON.parse(String(row.value_text))); } catch { return 'unreadable'; }
+}
+
+/** Every recurring job asks this before it acts. After a restore none runs until the operator has released them. Pass a
+ * refusal on as it is, and never decide by its code. A repair that an operator starts does not ask. */
+export async function admitStoreJobs(db: Reader, work: StoreWork): Promise<StoreJobAdmission> {
+  if (work === 'upkeep') return { admitted: true };
+  // An answer that does not come is no permission.
+  const hold = await readJobsHold(db).catch(() => 'unreadable' as const);
+  return hold ? { admitted: false, ...jobsHeldGuidance(hold) } : { admitted: true };
 }
 
 /** The result of a job that did not start. */
@@ -115,22 +128,21 @@ export function ownOrderMail(pool: Pool, store: OutboxStore, config: StoreConfig
       await db.query(`SELECT e.id ${foreignMail} AND e.event_type=ANY($1::text[]) AND e.status IN ('pending','failed','processing')
         ORDER BY e.id FOR UPDATE OF e`, [input.eventTypes, others]);
       rows = await store.claimBatch(input);
+      if (!rows.length) return rows;
+      // One can be written between the lock and the claim. Give it back unsent, with its attempt, before the next such claim.
+      const giveBack = (back: typeof rows) => store.releaseUnprocessed(back.map(row => ({ eventId: row.id, claimToken: String(row.metadata.claimToken) })), 0);
+      let late: Set<string>;
+      try {
+        late = new Set((await db.query(`SELECT e.id ${foreignMail} AND e.id=ANY($1::uuid[])`, [rows.map(row => row.id), others])).rows.map(row => String(row.id)));
+      } catch (error) {
+        await giveBack(rows);
+        throw error;
+      }
+      if (late.size) await giveBack(rows.filter(row => late.has(row.id)));
+      return rows.filter(row => !late.has(row.id));
     } finally {
       await db.query('ROLLBACK').catch((error: Error) => { broken = error; });
       db.release(broken);
     }
-    if (!rows.length) return rows;
-    // Give rows back unsent, with their attempt.
-    const giveBack = (back: typeof rows) => store.releaseUnprocessed(back.map(row => ({ eventId: row.id, claimToken: String(row.metadata.claimToken) })), 0);
-    // One can be written between the lock and the claim.
-    let late: Set<string>;
-    try {
-      late = new Set((await pool.query(`SELECT e.id ${foreignMail} AND e.id=ANY($1::uuid[])`, [rows.map(row => row.id), others])).rows.map(row => String(row.id)));
-    } catch (error) {
-      await giveBack(rows);
-      throw error;
-    }
-    if (late.size) await giveBack(rows.filter(row => late.has(row.id)));
-    return rows.filter(row => !late.has(row.id));
   } };
 }

@@ -168,7 +168,10 @@ export type PaymentRefundCreateResult = {
 } | {
     kind: "unsupported";
 };
-/** What the provider holds for one earlier `createRefund` call. `absent` only when it lists every refund of the payment. */
+/**
+ * What the provider holds for one earlier `createRefund` call. `absent` only when it lists every refund of the payment.
+ * `failed` is final: the provider sent no money, or took it back, and will not try this refund again.
+ */
 export type PaymentRefundLookupResult = {
     kind: "found";
     providerRefundRef: string;
@@ -532,6 +535,11 @@ export type PaymentReadbackEnvelope = {
     providerOccurredAt: string | null;
     capturedAmountBasis?: VerifiedPaymentEvidence["capturedAmountBasis"];
     providerAccountRef?: string;
+    /** The local payment intent that the provider's own record names. Never copy it from the request: without it, a payment
+     * that a person looked up is not proved to belong to this order. */
+    intentRef?: string;
+    /** The provider did not end this payment. It can still succeed, also when `kind` is `failed`. */
+    unfinished?: true;
     refusal?: PaymentRefusalEnvelope;
     handoff?: PaymentMethodHandoff;
 } | {

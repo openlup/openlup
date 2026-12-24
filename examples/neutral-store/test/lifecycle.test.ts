@@ -79,8 +79,9 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
         process.exit(0);
       }
       appendFileSync('calls', JSON.stringify(args) + '\\n');
-      const call = args[1] === '--project-name' ? args[3] : args[1];
+      const call = args.includes('config') ? 'config' : args[1] === '--project-name' ? args[3] : args[1];
       if (call === 'config') process.stdout.write(${JSON.stringify(JSON.stringify({ name: project }))});
+      else if (args[0] === 'ps') process.exit(0);
       else if (call !== 'run') {
         process.stdout.write('compose progress\\n');
         if (mode === 'missing-installer' && args.at(-1) === 'database') unlinkSync(process.argv[1]);
@@ -131,7 +132,7 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
       rmSync(join(app, '.context/compose-project'), { force: true });
     }
     const refusal = up('refusal');
-    assert.deepEqual(refusal.calls[3], ['compose', '--project-name', project, 'run', '--rm', '--no-deps', '-T', '--env', 'OPENLUP_STARTER_MARKED_REPORT=1', 'installation',
+    assert.deepEqual(refusal.calls[5], ['compose', '--project-name', project, 'run', '--rm', '--no-deps', '-T', '--env', 'OPENLUP_STARTER_MARKED_REPORT=1', 'installation',
       'node', 'lifecycle.mjs', 'install', '--configuration', 'coffee', '--json']);
     assert.match(refusal.run.stderr, /compose progress/u);
     assert.doesNotMatch(refusal.run.stderr, /installer progress/u);
@@ -139,7 +140,7 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
     assert.deepEqual(refusal.report.packs, []);
     assert.equal(refusal.report.findings[0].observed, observed);
     assert.equal(refusal.report.findings[0].code, 'starter_catalogue_rules_required');
-    assert.equal(refusal.calls.length, 4);
+    assert.equal(refusal.calls.length, 6);
     const { command: _up, ...refusalEnvelope } = refusal.report;
     assert.equal(up('fake', undefined, marked(refusalEnvelope), 2).report.findings[0].observed, observed);
     for (const [code, path, fix] of [
@@ -149,12 +150,12 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
       const finding = { ...refusalEnvelope.findings[0], code, path, fix };
       const result = up('fake', undefined, marked({ ...refusalEnvelope, findings: [finding] }), 2);
       assert.deepEqual(result.report.findings, [finding]);
-      assert.equal(result.calls.length, 4);
+      assert.equal(result.calls.length, 6);
     }
     const text = up('refusal', ['--configuration', 'coffee']);
     assert.equal(text.run.status, 2);
     assert.match(text.run.stderr, /starter_catalogue_rules_required\nObserved: .*é\\n\\r\\t[^\n]+\nCause: /u);
-    assert.equal(text.calls.length, 4);
+    assert.equal(text.calls.length, 6);
     const successful = up('success', ['--configuration', 'coffee', '--json']);
     assert.deepEqual(successful.report.packs, [summary]);
     assert.match(successful.run.stderr, /preflight[\s\S]*build[\s\S]*database[\s\S]*install[\s\S]*application[\s\S]*runtime probe[\s\S]*ready/u);
@@ -168,7 +169,7 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
       assert.equal(report.findings[0].code, code);
       assert.match(report.findings[0].fix, fix);
       assert.deepEqual(report.packs, []);
-      assert.equal(calls.length, 4);
+      assert.equal(calls.length, 6);
       const privateText = spawnSync(process.execPath, ['lifecycle.mjs', 'install', '--configuration', 'coffee'],
         { cwd: app, encoding: 'utf8', env: { ...env, ST1_CARRIER_CASE: mode } });
       assert.equal(privateText.status, 2);
@@ -233,7 +234,7 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
     }
     const noInstaller = up('missing-installer');
     assert.equal(noInstaller.report.findings[0].code, 'starter_installation_failed');
-    assert.equal(noInstaller.calls.length, 3);
+    assert.equal(noInstaller.calls.length, 5);
     const missing = spawnSync(process.execPath, ['lifecycle.mjs', 'up', '--json'], { cwd: app, encoding: 'utf8', env: { PATH: app } });
     assert.equal(missing.status, 2);
     assert.equal(oneLine(missing.stdout).findings[0].code, 'starter_installation_failed');
@@ -251,7 +252,8 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
     }
     const presentation = 'renewal.subscriptionCare.retention.offerPresentation';
     for (const [overrides, expectedId, code, path, fix] of [
-      ['legal: { ...config.legal, demoOnly: false }', defaultConfigurationId, 'starter_configuration_invalid', 'owned/store.config.ts: mode, legal.demoOnly',
+      // An older owned configuration has no `mode`, so this case sets both fields.
+      ["mode: 'demo', legal: { ...config.legal, demoOnly: false }", defaultConfigurationId, 'starter_configuration_invalid', 'owned/store.config.ts: mode, legal.demoOnly',
         'Remove `legal.demoOnly` and keep `mode`.'],
       ["market: { ...config.market, currency: 'usd' }", defaultConfigurationId, 'starter_market_invalid', 'market.currency',
         'market.currency must be a currency code of three letters A-Z, such as USD.'],
@@ -454,6 +456,26 @@ test('repair-activation requires one order UUID and its configuration before ope
     [[order, randomUUID(), '--configuration', 'supplements'], 'starter_argument_unknown'],
   ] as const) {
     const run = spawnSync(process.execPath, ['lifecycle.mjs', 'repair-activation', ...args], { cwd: root, encoding: 'utf8', env: {} });
+    assert.equal(run.status, 2, run.stderr);
+    assert.equal(run.stdout, '');
+    assert.equal(run.stderr.split('\n')[0], code);
+    assert.match(run.stderr, /\nFix: .+\nRecheck: .+/u);
+  }
+});
+
+test('renewal-result requires a renewal, a payment, an operator, a reason and a configuration before opening the runtime', () => {
+  const full = ['--configuration', 'supplements', '--operation', randomUUID(), '--reference', 'pi_1', '--operator', 'Example', '--reason', 'Case 42'];
+  const without = (name: string) => full.filter((_, index) => index !== full.indexOf(name) && index !== full.indexOf(name) + 1);
+  const invalid = 'starter_renewal_result_arguments_invalid';
+  for (const [args, code] of [
+    ...['--configuration', '--operation', '--reference', '--operator', '--reason'].map(name => [without(name), invalid] as const),
+    [[...without('--operation'), '--operation', 'not-a-renewal'], invalid],
+    [[...without('--reason'), '--reason', ' '], invalid],
+    [[...full, '--reference', 'pi_2'], invalid],
+    [[...full, '--charge'], 'starter_argument_unknown'],
+    [full, 'starter_renewal_result_failed'],
+  ] as const) {
+    const run = spawnSync(process.execPath, ['lifecycle.mjs', 'renewal-result', ...args], { cwd: root, encoding: 'utf8', env: {} });
     assert.equal(run.status, 2, run.stderr);
     assert.equal(run.stdout, '');
     assert.equal(run.stderr.split('\n')[0], code);
@@ -1385,6 +1407,7 @@ async function witnessFreshDatabase(app: string, scratch: string, env: NodeJS.Pr
     assert.deepEqual(rules.split('\n'), [
       'local|{postgres}|{postgres}|||trust||',
       'local|{neutral_store}|{starter_install}|||trust||',
+      'local|{"/^neutral_store_before_[0-9]{8}_[0-9]{6}$"}|{starter_install}|||trust||',
       'local|{all}|{all}|||reject||',
       'host|{neutral_store}|{openlup_catalog_publication}|all||scram-sha-256||',
       'host|{neutral_store}|{starter_runtime}|all||scram-sha-256||',
@@ -1550,6 +1573,7 @@ test('operator and sign-in-code check the address first and add rosters only for
       import { env } from 'node:process';
       const line = process.argv.slice(2).join(' '), mode = env.OPERATOR_CASE;
       appendFileSync('io', line + '\\n');
+      if (line.includes(' config ')) { process.stdout.write(JSON.stringify({ name: env.COMPOSE_PROJECT_NAME })); process.exit(0); }
       if (line.includes(' exec ') && mode === 'stopped') { process.stderr.write('service "application" is not running\\n'); process.exit(1); }
       if (line.includes('psql')) { appendFileSync('sql', readFileSync(0)); process.stdout.write(mode === 'other' ? '0\\n' : '1\\n'); }
       else if (line.includes(' ps ')) process.stdout.write(JSON.stringify({ Publishers: [{ PublishedPort: 0 }, { PublishedPort: 4987 }] }) + '\\n');
@@ -1582,6 +1606,138 @@ test('operator and sign-in-code check the address first and add rosters only for
     refused('starter_sign_in_code_missing', '', 'sign-in-code', 'late@example.test');
     refused('starter_sign_in_code_missing', '', 'sign-in-code', 'nobody@example.test');
   } finally { rmSync(app, { recursive: true, force: true }); }
+});
+
+test('jobs reads and releases in the installation container and passes its exit code on', () => {
+  const { app, io } = proofApplication('jobs-command-'), home = realpathSync(mkdtempSync(join(tmpdir(), 'jobs-home-')));
+  try {
+    writeFileSync(join(app, 'docker'), '#!/bin/sh\nprintf "%s\\n" "$*" >> io\ncase "$*" in *" run "*) echo answer; exit 1;; esac\n', { mode: 0o755 });
+    const run = (...args: string[]) => spawnSync(process.execPath, ['lifecycle.mjs', 'jobs', ...args], { cwd: app, encoding: 'utf8',
+      env: { PATH: [app, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter), HOME: home } });
+    for (const [code, ...args] of [['starter_argument_value_required', 'release'], ['starter_argument_value_required', 'release', '--accept-differences'],
+      ['starter_argument_unknown', '--accept-differences'], ['starter_argument_unknown', 'release', 'time', '--accept-differences']] as [string, ...string[]][]) {
+      const refused = run(...args);
+      assert.equal(refused.status, 2); assert.equal(refused.stderr.split('\n')[0], code); assert.match(refused.stderr, /Fix: Use `\.\/lifecycle jobs` to read/u);
+    }
+    assert.equal(io(), '');
+    assert.equal(run().stderr.split('\n')[0], 'starter_store_not_running');
+    assert.doesNotMatch(io(), / run /u);
+    mkdirSync(join(app, '.context'), { recursive: true });
+    writeFileSync(join(app, '.context/compose-project'), 'jobs-command\n');
+    for (const args of [[], ['release', '2026-01-02T03:04:05.000Z']]) {
+      const passed = run(...args);
+      assert.deepEqual([passed.status, passed.stdout], [1, 'answer\n'], passed.stderr);
+      assert.ok(io().endsWith(['compose --project-name jobs-command run --rm --no-deps -T installation node lifecycle.mjs jobs', ...args].join(' ') + '\n'));
+    }
+  } finally { for (const path of [app, home]) rmSync(path, { recursive: true, force: true }); }
+});
+
+test('up, down, operator and sign-in-code refuse a Compose project that another store directory runs', () => {
+  const { app } = proofApplication('project-owner-'), other = join(app, 'other'), home = mkdtempSync(join(realpathSync(tmpdir()), 'project-owner-home-'));
+  try {
+    // The stub answers for a project whose newest container carries the directory in `owner`.
+    writeFileSync(join(app, 'docker'), `#!${process.execPath}
+      import { appendFileSync, readFileSync } from 'node:fs';
+      import { env } from 'node:process';
+      const args = process.argv.slice(2), line = args.join(' ');
+      if (args[0] === 'version' || args[1] === 'version') process.exit(0);
+      appendFileSync('io', line + '\\n');
+      const selected = env.COMPOSE_PROJECT_NAME ?? 'store-a';
+      if (line.includes('config')) {
+        // Compose refuses such a name here, but \`down --project-name\` would change it to lowercase.
+        if (selected !== selected.toLowerCase()) { process.stderr.write('invalid project name'); process.exit(1); }
+        process.stdout.write(JSON.stringify({ name: selected }));
+      } else if (args[0] === 'ps') {
+        // A container that \`docker compose run\` left behind is the newest one, unless the command leaves such containers out.
+        if (!args.includes('label=com.docker.compose.oneoff=False')) process.stdout.write(readFileSync('one-off', 'utf8'));
+        process.stdout.write(readFileSync('owner', 'utf8'));
+      }
+      else process.exit(70);
+    `, { mode: 0o755 });
+    const run = (args: string[], selected?: string) => {
+      writeFileSync(join(app, 'io'), '');
+      const result = spawnSync(process.execPath, ['lifecycle.mjs', ...args], { cwd: app, encoding: 'utf8',
+        env: { HOME: home, PATH: [app, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter), ...(selected ? { COMPOSE_PROJECT_NAME: selected } : {}) } });
+      const acted = readFileSync(join(app, 'io'), 'utf8').split('\n').filter(line => line && !/^ps |config/u.test(line));
+      return { result, acted, refused: (result.stderr + result.stdout).includes('starter_runtime_project_other_store') };
+    };
+    const commands = [['up'], ['up', '--json'], ['down'], ['operator', 'owner@example.test'], ['sign-in-code', 'owner@example.test']];
+    const record = join(app, '.context/compose-project');
+    mkdirSync(other, { recursive: true }); writeFileSync(join(other, 'compose.yaml'), ''); writeFileSync(join(app, 'one-off'), other + '\n');
+    // An exported name, the default name, and a copied directory that carries the record of the original.
+    for (const [selected, recorded] of [['store-a', false], [undefined, false], ['store-a', true]] as const) for (const command of commands) {
+      writeFileSync(join(app, 'owner'), other + '\n' + app + '\n');
+      rmSync(record, { force: true });
+      if (recorded) { mkdirSync(dirname(record), { recursive: true, mode: 0o700 }); writeFileSync(record, 'store-a\n', { mode: 0o600 }); }
+      const { result, acted, refused } = run(command, selected);
+      assert.equal(refused, true, `${command.join(' ')}: ${result.stderr}`);
+      assert.equal(result.status, 2);
+      assert.deepEqual(acted, []);
+      const answer = result.stderr + result.stdout;
+      assert.ok(answer.includes(other) && answer.includes('COMPOSE_PROJECT_NAME') && answer.includes('store-a'), answer);
+      assert.ok(answer.includes('docker compose --project-name store-a down'), answer);
+      assert.ok(answer.includes('a new name in `.env`'), answer);
+      assert.equal(answer.includes('.context/compose-project'), recorded);
+      assert.equal(existsSync(record), recorded);
+    }
+    // `jobs` works only with that record.
+    writeFileSync(join(app, 'owner'), other + '\n'); writeFileSync(record, 'store-a\n', { mode: 0o600 });
+    for (const command of [['jobs'], ['jobs', 'release', '2026-01-02T03:04:05.000Z']]) {
+      const { result, acted, refused } = run(command);
+      assert.deepEqual([refused, result.status, acted], [true, 2, []], result.stderr);
+    }
+    // The same directory, a project without containers, and a directory that was moved or deleted stay possible.
+    for (const owner of [app + '\n' + other + '\n', join(app, '.') + '\n', '', '\n', join(app, 'gone') + '\n', '/\n']) for (const command of commands) {
+      rmSync(record, { force: true });
+      writeFileSync(join(app, 'owner'), owner);
+      const { result, acted, refused } = run(command, 'store-a');
+      assert.equal(refused, false, `${JSON.stringify(owner)} ${command.join(' ')}: ${result.stderr}`);
+      assert.notDeepEqual(acted, []);
+    }
+    // A directory that this user cannot read is not a deleted one. The superuser can read every directory.
+    rmSync(record, { force: true });
+    if (process.getuid!() !== 0) {
+      const closed = join(app, 'closed');
+      mkdirSync(join(closed, 'store'), { recursive: true }); writeFileSync(join(closed, 'store/compose.yaml'), '');
+      writeFileSync(join(app, 'owner'), join(closed, 'store') + '\n');
+      chmodSync(closed, 0o000);
+      try { for (const command of commands) assert.deepEqual([run(command, 'store-a').refused, run(command, 'store-a').acted], [true, []]); }
+      finally { chmodSync(closed, 0o700); }
+    }
+    writeFileSync(join(app, 'owner'), '');
+    for (const command of commands) assert.deepEqual([run(command, 'Store-A').result.status, run(command, 'Store-A').acted], [2, []]);
+  } finally { rmSync(app, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('up refuses a Compose override that gives the database another data volume, before any change', () => {
+  const { app } = proofApplication('compose-storage-'), home = mkdtempSync(join(realpathSync(tmpdir()), 'compose-storage-home-'));
+  try {
+    writeFileSync(join(app, 'docker'), `#!${process.execPath}
+      import { appendFileSync, readFileSync } from 'node:fs';
+      const args = process.argv.slice(2);
+      if (args[0] === 'version' || args[1] === 'version') process.exit(0);
+      if (args.includes('config')) process.stdout.write(readFileSync(args.includes('-f') ? 'own.json' : 'effective.json'));
+      else if (args[0] !== 'ps') { appendFileSync('io', args.join(' ') + '\\n'); process.exit(70); }
+    `, { mode: 0o755 });
+    const configuration = (type: string, source: string, name = 'store-a_database') => JSON.stringify({ name: 'store-a',
+      services: { database: { volumes: [{ type, source, target: '/var/lib/postgresql/data' }] } }, volumes: { database: { name }, extra: { name: 'extra' } } });
+    writeFileSync(join(app, 'own.json'), configuration('volume', 'database'));
+    for (const [effective, observed] of [[configuration('volume', 'database', 'other-store_database'), 'other-store_database'],
+      [configuration('volume', 'extra'), 'extra'], [configuration('bind', '/srv/data'), '/srv/data'], [configuration('volume', 'database'), undefined]] as const) {
+      writeFileSync(join(app, 'effective.json'), effective); writeFileSync(join(app, 'io'), '');
+      const result = spawnSync(process.execPath, ['lifecycle.mjs', 'up', '--json'], { cwd: app, encoding: 'utf8',
+        env: { HOME: home, PATH: [app, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) } });
+      const [finding] = JSON.parse(result.stdout).findings;
+      assert.equal(finding.code === 'starter_compose_storage_unsupported', observed !== undefined, result.stderr);
+      assert.equal(readFileSync(join(app, 'io'), 'utf8') === '', observed !== undefined);
+      if (observed) {
+        assert.ok(finding.observed.includes(observed) && finding.observed.includes('store-a_database'));
+        assert.match(finding.fix, /Delete neither/u);
+        assert.ok(finding.fix.includes(`in ${observed}, name it in compose.yaml`) && finding.fix.includes('in store-a_database, remove'), finding.fix);
+        assert.equal(existsSync(join(app, '.context/compose-project')), false);
+      }
+    }
+  } finally { rmSync(app, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
 });
 
 test('fixture proof reports unsupported platforms before running the build', () => {

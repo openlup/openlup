@@ -1,12 +1,20 @@
 import { singleActivationPending } from './acquisition-predecessors.ts';
-import { receivedReturns } from './return-inspection.ts';
+import { openReturns } from './return-inspection.ts';
 import { renewalReview } from './renewal-review.ts';
-import type { Pool } from 'pg';
+import type { ClientBase, Pool } from 'pg';
 import type { OperationInput, OperationValue } from '../shared/api.ts';
 import { exceptionsResult } from '../shared/operator-operation-schemas.ts';
 
 type Page = OperationValue<'operator.exceptionsList'>;
 type Item = Page['items'][number];
+
+// The five minutes of the run that asked for this payment ended, and the renewal has no final result. A saved reference
+// is no result. A later run takes a new lease, so the time of the attempt decides and not that lease alone.
+const unconfirmedRenewal = "op.state='attempt_prepared' AND (op.lease_expires_at<=now() OR op.attempt_prepared_at<op.claimed_at)";
+
+/** How many cases of the kind `renewal_unconfirmed` this database has. */
+export const countUnconfirmedRenewals = async (db: Pick<ClientBase, 'query'>): Promise<number> =>
+  (await db.query(`SELECT count(*)::int AS n FROM public.subscription_renewal_operations op WHERE ${unconfirmedRenewal}`)).rows[0].n;
 
 // One snapshot, including the owner's refund reconciliation and grouped activation
 // decisions. Never read private provider or purchase-group tables directly.
@@ -21,6 +29,11 @@ ${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id
   SELECT DISTINCT 'net_review', r.id, r.updated_at, NULL::uuid, r.client_id, r.subscription_id,
     jsonb_build_array(r.cycle_id,r.obligation_id,r.attempt_sequence,r.state)::text
   FROM cases r WHERE r.net_fixed
+  UNION ALL
+  SELECT 'renewal_unconfirmed', op.id, op.attempt_prepared_at, i.order_id, s.client_id, op.subscription_id, op.id::text
+  FROM public.subscription_renewal_operations op JOIN public.subscriptions s ON s.id=op.subscription_id
+  LEFT JOIN public.commerce_settlement_intents i ON i.renewal_operation_id=op.id
+  WHERE ${unconfirmedRenewal}
   UNION ALL
   SELECT 'activation', o.id, coalesce(o.paid_at,o.created_at), o.id, NULL, NULL, o.id::text
   FROM public.commerce_orders o
@@ -46,7 +59,7 @@ ${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id
   FROM public.payment_order_refund_review_orders() r JOIN public.commerce_orders o ON o.id=r.order_id
   UNION ALL
   SELECT 'refund', r.id, r.received, r.order_id, NULL, NULL, r.id::text
-  FROM (${receivedReturns()}) r WHERE NOT r.settled
+  FROM (${openReturns}) r
   UNION ALL
   SELECT 'document', d.id, min(failure.opened), d.order_id, NULL, NULL, d.id::text
   FROM public.accounting_documents d JOIN (
@@ -62,14 +75,14 @@ ${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id
   SELECT f.kind, f.witness, date_trunc('milliseconds',f.opened) AS evidence, f.kind||':'||f.source AS reference, f.order_id AS "orderId",
     coalesce(f.client_id,o.client_id) AS "customerId", coalesce(f.subscription_id,c.subscription_id,a.subscription_id) AS "subscriptionId",
     CASE WHEN f.order_id IS NULL THEN 'inspect_customer' ELSE 'inspect_order' END AS action,
-    CASE WHEN f.kind IN ('payment','net_review','refund') THEN 'payments' WHEN f.kind='activation' THEN 'subscriptions'
+    CASE WHEN f.kind IN ('payment','net_review','renewal_unconfirmed','refund') THEN 'payments' WHEN f.kind='activation' THEN 'subscriptions'
          WHEN f.kind='document' THEN 'accounting' ELSE 'fulfillment' END AS team,
     CASE WHEN urgent THEN 'P1' ELSE 'P2' END AS priority,
     date_trunc('milliseconds',opened) + CASE WHEN urgent THEN interval '1 hour' ELSE interval '4 hours' END AS due
   FROM faults f LEFT JOIN public.commerce_orders o ON o.id=f.order_id
   LEFT JOIN public.subscription_cycles c ON c.id=o.subscription_cycle_id
   LEFT JOIN public.subscription_activations a ON a.order_id=o.id
-  CROSS JOIN LATERAL (SELECT f.kind IN ('payment','net_review','refund','activation') AS urgent) policy
+  CROSS JOIN LATERAL (SELECT f.kind IN ('payment','net_review','renewal_unconfirmed','refund','activation') AS urgent) policy
 )`;
 
 // Rank by the live occurrence, before pagination. Fetch history only for the visible page.

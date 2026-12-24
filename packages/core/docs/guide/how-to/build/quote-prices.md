@@ -75,7 +75,11 @@ For each request, pass the executor to the PostgreSQL factory, then pass the
 returned `CommercePriceAuthorityReadPort` to the concurrent authority factory.
 Call the resulting port's `resolvePrice` with the variant, region, currency,
 channel, purchase mode and optional `atTime`. Without `atTime`, resolution uses
-the current time.
+the application clock. PostgreSQL judges the purchase by its own clock. For a
+quote that a buyer can accept, read `clock_timestamp()` once and pass that value
+as `atTime`, as an ISO 8601 text in UTC with microseconds. A JavaScript `Date`
+keeps only milliseconds. The `now` option of `createDbBackedCommerceQuotePort` is
+a function, for example `now: () => value`.
 
 The read scope shares raw histories and batches entry reads. Allocate it once
 per request and discard it afterwards: it retains successful and failed reads,
@@ -426,6 +430,12 @@ before serialization, drive browser review through `createQuoteSession`, and
 render every monetary field with `formatAmount` so minor-unit conversion stays
 out of browser components.
 
+- The buyer's device clock can be wrong. When the quote has `observedAt`, the time
+  left is `validUntil - observedAt`. Count it from the moment the request was sent,
+  then pass that end to `createQuoteSession`. Do this once per answer, and never on a
+  cached one. The transport of the starter does this and removes `observedAt` from
+  the answer. If your client uses that transport, `validUntil` is already in device
+  time. Do not convert it again.
 - Keep `notAcceptableReason`, `validUntil`, and recurring `disclosures` on
   `QuoteView`; `createQuoteSession` withdraws totals when stale, superseded, or
   refused, and clears consent whenever quote terms change.

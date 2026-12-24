@@ -2406,6 +2406,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/requester.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/return-inspection.ts",
       "class": "public-output"
     },
@@ -2487,6 +2491,10 @@
     },
     {
       "path": "examples/neutral-store/installation/brief.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/installation/held-jobs.ts",
       "class": "public-output"
     },
     {
@@ -3523,6 +3531,10 @@
     },
     {
       "path": "examples/neutral-store/test/renewal.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/requester.test.ts",
       "class": "public-output"
     },
     {
@@ -11002,6 +11014,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/subscriptions/postgresProviderRenewalPayment.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/subscriptions/postgresRenewalSettlement.ts",
       "class": "public-output"
     },
@@ -11043,6 +11059,10 @@
     },
     {
       "path": "packages/platform/src/subscriptions/renewalIdentity.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/subscriptions/renewalPaymentReference.ts",
       "class": "public-output"
     },
     {
@@ -11103,6 +11123,10 @@
     },
     {
       "path": "packages/platform/src/subscriptions/sizedParcelProjection.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/subscriptions/skippedSubscriptions.ts",
       "class": "public-output"
     },
     {
@@ -14214,6 +14238,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/subscriptions/renewalPaymentReference.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/subscriptions/rescheduleTimeZonePolicy.test.ts",
       "class": "public-output"
     },
@@ -14243,6 +14271,10 @@
     },
     {
       "path": "packages/platform/test/subscriptions/sizedParcelProjection.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/subscriptions/skippedSubscriptions.test.ts",
       "class": "public-output"
     },
     {
@@ -33671,6 +33703,10 @@
     },
     {
       "path": "tests/postgres/neutralStoreCutoverAccount.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreJobsHold.test.ts",
       "class": "public-output"
     },
     {
