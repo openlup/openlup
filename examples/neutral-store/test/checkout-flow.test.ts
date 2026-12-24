@@ -486,6 +486,31 @@ for (const taxIncluded of [true, false]) for (const minutes of [-60, -2, 0, 2, 6
   });
 }
 
+for (const mode of ['one_time', 'subscription'] as const) test(`${mode}: no order is placed at a total that was shown for another address`, async t => {
+  const terms = { taxIncluded: false, ...(mode === 'subscription' && { ...subscriptionQuote, validUntil: new Date(now + 120_000).toISOString() }) };
+  const total = (taxMinor: number) => ({ ...quote, ...terms, taxMinor, totalMinor: quote.totalMinor + taxMinor,
+    expectedTotal: { ...quote.expectedTotal, amountMinor: quote.totalMinor + taxMinor } });
+  const { flow, calls } = harness(t, { entry: { kind: 'checkout', mode }, replies: {
+    'offer.validate': [input => ({ ok: true, value: total(input.postalCode === buyer.postalCode ? 8 : 7) })],
+    'checkout.create': [{ ok: true, value: pending('order-1') }] } });
+  const selected = mode === 'subscription' ? subscriptionCart : cart;
+  flow.begin();
+  await reviewed(flow, { cart: selected, buyer });
+  // The form records the other address without a new price, as a client does while its form is incomplete.
+  await flow.updateReview({ cart: selected, buyer: { ...buyer, postalCode: '00-002' } }, { refresh: false });
+  assert.equal(flow.getSnapshot().review.quote?.taxMinor, 8, 'the earlier tax is still shown');
+  await flow.placeOrder();
+  await settle();
+  assert.equal(creates(calls).length, 0);
+  const { review } = flow.getSnapshot();
+  assert.deepEqual([review.quote?.taxMinor, review.consent], [7, false], 'the new total needs new assent');
+  flow.markReviewPresented(review.revision);
+  flow.setConsent(review.revision, true);
+  await flow.placeOrder();
+  await settle();
+  assert.deepEqual(creates(calls).map(call => JSON.parse(call.body).expectedTotal), [total(7).expectedTotal]);
+});
+
 test('a stale subscription review lets Place order read a fresh review, which needs fresh assent before a create', async t => {
   const scheduled = { ...subscriptionQuote, renewalSchedule: { version: 1 as const, revision: 'a'.repeat(64),
     changesAfterSecond: true, nextTotalMinor: 95, nextShippingMinor: 0, regularTotalMinor: 100,

@@ -623,11 +623,8 @@ export interface CheckoutFlow {
   subscribe(listener: () => void): () => void;
   begin(): void;
   dispose(): void;
-  /**
-   * Records the buyer's input; `refresh: false` records it without reading the quote again. `complete: false` says that
-   * the form cannot be ordered yet: a tax calculated for another address then leaves the total, without a quote read.
-   */
-  updateReview(input: ReviewInput, options?: { refresh?: boolean; complete?: boolean }): Promise<void>;
+  /** Records the buyer's input; `refresh: false` records it without reading the quote again. */
+  updateReview(input: ReviewInput, options?: { refresh?: boolean }): Promise<void>;
   placeOrder(): Promise<void>;
   resume(): Promise<void>;
   startOver(): Promise<void>;
@@ -875,19 +872,6 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       publish();
     },
   }) : null;
-  const addressOf = ({ buyer }: ReviewInput) => JSON.stringify([buyer.line1, buyer.line2 ?? '', buyer.city, buyer.subdivisionCode ?? '', buyer.postalCode].map(part => part.trim()));
-  let taxedAddress: string | undefined;
-  let incomplete = false;
-  /** An incomplete form asks for no quote, so the tax of an earlier address must not stay in its total. */
-  function withdrawTax(): void {
-    const { kind, quote, revision, render } = reviewView;
-    if (disposed || !incomplete || !reviewInput || addressOf(reviewInput) === taxedAddress
-      || kind !== 'ready' || quote?.taxIncluded !== false || quote.taxMinor === undefined) return;
-    const { taxMinor, ...rest } = quote;
-    review?.reset();
-    reviewView = { kind: 'estimate', revision, render: render + 1, notice: false, previewOnly: true, quote: { ...rest, totalMinor: quote.totalMinor - taxMinor } };
-    publish();
-  }
   const consentReady = () => checkoutEntry?.mode === 'one_time' || (reviewState.quoteRendered && reviewState.consentChecked
     && reviewState.disclosure !== null && reviewState.disclosure.byteLength >= 1 && reviewState.disclosure.byteLength <= MAX_DISCLOSURE_BYTES);
   let onReviewState = () => {};
@@ -2039,12 +2023,8 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       if (!review || disposed) return;
       reviewInput = input;
       ++formGeneration;
-      incomplete = updateOptions?.complete === false;
-      if (updateOptions?.refresh !== false) {
-        taxedAddress = addressOf(input);
-        await review.refresh(reviewValues());
-      }
-      withdrawTax();
+      if (updateOptions?.refresh === false) return;
+      await review.refresh(reviewValues());
     },
     placeOrder,
     resume: async () => { if (checkoutEntry && instance && !disposed) await choose('resume'); },

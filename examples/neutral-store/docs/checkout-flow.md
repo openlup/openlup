@@ -39,10 +39,6 @@ The types are exported from [`shared/checkout-flow.ts`](../shared/checkout-flow.
 To migrate a view that called `act('checkout.create', …)`, record the buyer's
 input with `updateReview`, then call `placeOrder()`.
 
-While required details are missing, pass `{ refresh: false, complete: false }` to
-`updateReview`. No price is read. When the address differs from the one that was
-priced, the separate tax leaves the total and the review becomes an estimate.
-
 - When the review amount and any disclosure are on screen, call
   `markReviewPresented(review.revision)`. Pass the terms checkbox to
   `setConsent(review.revision, checked)`. Enable the order control only while

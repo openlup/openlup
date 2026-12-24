@@ -129,21 +129,17 @@ export function checkoutPage(context: PageContext): HTMLElement {
       ...(controls.has('subdivisionCode') ? { subdivisionCode: value('subdivisionCode') } : {}), postalCode: value('postalCode'), promoCode: value('promoCode') };
   };
   const reviewInput = () => ({ cart: context.getCart(), buyer: buyer() });
-  // Each price call counts, so the page asks once the details are complete, and not again for the same details.
-  let priced: string | undefined;
-  const askForPrice = () => {
-    const input = reviewInput(), key = JSON.stringify(input), complete = form.checkValidity();
-    const refresh = complete && !(key === priced && ['ready', 'loading'].includes(flow.getSnapshot().review.kind));
-    if (refresh) priced = key;
-    void flow.updateReview(input, { refresh, complete });
-  };
-  form.addEventListener('input', () => { if (drawn.output.kind === 'result') output.replaceChildren(); void flow.updateReview(reviewInput(), { refresh: false, complete: form.checkValidity() }); });
+  // Each price call counts, so the first one with the buyer's details waits until they are complete. From then on each
+  // changed field asks, because the shown total and tax can be for another address.
+  let priced = false;
+  form.addEventListener('input', () => { if (drawn.output.kind === 'result') output.replaceChildren(); void flow.updateReview(reviewInput(), { refresh: false }); });
   form.addEventListener('change', event => {
     if ((event.target as HTMLInputElement).name === 'termsAccepted') {
       flow.setConsent(flow.getSnapshot().review.revision, consent()?.checked === true);
       return;
     }
-    askForPrice();
+    priced ||= form.checkValidity();
+    void flow.updateReview(reviewInput(), priced ? undefined : { refresh: false });
   });
   form.addEventListener('submit', event => {
     event.preventDefault();
@@ -312,6 +308,6 @@ export function checkoutPage(context: PageContext): HTMLElement {
     nativeActions(context, ['N1', 'N6']));
   flow.begin();
   render();
-  queueMicrotask(() => { if (form.isConnected) void flow.updateReview(reviewInput()); });
+  queueMicrotask(() => { if (!form.isConnected) return; priced = form.checkValidity(); void flow.updateReview(reviewInput()); });
   return page;
 }

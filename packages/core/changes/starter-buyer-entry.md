@@ -17,10 +17,10 @@ shortage left a cancelled order behind, and a wrong postal code an unpaid order.
 - A store with the market country `US` accepts five digits, or nine with an
   optional hyphen. The quote and a new order refuse other codes with
   `starter_input_invalid`.
-- The built-in checkout asks for a price when the form is complete, not after
-  each field. When the buyer changes the address in an incomplete form, the tax of
-  the earlier address leaves the total. The limit on price requests stays. A refused request now says in how
-  many minutes to try again.
+- The built-in checkout asks for a price with the buyer's details when the form is
+  complete, not after each field. After that, each changed field asks again. The
+  limit on price requests stays. A refused request now says in how many minutes to
+  try again.
 - In a store that adds tax at checkout, the main button and the offers in the
   page data use only a plan that the market permits. Before, the button could open a cart
   that the store refused.
@@ -34,8 +34,7 @@ and checkout also show the notice before that. A store with its own client in
 - In `cart.tsx`, `onAnswer` of `createStarterQuoteSession` gives the products
   that are short, and `shortageText` the sentence next to the quantity.
 - In `checkout.tsx`, the summary shows `quote.stock`, and an unavailable total
-  shows `review.explanation`. With separate tax, `updateReview` also gets
-  `complete: form.checkValidity()`, so that the tax of an earlier address goes away.
+  shows `review.explanation`.
 
 A client that adds up its own refusal texts gets three new issue codes:
 `insufficient_stock`, `postal_code_invalid` and `product_not_sold`. An unpaid US order with an

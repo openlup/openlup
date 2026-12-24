@@ -1999,19 +1999,22 @@ for (const locale of store.market.locales) test(`${locale}: checkout shows the h
   assert.deepEqual([shown('data-tax-pending-address'), shown('data-quote-tax')], [0, 1], 'the complete address has its tax');
   const shownState = () => [reviews.length, shown('data-tax-pending-address'), shown('data-quote-tax')];
   await type('email', '');
-  assert.deepEqual(shownState(), [2, 0, 1], 'the tax belongs to the address, so it stays without an email');
-  // Each part of the address decides the tax. None of these edits asks for a price, because the form is not complete.
-  let calls = 2;
-  for (const [name, other] of [['subdivisionCode', 'CA'], ['postalCode', '1000'], ['postalCode', ''], ['city', 'Other City'], ['line1', '2 Example Lane'], ['line2', 'Unit 2']] as const) {
+  assert.deepEqual(shownState(), [3, 0, 1], 'the tax belongs to the address, so it stays without an email');
+  // Each part of the address decides the tax. The form is not complete, and a changed field still asks once.
+  let calls = 3;
+  for (const [name, other] of [['subdivisionCode', 'CA'], ['postalCode', ''], ['city', 'Other City'], ['line1', '2 Example Lane']] as const) {
     await type(name, other);
-    assert.deepEqual(shownState(), [calls, 1, 0], `${name} withdraws the earlier tax`);
-    await type(name, name === 'line2' ? '' : address[name]);
-    await type('email', 'buyer@example.test');
-    assert.deepEqual(shownState(), [++calls, 0, 1], `${name}: the complete form asks once`);
-    await type('email', '');
+    assert.deepEqual([reviews.length, shown('data-quote-tax')], [++calls, 0], `the earlier tax is gone after ${name}`);
+    await type(name, address[name]);
+    assert.deepEqual(shownState(), [++calls, 0, 1], `${name} is back`);
   }
+  const postalCode = page.all().find(node => node.name === 'postalCode')!;
+  for (const typed of ['1', '10', '100', '1000', '10001']) { postalCode.value = typed; postalCode.fire('input'); await settle(); }
+  assert.equal(reviews.length, calls, 'typing asks for no price');
+  postalCode.fire('change');
+  await settle();
+  assert.equal(reviews.length, calls + 1, 'leaving the field asks once');
   await type('email', 'buyer@example.test');
-  assert.deepEqual(shownState(), [calls, 0, 1], 'the same details are not priced again');
   await type('postalCode', '1000');
   assert.equal(page.all().find(node => node.name === 'postalCode')!.hasAttribute('pattern'), false, 'the browser does not hide the reason');
   assert.match(page.textContent, /The sentence of the host/u);
@@ -2026,7 +2029,7 @@ for (const locale of store.market.locales) test(`${locale}: checkout shows the h
   release();
   held = undefined;
   await settle();
-  assert.deepEqual(shownState().slice(1), [1, 0], 'a late answer brings no tax of another address');
+  assert.equal(shown('data-quote-tax'), 0, 'a late answer brings no tax of another address');
   await type('subdivisionCode', address.subdivisionCode);
   await type('email', 'buyer@example.test');
   assert.deepEqual(shownState().slice(1), [0, 1]);

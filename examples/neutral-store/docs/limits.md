@@ -76,6 +76,11 @@ exact payload and command key.
 Once checkout admits an attempt, a refusal still counts toward the attempt
 limit. This includes a price change detected by the draft writer.
 
+In a store that adds tax at checkout and has its own client from
+`templates/owned-client`, the checkout can show the total with the tax of the
+earlier address while its form is incomplete. No order is placed at that total:
+Place order reads the price for the current address, and the buyer confirms it.
+
 ## Stock and US postal codes before the order
 
 An installed host names each product that is short in the `stock` list of an
@@ -92,7 +97,7 @@ order that already exists returns that order. A cart with a box answers
 
 A product that the catalogue no longer sells in the wanted purchase mode answers
 `purchase_mode_unavailable` with the issue code `product_not_sold`, its SKU in
-`subject` and its cart line in `path`. A product that is no longer sold at all
+`subject` and its cart line in `path`, or `cart.lines` for a part of a box. A product that is no longer sold at all
 answers `unknown_sku` with the same issue. A store that adds tax at checkout may
 still answer without the product.
 
