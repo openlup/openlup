@@ -483,9 +483,14 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
     // Only the listing is tested here, so the calculation itself is not needed.
     await owner.query(`BEGIN; SET LOCAL session_replication_role=replica;
       UPDATE public.commerce_orders SET tax_calculation_id=gen_random_uuid() WHERE id IN ('${sales.join("','")}'); COMMIT`);
-    const listed = async (id: Id) => (await postPendingSales(runtime, async () => undefined, otherStores(own[id]))).unposted.map(sale => sale.orderRef).sort();
-    expect(await listed(other)).toEqual([]);
-    expect(await listed(seller)).toEqual([...sales].sort());
+    // The same two orders also wait for the tax of a refund. Only that answer is replaced, the choice of the store is real.
+    const corrections = JSON.stringify(sales.map(orderId => ({ orderId })));
+    const pool = { query: (text: string, values?: unknown[]) => runtime.query(text.replace('public.payment_order_refund_corrections($1::uuid)',
+      `(SELECT '${corrections}'::jsonb WHERE $1::uuid IS NULL)`), values) } as unknown as Pool;
+    const listed = async (id: Id) => { const { unposted, uncorrected } = await postPendingSales(pool, async () => undefined, otherStores(own[id]));
+      return [unposted, uncorrected].map(list => list.map(sale => sale.orderRef).sort()); };
+    expect(await listed(other)).toEqual([[], []]);
+    expect(await listed(seller)).toEqual([[...sales].sort(), [...sales].sort()]);
   }, 60_000);
   it('a configuration that left the registry counts as this store, as before', async () => {
     const kept = configurations[seller];
