@@ -125,7 +125,7 @@ export function createProviderRetry(input: {
         if (await input.skipSubscription?.(due.subscriptionId)) continue;
         // SQL holds the other retries for the customer or for a person.
         if (due.route !== 'retry' && due.route !== 'authorized') {
-          if (due.route === 'customer' && due.confirmed) blocked.set(due.operationId, 'customer_confirmation_ended');
+          if (due.route === 'customer' && due.confirmed) blocked.set(due.operationId, due.chargeable ? 'customer_confirmation_ended' : 'payment_method_unavailable');
           else if (due.methodUnavailable) blocked.set(due.operationId, 'payment_method_unavailable');
           continue;
         }

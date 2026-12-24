@@ -702,6 +702,13 @@ for (const [name, reason] of [
   }
   const at = reason === 'retry_overdue' ? subject.at(24 + 73) : new Date(Date.now() + 1000);
   expect(await ofSubject(subject, await renewal(adapter, at))).toEqual([expect.objectContaining({ status: 'deferred', reason, nextStep: 'send_a_new_payment_link' })]);
+  if (reason === 'customer_confirmation_ended') {
+    // No new link helps while the saved card cannot be used.
+    const usable = (active: boolean) => owner.query('UPDATE public.payment_method_refs SET active=$2 WHERE subscription_id=$1', [subject.id, active]);
+    await usable(false);
+    expect(await ofSubject(subject, await renewal(adapter, at))).toEqual([expect.objectContaining({ reason: 'payment_method_unavailable' })]);
+    await usable(true);
+  }
   const link = await operatorLink(subject);
   expect(link.answer).toMatchObject({ ok: true });
   expect(await link.page!.open('authorize')).toMatchObject({ ok: true, value: { state: 'authorized_retry', renewal: { phase: 'scheduled' } } });

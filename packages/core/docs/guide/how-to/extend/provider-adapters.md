@@ -184,6 +184,7 @@ keeps its earlier answer and has no effect: the renewal waits.
 
 For a retry, the binding also takes the reference from such a success, but only while the
 retry is prepared and every earlier attempt has a saved reference that differs from it.
+So the reply and the signed event of one payment must carry the same reference.
 
 The retry driver of the package does not ask the provider about earlier payments. Before
 your host lets it send a retry, ask the provider for the state of each earlier payment of
