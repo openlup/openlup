@@ -92,8 +92,9 @@ order that already exists returns that order. A cart with a box answers
 
 A product that the catalogue no longer sells in the wanted purchase mode answers
 `purchase_mode_unavailable` with the issue code `product_not_sold`, its SKU in
-`subject` and its cart line in `path`. A store that adds tax at checkout answers
-without the product.
+`subject` and its cart line in `path`. A product that is no longer sold at all
+answers `unknown_sku` with the same issue. A store that adds tax at checkout may
+still answer without the product.
 
 If the stock cannot be read within a second, the price has no `stock` list and
 checkout continues to the reservation. Two buyers can still race for the last

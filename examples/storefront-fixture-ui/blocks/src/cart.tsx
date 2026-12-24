@@ -178,7 +178,8 @@ export function CartView({
   const [answered, setAnswered] = useState<CartAnswer & { cart: string }>();
   const session = useMemo(
     () => createStarterQuoteSession({ locale, expectedCurrency: config.market.currency,
-      onAnswer: (req, answer) => setAnswered({ ...answer, cart: JSON.stringify(req) }) }),
+      // A late answer for an earlier cart must not replace the current one.
+      onAnswer: (req, answer) => { const of = JSON.stringify(req); if (of === JSON.stringify(cartRef.current)) setAnswered({ ...answer, cart: of }); } }),
     [config.market.currency, locale],
   );
 

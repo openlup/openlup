@@ -525,9 +525,9 @@ export function cartPage(context: PageContext): HTMLElement {
     }
     const rawQuote = rawQuotes.get(cartKey(cart));
     if (presentation.transportError || presentation.anchor === storefrontAnchor.state.quote_unavailable) {
-      result.replaceChildren(el('p', {}, snapshot.errorCode && isQuoteRefusalCode(snapshot.errorCode)
-        ? quoteRefusalCopy[context.locale][snapshot.errorCode]
-        : answers.get(cartKey(cart))?.explanation ?? quoteCopy[context.locale].unavailable));
+      result.replaceChildren(el('p', {}, answers.get(cartKey(cart))?.explanation
+        ?? (snapshot.errorCode && isQuoteRefusalCode(snapshot.errorCode)
+          ? quoteRefusalCopy[context.locale][snapshot.errorCode] : quoteCopy[context.locale].unavailable)));
     } else if (snapshot.status === 'loading' || snapshot.status === 'refreshing') {
       result.replaceChildren(el('p', {}, quoteCopy[context.locale].loading));
     } else if (presentation.showTotals && snapshot.quote) {

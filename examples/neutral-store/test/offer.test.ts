@@ -9,7 +9,7 @@ import { configurations } from './fixtures/demo-mode.ts';
 import { demoConfigurations, selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { assertConfig, parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import { readStarterDiagnostic } from '../shared/refusals.ts';
-import { evaluateOffer, postalCodePattern, shortageText, taxExclusiveCadenceDays, usablePostalCode, validateCart, type Cart } from '../shared/offer.ts';
+import { evaluateOffer, shortageText, taxExclusiveCadenceDays, usablePostalCode, validateCart, type Cart } from '../shared/offer.ts';
 import { createBrowserCart } from '../client/cart.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import { createBrowserCart as createOwnedBrowserCart, purchaseHref, withPlan } from '../shared/cart-draft.ts';
@@ -47,13 +47,15 @@ test('a shortage says what the buyer can do, by the smallest quantity the store 
 test('only a United States store checks the form of a postal code', () => {
   const us = structuredClone(selectDemoConfiguration());
   us.market.country = 'US';
-  const field = new RegExp(`^(?:${postalCodePattern(us)})$`, 'v');
   for (const [code, usable] of [['10001', true], [' 10001 ', true], ['10001-1234', true], ['100011234', true], ['10001 1234', true],
     ['1000', false], ['10001-', false], ['10001-123', false], ['00-001', false], ['ABC', false]] as const) {
-    assert.deepEqual([usablePostalCode(us, code), field.test(code)], [usable, usable], code);
+    assert.equal(usablePostalCode(us, code), usable, code);
     assert.equal(usablePostalCode({ ...us, market: { ...us.market, country: 'ZZ' } }, code), true);
   }
-  assert.equal(postalCodePattern({ ...us, market: { ...us.market, country: 'ZZ' } }), undefined);
+  // The price call takes this text before any length limit, so a long one must not take long.
+  const started = performance.now();
+  assert.equal(usablePostalCode(us, `10001${' '.repeat(60_000)}x`), false);
+  assert.ok(performance.now() - started < 200);
 });
 
 // Rule tests use the demo store with their own boundaries, so the store's settings can change freely.

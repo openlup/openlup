@@ -1682,10 +1682,10 @@ for (const [name, unsold, admitted, change] of unsoldStores) {
     const fixture = fixtureActions(createFixtureBindings({ state: 'browse.default', clock: { now: () => clock }, identifierSeed: 'unsold' }), 'unsold', config, clock, false).bindings;
     const native: ApplicationBindings = { actions: { 'offer.validate': async () => assert.fail('a refused cart reached the native quote') },
       authenticate: async () => context.actor, close: async () => {} };
-    for (const bindings of [fixture, native]) {
-      assert.deepEqual(await dispatchAction(bindings, 'offer.validate', { cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY }, context),
-        { ok: false, code: 'purchase_mode_unavailable' });
-    }
+    const [simulated, installed] = await Promise.all([fixture, native].map(bindings =>
+      dispatchAction(bindings, 'offer.validate', { cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY }, context)));
+    assert.deepEqual(simulated, installed);
+    assert.partialDeepStrictEqual(installed, { ok: false, code: 'purchase_mode_unavailable', issues: [{ code: 'product_not_sold', subject: refused.issues[0]!.sku }] });
     // The same cart is orderable once the store sells the mode, where its plan admits any cart.
     permit('one_time', 'subscription');
     assert.equal(validateCheckoutCart(config, cart).ok, admitted);

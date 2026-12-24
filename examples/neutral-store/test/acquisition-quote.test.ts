@@ -225,7 +225,9 @@ test('forged fresh cadence/SKU/quantity refuse quote and checkout with zero writ
       expectedTotal: { amountMinor: 1000, currency: config.market.currency } };
     await assert.rejects(quotes.quote(input,context),{ message: code });
     const result = await dispatchAction(bindings,'checkout.create',input,context);
-    assert.deepEqual(result,{ ok: false,code });
+    assert.deepEqual(result,code !== 'unknown_sku' ? { ok: false,code } : { ok: false,code,fix: 'Remove the named product.',
+      issues: [{ path: 'cart.lines.0',code: 'product_not_sold',subject: 'UNKNOWN',message: isPolish(config.market.defaultLocale)
+        ? 'UNKNOWN: już nie do kupienia. Usuń produkt.' : 'UNKNOWN: no longer sold. Remove the product.' }] });
   }
   assert.equal(writes,0);
 });
@@ -322,6 +324,25 @@ test('a product that the operator stopped selling in a mode is named in the pric
     assert.deepEqual(await quote(selected, locale), refusal);
     if (selected === once) assert.deepEqual(await dispatchAction(bindings, 'checkout.create', { ...payload, cart: selected, locale,
       expectedTotal: { amountMinor: 1, currency: config.market.currency } }, { ...context, actor }), refusal);
+  }
+});
+
+test('a catalogue product that is no longer sold in a mode, or at all, is named in the price refusal and at checkout', async () => {
+  const { db, actor } = freshQuoteFixture(), sku = 'PUBLISHED-ONCE', listed = { ...config.offer.products[0]!, sku, permittedPurchaseModes: ['one_time' as const] };
+  const actions = composePurchaseCapabilities(db, {} as never, async () => ({ allowed: false }), {} as never, { predecessors: unavailable });
+  const locale = config.market.defaultLocale, pl = isPolish(locale);
+  for (const [products, code, message] of [
+    [[...config.offer.products, listed], 'purchase_mode_unavailable', `${listed.name[locale]}: ${pl ? 'sprzedaż w subskrypcji jest teraz wyłączona. Wybierz inny sposób zakupu lub usuń produkt.'
+      : 'not sold as a subscription now. Choose another purchase option or remove the product.'}`],
+    [[...config.offer.products], 'unknown_sku', `${sku}: ${pl ? 'już nie do kupienia. Usuń produkt.' : 'no longer sold. Remove the product.'}`],
+  ] as const) {
+    const bindings = { ...pendingBindings(), actions, resolveCatalogue: async () => ({ ok: true as const, value: { products: [...products] } }) };
+    const input = { cart: { ...cart, lines: [{ sku, quantity: 6 }] }, locale, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY };
+    const refusal = { ok: false, code, issues: [{ path: 'cart.lines.0', code: 'product_not_sold', subject: sku, message }] };
+    for (const [operation, extra] of [['offer.validate', {}], ['checkout.create', { ...payload, expectedTotal: { amountMinor: 1, currency: config.market.currency } }]] as const) {
+      const { fix, ...answer } = await dispatchAction(bindings, operation, { ...extra, ...input }, { ...context, actor }) as Record<string, unknown>;
+      assert.deepEqual([answer, typeof fix], [refusal, 'string'], operation);
+    }
   }
 });
 

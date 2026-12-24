@@ -546,6 +546,19 @@ test('productPage validates via validateCheckoutCart, cartPage uses replace navi
       { path: routes.cart[locale], options: { replace: true } },
     ]);
 
+    // The host names the product that it no longer sells as wanted. The general text of the code must not hide it.
+    const answering = globalThis.fetch;
+    Object.defineProperty(globalThis, 'fetch', { configurable: true, value: async () => Response.json({ ok: false, code: 'purchase_mode_unavailable',
+      issues: [{ path: 'cart.lines.0', code: 'product_not_sold', subject: sku, message: 'The sentence of the host' }] }) });
+    cartState = { schemaVersion: 1, configuration: cfg.id, mode: 'one_time', cadenceDays: null, lines: [{ sku, quantity: 1 }] };
+    const refused = makeCtx('cart');
+    const refusedEl = cartPage(refused.ctx as never);
+    for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
+    const told = findAll(refusedEl, n => n.textContent.includes('The sentence of the host')).length;
+    for (const d of refused.disposers) d();
+    assert.ok(told > 0);
+    Object.defineProperty(globalThis, 'fetch', { configurable: true, value: answering });
+
     // P3: builderPage deduplicates identical input + change payloads.
     cartState = {
       schemaVersion: 1, configuration: cfg.id, mode: 'one_time', cadenceDays: null,

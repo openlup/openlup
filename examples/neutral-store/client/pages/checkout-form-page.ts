@@ -1,7 +1,7 @@
 import { supportsDiscountCode } from '../../shared/cart-draft.ts';
 import { createReviewRenderer } from '../quote-acceptance.ts';
 import type { PageContext } from '../context.ts';
-import { postalCodePattern, validateCheckoutCart } from '../../shared/offer.ts';
+import { validateCheckoutCart } from '../../shared/offer.ts';
 import { isPolish, routes } from '../../shared/routes.ts';
 import { append, el, link, button } from '../dom.ts';
 import { buyerCopy, statusText } from '../buyer-view.ts';
@@ -94,7 +94,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
           demo: context.config.purchase.taxExclusive?.registeredSubdivisions[0] ?? 'NY',
           required: context.config.market.country === 'US' }]
       : []),
-    { name: 'postalCode', anchor: checkoutFieldAnchors.postalCode, maxLength: context.config.purchase.inputLimits.postalCode, label: 'postalCode', demo: '10001', pattern: postalCodePattern(context.config) },
+    { name: 'postalCode', anchor: checkoutFieldAnchors.postalCode, maxLength: context.config.purchase.inputLimits.postalCode, label: 'postalCode', demo: '10001' },
     ...(cart && supportsDiscountCode(cart, context.config)
       && !document.querySelector('[data-openlup-fixture-banner]') ? [{
       name: 'promoCode', label: { label: pl ? 'Kod rabatowy (opcjonalnie)' : 'Discount code (optional)' },
@@ -129,14 +129,21 @@ export function checkoutPage(context: PageContext): HTMLElement {
       ...(controls.has('subdivisionCode') ? { subdivisionCode: value('subdivisionCode') } : {}), postalCode: value('postalCode'), promoCode: value('promoCode') };
   };
   const reviewInput = () => ({ cart: context.getCart(), buyer: buyer() });
+  // Each price call counts, so the page asks once the details are complete, and again when they stop being complete:
+  // the earlier total is for another address.
+  let complete = false;
+  const askForPrice = () => {
+    const before = complete;
+    complete = form.checkValidity();
+    void flow.updateReview(reviewInput(), complete || before ? undefined : { refresh: false });
+  };
   form.addEventListener('input', () => { if (drawn.output.kind === 'result') output.replaceChildren(); void flow.updateReview(reviewInput(), { refresh: false }); });
   form.addEventListener('change', event => {
     if ((event.target as HTMLInputElement).name === 'termsAccepted') {
       flow.setConsent(flow.getSnapshot().review.revision, consent()?.checked === true);
       return;
     }
-    // Each price call counts, so the page asks once the details are complete.
-    void flow.updateReview(reviewInput(), form.checkValidity() ? undefined : { refresh: false });
+    askForPrice();
   });
   form.addEventListener('submit', event => {
     event.preventDefault();
@@ -305,6 +312,6 @@ export function checkoutPage(context: PageContext): HTMLElement {
     nativeActions(context, ['N1', 'N6']));
   flow.begin();
   render();
-  queueMicrotask(() => { if (form.isConnected) void flow.updateReview(reviewInput()); });
+  queueMicrotask(() => { if (!form.isConnected) return; complete = form.checkValidity(); void flow.updateReview(reviewInput()); });
   return page;
 }

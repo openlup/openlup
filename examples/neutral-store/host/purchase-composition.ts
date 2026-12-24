@@ -31,7 +31,7 @@ import { createPostgresFulfillmentStockSyncPort, FulfillmentStockReplayConflictE
 import { createPostgresSandboxPaymentSimulator, type PostgresProviderPaymentRail } from '@openlup/platform/payments';
 import { recordPendingTaxTransaction } from './tax-transactions.ts';
 import { ACQUISITION_TERMS_CAPABILITY, CommerceQuoteError, type CreateQuoteResponse } from '@openlup/platform/pricing';
-import { unsupportedSelection, type ApplicationBindings, type ActionContext } from './bindings.ts';
+import { messageLocale, unsoldRefusal, unsupportedSelection, type ApplicationBindings, type ActionContext } from './bindings.ts';
 import { bindCatalogueOffers, checkoutOfferContext, parseCheckoutCart, selectionPaymentRestriction, isRecord, matchesExpectedTotal, shortageText, usablePostalCode, type ExpectedTotal, type StockShortage } from '../shared/offer.ts';
 import { catalogAdmissionRefusal, generateCheckoutRecoveryToken } from '@openlup/platform/commerce/server';
 import { readCheckoutGuidance } from './checkout-recovery.ts';
@@ -42,9 +42,6 @@ import { checkoutLateCreateMs } from '../shared/api.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 
 const refused = (code: string) => code === governedCheckoutRefusal.code ? governedCheckoutRefusal : { ok: false as const, code };
-/** The buyer's language for a message on a refusal. */
-const messageLocale = (payload: Record<string, unknown>, { config }: ActionContext): Locale =>
-  isConfiguredLocale(payload.locale, config.market) ? payload.locale : config.market.defaultLocale;
 /** An impossible postal code is refused before a price or an order exists. An estimate may leave it out. */
 function postalRefusal(payload: Record<string, unknown>, context: ActionContext) {
   const { postalCode } = payload;
@@ -53,16 +50,11 @@ function postalRefusal(payload: Record<string, unknown>, context: ActionContext)
     issues: [{ path: 'postalCode', code: 'postal_code_invalid', message: isPolish(messageLocale(payload, context))
       ? 'Podaj kod pocztowy USA z pięciu cyfr, na przykład 10001.' : 'Enter a US postal code with five digits, for example 10001.' }] };
 }
-/** Names the product that the catalogue does not sell in the wanted mode. Other quote failures keep their own code. */
+/** A quote failure, with the product that the store does not sell as wanted. */
 function quoteRefusal(error: unknown, payload: Record<string, unknown>, context: ActionContext) {
-  if (!(error instanceof CommerceQuoteError) || error.code !== 'UNKNOWN_SKU' || typeof error.details.mode !== 'string') return refused(quoteFailure(error));
-  const { sku, mode } = error.details, locale = messageLocale(payload, context), recurring = mode === 'subscription';
-  const lines = isRecord(payload.cart) && Array.isArray(payload.cart.lines) ? payload.cart.lines : [], index = lines.findIndex(line => isRecord(line) && line.sku === sku && (line.mode ?? mode) === mode);
-  const name = (context.quoteProducts ?? context.config.offer.products).find(item => item.sku === sku)?.name[locale] ?? String(sku);
-  return { ...refused('purchase_mode_unavailable'), fix: 'Choose another purchase mode for the named product, or remove it.',
-    issues: [{ path: index < 0 ? 'cart.lines' : `cart.lines.${index}`, code: 'product_not_sold', subject: String(sku), message: `${name}: ${isPolish(locale)
-      ? `sprzedaż ${recurring ? 'w subskrypcji' : 'jednorazowa'} jest teraz wyłączona. Wybierz inny sposób zakupu lub usuń produkt.`
-      : `not sold as a ${recurring ? 'subscription' : 'one-time purchase'} now. Choose another purchase option or remove the product.`}` }] };
+  if (error instanceof CommerceQuoteError && error.code === 'UNKNOWN_SKU')
+    return unsoldRefusal(error.details.mode ? 'purchase_mode_unavailable' : 'unknown_sku', error.details.sku, payload, context);
+  return unsoldRefusal(quoteFailure(error), error instanceof Error && isRecord(error.cause) ? error.cause.sku : undefined, payload, context);
 }
 function shortageRefusal(short: readonly StockShortage[], cartLines: readonly object[], payload: Record<string, unknown>, context: ActionContext) {
   const products: readonly StarterCatalogueItem[] = context.quoteProducts ?? context.config.offer.products, locale = messageLocale(payload, context);

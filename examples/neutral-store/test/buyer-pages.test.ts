@@ -1963,6 +1963,8 @@ for (const locale of store.market.locales) test(`${locale}: checkout shows the h
     'offer.validate': async (input: Record<string, unknown>) => {
       reviews.push(input);
       const { subdivisionCode: _state, ...rest } = input;
+      if (input.postalCode === '1000') return Response.json({ ok: false, code: 'starter_input_invalid',
+        issues: [{ path: 'postalCode', code: 'postal_code_invalid', message: 'The sentence of the host' }] });
       const complete = Object.entries(address).every(([name, value]) => input[name] === value);
       try {
         return Response.json({ ok: true, value: { ...await (complete ? answer(rest, 80) : answer(input)), checkoutScope: 'c'.repeat(64) } });
@@ -1993,6 +1995,18 @@ for (const locale of store.market.locales) test(`${locale}: checkout shows the h
   assert.equal(reviews.length, 2, 'the complete address asks once');
   assert.partialDeepStrictEqual(reviews.at(-1), address);
   assert.deepEqual([shown('data-tax-pending-address'), shown('data-quote-tax')], [0, 1], 'the complete address has its tax');
+  await type('city', '');
+  assert.deepEqual([reviews.length, shown('data-tax-pending-address'), shown('data-quote-tax')], [3, 1, 0], 'an incomplete address loses the earlier tax');
+  await type('subdivisionCode', 'CA');
+  assert.equal(reviews.length, 3, 'a form that is still incomplete does not ask again');
+  await type('subdivisionCode', address.subdivisionCode);
+  await type('city', address.city);
+  await type('postalCode', '1000');
+  assert.equal(page.all().find(node => node.name === 'postalCode')!.hasAttribute('pattern'), false, 'the browser does not hide the reason');
+  assert.match(page.textContent, /The sentence of the host/u);
+  assert.equal(shown('data-quote-tax'), 0);
+  await type('postalCode', address.postalCode);
+  assert.deepEqual([reviews.length, shown('data-quote-tax')], [6, 1]);
   const consent = page.all().find(node => node.name === 'termsAccepted')!;
   consent.checked = true;
   consent.fire('change');

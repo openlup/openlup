@@ -229,12 +229,9 @@ export function shortageText(available: number, minimum: number, locale: Paramet
     : `Only ${available} left. Lower the quantity to ${available} or remove the product.`;
 }
 
-/** A US postal code: five digits, or nine with an optional hyphen. Spaces do not count. Browsers read it as a field's `pattern`. */
-export const usPostalCodePattern = String.raw`\s*(\d\s*){5}(-?\s*(\d\s*){4})?`;
-/** The field pattern for the store's market, or undefined where the starter knows no format. */
-export const postalCodePattern = (config: StoreConfig) => config.market.country === 'US' ? usPostalCodePattern : undefined;
+/** A US postal code has five digits, or nine with an optional hyphen. Spaces do not count. The starter knows no other format. */
 export const usablePostalCode = (config: StoreConfig, value: string) =>
-  config.market.country !== 'US' || new RegExp(`^(?:${usPostalCodePattern})$`, 'u').test(value);
+  config.market.country !== 'US' || /^\d{5}(-?\d{4})?$/u.test(value.replace(/\s/gu, ''));
 
 export interface OfferEstimate {
   /** Only the products that are short, and only from an installed host. The price stays; the checkout refuses the order. */

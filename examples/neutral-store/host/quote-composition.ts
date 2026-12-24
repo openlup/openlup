@@ -244,7 +244,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     // A replay above only depends on the accepted snapshot. Resolve fresh selections on this checkout connection.
     const current = selected.selection?.lines.some(line => line.bundle) ? await resolveBundleCards(db, config, atTime) : config;
     const admitted = validateCheckoutCart(current, payload.cart, context.quoteProducts, context.bundleEdit ? 'bundle_only' : 'checkout');
-    if (!admitted.ok) throw new Error(admitted.issues[0]!.code);
+    if (!admitted.ok) throw new Error(admitted.issues[0]!.code, { cause: admitted.issues[0] });
     if (admitted.selection && config.purchase.taxBasis !== 'tax_exclusive') {
       // Existing installations may still have the v1 writer, which prices the entire cart in one mode.
       const supported = await db.query("SELECT to_regprocedure('public.commerce_checkout_purchase_selection_v2(jsonb,jsonb)') IS NOT NULL AS installed");

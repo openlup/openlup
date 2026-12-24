@@ -8,7 +8,7 @@ import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
 import { Prop65Warnings } from './storefront-views';
 import { createBrowserCart, lineCadence, lineProductLabel, quoteLineLabel, purchaseLabel, selectionCadence, selectionMode, supportsDiscountCode } from '@starter/shared/cart-draft';
 import { decideSelectionEntry, selectionEntryCopy, withoutSelectionEntry } from '@starter/shared/selection-entry';
-import { postalCodePattern, shortageText, validateCheckoutCart, type CheckoutSelection } from '@starter/shared/offer';
+import { shortageText, validateCheckoutCart, type CheckoutSelection } from '@starter/shared/offer';
 import { SelectionIssues } from './cart';
 import { isPolish, routes } from '@starter/shared/routes';
 import type { StoreConfig } from '@starter/shared/config';
@@ -62,7 +62,7 @@ function buyerFields(config: StoreConfig) {
     { name: 'city', label: 'City', autoComplete: 'address-level2', anchor: field.city, maxLength: limits.text },
     ...(region ? [{ name: 'subdivisionCode', label: 'State or region', autoComplete: 'address-level1', anchor: field.address_region,
       maxLength: 16, pattern: '^[A-Z0-9-]{1,16}$', optional: config.market.country !== 'US' }] : []),
-    { name: 'postalCode', label: 'Postal code', autoComplete: 'postal-code', anchor: field.postal_code, maxLength: limits.postalCode, pattern: postalCodePattern(config) },
+    { name: 'postalCode', label: 'Postal code', autoComplete: 'postal-code', anchor: field.postal_code, maxLength: limits.postalCode },
   ] as const;
 }
 
