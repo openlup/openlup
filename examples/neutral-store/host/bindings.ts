@@ -23,6 +23,7 @@ import type { EmailTransport } from '@openlup/platform/communications';
 import type { InvoiceProviderPort } from '@openlup/platform/invoicing/contracts';
 import { sandboxDisabledRefusal } from './checkout-recovery.ts';
 import type { HostAuthHandlers } from './auth-routes.ts';
+import type { StoreJobAdmission } from './job-admission.ts';
 
 export interface VerifiedActor {
   kind?: 'anonymous' | 'customer' | 'operator' | 'delegate';
@@ -73,6 +74,8 @@ export interface PaymentWebhookBinding {
 export interface ApplicationBindings {
   /** Programmatic owner composition only; never serialized as an HTTP action. */
   personalData?: PersonalDataContributorRegistry<PgQueryExecutor>;
+  /** Asked by an authenticated `/api/cron/<instanceKey>` call before its job runs. */
+  admitJob?(definitionId: string): Promise<StoreJobAdmission>;
   /** Optional provider webhook ingress routed before same-origin browser admission. */
   paymentWebhook?: PaymentWebhookBinding;
   /** Optional Payment Element CSP directive additions when an interactive card rail is mounted. */

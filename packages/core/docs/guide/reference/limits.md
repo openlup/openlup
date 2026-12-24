@@ -219,6 +219,10 @@ In the tables, “—” means the boundary has no dedicated refusal code.
 | Seed through a different install identity | Both the login and current role must match the install identity. | `starter_seed_install_role_required` |
 | Seed an unmarked database | The marker of the configuration is required; the bootstrap also refuses a pre-existing unmarked database. | `starter_seed_demonstration_database_required` for a demo, `store_marker_missing` for a test store |
 | Use one database for a demo and a test store | Each [store mode](../how-to/build/customize-the-starter.md#choose-the-store-mode) has its own database. | `store_mode_mismatch` |
+| Add a second starter demo to a database | `./lifecycle up` refuses before it changes the database. | `starter_other_store_installed` |
+| Run the jobs of two demos in one older database | Each job works for its own store. It looks only at the first 500 due rows, so when those of the other demo fill them, its own can wait. | — |
+| Keep an unpaid order in a database with two demos | The checkout recovery or the host of the other demo can close the order. Use one database for each demo. | — |
+| Run recurring jobs in a restored store | They wait until you [release them](../how-to/operate/background-jobs.md#release-held-recurring-jobs). Your own processes and an older starter do not read the hold. | `starter_jobs_held` |
 | Move the database to another volume with `PGDATA` in a Compose override | `./lifecycle up` compares only the volume at PostgreSQL's data directory in `compose.yaml` and does not recognize this. The installer and the application can then use different databases. Name the volume in `compose.yaml` instead; see [Keep local stores separate](../how-to/build/customize-the-starter.md#keep-local-stores-separate). | No refusal |
 | Start with a `COMPOSE_FILE` in another directory | After a first `./lifecycle up` that fails, the retry can refuse and name the directory of that file. Stop the containers with the command that the refusal prints, then retry. | `starter_runtime_project_other_store` |
 | Run a live store | `mode: 'live'` is reserved. | `store_live_not_available` |

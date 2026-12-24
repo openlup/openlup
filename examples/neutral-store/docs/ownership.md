@@ -529,6 +529,43 @@ charged again.
 Order mail and tax posting do not wait for this setting. After you set it, the
 next start of the store charges due subscriptions without a further command.
 
+`./lifecycle up` refuses to add a second demo to a database. An older database can
+still have both. Each job then works only for its own store and leaves the
+subscriptions, order mail and tax posting of the other demo to that demo's worker.
+A host works for one demo, so run the jobs of the other one with
+`--configuration <id>`, or start a host for it. Keep both
+configurations in `owned/store.config.ts`. Without one, its orders count as those
+of the running store.
+
+In such a database the mail claim needs a pool of at least two connections, and
+stops with `starter_mail_pool_too_small` otherwise. The starter's pools have more.
+
+Some work is still shared in such a database:
+
+- The checkout recovery, the host's timer or the panel of either store can close an
+  unpaid order. The recovery, and the reminders before a renewal and before the end of
+  a pause, are planned with the running store's schedule. Their own store sends them. Use the same
+  mail mode, sender and test recipient in both stores, or a checkout reminder that the other one planned is discarded.
+- Whichever store runs first makes the win-back plan, with the consent known then.
+- Support cases and messages to your staff can come from either store.
+- A job looks only at the first 500 rows that are due, its own included. When rows of
+  the other store fill them, its own can wait. An automatic resume can also resume a
+  subscription of the other store when a pause ends or changes, or its own one is locked by
+  another action, during the pass. Only the warning about a renewal at risk looks further.
+- The care job of either store marks the notices of the other one as done when that store
+  already sent, refused or suppressed them. It sends nothing.
+- The renewal job of either store releases expired stock reservations and closes stock
+  waits that no longer apply. The other store takes such a renewal up again by itself.
+
+A store that was restored from a backup can hold its jobs. Then `./lifecycle up`
+says since when, every job answers `starter_jobs_held`, and `./lifecycle jobs`
+shows what waits. Read “Release held recurring jobs” in
+`node_modules/@openlup/core/docs/guide/how-to/operate/background-jobs.md` before
+you release them. An authenticated `/api/cron/<instanceKey>` call answers `503`
+with the same code. A checkout recovery that
+the configuration switches off says that instead. The upkeep jobs `promotion-claim-sweep` and
+`platform-watchdog` go on.
+
 Each job repeats by itself, so a slow job delays no other job. The time counts
 from start to start. A job that takes longer than its interval starts again when
 it ends, and missed starts are not made up.
@@ -536,7 +573,8 @@ it ends, and missed starts are not made up.
 You can start more than one host for the same store. One worker holds a lock in
 the database and works. The others stand by and take over when it stops. Each
 worker occupies one connection for that lock. If the worker crashes, the host starts it again,
-after one second at first and at most one minute later.
+after one second at first and at most one minute later. A worker that waits for the lock runs no job,
+so it reports a hold only after it takes the lock.
 
 Give the host a direct database connection, or a pooler in session mode. The worker
 and its jobs hold session locks, and a pooler in transaction mode breaks them.

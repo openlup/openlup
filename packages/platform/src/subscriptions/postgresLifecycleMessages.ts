@@ -1,3 +1,4 @@
+import { holdSkipped, longestPage, unskippedPage, type SkipSubscription } from "./skippedSubscriptions.js";
 import { correlation, lines } from "./nativeRenewalCodec.js";
 import { nativeRenewalPrice, nativeRetainedTerms, readGraduation } from "./nativeRenewalTerms.js";
 import { createHash } from "node:crypto";
@@ -98,6 +99,10 @@ export interface NativeLifecycleMessagesOptions {
   requireUpcomingCharge?: boolean;
   /** Native care worker owns stock outbox messages, reactivations and current-state reconciliation. */
   reconcileChanges?: boolean;
+  /** Return true to leave the customer messages of a subscription for another worker. No text, receipt, refusal or attempt is
+   * written, and they take no place in the batch. `withSession` must then give a second session while the first one is in use.
+   * It does not apply to the messages for operators. */
+  skipSubscription?: SkipSubscription;
   /** With reconcileChanges, report the current later schedule after all active parcels arrive. */
   reconcileDeliverySchedule?: boolean;
   /** Stop dispatch only for a proven stale capture or changed frozen recipient. Preserve prior attempts for reconciliation. */
@@ -199,15 +204,20 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
         const enabledBySlug = new Map<string, unknown>();
         const recipientByClientId = new Map<string, Recipient | null>();
         const consentByKey = new Map<string, unknown>();
+        // Any worker can record that a reminder is due. Leave room for the skipped ones.
+        const reminders = options.skipSubscription ? longestPage : limit;
         await db.query("SELECT public.dunning_lifecycle_renewal_reminder_enqueue($1::integer,$2::integer,$3::integer,$4::integer,$5::integer)",
-          [limit, policy.renewalMinSeconds, policy.renewalMaxSeconds, policy.ordinaryFreshnessSeconds, policy.starterFreshnessSeconds]);
-        await db.query("SELECT public.dunning_lifecycle_pause_reminder_dispatch($1::integer,$2::integer)", [limit, policy.pauseWindowSeconds]);
+          [reminders, policy.renewalMinSeconds, policy.renewalMaxSeconds, policy.ordinaryFreshnessSeconds, policy.starterFreshnessSeconds]);
+        await db.query("SELECT public.dunning_lifecycle_pause_reminder_dispatch($1::integer,$2::integer)", [reminders, policy.pauseWindowSeconds]);
         await reconcileSystemNotices(db);
         await runAtRiskNotices(options, db, limit, policy, result);
         await runOperatorNotices(options, db, limit, policy, result);
-        const dunning = (await db.query(`SELECT *,${decisionProbe} FROM public.subscription_dunning_claim_batch($1::integer,$2::integer,$3::integer)`,
-          [limit, dispatch.leaseSeconds, dispatch.maxAttempts])).rows;
-        const sources = (await db.query(`WITH sources AS (
+        const dunning = (await holdSkipped(options, `SELECT id,subscription_id FROM public.subscription_dunning_notifications
+          WHERE recipient_kind='customer' AND attempt_count<${Number(dispatch.maxAttempts)} AND (status='queued' OR status='sending' AND lease_expires_at<=now()+interval '1 minute') AND scheduled_at<=now()+interval '1 minute'
+          ORDER BY status='sending' AND lease_expires_at>now() OR scheduled_at>now(),scheduled_at,created_at`, "SELECT id FROM public.subscription_dunning_notifications WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE", limit,
+        places => db.query(`SELECT *,${decisionProbe} FROM public.subscription_dunning_claim_batch($1::integer,$2::integer,$3::integer)`,
+          [places, dispatch.leaseSeconds, dispatch.maxAttempts])))?.rows ?? [];
+        const sources = await unskippedPage(limit, options.skipSubscription, async page => (await db.query(`WITH sources AS (
           SELECT e.id,'event' AS source,e.subscription_id,s.client_id,e.event_type AS kind,e.payload,false AS outbox
           FROM public.subscription_events e JOIN public.subscriptions s ON s.id=e.subscription_id
           WHERE e.event_type=ANY($2::text[])
@@ -237,10 +247,17 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
               AND done.idempotency_key=x.subscription_id::text||':notice-suppressed:'||x.source||':'||x.id::text)
             AND NOT EXISTS (SELECT 1 FROM public.subscription_notice_refusals refused
               WHERE refused.source=x.source AND refused.source_id=x.id)
-          ORDER BY x.id LIMIT $1::integer`, [limit, eventKinds, dispatch.maxAttempts])).rows;
+          ORDER BY x.id LIMIT $1::integer`, [page, eventKinds, dispatch.maxAttempts])).rows, row => row.subscription_id);
         const rows: Record<string, unknown>[] = [...dunning.map(row => ({ ...row, source: "dunning", client_id: row.recipient_ref, kind: row.notification_kind })), ...sources];
-        if (options.reconcileChanges) rows.push(...await stockNotices(db, limit, dispatch.maxAttempts));
+        if (options.reconcileChanges) rows.push(...await unskippedPage(limit, options.skipSubscription,
+          page => stockNotices(db, page, dispatch.maxAttempts), row => row.subscription_id));
         for (const row of rows) {
+          // A payment message can be written between the list of the skipped ones and the claim. Give it back with its attempt.
+          if (row.source === "dunning" && await options.skipSubscription?.(String(row.subscription_id))) {
+            await db.query(`UPDATE public.subscription_dunning_notifications SET status='queued',attempt_count=attempt_count-1,
+              claim_token=NULL,lease_expires_at=NULL,payload=payload-'claimToken' WHERE id=$1::uuid AND claim_token=$2::uuid AND status='sending'`, [row.id, row.claim_token]);
+            result.skipped++; continue;
+          }
           const source = row.source as NativeLifecycleNotice["source"];
           const key = typeof row.stock_key === "string" ? row.stock_key : `subscription-notice:${source}:${row.id}`;
           const locked = (await db.query("SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked", [key])).rows[0]?.locked;

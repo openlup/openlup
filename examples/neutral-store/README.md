@@ -342,7 +342,8 @@ that runs `./lifecycle up` and `npm run catalogue:apply`. Use a decimal port
 from 1024 to 65535. With the default origin, exclude [ports blocked by Fetch](https://fetch.spec.whatwg.org/#port-blocking).
 An unset or empty value uses 4319, even if Compose has a
 different value in `.env`. Use a separate application directory,
-`COMPOSE_PROJECT_NAME`, and port for each concurrent demo.
+`COMPOSE_PROJECT_NAME`, and port for each demo, also when they do not run at the
+same time.
 A configured `publicOrigin` still governs request authority.
 
 Run `./lifecycle up` and `./lifecycle down` from the same directory. The starter

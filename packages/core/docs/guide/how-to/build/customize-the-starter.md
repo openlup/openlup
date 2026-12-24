@@ -127,13 +127,14 @@ the prepared application directory:
 
 This builds the image, starts PostgreSQL, applies the packaged migration history
 and fictional seed, then serves the application at `http://127.0.0.1:4319`.
-Pass `--configuration <id>` to select another owned configuration.
+To use another owned configuration, pass `--configuration <id>` at the first
+install and at each later start. One database serves one demo.
 To use another free local port, export `OPENLUP_STARTER_PORT=4320` in the shell
 that runs `./lifecycle up` and `npm run catalogue:apply`. Use a decimal port
 from 1024 to 65535. With the default origin, exclude [ports blocked by Fetch](https://fetch.spec.whatwg.org/#port-blocking).
 An unset or empty value uses 4319. A port in
 `.env` does not configure either lifecycle command. Use a separate application
-directory, `COMPOSE_PROJECT_NAME`, and port for each concurrent demo.
+directory, `COMPOSE_PROJECT_NAME`, and port for each demo.
 A configured `publicOrigin` still governs request authority.
 
 The runtime credential file must stay in owner-only configuration. The starter
@@ -183,7 +184,7 @@ to a store that has data: it would start with an empty database.
 
 One project holds the containers and the data of one store directory. If the
 containers of the project were started from another directory that still holds a
-store, `up`, `down`, `operator` and `sign-in-code` refuse with
+store, `up`, `down`, `operator`, `sign-in-code` and `jobs` refuse with
 `starter_runtime_project_other_store` and name that directory. This also happens
 when the shell still exports the name of another store. An exported name wins over
 the file. Unset it before you work in another store.

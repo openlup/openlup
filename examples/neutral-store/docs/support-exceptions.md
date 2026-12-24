@@ -200,6 +200,7 @@ answer in `payment_provider_reconciliation_runs`.
 | `provider_payment_unfinished` | The store recorded a refusal, but the payment can still succeed. Cancel it at the provider. |
 | `provider_account_mismatch` | The payment is on another account of the provider. |
 | `provider_money_mismatch`, `provider_capture_review` | The provider has another amount or currency, or did not take the whole amount. |
+| `other_store_renewal` | Another demo in this database sold the subscription. Select the configuration of that demo. |
 | `provider_mismatch`, `payment_scope_mismatch`, `payment_rail_unavailable` | The selected configuration has another payment provider, account or mode. |
 | `readback_unsupported` | The payment adapter cannot read a payment. |
 | `provider_result_unknown` | There is no usable answer, for example because the reference is wrong. Check it and repeat the command. |

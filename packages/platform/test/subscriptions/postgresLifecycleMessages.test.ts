@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createPostgresLifecycleMessages } from "../../src/subscriptions/postgresLifecycleMessages.js";
+import { createPostgresSubscriptionWinback } from "../../src/subscriptions/postgresWinback.js";
 import { runAtRiskNotices } from "../../src/subscriptions/postgresNoticeExtensions.js";
 import type { SubscriptionQueryExecutor } from "../../src/subscriptions/postgresRenewalStore.js";
 
@@ -354,5 +355,37 @@ describe("createPostgresLifecycleMessages dispatch policy and error visibility",
     expect(queries.filter((q) => q.text.includes("dunning_lifecycle_recipient"))).toHaveLength(1);
     expect(queries.filter((q) => q.text.includes("communications_notification_control_enabled"))).toHaveLength(1);
     expect(queries.filter((q) => q.text.includes("communications_recipient_consent_state"))).toHaveLength(0);
+  });
+
+  it("skipSubscription leaves the messages of a subscription untouched", async () => {
+    const texts: string[] = [];
+    const candidate = { idempotency_key: "winback-1", fingerprint: "f", subscription_id: "sub-other", client_id: "cli-1", email: "buyer@example.test", status: "queued" };
+    let scans = 0;
+    const warning = { subscription_id: "sub-other", client_id: "cli-1", health_state: "method_missing", renewal_at: "2999-12-26T00:00:00.000000Z", next_cycle_at: "2999-12-26" };
+    const notice = { id: "evt-1", source: "event", subscription_id: "sub-other", client_id: "cli-1", kind: "subscription.activated", payload: {}, outbox: false };
+    const late = { id: "late-1", claim_token: "token-1", subscription_id: "sub-other", recipient_kind: "customer" }, given: unknown[] = [];
+    const db: SubscriptionQueryExecutor = {
+      async query(text, values) {
+        texts.push(text);
+        // Written after the list of the skipped ones, so the claim takes it.
+        if (text.includes("subscription_dunning_claim_batch(")) return { rows: [late] };
+        if (text.includes("attempt_count=attempt_count-1")) given.push(values);
+        if (text.includes("pg_try_advisory_lock")) return { rows: [{ locked: true }] };
+        if (text.includes("WITH sources AS")) return { rows: [notice] };
+        if (text.includes("subscriber_retention_plan_due")) return { rows: [{ plan: {} }] };
+        if (text.includes("dunning_lifecycle_scan_at_risk_page_service")) return { rows: scans++ ? [] : [warning] };
+        if (text.includes("SELECT i.idempotency_key,i.fingerprint")) return { rows: [candidate] };
+        return { rows: [] };
+      },
+    };
+    const skipSubscription = vi.fn(async (id: string) => id === "sub-other");
+    const delivery = { readReceipt: vi.fn().mockResolvedValue(null), send: vi.fn() }, bind = vi.fn();
+    const options = { withSession: <T>(work: (session: SubscriptionQueryExecutor) => Promise<T>) => work(db), skipSubscription, delivery, bind };
+    expect(await createPostgresLifecycleMessages(options).run(10)).toMatchObject({ sent: 0, failed: 0, skipped: 2 });
+    expect(given).toEqual([["late-1", "token-1"]]);
+    expect(await createPostgresSubscriptionWinback(options).run(10)).toMatchObject({ sent: 0, failed: 0, scanned: 0 });
+    expect(skipSubscription).toHaveBeenCalledTimes(4);
+    expect([delivery.readReceipt, delivery.send, bind].map((call) => call.mock.calls.length)).toEqual([0, 0, 0]);
+    expect(texts.filter((text) => text.includes("pg_try_advisory_lock"))).toEqual([]);
   });
 });

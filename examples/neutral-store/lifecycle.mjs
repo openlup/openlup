@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { env } from 'node:process';
 import { stripVTControlCharacters } from 'node:util';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { parseTargetOriginUrl, readStarterDiagnostic, starterDiagnostic, storeGuidance, unusedSeamCodes } from './shared/refusals.ts';
+import { completeRefusal, jobsHeldCode, jobsHeldGuidance, parseTargetOriginUrl, readStarterDiagnostic, starterDiagnostic, storeGuidance, unusedSeamCodes } from './shared/refusals.ts';
 import { seedPhysicalGuidance } from './shared/seed-physical.ts';
 import { actionPath } from './shared/action-path.ts';
 import { assertRuntimeIdentity, connectRuntime, mountedRuntimeLine, prepareRuntimeHandoff,
@@ -111,6 +111,7 @@ function commandRefusal(error, stage, allowLegacy = false) {
       `${localPortFix} Run \`./lifecycle up\` again.`));
   const [commandFix, commandRecheck] = command === 'refusals'
     ? ['Use `./lifecycle refusals` with at most one `--json` option.', 'Repeat the refusals command with the corrected options.']
+    : command === 'jobs' && code.startsWith('starter_argument_') ? ['Use `./lifecycle jobs` to read, or `./lifecycle jobs release <held-since>` with the time that it shows.', 'Run `./lifecycle jobs`.']
     : command === 'origin' ? ['Run `./lifecycle origin` without arguments.', 'Run `./lifecycle origin`.'] : [];
   return installationFinding(refusal(code, diagnostic?.guidance?.path ?? stage, observed, cause,
     commandFix ?? diagnostic?.guidance?.fix ?? fix, commandRecheck ?? recheck));
@@ -502,10 +503,11 @@ if (command === 'refusals') {
         const say = text => process.stdout.write(text + '\n');
         const log = `Read the output of the host: docker compose --project-name ${project} logs application`;
         try {
-          const { worker, unconfirmed } = JSON.parse(composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs',
+          const { worker, unconfirmed, hold } = JSON.parse(composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs',
             'background-status', '--configuration', configuration]).stdout);
           if (typeof worker !== 'boolean' || !Number.isInteger(unconfirmed)) throw new Error('invalid background status');
-          say(worker ? `A background worker runs for the configuration ${configuration}.`
+          if (hold) say(`${hold.observed} ${hold.fix}`);
+          else say(worker ? `A background worker runs for the configuration ${configuration}.`
             : `No background worker is connected for the configuration ${configuration}. ${log}`);
           if (unconfirmed) say(`${unconfirmed} renewal payment${unconfirmed === 1 ? ' has' : 's have'} no final result. See Exceptions in the operator panel.`);
         } catch { say(`The background worker and the renewal payments could not be checked. ${log}`); }
@@ -553,8 +555,12 @@ if (command === 'refusals') {
     const { workerConnected } = await import('./host/background-work.ts');
     const configuration = lifecycleOptions(args);
     const { countUnconfirmedRenewals } = await import('./host/support-exceptions.ts');
-    process.stdout.write(JSON.stringify(await freshRuntimeRead(runtimeConnectionString(), async db =>
-      ({ worker: await workerConnected(db, configuration), unconfirmed: await countUnconfirmedRenewals(db) }))) + '\n');
+    const { readJobsHold } = await import('./host/job-admission.ts');
+    const status = await freshRuntimeRead(runtimeConnectionString(), async db => {
+      const hold = await readJobsHold(db), unconfirmed = await countUnconfirmedRenewals(db);
+      return hold ? { worker: false, unconfirmed, hold: jobsHeldGuidance(hold) } : { worker: await workerConnected(db, configuration), unconfirmed };
+    });
+    process.stdout.write(JSON.stringify(status) + '\n');
   } catch { process.exitCode = 2; }
 } else if (command === 'serve-demo') {
   // Internal container entry: private runtime state never enters the image or Compose values.
@@ -775,6 +781,10 @@ if (command === 'refusals') {
       if (!connectionString) throw new Error('starter_runtime_connection_required');
       const publicOrigin = config.publicOrigin ?? `http://127.0.0.1:${options.port}`;
       const { assertStoreDatabase, assertStoreDatabaseUrl } = await import('./host/demonstration-marker.ts');
+      const printJob = result => {
+        process.stdout.write(JSON.stringify(result) + '\n');
+        if (result.code === jobsHeldCode) process.exitCode = 1;
+      };
       if (command === 'mail-status' || command === 'mail-reconcile') {
         const { reconcileStoreEmail } = await import('./host/email-status.ts');
         const inspect = command === 'mail-status';
@@ -814,7 +824,7 @@ if (command === 'refusals') {
             const { runCheckoutRecovery } = await import('./host/paid-mail.ts');
             const { composeStoreEmail } = await import('./host/native-composition.ts');
             const delivery = await composeStoreEmail(connectionString, pool, config, { env });
-            process.stdout.write(JSON.stringify(await runCheckoutRecovery({ executor: pool, config, publicOrigin, delivery })) + '\n');
+            printJob(await runCheckoutRecovery({ executor: pool, config, publicOrigin, delivery }));
           }
         } finally { await pool.end(); }
       } else if (record) {
@@ -830,7 +840,7 @@ if (command === 'refusals') {
         } else {
           result = await runScheduledCare(connectionString, config, { publicOrigin, email: { env } });
         }
-        process.stdout.write(JSON.stringify(result) + '\n');
+        printJob(result);
       }
     }
   } catch (error) {
@@ -847,6 +857,44 @@ if (command === 'refusals') {
       process.exitCode = 2;
     }
   }
+} else if (command === 'jobs') {
+  let handoff, unlock;
+  try {
+    const release = args[0] === 'release', rest = release ? args.slice(2) : args;
+    if (release && (!args[1] || args[1].startsWith('--'))) throw starterDiagnostic('starter_argument_value_required');
+    const selected = lifecycleOptions(rest);
+    if (runtimeMounted()) {
+      // Internal entry inside the installation container. Only its socket reaches the databases as the installer.
+      const { selectConfiguration } = await import('./owned/store.config.ts');
+      const { assertStoreDatabase } = await import('./host/demonstration-marker.ts');
+      const { connectInstaller, readHeldJobs, releaseStoreJobs } = await import('./installation/held-jobs.ts');
+      const config = selectConfiguration(selected);
+      const db = await connectInstaller('neutral_store').catch(error => {
+        throw ['ENOENT', 'ECONNREFUSED', '57P03'].includes(error.code) ? starterDiagnostic('starter_store_not_running') : error;
+      });
+      try {
+        await assertStoreDatabase(db, config);
+        const result = release ? await releaseStoreJobs(db, args[1]) : await readHeldJobs(db, config);
+        await new Promise((done, fail) => process.stdout.write(JSON.stringify(result, null, 2) + '\n', error => error ? fail(error) : done()));
+        if (result.kind === 'refused') process.exitCode = 1;
+      } finally { await db.end(); }
+    } else {
+      checkDocker(dockerPrerequisites);
+      if (release) { await admitProjectState(); unlock = await lockProjectOperation(); }
+      const project = await recordedProject();
+      if (!project) throw starterDiagnostic('starter_store_not_running');
+      assertProjectFolder(project, true);
+      handoff = prepareRuntimeHandoff(project, [root]);
+      const { status, error } = spawnSync('docker', ['compose', '--project-name', project, 'run', '--rm', '--no-deps', '-T', 'installation',
+        'node', 'lifecycle.mjs', 'jobs', ...args], { cwd: root, env: { ...env, ...handoff.environment }, stdio: ['ignore', 'inherit', 'inherit'] });
+      if (error) throw error;
+      process.exitCode = status ?? 1;
+    }
+  } catch (error) {
+    const finding = commandRefusal(error, '/jobs', true);
+    process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
+    process.exitCode = 2;
+  } finally { try { handoff?.cleanup(); } finally { await unlock?.(); } }
 } else if (command === 'operator' && runtimeMounted()) {
   // Internal entry inside the application container. The host command below adds the rosters as the database owner.
   const { createPostgresOperatorIdentityStore } = await import('@openlup/platform/identity');
@@ -957,7 +1005,7 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else {
-  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--brief <file> | --configuration <id>] [--json] | operator <e-mail> | sign-in-code <e-mail> | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | renewal-result --configuration <id> --operation <renewal-id> --reference <provider-payment> --operator <name> --reason <text> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
+  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--brief <file> | --configuration <id>] [--json] | operator <e-mail> | sign-in-code <e-mail> | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | renewal-result --configuration <id> --operation <renewal-id> --reference <provider-payment> --operator <name> --reason <text> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | jobs [release <held-since>] [--configuration <id>] | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
   process.exitCode = 2;
 }
 

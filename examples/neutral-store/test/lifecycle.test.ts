@@ -1407,6 +1407,7 @@ async function witnessFreshDatabase(app: string, scratch: string, env: NodeJS.Pr
     assert.deepEqual(rules.split('\n'), [
       'local|{postgres}|{postgres}|||trust||',
       'local|{neutral_store}|{starter_install}|||trust||',
+      'local|{"/^neutral_store_before_[0-9]{8}_[0-9]{6}$"}|{starter_install}|||trust||',
       'local|{all}|{all}|||reject||',
       'host|{neutral_store}|{openlup_catalog_publication}|all||scram-sha-256||',
       'host|{neutral_store}|{starter_runtime}|all||scram-sha-256||',
@@ -1607,6 +1608,30 @@ test('operator and sign-in-code check the address first and add rosters only for
   } finally { rmSync(app, { recursive: true, force: true }); }
 });
 
+test('jobs reads and releases in the installation container and passes its exit code on', () => {
+  const { app, io } = proofApplication('jobs-command-'), home = realpathSync(mkdtempSync(join(tmpdir(), 'jobs-home-')));
+  try {
+    writeFileSync(join(app, 'docker'), '#!/bin/sh\nprintf "%s\\n" "$*" >> io\ncase "$*" in *" run "*) echo answer; exit 1;; esac\n', { mode: 0o755 });
+    const run = (...args: string[]) => spawnSync(process.execPath, ['lifecycle.mjs', 'jobs', ...args], { cwd: app, encoding: 'utf8',
+      env: { PATH: [app, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter), HOME: home } });
+    for (const [code, ...args] of [['starter_argument_value_required', 'release'], ['starter_argument_value_required', 'release', '--accept-differences'],
+      ['starter_argument_unknown', '--accept-differences'], ['starter_argument_unknown', 'release', 'time', '--accept-differences']] as [string, ...string[]][]) {
+      const refused = run(...args);
+      assert.equal(refused.status, 2); assert.equal(refused.stderr.split('\n')[0], code); assert.match(refused.stderr, /Fix: Use `\.\/lifecycle jobs` to read/u);
+    }
+    assert.equal(io(), '');
+    assert.equal(run().stderr.split('\n')[0], 'starter_store_not_running');
+    assert.doesNotMatch(io(), / run /u);
+    mkdirSync(join(app, '.context'), { recursive: true });
+    writeFileSync(join(app, '.context/compose-project'), 'jobs-command\n');
+    for (const args of [[], ['release', '2026-01-02T03:04:05.000Z']]) {
+      const passed = run(...args);
+      assert.deepEqual([passed.status, passed.stdout], [1, 'answer\n'], passed.stderr);
+      assert.ok(io().endsWith(['compose --project-name jobs-command run --rm --no-deps -T installation node lifecycle.mjs jobs', ...args].join(' ') + '\n'));
+    }
+  } finally { for (const path of [app, home]) rmSync(path, { recursive: true, force: true }); }
+});
+
 test('up, down, operator and sign-in-code refuse a Compose project that another store directory runs', () => {
   const { app } = proofApplication('project-owner-'), other = join(app, 'other'), home = mkdtempSync(join(realpathSync(tmpdir()), 'project-owner-home-'));
   try {
@@ -1654,6 +1679,12 @@ test('up, down, operator and sign-in-code refuse a Compose project that another 
       assert.ok(answer.includes('a new name in `.env`'), answer);
       assert.equal(answer.includes('.context/compose-project'), recorded);
       assert.equal(existsSync(record), recorded);
+    }
+    // `jobs` works only with that record.
+    writeFileSync(join(app, 'owner'), other + '\n'); writeFileSync(record, 'store-a\n', { mode: 0o600 });
+    for (const command of [['jobs'], ['jobs', 'release', '2026-01-02T03:04:05.000Z']]) {
+      const { result, acted, refused } = run(command);
+      assert.deepEqual([refused, result.status, acted], [true, 2, []], result.stderr);
     }
     // The same directory, a project without containers, and a directory that was moved or deleted stay possible.
     for (const owner of [app + '\n' + other + '\n', join(app, '.') + '\n', '', '\n', join(app, 'gone') + '\n', '/\n']) for (const command of commands) {
