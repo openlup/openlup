@@ -15,7 +15,7 @@ import { orderOwner, otherInstalledStore, otherStores, otherStoreSubscriptions, 
 import { composeNativeBindings } from '../../examples/neutral-store/host/native-composition.ts';
 import { runCheckoutRecovery } from '../../examples/neutral-store/host/paid-mail.ts';
 import type { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
-import { runScheduledCare, runScheduledRenewal } from '../../examples/neutral-store/host/scheduled-renewal.ts';
+import { recordRenewalPayment, runScheduledCare, runScheduledRenewal } from '../../examples/neutral-store/host/scheduled-renewal.ts';
 import { postPendingSales } from '../../examples/neutral-store/host/tax-transactions.ts';
 import { connectInstaller, holdStoreJobs, putBackStoreJobs, readHeldJobs } from '../../examples/neutral-store/installation/held-jobs.ts';
 import { installationFinding } from '../../examples/neutral-store/installation/refusals.ts';
@@ -400,6 +400,14 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
     expect(await facts()).toEqual(before);
     await foreign([first.subscriptionId, second.subscriptionId], () => renewal(configured(seller, config => { config.batchLimit = 1; }), { now }));
     expect(await renewals()).toEqual({ [active.subscriptionId]: 'succeeded' });
+  }, 60_000);
+  it('a payment that an operator found is recorded only with the configuration of its own store', async () => {
+    const { rows: [operation] } = await owner.query('SELECT id FROM public.subscription_renewal_operations WHERE subscription_id=$1', [active.subscriptionId]);
+    const payment = { operationId: operation.id, providerPaymentRef: 'fixture-payment', operator: 'Example', reason: 'Case 42' }, before = await facts();
+    expect(await recordRenewalPayment(runtimeUrl, own[other], payment)).toMatchObject({ kind: 'refused', code: 'other_store_renewal' });
+    // The renewal of the own store goes on to the payment rail, which this fixture does not have.
+    expect(await recordRenewalPayment(runtimeUrl, own[seller], payment)).toMatchObject({ kind: 'refused', code: 'payment_rail_unavailable' });
+    expect(await facts()).toEqual(before);
   }, 60_000);
   it('retry: the other worker neither charges nor reads back, and older foreign ones do not fill a batch of one', async () => {
     await renewal(configured(seller, config => { config.sandbox.initial = 'declined'; }), { now: () => days(40, 1) });

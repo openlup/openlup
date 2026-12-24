@@ -21,7 +21,7 @@ import { createOriginPolicy } from '../../examples/neutral-store/host/origin-pol
 import { runCheckoutRecovery } from '../../examples/neutral-store/host/paid-mail.ts';
 import { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
 import { readQuoteAcceptanceKeyring } from '../../examples/neutral-store/host/quote-secret.ts';
-import { runScheduledRenewal } from '../../examples/neutral-store/host/scheduled-renewal.ts';
+import { recordRenewalPayment, runScheduledRenewal } from '../../examples/neutral-store/host/scheduled-renewal.ts';
 import { createApplication } from '../../examples/neutral-store/host/server.ts';
 import { createStarterStoreJobs } from '../../examples/neutral-store/host/store-jobs.ts';
 import { storeWorkerJobs } from '../../examples/neutral-store/host/worker.ts';
@@ -247,6 +247,9 @@ describe('a held store', () => {
     expect(await subscriptionOf(bought.orderRef)).toMatch(/^[0-9a-f-]{36}$/u);
     const { repairPaidActivation } = await import('../../examples/neutral-store/host/acquisition-predecessors.ts');
     expect(await repairPaidActivation(runtime, config, unattached)).toMatchObject({ renewalAttachment: 'complete' });
+    // An operator also starts the record of a renewal payment. No renewal has this ID, so the answer comes from the recorder.
+    expect(await recordRenewalPayment(address(name, 'starter_runtime'), config, { operationId: randomUUID(), providerPaymentRef: 'fixture-payment', operator: 'Example', reason: 'Case 42' },
+      { paymentAdapter: adapter, paymentRailMode: 'test' })).toMatchObject({ kind: 'refused', code: 'operation_unknown' });
     expect(await shop.cron('promotion-claim-sweep')).toMatchObject({ status: 200 }); expect(shop.ran).toEqual(['promotion-claim-sweep']);
     const sweeps = async () => Number((await owner.query("SELECT count(*) FROM public.platform_job_runs WHERE job_name='promotion-claim-sweep' AND status='success'")).rows[0].count);
     const done = await sweeps(), close = startCatalogueReadinessJobs(address(name, 'starter_runtime'), catalogueWatchdogPrincipalId(config));

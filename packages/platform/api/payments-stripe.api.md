@@ -167,7 +167,7 @@ export interface PaymentProviderRecoveryProvider {
 
 ```ts
 import type { PaymentAdapter, PaymentAdapterCapabilities, PaymentVerifyNormalizePort } from "../contracts/index.js";
-import { type StripeSandboxClient } from "./stripeSandboxPaymentExecutionAdapter.js";
+import { type StripeIntentLike, type StripeSandboxClient } from "./stripeSandboxPaymentExecutionAdapter.js";
 import { type StripePaymentIntentReader } from "./stripePaymentReconciliationProvider.js";
 /** Standalone webhook verification config; requires no Stripe API execution client. */
 export interface StripeWebhookVerifyPortConfig {
@@ -201,9 +201,19 @@ export interface StripeRefundClient {
         complete: boolean;
     }>;
 }
+/** Optional read of one payment with the facts that prove which order it belongs to and when it was charged. */
+export interface StripeRecoveryClient {
+    /** A recovery read calls this in place of `retrievePaymentIntent`. Both facts must come from the provider's record:
+     * `localIntentId` is `metadata.paymentIntentId` of the payment, `chargedAt` is `created` of its latest charge, in seconds. */
+    retrievePaymentIntentForRecovery(paymentIntentId: string): Promise<{
+        intent: StripeIntentLike;
+        localIntentId: string | null;
+        chargedAt: number | null;
+    }>;
+}
 /** Host-owned client, credentials, SDK construction and mode policy. clock returns UTC seconds. */
 export interface StripePaymentAdapterConfig {
-    client: Omit<StripeSandboxClient, "createSetupIntent"> & Partial<Pick<StripeSandboxClient, "createSetupIntent">> & StripePaymentIntentReader & Partial<StripeRefundClient>;
+    client: Omit<StripeSandboxClient, "createSetupIntent"> & Partial<Pick<StripeSandboxClient, "createSetupIntent">> & StripePaymentIntentReader & Partial<StripeRefundClient> & Partial<StripeRecoveryClient>;
     webhookSigningSecrets: readonly string[];
     mode: "live" | "test";
     supportedCurrencies: readonly string[];
