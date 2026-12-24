@@ -155,6 +155,14 @@ unpaid. The store booked at most one of them. The case names the other payment. 
 card adapter it goes back to the customer once, in the next runs, and the case closes when
 the provider confirms the refund.
 
+With an adapter that can refund, the signed refund event alone never closes this case. So
+after a refund made by hand in the panel of the provider, the case can stay although the
+money is back: while the store cannot read the payment or the provider's record does not
+match the renewal, after a partial refund, or after the store's own refunds failed for 30
+days. It stays for good when the adapter cannot read the payment at all, or does not say
+`alreadyRefunded` for a refused refund. Check at the provider before you return a payment
+again.
+
 ### Renewal payment to be checked
 
 The renewal is paid. The provider also reports this payment for it, and the store cannot

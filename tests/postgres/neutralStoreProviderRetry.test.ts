@@ -2162,6 +2162,32 @@ it('keeps the case of a second payment whose refund by the store failed, also wh
   expect(await panelReturns(subject)).toEqual([]);
 }), 180_000);
 
+it('keeps the case of a second payment whose refund by the store failed, on a card connection that cannot list, after one failed read', async () => {
+  const provider = cardProvider(), adapter = await cardAdapter(provider, 'listCustomerPaymentIntents'), store = await host(adapter);
+  try {
+    const subject = await subscribed(store, provider, adapter), row = await lostFirst(subject, provider);
+    for (const hours of [1, 26, 71, 78]) await subject.run(hours);
+    expect(await store.as('subscription.cancelDirect', (await customer(subject, subject.at(78))).client, { subscriptionRef: subject.id })).toMatchObject({ ok: true });
+    collect(subject, row, 79);
+    expect(await subject.event('payment_intent.succeeded', row, 79)).toBe(200);
+    provider.state.refunded = refund => { refund.status = 'failed'; };
+    const run = async (hours: number) => await subject.run(hours, everyPayment);
+    await run(81);
+    expect(await refundEvent(store, provider, row)).toBe(200);
+    for (const hours of [106, 131, 156]) await run(hours);
+    let failed = 0;
+    provider.state.before = (call, paid) => { if (call === 'read' && paid!.id === row.id) { failed++; throw new Error('synthetic outage'); } };
+    await run(181);
+    expect(failed).toBeGreaterThan(0);
+    expect(await panelReturns(subject)).toEqual([row.id]);
+    delete provider.state.before;
+    delete provider.state.refunded;
+    for (const hours of [206, 231]) await run(hours);
+    expect(provider.refunds.filter(refund => refund.status === 'succeeded')).toHaveLength(1);
+    expect(await panelReturns(subject)).toEqual([]);
+  } finally { await store.close(); }
+}, 180_000);
+
 it('returns no money that the provider does not name as a payment of this renewal', () => withStore(async (provider, store, adapter) => {
   for (const [name, change] of [
     ['another order', (row: Row) => { row.metadata = { paymentIntentId: randomUUID() }; }],

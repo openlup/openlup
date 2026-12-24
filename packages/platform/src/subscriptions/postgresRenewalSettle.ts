@@ -199,9 +199,9 @@ export function createPostgresProviderRenewalSettle(input: ProviderRenewalPaymen
         }
         // Money that moved after the payment has its own diagnostic. Not every connection gives it, and the signed event tells it then.
         const moved = read && "diagnostic" in read && read.diagnostic === "capture_review";
-        // A payment that the store sends back ends only with that refund's own result, also after a failed read. The provider
-        // signs its refund event also for a refund that can still fail.
-        const storeReturns = which === "second" && Boolean(adapter.createRefund) && state !== "unnamed";
+        // Where the connection can refund, a second payment ends only with the provider's answer about it or its refunds, however
+        // the read came out. The provider signs its refund event also for a refund that can still fail.
+        const storeReturns = which === "second" && Boolean(adapter.createRefund);
         const nothing = which === "booked" || state === "closed" || state === "refused", sends = !nothing && storeReturns && (state === "paid" || moved);
         if (!(nothing || (sends ? !held && await giveBack(row!, payment, age) : moved || (back && !storeReturns)))) continue;
         const ended = [];
