@@ -225,7 +225,9 @@ test('forged fresh cadence/SKU/quantity refuse quote and checkout with zero writ
       expectedTotal: { amountMinor: 1000, currency: config.market.currency } };
     await assert.rejects(quotes.quote(input,context),{ message: code });
     const result = await dispatchAction(bindings,'checkout.create',input,context);
-    assert.deepEqual(result,{ ok: false,code });
+    assert.deepEqual(result,code !== 'unknown_sku' ? { ok: false,code } : { ok: false,code,fix: 'Remove the named product.',
+      issues: [{ path: 'cart.lines.0',code: 'product_not_sold',subject: 'UNKNOWN',message: isPolish(config.market.defaultLocale)
+        ? 'UNKNOWN: już nie do kupienia. Usuń produkt.' : 'UNKNOWN: no longer sold. Remove the product.' }] });
   }
   assert.equal(writes,0);
 });
@@ -304,6 +306,66 @@ test('fresh published one-time checkout admits resolved catalogue SKUs and still
   assert.deepEqual(await dispatchAction(bindings, 'checkout.create',
     { ...baseInput, expectedTotal: newTotal }, actorContext), { ok: false, code: 'starter_attempt_limited' });
   assert.equal(seenQueries.some(sql => sql.includes('catalog_admission_requires_quote_authority')), false);
+});
+
+test('a product that the operator stopped selling in a mode is named in the price refusal and at checkout', async () => {
+  const { db, actor, sold } = freshQuoteFixture(), { sku } = cart.lines[0]!, product = config.offer.products.find(item => item.sku === sku)!;
+  const actions = composePurchaseCapabilities(db, {} as never, async () => ({ allowed: false }), {} as never, { predecessors: unavailable });
+  const bindings = { ...pendingBindings(), actions, resolveCatalogue: async () => ({ ok: true as const, value: { products: [...config.offer.products] } }) };
+  const once = { ...cart, mode: 'one_time' as const, cadenceDays: null }, { locales } = config.market;
+  const quote = (selected: object, locale: typeof locales[number]) => dispatchAction(bindings, 'offer.validate',
+    { cart: selected, locale, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY }, { ...context, actor });
+  const text = { one_time: ['not sold as a one-time purchase now. Choose another purchase option or remove the product.', 'sprzedaż jednorazowa jest teraz wyłączona. Wybierz inny sposób zakupu lub usuń produkt.'],
+    subscription: ['not sold as a subscription now. Choose another purchase option or remove the product.', 'sprzedaż w subskrypcji jest teraz wyłączona. Wybierz inny sposób zakupu lub usuń produkt.'] };
+  Object.assign(sold, { oneTime: false, subscription: false });
+  for (const locale of locales) for (const selected of [once, cart]) {
+    const refusal = { ok: false, code: 'purchase_mode_unavailable', fix: 'Choose another purchase mode for the named product, or remove it.',
+      issues: [{ path: 'cart.lines.0', code: 'product_not_sold', subject: sku, message: `${product.name[locale]}: ${text[selected === once ? 'one_time' : 'subscription'][isPolish(locale) ? 1 : 0]}` }] };
+    assert.deepEqual(await quote(selected, locale), refusal);
+    if (selected === once) assert.deepEqual(await dispatchAction(bindings, 'checkout.create', { ...payload, cart: selected, locale,
+      expectedTotal: { amountMinor: 1, currency: config.market.currency } }, { ...context, actor }), refusal);
+  }
+});
+
+test('a refusal names the line and the mode that is not sold, also for one product on two lines and in a box', async () => {
+  const store = structuredClone(config), { sku, name } = store.offer.products[0]!, locale = store.market.defaultLocale;
+  Object.assign(store.offer, { purchaseSelectionVersion: 2, minUnits: 1, maxUnits: 12 });
+  store.quote.acquisition.enabled = false;
+  store.offer.bundleOffers = [{ code: 'PAIR', title: { en: 'Pair', pl: 'Para' }, permittedPurchaseModes: ['one_time', 'subscription'], contents: [{ sku, quantity: 2 }], fixtureTargetMinor: 5000 }];
+  const actions = { 'offer.validate': async () => assert.fail('a refused cart reached the quote') };
+  const once = { lineKey: 'today', mode: 'one_time', sku, quantity: 1 }, monthly = { ...once, lineKey: 'monthly', mode: 'subscription' };
+  const pl = isPolish(locale), text = { one_time: pl ? 'sprzedaż jednorazowa' : 'one-time purchase', subscription: pl ? 'w subskrypcji' : 'subscription' };
+  for (const [unsold, lines, path] of [
+    ['subscription', [once, monthly], 'cart.lines.1'], ['one_time', [monthly, once], 'cart.lines.1'], ['one_time', [once, monthly], 'cart.lines.0'],
+    ['subscription', [once, { lineKey: 'box', mode: 'subscription', quantity: 1, bundle: { code: 'PAIR' } }], 'cart.lines'],
+  ] as const) {
+    for (const product of store.offer.products) product.permittedPurchaseModes = [unsold === 'one_time' ? 'subscription' : 'one_time'];
+    const selection = { schemaVersion: 2, configuration: store.id, lines, subscription: { offerVersion: 'classic', cadenceDays: store.offer.defaultCadenceDays } };
+    const answer = await dispatchAction({ ...pendingBindings(), actions, sandboxPayments: true }, 'offer.validate', { cart: selection, locale, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY }, { ...context, config: store });
+    assert.ok(!answer.ok);
+    const [issue] = answer.issues ?? [];
+    assert.deepEqual([answer.code, issue?.path, issue?.subject], ['purchase_mode_unavailable', path, sku], `${unsold} ${path}`);
+    assert.ok(issue!.message!.startsWith(name[locale]) && issue!.message!.includes(text[unsold]), issue!.message);
+  }
+});
+
+test('a catalogue product that is no longer sold in a mode, or at all, is named in the price refusal and at checkout', async () => {
+  const { db, actor } = freshQuoteFixture(), sku = 'PUBLISHED-ONCE', listed = { ...config.offer.products[0]!, sku, permittedPurchaseModes: ['one_time' as const] };
+  const actions = composePurchaseCapabilities(db, {} as never, async () => ({ allowed: false }), {} as never, { predecessors: unavailable });
+  const locale = config.market.defaultLocale, pl = isPolish(locale);
+  for (const [products, code, message] of [
+    [[...config.offer.products, listed], 'purchase_mode_unavailable', `${listed.name[locale]}: ${pl ? 'sprzedaż w subskrypcji jest teraz wyłączona. Wybierz inny sposób zakupu lub usuń produkt.'
+      : 'not sold as a subscription now. Choose another purchase option or remove the product.'}`],
+    [[...config.offer.products], 'unknown_sku', `${sku}: ${pl ? 'już nie do kupienia. Usuń produkt.' : 'no longer sold. Remove the product.'}`],
+  ] as const) {
+    const bindings = { ...pendingBindings(), actions, resolveCatalogue: async () => ({ ok: true as const, value: { products: [...products] } }) };
+    const input = { cart: { ...cart, lines: [{ sku, quantity: 6 }] }, locale, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY };
+    const refusal = { ok: false, code, issues: [{ path: 'cart.lines.0', code: 'product_not_sold', subject: sku, message }] };
+    for (const [operation, extra] of [['offer.validate', {}], ['checkout.create', { ...payload, expectedTotal: { amountMinor: 1, currency: config.market.currency } }]] as const) {
+      const { fix, ...answer } = await dispatchAction(bindings, operation, { ...extra, ...input }, { ...context, actor }) as Record<string, unknown>;
+      assert.deepEqual([answer, typeof fix], [refusal, 'string'], operation);
+    }
+  }
 });
 
 for (const narrowing of ['withdrawn offers', 'lowered quantity and line limits']) {
@@ -616,6 +678,7 @@ function freshQuoteFixture(
   const listId = '00000000-0000-4000-8000-000000000004', priceId = '00000000-0000-4000-8000-000000000005';
   const actor = { ...context.actor, customerRef: clientId, principalRef: '00000000-0000-4000-8000-000000000001', requesterKey: 'b'.repeat(64) };
   const validFrom = '2000-01-01T00:00:00Z';
+  const sold = { oneTime: true, subscription: true };
   let price = 1000, active: PromotionRow | undefined, databaseAt: string | undefined, paidSubscriptions = 0, catalogueReads = 0, policies: Record<string, unknown>[] = [];
   const query = async (sql: string, values: unknown[] = []) => {
     const clock = databaseClock(sql, databaseAt);
@@ -628,7 +691,7 @@ function freshQuoteFixture(
       return { rows: [{
         product_id: item.productId, product_slug: item.document.productSlug, primary_sku_id: variant.skuId, current_document_revision_id: item.id,
         sku_id: variant.skuId, sku_product_id: item.productId, sku_code: sku, net_content_unscaled: variant.physical.netWeightG,
-        sku_status: 'active', sellable_one_time: true, sellable_subscription: true, is_addon: false, asset_ref: null,
+        sku_status: 'active', sellable_one_time: sold.oneTime, sellable_subscription: sold.subscription, is_addon: false, asset_ref: null,
         document_revision_id: item.id, document_product_id: item.productId, document_revision_no: item.document.revisionNo,
         document_schema_id: item.document.schemaVersion, document_ref: item.id, document_source_ref: item.document.sourceRef, document_digest: item.digest,
       }] };
@@ -657,7 +720,7 @@ function freshQuoteFixture(
     return onQuery(sql, values);
   };
   const db = { query, async connect() { return { query, release() {} }; } } as unknown as Pool;
-  return { db, actor, clientId, orderId, validFrom, listId, reads: () => catalogueReads,
+  return { db, actor, clientId, orderId, validFrom, listId, sold, reads: () => catalogueReads,
     setDatabaseTime(at?: string) { databaseAt = at; },
     setPolicies(rows: Record<string, unknown>[]) { policies = rows; },
     reprice(amount: number) { price = amount; }, enableSignedTerms(paid = 0) { active = row(); paidSubscriptions = paid; },
@@ -780,7 +843,8 @@ test('a same-price removal and reissue after the catalogue read rolls back the f
     return { ok: true, value: { products: publishedOffer.quoteProducts }, recurringRevisions: publishedOffer.recurringRevisions };
   } });
   assert.deepEqual(result, { ok: false, code: 'starter_quote_refresh_required' });
-  assert.deepEqual(events, ['page read', 'BEGIN ISOLATION LEVEL READ COMMITTED', 'draft locked', 'starter-classic-v1', 'classic', 'ROLLBACK']);
+  const stockRead = ["BEGIN READ ONLY; SET LOCAL statement_timeout = '1s'", 'SELECT clock_timestamp() AS at', 'ROLLBACK'];
+  assert.deepEqual(events, ['page read', ...stockRead, 'BEGIN ISOLATION LEVEL READ COMMITTED', 'draft locked', 'starter-classic-v1', 'classic', 'ROLLBACK']);
 });
 
 test('published renewal review keeps the quoted edit deadline and distinguishes one-time merchandise from payable totals', async () => {
@@ -1181,7 +1245,8 @@ test('fresh checkout compensates a rejected stock write before reading or reserv
   const input = { ...payload, cart: oneTimeCart };
   const quote = await createNativeQuoteService(db, unavailable).quote(input, { ...context, actor });
   const result = await actions['checkout.create']!({ ...input, expectedTotal: quote.snapshot.quote.totalGross }, { ...context, actor });
-  assert.deepEqual(never, []);
+  // Only the stock read before the draft, whose failure does not stop the checkout.
+  assert.deepEqual(never, ["BEGIN READ ONLY; SET LOCAL statement_timeout = '1s'", 'ROLLBACK']);
   assert.deepEqual(result, { ok: false, code: 'starter_command_conflict' });
   assert.deepEqual(effects, ['create', 'destination', 'stock', 'compensation']);
   assert.equal(compensation.length, 1);

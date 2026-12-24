@@ -202,7 +202,9 @@ for (const mode of ['one_time', 'subscription'] as const) {
       data: { cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY },
     });
     if (!sells(mode)) {
-      expect(await (await validate(unsoldModeCart(store, mode))).json()).toEqual({ ok: false, code: 'purchase_mode_unavailable' });
+      const cart = unsoldModeCart(store, mode);
+      expect(await (await validate(cart)).json()).toMatchObject({ ok: false, code: 'purchase_mode_unavailable',
+        issues: [{ code: 'product_not_sold', subject: cart.lines[0]!.sku }] });
       return;
     }
     const entry = storeProof.routes?.selectionEntry?.[mode];

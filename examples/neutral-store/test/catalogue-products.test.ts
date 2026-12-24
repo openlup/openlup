@@ -268,6 +268,7 @@ test('a quote refusal means no offer, and a failure to read is named without hid
   const store = structuredClone(config);
   delete store.purchase.deliveryAlignment;
   store.purchase.taxBasis = 'tax_exclusive';
+  store.quote.acquisition.enabled = false; // The host refuses its subscriptions otherwise.
   let stock = true;
   const catalogue = composeCatalogueStorefront({ run: work => work({ async query(sql) {
     if (sql.includes('clock_timestamp()')) return { rows: [{ at: new Date(atTime) }] };
