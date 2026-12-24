@@ -801,19 +801,10 @@ To go back, restore the backup from step 1 and follow
 database is now the older store that you just left, and `./lifecycle jobs` also
 lists the pauses, cancellations and dates that it had from the older file.
 **Repeat only what happened there after its restore**, or you pause or cancel
-customers who came back. Pause every other customer in that list without an end,
-release the jobs, then resume each of them. If a renewal date passed in the
-meantime, the resume moves it one interval on, so move it back to the first day
-that the panel accepts.
-
-This statement in the newest previous database shows what happened after its
-restore. Use the time from the name of the previous database before it:
-
-```sql
-SELECT c.email, e.event_type, e.occurred_at FROM subscription_events e
-  JOIN subscriptions s ON s.id = e.subscription_id JOIN clients c ON c.id = s.client_id
- WHERE e.occurred_at > '2027-01-10 09:15:00Z' ORDER BY e.occurred_at;
-```
+customers who came back. Such a change has a `lastEventAt` later than the time in
+the name of the database before it in the list. For every other customer listed
+there, follow the row “that is the older state” in
+[Release held recurring jobs](../how-to/operate/background-jobs.md#release-held-recurring-jobs).
 
 **Do not put a previous database in use by hand.** The restored store can have
 charged the same renewals, and the catalogue builds must move with the database.
@@ -916,8 +907,18 @@ UPDATE public.platform_job_controls SET paused_until = '9999-12-31T00:00:00Z'
 
 Run it as the login that owns the tables. Then follow
 [After a restore](#after-a-restore). `./lifecycle jobs` works only on the bundled
-database. To release the jobs of your own database, use the statement at the end of
-[Release held recurring jobs](../how-to/operate/background-jobs.md#release-held-recurring-jobs).
+database, so nothing compares or lists anything for you here. When every step is
+done, release the jobs with this statement. It gives back earlier pauses, but it
+does not discard reminders that are already due:
+
+```sql
+WITH released AS (
+  DELETE FROM public.commerce_settings WHERE key = 'starter_jobs_hold'
+  RETURNING value_text::jsonb -> 'paused' AS paused
+)
+UPDATE public.platform_job_controls SET paused_until = (released.paused ->> job_name)::timestamptz
+  FROM released WHERE paused_until = '9999-12-31T00:00:00Z';
+```
 
 ### Restore with 1.17.1 or earlier
 

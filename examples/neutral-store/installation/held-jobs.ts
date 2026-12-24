@@ -76,15 +76,16 @@ export async function putBackStoreJobs(db: Db, state: JobsHoldState): Promise<vo
 }
 
 const iso = (time: string) => `to_char(${time} AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
-interface Subscription { id: string; customer: string; status: string; next: string | null; resumes: string | null; after: string | null }
+interface Subscription { id: string; customer: string; status: string; next: string | null; resumes: string | null; after: string | null; event: string | null; at: string | null }
 interface Renewal { id: string; renewal: string; date: string; paid: boolean; pending: boolean; attempts: number; retried: boolean }
 
 /** The facts of one database that decide who is charged next. */
 async function readStore(db: Db) {
   const subscriptions = (await db.query(`SELECT s.id,c.email AS customer,s.status,${iso('s.next_cycle_at')} AS next,${iso('w.ends_at')} AS resumes,
-      ${iso('greatest(s.next_cycle_at+(w.ends_at-w.starts_at),w.ends_at)')} AS after
+      ${iso('greatest(s.next_cycle_at+(w.ends_at-w.starts_at),w.ends_at)')} AS after,v.event_type AS event,${iso('v.occurred_at')} AS at
     FROM public.subscriptions s JOIN public.clients c ON c.id=s.client_id LEFT JOIN LATERAL (SELECT p.starts_at,p.ends_at FROM public.subscription_pause_windows p
       WHERE p.subscription_id=s.id AND s.status='paused' AND public.subscription_pause_window_is_current(p) ORDER BY p.starts_at DESC LIMIT 1) w ON true
+      LEFT JOIN LATERAL (SELECT e.event_type,e.occurred_at FROM public.subscription_events e WHERE e.subscription_id=s.id ORDER BY e.occurred_at DESC,e.id DESC LIMIT 1) v ON true
     ORDER BY c.email,s.id`)).rows as Subscription[];
   // `received` is a payment that the provider confirmed or that
   // needs a review: an event is stored before it is applied, so the renewal can still look declined.
@@ -134,7 +135,7 @@ function compareStores(here: Store, there: Store) {
         stopsRelease.push(`the renewal of ${date} ${paid ? 'is paid' : 'was sent to the provider'} there${pending && !paid ? ', without a result' : ''}`);
     }
     if (same && !payments.length) return [];
-    return [{ subscription: theirs.id, customer: theirs.customer, here: ours ? side(ours) : null, there: side(theirs),
+    return [{ subscription: theirs.id, customer: theirs.customer, here: ours ? side(ours) : null, there: { ...side(theirs), lastEvent: theirs.event, lastEventAt: theirs.at },
       ...(payments.length ? { renewalsWithPaymentThere: payments.map(({ date, paid }) => ({ date, state: paid ? 'paid' : 'sent to the provider' })) } : {}), stopsRelease }];
   });
   const erased = new Set(here.erased.map(row => row.customer));
