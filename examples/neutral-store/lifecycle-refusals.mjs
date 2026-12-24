@@ -245,6 +245,8 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   },
   starter_client_static_root_conflict: fixtureStartup('Remove --static-root when using host.client.'),
   starter_dev_origin_invalid: fixtureStartup('Use a canonical HTTP localhost, 127.0.0.1 or [::1] origin on a separate port, with a loopback listener.'),
+  starter_trusted_proxy_invalid: fixtureStartup('Name the one IP address from which the reverse proxy connects, for a host with a database. A Compose store also accepts OPENLUP_STARTER_TRUSTED_PROXY=gateway.'),
+  starter_trusted_proxy_conflict: fixtureStartup('Remove the trusted proxy option, or remove requesterKey from owned/host-mount.ts.'),
   starter_dev_platform_unsupported: fixtureStartup('Run the development command on macOS or Linux.'),
   starter_host_policy_invalid: fixtureStartup('Use canonical HTTPS or loopback HTTP origins in font-src, img-src, style-src, connect-src or media-src in owned/host-policy.json.'),
   starter_proof_database_configuration_count: {
@@ -487,6 +489,8 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_store_not_running: { cause: 'The command found no running store in this directory.', fix: 'Start the store with `./lifecycle up`.', recheck: 'Repeat the command.' },
   starter_runtime_project_busy: { fix: 'Wait for the lifecycle command in this directory to finish, then retry.', recheck: up },
   starter_runtime_project_mismatch: { cause: 'This application directory is assigned to another Compose project.', fix: 'Unset COMPOSE_PROJECT_NAME and run `./lifecycle down` to stop the project in .context/compose-project and clear the record. Then start the new project.', recheck: up },
+  starter_runtime_project_other_store: { cause: 'One Compose project holds the containers and the data of one store directory.', fix: 'If you did not expect the directory that the message names, check COMPOSE_PROJECT_NAME: a value exported in the shell wins over `.env`. If this directory is a copy for a new store, give it a new name in `.env` and remove `.context/compose-project` here. If it should continue that store, stop its containers with `docker compose --project-name <name> down`. That keeps the data.', recheck: 'Repeat the command.' },
+  starter_compose_storage_unsupported: { cause: 'A Compose override or COMPOSE_FILE gives the database another data volume. The application starts from compose.yaml only.', fix: 'Delete neither volume. Find the one that holds your orders with "Keep local stores separate" in the starter guide. If it is the volume of the override, name it in compose.yaml as the guide shows, and remove the entry from the override. If it is the volume of compose.yaml, only remove the entry from the override.', recheck: up },
   starter_runtime_project_record_invalid: { fix: 'Restore the Compose project name in .context/compose-project, then retry.', recheck: up },
   starter_runtime_preflight_handoff_missing: { cause: 'Compose did not receive the empty startup handoff.', fix: 'Use the updated lifecycle command for the same project.', recheck: up },
   starter_runtime_credential_mount_failed: { cause: 'Compose could not mount the private credential file.', fix: 'Restore the source and Docker access to the private state directory.', recheck: up },

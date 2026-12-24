@@ -62,7 +62,7 @@ any extension, or the source target when the case has no assignment.
 The fixture host has no financial case history.
 
 The starter assigns a one-hour P1 target to open indeterminate payments,
-manual net renewal reviews, paid activation gaps and refund balances marked
+unconfirmed renewal payments, manual net renewal reviews, paid activation gaps and refund balances marked
 for payment review. Shipment exceptions without a successor, active holds,
 waiting stock cases and failed document issuance, submission or delivery
 have a four-hour P2 target. These are illustrative elapsed-time targets in
@@ -126,6 +126,37 @@ reads `payment_order_refund_review_orders()`, which computes a refund balance
 only for orders with refund, dispute or held-group evidence. Activation gaps
 still check purchase-group links for each paid order, so measure read time on
 the store's volume before adopting the query.
+
+### A renewal payment is not confirmed
+
+**Renewal payment not confirmed** means that a run asked for this payment more than
+five minutes ago, and the store has no final result. The payment may already have been taken.
+Often the run ended before the store saved the provider's reference. A payment that
+the provider still processes appears here too, after five minutes and until its event
+arrives. The store does not charge this renewal
+again by itself, and the case stays until the renewal has a final result.
+
+If the payment succeeded, the case normally closes without you. The provider's signed
+event names the payment, so the store saves the reference from that event, pays the
+order and moves the next delivery date once. If the event does not arrive, the case
+stays open: this list shows the renewal, and nobody can close it from the panel yet.
+An event that an earlier release accepted without effect stays without effect, also
+when the provider sends it again.
+
+If the provider refused the payment and the store has no reference, its event closes
+nothing. The case stays open. The store starts no retry and sends the customer no
+notice by itself. Nobody was charged.
+
+1. Open the linked order. Note its amount, its currency and the subscription ID.
+2. Look for that payment at the payment provider before you do anything else.
+3. If the payment succeeded, do not collect again. Ask the provider to send the
+   event of that payment again, if the store never received it.
+4. In every other case, give the case reference and the provider's answer to the
+   person who operates the store. Do not create a new order for the same delivery.
+
+A search at the provider is not part of the starter. The renewal binding accepts
+one. A reference that it finds does not finish the renewal by itself, so the case
+stays on this list until the provider's next event.
 
 ### A paid order has no tracking
 

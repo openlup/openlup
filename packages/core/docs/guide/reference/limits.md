@@ -219,6 +219,8 @@ In the tables, “—” means the boundary has no dedicated refusal code.
 | Seed through a different install identity | Both the login and current role must match the install identity. | `starter_seed_install_role_required` |
 | Seed an unmarked database | The marker of the configuration is required; the bootstrap also refuses a pre-existing unmarked database. | `starter_seed_demonstration_database_required` for a demo, `store_marker_missing` for a test store |
 | Use one database for a demo and a test store | Each [store mode](../how-to/build/customize-the-starter.md#choose-the-store-mode) has its own database. | `store_mode_mismatch` |
+| Move the database to another volume with `PGDATA` in a Compose override | `./lifecycle up` compares only the volume at PostgreSQL's data directory in `compose.yaml` and does not recognize this. The installer and the application can then use different databases. Name the volume in `compose.yaml` instead; see [Keep local stores separate](../how-to/build/customize-the-starter.md#keep-local-stores-separate). | No refusal |
+| Start with a `COMPOSE_FILE` in another directory | After a first `./lifecycle up` that fails, the retry can refuse and name the directory of that file. Stop the containers with the command that the refusal prints, then retry. | `starter_runtime_project_other_store` |
 | Run a live store | `mode: 'live'` is reserved. | `store_live_not_available` |
 | Mount a payment adapter in a store with `mode` | The host cannot see which key the adapter holds. Use the payment simulator. | `payment_test_key_required` |
 | Keep demonstration sessions across a restart | Sessions live in the current process, have a bounded lifetime and disappear on restart. Issuance stops when the session store is full. | `starter_session_capacity_exceeded` at capacity |
@@ -277,7 +279,7 @@ still sized when sent. Classic, acquisition and unprovable parcels omit it.
 | Submit or read a review without its order-review grant | An account session alone does not authorize the review. | `access_grant_unavailable` for a missing grant; invalid grants return the native review reason |
 | Upload review media | The visible action refuses; a storage binding is required. | `host_binding_required` |
 | Submit research or import normalized orders | Research-case authority and a complete trusted order-import binding are absent. Import admission requires an operator first. There is no real marketplace connector. | `host_binding_required` |
-| Use intake behind a proxy as if each visitor had a separate requester quota | The host hashes its socket peer and ignores forwarding headers, so visitors behind a proxy share that requester identity. A host behind a trusted proxy can pass `requesterKey` to `composeNativeBindings`: a function that returns a lowercase 64-hex SHA-256 digest of the verified client, or `undefined`. A value that is not a function is refused at composition; a returned value that is not such a digest makes every request answer 503 `starter_dependency_unavailable`, and the host logs `OPENLUP_E_STARTER_REQUESTER_KEY_INVALID` to stderr. | —; shared requester quota |
+| Use intake behind a proxy as if each visitor had a separate requester quota | The host hashes its socket peer and ignores forwarding headers, so visitors behind a proxy share that requester identity. [Name the proxy](../concepts/starter-ownership.md#behind-a-reverse-proxy) with `--trusted-proxy`, or with `OPENLUP_STARTER_TRUSTED_PROXY` in a Compose store: checkout, prices, intake and sign-in then count each buyer apart. A custom host can pass `requesterKey` to `composeNativeBindings`: a function that returns a lowercase 64-hex SHA-256 digest of the verified client, or `undefined`. A value that is not a function is refused at composition; a returned value that is not such a digest makes every request answer 503 `starter_dependency_unavailable`, and the host logs `OPENLUP_E_STARTER_REQUESTER_KEY_INVALID` to stderr. | —; shared requester quota |
 | Treat partner inquiry as consent, conversion or a privacy workflow | Inquiry submission does not grant marketing consent or convert a customer. Partner privacy export/erasure is not supplied. | —; intake only |
 | Run risk screening | Risk is disabled; the visible action refuses. | `starter_risk_disabled` |
 
@@ -415,6 +417,13 @@ such event. Reclaimed sends deduplicate. The one-shot renewal command checks
 order mail even when renewal execution is disabled. Disabling mail leaves the
 queue untouched. A pending settlement event neither creates a message record
 nor blocks the paid receipt.
+
+## Renewal payments without a final result
+
+| Action | What happens | Refusal code |
+| --- | --- | --- |
+| Close a renewal whose payment has no final result and no provider event | The operator panel lists it under Exceptions, and the background worker counts it. The provider's signed success normally closes it. Without that event nobody can close it from the panel yet. An event that an earlier release accepted has no effect. The store does not charge it again. | —; no control for it |
+| Retry a refused renewal, or notify its customer, when the store lost the payment's reference | The refusal has no effect. If the renewal still has no final result five minutes after the start of the run that asked for the payment, the operator panel lists it under Exceptions. The store starts no retry and sends no notice by itself. | —; no control for it |
 
 ## Subscription care
 

@@ -92,7 +92,7 @@ export async function quoteProduct({ quote }: Pick<ReturnType<typeof createNativ
   for (const { cart } of productCarts(context.config, product, mode, current)) {
     try {
       const { projection: { lines, acquisitionTerms, subtotalMinor, totalMinor, shippingMinor } } = await quote({ cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY },
-        { ...context, commandKey: '', actor: { customerRef: null, operatorRef: null } }, undefined, atTime);
+        { ...context, commandKey: '', actor: { customerRef: null, operatorRef: null } }, undefined, atTime, undefined, { cartProductsOnly: true });
       return { cart, unitMinor: lines[0]!.unitMinor,
         ...(acquisitionTerms && { firstOrderPercent: Math.round(100 * (subtotalMinor + shippingMinor - totalMinor) / subtotalMinor) }) };
     } catch (error) {
@@ -189,7 +189,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
   async function quote(payload: Record<string, unknown>, context: ActionContext & {
     bundleEdit?: { action: 'edit_checkout_bundle'; subscriptionId: string; expectedTemplateVersion: number; bundleLineKey: string; nextCycleAt: string | null };
   }, replay?: QuoteSnapshot, explicitTime?: string,
-    offerContext?: ReturnType<typeof checkoutOfferContext>, options?: { requireDestination?: boolean; preview?: PromotionRow }) {
+    offerContext?: ReturnType<typeof checkoutOfferContext>, options?: { requireDestination?: boolean; preview?: PromotionRow; cartProductsOnly?: boolean }) {
     const config = context.config;
     const selected = parseCheckoutCart(config.id, payload.cart);
     if (!selected.ok) throw new Error(selected.issues[0]!.code);
@@ -438,6 +438,8 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     const port = createDbBackedCommerceQuotePort<Request, import('@openlup/platform/pricing').CommerceQuoteCatalogItem, Record<string, never>,
       ReturnType<typeof checkoutOfferContext> & { mode: Request['mode']; cadenceDays: number | null; promoCodes: string[]; starterRequest: string; acquisitionCapability?: typeof ACQUISITION_TERMS_CAPABILITY; starterRenewalTerms?: RenewalRetainedTerms }>({
       quoteCatalogReadPort: createPostgresCommerceQuoteCatalogReadPort(db, { maxItems: starterQuoteCatalogMaxItems,
+        // A page must not read and verify the whole catalogue for the offers of one product.
+        ...(options?.cartProductsOnly && { skuCodes: [...new Set(request.lines.map(line => line.sku))] }),
         verifyDocument: quoteDocumentVerifier(config.quote.document.schemaId) }),
       isStrictD1Quote: true, commercePriceAuthorityPort: createCommercePriceAuthorityPort(createPostgresCommercePriceAuthorityReadPort(db)),
       taxProfile, supportedTaxProfiles: [taxProfile], regionCode: config.market.country, currency: config.market.currency,

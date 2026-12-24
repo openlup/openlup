@@ -17,6 +17,7 @@ import { superviseWorker, workerConnected } from '../../examples/neutral-store/h
 import { composeNativeBindings } from '../../examples/neutral-store/host/native-composition.ts';
 import { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
 import { runScheduledCare } from '../../examples/neutral-store/host/scheduled-renewal.ts';
+import { countUnconfirmedRenewals, readExceptions } from '../../examples/neutral-store/host/support-exceptions.ts';
 import { createOriginPolicy } from '../../examples/neutral-store/host/origin-policy.ts';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
 import type { StoreConfig } from '../../examples/neutral-store/shared/config.ts';
@@ -217,7 +218,10 @@ it('a worker that is killed right after the charge starts again and finishes tha
   expect(await chargeCalls()).toBe(1);
 }, 120_000);
 
-it('a renewal whose payment reference was not saved waits and is not charged again', async () => {
+const exceptions = async (subscriptionId: string) => (await readExceptions(runtime, { scope: { kind: 'subscription', id: subscriptionId } },
+  config.id, randomUUID()))!.items;
+
+it('a renewal whose payment reference was not saved waits, is not charged again and is shown to the operator', async () => {
   const { subscriptionId } = await buySubscription();
   const crashed = join(directory, 'crashed');
   childOptions(crashed, undefined, true);
@@ -228,9 +232,15 @@ it('a renewal whose payment reference was not saved waits and is not charged aga
     operation_fingerprint FROM public.subscription_renewal_operations WHERE subscription_id=$1`, [subscriptionId])).rows[0]!;
   const lost = await operation();
   expect(lost).toMatchObject({ state: 'attempt_prepared', external_attempt_ref: null, generation: 1 });
+  expect(await exceptions(subscriptionId)).toEqual([]);
+  expect(await countUnconfirmedRenewals(runtime)).toBe(0);
 
   await owner.query(`UPDATE public.subscription_renewal_operations SET claimed_at=now()-interval '10 minutes',
     attempt_prepared_at=now()-interval '10 minutes', lease_expires_at=now()-interval '5 minutes' WHERE id=$1`, [lost.id]);
+  const { rows: [order] } = await owner.query('SELECT order_id AS id FROM public.commerce_settlement_intents WHERE renewal_operation_id=$1', [lost.id]);
+  const shown = { kind: 'renewal_unconfirmed', reference: `renewal_unconfirmed:${lost.id}`, subscriptionId, orderId: order!.id,
+    team: 'payments', priority: 'P1', action: 'inspect_order' };
+  expect(await exceptions(subscriptionId)).toMatchObject([shown]);
 
   // The next run takes a new lease and cannot find the payment. It charges nothing.
   await owner.query("UPDATE public.platform_job_controls SET lease_until=now()-interval '1 second' WHERE job_name=$1",
@@ -238,14 +248,18 @@ it('a renewal whose payment reference was not saved waits and is not charged aga
   await waitFor(async () => expect((await operation()).generation).toBe(2));
   await settle();
   expect(await operation()).toMatchObject({ state: 'attempt_prepared', external_attempt_ref: null });
+  expect(await exceptions(subscriptionId)).toMatchObject([shown]);
+  expect((await lines('renewal')).at(-1)).toMatchObject({ state: 'ended', unconfirmed: 1 });
   expect(existsSync(join(directory, 'charge-calls'))).toBe(false);
 
-  // The provider's answer arrives. The next run finishes the renewal.
+  // The provider's answer arrives. The next run finishes the renewal, and the case and the number are gone.
   const reference = `sandbox-renewal:${lost.id}:succeeded:${new Date().toISOString()}`;
   await owner.query('SELECT public.commerce_acknowledge_subscription_renewal_attempt($1,$2,$3,now())', [lost.id, lost.operation_fingerprint, reference]);
   await owner.query("SELECT public.subscription_record_sandbox_renewal_observation($1,$2,$3,'succeeded',now())", [lost.id, lost.operation_fingerprint, reference]);
   await owner.query("UPDATE public.subscription_renewal_operations SET lease_expires_at=claimed_at+interval '1 millisecond' WHERE id=$1", [lost.id]);
   await waitFor(async () => expect(await charges(subscriptionId)).toEqual(once));
+  expect(await exceptions(subscriptionId)).toEqual([]);
+  await waitFor(async () => expect((await lines('renewal')).at(-1)).not.toHaveProperty('unconfirmed'));
 }, 120_000);
 
 it('with renewals off the worker still writes order mail, charges nothing and says so', async () => {

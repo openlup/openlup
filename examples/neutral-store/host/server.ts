@@ -33,6 +33,7 @@ import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
 import { actionAdmissionDocs, createOriginPolicy, admitHost, admitRequest, previewOriginOptions } from './origin-policy.ts';
 import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
 import { handleAuthHttpRequest } from './auth-routes.ts';
+import { hostRequesterKey } from './requester.ts';
 import type { createFixtureHost } from './fixture-mode.ts';
 import { superviseWorker } from './background-work.ts';
 
@@ -554,7 +555,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       ? mode.fixture.selection(request, origin).bindings.authHandlers
       : bindings.authHandlers;
     if (await handleAuthHttpRequest(request, response, url, activeAuthHandlers,
-      { padMs: mode.dataMode === 'fixture' ? 0 : activeConfig.purchase.responseFloorMs })) return;
+      { padMs: mode.dataMode === 'fixture' ? 0 : activeConfig.purchase.responseFloorMs, requesterKey: bindings.requesterKey })) return;
   }
   if (url.pathname.startsWith('/api/actions/')) {
     if (request.method !== 'POST') { sendJson(response, 405, { ok: false, code: 'method_not_allowed' }); return; }
@@ -893,6 +894,7 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       const { assertNoMountedPayment, composeNativeBindings, loadOwnedTaxQuoteAdapter } = await import('./native-composition.ts');
       const slot = ownedStoreMount.providerBindings;
       await assertNoMountedPayment(config, async () => slot);
+      const requesterKey = hostRequesterKey(options.trustedProxy, slot?.requesterKey);
       const configuredTaxAdapter = (slot?.taxAdapter as Awaited<ReturnType<typeof loadOwnedTaxQuoteAdapter>>)
         ?? (typeof loadOwnedTaxQuoteAdapter === 'function' ? await loadOwnedTaxQuoteAdapter() : undefined);
       const taxBindingOption = configuredTaxAdapter
@@ -910,7 +912,8 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       if (slot?.invoiceProvider !== undefined) slotOptions.invoiceProvider = slot.invoiceProvider;
       bindings = await composeNativeBindings(connectionString, originPolicy, config,
         options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined,
-        publicationPassword, { readinessJobs: true, ...slotOptions, ...taxBindingOption });
+        publicationPassword, { readinessJobs: true, ...(requesterKey ? { requesterKey } : {}), ...slotOptions, ...taxBindingOption });
+      bindings.requesterKey = requesterKey;
     }
     if (connectionString && options.worker) {
       startWorker = publicOrigin => superviseWorker({ connectionString, configuration: config.id, publicOrigin });

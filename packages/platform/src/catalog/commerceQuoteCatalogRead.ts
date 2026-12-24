@@ -4,6 +4,7 @@ import {
   type CommerceQuoteCatalogItem,
   type CommerceQuoteCatalogReadPort,
 } from "../pricing/index.js";
+import { parseCatalogActiveSkuSelection } from "./activeSkuSelection.js";
 import { createPostgresCatalogSkuEnvelopeReadPort } from "./catalogSkuEnvelope.js";
 import { CatalogSkuAuthorityError, type NeutralSkuEnvelopeV1 } from "./foundationSchemas.js";
 
@@ -23,6 +24,11 @@ const CURRENT_DOCUMENTS_SQL = `
 export interface PostgresCommerceQuoteCatalogReadOptions {
   /** Technical ceiling for one full scan; defaults to 500. Positive safe integer. */
   maxItems?: number;
+  /**
+   * Read and verify only these active SKUs, for a caller that needs no other
+   * item: 1 to 100 unique codes. Every active SKU when absent.
+   */
+  skuCodes?: readonly string[];
   /**
    * Required host policy: admit the opaque document schema, check its semantic
    * identity against the envelope and verify its canonical digest. Reject with
@@ -49,6 +55,7 @@ export function createPostgresCommerceQuoteCatalogReadPort(
   if (typeof verifyDocument !== "function") {
     throw new CommerceQuoteCatalogReadError("catalog_read_not_configured");
   }
+  const skuCodes = parseCatalogActiveSkuSelection(options.skuCodes);
   const envelopes = createPostgresCatalogSkuEnvelopeReadPort(executor);
   return {
     async listQuoteCatalogItems() {
@@ -65,7 +72,7 @@ export function createPostgresCommerceQuoteCatalogReadPort(
             throw new CommerceQuoteCatalogReadError("catalog_cardinality_exceeded");
           }
           pageCount += 1;
-          const page = await envelopes.listActiveSkuEnvelopes({ cursor, limit: PAGE_SIZE });
+          const page = await envelopes.listActiveSkuEnvelopes({ cursor, limit: PAGE_SIZE, ...(skuCodes ? { skuCodes } : {}) });
           const documents = await readCurrentDocuments(executor, page.items);
           const active = page.items.filter((envelope, index) => documents[index]!.product_status === "active");
           if (items.length + active.length > maxItems) {

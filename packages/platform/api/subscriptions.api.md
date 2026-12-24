@@ -1782,11 +1782,16 @@ export interface ProviderRenewalResultInput {
 type ProviderRenewalWebhookIngest = (input: ProviderRenewalWebhook & {
     provider: string;
     occurredAt: string;
+    paymentIntentId?: string | null;
+    paymentAttemptId?: string | null;
+    amountMinor?: number | null;
+    currency?: string | null;
     eventType: "payment.succeeded" | "payment.failed" | "payment.refunded" | "payment.requires_action" | "payment.disputed" | "setup.succeeded" | "setup.failed" | "setup.requires_action";
 }) => Promise<{
     paymentEventId: string;
     paymentIntentId: string | null;
     paymentAttemptId: string | null;
+    occurredAt?: string | null;
 }>;
 type ProviderRenewalWebhookControl = {
     ingestPaymentEvent?: ProviderRenewalWebhookIngest;
@@ -1840,7 +1845,10 @@ export interface ProviderRenewalPaymentPorts {
             kind?: string;
         }>;
     };
-    controlFor(executor: SubscriptionQueryExecutor): ProviderRenewalPaymentPorts["control"];
+    /** With `ingestPaymentEvent`, a signed event can be stored on the caller's transaction. Without it, a late event keeps its unmatched result. */
+    controlFor(executor: SubscriptionQueryExecutor): ProviderRenewalPaymentPorts["control"] & {
+        ingestPaymentEvent?: ProviderRenewalWebhookIngest;
+    };
     readAttempt(intentId: string, attemptId?: string | null): Promise<ProviderRenewalAttempt | null>;
     execute(input: {
         attemptRef: string;
@@ -1888,6 +1896,11 @@ export interface ProviderRenewalPaymentPorts {
         };
     }>;
     adapter: {
+        /** The store's own provider account. Without it, an event that names an account saves no lost reference. */
+        readonly accountScope?: Readonly<{
+            accountRef: string;
+            mode: "test" | "live";
+        }>;
         readbackPort: {
             readPayment(input: {
                 identity: {
