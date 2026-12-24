@@ -713,6 +713,43 @@ async function operatorLink(subject: Subject) {
 const signedIn = (subject: Subject) => owner.query(`UPDATE public.clients c SET lifecycle_stage='customer' FROM public.subscriptions s
   WHERE s.client_id=c.id AND s.id=$1`, [subject.id]);
 
+it('lets an operator send a payment link to a buyer who never signed in, for their own unpaid renewal only', () => withStore(async (provider, store, adapter) => {
+  const subject = await subscribed(store, provider, adapter), other = await subscribed(store, provider, adapter);
+  for (const buyer of [subject, other]) await decline(buyer, provider, 0);
+  const scope = async (buyer: Subject) => (await owner.query(`SELECT c.client_id AS client, c.id AS case, client.lifecycle_stage AS stage, o.id AS order FROM public.subscription_dunning_cases c
+    JOIN public.clients client ON client.id=c.client_id JOIN public.commerce_orders o ON o.subscription_cycle_id=c.cycle_id WHERE c.subscription_id=$1`, [buyer.id])).rows[0];
+  const own = await scope(subject), foreign = await scope(other), operator = randomUUID();
+  expect([own.stage, foreign.stage]).toEqual(['lead', 'lead']);
+  await owner.query('INSERT INTO public.platform_communication_operators(principal_id,active) VALUES($1,true)', [operator]);
+  const db = await owner.connect();
+  const issue = async (client: string, dunning: string, change?: [string, string]) => {
+    await db.query('BEGIN');
+    try {
+      if (change) await db.query(change[0], [change[1]]);
+      return (await db.query(`SELECT public.customer_support_issue_recovery($1,$2,$3,$4,$5,$6,now()+interval '1 day','/repair') AS result`,
+        [operator, client, dunning, randomUUID(), randomBytes(32).toString('hex'), randomBytes(32).toString('hex')])).rows[0].result;
+    } finally { await db.query('ROLLBACK'); }
+  };
+  try {
+    const refusal = { outcome: 'refused', refusalCode: 'lifecycle_not_eligible' };
+    expect(await issue(foreign.client, own.case)).toMatchObject(refusal);
+    expect(await issue(own.client, randomUUID())).toMatchObject(refusal);
+    for (const change of [
+      ["UPDATE public.subscriptions SET status='paused' WHERE id=$1", subject.id],
+      ["UPDATE public.subscription_dunning_cases SET status='expired' WHERE id=$1", own.case],
+      ["UPDATE public.commerce_orders SET status='cancelled' WHERE id=$1", own.order],
+      ["UPDATE public.clients SET lifecycle_stage='inactive' WHERE id=$1", own.client],
+    ] as [string, string][]) expect(await issue(own.client, own.case, change), change[0]).toMatchObject(refusal);
+    expect(await issue(own.client, own.case)).toMatchObject({ outcome: 'issued' });
+  } finally { db.release(); }
+  const link = await operatorLink(subject);
+  expect(link.answer).toMatchObject({ ok: true });
+  expect(await link.page!.open('authorize')).toMatchObject({ ok: true, value: { state: 'authorized_retry', renewal: { phase: 'scheduled' } } });
+  await renewal(adapter, new Date(Date.now() + 1000));
+  expect([subject.mine().length, other.mine().length]).toEqual([2, 1]);
+  await paid(subject, 25);
+}), 180_000);
+
 for (const [name, reason] of [
   ['the retry is overdue', 'retry_overdue'],
   ['the confirmation ended before the charge', 'customer_confirmation_ended'],

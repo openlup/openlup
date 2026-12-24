@@ -19,4 +19,6 @@ A renewal with an expired card now counts as declined, so the customer gets the 
 
 The starter still supplies no card replacement. If your store connected its own (`ownedCardSetup`), the customer can now also replace the card while a declined renewal waits for its next payment. That payment and all later renewals then use the new card. The payment link says when the saved card was refused for good, instead of offering to confirm it again.
 
+An operator can now also send a new payment link to a buyer who never signed in. This needs the new migration of `@openlup/platform`.
+
 Not covered yet: a card that is refused for good in a store without card replacement, renewals that were declined before this upgrade, and payment adapters that cannot cancel a payment. See the limits page of the guide. If you changed `runScheduledRenewal` or the recovery handler in your store, compare your copy with the new files.

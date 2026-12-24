@@ -77,7 +77,7 @@ export async function readRecoveryCase(db: Pool | PoolClient, actor: string, ope
   await db.query('SELECT public.communications_require_active_operator($1)', [actor]);
   const { rows } = await db.query(`${renewalReview(sandboxOnly, maxAgeHours)}
     SELECT r.*, false AS retry_eligible, 1 AS total_count,
-      CASE WHEN (d.status='open' AND s.status='active' AND c.lifecycle_stage='customer'
+      CASE WHEN (d.status='open' AND s.status='active' AND c.lifecycle_stage IN ('customer','lead')
             AND d.retry_attempt=r.retry_attempt AND o.status='pending_payment' AND i.status='failed'
             AND NOT r.net_fixed AND r.retry_route IN ('retry','customer')
             AND r.failure_code IS DISTINCT FROM 'payment_method_unavailable'
