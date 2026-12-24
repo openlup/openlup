@@ -3,13 +3,14 @@ import {
   createQuoteSession, quoteViewSchema, storefrontAnchor, toReportingNumber,
   type QuoteSession, type QuoteSessionSnapshot, type QuoteView,
 } from '@openlup/platform/storefront';
-import { isOfferQuoteView, matchesPurchaseSelection, sameSelection } from './checkout-review.ts';
+import { buyerExplanation, isOfferQuoteView, matchesPurchaseSelection, sameSelection } from './checkout-review.ts';
 import type { Locale, PurchaseMode, StoreConfig } from './config.ts';
 import type { supportedLocales } from './locales.ts';
-import { emptyCart, isRecord, isPurchaseSelection, parseCheckoutCart, validateCheckoutCart, type Cart, type CartLine, type CheckoutSelection, type OfferIssue, type PurchaseSelection } from './offer.ts';
+import { emptyCart, isRecord, isPurchaseSelection, parseCheckoutCart, validateCheckoutCart, type Cart, type CartLine, type CheckoutSelection, type OfferIssue, type PurchaseSelection, type StockShortage } from './offer.ts';
 import { selectionCadence, selectionMode, withPlan } from './cart-draft.ts';
 import type { StarterCatalogueItem } from './catalogue-products.ts';
 import { routes } from './route-table.ts';
+import { checkoutPending } from './storefront-bindings.ts';
 import { minimumCart } from './subscription-offer.ts';
 import { actWithNewKey } from './transport.ts';
 
@@ -231,7 +232,10 @@ export interface StarterQuoteSessionOptions {
   readonly clock?: { readonly now: () => number } | undefined;
   readonly expectedCurrency?: string | undefined;
   readonly onQuoteValue?: ((value: unknown, req: CheckoutSelection) => void) | undefined;
+  /** What the buyer can correct: products that are short, or the sentence of a refusal. */
+  readonly onAnswer?: ((req: CheckoutSelection, answer: CartAnswer) => void) | undefined;
 }
+export interface CartAnswer { readonly stock: readonly StockShortage[]; readonly explanation?: string | undefined }
 
 /** Verifies server quote response parity (currency, mode, cadenceDays, SKUs and quantities) against the requested cart. */
 export function checkQuoteResponseParity(
@@ -290,6 +294,8 @@ export function createStarterQuoteSession(
         cart: req, locale: options.locale,
         ...(selectionMode(req) === 'subscription' ? { acquisitionCapability: ACQUISITION_TERMS_CAPABILITY } : {}),
       });
+      const stock = result.ok && isOfferQuoteView(result.value) && !checkoutPending(() => sessionStorage, req.configuration) ? result.value.stock : undefined;
+      options.onAnswer?.(req, { stock: stock ?? [], explanation: buyerExplanation(result) });
       if (!result.ok) return { ok: false, code: result.code };
       const parity = checkQuoteResponseParity(result.value, req, expectedCurrency);
       if (!parity.ok) return parity;

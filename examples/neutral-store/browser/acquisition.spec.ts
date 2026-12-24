@@ -719,13 +719,16 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     const listedPrice = listing.locator('xpath=ancestor::article').locator('.price');
     const money = new Intl.NumberFormat(locale, { style: 'currency', currency: config.market.currency });
     await expect(listedPrice).toHaveText(money.format(amount / 100));
-    const documentStart = await page.evaluate(() => performance.timeOrigin);
+    const openedAt = () => page.evaluate(() => performance.timeOrigin), listOpenedAt = await openedAt();
     await listing.click();
     const detail = page.locator('.product-detail');
     const recurringPrice = detail.locator('[data-openlup-value="recurring_total"]');
     const owned = Boolean(readClientUnit());
     await expect(detail).toContainText(large);
     if (owned) await expect(recurringPrice).toHaveText(money.format(6170 / 100));
+    // The owned client loads each product page from the host, with its current offers and stock. Every other link stays in the document.
+    const documentStart = await openedAt();
+    expect(documentStart === listOpenedAt).toBe(!owned);
     // An installed product has no draft, so only the price list reaches its price.
     const listed = second.locator('#prices'), installed = config.offer.products[0]!;
     await button(listed, /Show products|Pokaż produkty/u).click();
@@ -794,11 +797,17 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     } finally { await shiftAgreement(-1); }
     await page.locator(`header a[href="${routes.catalog[locale]}"]`).click();
     await expect(listedPrice).toHaveText(money.format(changed / 100));
+    expect(await openedAt()).toBe(documentStart);
+    await page.goBack();
+    await expect(detail.locator('.price')).toHaveText(money.format(changed / 100));
+    if (owned) await expect(recurringPrice).toHaveText(money.format(6550 / 100));
+    await page.goForward();
+    await expect(listedPrice).toHaveText(money.format(changed / 100));
     await listing.click();
     await expect(detail).toContainText(large);
     await expect(detail.locator('.price')).toHaveText(money.format(changed / 100));
     if (owned) await expect(recurringPrice).toHaveText(money.format(6550 / 100));
-    expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+    expect(await openedAt() === documentStart).toBe(!owned);
     expect(await call(page, 'checkout.create', { ...pending, quoteAcceptance: review.value.quoteAcceptance,
       expectedTotal: review.value.expectedTotal })).toMatchObject({ ok: false, code: 'starter_quote_price_changed' });
     expect(await quote(large)).toMatchObject({ ok: true, value: { subtotalMinor: changed } });
@@ -915,7 +924,7 @@ test('publishes and recovers an installed catalogue issue under human authority'
       revisions: 1, prices: [[priceListId, price.unitPriceMinor]], price_receipts: 1, events: [head.publicationId] });
     expect(await call(recoveredPage, 'offer.validate', { cart: { schemaVersion: 1, configuration: material.id,
       mode: 'one_time', cadenceDays: null, lines: [{ sku: sku.code, quantity: 1 }] } }))
-      .toEqual({ ok: false, code: 'unknown_sku' });
+      .toMatchObject({ ok: false, code: 'unknown_sku', issues: [{ code: 'product_not_sold', subject: sku.code }] });
 
     await owner.query("UPDATE public.catalog_products SET name='Unpublished drift' WHERE id=$1", [productId]);
     expect(await call(recoveredPage, operation, { action: 'current', productId }))
@@ -1015,7 +1024,8 @@ test('publishes and reads two governed sizes under human authority', async ({ pa
   }
   expect(ordered[0]!.taxClassOverride === null ? second.facts : first.facts).not.toHaveProperty('taxClassOverride');
   for (const sku of payload.skus) expect(await call(page, 'offer.validate', { cart: { schemaVersion: 1, configuration: material.id,
-    mode: 'one_time', cadenceDays: null, lines: [{ sku: sku.code, quantity: 1 }] } })).toEqual({ ok: false, code: 'unknown_sku' });
+    mode: 'one_time', cadenceDays: null, lines: [{ sku: sku.code, quantity: 1 }] } })).toMatchObject({ ok: false, code: 'unknown_sku',
+    issues: [{ code: 'product_not_sold', subject: sku.code }] });
 
   const abandon = { action: 'abandon', draftId, expectedRevision: 1 }, abandonKey = randomUUID();
   expect(await call(page, drafts, abandon, abandonKey)).toMatchObject({ ok: true, value: { record: { revision: 2, status: 'abandoned' } } });

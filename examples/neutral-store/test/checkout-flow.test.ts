@@ -8,7 +8,7 @@ import { receiptAccountPath } from '../shared/checkout-browser.ts';
 import { act } from '../shared/transport.ts';
 import { sameCart, supportsDiscountCode } from '../shared/cart-draft.ts';
 import { routes } from '../shared/routes.ts';
-import { checkoutRecordKey } from '../shared/storefront-bindings.ts';
+import { checkoutPending, checkoutRecordKey } from '../shared/storefront-bindings.ts';
 import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { isOfferQuoteView } from '../client/live-quote.ts';
 import { demoStorefrontProof, selectDemoConfiguration } from './fixtures/demo-store.ts';
@@ -129,6 +129,29 @@ async function reviewed(flow: CheckoutFlow, input: ReviewInput = { cart, buyer }
 
 const creates = (calls: Call[]) => calls.filter(call => call.operation === 'checkout.create');
 
+test('a shortage shows in the review and the refusal, but not while an order from this tab is open', async t => {
+  const stock = [{ sku: quote.lines[0]!.sku, wanted: 2, available: 1 }], message = 'Only 1 left.';
+  const issues = [{ path: 'cart.lines.0.quantity', code: 'insufficient_stock', subject: stock[0]!.sku, message }];
+  const { flow, tab } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' }, replies: {
+    'offer.validate': [{ ok: true, value: { ...quote, stock } }],
+    'checkout.create': [{ ok: false, code: 'quantity_invalid', issues }, { ok: true, value: pending('order-1') }],
+  } });
+  const pendingHere = () => checkoutPending(() => ({ getItem: key => tab.get(key) ?? null }) as Storage, config.id);
+  flow.begin();
+  await reviewed(flow);
+  assert.deepEqual(flow.getSnapshot().review.quote?.stock, stock);
+  await flow.placeOrder();
+  await settle();
+  assert.deepEqual(flow.getSnapshot().checkout!.output, { kind: 'refusal', code: 'quantity_invalid', explanation: message, issues });
+  assert.deepEqual([pendingHere(), flow.getSnapshot().checkout!.submitDisabled], [false, false]);
+  await flow.placeOrder();
+  await settle();
+  assert.equal(pendingHere(), true);
+  await flow.updateReview({ cart, buyer });
+  await settle();
+  assert.equal(flow.getSnapshot().review.quote?.stock, undefined);
+});
+
 test('a one-time create sends the reviewed body under the stored key, written before dispatch with its scope', async t => {
   const { flow, calls, tab } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' }, replies: {
     'offer.validate': [{ ok: true, value: quote }], 'checkout.create': [{ ok: true, value: pending('order-1') }],
@@ -138,7 +161,7 @@ test('a one-time create sends the reviewed body under the stored key, written be
   // The review reads the normalized buyer input in sorted order, bound to the checkout scope.
   assert.deepEqual(JSON.parse(calls[0]!.body), { acquisitionCapability: 'subscription-acquisition.v1', cart, checkoutScope: true,
     city: 'City', configuration: config.id, country: config.market.country, email: 'buyer@example.test', firstName: 'Ada',
-    lastName: 'Buyer', line1: 'Street 1', line2: '', phone: '+48500100200', postalCode: '00-001', termsRevision: config.legal.revision });
+    lastName: 'Buyer', line1: 'Street 1', line2: '', locale, phone: '+48500100200', postalCode: '00-001', termsRevision: config.legal.revision });
   await flow.placeOrder();
   await settle();
   const [create] = creates(calls);
@@ -462,6 +485,31 @@ for (const taxIncluded of [true, false]) for (const minutes of [-60, -2, 0, 2, 6
     assert.equal(calls.length, 0);
   });
 }
+
+for (const mode of ['one_time', 'subscription'] as const) test(`${mode}: no order is placed at a total that was shown for another address`, async t => {
+  const terms = { taxIncluded: false, ...(mode === 'subscription' && { ...subscriptionQuote, validUntil: new Date(now + 120_000).toISOString() }) };
+  const total = (taxMinor: number) => ({ ...quote, ...terms, taxMinor, totalMinor: quote.totalMinor + taxMinor,
+    expectedTotal: { ...quote.expectedTotal, amountMinor: quote.totalMinor + taxMinor } });
+  const { flow, calls } = harness(t, { entry: { kind: 'checkout', mode }, replies: {
+    'offer.validate': [input => ({ ok: true, value: total(input.postalCode === buyer.postalCode ? 8 : 7) })],
+    'checkout.create': [{ ok: true, value: pending('order-1') }] } });
+  const selected = mode === 'subscription' ? subscriptionCart : cart;
+  flow.begin();
+  await reviewed(flow, { cart: selected, buyer });
+  // The form records the other address without a new price, as a client does while its form is incomplete.
+  await flow.updateReview({ cart: selected, buyer: { ...buyer, postalCode: '00-002' } }, { refresh: false });
+  assert.equal(flow.getSnapshot().review.quote?.taxMinor, 8, 'the earlier tax is still shown');
+  await flow.placeOrder();
+  await settle();
+  assert.equal(creates(calls).length, 0);
+  const { review } = flow.getSnapshot();
+  assert.deepEqual([review.quote?.taxMinor, review.consent], [7, false], 'the new total needs new assent');
+  flow.markReviewPresented(review.revision);
+  flow.setConsent(review.revision, true);
+  await flow.placeOrder();
+  await settle();
+  assert.deepEqual(creates(calls).map(call => JSON.parse(call.body).expectedTotal), [total(7).expectedTotal]);
+});
 
 test('a stale subscription review lets Place order read a fresh review, which needs fresh assent before a create', async t => {
   const scheduled = { ...subscriptionQuote, renewalSchedule: { version: 1 as const, revision: 'a'.repeat(64),

@@ -345,7 +345,7 @@ test('same totals and SKU cannot hide a changed renewal assignment or a v2 downg
 test('one-time submit binds presentation and consent to normalized buyer input, without refreshing', async t => {
   const { review, reply, ready, requests } = headless(t);
   const loaded = review.refresh(input);
-  assert.deepEqual(requests[0]!.input, { email: 'buyer@example.test', checkoutScope: true });
+  assert.deepEqual(requests[0]!.input, { email: 'buyer@example.test', checkoutScope: true, locale: input.locale });
   reply(0, { ...oneTime, checkoutScope: 'reviewed-scope' });
   assert.equal(await loaded, true);
   const { revision } = ready();
@@ -454,6 +454,21 @@ for (const [label, value] of [
   reply(0, value);
   assert.equal(await loaded, false);
   assert.equal(views.at(-1)!.kind, 'unavailable');
+});
+
+test('an unavailable review explains only what the buyer can correct', async t => {
+  const { review, requests, views } = headless(t);
+  for (const [refusal, explanation] of [
+    [{ code: 'starter_input_invalid', issues: [{ path: 'postalCode', code: 'postal_code_invalid', message: 'Enter five digits.' }] }, 'Enter five digits.'],
+    [{ code: 'starter_attempt_limited', message: 'Try again in 3 min.' }, 'Try again in 3 min.'],
+    [{ code: 'catalog_admission_quote_authority_required', message: 'A technical sentence.' }, undefined],
+    [{ code: 'starter_input_invalid', issues: [{ path: 'cart', code: 'invalid_type', message: 'A technical sentence.' }] }, undefined],
+  ] as const) {
+    const loading = review.refresh(input);
+    requests.at(-1)!.resolve({ ok: false, ...refusal });
+    assert.equal(await loading, false);
+    assert.deepEqual(views.at(-1), { kind: 'unavailable', code: refusal.code, ...(explanation && { explanation }) });
+  }
 });
 
 test('stale replies, expiry during refresh and disposal cannot revive a review', async t => {

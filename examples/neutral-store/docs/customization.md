@@ -10,8 +10,12 @@ Run `./lifecycle scaffold client` to copy the React storefront views (`main.tsx`
 `payment-repair.tsx`, `terms.tsx`) plus default `src/style.css` into `owned/client/` after
 running `npm ci` at the application root. `host/server.ts` serves server-rendered
 HTML on `/`, `/products`, `/products/:slug`, `/terms`, and `404` with JSON-LD `Offer`
-structured data evaluated via `evaluateOffer`, while keeping interactive cart,
+structured data, while keeping interactive cart,
 builder, checkout, account, auth, recovery, and managed `/admin` routes isolated.
+A product page publishes the offers that the quote accepts for a new buyer now:
+the price, the stock that checkout can reserve, and a link to the smallest cart.
+It leaves out an offer that the quote refuses, and names a first-order discount
+only while that quote gives one.
 The command adds `host` to an absent or byte-pristine `owned/storefront-proof.json`.
 If you edited the proof file, merge the printed `host` entries before building or
 running proof. Use `./lifecycle scaffold client --list --json` to inspect the
@@ -1278,6 +1282,11 @@ reservation. Shipping does not lower the count either: record a new one after
 each parcel handover and each renewal, or the store can oversell.
 `operator.stockCount` writes it to the same source as the demonstration stock,
 so a connected warehouse sync should replace this form.
+The quantity in `purchase.stock.quantities` is only the first value of a product
+without a stock record. Later changes to it don't change what the store sells,
+and `./lifecycle up` can refuse them with
+`fulfillment_stock_current_idempotency_conflict`. Keep the old value and use
+**Record stock**.
 For `operator_stock_unavailable`, check runtime database connectivity, grants
 and installed migrations. The fixture shows scripted quantities with no
 observation time.

@@ -10,6 +10,7 @@ import {
   createDeterministicUsTaxClient,
   ensureGuestQuoteOwner,
   executeUsExclusiveQuote,
+  namesTaxAddress,
   exclusiveOfferDigest,
   normalizeUsSubdivision,
   projectCommerceQuoteV2ToV0,
@@ -394,11 +395,13 @@ test('a US quote asks for tax only with the whole address, and an order refuses 
   const incomplete = [{ subdivisionCode: 'NY' }, ...Object.keys(address).flatMap(name =>
     [undefined, null, '', '  '].map(value => ({ ...address, [name]: value })))];
   for (const payload of incomplete) {
+    assert.equal(namesTaxAddress(payload), false, 'counts as an estimate: ' + JSON.stringify(payload));
     assert.deepEqual(await quote(payload), without, JSON.stringify(payload));
     await assert.rejects(quote(payload, true), /starter_input_invalid/, JSON.stringify(payload));
   }
   await assert.rejects(quote({ subdivisionCode: 'not a state' }), /starter_input_invalid/);
   assert.deepEqual(touched, []);
+  assert.equal(namesTaxAddress(address), true);
   await assert.rejects(quote(address), /tax_binding_used/);
 });
 

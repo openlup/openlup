@@ -2004,7 +2004,7 @@ describe.sequential('installed quote proofs', () => {
         import { catalogueWatchdogPrincipalId, startCatalogueReadinessJobs } from './application/host/catalogue-readiness-jobs.ts';
         import { setTimeout as delay } from 'node:timers/promises';
         import { demoIdentifier, readStarterCatalogueRules, starterCatalogue } from './application/host/editor-catalogue.ts';
-        import { createNativeQuoteService } from './application/host/quote-composition.ts';
+        import { createNativeQuoteService, quoteProduct } from './application/host/quote-composition.ts';
         import { installedAcquisitionPredecessors } from './application/host/acquisition-predecessors.ts';
         import { composeCatalogueStorefront } from './application/host/catalogue-storefront.ts';
         import { dispatchAction, pendingBindings } from './application/host/bindings.ts';
@@ -2127,6 +2127,11 @@ describe.sequential('installed quote proofs', () => {
           assert.equal(answer.ok,true,JSON.stringify(answer));
           assert.deepEqual(answer.value.lines,[{sku,quantity:1,baseUnitMinor:2700,unitMinor:2700,lineMinor:2700}]);
           assert.equal(answer.value.currency,config.market.currency);
+          // The page of a product that only the database publishes takes its offer from the same quote.
+          const offered = await storefront.resolvePublishedOffers(config,products=>products.find(item=>item.sku===sku),
+            (db,...offer)=>quoteProduct(createNativeQuoteService(db,installedAcquisitionPredecessors()),...offer));
+          assert.deepEqual(Object.values(offered.offers.get(sku).published).map(({cart,unitMinor})=>[cart.mode,cart.lines,unitMinor]),
+            [['one_time',[{sku,quantity:1}],2700]]);
           async function withMountedQuote(quoteConfig, check) {
             const {server,port,base} = await bindScenarioServer();
             let mounted;

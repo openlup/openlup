@@ -3,14 +3,14 @@ import {
   formatAmount, storefrontAnchor,
   type QuoteSessionSnapshot, type QuoteView,
 } from '@openlup/platform/storefront';
-import { createBrowserCart, editableCart, cartModes, staleSelection, lineActions, lineCadence, selectionLineLabel, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan } from '@starter/shared/cart-draft';
+import { createBrowserCart, editableCart, cartModes, staleSelection, lineActions, lineCadence, selectionLineLabel, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan, shortageText } from '@starter/shared/cart-draft';
 import { quoteStateAnchors } from '@starter/shared/checkout-browser';
 import type { StoreConfig } from '@starter/shared/config';
 import type { Locale } from '@starter/shared/locales';
 import { validateCheckoutCart, type CheckoutSelection, type OfferIssue } from '@starter/shared/offer';
 import { isPolish, routes } from '@starter/shared/routes';
 import {
-  createStarterQuoteSession, decideSelectionEntry, defaultSellableCart, deriveQuotePresentation,
+  createStarterQuoteSession, type CartAnswer, decideSelectionEntry, defaultSellableCart, deriveQuotePresentation,
   parseSelectionEntry, resolveFixtureQuoteAction, selectionEntryCopy, withoutSelectionEntry,
 } from '@starter/shared/selection-entry';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
@@ -175,8 +175,11 @@ export function CartView({
     }
   }, [config, initial, products]);
 
+  const [answered, setAnswered] = useState<CartAnswer & { cart: string }>();
   const session = useMemo(
-    () => createStarterQuoteSession({ locale, expectedCurrency: config.market.currency }),
+    () => createStarterQuoteSession({ locale, expectedCurrency: config.market.currency,
+      // A late answer for an earlier cart must not replace the current one.
+      onAnswer: (req, answer) => { const of = JSON.stringify(req); if (of === JSON.stringify(cartRef.current)) setAnswered({ ...answer, cart: of }); } }),
     [config.market.currency, locale],
   );
 
@@ -313,6 +316,7 @@ export function CartView({
 
   const presentation = deriveQuotePresentation(cart, localValidation.ok && !Object.keys(draftQty).length, snapshot);
   const quote = presentation.showTotals ? snapshot.quote : null;
+  const answer = answered?.cart === cartKey ? answered : undefined;
   const modeLabel = (mode: 'one_time' | 'subscription') => mode === 'subscription' && cart.schemaVersion === 2 && cart.subscription?.groups
     ? (pl ? 'Subskrypcja' : 'Subscription') : purchaseLabel(mode, locale);
   const heading = pl ? 'Koszyk' : 'Cart';
@@ -371,6 +375,7 @@ export function CartView({
           {(presentation.transportError || presentation.anchor === quoteStateAnchors.quote_unavailable) && (
             <div className="refusal" role="alert">
               <strong>{pl ? 'Nie udało się pobrać wyceny.' : 'Quote could not be loaded.'}</strong>
+              {answer?.explanation && <p>{answer.explanation}</p>}
             </div>
           )}
 
@@ -381,6 +386,7 @@ export function CartView({
                 {cart.lines.map(line => {
                   const product = products.find(item => item.sku === line.sku);
                   const key = 'lineKey' in line ? line.lineKey : line.sku;
+                  const short = !('bundle' in line) && answer?.stock.find(item => item.sku === line.sku);
                   const actions = cart.schemaVersion === 2 && 'lineKey' in line ? lineActions(config, cart, line, product, products) : null;
                   return (
                     <div key={key} className="field" data-line-key={actions ? key : undefined}>
@@ -390,6 +396,7 @@ export function CartView({
                         {product && line.quantity < (product.minQuantity ?? 1) && <span className="refusal">
                           {pl ? `Minimum ${product.minQuantity} szt.` : `Minimum ${product.minQuantity} units`}
                         </span>}
+                        {short && <span className="refusal" data-stock-shortage={line.sku}>{shortageText(short.available, product?.minQuantity ?? 1, locale)}</span>}
                         <input
                           name={key}
                           type="number"

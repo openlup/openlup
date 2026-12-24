@@ -12,7 +12,7 @@ import type { Locale, StoreConfig } from './config.ts';
 import { checkoutContinuationCopy, operationLimits } from './limits.ts';
 import { isRecord, type Cart, type CheckoutSelection, type OfferQuote } from './offer.ts';
 import { selectionMode } from './cart-draft.ts';
-import { createCheckoutReview } from './checkout-review.ts';
+import { buyerExplanation, createCheckoutReview } from './checkout-review.ts';
 import { MAX_DISCLOSURE_BYTES, type RoscaDisclosure } from './rosca-disclosure.ts';
 import {
   CheckoutAnswerUncertain, CheckoutStorageUnavailable, canRecreateCheckout, cardReturnMemory, checkoutRecordKey,
@@ -516,6 +516,8 @@ export interface ReviewSnapshot {
   readonly quote?: OfferQuote & Record<string, unknown>;
   /** The safe refusal code of `unavailable`. */
   readonly code?: string;
+  /** What the buyer can correct about `unavailable`, in the page's language. */
+  readonly explanation?: string;
   /** The disclosure rendered and sent, or `null`. */
   readonly disclosure: RoscaDisclosure | null;
   readonly presented: boolean;
@@ -818,6 +820,12 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       postalCode: buyer.postalCode, ...baseInput(input.cart, buyer.promoCode) } as unknown as ActionInput;
   };
   const currentMode = () => reviewInput ? selectionMode(reviewInput.cart) : checkoutEntry?.mode;
+  // While this buyer's own order is open it may hold the last units, so the page names no shortage.
+  const shownQuote = (quote: OfferQuote & Record<string, unknown>) => {
+    if (!quote.stock || !instance?.checkout.pending()) return quote;
+    const { stock: _held, ...rest } = quote;
+    return rest as typeof quote;
+  };
   const review = checkoutEntry?.mode ? createCheckoutReview({
     currency: config.market.currency,
     bindCheckoutScope: true,
@@ -852,11 +860,11 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
         case 'refresh': reviewView = { kind: 'refresh_required', revision: reviewView.revision, render, notice: false, previewOnly: reviewView.previewOnly }; break;
         case 'refresh_notice': reviewView = { ...reviewView, render, notice: true }; break;
         case 'unavailable': reviewView = { kind: 'unavailable', revision: reviewView.revision, render, notice: false, previewOnly: false,
-          ...(view.code === undefined ? {} : { code: view.code }) }; break;
+          ...(view.code === undefined ? {} : { code: view.code }), ...(view.explanation && { explanation: view.explanation }) }; break;
         case 'estimate': reviewView = { kind: 'estimate', revision: reviewView.revision, render, notice: false, previewOnly: true,
-          quote: view.quote as OfferQuote & Record<string, unknown> }; break;
+          quote: shownQuote(view.quote as OfferQuote & Record<string, unknown>) }; break;
         case 'ready':
-          reviewView = { kind: 'ready', revision: view.revision, render, notice: false, previewOnly: false, quote: view.quote };
+          reviewView = { kind: 'ready', revision: view.revision, render, notice: false, previewOnly: false, quote: shownQuote(view.quote) };
           reviewDisclosure = view.disclosure;
           presentedRevision = view.revision;
           break;
@@ -1235,8 +1243,10 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       const custom = answerView();
       if (custom === null) { output = none; return; }
       const issues = !result.ok && result.issues?.length ? { issues: result.issues } : {};
-      output = { ...(custom ?? (result.ok ? { kind: 'result', details: visiblePurchase(result.value) } as const
-        : { kind: 'refusal', code: result.code } as const)), ...issues } as FormOutput;
+      const explanation = buyerExplanation(result);
+      const shown = custom ?? (result.ok ? { kind: 'result', details: visiblePurchase(result.value) } as const
+        : { kind: 'refusal', code: result.code } as const);
+      output = { ...shown, ...(explanation && shown.kind === 'refusal' && !shown.text && { explanation }), ...issues } as FormOutput;
     } catch {
       if (isCurrent()) output = { kind: 'refusal', code: 'starter_transport_unavailable' };
     } finally {

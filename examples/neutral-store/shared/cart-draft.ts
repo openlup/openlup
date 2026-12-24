@@ -1,6 +1,7 @@
 import type { BundleCard, Locale, PurchaseMode, StoreConfig } from './config.ts';
-import { selectionRestriction, bundleContents, checkoutSubscriptionOfferVersion, emptyCart, parseCart, parseCheckoutCart, validateCart, type CartLine, type CheckoutSelection, type OfferQuote, type PurchaseSelection } from './offer.ts';
+import { selectionRestriction, smallestCart, bundleContents, checkoutSubscriptionOfferVersion, emptyCart, parseCart, parseCheckoutCart, validateCart, type CartLine, type CheckoutSelection, type OfferQuote, type PurchaseSelection } from './offer.ts';
 import type { StarterCatalogueItem } from './catalogue-products.ts';
+import { buildSelectionEntryPath, routes } from './route-table.ts';
 import { sellsMode } from './subscription-offer.ts';
 import { browserIdentifierUnavailable, createBrowserIdentifier } from './transport.ts';
 
@@ -105,7 +106,7 @@ function newLineKey(): string {
   return key;
 }
 
-export { purchaseLabel } from './offer.ts';
+export { purchaseLabel, shortageText } from './offer.ts';
 
 /** Only the cart editor opts a fresh selection into line modes. The order and its replay keep their wire version. */
 export function editableCart(config: StoreConfig, cart: CheckoutSelection): CheckoutSelection {
@@ -305,6 +306,14 @@ export function quoteLineLabel(products: readonly StarterCatalogueItem[], select
 export function lineProductLabel(products: readonly StarterCatalogueItem[], sku: string, locale: Locale): string {
   const product = products.find(item => item.sku === sku);
   return product?.variantTitle ? `${product.variantTitle} · ${sku}` : product?.name[locale] ?? sku;
+}
+
+/** Opens the cart with the smallest purchase of a product that the store sells, or the plain cart when there is none. */
+export function purchaseHref(config: StoreConfig, product: StarterCatalogueItem, locale: Locale): string {
+  const offer = product.permittedPurchaseModes.map(mode => smallestCart(config, product, mode)).find(result => result.ok);
+  if (!offer) return routes.cart[locale];
+  const { mode, cadenceDays, lines: [line] } = offer.cart, href = buildSelectionEntryPath(locale, mode, line!.sku, line!.quantity);
+  return cadenceDays === null ? href : `${href}&cadence=${cadenceDays}`;
 }
 
 export { selectCatalogueProduct } from './catalogue-products.ts';

@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
-import { expect, test, type APIRequestContext, type Page, type Request, type Response } from '@playwright/test';
+import { expect, test, type APIRequestContext, type BrowserContext, type Page, type Request, type Response } from '@playwright/test';
 import pg from 'pg';
 import { buildCatalogReleaseDraftV3, canonicalCatalogDraftJson, catalogInternalGtin, createCatalogProductTypeRegistry,
   createPostgresCatalogDraftStoreV4, createPostgresCatalogPublicationCommands, installCatalogDefinitions,
@@ -22,10 +22,12 @@ import { copy } from '../owned/copy.ts';
 import { quoteCopy } from '../owned/quote-copy.ts';
 import { configurations } from '../owned/store.config.ts';
 import { checkoutScopeHeader } from '../shared/api.ts';
+import { shortageText } from '../shared/offer.ts';
 import { productPath, routes } from '../shared/routes.ts';
 import { selectionEntryPath } from '../shared/selection-entry.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import { fillBuyer } from './buyer.ts';
+import { stubFirst } from './route-stub.ts';
 
 const owned = Boolean(readClientUnit());
 const prefix = owned ? 'owned client: ' : '';
@@ -649,6 +651,87 @@ test(prefix + 'published one_time purchase, admin reprice with buyer reconfirmat
     await buyerBContext.close();
     await owner.end();
   }
+});
+
+test(prefix + 'the cart and the checkout say what is left, and a buyer whose own order holds the last unit is not told that it is sold out', async ({ browser }, testInfo) => {
+  test.setTimeout(90_000);
+  test.skip(testInfo.project.name !== Object.keys(configurations)[0], 'The stock of a new buyer is configuration-independent');
+  const config = configurations[fixture.id]!, base = fixture.baseURL, locale = config.market.defaultLocale;
+  const owner = new pg.Pool({ connectionString: fixture.ownerUrl });
+  const oneLeft = shortageText(1, 1, locale), soldOut = shortageText(0, 1, locale);
+  // No other journey orders this product, so no earlier order holds a unit.
+  const count = async (quantity: number) => {
+    const at = new Date().toISOString(), { providerRef, staleAfter } = config.purchase.stock;
+    await createPostgresFulfillmentStockSyncPort(owner, { sourceKey: `starter-demo:${config.id}`, readLocalInventoryStock: async () => [] })
+      .recordProviderStockCurrent({ requestKey: randomUUID(), inventoryClass: 'sellable', lastSyncedAt: at, staleAfter,
+        snapshot: { providerRef, collectedAt: at, sourceRevision: null, revisionSource: 'collection', quantityKind: 'snapshot', skuRef: first.sku,
+          totalQuantity: quantity, forSaleQuantity: quantity, reservedOrUnavailableQuantity: 0, syncRunId: randomUUID() } });
+  };
+  const orders = async (email: string) => (await owner.query<{ n: number }>(`SELECT count(*)::int AS n FROM public.commerce_orders o
+    JOIN public.clients c ON c.id=o.client_id WHERE c.email=$1`, [email])).rows[0]!.n;
+  const cart = async (page: Page, quantity: number) => {
+    await page.goto(`${base}${routes.cart[locale]}?mode=one_time&line=${encodeURIComponent(`${first.sku}:${quantity}`)}`);
+    await expect(cartVariant(page, first.title + ' · ' + first.sku)).toBeVisible();
+  };
+  const place = (page: Page) => page.locator('[data-openlup-action="place_order"]');
+  async function checkout(page: Page, email: string) {
+    await page.goto(base + routes.checkout[locale]);
+    const reviewed = page.waitForResponse(response => asksQuote(response.request()) && response.request().postDataJSON()?.email === email
+      && Boolean(response.request().postDataJSON()?.postalCode));
+    for (const [name, value] of Object.entries({ email, firstName: 'Example', lastName: 'Buyer', phone: '+48500100200',
+      line1: '12 Main Street', city: 'Example City', postalCode: '00-001' })) await page.locator(`input[name="${name}"]`).fill(value);
+    await page.keyboard.press('Tab');
+    expect((await (await reviewed).json()).ok).toBe(true);
+    await page.locator('input[name="termsAccepted"]').check();
+  }
+  const contexts: BrowserContext[] = [];
+  const visit = async () => {
+    contexts.push(await browser.newContext({ storageState: { cookies: [], origins: [] } }));
+    return contexts.at(-1)!.newPage();
+  };
+  try {
+    const visitor = await visit(), main = visitor.locator('main'), refused = 'short-' + randomUUID() + '@example.test';
+    await count(1);
+    await cart(visitor, 2);
+    await expect(main).toContainText(oneLeft);
+    await checkout(visitor, refused);
+    await expect(main).toContainText(oneLeft);
+    // The page states the fact and leaves the decision to the host.
+    const answered = visitor.waitForResponse(response => response.url().endsWith('/api/actions/checkout.create'));
+    await place(visitor).click();
+    expect(await (await answered).json()).toMatchObject({ ok: false, code: 'quantity_invalid' });
+    await expect(main).toContainText(oneLeft);
+    expect(await orders(refused)).toBe(0);
+    await count(0);
+    const late = await visit();
+    await cart(late, 1);
+    await expect(late.locator('main')).toContainText(soldOut);
+    await checkout(late, 'late-' + randomUUID() + '@example.test');
+    await expect(late.locator('main')).toContainText(soldOut);
+
+    // The buyer takes the last unit and loses the answer.
+    const page = await visit(), own = page.locator('main'), email = 'holder-' + randomUUID() + '@example.test';
+    await count(1);
+    await cart(page, 1);
+    await checkout(page, email);
+    await stubFirst(page, '**/api/actions/checkout.create', async route => { await route.fetch(); await route.abort(); });
+    const lost = page.waitForEvent('requestfailed', request => request.url().endsWith('/api/actions/checkout.create'));
+    await place(page).click();
+    await lost;
+    await expect(place(page)).toBeEnabled();
+    await expect(own).not.toContainText(soldOut);
+    await place(page).click();
+    await expect(own.locator(`a[href="${routes.completion[locale]}"]`).first()).toBeVisible();
+    expect(await orders(email)).toBe(1);
+    // The unpaid order holds the unit. The host says so, and only the page of another visitor calls it sold out.
+    expect(await firstAnswer(page, () => cart(page, 1), asksQuote)).toMatchObject({ ok: true, value: { stock: [{ sku: first.sku, wanted: 1, available: 0 }] } });
+    await page.waitForLoadState('networkidle');
+    await expect(own).toContainText(first.title);
+    await expect(own).not.toContainText(soldOut);
+    const next = await visit();
+    await cart(next, 1);
+    await expect(next.locator('main')).toContainText(soldOut);
+  } finally { for (const context of contexts) await context.close(); await owner.end(); }
 });
 
 test('a disconnected mounted reader fails the same published selection', async ({ page, request }) => {

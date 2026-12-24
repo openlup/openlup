@@ -1626,6 +1626,9 @@ Publish body and key once the intended price is ready.
 
 Use the [Release and Activation procedure](#release-price-and-activate-a-demo-product)
 with `sell: { oneTime: true, subscription: true }` for `FIELD-NOTEBOOK`.
+Before you type the second `approve`, which publishes Activation, have the
+operator count the product under **Settings**, **Record stock**, because the
+rebuild below records no stock for it.
 Keep the initial gross one-time amount at 1900 minor units. With an effective
 subscription price policy for the selected list and channel, the starter
 derives the subscription amount from that base. Read the effective figure
