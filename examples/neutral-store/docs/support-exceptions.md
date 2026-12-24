@@ -17,7 +17,8 @@ manually for net renewals. The queue never retries or moves money.
 For a declined net renewal, point the customer to the account: only they can
 pause or cancel the subscription. The store also sends them one notice that
 says so. You cannot charge, pause or cancel it for them, and cancelling the
-unpaid order does not restart it.
+unpaid order does not restart it. Leave that order as it is: the pause or the
+cancellation by the customer also closes it.
 
 ## Hand off a case without an external ticket system
 
