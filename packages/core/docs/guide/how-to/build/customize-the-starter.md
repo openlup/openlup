@@ -186,8 +186,8 @@ to a store that has data: it would start with an empty database.
 
 One project holds the containers and the data of one store directory. If the
 containers of the project were started from another directory that still holds a
-store, `up`, `down`, `operator`, `sign-in-code` and `jobs` refuse with
-`starter_runtime_project_other_store` and name that directory. This also happens
+store, `up`, `down`, `operator`, `sign-in-code`, `jobs`, `backup` and `restore`
+refuse with `starter_runtime_project_other_store` and name that directory. This also happens
 when the shell still exports the name of another store. An exported name wins over
 the file. Unset it before you work in another store.
 

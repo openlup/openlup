@@ -1005,7 +1005,9 @@ if (command === 'refusals') {
       const held = await on('neutral_store', readJobsHold).catch(() => undefined);
       await on('neutral_store_incoming', db => holdStoreJobs(db, config, { reason: 'restored', backupAt: held?.backupAt < backupAt ? held.backupAt : backupAt }));
     } else if (command === 'restore-hold') {
-      const before = await on('neutral_store', db => holdStoreJobs(db, config, { reason: 'replaced', backupAt }));
+      // A restored store misses payments, also when this restore never finishes, so it keeps that reason.
+      const held = await on('neutral_store', readJobsHold).catch(() => undefined);
+      const before = await on('neutral_store', db => holdStoreJobs(db, config, { reason: held?.reason === 'restored' ? 'restored' : 'replaced', backupAt }));
       await new Promise(done => process.stdout.write(JSON.stringify(before) + '\n', done));
     } else {
       const { text } = await import('node:stream/consumers');

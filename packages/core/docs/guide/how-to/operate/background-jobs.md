@@ -125,13 +125,13 @@ A restored database does not know what happened after its backup. A renewal that
 
    It shows when the jobs were held and which renewals the release charges at once. It also shows the orders that were open at the backup, with the payment references of the provider. If a restore put earlier databases aside, it compares with each one that is newer than the backup. The lists hold only what the databases know, so also compare the payments at the provider since the backup. In an older database with two demos, the hold and the release cover both. The due renewals and the tax postings listed are those of the store of the command. `dueRenewalsOfOtherStore` counts the due renewals of the other demo, which its own worker charges after the release. A renewal with `waitsForStock` is charged only if its stock is back. One that a worker had started just before follows when that worker's time is over.
 3. For each successful payment since the backup, find its order in the panel. If the order is there and unpaid, send the payment event again, then look at the order. Do this before you pause a subscription, because a pause cancels a declined order.
-4. Correct each case in the lists. If a subscription is paused here with an end, resume it before you pause it without an end. If you went back to a newer backup after a restore, first read [which differences to repeat](../../upgrade/database-migrations.md#back-up-and-restore-the-starter):
+4. Correct each case in the lists. If a subscription is paused here with an end, resume it before you pause it without an end. After several restores, or after you went back to a newer backup, first settle [which state is right](../../upgrade/database-migrations.md#after-a-restore):
 
    | In the previous database | In this store |
    | --- | --- |
    | Cancelled | Repeat it. |
    | Paused, with or without an end | Pause without an end. After the release, resume the subscription when the pause there ends (`resumesAt`), then move its next date to `nextDateAfterPause`. |
-   | Cancelled or paused, but that is the older state, because this backup is newer | Pause without an end. After the release, resume the subscription before its next date, which then stays. After that date, a resume moves it to the next interval. Then move it back to the first day that the panel accepts, or the customer misses a delivery. |
+   | Cancelled or paused, but that is the older state | Pause without an end. After the release, resume the subscription before its next date, which then stays. After that date, a resume moves it to the next interval. Then move it back to the first day that the panel accepts, or the customer misses a delivery. |
    | Active, but paused here with an end | Resume it here, then follow the next row. |
    | A later next date | Move the date to the same day or, if the case stays, to the next one. If the panel refuses because the old date is near or the new one is too far away, pause without an end. After the release, resume the subscription and move its date. |
    | A renewal with a payment, and its order is here | Send the payment event again. If the order stays unpaid, follow the next row. |

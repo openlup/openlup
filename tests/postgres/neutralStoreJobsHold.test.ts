@@ -447,10 +447,10 @@ describe('the release compares with the databases that a restore put aside', () 
     expect(Array.isArray(shown.previousDatabases) && shown.previousDatabases.map(row => row.database)).toEqual([first, second]);
     expect(JSON.stringify(shown)).not.toContain(ids.same);
     // The time of the last event there tells a change after a restore from one that the older backup already had.
-    const copied = await connect(first); let cancelledAt: Date;
+    const copied = await connect(first); let cancelledAt: string;
     try { cancelledAt = (await copied.query("SELECT occurred_at FROM public.subscription_events WHERE subscription_id=$1 AND event_type LIKE '%.cancel'", [ids.cancelled])).rows[0].occurred_at; } finally { await copied.end(); }
     const listed = (shown.previousDatabases as { subscriptions: { subscription: string; there: { lastEvent: string; lastEventAt: string } }[] }[])[0]!.subscriptions.find(row => row.subscription === ids.cancelled)!.there;
-    expect([listed.lastEvent, new Date(listed.lastEventAt)]).toEqual(['subscription.customer_self_service.cancel', cancelledAt]);
+    expect([listed.lastEvent, new Date(listed.lastEventAt)]).toEqual(['subscription.customer_self_service.cancel', new Date(cancelledAt)]);
 
     const left = async (gone: Label[]) => { for (const key of gone) all.splice(all.findIndex(row => row.startsWith(`${key}:`)), 1); expect(await cases(), gone.join()).toEqual({ [first]: all, [second]: all }); };
     await command('cancelled', 'cancel', { reason: 'customer_request' }); await command('resumesHere', 'cancel', { reason: 'customer_request' }); await left(['cancelled', 'resumesHere']);

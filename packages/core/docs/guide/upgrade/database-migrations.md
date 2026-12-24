@@ -767,13 +767,16 @@ can read it. Copy it to a safe place outside this computer. Nothing is uploaded.
 To restore a backup:
 
 1. **First make a backup of the store as it is now.** It is your way back, and
-   after the restore it is too late for it. The shop stops, so no order is missed:
+   after the restore it is too late for it. The shop stops, so no order is missed.
+   Do not run `./lifecycle down` before it, because the backup needs the shop's
+   container:
 
    ```sh
    ./lifecycle backup --stop
    ```
 
-   If this fails because the database is damaged, you can still do step 2.
+   If this fails while the database still runs, you can still do step 2, but then
+   there is no way back.
 2. Restore the older file. The shop starts again with it:
 
    ```sh
@@ -797,20 +800,26 @@ dated name, such as `neutral_store_before_20270110_091500`. They take disk space
 and that database contains customer data. The starter has no command that removes it.
 
 To go back, restore the backup from step 1 and follow
-[After a restore](#after-a-restore), with one difference: the newest previous
-database is now the older store that you just left, and `./lifecycle jobs` also
-lists the pauses, cancellations and dates that it had from the older file.
-**Repeat only what happened there after its restore**, or you pause or cancel
-customers who came back. Such a change has a `lastEventAt` later than the time in
-the name of the database before it in the list. For every other customer listed
-there, follow the row “that is the older state” in
-[Release held recurring jobs](../how-to/operate/background-jobs.md#release-held-recurring-jobs).
+[After a restore](#after-a-restore). The newest previous database is then the older
+store that you just left. Its list also shows the pauses, cancellations and dates
+from the older file, so first settle there which state is right.
 
 **Do not put a previous database in use by hand.** The restored store can have
 charged the same renewals, and the catalogue builds must move with the database.
 The restore holds the recurring jobs of the previous database too, and says so if
 it could not. After several restores, the orders from before the first one are in
 the database with the oldest name.
+
+**If the database no longer starts**, `up`, `backup` and `restore` cannot use it.
+Keep your backup file, and move the store into a second directory, on the same
+server if you like:
+
+1. Run `./lifecycle down`. It keeps the damaged data.
+2. Follow the steps below from step 2, with another `COMPOSE_PROJECT_NAME`.
+3. Do every step of [After a restore](#after-a-restore). The new store has no
+   previous database, so no list shows who cancelled or paused after the backup.
+   Treat the subscriptions as for a previous database that cannot be read, in
+   [Release held recurring jobs](../how-to/operate/background-jobs.md#release-held-recurring-jobs).
 
 To move a store to another server:
 
@@ -824,7 +833,7 @@ To move a store to another server:
 4. Send your domain and your payment provider's events to the new server.
 5. Never start the old store again. If it stayed stopped since step 1, only a
    customer who was already on the provider's page can have paid after the backup.
-   Do step 2 of [After a restore](#after-a-restore), then release the jobs.
+   Do steps 1 and 3 of [After a restore](#after-a-restore), then release the jobs.
 
 The restore refuses a backup of another store unless `--from` names it. Even then,
 a demo cannot replace a [store from a brief](../start/store-from-a-brief.md), or the
@@ -834,9 +843,8 @@ own external database. Follow the general steps above for that.
 
 ### After a restore
 
-A restored store does not know what happened after its backup. Do these steps
-before you release its recurring jobs. The payments come first, because the later
-steps depend on them.
+A restored store does not know what happened after its backup. Do these steps in
+this order before you release its recurring jobs.
 
 On the same server, the old store is the previous database. To look something up
 there, open it with your store's name and the dated name from
@@ -846,38 +854,61 @@ there, open it with your store's name and the dated name from
 docker compose --project-name <store> exec database psql -U starter_install -d neutral_store_before_20270110_091500
 ```
 
-1. **Stop the original store for good**, if it still runs somewhere else.
+1. **Send no parcel before you have compared the orders.** List every order that you
+   shipped, refunded or cancelled since the time of the backup. Use the old store,
+   your carrier and your payment provider. In this store such an order can look paid
+   and ready to send. Do not send or refund it again, and give the list to everyone
+   who packs. When an order that you shipped is paid here,
+   [record its parcel](../how-to/build/customize-the-starter.md#require-automatic-delivery-alignment-for-new-purchases)
+   again, because the next renewal can wait for it.
+2. **Stop the original store for good**, if it still runs somewhere else.
    Otherwise both stores charge the same customers.
-2. **Find every payment since the backup.** Open your payment provider's page and
+3. **Find every payment since the backup.** Open your payment provider's page and
    list the successful payments since the time of the backup. Look for each order
    in the panel. With the reference card adapter, the `orderRef` in the payment's
    metadata names it. With another adapter, use the customer, amount and time.
 
    | In this store | What to do |
    | --- | --- |
-   | The order is here and unpaid | Send the provider's payment event again, then look at the order. If it is paid, you are done. If it expired or was cancelled, refund the payment or make a new order for the customer. |
-   | The order is here and paid | Nothing. |
-   | The order is not here, and the payment was a purchase | The store answers its event with `503` and cannot create the order. Ship it from the old order, or refund it. The customer must order a first subscription again. |
-   | The order is not here, and the payment was a renewal | Correct the subscription in step 3. |
+   | The order is here and unpaid | Send the provider's payment event again, then look at the order. If it is paid, send it only if it is not on your list from step 1. If it expired or was cancelled, refund the payment or make a new order for the customer, unless it is on that list. |
+   | The order is here and paid | Send it only if it is not on your list from step 1. |
+   | The order is not here, and the payment was a purchase | The store answers its event with `503` and cannot create the order. If the order is not on your list from step 1, ship it from the old order, or refund it. The customer must order a first subscription again. |
+   | The order is not here, and the payment was a renewal | Correct the subscription in step 4. |
 
-3. **Correct the subscriptions.** Follow
+4. **Correct the subscriptions.** Follow
    [Release held recurring jobs](../how-to/operate/background-jobs.md#release-held-recurring-jobs)
    up to its last step. It explains `./lifecycle jobs`, which lists the
    cancellations, pauses, dates and renewals that a previous database knows.
-4. **Repeat what no list shows.** Look in the old store or in your mailbox for new
+
+   **After several restores, or after you went back to a newer backup, first settle
+   which state of a customer is right.** It is the state in the store that you used
+   before the first of these restores. After you went back, that is this store. Add
+   what the customer asked for or paid later in another store, but not your own
+   corrections there. `lastEventAt` is the time of the last change in each previous
+   database. If this store differs from the right state, follow the table for the
+   database that has it. If this store is right, look at the entry for the customer:
+
+   - Nothing under `stopsRelease`: change nothing.
+   - Active here: follow the row “that is the older state”.
+   - Paused here with an end: note `resumesAt` and `nextDateAfterPause` under `here`
+     first. Then follow the row “Paused, with or without an end” with these two times.
+
+   If a customer does not fit, pause this customer without an end and decide by hand.
+5. **Repeat what no list shows.** Look in the old store or in your mailbox for new
    addresses, cards and withdrawn consents.
-5. **Correct the stock** for all payments since the backup. An event that you send
+6. **Correct the stock** for all payments since the backup. An event that you send
    again takes stock without asking whether it is free.
-6. **Release the jobs** with the last step of the same page.
+7. **Release the jobs** with the last step of the page from step 4.
 
 Some things can still reach a customer twice:
 
+- A parcel, if somebody packed an order before you compared it in step 1.
 - A customer whose order was open at the backup can place and pay a new one before
   you send the event again.
 - The panel offers a refund again that you made after the backup. Check the
   provider first.
-- Order mail, the mail about an expired checkout and one renewal notice can go out
-  a second time.
+- Order mail, the mail about an expired checkout or about a parcel that you record
+  again, and one renewal notice can go out a second time.
 - A renewal that was due before the release is charged at the release. If its date
   has passed, the customer gets no new notice.
 - A tax posting that is repeated can end as `tax_reference_conflict`.
@@ -885,8 +916,8 @@ Some things can still reach a customer twice:
 ### Hold the jobs of your own database
 
 `./lifecycle restore` sets the hold by itself. If you restored an external
-database with your own tools, set it with this statement before any process of the
-store starts. Replace the first time with the time of your backup, in UTC:
+database with your own tools, apply the pending migrations first. Then set the hold
+with this statement before any process of the store starts. Replace the first time with the time of your backup, in UTC:
 
 ```sql
 WITH paused AS (

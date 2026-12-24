@@ -383,7 +383,7 @@ async function loadBackup(argv, tools) {
     Object.assign(store.compose.env, handoff.environment);
     say('Building the store image.');
     await run(['build'], 'The store image could not be built.');
-    if (!store.database?.State.Running) await run(['up', '--wait', 'database'], 'The database did not start.');
+    if (!store.database?.State.Running) await run(['up', '--wait', 'database'], `The database did not start. If it never starts again, follow “If the database no longer starts” in ${guide}.`);
     if (await sql(`SELECT count(*) FROM pg_hba_file_rules WHERE '${incoming}' = ANY(database)`) === '0') throw refusal('starter_restore_update_required', '/database',
       'The running database does not know the restore login rule yet.', 'The database was started by an earlier starter version. Nothing was changed.',
       `Run \`${upCommand(store, store.configuration ?? manifest.configuration)}\` once, then repeat the restore.`, again);
@@ -463,5 +463,5 @@ async function loadBackup(argv, tools) {
   if (next.back) say(next.back);
   if (!started) throw refusal('starter_restore_start_failed', '/restore', 'The backup is restored and in use, but the store did not start.',
     'The start failed for the reason printed above.', `Correct that reason, then run \`${upCommand(next, next.configuration)}\`. Do not repeat the restore.`, 'Check a known order in the store.');
-  say(`Restored ${basename(file)} into store ${next.project}. Its recurring jobs are held. Before you accept sales or release them, follow “After a restore” in ${guide}.`);
+  say(`Restored ${basename(file)} into store ${next.project}. Its recurring jobs are held. Before anyone sends a parcel or releases them, follow “After a restore” in ${guide}.`);
 }
