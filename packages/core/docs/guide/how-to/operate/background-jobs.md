@@ -136,12 +136,17 @@ A restored database does not know what happened after its backup. A renewal that
    | A later next date | Move the date to the same day or, if the case stays, to the next one. If the panel refuses because the old date is near or the new one is too far away, pause without an end. After the release, resume the subscription and move its date. |
    | A renewal with a payment, and its order is here | Send the payment event again. If the order stays unpaid, follow the next row. |
    | A paid renewal, and its order is not here | Pause and resume the subscription, so that it is active with the same next date as there. If the case stays, move the date to the next day. Send the paid parcel from the old order, or refund it. |
-   | A renewal sent to the provider without a result, and its order is not here | Pause the subscription without an end, or cancel it. After the release, look the payment up at the provider before you resume it. |
+   | A renewal sent to the provider without a result, and its order is not here | Pause the subscription without an end, or cancel it. After the release, look the payment up at the provider before you resume it. If it was paid, the next date must be at least one interval after the day of the payment, and the parcel follows the row above. |
    | An erased customer | Repeat the erasure. |
 
    If the panel refuses a pause or a cancellation because a payment is open, first send the event with the result of that payment again, also when it was declined. Then repeat the step.
 
-   After each resume, compare the next date with the date in the previous database, or with `nextDateAfterPause`. If the date here is earlier, move it at once. If the panel refuses the move, pause without an end again and try later: after the old date if that one is near, or when the new date is close enough. An earlier date charges the customer too early.
+   If a next date still has to move after the release, resume the subscription only when it cannot be charged soon:
+
+   - A resume keeps a next date in the future. It moves a past one by whole intervals to the first date in the future.
+   - Resume only when the date after the resume is at least four days away. Otherwise wait until that date has passed. If you made the edit window longer than three days, add a day to your edit window.
+   - Move the date at once after the resume. If the new date is the same day at a later time, move it to the next day, because a move within a day changes nothing.
+   - If the panel refuses the move, pause without an end again and repeat these steps later. An earlier date charges the customer too early.
 
 5. Read `./lifecycle jobs` again, then use the command that it shows:
 
@@ -158,7 +163,7 @@ docker compose exec database psql -U starter_install -d neutral_store \
   -c 'ALTER DATABASE <name> RENAME TO <name>_unread'
 ```
 
-The release charges due renewals at the next pass and sends the waiting order mail and renewal notices. Automatic checkout reminders that are already due are discarded, because their orders can be paid. This covers the 1,000 oldest open orders of the last day. If a step fails, the store stays held.
+The release charges due renewals at the next pass and sends the waiting order mail and renewal notices. Automatic checkout reminders that are already planned or due are discarded, because their orders can be paid. Reminders that are due but not planned yet are covered for the 1,000 oldest open orders of the last day. If a step fails, the store stays held.
 
 Release before you go back to an earlier version of the starter. An earlier version ignores the hold for order mail and tax postings, but its other jobs stay paused.
 
