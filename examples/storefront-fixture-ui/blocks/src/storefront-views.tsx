@@ -3,7 +3,7 @@ import { requestLiveQuote } from '@starter/shared/transport';
 import { formatAmount, storefrontAnchor, toDisplayAmount } from '@openlup/platform/storefront';
 import { addBundle, addProduct, saleBundleCards, bundleSlots, purchaseHref, purchaseLabel, createBrowserCart, lineProductLabel, selectCatalogueProduct } from '@starter/shared/cart-draft';
 import type { StoreConfig } from '@starter/shared/config';
-import { smallestCart, validateCheckoutCart, type PageOffer } from '@starter/shared/offer';
+import { productCarts, validateCheckoutCart, type PageOffer } from '@starter/shared/offer';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
 import type { Locale } from '@starter/shared/locales';
 import { isPolish, productPath, routes } from '@starter/shared/routes';
@@ -53,10 +53,15 @@ function UnitPrice({ config, product, locale }: { config: StoreConfig; product: 
     // Seeded products carry a configured reference price that can be superseded.
     if (product.minQuantity !== undefined) return;
     let active = true;
-    const offer = smallestCart(config, product, product.permittedPurchaseModes.includes('one_time') ? 'one_time' : 'subscription');
-    void (offer.ok ? requestLiveQuote(offer.cart, config.market.currency, locale) : Promise.resolve(offer)).then(result => {
-      if (active) setAmount(result.ok ? result.quote.lines[0]!.unitMinor : null);
-    });
+    // The first cart that the quote accepts, as for the published offer and its link.
+    const read = async () => {
+      for (const { cart } of productCarts(config, product, product.permittedPurchaseModes.includes('one_time') ? 'one_time' : 'subscription')) {
+        const result = await requestLiveQuote(cart, config.market.currency, locale);
+        if (result.ok || !active) return result.ok ? result.quote.lines[0]!.unitMinor : null;
+      }
+      return null;
+    };
+    void read().then(minor => { if (active) setAmount(minor); });
     return () => { active = false; };
   }, [config, product, locale]);
   return <p className="price" aria-live="polite" {...{ [attribute.value]: 'unit_price' }}>

@@ -1,4 +1,5 @@
 import { smallestCart } from '../shared/offer.ts';
+import { set } from '../shared/policy.ts';
 import { operations } from '../shared/api.ts';
 import { routes } from '../shared/routes.ts';
 import { expect, test, type Browser, type Page, type Request, type Route } from '@playwright/test';
@@ -14,7 +15,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'vite';
 import type { StorefrontProofFile } from '@openlup/platform/lifecycle';
 import { ACQUISITION_TERMS_CAPABILITY, commerceQuoteV2Schema } from '@openlup/platform/pricing';
-import { storefrontAnchor } from '@openlup/platform/storefront';
+import { formatAmount, storefrontAnchor, toDisplayAmount } from '@openlup/platform/storefront';
 import { createPageHandle, runStorefrontScenario, storefrontFixtureStates, storefrontScenarios } from '@openlup/platform/storefront/testing';
 import { purchaseRecordKey } from '../client/purchase.ts';
 import { starterStorefrontCommands, starterStorefrontKeyHeader, storefrontBuildIdentity, storefrontTestTimeoutMs, unsoldModeCart, type StorefrontProof } from './storefront-proof-kit.ts';
@@ -1406,6 +1407,33 @@ test.describe(() => {
       inStock = false;
       await page.getByRole('link', { name: 'View product' }).click();
       await expect(soldOut).toBeDisabled();
+    });
+  });
+
+  test('the large price comes from a cart that the store sells, for every way to sell a product', async ({ browser }) => {
+    const [first] = config.offer.products, { classic } = config.subscriptionOffers, plans = classic.bySku[first!.sku];
+    // The introductory offer doesn't continue on this plan. After an operator ended that offer, buyers can take it.
+    const other = config.offer.cadenceDays.find(days => days !== config.quote.acquisition.graduationCadenceDays);
+    const ways: { mode: 'one_time' | 'subscription'; cadenceDays: number | null; only?: ReturnType<typeof set> }[] = [
+      { mode: 'one_time', cadenceDays: null }, { mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays }];
+    if (plans && other) ways.push({ mode: 'subscription', cadenceDays: other, only: set(other) });
+    await withOwnedPreview(async base => {
+      for (const way of ways.filter(({ mode }) => first!.permittedPurchaseModes.includes(mode))) {
+        const store = structuredClone(config), product = store.offer.products[0]!, page = await browser.newPage();
+        product.permittedPurchaseModes = [way.mode];
+        const { only } = way;
+        if (only) store.subscriptionOffers.classic.bySku = { ...classic.bySku, [product.sku]: plans!.map(rule => ({ ...rule, days: only })) };
+        try {
+          await page.route('**/api/config', route => route.fulfill({ json: { config: store } }));
+          await page.route('**/api/actions/storefront.catalogue', route => route.fulfill({ json: { ok: true, value: { products: [product] } } }));
+          const asked = page.waitForResponse(response => response.url().endsWith('/api/actions/offer.validate'), { timeout: 10_000 })
+            .catch(() => { throw new Error(`No quote was requested for ${way.mode} every ${way.cadenceDays} days`); });
+          await page.goto(base + routes.catalog.en);
+          const answer = await asked, { cart } = answer.request().postDataJSON(), { value } = await answer.json();
+          expect(cart).toMatchObject({ mode: way.mode, cadenceDays: way.cadenceDays, lines: [{ sku: product.sku }] });
+          await expect(page.locator('main .price')).toHaveText(formatAmount(toDisplayAmount(value.lines[0].unitMinor, config.market.currency), { locale: 'en' }));
+        } finally { await page.close(); }
+      }
     });
   });
 
