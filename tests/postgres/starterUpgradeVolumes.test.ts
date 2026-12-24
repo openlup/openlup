@@ -132,7 +132,11 @@ function startReleased() {
 it("keeps the volumes, networks and configs of 1.16.0", () => {
   const settings = (compose: string) => compose.slice(compose.indexOf("\nvolumes:\n")).replace(/^ *#.*\n/gmu, "");
   expect(settings(released["compose.yaml"]!)).toContain("\nconfigs:\n");
-  expect(settings(readFileSync(join(starter, "compose.yaml"), "utf8"))).toBe(settings(released["compose.yaml"]!));
+  // One added login rule lets the release of held jobs read the database that a restore put aside.
+  const loginRule = '      local "/^neutral_store_before_[0-9]{8}_[0-9]{6}$$" starter_install trust\n';
+  const current = settings(readFileSync(join(starter, "compose.yaml"), "utf8"));
+  expect(current.split(loginRule)).toHaveLength(2);
+  expect(current.replace(loginRule, () => "")).toBe(settings(released["compose.yaml"]!));
 });
 
 it("upgrades a running store without a question, in a terminal too", () => {
