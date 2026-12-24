@@ -796,16 +796,24 @@ longer in the shop. The previous database and its catalogue builds stay under a
 dated name, such as `neutral_store_before_20270110_091500`. They take disk space,
 and that database contains customer data. The starter has no command that removes it.
 
-To go back, restore the backup from step 1. Then follow
-[After a restore](#after-a-restore), with one difference. The newest previous
-database is now the store that you just left. It still has the pauses,
-cancellations and dates from the time of the older file, and `./lifecycle jobs`
-lists them as differences. **Repeat only what happened in that store after its
-restore.** Leave the other subscriptions as they are, or you pause or cancel
-customers who came back. When you have checked every difference, release with
-`--accept-differences`. If you had not released the jobs before you went back,
-`./lifecycle jobs` still shows the time of the older file, and its list of open
-orders ends there.
+To go back, restore the backup from step 1 and follow
+[After a restore](#after-a-restore), with one difference: the newest previous
+database is now the older store that you just left, and `./lifecycle jobs` also
+lists the pauses, cancellations and dates that it had from the older file.
+**Repeat only what happened there after its restore**, or you pause or cancel
+customers who came back. Pause every other customer in that list without an end,
+release the jobs, then resume each of them. If a renewal date passed in the
+meantime, the resume moves it one interval on, so move it back to the first day
+that the panel accepts.
+
+This statement in the newest previous database shows what happened after its
+restore. Use the time from the name of the previous database before it:
+
+```sql
+SELECT c.email, e.event_type, e.occurred_at FROM subscription_events e
+  JOIN subscriptions s ON s.id = e.subscription_id JOIN clients c ON c.id = s.client_id
+ WHERE e.occurred_at > '2027-01-10 09:15:00Z' ORDER BY e.occurred_at;
+```
 
 **Do not put a previous database in use by hand.** The restored store can have
 charged the same renewals, and the catalogue builds must move with the database.
