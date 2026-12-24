@@ -130,6 +130,7 @@ operator.replacement | Request a replacement shipment
 operator.returnApprove | Approve a return request | Commerce operator record
 operator.returnInspect | Record return inspection details
 operator.returnDecideStock | Decide stock disposition for a received return item | Host return stock owner
+operator.returnLinkRefund | Confirm that a settled refund paid a received return, without sending money | Commerce operator record
 operator.returnIssueRefund | Issue refund settlement for an inspected return | Host return refund settlement rail
 operator.returnRecordReceipt | Record parcel receipt for a return request
 operator.returnReject | Reject a return request | Commerce operator record

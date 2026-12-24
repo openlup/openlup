@@ -215,7 +215,7 @@ const REASONS = new Set([
     "snapshot_frozenRevision", "snapshot_frozenFingerprint", "snapshot_stockSourceKey", "snapshot_settlementChannelKey",
     "snapshot_authorizationRef", "snapshot_unattendedChargeAuthorizedAt"].map(field => `subscription_renewal_${field}_invalid`),
   // Tax transaction recorded after a verified result.
-  "tax_call_timed_out", "tax_posting_failed", "tax_posting_in_progress",
+  "tax_call_timed_out", "tax_posting_failed", "tax_posting_in_progress", "tax_sale_not_postable",
   "tax_transaction_capture_time_invalid", "tax_transaction_posting_not_due",
   "tax_transaction_accepted_quote_missing", "tax_transaction_calculation_not_found", "tax_transaction_committed_snapshot_missing",
   "tax_transaction_conflict", "tax_transaction_increment_unsupported", "tax_transaction_invalid_input", "tax_transaction_invalid_transition",

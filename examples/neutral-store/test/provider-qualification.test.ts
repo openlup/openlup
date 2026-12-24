@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -10,7 +10,10 @@ import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
 import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
 import { launch, preflight, qualifyCard, runChild } from '../host/provider-qualification.ts';
-import { CardRejection, createCardPaymentIntentClient, credentialRefusal, integrityRefusal, openTestProvider, ProviderUnavailable, sdkVersion, TaxProviderRejection, transportStringBytes, type VerifiedTestProvider } from '../host/provider-transport.ts';
+import { CardRejection, composeProviderTaxClient, createCardPaymentIntentClient, credentialRefusal, integrityRefusal, makeReportingDigest, openTestProvider, ProviderUnavailable, sdkVersion, TaxProviderRejection, transportStringBytes, type VerifiedTestProvider } from '../host/provider-transport.ts';
+import { reconcileStripeOrderRefund } from '../host/tax-transactions.ts';
+import { buildUsTaxMarketPack, referenceCardProvider } from '../host/us-exclusive-tax.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 
 const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 const pin = Object.entries(manifest.providerQualification?.dependencies ?? manifest.dependencies)
@@ -720,4 +723,84 @@ test('a store refund is sent once with its request key and only a definite refus
   // The provider has older refunds that this page does not show.
   assert.deepEqual(await find('request-3'), { kind: 'unknown' });
   assert.equal(writes.length, 3);
+});
+
+test('a reversal that never reached the tax provider is looked up, then sent again under the same reference', async () => {
+  const store = selectDemoConfiguration()!;
+  const marketPack = buildUsTaxMarketPack({ ...store, market: { ...store.market, country: 'US', currency: 'USD' },
+    purchase: { ...store.purchase, taxBasis: 'tax_exclusive', taxExclusive: {
+      installationRef: 'store', accountRef: 'acct_test', mode: 'test', channelKey: 'card_gateway', providerKey: 'card_gateway',
+      paymentAccountRef: 'acct_test', market: 'US', shipFromRef: 'origin', policyRevision: 'policy-v1', classMapRevision: 'classes-v1',
+      defaultTaxClassKey: 'standard', shippingTaxClassKey: 'shipping', carrierRef: 'carrier', serviceRef: 'ground', registeredSubdivisions: ['NY'],
+      origin: { line1: '100 Warehouse Way', city: 'Albany', postalCode: '12207', countryCode: 'US', subdivisionCode: 'NY' },
+    } } });
+  const { scope } = marketPack;
+  const orderId = randomUUID(), taxCalculationId = randomUUID(), refundId = randomUUID(), evidenceId = randomUUID();
+  const taxDate = '2026-12-01T14:59:00.000Z', seconds = Date.parse(taxDate) / 1000;
+  const taxPostingSnapshot = {
+    scope, calculationRef: 'taxcalc_1', evidenceDigest: 'a'.repeat(64), taxDate, calculatedAt: taxDate, expiresAt: '2026-12-01T16:00:00.000Z',
+    currency: 'USD', payableMinor: 214, reportable: true, shipping: null,
+    lines: ['today', 'cycle'].map(lineKey => ({ lineKey, originalPositionRef: lineKey, taxClass: 'standard', netMinor: 100, taxMinor: 7 })),
+  };
+  const order = {
+    id: orderId, status: 'paid', currency_code: 'USD', total_amount_minor: 214, tax_calculation_id: taxCalculationId,
+    subscription_cycle_id: null, metadata: { quoteSnapshot: { quote: {
+      taxTotal: { amountMinor: 14, currency: 'USD' },
+      context: { mode: 'subscription', taxCalculationId, taxPostingSnapshot, paymentChannel: referenceCardProvider,
+        purchaseSelection: { lines: [{ mode: 'one_time' }, { mode: 'subscription' }] } },
+    } } },
+  };
+  let pending = false, posted: string | null = null;
+  const db = {
+    async query(sql: string, values?: unknown[]) {
+      if (sql.includes('FROM public.commerce_orders')) return { rows: [order] };
+      if (sql.includes('payment_order_refund(')) return { rows: [{ result: { id: refundId, status: 'settled', amountMinor: 107, fromMinor: 0,
+        currency: 'USD', dispatch: false, providerPaymentRef: 'pi_1', replayed: true, evidenceId, positions: [{ sourceOrdinal: 1, lineKey: 'today',
+          quantity: 1, amountMinor: 107, vatRateBps: 0, netDeltaMinor: -100, taxDeltaMinor: -7, originalPositionRef: 'today' }] } }] };
+      if (!sql.includes('tax_transaction_refund_increment')) throw new Error('unexpected_query');
+      if (posted) return { rows: [{ step: { action: 'posted' } }] };
+      if (!values?.[2]) return { rows: [{ step: { action: 'prepare', originalRef: 'tax_sale', prior: [],
+        positions: ['today', 'cycle'].map(ref => ({ originalPositionRef: ref, postedPositionRef: 'tax_li_' + ref })) } }] };
+      if (values[3]) { posted = String(values[3]); return { rows: [{ step: { action: 'posted' } }] }; }
+      const action = pending ? 'recover' : 'apply';
+      pending = true;
+      return { rows: [{ step: { action } }] };
+    },
+  };
+  const reservations = new Map<string, unknown>(), sends: string[] = [];
+  let down = true;
+  type Options = Parameters<typeof composeProviderTaxClient>[0];
+  const taxAdapter = composeProviderTaxClient({
+    installationRef: 'store', marketPack, now: () => new Date(),
+    effects: { accepted: () => undefined, commit: () => undefined, findTransactionIdByReference: () => undefined,
+      reverse: (ref: string) => reservations.get(ref) },
+    client: { scope: { accountRef: scope.accountRef, mode: scope.mode }, calculations: {}, registrations: {}, transactions: {
+      async createReversal(wire: { reference: string; metadata: unknown; line_items: { amount: number; amount_tax: number; reference: string; original_line_item: string }[] },
+        { idempotencyKey }: { idempotencyKey: string }) {
+        sends.push(JSON.stringify([idempotencyKey, wire]));
+        if (down) throw new Error('ECONNREFUSED');
+        return { id: 'tax_reversal', object: 'tax.transaction', livemode: false, type: 'reversal', reference: wire.reference, metadata: wire.metadata,
+          currency: 'usd', posted_at: seconds, tax_date: seconds, created: seconds, reversal: { original_transaction: 'tax_sale' }, shipping_cost: null,
+          line_items: { object: 'list', has_more: false, url: '/v1/tax/transactions/tax_reversal/line_items',
+            data: wire.line_items.map(({ original_line_item, ...item }, index) => ({ ...item, id: 'tax_li_reversal_' + index, object: 'tax.transaction_line_item',
+              livemode: false, type: 'reversal', quantity: 1, tax_behavior: 'exclusive', tax_code: marketPack.taxCodes.standard, reversal: { original_line_item } })) } };
+      },
+    } },
+  } as unknown as Options);
+  const command = { orderId, idempotencyKey: randomUUID(), providerEventId: 'evt', target: { kind: 'remaining' as const } };
+  const correct = () => reconcileStripeOrderRefund({ db, command, taxLifecycle: { marketPack, taxAdapter,
+    reserveReverse: (request, original, before) => {
+      const { refundEvidenceRef } = request;
+      reservations.set(request.reversalRef, { refundEvidenceRef, original, send: { kind: 'ready', before },
+        requestDigest: makeReportingDigest({ operation: 'reverse', request, refundEvidenceRef, original }) });
+    } } });
+  await assert.rejects(correct(), /tax_transaction_reverse_unconfirmed/);
+  await assert.rejects(correct(), /tax_transaction_reverse_unconfirmed/);
+  assert.equal(posted, null);
+  down = false;
+  await correct();
+  await correct();
+  assert.equal(posted, 'tax_reversal');
+  assert.equal(sends.length, 3);
+  assert.equal(new Set(sends).size, 1);
 });

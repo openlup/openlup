@@ -479,7 +479,12 @@ reportable sale that is still unposted, even with renewals turned off. The
 that the host serves. For another configuration, schedule the command with the runtime connection.
 Without the option it runs the default configuration. Its `taxPosting`
 result gives the number `posted` and lists `unposted` orders with a fixed reason.
-`unreversed` lists fully refunded ordinary orders without a tax reversal. If the command itself
+A sale whose tax calculation requires no report is never listed. `tax_sale_not_postable`
+means that the sale carries tax that this connection cannot report, for example a
+fee. Record it by hand in the tax provider's dashboard. It stays listed.
+The same run repeats a tax reversal that is missing after a refund from the
+operator panel. `corrected` counts those orders and `uncorrected` lists the ones
+that still wait. `unreversed` lists fully refunded ordinary orders without a tax reversal. If the command itself
 fails after it has checked the database, it writes that result to standard error and still exits with an error.
 
 One tax call may take 30 seconds. After that it counts as a lost reply, and a
@@ -525,7 +530,9 @@ disabling new purchases.
 
 ## Refund an order from the operator panel
 
-Apply `20261219231826_operator_order_refunds.sql` before updating the host.
+Apply `20261219231826_operator_order_refunds.sql` and
+`20261219231828_us_tax_order_refunds.sql` before updating the host. Every store
+needs both, also without U.S. sales tax.
 Open the order, or a received return in **Returns**, and choose **Refund**.
 Select everything that is left or single items. The store reads the exact
 amount from the original prices. One confirmation sends the refund.
@@ -540,16 +547,101 @@ amount from the original prices. One confirmation sends the refund.
   at the provider and never sends a second one. If the provider lists no such
   refund, the same check releases the amount after one hour.
 
+If the provider reports later that an accepted refund failed, **Check the
+outcome** releases its amount, and you can start again. A signed refund event
+that arrived first keeps the refund settled.
+
 The refund appears in the order and in the customer's account. It does not
 end a subscription. A refund made this way does not stop price changes once
 it is settled.
 
-The panel sends no refund for a live payment, a renewal or an order with
-sales tax added to the price. It names the reason and the next steps before
-any confirmation. For an order with sales tax, refund the amount in the
+The panel sends no refund for a live payment or a renewal. It names the reason
+and the next steps before any confirmation.
+
+An order with sales tax added to the price also needs a tax adapter in test
+mode that supports the reversal and its recovery. Then the panel refunds:
+
+- an initial order that mixes a subscription with one-time items or groups, in
+  full or by item. The adapter must support line reversals.
+- an ordinary one-time order, only as a whole. For a part, the panel shows the
+  reviewed procedure instead of an amount.
+
+The store refunds such an order only after its sale is recorded at the tax
+provider. Until then **Check the outcome** tries to record it. If the tax
+provider refuses the sale for good, the store cannot refund that order. Do not
+refund it in the payment provider's dashboard. Give the order number to the
+person who runs the store. Only orders from test accounts can come into this state.
+
+After the signed refund event the store reverses the tax of exactly that refund.
+If the reversal fails, the order shows that the tax correction is waiting, and no
+further refund can start.
+The repeated event, the renewal command and **Check the outcome** each repeat
+only the reversal. None of them sends money. A repeat first looks up the
+earlier reversal. If that does not confirm it, the store sends the same request
+again under the same reference. Your tax adapter must therefore accept each
+`reversalRef` only once, as the supplied adapter does. Wire
+`effects.findTransactionIdByReference` as described below, so that an old
+reversal with a lost reply can be confirmed.
+For any other order with sales tax, refund the amount in the
 provider's dashboard and correct the tax with the procedure below.
 A refund made in the provider's dashboard leaves the order under review
 until its records are reconciled. The panel then offers no second refund.
+
+### Match a refund to the return that it paid
+
+The store records which refund paid each received return. Only that refund
+closes the return, never one of the same amount. The panel refunds exactly the
+received units, up to the approved amount, and once.
+
+A return waits when a refund of the order covers more units of a returned item
+than the returns that it already paid. This happens when you refunded the item
+from the order, in the provider's dashboard, or as goodwill. Neither that return
+nor another return of the same item is then paid. Open the return and decide:
+
+- If the refund paid for this return, choose it, confirm and select **Record
+  this refund**. No money moves. The order note names the refund. When the
+  approved amount differs, the form and the note show both. This cannot be undone.
+- If it did not, open the order and refund the received units there. Then come
+  back and choose the new refund.
+
+The refund that you choose must cover all units of the return. A return that was
+paid by two smaller refunds stays open, and so does one that you paid with a
+different amount in the provider's dashboard. Compare those refunds with the
+approved amount, send only what is missing and add an order note.
+
+One refund can pay for several returns. Record it on each of them. The store
+then sends no return-specific refund notice, because the amount is not the one
+approved for a single return. A return stays closed when its refund fails at
+the provider after the signed event. Look for that in the provider's dashboard.
+
+After the upgrade, refunds made by an earlier version need this step once. The
+migration records two kinds by itself: the refund that **Request remaining order
+refund** sent for a returned whole order, and a partial return that the earlier
+version already showed as settled, with one settled refund of the same units and
+amount and no other return like it. Look through the open returns under **Finance** before you send
+a new refund.
+
+To go back, first finish the tax corrections that still wait with **Check the
+outcome**, because the previous host does not repeat them. Then start that host
+again. The column stays and changes nothing for it. The database still refuses a second payout of a return under its
+documented key.
+
+### Let an order from a test account pass the price check
+
+A price change checks every order from the last 24 hours. It accepts an order
+paid through a provider's test account only when the installation names that
+account. As the migration owner, record the account once after you have checked
+that its signed events arrive:
+
+```sql
+INSERT INTO public.payment_capture_time_test_qualification
+  (singleton, qualified_at, provider_ref, source_path, provider_account_ref)
+VALUES (true, now(), '<adapter provider kind>', 'signed_webhook', '<test account ID>');
+```
+
+Delete the row to withdraw it. The table holds one account. Orders paid through the
+simulator need no row. An order with sales tax added to the price does not pass
+this check, refunded or not. Change prices when such an order is 24 hours old.
 
 ## Reconcile a refund against the original order
 
@@ -572,8 +664,8 @@ amount changes the subscription or earlier renewals.
   ID and provider refund reference. Resolve an unknown response by matching
   the provider's idempotency key before any further payment.
 - Use `recordExternal` for a verified payment made outside the store.
-  It assigns the paid positions without requesting money. An order with
-  separate sales tax supports only this path. Its tax helper performs this step.
+  It assigns the paid positions without requesting money. For an order with
+  separate sales tax, its tax helper performs this step.
 
 To enable **Request remaining order refund** in Returns, explicitly pass
 `returnRefunds: { pool, scope }` to `composeNativeBindings`. Use a separate
@@ -587,11 +679,13 @@ Confirm physical receipt before requesting payment. Only an approved full
 return covering every original item and quantity can request the remaining
 balance including paid delivery. Review partial returns, explicit amounts,
 renewals, disputes and unmatched captures manually. The server uses
-`return:<canonical return UUID>` as the order refund command key. Never
+`return:<canonical return UUID>` as the order refund command key. After a
+refusal, which moved no money, the next request adds `:2`, `:3` and so on. The
+database recognizes this key and applies the decision for that return. With
+another key, pass the return as `returnRequestId`. Never
 substitute a new key after a timeout. A pending or unknown result needs the
-original provider evidence and reconciliation described above. A refused
-request requires review. Verify tax posting separately before reporting a
-correction. An order with separate sales tax remains external-only.
+original provider evidence and reconciliation described above. An order with
+separate sales tax follows the same conditions as in the operator panel.
 
 For an externally refunded initial test-card order, call `reconcileStripeOrderRefund`
 in `host/tax-transactions.ts` with `db`, `taxLifecycle` and a command containing
@@ -617,6 +711,8 @@ The tax adapter must support line reversals and recovery. When using
 digest and the original posted positions. Wire `effects.findTransactionIdByReference`
 to the provider transaction lookup for recovery after a lost reply. The
 starter's private in-memory reservations cannot supply these callbacks.
+A custom adapter must accept each `reversalRef` only once, because repeating
+this procedure may send the same reversal again.
 Keep manual review open for disputes, missing evidence or an unconfirmed
 reversal. In both detail responses, `refundBalance.remainingMinor` stays
 null during `payment_pending`, `payment_review` and `tax_review`. Reopen the
