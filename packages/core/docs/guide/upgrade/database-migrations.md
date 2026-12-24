@@ -763,16 +763,28 @@ holds the database and the catalogue builds, with the store name, configuration,
 OpenLup version and time. **It contains customer data.** Only your user account
 can read it. Copy it to a safe place outside this computer. Nothing is uploaded.
 
-```sh
-./lifecycle restore <file>
-```
+To restore a backup:
+
+1. **First make a backup of the store as it is now.** It is your way back, and
+   after the restore it is too late for it. The shop stops, so no order is missed:
+
+   ```sh
+   ./lifecycle backup --stop
+   ```
+
+   If this fails because the database is damaged, you can still do step 2.
+2. Restore the older file. The shop starts again with it:
+
+   ```sh
+   ./lifecycle restore <file>
+   ```
 
 The command loads the backup beside the current database and runs the installer
 of `./lifecycle up` on it. Only then does it stop the shop, exchange the
-databases and start the store again with the backup's own configuration. If the
-installer refuses the backup, the command prints the reason, and the shop keeps
-running. If anything else fails before the exchange, the store keeps its current
-database and starts again. Restore only files that you made yourself.
+databases and start the store with the backup's own configuration. If the
+installer refuses the backup, the command prints the reason and leaves the store
+as it was. If the shop does not run then, the message has the command to start
+it. Restore only files that you made yourself.
 
 The store starts with its recurring jobs on hold. The shop sells, but it charges
 no renewal and sends no order mail until you
@@ -783,15 +795,8 @@ longer in the shop. The previous database and its catalogue builds stay under a
 dated name, such as `neutral_store_before_20270110_091500`. They take disk space,
 and that database contains customer data. The starter has no command that removes it.
 
-To be able to go back, make a backup right before the restore:
-
-1. Run `./lifecycle backup --stop`. The shop stops, so no order is missed.
-2. Restore the older file.
-3. To go back, restore the file from step 1. Then follow
-   [After a restore](#after-a-restore) for the time since step 1.
-
-If that backup fails because the database is damaged, you can still restore the
-older file.
+To go back, restore the backup from step 1. Then follow
+[After a restore](#after-a-restore) for the time since that backup.
 
 **Do not put a previous database in use by hand.** The restored store can have
 charged the same renewals, and the catalogue builds must move with the database.
