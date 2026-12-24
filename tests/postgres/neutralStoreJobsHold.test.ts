@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -247,9 +247,6 @@ describe('a held store', () => {
     expect(await subscriptionOf(bought.orderRef)).toMatch(/^[0-9a-f-]{36}$/u);
     const { repairPaidActivation } = await import('../../examples/neutral-store/host/acquisition-predecessors.ts');
     expect(await repairPaidActivation(runtime, config, unattached)).toMatchObject({ renewalAttachment: 'complete' });
-    // An operator also starts the record of a renewal payment. No renewal has this ID, so the answer comes from the recorder.
-    expect(await recordRenewalPayment(address(name, 'starter_runtime'), config, { operationId: randomUUID(), providerPaymentRef: 'fixture-payment', operator: 'Example', reason: 'Case 42' },
-      { paymentAdapter: adapter, paymentRailMode: 'test' })).toMatchObject({ kind: 'refused', code: 'operation_unknown' });
     expect(await shop.cron('promotion-claim-sweep')).toMatchObject({ status: 200 }); expect(shop.ran).toEqual(['promotion-claim-sweep']);
     const sweeps = async () => Number((await owner.query("SELECT count(*) FROM public.platform_job_runs WHERE job_name='promotion-claim-sweep' AND status='success'")).rows[0].count);
     const done = await sweeps(), close = startCatalogueReadinessJobs(address(name, 'starter_runtime'), catalogueWatchdogPrincipalId(config));
@@ -282,6 +279,53 @@ describe('a held store', () => {
     await recovery(new Date(Date.now() + 2 * 3_600_000).toISOString());
     expect(await mails('commerce.checkout_recovery', fresh.orderRef)).toHaveLength(1);
   }, 60_000);
+});
+
+describe('a renewal payment that an operator records in a held store', () => {
+  let shop: Host;
+  beforeAll(async () => { shop = await host(); });
+  afterAll(async () => { await shop?.close(); });
+
+  it('is recorded at once, and every charge and mail waits for the release', async () => {
+    const buy = async () => { const { orderRef, payment } = await shop.buy('subscription'); expect(await shop.event(provider.settle(payment))).toBe(200); return subscriptionOf(orderRef); };
+    const due = (...ids: string[]) => owner.query("UPDATE public.subscriptions SET next_cycle_at=now() WHERE id=ANY($1::uuid[])", [ids]);
+    const open = await buy(), refused = await buy(), waiting = await buy();
+    await due(open, refused);
+    const { charged, result } = await renew(); expect(charged, JSON.stringify(result)).toHaveLength(2);
+    const paymentOf = (id: string) => charged.find(payment => payment.key.includes(id))!.id;
+    expect(await shop.event(provider.settle(paymentOf(refused), 'failed'))).toBe(200);
+    // The order mail of the purchases is sent, so only what the record adds can wait.
+    await renew(); await due(waiting);
+    const renewals = async () => Object.fromEntries((await owner.query(`SELECT op.subscription_id AS id,op.id AS operation,op.state,i.order_id AS "order",r.state AS retry FROM public.subscription_renewal_operations op
+      JOIN public.commerce_settlement_intents i ON i.renewal_operation_id=op.id LEFT JOIN public.subscription_retry_obligations r ON r.renewal_operation_id=op.id WHERE op.subscription_id=ANY($1::uuid[])`, [[open, refused, waiting]])).rows.map(row => [row.id, row]));
+    const messages = async () => (await readdir(join(directory, 'mail'))).length;
+    const notices = async () => (await owner.query(`SELECT n.notification_kind AS kind,n.status,n.attempt_count::int AS attempts FROM public.subscription_dunning_notifications n
+      JOIN public.subscription_retry_obligations r ON r.case_id=n.case_id WHERE r.subscription_id=$1 AND n.recipient_kind='customer' ORDER BY n.notification_kind`, [refused])).rows;
+    const cases = await renewals(); expect(cases).toMatchObject({ [open]: { state: 'attempt_prepared', retry: null }, [refused]: { retry: 'waiting' } });
+    expect(await messages()).toBeGreaterThan(0);
+    await hold();
+    const before = await messages(), created = () => provider.calls.filter(call => call.op !== 'read').length, calls = created();
+
+    // The provider has both payments after all, and no event arrives.
+    for (const id of [open, refused]) {
+      provider.settle(paymentOf(id));
+      expect(await recordRenewalPayment(address(name, 'starter_runtime'), config, { operationId: cases[id].operation, providerPaymentRef: paymentOf(id), operator: 'Example', reason: 'Case 42' },
+        { paymentAdapter: adapter, paymentRailMode: 'test', capture: capture() })).toEqual({ kind: 'recorded', result: 'succeeded', replayed: false });
+      expect(await mails('commerce.order.paid.email', cases[id].order)).toEqual(['pending']);
+    }
+    expect(await renewals()).toMatchObject({ [open]: { state: 'succeeded' }, [refused]: { retry: 'recovered' } });
+    for (const job of storeWorkerJobs(address(name, 'starter_runtime'), config, publicOrigin)) expect(await job.run()).toMatchObject({ kind: 'refused', code });
+    expect(created()).toBe(calls); expect(await messages()).toBe(before);
+    // The mail about the refusal is dropped, and the one about the recovered payment waits.
+    expect(await notices()).toEqual([{ kind: 'payment_failed', status: 'skipped', attempts: 0 }, { kind: 'payment_recovered', status: 'queued', attempts: 0 }]);
+    for (const id of [open, refused]) expect(await mails('commerce.order.paid.email', cases[id].order)).toEqual(['pending']);
+
+    // After the release the receipts go out, and only the renewal that had no payment is charged.
+    expect(await release()).toMatchObject({ released: true });
+    const after = await renew(); expect(after.charged.map(payment => payment.key.includes(waiting)), JSON.stringify(after.result)).toEqual([true]);
+    for (const id of [open, refused]) expect(await mails('commerce.order.paid.email', cases[id].order)).toEqual(['processed']);
+    expect(await shop.event(provider.settle(after.charged[0]!.id))).toBe(200);
+  }, 90_000);
 });
 
 const terms = JSON.stringify({ pauseDays: 14, pauseMonths: 1, slideMinDays: 3, slideMaxDays: 60, orderNowDelayMinutes: 5, reactivateDelayDays: 2 });
