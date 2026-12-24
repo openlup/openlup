@@ -2,7 +2,7 @@
 -- Owner builds committed fixtures; all renewal calls and refusals use actual service_role.
 -- dblink follows the existing subscription_payment_lock_order_test.sql owned-test seam.
 BEGIN;
-SELECT plan(16);
+SELECT plan(48);
 CREATE EXTENSION IF NOT EXISTS dblink WITH SCHEMA extensions;
 SELECT extensions.dblink_connect('renewal_lock_a',
   'host=' || host(inet_server_addr()) || ' port=' || inet_server_port()
@@ -83,6 +83,118 @@ CREATE FUNCTION pg_temp.prepare_due() RETURNS jsonb LANGUAGE sql AS $$
    'fixture-due-fingerprint','off_session_payment','pm_due','{}') -> 'paymentAttempt'
 $$;
 GRANT EXECUTE ON FUNCTION pg_temp.prepare_due() TO service_role;
+-- The worker has already selected this cycle. An ignored duplicate can still
+-- carry a verified prohibition. A prior-version poll can contradict its own
+-- classification. Neither may create a dispatch key or replace the refusal.
+SAVEPOINT evidence;
+UPDATE public.commerce_payment_attempts SET provider_attempt_id='due-payment',
+ provider_session_id='due-session',request_payload='{"paymentMethodRef":"pm_due"}'
+ WHERE payment_intent_id=(SELECT id FROM retry_fixture);
+CREATE FUNCTION pg_temp.retry_due() RETURNS boolean LANGUAGE sql AS $$
+ SELECT EXISTS (SELECT FROM public.subscription_list_due_for_renewal()
+   WHERE subscription_id='b7500000-0000-4000-8000-000000000002')
+$$;
+CREATE FUNCTION pg_temp.assert_held(label text) RETURNS SETOF text LANGUAGE plpgsql AS $$
+BEGIN
+ RETURN NEXT is(pg_temp.retry_due(),false,label || ' excluded from selection');
+ RETURN NEXT throws_ok('SELECT pg_temp.prepare_due()','55000','payment_control_recovery_authority_invalid',
+   label || ' blocks stale preparation');
+ RETURN NEXT is((SELECT count(*) FROM public.commerce_payment_attempts
+   WHERE payment_intent_id=(SELECT id FROM retry_fixture)),1::bigint,label || ' creates no attempt');
+END $$;
+GRANT EXECUTE ON FUNCTION pg_temp.retry_due(),pg_temp.assert_held(text) TO service_role;
+INSERT INTO public.inbound_provider_events(provider,provider_event_id,event_type,processing_status,
+ payment_intent_id,payment_attempt_id,provider_payment_id,signature_verified,amount_cents,currency,payload)
+ SELECT provider,'due-stop','payment.failed','ignored',payment_intent_id,id,'another-payment',true,
+ amount_cents,currency,'{"openlupEvidence":{"refusal":{"code":"hard_do_not_retry","hints":["credentialDead"]}}}'
+ FROM public.commerce_payment_attempts WHERE payment_intent_id=(SELECT id FROM retry_fixture);
+INSERT INTO public.commerce_payment_reconciliation_runs(provider,provider_payment_id,payment_intent_id,
+ payment_attempt_id,local_status,provider_status,checked_at,idempotency_key,payload)
+ SELECT provider,'due-payment',payment_intent_id,id,'processing',observed.status,observed.checked_at,
+ 'due-'||observed.status,observed.payload FROM public.commerce_payment_attempts CROSS JOIN (VALUES
+ ('pending','1999-12-29'::timestamptz,'{"normalizedStatus":"pending"}'::jsonb),
+ ('requires_payment_method','1999-12-31','{"normalizedStatus":"failed","providerStatus":"requires_payment_method",
+ "providerPayload":{"status":"requires_payment_method","failureClass":"soft_retryable","neutralReasonHints":["transient"]}}')
+ ) observed(status,checked_at,payload) WHERE payment_intent_id=(SELECT id FROM retry_fixture);
+SET LOCAL ROLE service_role;
+SELECT ok(pg_temp.retry_due(),'confirmed soft after pending remains due despite unrelated verified stop');
+RESET ROLE;
+SAVEPOINT action;
+UPDATE public.inbound_provider_events SET provider_payment_id='due-payment',event_type='payment.requires_action',
+ received_at='1999-12-29',payload='{}' WHERE provider_event_id='due-stop';
+SET LOCAL ROLE service_role;
+SELECT ok(pg_temp.retry_due(),'earlier pending event yields to confirmed soft refusal');
+RESET ROLE;
+UPDATE public.inbound_provider_events SET received_at=now() WHERE provider_event_id='due-stop';
+SET LOCAL ROLE service_role;
+SELECT * FROM pg_temp.assert_held('late action requirement');
+ROLLBACK TO SAVEPOINT action;
+SAVEPOINT historical;
+UPDATE public.commerce_payment_reconciliation_runs SET payload=jsonb_set(payload,'{providerPayload}',
+ (payload->'providerPayload') || '{"lastPaymentErrorCode":"authentication_required","declineCode":"insufficient_funds","adviceCode":"try_again_later"}')
+ WHERE idempotency_key='due-requires_payment_method';
+SET LOCAL ROLE service_role;
+SELECT * FROM pg_temp.assert_held('historical error conflicts with soft classification');
+ROLLBACK TO SAVEPOINT historical;
+UPDATE public.commerce_payment_reconciliation_runs SET payload=jsonb_set(payload,'{providerPayload,status}','"processing"')
+ WHERE idempotency_key='due-requires_payment_method';
+SET LOCAL ROLE service_role;
+SELECT * FROM pg_temp.assert_held('nested provider status is nonterminal');
+ROLLBACK TO SAVEPOINT historical;
+SAVEPOINT duplicate;
+UPDATE public.inbound_provider_events SET provider_payment_id='due-payment',
+ payload='{"openlupEvidence":{"refusal":{"code":"soft_retryable","hints":["transient"]}}}'
+ WHERE provider_event_id='due-stop';
+SET LOCAL ROLE service_role;
+SELECT ok(pg_temp.retry_due(),'matching verified soft duplicate remains due');
+SELECT is(pg_temp.prepare_due()->>'status','created','consistent evidence admits one retry');
+ROLLBACK TO SAVEPOINT duplicate;
+SAVEPOINT stop;
+UPDATE public.inbound_provider_events SET provider_payment_id='due-payment' WHERE provider_event_id='due-stop';
+SET LOCAL ROLE service_role;
+SELECT * FROM pg_temp.assert_held('late verified issuer stop');
+ROLLBACK TO SAVEPOINT stop;
+SAVEPOINT conflicting;
+UPDATE public.inbound_provider_events SET provider_payment_id='due-payment',
+ payload='{"openlupEvidence":{"refusal":{"code":"soft_retryable","adviceCode":"try_again_later","hints":["authenticationRequired"]}}}'
+ WHERE provider_event_id='due-stop';
+SET LOCAL ROLE service_role;
+SELECT * FROM pg_temp.assert_held('authentication despite generic advice');
+ROLLBACK TO SAVEPOINT conflicting;
+-- Model the stored output of the old reader, including its state_changed
+-- transition and 24-hour schedule. Roll each mutation back independently.
+CREATE FUNCTION pg_temp.legacy_readback(code text) RETURNS void LANGUAGE sql AS $$
+ UPDATE public.commerce_payment_reconciliation_runs SET provider_status='pending',
+ payload=jsonb_build_object('providerStatus','pending','normalizedStatus','failed',
+   'providerPayload',jsonb_build_object('status','pending','declineCode',code,'failureClass','soft_retryable'))
+ WHERE idempotency_key='due-requires_payment_method'
+$$;
+SAVEPOINT legacy;
+SELECT pg_temp.legacy_readback('103');
+SET LOCAL ROLE service_role;
+SELECT * FROM pg_temp.assert_held('pending 103');
+ROLLBACK TO SAVEPOINT legacy;
+SELECT pg_temp.legacy_readback('104');
+SET LOCAL ROLE service_role;
+SELECT * FROM pg_temp.assert_held('pending 104');
+ROLLBACK TO SAVEPOINT legacy;
+SELECT pg_temp.legacy_readback('106');
+SET LOCAL ROLE service_role;
+SELECT * FROM pg_temp.assert_held('pending 106');
+ROLLBACK TO SAVEPOINT legacy;
+SELECT pg_temp.legacy_readback('106');
+INSERT INTO public.commerce_payment_reconciliation_runs(provider,provider_payment_id,payment_intent_id,
+ payment_attempt_id,local_status,provider_status,idempotency_key,payload)
+ SELECT provider,provider_payment_id,payment_intent_id,payment_attempt_id,'failed','paid','due-paid',
+ '{"normalizedStatus":"succeeded"}' FROM public.commerce_payment_reconciliation_runs
+ WHERE idempotency_key='due-requires_payment_method';
+SET LOCAL ROLE service_role;
+SELECT is(pg_temp.retry_due(),false,'delayed success remains excluded');
+SELECT is(pg_temp.prepare_due()->>'id',(SELECT active_attempt_id::text FROM public.commerce_payment_intents
+ WHERE id=(SELECT id FROM retry_fixture)),'delayed success replays the original attempt');
+SELECT is((SELECT count(*) FROM public.commerce_payment_attempts WHERE payment_intent_id=(SELECT id FROM retry_fixture)),
+ 1::bigint,'delayed success never creates a second attempt');
+ROLLBACK TO SAVEPOINT evidence;
 SAVEPOINT valid_method;
 SET LOCAL ROLE service_role;
 SELECT is((SELECT provider_method_ref FROM public.subscription_list_due_for_renewal(500,'2000-01-02')
@@ -142,5 +254,7 @@ DELETE FROM public.clients WHERE id::text LIKE 'b7400000-%';
 $cleanup$);
 SELECT extensions.dblink_disconnect('renewal_lock_a');
 SELECT extensions.dblink_disconnect('renewal_lock_b');
+SELECT is((SELECT count(*) FROM public.commerce_payment_attempts WHERE payment_intent_id=(SELECT id FROM retry_fixture)),
+ 0::bigint,'committed fixture cleanup removed the original attempt');
 SELECT * FROM finish();
 ROLLBACK;

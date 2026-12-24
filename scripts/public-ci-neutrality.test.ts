@@ -1299,7 +1299,7 @@ const retryForward = "supabase/migrations/20261219231834_managed_retry_authority
 
 it("admits only the reviewed managed retry forward and its exact provider counts", () => {
   const bytes = readFileSync(join(sourceRoot, retryForward));
-  expect(hash(bytes)).toBe("2209f98c3b235f7903f41cf3c1a2b4f6516525a65da4eaaff63c6350a3b0de42");
+  expect(hash(bytes)).toBe("3f38bcd738a90f6b0ac8f6f7df45e4f6f157ecc9b4364183031f430007c55d7d");
   const rows = [
     { path: hash(retryForward), category: "ui-13", before: 0, after: 8 },
     { path: hash(retryForward), category: "ui-14", before: 0, after: 3 },

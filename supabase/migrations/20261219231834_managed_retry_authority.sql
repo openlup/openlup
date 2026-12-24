@@ -903,7 +903,7 @@ BEGIN
        -- no unquarantine write required, so a lost clear cannot strand anyone.
        AND (c.renewal_quarantined_until IS NULL OR c.renewal_quarantined_until <= p_as_of)
       LEFT JOIN LATERAL (
-        SELECT pm.provider_kind, pm.provider_customer_ref, pm.provider_method_ref,
+        SELECT pm.id, pm.provider_kind, pm.provider_customer_ref, pm.provider_method_ref,
                pm.method_kind, pm.status, pm.active, pm.expires_at, pm.client_id,
                pm.updated_at, pm.created_at
           FROM public.commerce_payment_method_refs pm
@@ -924,6 +924,89 @@ BEGIN
          LIMIT 1
       ) m ON true
       WHERE s.status = 'active'
+        -- The immutable first refusal can be contradicted by a verified duplicate
+        -- or a prior reader that treated an attempt code as terminal. Check all
+        -- correlated attempts. Only a scoped replacement can leave an instrument
+        -- stop behind. A possible collection follows the payment across methods.
+        AND (c.retry_attempt=0 OR NOT EXISTS (
+          SELECT FROM public.commerce_payment_intents i
+          JOIN public.commerce_payment_attempts a ON a.payment_intent_id=i.id AND a.payment_id=i.payment_id
+          CROSS JOIN LATERAL (SELECT a.provider='tpay' AS session_based) rail
+          CROSS JOIN LATERAL (SELECT
+            a.request_payload->>'paymentMethodRef' IS NULL OR a.request_payload->>'paymentMethodRef'=m.provider_method_ref
+              OR NOT EXISTS (SELECT FROM public.subscription_dunning_cases dc
+                  WHERE dc.cycle_id=c.id AND dc.status='open' AND dc.metadata->>'recoveryMethodId'=m.id::text
+                    AND dc.metadata->>'recoveryRetryAttempt'=c.retry_attempt::text) AS same_instrument,
+            rail.session_based, CASE WHEN rail.session_based THEN a.provider_session_id ELSE a.provider_attempt_id END AS poll_ref
+          ) binding
+          CROSS JOIN LATERAL (SELECT greatest(
+            (SELECT max(t.occurred_at) FROM public.commerce_payment_state_transitions t
+              WHERE t.payment_intent_id=i.id AND t.payment_attempt_id=a.id AND t.transition_kind='business_result'
+                AND t.to_status='failed' AND t.reason='state_changed'),
+            (SELECT max(f.checked_at) FROM public.commerce_payment_reconciliation_runs f
+              WHERE f.payment_intent_id=i.id AND f.payment_attempt_id=a.id AND f.provider=a.provider
+                AND f.provider_payment_id=binding.poll_ref AND f.payload->>'normalizedStatus'='failed')
+          ) AS confirmed_at) terminal
+          WHERE i.subscription_cycle_id=c.id AND i.subscription_id=s.id AND (
+            (binding.same_instrument AND a.failure_class IN ('hard_do_not_retry','mandate_dead'))
+            OR EXISTS (
+              SELECT FROM public.inbound_provider_events w
+              CROSS JOIN LATERAL (SELECT w.payload#>'{openlupEvidence,refusal}' AS refusal) facts
+              WHERE w.payment_intent_id=i.id AND w.payment_attempt_id=a.id AND w.provider=a.provider
+                AND w.provider_payment_id=a.provider_attempt_id AND w.signature_verified IS TRUE
+                AND (w.event_type IN ('payment.succeeded','payment.refunded','payment.disputed')
+                  OR (w.event_type='payment.requires_action' AND (w.received_at<terminal.confirmed_at) IS NOT TRUE)
+                  OR (w.event_type='payment.failed' AND binding.same_instrument AND (
+                    refusal->>'code' IN ('soft_retryable','soft_retry_delayed')
+                    AND refusal->>'code'=a.failure_class
+                    AND w.amount_cents=a.amount_cents AND w.currency=a.currency
+                    AND coalesce(w.payload#>>'{openlupEvidence,outcome}','failed')='failed'
+                    AND (NOT (w.payload ? 'failureEvidence') OR w.payload#>'{failureEvidence,refusalVerified}'='true'::jsonb)
+                    AND coalesce(refusal->>'adviceCode','try_again_later')='try_again_later'
+                    AND jsonb_typeof(refusal->'hints')='array' AND refusal->'hints' <@ '["transient","limitExceeded"]'::jsonb
+                    AND (refusal->>'code'='soft_retry_delayed' OR NOT coalesce(refusal->'hints' ? 'limitExceeded',false))
+                  ) IS NOT TRUE)))
+            OR EXISTS (
+              SELECT FROM public.commerce_payment_reconciliation_runs r
+              CROSS JOIN LATERAL (SELECT r.payload->'providerPayload' AS raw) facts
+              WHERE r.payment_intent_id=i.id AND r.payment_attempt_id=a.id AND r.provider=a.provider
+                AND r.provider_payment_id=binding.poll_ref AND (r.provider_status<>'claiming' OR r.payload ? 'normalizedStatus')
+                AND CASE WHEN r.payload->>'normalizedStatus'='failed' THEN (
+                  lower(btrim(r.provider_status)) IN ('requires_payment_method','failed','failure','error','false','declined','rejected')
+                  AND r.payload->>'providerStatus'=r.provider_status AND raw->>'status'=r.provider_status
+                  AND NOT (raw ? 'reconciliationMismatch')
+                  AND coalesce(r.payload->>'currency',a.currency)=a.currency
+                  AND coalesce(raw->>'paymentIntentId',raw->>'transactionId',binding.poll_ref)=binding.poll_ref
+                  AND coalesce(r.payload->>'resultStatus','failed')='failed'
+                  AND (NOT (raw ? 'failureEvidence') OR raw#>'{failureEvidence,refusalVerified}'='true'::jsonb)
+                  AND (NOT binding.same_instrument OR (
+                    raw->>'failureClass' IN ('soft_retryable','soft_retry_delayed')
+                    AND raw->>'failureClass'=a.failure_class
+                    -- A previous reader checked only one of the two error fields.
+                    -- An unrecognized or more restrictive code cannot confirm its soft label.
+                    AND coalesce(raw->>'lastPaymentErrorType','card_error')='card_error'
+                    AND NOT EXISTS (
+                      SELECT FROM unnest(ARRAY[raw->>'lastPaymentErrorCode',raw->>'declineCode',
+                        raw#>>'{failureEvidence,code}',raw#>>'{failureEvidence,declineCode}']) AS codes(code)
+                      WHERE code NOT IN ('card_declined','generic_decline','do_not_honor','approve_with_id',
+                        'insufficient_funds','issuer_not_available','processing_error','reenter_transaction','try_again_later')
+                        AND NOT (a.failure_class='soft_retry_delayed'
+                          AND code IN ('card_velocity_exceeded','withdrawal_count_limit_exceeded')))
+                    AND coalesce(raw->>'adviceCode','try_again_later')='try_again_later'
+                    AND coalesce(raw#>>'{failureEvidence,adviceCode}','try_again_later')='try_again_later'
+                    AND jsonb_typeof(coalesce(raw->'neutralReasonHints','[]'))='array'
+                    AND coalesce(raw->'neutralReasonHints','[]') <@ '["transient","limitExceeded"]'::jsonb
+                    AND (raw->>'failureClass'='soft_retry_delayed' OR NOT coalesce(raw->'neutralReasonHints' ? 'limitExceeded',false))
+                    AND (NOT binding.session_based OR raw->>'declineCode' IS NULL)))
+                ) IS NOT TRUE
+                ELSE r.payload->>'normalizedStatus' IS DISTINCT FROM 'pending'
+                  OR lower(btrim(r.provider_status)) NOT IN ('pending','new','created','processing','in_progress','pending_confirmation')
+                  OR coalesce(r.payload->>'providerStatus',r.provider_status)<>r.provider_status
+                  OR coalesce(raw->>'status',r.provider_status)<>r.provider_status
+                  OR (r.checked_at<terminal.confirmed_at) IS NOT TRUE
+                END)
+          )
+        ))
       ORDER BY c.next_retry_at ASC, s.id ASC
       LIMIT p_limit
       FOR UPDATE OF s SKIP LOCKED
@@ -1018,6 +1101,8 @@ CREATE OR REPLACE FUNCTION public.commerce_payment_control_prepare_provider_atte
     AS $_$
 DECLARE
   v_scope constant text := 'commerce.payment_attempt.prepare_provider';
+  v_session_provider constant text := 'tpay';
+  v_inline_bank_flow boolean := p_provider = 'tpay';
   v_intent_hint record;
   v_intent_hint_found boolean := false;
   v_intent public.commerce_payment_intents%ROWTYPE;
@@ -1180,7 +1265,7 @@ BEGIN
             AND reconciliation.payment_attempt_id = payment_attempt.id
             AND reconciliation.provider = payment_attempt.provider
             AND reconciliation.provider_payment_id = CASE
-              WHEN payment_attempt.provider = 'tpay'
+              WHEN payment_attempt.provider = v_session_provider
                 THEN payment_attempt.provider_session_id
               ELSE payment_attempt.provider_attempt_id
             END
@@ -1235,7 +1320,7 @@ BEGIN
         OR v_subscription_status IS DISTINCT FROM 'pending_activation'
         OR NOT (
           (p_provider = 'stripe' AND p_provider_flow = 'one_time_payment')
-          OR (p_provider = 'tpay' AND p_provider_flow = 'blik_recurring_activation')
+          OR (v_inline_bank_flow AND p_provider_flow = 'blik_recurring_activation')
         )
       THEN
         RAISE EXCEPTION 'payment_control_inline_retry_context_mismatch'
@@ -1244,7 +1329,7 @@ BEGIN
     ELSIF v_intent.target_kind <> 'one_time_order'
       OR NOT (
         (p_provider = 'stripe' AND p_provider_flow = 'one_time_payment')
-        OR (p_provider = 'tpay' AND p_provider_flow = 'blik_one_time')
+        OR (v_inline_bank_flow AND p_provider_flow = 'blik_one_time')
       )
     THEN
       RAISE EXCEPTION 'payment_control_inline_retry_context_mismatch'
@@ -1396,6 +1481,87 @@ BEGIN
        OR (v_recovery_method.expires_at IS NOT NULL AND v_recovery_method.expires_at<=clock_timestamp()) THEN
       RAISE EXCEPTION 'payment_control_recovery_authority_invalid' USING ERRCODE='55000';
     END IF;
+  END IF;
+  -- Repeat the invoker's evidence veto under intent and attempt locks, before
+  -- consuming recovery authority or reserving any new provider operation.
+  IF v_recovery_cycle.retry_attempt>0 AND v_subscription_status='active' AND EXISTS (
+    SELECT FROM public.commerce_payment_intents i
+    JOIN public.commerce_payment_attempts a ON a.payment_intent_id=i.id AND a.payment_id=i.payment_id
+    CROSS JOIN LATERAL (SELECT a.provider=v_session_provider AS session_based) rail
+    CROSS JOIN LATERAL (SELECT
+      a.request_payload->>'paymentMethodRef' IS NULL OR a.request_payload->>'paymentMethodRef'=p_payment_method_ref
+        OR v_recovery_token.id IS NULL AS same_instrument,
+      rail.session_based, CASE WHEN rail.session_based THEN a.provider_session_id ELSE a.provider_attempt_id END AS poll_ref
+    ) binding
+    CROSS JOIN LATERAL (SELECT greatest(
+      (SELECT max(t.occurred_at) FROM public.commerce_payment_state_transitions t
+        WHERE t.payment_intent_id=i.id AND t.payment_attempt_id=a.id AND t.transition_kind='business_result'
+          AND t.to_status='failed' AND t.reason='state_changed'),
+      (SELECT max(f.checked_at) FROM public.commerce_payment_reconciliation_runs f
+        WHERE f.payment_intent_id=i.id AND f.payment_attempt_id=a.id AND f.provider=a.provider
+          AND f.provider_payment_id=binding.poll_ref AND f.payload->>'normalizedStatus'='failed')
+    ) AS confirmed_at) terminal
+    WHERE i.id=v_intent.id AND (
+      (binding.same_instrument AND a.failure_class IN ('hard_do_not_retry','mandate_dead'))
+      OR EXISTS (
+        SELECT FROM public.inbound_provider_events w
+        CROSS JOIN LATERAL (SELECT w.payload#>'{openlupEvidence,refusal}' AS refusal) facts
+        WHERE w.payment_intent_id=i.id AND w.payment_attempt_id=a.id AND w.provider=a.provider
+          AND w.provider_payment_id=a.provider_attempt_id AND w.signature_verified IS TRUE
+          AND (w.event_type IN ('payment.succeeded','payment.refunded','payment.disputed')
+            OR (w.event_type='payment.requires_action' AND (w.received_at<terminal.confirmed_at) IS NOT TRUE)
+            OR (w.event_type='payment.failed' AND binding.same_instrument AND (
+              refusal->>'code' IN ('soft_retryable','soft_retry_delayed')
+              AND refusal->>'code'=a.failure_class
+              AND w.amount_cents=a.amount_cents AND w.currency=a.currency
+              AND coalesce(w.payload#>>'{openlupEvidence,outcome}','failed')='failed'
+              AND (NOT (w.payload ? 'failureEvidence') OR w.payload#>'{failureEvidence,refusalVerified}'='true'::jsonb)
+              AND coalesce(refusal->>'adviceCode','try_again_later')='try_again_later'
+              AND jsonb_typeof(refusal->'hints')='array' AND refusal->'hints' <@ '["transient","limitExceeded"]'::jsonb
+              AND (refusal->>'code'='soft_retry_delayed' OR NOT coalesce(refusal->'hints' ? 'limitExceeded',false))
+            ) IS NOT TRUE)))
+      OR EXISTS (
+        SELECT FROM public.commerce_payment_reconciliation_runs r
+        CROSS JOIN LATERAL (SELECT r.payload->'providerPayload' AS raw) facts
+        WHERE r.payment_intent_id=i.id AND r.payment_attempt_id=a.id AND r.provider=a.provider
+          AND r.provider_payment_id=binding.poll_ref AND (r.provider_status<>'claiming' OR r.payload ? 'normalizedStatus')
+          AND CASE WHEN r.payload->>'normalizedStatus'='failed' THEN (
+            lower(btrim(r.provider_status)) IN ('requires_payment_method','failed','failure','error','false','declined','rejected')
+            AND r.payload->>'providerStatus'=r.provider_status AND raw->>'status'=r.provider_status
+            AND NOT (raw ? 'reconciliationMismatch')
+            AND coalesce(r.payload->>'currency',a.currency)=a.currency
+            AND coalesce(raw->>'paymentIntentId',raw->>'transactionId',binding.poll_ref)=binding.poll_ref
+            AND coalesce(r.payload->>'resultStatus','failed')='failed'
+            AND (NOT (raw ? 'failureEvidence') OR raw#>'{failureEvidence,refusalVerified}'='true'::jsonb)
+            AND (NOT binding.same_instrument OR (
+              raw->>'failureClass' IN ('soft_retryable','soft_retry_delayed')
+              AND raw->>'failureClass'=a.failure_class
+              -- A previous reader checked only one of the two error fields.
+              -- An unrecognized or more restrictive code cannot confirm its soft label.
+              AND coalesce(raw->>'lastPaymentErrorType','card_error')='card_error'
+              AND NOT EXISTS (
+                SELECT FROM unnest(ARRAY[raw->>'lastPaymentErrorCode',raw->>'declineCode',
+                  raw#>>'{failureEvidence,code}',raw#>>'{failureEvidence,declineCode}']) AS codes(code)
+                WHERE code NOT IN ('card_declined','generic_decline','do_not_honor','approve_with_id',
+                  'insufficient_funds','issuer_not_available','processing_error','reenter_transaction','try_again_later')
+                  AND NOT (a.failure_class='soft_retry_delayed'
+                    AND code IN ('card_velocity_exceeded','withdrawal_count_limit_exceeded')))
+              AND coalesce(raw->>'adviceCode','try_again_later')='try_again_later'
+              AND coalesce(raw#>>'{failureEvidence,adviceCode}','try_again_later')='try_again_later'
+              AND jsonb_typeof(coalesce(raw->'neutralReasonHints','[]'))='array'
+              AND coalesce(raw->'neutralReasonHints','[]') <@ '["transient","limitExceeded"]'::jsonb
+              AND (raw->>'failureClass'='soft_retry_delayed' OR NOT coalesce(raw->'neutralReasonHints' ? 'limitExceeded',false))
+              AND (NOT binding.session_based OR raw->>'declineCode' IS NULL)))
+          ) IS NOT TRUE
+          ELSE r.payload->>'normalizedStatus' IS DISTINCT FROM 'pending'
+            OR lower(btrim(r.provider_status)) NOT IN ('pending','new','created','processing','in_progress','pending_confirmation')
+            OR coalesce(r.payload->>'providerStatus',r.provider_status)<>r.provider_status
+            OR coalesce(raw->>'status',r.provider_status)<>r.provider_status
+            OR (r.checked_at<terminal.confirmed_at) IS NOT TRUE
+          END)
+    )
+  ) THEN
+    RAISE EXCEPTION 'payment_control_recovery_authority_invalid' USING ERRCODE='55000';
   END IF;
   IF v_recovery_token.id IS NOT NULL THEN
     UPDATE public.subscription_payment_recovery_tokens SET metadata=metadata ||
