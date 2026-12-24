@@ -29,7 +29,7 @@ changing results outside any approved criteria block. -->
 - [ ] Generated navigation is current, and documentation this change makes stale
       is updated in this pull request.
 - [ ] Every commit carries a `Signed-off-by:` line (`git commit -s`), and this
-      description ends with yours, because the merge commit takes it. The
+      description ends with yours. The queue uses the PR title and body for the landed commit. The
       Developer Certificate of Origin section of `CONTRIBUTING.md` explains what
       that line certifies.
 - [ ] This pull request carries no deployment URL, no credential, and no

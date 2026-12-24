@@ -97,6 +97,7 @@ const offerRequest = z.object({ ...offerInput.shape, cart: requestCart, promoCod
   checkoutScope: z.unknown().optional(), acquisitionCapability: z.unknown().optional() });
 
 const quoteEstimate = z.object({
+  stock: z.array(z.strictObject({ sku: id, wanted: count, available: minor })).optional(),
   oneTimeSubtotalMinor: minor.optional(),
   purchaseSelection: selectionV2.optional(),
   lines: z.array(selectionLine.extend({ lineKey: id.optional(), mode: mode.optional(),
@@ -530,6 +531,7 @@ const declarations = [
   ['operator.refundPreview', checked('operator', { input: operatorSchemas.refundPreviewInput, result: operatorSchemas.refundPreviewResult })],
   ['operator.refundOrder', checked('operator', { input: operatorSchemas.refundOrderInput, result: operatorSchemas.refundOrderResult })],
   ['operator.refundCheck', checked('operator', { input: operatorSchemas.refundCheckInput, result: operatorSchemas.refundCheckResult })],
+  ['operator.returnLinkRefund', checked('operator', { input: operatorSchemas.returnLinkRefundInput, result: operatorSchemas.returnLinkRefundResult })],
   ['operator.returnIssueRefund', checked('operator', { input: operatorSchemas.returnIssueRefundInput, result: operatorSchemas.returnIssueRefundResult })],
   ['operator.commsHistory', checked('operator', { input: operatorSchemas.commsHistoryInput, result: operatorSchemas.commsHistoryResult })],
   ['operator.commsCopy', checked('operator', { input: operatorSchemas.commsCopyInput, result: operatorSchemas.commsCopyResult })],

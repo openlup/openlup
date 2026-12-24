@@ -109,6 +109,21 @@ describe("createPostgresProviderPaymentRail persistence fallback", () => {
     expect((await result).attempt.providerAttemptId).toBe("remote-77");
   });
 
+  it("saves the adapter's account and mode with the attempt, and nothing for an adapter without a scope", async () => {
+    for (const accountScope of [{ mode: "test" as const, accountRef: "merchant" }, undefined]) {
+      const { executor, calls } = createRecordingExecutor();
+      const rail = createPostgresProviderPaymentRail({ executor, mode: "test",
+        adapter: { ...buildCustomAdapter({ kind: "client-confirmed", payload: TRANSIENT_HANDOFF }), ...(accountScope ? { accountScope } : {}) },
+        truth: { contractVersion: "payment.truth.v1", provider: "custom_psp", providerReference: "test-ref", environment: "test" },
+        resolveMethodOwner: async () => null, resolveSavedMethodOwner: async () => null });
+      await rail.execute({ attemptRef: "attempt", intentRef: INTENT_ID, fingerprint: "order", providerIdempotencyKey: "key",
+        money: { amountMinor: 1000, currency: "EUR" }, mode: "test", purpose: "initial" });
+      const saved = calls.find(call => call.text.includes("payment_provider_attempt_finalize"))!.values.map(value => typeof value === "string" ? value : JSON.stringify(value)).join("\n");
+      expect(saved.includes('"providerAccount":{"accountRef":"merchant","mode":"test"}')).toBe(accountScope !== undefined);
+      expect(saved.includes("providerAccount")).toBe(accountScope !== undefined);
+    }
+  });
+
   it("synthesizes redacted fallback persistence when an adapter omits optional persistence", async () => {
     for (const handoff of [
       { kind: "redirect" as const, url: "https://provider.example.test/checkout/redirect-token" },

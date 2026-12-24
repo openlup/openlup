@@ -1,5 +1,7 @@
 import { createPostgresStockAvailability } from '@openlup/platform/inventory';
 import { supportsDiscountCode } from '../shared/cart-draft.ts';
+import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
+import type { PurchaseMode } from '../shared/config.ts';
 import { operationTypes } from '../shared/operation-types.ts';
 import { resolveThresholdShipping } from '@openlup/platform/shipping';
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
@@ -19,7 +21,7 @@ import { verifyProductDocument, type MixedProductRead } from './editor-catalogue
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
 import { createQuoteShipping } from '../owned/quote-shipping.ts';
 import { isQuoteRefusalCode } from '../owned/quote-copy.ts';
-import { bundleContents, checkoutOfferContext, isPurchaseSelection, isStoredPurchaseSelection, isRecord, parseCheckoutCart, starterQuoteCatalogMaxItems, validateCart, validateCheckoutCart, type OfferQuote, type PurchaseSelection, type RenewalGroupPrice } from '../shared/offer.ts';
+import { bundleContents, checkoutOfferContext, isPurchaseSelection, isStoredPurchaseSelection, isRecord, parseCheckoutCart, starterQuoteCatalogMaxItems, productCarts, validateCart, validateCheckoutCart, type OfferQuote, type PurchaseSelection, type RenewalGroupPrice } from '../shared/offer.ts';
 import type { ActionContext } from './bindings.ts';
 import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { resolveLocale, type Locale } from '../shared/locales.ts';
@@ -78,6 +80,29 @@ export function quoteFailure(error: unknown): string {
     && isQuoteRefusalCode(error.details.reason)) return error.details.reason;
   if (error instanceof Error && (isQuoteRefusalCode(error.message) || quoteErrorCodes.has(error.message))) return error.message;
   return 'starter_quote_unavailable';
+}
+
+// Another plan or quantity of the same product can avoid these refusals.
+const otherCart = new Set(['cadence_unavailable', 'quantity_invalid', 'subscription_cadence_not_permitted']);
+
+/** The first cart of a product that the quote accepts for a new buyer at this instant, with its unit price. Without an address
+ * the quote only reads. A refusal means no offer. A failure to read reaches the caller, so that it is not taken for a refusal. */
+export async function quoteProduct({ quote }: Pick<ReturnType<typeof createNativeQuoteService>, 'quote'>,
+  context: Pick<ActionContext, 'config' | 'quoteProducts' | 'recurringRevisions'>, product: StarterCatalogueItem, mode: PurchaseMode, atTime: string, current?: number) {
+  for (const { cart } of productCarts(context.config, product, mode, current)) {
+    try {
+      const { projection: { lines, acquisitionTerms, subtotalMinor, totalMinor, shippingMinor } } = await quote({ cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY },
+        { ...context, commandKey: '', actor: { customerRef: null, operatorRef: null } }, undefined, atTime, undefined, { cartProductsOnly: true });
+      return { cart, unitMinor: lines[0]!.unitMinor,
+        ...(acquisitionTerms && { firstOrderPercent: Math.round(100 * (subtotalMinor + shippingMinor - totalMinor) / subtotalMinor) }) };
+    } catch (error) {
+      // The catalogue sells nothing in this mode or has no price: a refusal, also where the starter has no code for it.
+      if (error instanceof CommerceQuoteError && ['UNKNOWN_SKU', 'PRICE_NOT_CONFIGURED'].includes(error.code)) return;
+      const code = quoteFailure(error);
+      if (code === 'starter_quote_unavailable') throw error;
+      if (!otherCart.has(code)) return;
+    }
+  }
 }
 
 // The operator sink is scoped by the host. Never copy an adapter message, request or remedy into it.
@@ -164,7 +189,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
   async function quote(payload: Record<string, unknown>, context: ActionContext & {
     bundleEdit?: { action: 'edit_checkout_bundle'; subscriptionId: string; expectedTemplateVersion: number; bundleLineKey: string; nextCycleAt: string | null };
   }, replay?: QuoteSnapshot, explicitTime?: string,
-    offerContext?: ReturnType<typeof checkoutOfferContext>, options?: { requireDestination?: boolean; preview?: PromotionRow }) {
+    offerContext?: ReturnType<typeof checkoutOfferContext>, options?: { requireDestination?: boolean; preview?: PromotionRow; cartProductsOnly?: boolean }) {
     const config = context.config;
     const selected = parseCheckoutCart(config.id, payload.cart);
     if (!selected.ok) throw new Error(selected.issues[0]!.code);
@@ -220,7 +245,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     // A replay above only depends on the accepted snapshot. Resolve fresh selections on this checkout connection.
     const current = selected.selection?.lines.some(line => line.bundle) ? await resolveBundleCards(db, config, atTime) : config;
     const admitted = validateCheckoutCart(current, payload.cart, context.quoteProducts, context.bundleEdit ? 'bundle_only' : 'checkout');
-    if (!admitted.ok) throw new Error(admitted.issues[0]!.code);
+    if (!admitted.ok) throw new Error(admitted.issues[0]!.code, { cause: admitted.issues[0] });
     if (admitted.selection && config.purchase.taxBasis !== 'tax_exclusive') {
       // Existing installations may still have the v1 writer, which prices the entire cart in one mode.
       const supported = await db.query("SELECT to_regprocedure('public.commerce_checkout_purchase_selection_v2(jsonb,jsonb)') IS NOT NULL AS installed");
@@ -413,6 +438,8 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     const port = createDbBackedCommerceQuotePort<Request, import('@openlup/platform/pricing').CommerceQuoteCatalogItem, Record<string, never>,
       ReturnType<typeof checkoutOfferContext> & { mode: Request['mode']; cadenceDays: number | null; promoCodes: string[]; starterRequest: string; acquisitionCapability?: typeof ACQUISITION_TERMS_CAPABILITY; starterRenewalTerms?: RenewalRetainedTerms }>({
       quoteCatalogReadPort: createPostgresCommerceQuoteCatalogReadPort(db, { maxItems: starterQuoteCatalogMaxItems,
+        // A page must not read and verify the whole catalogue for the offers of one product.
+        ...(options?.cartProductsOnly && { skuCodes: [...new Set(request.lines.map(line => line.sku))] }),
         verifyDocument: quoteDocumentVerifier(config.quote.document.schemaId) }),
       isStrictD1Quote: true, commercePriceAuthorityPort: createCommercePriceAuthorityPort(createPostgresCommercePriceAuthorityReadPort(db)),
       taxProfile, supportedTaxProfiles: [taxProfile], regionCode: config.market.country, currency: config.market.currency,

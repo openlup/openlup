@@ -8,7 +8,7 @@ import { routes } from '../shared/routes.ts';
 import {
   cardReplacement, savedMethodUsage, type CardChange, addressRemedy, careEffect, chargeTimingDate, createCareWriteTracker, evaluateStarterSubscriptionAction, friendlyAccountError, needsUSAddressRegion,
   normalizeOptionalFields, requiresChargeTimingConfirmation, resolveOrderRecoveryRoute, resolvePostAuthDestination, safeAccountReturn,
-  orderFacts, recoverSubscriptionPayment, refundFacts, renewalFacts, rescheduleDays, shouldInvalidateSaveOffer, startOrderRecovery, submitCareCommand, timelineEventLabel,
+  orderFacts, readRecoveryView, recoverSubscriptionPayment, recoveryDetail, refundFacts, renewalFacts, rescheduleDays, shouldInvalidateSaveOffer, startOrderRecovery, submitCareCommand, timelineEventLabel,
 } from '../shared/account-client.ts';
 import { operationTypes } from '../shared/operation-types.ts';
 import type { PortalSubscription } from '../shared/renewal-config.ts';
@@ -27,6 +27,14 @@ test('renewal review gives separate remedies and keeps provider detail out of ac
     assert.deepEqual(reviewFor({ ...row, state: 'retry_processing' }), { ...base, issue: 'unresolved' });
     assert.deepEqual(reviewFor({ ...row, state: 'delivery_hold' }), { ...base, issue: 'delivery' });
   }
+  // A decline without a usable reason needs the customer only when tax on top rules out a retry.
+  for (const [net_fixed, issue] of [[true, 'final'], [false, 'unclassified']] as const) {
+    assert.deepEqual(reviewFor({ id: 'renewal-1', failure_code: 'indeterminate', state: 'review_required', net_fixed }),
+      { operationId: 'renewal-1', netFixed: net_fixed, nextRetryAt: null, issue });
+  }
+  for (const [net_declined, issue] of [[true, 'final'], [false, 'unclassified']] as const) {
+    assert.equal(reviewFor({ id: 'renewal-1', failure_code: 'provider_webhook_failed', state: 'review_required', net_fixed: true, net_declined }).issue, issue);
+  }
   for (const failure_code of ['payment_outcome_unconfirmed', 'failure_evidence_inconsistent', 'attempt_history_gap', 'legacy_carrier', 'refused_method_unknown']) {
     assert.deepEqual(reviewFor({ id: 'renewal-1', failure_code, state: 'review_required' }),
       { operationId: 'renewal-1', netFixed: false, nextRetryAt: null, issue: 'unresolved' });
@@ -43,6 +51,14 @@ test('renewal facts give the customer a matching reference, with timing only whe
     assert.match(scheduled, pl ? /Najbliższa możliwa próba/ : /Next eligible attempt/);
     const manual = facts({ ...review, netFixed: true, nextRetryAt: null });
     assert.match(manual, pl ? /nie zostanie ponowiona automatycznie/ : /No automatic retry/);
+    const usable = (healthState: string, issue: 'transient' | 'final', pausable = true) => renewalFacts({ ...sub, payment: { healthState },
+      review: { ...review, netFixed: true, nextRetryAt: null, issue } }, locale, pausable).join(' ');
+    const pause = pl ? /Wstrzymaj subskrypcję/ : /Pause the subscription/, reorder = pl ? /złóż nowe zamówienie z inną kartą/ : /place a new order with another card/;
+    assert.match(usable('healthy', 'transient'), pause);
+    // The pause helps only with a card that can pay later, and only where the store offers it.
+    for (const text of [usable('method_expiring', 'transient'), usable('healthy', 'final'), usable('healthy', 'transient', false)]) {
+      assert.match(text, reorder); assert.doesNotMatch(text, pause);
+    }
     const pending = facts({ ...review, netFixed: true, issue: 'unresolved', nextRetryAt: null });
     assert.match(pending, pl ? /Poczekaj na weryfikację/ : /Wait for verification/);
     for (const text of [manual, pending]) {
@@ -254,6 +270,30 @@ test('a recovery link answered with a review phase sends the buyer to support, n
   } finally {
     if (original) Object.defineProperty(globalThis, 'sessionStorage', original);
     else Reflect.deleteProperty(globalThis, 'sessionStorage');
+  }
+});
+
+test('an old payment link says that a newer one was sent, and other refusals keep their text', async t => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: { getItem: () => 'a'.repeat(43), setItem() {}, removeItem() {} } });
+  t.after(() => original ? Object.defineProperty(globalThis, 'sessionStorage', original) : Reflect.deleteProperty(globalThis, 'sessionStorage'));
+  for (const locale of configuredLocales) {
+    const pl = (locale as string) === 'pl';
+    for (const [code, state, text] of [
+      ['starter_recovery_link_replaced', 'unavailable', pl ? /nowszy link.+najnowszą wiadomość/u : /newer link.+latest message/u],
+      ['starter_recovery_unavailable', 'unavailable', pl ? /Poproś obsługę o nowy link/u : /Ask support for a fresh link/u],
+      ['customer_session_required', 'login_required', /^$/u],
+    ] as const) {
+      t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({ ok: false, code }), { status: 400, headers: { 'content-type': 'application/json' } }));
+      const view = await readRecoveryView('read', locale);
+      assert.equal(view.state, state);
+      assert.match(recoveryDetail(view, locale), text);
+    }
+    const renewal = { orderRef: 'order', subscriptionRef: 'subscription', failedAttempts: 1, automaticRetryLimit: 3, nextRetryAt: null, total: { amountMinor: 100, currency: 'USD' } };
+    const card = pl ? /wymień ją i otwórz ten link ponownie/u : /replace it and open this link again/u;
+    assert.match(recoveryDetail({ state: 'method_unavailable', renewal }, locale), card);
+    assert.match(recoveryDetail({ state: 'method_unavailable', renewal }, locale), pl ? /Anuluj subskrypcję .+ nowe zamówienie z inną kartą/u : /Cancel the subscription .+ new order with another card/u);
+    assert.doesNotMatch(recoveryDetail({ state: 'awaiting_confirmation', renewal }, locale), card);
   }
 });
 
@@ -545,6 +585,19 @@ test('productPage validates via validateCheckoutCart, cartPage uses replace navi
       { path: routes.cart[locale], options: { replace: true } },
       { path: routes.cart[locale], options: { replace: true } },
     ]);
+
+    // The host names the product that it no longer sells as wanted. The general text of the code must not hide it.
+    const answering = globalThis.fetch;
+    Object.defineProperty(globalThis, 'fetch', { configurable: true, value: async () => Response.json({ ok: false, code: 'purchase_mode_unavailable',
+      issues: [{ path: 'cart.lines.0', code: 'product_not_sold', subject: sku, message: 'The sentence of the host' }] }) });
+    cartState = { schemaVersion: 1, configuration: cfg.id, mode: 'one_time', cadenceDays: null, lines: [{ sku, quantity: 1 }] };
+    const refused = makeCtx('cart');
+    const refusedEl = cartPage(refused.ctx as never);
+    for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
+    const told = findAll(refusedEl, n => n.textContent.includes('The sentence of the host')).length;
+    for (const d of refused.disposers) d();
+    assert.ok(told > 0);
+    Object.defineProperty(globalThis, 'fetch', { configurable: true, value: answering });
 
     // P3: builderPage deduplicates identical input + change payloads.
     cartState = {

@@ -9,7 +9,8 @@ export function demoRenewalConfig(configuration: string): RenewalConfig {
   return { subscriptionCare: demoSubscriptionCare(), enabled: false, retryBackoffHours: [24, 48, 72], population: `demo:${configuration}`, cadenceSeconds: 90,
     batchLimit: 10, leaseSeconds: 180, sandbox: { initial: 'declined', retry: 'succeeded' },
     recovery: { activeGraceSeconds: 21600, exhaustedTtlSeconds: 86400 },
-    notices: { locale: market.defaultLocale, countryLocales: {}, copy: renewalNoticeCopy } };
+    notices: { locale: market.defaultLocale, countryLocales: {}, copy: renewalNoticeCopy },
+    retryMaxAgeHours: 72 };
 }
 
 

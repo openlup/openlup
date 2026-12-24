@@ -757,7 +757,10 @@ preserves their selectors and refusal assertions while supplying the history
 those assertions require.
 
 Published Tree CI runs the mechanical checks against the actual queue group.
-DCO includes the synthetic tip. Pull-request attribution uses `GITHUB_SHA` and
+The PR run checks DCO on every source commit. The group run checks the event
+range including the synthetic tip. A single-parent group runs normal scoped CI
+without reuse and cannot pass native admission without proof of its exact source. Push reuse requires the exact successful
+group SHA. Pull-request attribution uses `GITHUB_SHA` and
 the exact event-base and head parents; `merge_commit_sha` in a synchronize payload
 may lag. The optional local mirror runs raw diagnostics only on request or when
 database inputs select pgTAP. Review and receipt mechanics are defined in

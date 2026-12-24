@@ -2771,7 +2771,9 @@ with positive physical grams and one primary unit GTIN. Prices remain separate.
 
 Scans use keyset pages of 100 and `maxItems` (default 500, a positive safe
 integer). Excess items or page budget, duplicate variant/code and repeated
-cursor refuse the entire read. Missing verifier refuses configuration; missing
+cursor refuse the entire read. `skuCodes` (1 to 100 unique codes) reads and
+verifies only those active SKUs, so a fault in another product does not refuse
+the read. Without it every active SKU is read. Missing verifier refuses configuration; missing
 or changed authority never falls back to legacy data or an empty success.
 Each call reads afresh; any shared promise must live within one host request.
 Current-direct consistency does not establish a publication-wide snapshot or

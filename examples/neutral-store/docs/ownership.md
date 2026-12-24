@@ -278,6 +278,12 @@ produce a new forecast. Check the subscription and
 `subscription-delivery-rescheduled` mail controls before retrying. Never
 confirm a replacement to clear a queue entry before actual arrival.
 
+The worker also enables `reportDeclinedRenewals`. When a renewal with tax on
+top is declined, the customer gets one notice, because no retry follows. A
+decline older than 72 hours stays silent. `declinedRenewalAdvice` in
+`shared/renewal-config.ts` holds the advice for the notice and the account.
+Switch the mail off with the `subscription-renewal-declined` control.
+
 To change reminder timing, run
 `npm run settings -- list --goal 'at-risk notices' --json` and
 `npm run settings -- show renewal.subscriptionCare.notices --json`.
@@ -313,9 +319,27 @@ The worker checks the recipient and delivery controls again after rendering.
 A package resize during enrollment rendering defers the confirmation until
 the next run. An eligible contact edit during rendering can also defer a
 staged confirmation. For an upcoming charge reminder, a changed recipient
-permanently stops that reminder instead. A paused enrollment omits the
-charge date. Address and package confirmations describe the accepted
+permanently stops that reminder instead. Address and package confirmations describe the accepted
 change even if the schedule moves.
+
+The confirmation of a new subscription names the next charge, its delivery cost,
+its planned date and, for a starter pack, the amount from the third delivery. The
+numbers come from the platform's estimate, which also serves the account page and
+the reminder. The confirmation waits until the renewal terms exist. The result of
+`./lifecycle care` counts the waiting ones in `messages.waitingForTerms`, with the
+time of the oldest. If that number does not fall, complete the start with
+`./lifecycle repair-activation <order>`. A paused subscription, a charge that is
+already due and terms that the estimate cannot read get a confirmation without
+numbers. It sends the buyer to the account.
+
+In test mode a send can be refused before the provider gets it, for example
+because the recipient is not approved. The text of a confirmation is then
+corrected before the next try, in the language of the first one. After the quick tries, six by default, the store
+tries such a notice once a day until it is 30 days old or no longer true. A
+failure before the send, for example because the store cannot read a stored
+message, uses no try, so the store repeats it in each run. When the provider may have received a message, its
+text stays as it was. In capture mode the stored text is the delivery and never
+changes.
 
 With `reconcileChanges`, the host can detect a stale private capture or
 a changed mailbox after a recorded attempt during binding. The worker
@@ -518,7 +542,8 @@ that option. The worker needs no other command or scheduler.
 
 | Job | When it runs | What it does |
 | --- | --- | --- |
-| `renewal` | Every `renewal.cadenceSeconds`, 90 seconds by default | Writes order mail, posts pending tax sales and renews due subscriptions. |
+| `renewal` | Every `renewal.cadenceSeconds`, 90 seconds by default | Writes order mail and renews due subscriptions. |
+| `tax` | As often as `renewal`, in a store that adds sales tax to its prices | Posts pending tax sales and corrects the tax of refunds that the store sent. The `renewal` command does this work itself. |
 | `care` | Every five minutes | Resumes paused subscriptions, sends subscription notices and checks staffed exceptions. |
 | `checkout-recovery` | Every five minutes | Sends checkout reminders and closes expired checkouts. |
 
@@ -529,6 +554,43 @@ charged again.
 Order mail and tax posting do not wait for this setting. After you set it, the
 next start of the store charges due subscriptions without a further command.
 
+`./lifecycle up` refuses to add a second demo to a database. An older database can
+still have both. Each job then works only for its own store and leaves the
+subscriptions, order mail and tax posting of the other demo to that demo's worker.
+A host works for one demo, so run the jobs of the other one with
+`--configuration <id>`, or start a host for it. Keep both
+configurations in `owned/store.config.ts`. Without one, its orders count as those
+of the running store.
+
+In such a database the mail claim needs a pool of at least two connections, and
+stops with `starter_mail_pool_too_small` otherwise. The starter's pools have more.
+
+Some work is still shared in such a database:
+
+- The checkout recovery, the host's timer or the panel of either store can close an
+  unpaid order. The recovery, and the reminders before a renewal and before the end of
+  a pause, are planned with the running store's schedule. Their own store sends them. Use the same
+  mail mode, sender and test recipient in both stores, or a checkout reminder that the other one planned is discarded.
+- Whichever store runs first makes the win-back plan, with the consent known then.
+- Support cases and messages to your staff can come from either store.
+- A job looks only at the first 500 rows that are due, its own included. When rows of
+  the other store fill them, its own can wait. An automatic resume can also resume a
+  subscription of the other store when a pause ends or changes, or its own one is locked by
+  another action, during the pass. Only the warning about a renewal at risk looks further.
+- The care job of either store marks the notices of the other one as done when that store
+  already sent, refused or suppressed them. It sends nothing.
+- The renewal job of either store releases expired stock reservations and closes stock
+  waits that no longer apply. The other store takes such a renewal up again by itself.
+
+A store that was restored from a backup can hold its jobs. Then `./lifecycle up`
+says since when, every job answers `starter_jobs_held`, and `./lifecycle jobs`
+shows what waits. Read “Release held recurring jobs” in
+`node_modules/@openlup/core/docs/guide/how-to/operate/background-jobs.md` before
+you release them. An authenticated `/api/cron/<instanceKey>` call answers `503`
+with the same code. A checkout recovery that
+the configuration switches off says that instead. The upkeep jobs `promotion-claim-sweep` and
+`platform-watchdog` go on.
+
 Each job repeats by itself, so a slow job delays no other job. The time counts
 from start to start. A job that takes longer than its interval starts again when
 it ends, and missed starts are not made up.
@@ -536,7 +598,8 @@ it ends, and missed starts are not made up.
 You can start more than one host for the same store. One worker holds a lock in
 the database and works. The others stand by and take over when it stops. Each
 worker occupies one connection for that lock. If the worker crashes, the host starts it again,
-after one second at first and at most one minute later.
+after one second at first and at most one minute later. A worker that waits for the lock runs no job,
+so it reports a hold only after it takes the lock.
 
 Give the host a direct database connection, or a pooler in session mode. The worker
 and its jobs hold session locks, and a pooler in transaction mode breaks them.
@@ -550,9 +613,11 @@ with the supplied settings, and longer with a larger `renewal.leaseSeconds`:
   result, and asks again later when it has none.
 - If the reference was not saved, the worker cannot know whether the provider took
   the payment. The renewal waits, and the store does not charge it again. The
-  provider's signed event normally finishes it if the payment succeeded. After a
-  refusal, or if no event comes, the case stays open, and nobody can close it from
-  the panel yet. An event that an earlier release accepted has no effect.
+  provider's signed event normally finishes it if the payment succeeded. If no event
+  comes, `./lifecycle renewal-result` records the payment after it reads it at the
+  provider. The command cannot record a retry. For a retry, ask the provider to send
+  the event of that payment again. After a refusal the case stays open, and nobody can close it from the
+  panel yet. An event that an earlier release accepted has no effect.
 
 Until the renewal has a final result, the operator panel shows it under Exceptions as
 **Renewal payment not confirmed**. The [exceptions guide](support-exceptions.md) gives the steps.
@@ -634,7 +699,14 @@ Keep the private mailbox and delivery receipts when switching modes. Redelivery
 of an accepted or captured event does not send another copy.
 
 The starter consumes shipment dispatch and delivery, return decisions and
-the database's full `commerce.order.refund_processed` event. An internal hold,
+`commerce.order.refund_processed`. The store queues that event itself, in the
+transaction that records the refund, for the simulator and for a signed provider
+event, also when you refund in the provider's dashboard. Each settled refund of
+a part has one mail with its own amount. The refund that completes the order has
+one with the total. A request that the provider has not confirmed has none.
+Refunds from before an upgrade to this version have none either, and an order
+that an operator had only marked as refunded gets none. A payment rail that your
+own host composes has to queue its event itself. An internal hold,
 manual refund mark or return approval cannot confirm a payment. For local
 parcel simulations use the `commerce_order` aggregate and include `orderUuid`,
 `shipmentUuid` and `trackingNumber`. A tracked delivery or exception needs a
@@ -645,14 +717,23 @@ set `customerNotification` to `shipment_exception`.
 `commerce.return.received` in one transaction. Repeating the operation,
 even with a new command key, leaves earlier receipts alone.
 
-For partial refunds and documents, connect these server functions from
-`host/post-purchase-mail.ts` in your deployment's adapter. The starter has
-no automatic producer for either source.
+For documents, and for refunds that your own adapter records outside these
+paths, connect these server functions from `host/post-purchase-mail.ts` in your
+deployment's adapter. The starter has no automatic producer for documents.
 
 - After recording a partial settlement, call `enqueuePartialRefund(db, returnRequestId)`.
-  The settled amount, currency and paid quantities must identify exactly one
-  approved partial return and settlement pair. The function queues
-  `commerce.order.refund_processed` for that return.
+  After the goods have arrived, the settled refund must be recorded for this
+  return and equal its approved amount. **Refund** on the return records it. For
+  any other refund, first
+  [match it to the return](customization.md#match-a-refund-to-the-return-that-it-paid).
+  Before the goods arrive nothing can be recorded. Then exactly one settled
+  refund must have the same units and amount, and no other partial approval may
+  match it. The return stays open. The function queues
+  `commerce.order.refund_processed` for that return. When the store has already
+  queued an event for a refund of this amount, or for the refund that completed
+  the order, the function returns that one and the buyer gets no second mail.
+  It does not recognize several refunds that one provider event confirmed
+  together, and then queues its own. The worker checks the rule again before it sends.
 - After confirming a captured document, call
   `enqueueAvailableDocument(db, config, orderId, documentRef)` with its document
   UUID. The account must have download access through the configured sandbox

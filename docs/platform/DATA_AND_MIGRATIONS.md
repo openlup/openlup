@@ -206,6 +206,30 @@ its grants as they were; the
 [grant witness](../../tests/postgres/checkoutAbandonmentSafetyGrant.test.ts)
 covers each case.
 
+## Native stock after consumption
+
+`20261219231832_inventory_consumption_coverage.sql` adds a nullable sale ceiling,
+last consumption ID and baseline key plus a pending quantity starting at zero
+to each stock row. Existing observations and reservation histories stay intact.
+Drain writes, reconcile earlier consumption and verify the
+[stock owner procedure](../../packages/core/docs/guide/concepts/checkout.md#confirm-a-warehouse-count)
+before resuming sales. Preserve these columns on restore. Deleting and
+recreating a stock row discards the limit and requires reconciliation.
+
+When a held or committed reservation becomes consumed, the invoker trigger
+locks the stock rows for the purchase order or current renewal, ordered by
+source key and then SKU. It debits only the lines of the consumed reservation.
+A missing source row refuses the transaction with
+`inventory_consumption_stock_missing`. Restore the count and retry the original
+operation. The observation trigger can only lower the ceiling, even after a
+confirmed count. A stale positive following a zero cannot release stock.
+The trusted stock owner supplies the external evidence for the exact count key
+and last consumed reservation. The database checks their identities under lock.
+Keep the service role private. Custom consumption roles need stock SELECT and
+UPDATE plus SELECT on reservations and their lines. Only grant the confirmation
+function and stock write access to the trusted stock owner. Existing ATP,
+preview and retry signatures and their search paths stay in place.
+
 ## Native renewal stock protection
 
 The [renewal credit aggregation forward](../../db/platform/migrations/20261123147000_inventory_atp_aggregate_renewal_credits.sql)
@@ -2667,6 +2691,12 @@ released commits it again; that reservation covers the parcel too, and the
 parcel consumes it at handoff. No stock is used twice. The cycle must still
 be paid. An order that has neither a draft nor that link is still refused.
 
+`20261219231831_operator_recovery_link_lead.sql` replaces
+`customer_support_issue_recovery` with the same rights, search path and ACL. The
+function also accepts a client with the stage `lead`, but only for the client's
+own open dunning case, active subscription and unpaid renewal order. A foreign
+case and every other stage are still refused.
+
 ## Native offer-policy inputs
 
 The native `20261122170000_offer_policy_readiness_inputs` unit supplies unbound
@@ -2808,6 +2838,19 @@ when it matches the reference of a refund that the store requested itself.
 The same migration keeps each simulator refund in `payment_simulator_refunds`.
 A refunded simulator order qualifies when these rows add up to its total and
 name its original positions. An order marked as refunded by hand never does.
+The [tax refund migration](../../db/platform/migrations/20261219231828_us_tax_order_refunds.sql)
+reserves a refund of a tax-exclusive order only when its sale is recorded at the
+tax provider and no earlier reversal is missing. `payment_order_refund_corrections`
+lists settled store refunds until their reversal is recorded. A host must state with
+`taxFollows` that it reverses the tax. An older host is refused as before. The price guard is unchanged and
+still refuses every recent tax-exclusive order.
+The same migration stores in `commerce_return_receipts.refund_id` which refund paid a
+return. `payment_return_refund` alone decides whether a return is payable, and
+`payment_return_refund_link` records an operator's decision. A payout for a return is
+decided under the order lock that reserves its money. Both writers require
+`READ COMMITTED`. The backfill links only the pairs that 1.17.1 showed as settled and
+the refund that it made for a returned whole order under the key of the return, also
+while that refund is pending or unknown.
 Trace each refund from its request through the signed
 event and transition to its item or shipping position and the remaining
 balance. A signed `full-reversal` qualifies only when its reason is `refund`

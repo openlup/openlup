@@ -732,6 +732,7 @@ const settingEdits: Record<string, readonly [from: string, to: string] | ((brief
   'renewal.notices.localePolicy': ['countryLocales: {}', "countryLocales: { US: 'en' }"],
   'renewal.recovery': ['activeGraceSeconds: 21600', 'activeGraceSeconds: 21601'],
   'renewal.retryBackoffHours': ['retryBackoffHours: [24, 48, 72]', 'retryBackoffHours: [24, 48, 96]'],
+  'renewal.retryMaxAgeHours': ['retryMaxAgeHours: 72', 'retryMaxAgeHours: 96'],
   'renewal.subscriptionCare.actions': ["'skip', 'slide', 'order_now'", "'skip', 'order_now'"],
   'renewal.subscriptionCare.notices': ['atRiskMaxDays: 5', 'atRiskMaxDays: 6'],
   'renewal.subscriptionCare.pausePresets': ["'2_weeks', '1_month', 'indefinite'", "'2_weeks', '1_month'"],

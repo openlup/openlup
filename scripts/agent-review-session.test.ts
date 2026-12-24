@@ -751,7 +751,10 @@ describe('native review decisions', () => {
     let session = recordReport(prepare(first), fail('A'), time);
     session = recordReport(session, fail('B'), time);
     session = recordReport(prepareCandidate(session, first, time, true), fail('C'), time);
-    expect(explainSession(session, first, time).campaignAdvisory).toMatchObject({ failedCandidates: 1, stopRepairs: false });
+    expect(explainSession(session, first, time)).toMatchObject({
+      campaignAdvisory: { failedCandidates: 1, stopRepairs: false },
+      nextAction: expect.stringContaining('Resolve open findings together: A, B, C'),
+    });
     const second = { ...first, head: '2'.repeat(40), tree: '3'.repeat(40) };
     session = recordReport(prepareCandidate(session, second, time), fail('D', second.tree), time);
     expect(explainSession(session, second, time)).toMatchObject({
@@ -764,12 +767,74 @@ describe('native review decisions', () => {
     expect(unchanged.history).toEqual(session.history);
     const sameHead = recordReport(unchanged, fail('E', second.tree), time);
     expect(explainSession(sameHead, second, time)).toMatchObject({
-      campaignAdvisory: { failedCandidates: 1, materialAfterRegroup: true, stopRepairs: true },
-      nextAction: expect.stringContaining('accountable human'),
+      campaignAdvisory: { failedCandidates: 0, regroupReady: true, materialAfterRegroup: false, stopRepairs: false },
+      openFindings: expect.arrayContaining([expect.objectContaining({ id: 'E' })]),
     });
     const third = { ...first, head: '4'.repeat(40), tree: '5'.repeat(40) };
-    session = recordReport(prepareCandidate(session, third, time), fail('E', third.tree), time);
+    session = prepareCandidate(sameHead, third, time);
+    expect(explainSession(session, third, time).campaignAdvisory).toMatchObject({ awaitingReview: true, stopRepairs: true });
+    session = recordReport(session, fail('E', third.tree), time);
+    expect(explainSession(session, third, time).campaignAdvisory).toMatchObject({
+      failedCandidates: 1, materialAfterRegroup: true, stopRepairs: true,
+    });
+    const ruled = recordRegroup(session, 'Owner-directed fix', time, 'ruling-1');
+    expect(() => recordRegroup(ruled, 'Again', time, ' ruling-1 ')).toThrow('fresh decision reference');
     expect(explainSession(session, third, time).nextAction).toContain('accountable human');
+  });
+
+  it('keeps the failed-head count when a saved PASS has invalid scope', () => {
+    const first = { ...observed, rules: { version: 3 }, intent: { ...intent, risk: 'behavior' }, authorSessionId: 'author' };
+    const second = { ...first, head: '2'.repeat(40), tree: '3'.repeat(40) };
+    const fail = (id: string, tree: string) => report({ verdict: 'FAIL', tree, findings: [{ id, material: true, summary: id }] });
+    const badScope = (tree: string) => report({ reviewer: 'bad-scope', tree, ordinary: 'true' });
+    let session = recordReport(prepare(first), fail('F1', first.tree), time);
+    expect(explainSession(recordReport(session, badScope(first.tree), time), first, time)).toMatchObject({
+      status: 'invalid', campaignAdvisory: { stopRepairs: false }, nextAction: expect.stringContaining('prepare --new'),
+    });
+    session = recordReport(prepareCandidate(session, second, time), fail('F2', second.tree), time);
+    session = recordReport(session, badScope(second.tree), time);
+    expect(explainSession(session, second, time)).toMatchObject({
+      status: 'invalid', reason: expect.stringContaining('review scope'),
+      campaignAdvisory: { failedCandidates: 2, stopRepairs: true }, nextAction: expect.stringContaining('Stop automatic repairs'),
+    });
+  });
+
+  it.each([false, true])('retains a carried failure until qualification (closure first=%s)', closureFirst => {
+    const first = { ...observed, rules: { version: 3 }, intent: { ...intent, risk: 'behavior' }, authorSessionId: 'author' };
+    let session = recordReport(prepare(first), report({
+      verdict: 'FAIL', findings: [{ id: 'F1', summary: 'carried defect', material: true }],
+    }), time);
+    session = recordRegroup(session, 'Different approach', time);
+    const successor = { ...first, head: '2'.repeat(40), tree: '3'.repeat(40) };
+    session = prepareCandidate(session, successor, time);
+    const fail = report({ tree: successor.tree, verdict: 'FAIL' });
+    const closure = report({ reviewer: 'closure', tree: successor.tree, closes: ['F1'] });
+    for (const vote of closureFirst ? [closure, fail] : [fail, closure]) session = recordReport(session, vote, time);
+    expect(explainSession(session, successor, time)).toMatchObject({
+      requirements: { missingReports: 1 }, openFindings: [],
+      campaignAdvisory: { materialAfterRegroup: true, awaitingReview: false, stopRepairs: true },
+      nextAction: expect.stringContaining('accountable human'),
+    });
+    const later = { ...first, head: '4'.repeat(40), tree: '5'.repeat(40) };
+    const legacy = recordRegroup(session, 'Old CLI allowed summary alone', time);
+    for (const prior of [session, legacy]) {
+      const earlyMove = prepareCandidate(prior, later, time, true);
+      expect(explainSession(earlyMove, later, time)).toMatchObject({
+        openFindings: [], campaignAdvisory: { materialAfterRegroup: true, awaitingReview: false, stopRepairs: true },
+      });
+    }
+    session = recordReport(session, report({ reviewer: 'approval', tree: successor.tree }), time);
+    expect(verdict(session, successor, time).ok).toBe(true);
+    expect(explainSession(session, successor, time).campaignAdvisory).toMatchObject({ materialAfterRegroup: false, stopRepairs: false });
+    const qualified = recordRegroup(session, 'Regroup after qualification', time);
+    expect(explainSession(qualified, successor, time).campaignAdvisory).toMatchObject({ failedCandidates: 0, stopRepairs: false });
+    session = recordReport(prepareCandidate(session, later, time), report({
+      tree: later.tree, verdict: 'FAIL', findings: [{ id: 'Z', summary: 'unrelated', material: true }],
+    }), time);
+    expect(explainSession(session, later, time)).toMatchObject({
+      campaignAdvisory: { failedCandidates: 2, materialAfterRegroup: false, stopRepairs: true },
+      nextAction: expect.stringContaining('campaign boundaries'),
+    });
   });
 
   it.each([false, true])('tracks carried material findings until a cold PASS confirms deferral (regroup=%s)', regroup => {
@@ -788,7 +853,7 @@ describe('native review decisions', () => {
     const third = { ...first, head: '4'.repeat(40), tree: '5'.repeat(40) };
     for (const pending of [session, prepareCandidate(session, third, time)]) {
       expect(explainSession(pending, pending.candidate, time)).toMatchObject({
-        campaignAdvisory: { stopRepairs: true }, nextAction: expect.stringMatching(/acceptsDefer.*F1/u),
+        campaignAdvisory: { materialAfterRegroup: regroup, stopRepairs: true }, nextAction: expect.stringMatching(/acceptsDefer.*F1/u),
       });
     }
     const confirmed = recordReport(session, report({ reviewer: 'cold', tree: second.tree, acceptsDefer: ['F1'] }), time);

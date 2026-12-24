@@ -34,6 +34,10 @@ Ordinary product cards show the one-time amount in either cart mode.
 components or selectable slots. Review the price and purchase mode in the cart.
 The cart and configurator use the server quote for the selected mode.
 The subscription offer must also admit the SKU, quantity and cadence.
+The quote refuses a cart whose products cost less than
+`quote.acquisition.minimumProductPayableMinor`. A product page then offers the
+smallest quantity that reaches this amount, or nothing if the store's limits
+allow none.
 
 The native storefront and strict quote share a ceiling of 500 active sellable
 SKUs. Seeded catalogue and synthetic editor rows consume that capacity.
@@ -75,3 +79,42 @@ exact payload and command key.
 
 Once checkout admits an attempt, a refusal still counts toward the attempt
 limit. This includes a price change detected by the draft writer.
+
+In a store that adds tax at checkout and has its own client from
+`templates/owned-client`, the checkout can show the total with the tax of the
+earlier address while its form is incomplete. No order is placed at that total:
+Place order reads the price for the current address, and the buyer confirms it.
+
+## Stock and US postal codes before the order
+
+An installed host names each product that is short in the `stock` list of an
+`offer.validate` answer: `sku`, the `wanted` units over all cart lines, and the
+units `available` to a new buyer. The price and its acceptance stay the same. An
+answer without `stock` means that nothing is known to be short.
+
+A new `checkout.create` for more units than are left answers `quantity_invalid`
+and creates no order. Each issue has the code `insufficient_stock`, the SKU in
+`subject` and the first cart line of that product in `path`. Lower the quantity,
+review the price again and send it under the same command key. A repeat of an
+order that already exists returns that order. A cart with a box answers
+`purchase_mode_unavailable` at the price step instead.
+
+A product that the catalogue no longer sells in the wanted purchase mode answers
+`purchase_mode_unavailable` with the issue code `product_not_sold`, its SKU in
+`subject` and its cart line in `path`, or `cart.lines` for a part of a box. A product that is no longer sold at all
+answers `unknown_sku` with the same issue. A store that adds tax at checkout may
+still answer without the product.
+
+If the stock cannot be read within a second, the price has no `stock` list and
+checkout continues to the reservation. Two buyers can still race for the last
+unit. The one who loses gets `starter_purchase_unavailable`.
+
+A store whose market country is `US` accepts a postal code of five digits, or of
+nine with an optional hyphen. Other codes answer `starter_input_invalid` with the
+issue path `postalCode`. Checkout does not compare the code with the state.
+
+One requester can send `offer.validate` 40 times `purchase.attemptLimits.maxPerRequester`,
+and at least 1,200 times, in one window. In a store that adds tax at checkout, calls
+with a complete address can reach the tax service. They have their own count: four
+times `maxPerRequester`, and at least 60. When a call exceeds its limit, `fix` says
+in how many minutes the next one is accepted.

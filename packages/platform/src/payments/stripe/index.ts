@@ -43,10 +43,17 @@ export interface StripeRefundClient {
   listRefunds(paymentIntentId: string): Promise<{ refunds: readonly StripeRefundLike[]; complete: boolean }>;
 }
 
+/** Optional read of one payment with the facts that prove which order it belongs to and when it was charged. */
+export interface StripeRecoveryClient {
+  /** A recovery read calls this in place of `retrievePaymentIntent`. Both facts must come from the provider's record:
+   * `localIntentId` is `metadata.paymentIntentId` of the payment, `chargedAt` is `created` of its latest charge, in seconds. */
+  retrievePaymentIntentForRecovery(paymentIntentId: string): Promise<{ intent: StripeIntentLike; localIntentId: string | null; chargedAt: number | null }>;
+}
+
 /** Host-owned client, credentials, SDK construction and mode policy. clock returns UTC seconds. */
 export interface StripePaymentAdapterConfig {
   client: Omit<StripeSandboxClient, "createSetupIntent"> & Partial<Pick<StripeSandboxClient, "createSetupIntent">> & StripePaymentIntentReader
-    & Partial<StripeRefundClient>;
+    & Partial<StripeRefundClient> & Partial<StripeRecoveryClient>;
   webhookSigningSecrets: readonly string[];
   mode: "live" | "test";
   supportedCurrencies: readonly string[];
@@ -173,18 +180,25 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
       throw new Error("Unsupported payment input");
     }
   };
-  const read: PaymentReadbackPort["readPayment"] = async input => {
+  type ReadPayment = PaymentReadbackPort["readPayment"];
+  /** `closed`: cancelled with an explicit zero collected. */
+  const observe = async (input: Parameters<ReadPayment>[0]): Promise<{ answer: PaymentReadbackEnvelope; canceled?: boolean; closed?: boolean }> => {
     const base = { identity: input.identity, expectedMoney: input.expectedMoney, purpose: input.purpose };
-    if (input.identity.provider !== stripePaymentProviderProfile.provider || !input.identity.providerPaymentRef) return { ...base, kind: "unsupported" };
+    if (input.identity.provider !== stripePaymentProviderProfile.provider || !input.identity.providerPaymentRef) return { answer: { ...base, kind: "unsupported" } };
     try {
       // Bind the response to the requested remote object before translating status.
-      const intent = await config.client.retrievePaymentIntent(input.identity.providerPaymentRef);
-      if (intent.id !== input.identity.providerPaymentRef) return unknownReadback(base, input.includeDiagnostic && "identity_mismatch");
+      const recovered = input.purpose === "recovery"
+        ? await config.client.retrievePaymentIntentForRecovery?.(input.identity.providerPaymentRef) : undefined;
+      const intent = recovered?.intent ?? await config.client.retrievePaymentIntent(input.identity.providerPaymentRef);
+      // Two renewals can have the same price. A payment that names another local intent is never this one.
+      if (intent.id !== input.identity.providerPaymentRef || (recovered?.localIntentId && recovered.localIntentId !== input.identity.intentRef)) {
+        return { answer: unknownReadback(base, input.includeDiagnostic && "identity_mismatch") };
+      }
       if (intent.amount !== input.expectedMoney.amountMinor || intent.currency?.toUpperCase() !== input.expectedMoney.currency.toUpperCase()) {
-        return unknownReadback(base, input.includeDiagnostic && "money_mismatch");
+        return { answer: unknownReadback(base, input.includeDiagnostic && "money_mismatch") };
       }
       const rawStatus = readStripeIntentStatus(intent, input.identity.providerPaymentRef, input.purpose);
-      if (rawStatus.status === "unknown") return unknownReadback(base);
+      if (rawStatus.status === "unknown") return { answer: unknownReadback(base) };
       const activeClientAction = input.purpose === "active_checkout"
         && (noIssuerWasAsked(intent) || declinedAwaitingAnotherMethod(intent)
           || intent.status === "requires_action" || intent.status === "requires_confirmation");
@@ -197,17 +211,28 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
       const handoff: PaymentMethodHandoff | undefined = activeClientAction && clientSecret
         ? { kind: "client-confirmed" as const, payload: brandTransientSecret(clientSecret) }
         : undefined;
-      const result = readback(base, status, ownAccountRef, handoff, input.includeDiagnostic);
-      if (result.kind !== "failed") return result;
-      const evidence = intent.diagnosticFailureEvidence ?? stripeFailureEvidence(intent, { source: "readback" });
-      if (evidence?.disposition === "unreadable") return unknownReadback(base);
-      return evidence?.refusalVerified ? { ...result, refusal: neutralDecline({
-        code: evidence.code ?? "provider_declined", mandateUnsupported: false,
-        neutralReasonHints: stripeRefusalHints(evidence.code, evidence.declineCode, intent.status),
-        adviceCode: evidence.adviceCode ?? undefined,
-      }) } : result;
-    } catch { return { ...base, kind: "unknown", reason: "indeterminate" }; }
+      const canceled = intent.status === "canceled", facts = { canceled, closed: canceled && intent.amount_received === 0 };
+      let answer = readback(base, status, ownAccountRef, handoff, input.includeDiagnostic);
+      if (answer.kind === "failed" && !canceled) {
+        const evidence = intent.diagnosticFailureEvidence ?? stripeFailureEvidence(intent, { source: "readback" });
+        if (evidence?.disposition === "unreadable") return { answer: unknownReadback(base) };
+        if (evidence?.refusalVerified) answer = { ...answer, refusal: neutralDecline({
+          code: evidence.code ?? "provider_declined", mandateUnsupported: false,
+          neutralReasonHints: stripeRefusalHints(evidence.code, evidence.declineCode, intent.status),
+          adviceCode: evidence.adviceCode ?? undefined,
+        }) };
+      }
+      if (!recovered || !("observedMoney" in answer)) return { answer, ...facts };
+      const { localIntentId, chargedAt } = recovered;
+      // Only a paid read gets a time. With one, a renewal run would record a refusal that it cannot classify.
+      const paidAt = answer.kind === "succeeded" && Number.isSafeInteger(chargedAt) && chargedAt! > 0 ? new Date(chargedAt! * 1000).toISOString() : null;
+      const ended = answer.kind === "succeeded" || canceled
+        || (intent.status === "requires_payment_method" && Boolean(intent.last_payment_error));
+      return { ...facts, answer: { ...answer, providerOccurredAt: answer.providerOccurredAt ?? paidAt,
+        ...(localIntentId ? { intentRef: localIntentId } : {}), ...(ended ? {} : { unfinished: true as const }) } };
+    } catch { return { answer: unknownReadback(base) }; }
   };
+  const read: ReadPayment = async input => (await observe(input)).answer;
   const refunds = createStripeRefunds(config.client);
   return {
     ...(ownAccountRef ? { accountScope: Object.freeze({ accountRef: ownAccountRef, mode: config.mode }) } : {}),
@@ -255,16 +280,16 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
     verifyPort,
     readbackPort: {
       readPayment: read,
-      ...(reader.closePayment ? { close: async (input: Parameters<PaymentReadbackPort["readPayment"]>[0]): Promise<PaymentReadbackEnvelope> => {
-        const base = { identity: input.identity, expectedMoney: input.expectedMoney, purpose: input.purpose };
-        if (input.identity.provider !== stripePaymentProviderProfile.provider || !input.identity.providerPaymentRef) return { ...base, kind: "unsupported" };
-        try {
-          // Check configured money and object identity before a destructive provider operation.
-          const before = await read(input);
-          if (before.kind === "unknown" || before.kind === "unsupported") return before;
-          await reader.closePayment!({ providerPaymentId: input.identity.providerPaymentRef });
-          return read(input);
-        } catch { return { ...base, kind: "unknown", reason: "indeterminate" }; }
+      ...(reader.closePayment ? { close: async (input: Parameters<ReadPayment>[0]): Promise<PaymentReadbackEnvelope> => {
+        // A declined payment also reads as failed, but it still takes another card. Only a cancelled one is closed.
+        const settled = ({ answer, closed }: Awaited<ReturnType<typeof observe>>) => answer.kind !== "failed" || closed ? answer
+          : unknownReadback({ identity: input.identity, expectedMoney: input.expectedMoney, purpose: input.purpose });
+        // Check configured money and object identity before a destructive provider operation.
+        const before = await observe(input);
+        if (before.canceled || (before.answer.kind !== "pending" && before.answer.kind !== "failed")) return settled(before);
+        // The reply of the cancellation can be lost, so the second read decides.
+        await reader.closePayment!({ providerPaymentId: input.identity.providerPaymentRef! }).catch(() => undefined);
+        return settled(await observe(input));
       } } : {}),
     },
   };
@@ -395,7 +420,8 @@ function mapVerifiedStripeEvent(raw: Record<string, unknown>, ownAccountRef?: st
       ? { amountMinor: normalized.amountMinor!, currency: normalized.currency } : null;
     const snapshot = normalized.rawPayload.stripeRefundSnapshot as { chargeId: string; amountRefundedMinor: number } | undefined;
     if (outcome === "refunded" && (!snapshot || !money)) return refusal("malformed");
-    const failure = outcome === "failed" && object.last_payment_error
+    // Cancellation retains an earlier decline but supplies no new refusal.
+    const failure = outcome === "failed" && raw.type !== "payment_intent.canceled" && object.last_payment_error
       ? stripeFailureEvidence(object, { source: "webhook", confirmedFailureEvent: true }) : null;
     if (failure?.disposition === "unreadable") return refusal("malformed");
     result = { ...identity, ...(normalized.reusableMethod ? { reusableMethod: registrationFacts(normalized.reusableMethod) } : {}), kind: "money", providerPaymentRef: normalized.providerPaymentId, intentRef, attemptRef: null, outcome, money,

@@ -255,7 +255,8 @@ test('a store.orderBump proposal needs a fresh quote and consent before checkout
   const earlier = revision;
   await review.refresh(accepted);
   assert.notEqual(revision, earlier);
-  assert.deepEqual(observations.at(-1), observations.at(-2));
+  // The buyer's review adds only the language of a refusal.
+  assert.deepEqual(observations.at(-1), { ...observations.at(-2) as object, locale: config.market.defaultLocale });
   review.markPresented(revision);
   review.setConsent(earlier, true);
   assert.equal(await review.prepare(accepted, 'one_time'), null);

@@ -143,7 +143,7 @@ for (const generation of lifecycleProfiles) describe(`operator parcel journeys o
     expect(destinations).toHaveLength(2); expect(destinations[0]).toEqual(destinations[1]);
     const after = await stock(f), fresh = after.find(r => r.id !== original)!;
     expect(after.find(r => r.id === original)).toEqual(originalBefore); expect(fresh).toMatchObject({ status: 'committed', expires_at: null });
-    expect((await h.runtime.query('SELECT public.inventory_available_to_promise($1,$2,now(),false) AS value', [f.source, f.sku])).rows[0].value).toMatchObject({ hard_hold_quantity: 2, available_quantity: 98 });
+    expect((await h.runtime.query('SELECT public.inventory_available_to_promise($1,$2,now(),false) AS value', [f.source, f.sku])).rows[0].value).toMatchObject({ for_sale_quantity: 100, hard_hold_quantity: 2, available_quantity: 96 });
     expect((await h.owner.query('SELECT * FROM public.subscription_delivery_alignment_cases WHERE predecessor_order_id=$1', [f.order])).rows).toEqual(alignmentBefore);
     expect((await h.owner.query('SELECT delivered_at FROM public.fulfillment_shipments WHERE id=$1', [parcel])).rows).toEqual([{ delivered_at: null }]);
     await expect(replace(f)).rejects.toThrow('undispatched_replacement_exists');

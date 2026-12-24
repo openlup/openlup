@@ -528,14 +528,22 @@ export async function transaction<T>(work: (db: SubscriptionQueryExecutor) => Pr
   catch (error) { await db.query("ROLLBACK"); throw error; } finally { db.release(); }
 }
 export async function retire() {
-  const rows = (await runtime.query("SELECT id,client_id FROM public.subscriptions WHERE status='active'")).rows;
-  for (const row of rows) await rpc("subscription_apply_lifecycle_action", [row.client_id, `fixture-cancel:${row.id}`, row.id, "cancel", "{}", new Date().toISOString()]);
+  // The time of the database, because its clock can be ahead of this process and it refuses a request older than the last change.
+  const rows = (await runtime.query("SELECT id,client_id,clock_timestamp()::text AS now FROM public.subscriptions WHERE status='active'")).rows;
+  for (const row of rows) await rpc("subscription_apply_lifecycle_action", [row.client_id, `fixture-cancel:${row.id}`, row.id, "cancel", "{}", row.now]);
 }
 export async function stock(quantity: number, key = randomUUID(), db = executor, sku = "G7-REFILL") {
-  return fulfillment.createPostgresFulfillmentStockSyncPort(db, { sourceKey: facts.stockSourceKey, readLocalInventoryStock: async () => [] })
+  const observed = await fulfillment.createPostgresFulfillmentStockSyncPort(db, { sourceKey: facts.stockSourceKey, readLocalInventoryStock: async () => [] })
     .recordProviderStockCurrent({ requestKey: key, snapshot: { providerRef: "sandbox-stock", collectedAt: days(at, 1), sourceRevision: null,
       revisionSource: "collection", quantityKind: "snapshot", skuRef: sku, totalQuantity: quantity, forSaleQuantity: quantity,
       reservedOrUnavailableQuantity: 0, syncRunId: key }, inventoryClass: "sellable", lastSyncedAt: days(at, 1), staleAfter: days(at, 500) });
+  // Only the current fixture supplies authoritative counts. Upgrade databases still run their historical inventory contract.
+  if (db === executor && observed.readBack && !observed.replayed) {
+    await db.query(`SELECT public.inventory_confirm_stock_count(source_key,sku,$3,last_consumed_reservation_id)
+      FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=$2 AND last_consumed_reservation_id IS NOT NULL`,
+    [facts.stockSourceKey, sku, key]);
+  }
+  return observed;
 }
 export async function deps(subscriptionId: string, scenario: "succeeded" | "declined" | "ambiguous", asOf = now, target = runtime) {
   const transact: typeof transaction = work => transaction(work, target);

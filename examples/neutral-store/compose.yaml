@@ -17,6 +17,9 @@ services:
       POSTGRES_HOST_AUTH_METHOD: reject
       POSTGRES_INITDB_ARGS: --auth-local=reject --auth-host=reject
     env_file: *starter-handoff
+    labels:
+      # Compose does not recreate the database when only `database_auth` below changes. Raise this number with it.
+      com.openlup.starter.login-rules: '3'
     entrypoint:
       - /bin/sh
       - -ec
@@ -84,6 +87,8 @@ services:
     env_file: *starter-handoff
     environment:
       OPENLUP_STARTER_RUNTIME_CREDENTIAL: '1'
+      # Behind a reverse proxy: its one IP address, or `gateway` for a proxy on this machine. Keep the port on 127.0.0.1.
+      OPENLUP_STARTER_TRUSTED_PROXY: ${OPENLUP_STARTER_TRUSTED_PROXY:-}
     labels:
       com.openlup.starter.runtime-source: ${OPENLUP_STARTER_RUNTIME_REVISION:-absent}
     volumes:
@@ -113,6 +118,8 @@ configs:
     content: |
       local postgres postgres trust
       local neutral_store starter_install trust
+      local neutral_store_incoming starter_install trust
+      local "/^neutral_store_before_[0-9]{8}_[0-9]{6}$$" starter_install trust
       local all all reject
       host neutral_store openlup_catalog_publication all scram-sha-256
       host neutral_store starter_runtime all scram-sha-256

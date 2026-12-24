@@ -1,5 +1,5 @@
 import { singleActivationPending } from './acquisition-predecessors.ts';
-import { receivedReturns } from './return-inspection.ts';
+import { openReturns } from './return-inspection.ts';
 import { renewalReview } from './renewal-review.ts';
 import type { ClientBase, Pool } from 'pg';
 import type { OperationInput, OperationValue } from '../shared/api.ts';
@@ -10,11 +10,17 @@ type Item = Page['items'][number];
 
 // The five minutes of the run that asked for this payment ended, and the renewal has no final result. A saved reference
 // is no result. A later run takes a new lease, so the time of the attempt decides and not that lease alone.
-const unconfirmedRenewal = "op.state='attempt_prepared' AND (op.lease_expires_at<=now() OR op.attempt_prepared_at<op.claimed_at)";
+// A retry is unconfirmed five minutes after it was prepared, also when it never reached the provider.
+const unconfirmedRenewals = `(SELECT op.*, coalesce(sent.created_at,op.attempt_prepared_at) AS opened, coalesce(sent.id,op.id)::text AS witness
+  FROM public.subscription_renewal_operations op
+  LEFT JOIN public.subscription_retry_obligations retry ON retry.renewal_operation_id=op.id AND retry.state='prepared'
+  LEFT JOIN public.subscription_retry_receipts sent ON sent.obligation_id=retry.id AND sent.kind='prepare' AND sent.attempt_sequence=retry.attempt_sequence
+  WHERE (op.state='attempt_prepared' AND (op.lease_expires_at<=now() OR op.attempt_prepared_at<op.claimed_at))
+    OR sent.created_at<now()-interval '5 minutes') op`;
 
 /** How many cases of the kind `renewal_unconfirmed` this database has. */
 export const countUnconfirmedRenewals = async (db: Pick<ClientBase, 'query'>): Promise<number> =>
-  (await db.query(`SELECT count(*)::int AS n FROM public.subscription_renewal_operations op WHERE ${unconfirmedRenewal}`)).rows[0].n;
+  (await db.query(`SELECT count(*)::int AS n FROM ${unconfirmedRenewals}`)).rows[0].n;
 
 // One snapshot, including the owner's refund reconciliation and grouped activation
 // decisions. Never read private provider or purchase-group tables directly.
@@ -30,10 +36,9 @@ ${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id
     jsonb_build_array(r.cycle_id,r.obligation_id,r.attempt_sequence,r.state)::text
   FROM cases r WHERE r.net_fixed
   UNION ALL
-  SELECT 'renewal_unconfirmed', op.id, op.attempt_prepared_at, i.order_id, s.client_id, op.subscription_id, op.id::text
-  FROM public.subscription_renewal_operations op JOIN public.subscriptions s ON s.id=op.subscription_id
+  SELECT 'renewal_unconfirmed', op.id, op.opened, i.order_id, s.client_id, op.subscription_id, op.witness
+  FROM ${unconfirmedRenewals} JOIN public.subscriptions s ON s.id=op.subscription_id
   LEFT JOIN public.commerce_settlement_intents i ON i.renewal_operation_id=op.id
-  WHERE ${unconfirmedRenewal}
   UNION ALL
   SELECT 'activation', o.id, coalesce(o.paid_at,o.created_at), o.id, NULL, NULL, o.id::text
   FROM public.commerce_orders o
@@ -59,7 +64,7 @@ ${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id
   FROM public.payment_order_refund_review_orders() r JOIN public.commerce_orders o ON o.id=r.order_id
   UNION ALL
   SELECT 'refund', r.id, r.received, r.order_id, NULL, NULL, r.id::text
-  FROM (${receivedReturns()}) r WHERE NOT r.settled
+  FROM (${openReturns}) r
   UNION ALL
   SELECT 'document', d.id, min(failure.opened), d.order_id, NULL, NULL, d.id::text
   FROM public.accounting_documents d JOIN (

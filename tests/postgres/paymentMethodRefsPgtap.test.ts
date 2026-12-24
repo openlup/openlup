@@ -892,6 +892,26 @@ it.each(["revoked", "expired", "expiring"] as const)("all native readers retain 
     expect(await call(db, "subscription_method_chargeable_unattended", [f.subscription])).toBe(status === "expiring");
   } finally { await db.query("ROLLBACK"); }
 });
+it("reads the card of a paused or cancelled subscription as healthy only while it can be charged", async () => {
+  await db.query("BEGIN");
+  try {
+    const f = await sandboxCompatibilityFixture("sandbox"), principal = randomUUID();
+    await db.query("UPDATE public.clients SET principal_id=$2 WHERE id=$1", [f.client, principal]);
+    const m = await method(f, `recorded:${f.subscription}`);
+    const health = async (status: string, expiresIn: string | null) => {
+      await db.query("UPDATE public.subscriptions SET status=$2 WHERE id=$1", [f.subscription, status]);
+      await db.query("UPDATE public.payment_method_refs SET expires_at=now()+$2::interval WHERE id=$1", [m.id, expiresIn]);
+      return (await accountMethodSources({ ...f, principal }).readPaymentEvidence([f.subscription])).get(f.subscription)?.healthState;
+    };
+    const states = async (expiresIn: string | null) => [await health("active", expiresIn), await health("paused", expiresIn), await health("cancelled", expiresIn)];
+    expect(await states(null)).toEqual(["healthy", "healthy", "healthy"]);
+    // Resume and restart accept a card until its last day. The warning before that belongs to an active subscription.
+    expect(await states("10 days")).toEqual(["method_expiring", "healthy", "healthy"]);
+    expect(await states("-1 second")).toEqual(["method_expiring", null, null]);
+    await call(db, "payment_method_ref_deactivate", [randomUUID(), m.id, "revoked", {}]);
+    expect([await health("paused", null), await health("cancelled", null)]).toEqual([null, null]);
+  } finally { await db.query("ROLLBACK"); }
+});
 it("validates and trims setup keys before ownership lookup or provider I/O", async () => {
   const f = await subject(), keys: string[] = [], queries: string[] = [];
   const lane = createPostgresPaymentMethodSetup({ async query(sql, values) { queries.push(sql); return db.query(sql, values); } }, {

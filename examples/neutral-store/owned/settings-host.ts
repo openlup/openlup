@@ -4,6 +4,7 @@ import { readCheckoutRecoveryReminderObservation } from '@openlup/platform/comme
 import { bindInstalledSettings, type SettingsAppBindings, type SettingsFileEntry } from '@openlup/platform/operations/server';
 import { checkoutLinkPolicy, checkoutRecoverySchedule, checkoutWavePolicy, sandboxRecoveryPolicy } from './acquisition-policy.ts';
 import { assertConfig, isValidMarketTimeZone } from '../shared/config.ts';
+import { retryMaxAgeHours } from '../shared/renewal-config.ts';
 import { configurations, selectConfiguration } from './store.config.ts';
 
 /** The thin skeleton merges these modules, so its builder fills in the file of each one. */
@@ -188,7 +189,7 @@ export function createSettingsBindings({ db, configuration }: {
           "assertSubscriptionCare checks the budget as an integer from 1 through 2147483647.",
         ),
         effect: {
-          appliesTo: "On the next scheduled run using this config, the budget limits dunning claims and filters the event and reminder dispatch query. At-risk and operator notices run outside this cap.",
+          appliesTo: "On the next scheduled run using this config, the budget limits dunning claims and filters the event and reminder dispatch query. An event or reminder that never left the store is then tried once a day until it is 30 days old. At-risk and operator notices run outside this cap.",
           frozenOn: [],
           impact: 'operations',
         },
@@ -221,6 +222,22 @@ export function createSettingsBindings({ db, configuration }: {
           appliesTo: "The starter's renewal retry driver passes the deployed 3-step ladder as retryCadence when scheduling retries after a failed charge. Provider-recorded payment failures applied in SQL without explicit p_cadence (and 3-argument subscription_retry_apply_failure) read the installed subscription_retry_schedule policy in public.commerce_settings (defaulting to [24, 72, 168]); see subscriptions.retrySchedule. Demo installation seeds subscription_retry_schedule from retryBackoffHours.",
           frozenOn: ["A waiting retry obligation keeps its scheduled retry time."],
           impact: 'operations',
+        },
+      },
+    },
+    'renewal.retryMaxAgeHours': {
+      value: config.renewal && retryMaxAgeHours(config.renewal),
+      location: { file: 'owned/renewal.config.ts', symbol: 'retryMaxAgeHours' },
+      descriptor: {
+        domain: 'subscriptions',
+        goal: "Set how many hours after its planned date a payment provider may still charge a retry (late retry, overdue retry, retry window, maximum retry age).",
+        schema: z.number().int().min(1).max(8760).describe(
+          "assertRenewalConfig checks whole hours from 1 through 8760. Without a value the starter uses 72.",
+        ),
+        effect: {
+          appliesTo: "The retries of a mounted payment provider in the starter's renewal job, the retry date shown to the customer and the operator, and the lifetime of the mailed payment link.",
+          frozenOn: ["A payment link that was already sent keeps its end date."],
+          impact: 'money',
         },
       },
     },

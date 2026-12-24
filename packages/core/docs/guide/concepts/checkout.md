@@ -531,6 +531,42 @@ Consult [refusal codes](../reference/refusal-codes.md) and
 [recovery limits](../reference/limits.md#expired-checkout-recovery-and-order-holds)
 when deciding which continuation to offer.
 
+## Confirm a warehouse count
+
+After the first consumption for a source and SKU, a stock sync can lower
+availability. It takes a confirmed count to raise it above the remaining safe
+quantity. Selling the last unit leaves zero available even if a cached response
+reports that unit again. A new sync time, a different run ID or a count of zero
+cannot prove that a warehouse recorded the movement.
+
+Use the native stock owner for this step. Before collecting a count, read the
+current `idempotency_key` and `last_consumed_reservation_id` for the source and
+SKU from `public.fulfillment_stock_current`. Obtain an authoritative count that
+covers **all** consumption through that reservation and supersedes the last
+confirmed count. Include units still held or committed. Exclude consumed units,
+including paid renewals awaiting dispatch. If the warehouse cannot establish
+that coverage, leave the limit in place and reconcile the movement first.
+
+1. In one transaction, lock the stock row and compare both identities with the
+   ones read before counting. Restart the count if either changed.
+2. Record the observation through the existing stock port on that transaction
+   using a fresh request key. Use the same key and payload on retry. An exact
+   replay must never confirm a later movement.
+3. For a new observation with a non-null last consumed reservation, call
+   `public.inventory_confirm_stock_count(source_key, sku, new_request_key, last_consumed_reservation_id)`
+   on the same connection. Do this even when the previous count was confirmed.
+   The function returns true for a changed limit or cleared debit and false when
+   already covered. Roll back on refusal. For `inventory_stock_confirmation_stale`,
+   read the current identities and get a new count before trying again.
+4. Commit and reread availability. A confirmed count of five with one live
+   reservation and no other demand allows four new purchases.
+
+Apply `20261219231832_inventory_consumption_coverage.sql` before updating the
+native reader. Drain writers and verify counts against earlier shipments and paid
+renewals before resuming. Historical consumption cannot be inferred safely.
+Keep one authority per source. Rehearse the adapter with a lost response and
+a stale count before enabling it.
+
 ## Native stock priority
 
 Native available-to-promise (ATP) subtracts eligible held and committed reservations,

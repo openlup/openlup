@@ -24,6 +24,9 @@ packaged PostgreSQL history and fictional catalogue, then serves
 `http://127.0.0.1:4319`. Run `./lifecycle operator <e-mail>` once to create the
 operator for `/admin`. `./lifecycle sign-in-code <e-mail>` shows the code that
 the operator or a customer requested. `./lifecycle down` stops the project while preserving data.
+`./lifecycle backup` writes the data to one file, and `./lifecycle restore <file>`
+brings it back or moves it to another server. Read “Back up and restore the
+starter” in `node_modules/@openlup/core/docs/guide/upgrade/database-migrations.md` first.
 The runtime credential file must stay in owner-only configuration. The starter
 validates it at start. The project in `.context/compose-project` is assigned
 to this directory until `./lifecycle down` stops it and clears the record.
@@ -43,8 +46,9 @@ for provider test settings, replay rules and the producer inventory.
 Restart from the same directory with the same project name. For an independent
 demo choose a fresh directory, a unique `COMPOSE_PROJECT_NAME` (`create` writes
 one to `.env`; unset a name that the shell exports, because it wins) and a free
-`OPENLUP_STARTER_PORT`: two directories with one project name share containers
-and volumes. See “Keep local stores separate” in the installed starter guide.
+`OPENLUP_STARTER_PORT`. The starter refuses a project whose containers were
+started from another store directory. See “Keep local stores separate” in the
+installed starter guide.
 
 With runtime database access, run
 `./lifecycle activation-gaps --configuration supplements` for the selected profile.

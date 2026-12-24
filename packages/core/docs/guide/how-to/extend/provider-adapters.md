@@ -147,6 +147,13 @@ Refund creation is available only when your client has `createRefund` and
 `listRefunds`. Exact absence of a payment and separate authorization/capture are
 unavailable. Establish account-specific readiness before live use.
 
+Implement the optional `retrievePaymentIntentForRecovery` in your client. In one read
+it returns the payment, the store's payment ID from its metadata and the time of its
+charge. Without it, an operator cannot record a renewal payment that they found at the
+provider, and a renewal run cannot settle a payment whose event never came. In your own
+adapter, return `intentRef` from the readback for the same proof, and only as the
+provider reports it: a copy of the ID that the store asked for proves nothing.
+
 For portable PostgreSQL, the 0.42.0 source example
 `examples/neutral-store/host/provider-portable.ts` (`composeStripePortableRail`)
 binds the neutral factory to the native payment and renewal owners. Keep its
@@ -181,6 +188,15 @@ reference: the answer is 503, and the provider must send the event again. A succ
 needs its captured amount and a provider time. An event that was recorded with a null link stays
 without effect when it arrives again. A failure without a saved reference
 keeps its earlier answer and has no effect: the renewal waits.
+
+For a retry, the binding also takes the reference from such a success, but only while the
+retry is prepared and every earlier attempt has a saved reference that differs from it.
+So the reply and the signed event of one payment must carry the same reference.
+
+The retry driver of the package does not ask the provider about earlier payments. Before
+your host lets it send a retry, ask the provider for the state of each earlier payment of
+that renewal, and send nothing while one of them can still collect money. The starter does
+this in `examples/neutral-store/host/provider-retry.ts` (`createProviderRetry`).
 
 This needs `ingestPaymentEvent` on the control that the rail's `controlFor(executor)`
 returns. `createPostgresProviderPaymentRail` supplies it. A rail that you write without

@@ -3,6 +3,7 @@ import { isPolish } from './locales.ts';
 import type { BundleCard, Locale, PurchaseMode, StoreConfig } from './config.ts';
 import type { StarterCatalogueItem } from './catalogue-products.ts';
 import { estimateOffer } from './offer-estimate.ts';
+import type { ProductOfferFacts } from '@openlup/platform/marketing';
 
 export interface ExpectedTotal {
   amountMinor: number;
@@ -218,7 +219,24 @@ export interface RenewalSchedule {
   readonly regularCadenceDays: number;
 }
 
+/** A product of a quote that a new buyer cannot reserve in full. `wanted` is the sum over all of its lines. */
+export interface StockShortage { readonly sku: string; readonly wanted: number; readonly available: number }
+
+/** What the buyer can do about a shortage. `minimum` is the smallest quantity that the store sells of the product. */
+export function shortageText(available: number, minimum: number, locale: Parameters<typeof isPolish>[0]): string {
+  const pl = isPolish(locale);
+  if (available < Math.max(1, minimum)) return pl ? 'Brak w magazynie. Usuń produkt.' : 'Out of stock. Remove the product.';
+  return pl ? `Dostępne sztuki: ${available}. Zmniejsz ilość do ${available} lub usuń produkt.`
+    : `Only ${available} left. Lower the quantity to ${available} or remove the product.`;
+}
+
+/** A US postal code has five digits, or nine with an optional hyphen. Spaces do not count. The starter knows no other format. */
+export const usablePostalCode = (config: StoreConfig, value: string) =>
+  config.market.country !== 'US' || /^\d{5}(-?\d{4})?$/u.test(value.replace(/\s/gu, ''));
+
 export interface OfferEstimate {
+  /** Only the products that are short, and only from an installed host. The price stays; the checkout refuses the order. */
+  stock?: readonly StockShortage[] | undefined;
   /** Gross one-time merchandise only, before shipping and promotions. */
   oneTimeSubtotalMinor?: number | undefined;
   purchaseSelection?: PurchaseSelection;
@@ -245,6 +263,8 @@ export type OfferIssue = {
     | 'quantity_invalid' | 'duplicate_sku' | 'purchase_mode_unavailable'
     | 'cadence_unavailable' | 'minimum_units' | 'maximum_units' | 'amount_overflow';
   sku?: string;
+  /** The purchase mode in which the store does not sell the product. */
+  mode?: PurchaseMode;
   limit?: number;
   path?: string;
 };
@@ -324,7 +344,7 @@ export function validateCart(config: StoreConfig, input: unknown, phase: 'checko
   for (const line of cart.lines) {
     const product = products.find(item => item.sku === line.sku);
     if (!product) { issues.push({ code: 'unknown_sku',sku: line.sku }); continue; }
-    if (!product.permittedPurchaseModes.includes(cart.mode)) issues.push({ code: 'purchase_mode_unavailable',sku: line.sku });
+    if (!product.permittedPurchaseModes.includes(cart.mode)) issues.push({ code: 'purchase_mode_unavailable',sku: line.sku,mode: cart.mode });
     if (line.quantity < (product.minQuantity ?? 1) || line.quantity > config.offer.maxUnits
       || cart.mode === 'subscription' && !admitsLine(plan,line.sku,cart.cadenceDays!,line.quantity)) {
       issues.push({ code: 'quantity_invalid',sku: line.sku });
@@ -441,6 +461,45 @@ export function evaluateOffer(
   if (![quote.subtotalMinor, quote.modeDiscountMinor, quote.shippingMinor, quote.totalMinor,
     ...quote.lines.flatMap(line => [line.unitMinor, line.lineMinor])].every(Number.isSafeInteger)) return fail('amount_overflow');
   return { ok: true, cart, quote: { ...quote, mode: cart.mode, cadenceDays: cart.cadenceDays } };
+}
+
+/** Mirrors GOVERNED_US_CADENCE_DAYS, which only a server can import: the plans that a new subscription may have when tax is added at checkout. */
+export const taxExclusiveCadenceDays: readonly number[] = [28, 30, 56, 60];
+/** The host refuses other plans in such a store, and every new subscription while an introductory offer is on. */
+const permittedPlan = ({ purchase, quote }: StoreConfig, cadenceDays: number | null) => cadenceDays === null
+  || purchase.taxBasis !== 'tax_exclusive' || !quote.acquisition.enabled && taxExclusiveCadenceDays.includes(cadenceDays);
+
+/** An offer in the page state. `units` is the quantity of its link when that is above one. `firstOrderPercent` is there only while
+ * the quote gives a new buyer the introductory offer: the discount on this offer's price that the cart then shows. */
+export type PageOffer = ProductOfferFacts & { units?: number; firstOrderPercent?: number };
+
+/** The carts that a link to one product can open: on each plan, the default plan first, the smallest cart that the store sells,
+ * then the smallest that the plan after an introductory offer also takes (`continues`). Their amounts are an estimate, and only
+ * the server quote knows which offers and prices apply now. It refuses a cart below the store's minimum product amount, which
+ * is measured at the current unit price where the caller has read one. */
+export function* productCarts(config: StoreConfig, product: StarterCatalogueItem, mode: PurchaseMode, unitMinor?: number) {
+  const { offer, quote: { acquisition } } = config, most = Math.min(offer.maxUnits, MAX_CHECKOUT_LINE_QUANTITY);
+  const later = mode === 'subscription' && acquisition.enabled ? acquisition.graduationCadenceDays : null;
+  if (!product.permittedPurchaseModes.includes(mode)) return;
+  for (const cadenceDays of mode === 'subscription' ? new Set([offer.defaultCadenceDays, ...offer.cadenceDays]) : [null]) {
+    if (!permittedPlan(config, cadenceDays)) continue;
+    let smallest = true;
+    for (let quantity = Math.max(product.minQuantity ?? 1, offer.minUnits); quantity <= most; quantity++) {
+      const result = evaluateOffer(config, { schemaVersion: 1, configuration: config.id, mode, cadenceDays,
+        lines: [{ sku: product.sku, quantity }] }, [product]);
+      if (!result.ok || (unitMinor === undefined ? result.quote.subtotalMinor : unitMinor * quantity) < acquisition.minimumProductPayableMinor) continue;
+      const continues = later === null || validateCart(config, { ...result.cart, cadenceDays: later }, 'graduation', [product]).ok;
+      if (smallest || continues) yield { ...result, continues };
+      if (continues) break;
+      smallest = false;
+    }
+  }
+}
+
+/** The smallest cart of one product that the store's configuration sells to a new buyer. */
+export function smallestCart(config: StoreConfig, product: StarterCatalogueItem, mode: PurchaseMode, unitMinor?: number): OfferResult {
+  for (const cart of productCarts(config, product, mode, unitMinor)) if (cart.continues) return cart;
+  return fail(product.permittedPurchaseModes.includes(mode) ? 'quantity_invalid' : 'purchase_mode_unavailable');
 }
 
 /** A cart starts with one-time purchases, or with a subscription in a store that sells nothing else. */

@@ -15,15 +15,17 @@ import {
   createPostgresSubscriptionAutoResume,
   createPostgresLifecycleMessages,
   createPostgresSubscriptionWinback,
+  type ProviderRenewalPaymentRecorder,
   type NativeRetryDiagnosticReason,
   type NativeRetryDriverOptions,
 } from '@openlup/platform/subscriptions';
-import type { RenewalDynamicTaxPort, RenewalPaymentRail, RenewalSettlementPort } from '@openlup/platform/subscriptions/contracts';
+import type { RenewalDynamicTaxPort, RenewalExecutionRequest, RenewalFrozenSnapshot, RenewalPaymentRail, RenewalSettlementPort } from '@openlup/platform/subscriptions/contracts';
 import type { RenewalFailureHandoffPort } from '@openlup/platform/subscriptions/contracts';
 import { createPostgresRenewalReservationPort } from '@openlup/platform/inventory';
 import type { StoreConfig } from '../shared/config.ts';
-import { assertRenewalConfig, assertSubscriptionCare } from '../shared/renewal-config.ts';
+import { assertRenewalConfig, assertSubscriptionCare, retryMaxAgeHours } from '../shared/renewal-config.ts';
 import { ensureStarterRenewalEvidence } from './acquisition-predecessors.ts';
+import { createProviderRetry } from './provider-retry.ts';
 import { createRenewalJob, renewalLedgerReady, summarizeRenewalRun } from './renewal-job.ts';
 import { retryHours } from './renewal-review.ts';
 import { composeRenewalSandbox } from './renewal-sandbox.ts';
@@ -37,16 +39,19 @@ import { storeMailSigns } from '../shared/store-sign.ts';
 import { composePortablePaymentRail } from './portable-rail-composition.ts';
 import { referenceCardProvider, createUsRenewalDynamicTaxPort, createUsTaxLifecycleBridge, matchesMixedPaymentScope, mixedPaymentScope, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 import { postPendingSales } from './tax-transactions.ts';
+import { admitStoreJobs, otherStores, otherStoreSubscriptions, refusedJob, refusedMail } from './job-admission.ts';
 
 /** Structural contract satisfied by composePortablePaymentRail and direct provider bindings. */
 export interface ScheduledRenewalProviderRail {
+  /** Without it, `./lifecycle renewal-result` cannot record a payment of this rail. */
+  readonly recordProviderPayment?: ProviderRenewalPaymentRecorder['recordProviderPayment'];
   readonly subscriptionPorts: {
     readonly paymentRails: { resolve(channelKey: string): RenewalPaymentRail | null };
     readonly providerLifecycle: {
       failureHandoff: RenewalFailureHandoffPort;
       settlement: RenewalSettlementPort;
     };
-    readonly retry: Pick<NativeRetryDriverOptions, 'readFrozenMandate' | 'retryInput' | 'payments' | 'recoveredTemplate' | 'retryCadence'>;
+    readonly retry: Pick<NativeRetryDriverOptions, 'readFrozenMandate' | 'retryInput' | 'payments' | 'recoveredTemplate' | 'retryCadence' | 'freshOperationIds'>;
   };
 }
 
@@ -68,7 +73,44 @@ export interface ScheduledRenewalOptions {
   now?: () => string;
   capture?: PrivateCapture;
   publicOrigin?: string;
+  /** False leaves the pending sales and corrections to `runScheduledTaxPosting`, which the worker repeats beside this pass. */
+  taxPosting?: false;
 }
+
+type RecordInput = Parameters<ProviderRenewalPaymentRecorder['recordProviderPayment']>[0];
+type RecordResult = Awaited<ReturnType<ProviderRenewalPaymentRecorder['recordProviderPayment']>>;
+type RecordAnswer = RecordResult | { kind: 'refused'; reason: 'other_store_renewal' | 'payment_rail_unavailable' | 'payment_scope_mismatch' };
+
+const compareAtProvider = 'Compare the payment reference, the amount and the currency with the renewal order at the payment provider.';
+const askMaintainer = 'Give the case to the person who maintains the store.';
+const recordFix: Record<Extract<RecordAnswer, { kind: 'refused' }>['reason'] | Extract<RecordResult, { result: 'pending' }>['reason'], string> = {
+  operation_unknown: 'Copy the renewal ID from the case reference in the operator panel.',
+  already_settled: 'This renewal is paid with another payment. If the provider took this payment too, refund it there.',
+  payment_not_prepared: 'No payment of this renewal waits for a result. ' + compareAtProvider,
+  payment_ambiguous: 'Look at the provider for every payment of this order, not only the last one, and collect nothing else. This renewal has more than one payment attempt, and this command cannot record any of them. If one payment took the money, have the provider send its event again. Refund only if two payments took money.',
+  provider_mismatch: 'Select the configuration whose payment provider took this payment.',
+  another_reference_saved: 'The store has another payment reference for this renewal. If the provider took two payments, refund one there.',
+  reference_in_use: 'This payment belongs to another order. ' + compareAtProvider,
+  input_invalid: 'Give a payment reference, an operator name and a reason.',
+  renewal_changed: 'The renewal changed while the provider was asked, so nothing was saved. Repeat the command.',
+  provider_payment_unproven: 'The provider does not say which order this payment belongs to. Have the provider send the event of this payment again. If that is not possible, the payment client must return the order that the payment names.',
+  provider_account_mismatch: 'This payment is on another account of the provider. Use the account that the subscription started with.',
+  readback_unsupported: 'The payment adapter cannot read a payment. ' + askMaintainer,
+  provider_payment_absent: 'The provider has no such payment. ' + compareAtProvider,
+  provider_payment_mismatch: 'The provider says that this payment belongs to another order. ' + compareAtProvider,
+  provider_money_mismatch: 'The provider has another amount or currency for this payment. ' + compareAtProvider,
+  provider_capture_review: 'The provider did not take the whole amount. ' + askMaintainer,
+  provider_result_unknown: 'The provider gave no usable result, for example because it has no such payment. Check the reference, wait and repeat the command.',
+  provider_payment_unfinished: 'The provider did not finish this payment, and the store recorded a refusal. Cancel the payment at the provider, so that nobody pays twice.',
+  refusal_not_supported_yet: 'The provider refused this payment. This version cannot record a refusal. The case stays open. Do not charge by hand.',
+  payment_not_recordable: 'The provider has this money, but the store cannot record this payment, and it changed nothing. An automatic retry can still charge the customer, and a message can still carry a payment link. First pause the subscription in the operator panel. Then settle or refund the payment at the provider. Do not charge by hand.',
+  other_store_renewal: 'Another demo in this database sold this subscription. Select the configuration of that demo.',
+  payment_rail_unavailable: 'Select the configuration whose payment provider took this payment.',
+  payment_scope_mismatch: 'Use the payment account and mode that the subscription started with.',
+  provider_processing: 'Wait. The provider sends the result, or a later renewal run reads it.',
+  provider_unfinished: 'The payment waits for the customer. If the customer does not confirm it, cancel it at the provider.',
+  provider_time_missing: 'The provider gave no time for this payment, so the store records no result. Have the provider send the event of this payment again.',
+};
 
 const retryNextStep = {
   provider_pending: 'wait_for_provider_result',
@@ -90,53 +132,97 @@ async function scheduledEmail(receipts: ReturnType<typeof createPostgresTransact
   return createStoreEmailDelivery({ env, receipts, signs: storeMailSigns(config), ...(createTransport ? { createTransport } : {}) });
 }
 
+async function assertRuntimeRole(pool: pg.Pool) {
+  const role = (await pool.query(`SELECT session_user AS login,current_user AS role,rolsuper,rolbypassrls
+    FROM pg_roles WHERE rolname=current_user`)).rows[0];
+  if (role?.login !== 'starter_runtime' || role.role !== 'starter_runtime'
+    || role.rolsuper !== false || role.rolbypassrls !== false) throw new Error('starter_runtime_connection_required');
+}
+
+const loadSlot = async () => (await (await import('./store-operations.ts')).loadStoreMount()).providerBindings;
+
+/** The store's own tax connection: from its mount, or else from its owned module. */
+async function ownedTaxLifecycle(config: StoreConfig, slot: Awaited<ReturnType<typeof loadSlot>>) {
+  if (config.purchase.taxBasis !== 'tax_exclusive' || !config.purchase.taxExclusive) return undefined;
+  const adapter = (slot?.taxAdapter as Awaited<ReturnType<typeof loadOwnedTaxQuoteAdapter>>) ?? await loadOwnedTaxQuoteAdapter();
+  return adapter ? createUsTaxLifecycleBridge({ config, adapter }) : undefined;
+}
+
+/** The tax step of a renewal pass on its own. A tax provider that never answers takes 30 seconds for each order, so the
+ * worker repeats it beside the renewal pass, where it holds back no order mail and no renewal. Each posting holds the
+ * lock of its order and reads it again, so this pass, the command and the webhook never post one sale twice. */
+export async function runScheduledTaxPosting(connectionString: string, config: StoreConfig) {
+  const pool = new pg.Pool({ connectionString, max: 4 });
+  try {
+    await assertStoreDatabase(pool, config);
+    await assertNoMountedPayment(config, loadSlot);
+    await assertRuntimeRole(pool);
+    const admission = await admitStoreJobs(pool, 'recurring');
+    if (!admission.admitted) return refusedJob(admission);
+    return await postPendingSales(pool, async () => ownedTaxLifecycle(config, await loadSlot()), otherStores(config));
+  } finally { await pool.end(); }
+}
+
 /** One invocation from the existing lifecycle command; construction starts no scheduler. */
 export async function runScheduledRenewal(
   connectionString: string,
   config: StoreConfig,
   options: ScheduledRenewalOptions = {},
 ) {
+  return runRenewalHost(connectionString, config, options);
+}
+
+/**
+ * Records a renewal payment that an operator found at the provider. It uses the payment composition of a renewal run,
+ * also while renewals are off. It sends no mail, posts no tax and starts no charge.
+ */
+export async function recordRenewalPayment(connectionString: string, config: StoreConfig, payment: RecordInput, options: ScheduledRenewalOptions = {}) {
+  let answer!: RecordAnswer;
+  await runRenewalHost(connectionString, config, options, async (record, blocked) => {
+    const reason = await blocked(payment.operationId) ?? (record ? undefined : 'payment_rail_unavailable');
+    answer = reason ? { kind: 'refused', reason } : await record!(payment);
+  });
+  if (!('reason' in answer)) return answer;
+  const { reason, ...result } = answer;
+  return { ...result, code: reason, fix: recordFix[reason] };
+}
+
+async function runRenewalHost(connectionString: string, config: StoreConfig, options: ScheduledRenewalOptions,
+  recordPayment?: (record: ScheduledRenewalProviderRail['recordProviderPayment'], blocked: (operationId: string) => Promise<'other_store_renewal' | 'payment_scope_mismatch' | undefined>) => Promise<void>) {
   assertRenewalConfig(config.renewal, config.market.locales);
   const pool = new pg.Pool({ connectionString, max: 4 });
   const receipts = createPostgresTransactionalDeliveryStore({ connectionString });
   let postTaxAfterFailure: (() => Promise<unknown>) | undefined;
   try {
     await assertStoreDatabase(pool, config);
-    const { loadStoreMount } = await import('./store-operations.ts');
-    const loadSlot = async () => (await loadStoreMount()).providerBindings;
     // An adapter that the caller passes replaces every adapter that this function would load.
     if (!options.paymentAdapter) await assertNoMountedPayment(config, loadSlot);
-    const role = (await pool.query(`SELECT session_user AS login,current_user AS role,rolsuper,rolbypassrls
-      FROM pg_roles WHERE rolname=current_user`)).rows[0];
-    if (role?.login !== 'starter_runtime' || role.role !== 'starter_runtime'
-      || role.rolsuper !== false || role.rolbypassrls !== false) throw new Error('starter_runtime_connection_required');
+    await assertRuntimeRole(pool);
+    // An operator starts the record of a payment, so a hold of the recurring jobs does not stop it.
+    const admission = recordPayment ? { admitted: true as const } : await admitStoreJobs(pool, 'recurring');
+    if (!admission.admitted) return { ...refusedJob(admission), paidMail: refusedMail(admission.code), taxPosting: undefined,
+      ...(options.diagnostics ? { diagnostics: { state: 'refused' as const } } : {}) };
     const now = options.now ?? (() => new Date().toISOString());
     const publicOrigin = options.publicOrigin ?? config.publicOrigin;
     const composeTax = async () => {
       const slot = await loadSlot();
-      const ownedTaxAdapter = !options.dynamicTax && !options.taxLifecycle && config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive
-        ? (slot?.taxAdapter as Awaited<ReturnType<typeof loadOwnedTaxQuoteAdapter>>)
-          ?? await loadOwnedTaxQuoteAdapter()
-        : undefined;
-      return { slot, effectiveTaxLifecycle: options.taxLifecycle
-        ?? (ownedTaxAdapter ? createUsTaxLifecycleBridge({ config, adapter: ownedTaxAdapter }) : undefined) };
+      return { slot, effectiveTaxLifecycle: options.taxLifecycle ?? (options.dynamicTax ? undefined : await ownedTaxLifecycle(config, slot)) };
     };
     let tax: ReturnType<typeof composeTax> | undefined;
     // Paid sales that are not posted yet need no renewal switch. Without such a sale the store's mount stays unloaded.
-    const postTax = async () => config.purchase.taxBasis === 'tax_exclusive'
-      ? postPendingSales(pool, async () => (await (tax ??= composeTax())).effectiveTaxLifecycle) : undefined;
-    postTaxAfterFailure = postTax;
-    const delivery = await scheduledEmail(receipts, config, options.email);
-    const dispatch = await createPaidMailHost({
-      delivery,
-      executor: pool,
-      config,
-      ...(options.capture ? { capture: options.capture } : {}),
-      ...(publicOrigin ? { publicOrigin } : {}),
-    }).run();
-    const paidMail = options.diagnostics ? { ...dispatch, emailMode: delivery.mode,
-      ...(delivery.issue ? { emailIssue: delivery.issue } : {}) } : dispatch;
-    if (!config.renewal.enabled) {
+    const postTax = async () => options.taxPosting !== false && config.purchase.taxBasis === 'tax_exclusive'
+      ? postPendingSales(pool, async () => (await (tax ??= composeTax())).effectiveTaxLifecycle, otherStores(config)) : undefined;
+    if (!recordPayment) postTaxAfterFailure = postTax;
+    const sendPaidMail = async () => {
+      const delivery = await scheduledEmail(receipts, config, options.email);
+      const dispatch = await createPaidMailHost({ delivery, executor: pool, pool, config,
+        ...(options.capture ? { capture: options.capture } : {}), ...(publicOrigin ? { publicOrigin } : {}) }).run();
+      return options.diagnostics ? { ...dispatch, emailMode: delivery.mode,
+        ...(delivery.issue ? { emailIssue: delivery.issue } : {}) } : dispatch;
+    };
+    let paidMail!: Awaited<ReturnType<typeof sendPaidMail>>;
+    if (!recordPayment) paidMail = await sendPaidMail();
+    if (!config.renewal.enabled && !recordPayment) {
       postTaxAfterFailure = undefined;
       return {
         kind: 'refused' as const, code: 'disabled', paidMail, taxPosting: await postTax(),
@@ -144,6 +230,7 @@ export async function runScheduledRenewal(
       };
     }
     const { slot, effectiveTaxLifecycle } = await (tax ??= composeTax());
+    const other = await otherStoreSubscriptions(pool, config);
     const withSession = async <T>(work: (db: pg.PoolClient) => Promise<T>): Promise<T> => {
       const db = await pool.connect(); try { return await work(db); } finally { db.release(); }
     };
@@ -168,6 +255,28 @@ export async function runScheduledRenewal(
         providerMethods.set(id, method);
       }
     }
+    /** What the first charge and every retry of a renewal have in common. */
+    function providerCharge(snapshot: RenewalFrozenSnapshot,
+      order: { settlementIntentId: string; orderId: string; identityKey: string; requestFingerprint: string },
+      saved: { methodRef: string; customerRef: string | null }): Omit<RenewalExecutionRequest, 'executionIdempotencyKey' | 'externalIdempotencyKey'> {
+      if (snapshot.cycle.status !== 'correlated') throw new Error('subscription_renewal_cycle_correlation_required');
+      return {
+        cycleIdempotencyKey: order.identityKey,
+        requestFingerprint: order.requestFingerprint,
+        paymentIntentId: order.settlementIntentId,
+        orderRef: order.orderId,
+        orderId: order.orderId,
+        amountMinor: snapshot.pricingSnapshot.totalAmountMinor,
+        currency: snapshot.pricingSnapshot.currency,
+        mode: 'subscription',
+        flow: 'off_session',
+        clientId: snapshot.clientId,
+        customerRef: saved.customerRef ?? snapshot.payerAccountRef,
+        paymentMethodRef: saved.methodRef,
+        recurringModel: 'unscheduled',
+        payer: null,
+      };
+    }
     const { configuredPaymentAdapter } = resolveOwnedPaymentComposition(await loadOwnedPaymentRailModule(), {
       ...(options.paymentAdapter
         ? { paymentAdapter: options.paymentAdapter }
@@ -179,6 +288,7 @@ export async function runScheduledRenewal(
       ?? options.composeProviderRail?.({ executor: pool, withTransaction, codec, now });
     let offlineMixedCard = false;
     let stripeAdapter: PaymentAdapter | undefined;
+    let providerRetry: ReturnType<typeof createProviderRetry> | undefined;
     if (!providerRail && configuredPaymentAdapter) {
       const mode = options.paymentRailMode ?? slot?.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test';
       const composed = composePortablePaymentRail({
@@ -201,10 +311,8 @@ export async function runScheduledRenewal(
         ensureCustomer: async () => { throw new Error('starter_renewal_customer_setup_unsupported'); },
         resolveMethodOwner: async () => null,
         resolveSavedMethodOwner: async () => null,
-        retry: {
-          readFrozenMandate: sandbox.retry.readFrozenMandate,
-          retryInput: sandbox.retry.retryInput,
-        },
+        // Replaced below by the retries that can read this provider's payments.
+        retry: sandbox.retry,
         failureTemplate: config.purchase.sandbox.dunningTemplateSlug,
         recoveredTemplate: config.purchase.sandbox.recoveryTemplateSlug,
         recoveryPath: config.purchase.sandbox.recoveryUrlPath,
@@ -215,12 +323,17 @@ export async function runScheduledRenewal(
         && composed.paymentRail.adapter === options.paymentAdapter && composed.paymentRail.provider === 'card_gateway'
         && configuredPaymentAdapter.capabilities.unattended === 'supported' && configuredPaymentAdapter.capabilities.readback === 'supported';
       if (mode === 'test' && composed.paymentRail.provider === referenceCardProvider) stripeAdapter = composed.paymentRail.adapter;
+      providerRetry = createProviderRetry({ executor: pool, rail: composed.paymentRail, payments: composed.subscriptionPorts.retry.payments,
+        failures: composed.subscriptionPorts.providerLifecycle.failureHandoff, simulator: sandbox.retry, charge: providerCharge, skipSubscription: other, maxAgeHours: retryMaxAgeHours(config.renewal), limit: config.renewal.batchLimit,
+        leaseSeconds: config.renewal.leaseSeconds, now });
       providerRail = {
+        recordProviderPayment: composed.recordProviderPayment,
         subscriptionPorts: {
           paymentRails: composed.subscriptionPorts.paymentRails,
           providerLifecycle: composed.subscriptionPorts.providerLifecycle,
           retry: {
             ...composed.subscriptionPorts.retry,
+            ...providerRetry.retry,
             retryCadence: { backoffHours: config.renewal.retryBackoffHours },
           },
         },
@@ -246,27 +359,11 @@ export async function runScheduledRenewal(
         if (snapshot.settlementChannelKey === 'sandbox') {
           return sandbox.policy.executionInput(due, operation, prepared);
         }
-        if (snapshot.cycle.status !== 'correlated') throw new Error('subscription_renewal_cycle_correlation_required');
         const saved = providerMethods.get(snapshot.subscriptionId);
         if (!saved) throw new Error('starter_renewal_method_unavailable');
-        return {
-          cycleIdempotencyKey: operation.identityKey,
+        return { ...providerCharge(snapshot, { ...prepared, identityKey: operation.identityKey, requestFingerprint: operation.operationFingerprint }, saved),
           executionIdempotencyKey: `${operation.identityKey}:initial`,
-          externalIdempotencyKey: `${operation.identityKey}:${snapshot.settlementChannelKey}`,
-          requestFingerprint: operation.operationFingerprint,
-          paymentIntentId: prepared.settlementIntentId,
-          orderRef: prepared.orderId,
-          orderId: prepared.orderId,
-          amountMinor: snapshot.pricingSnapshot.totalAmountMinor,
-          currency: snapshot.pricingSnapshot.currency,
-          mode: 'subscription',
-          flow: 'off_session',
-          clientId: snapshot.clientId,
-          customerRef: saved.customerRef ?? snapshot.payerAccountRef,
-          paymentMethodRef: saved.methodRef,
-          recurringModel: 'unscheduled',
-          payer: null,
-        };
+          externalIdempotencyKey: `${operation.identityKey}:${snapshot.settlementChannelKey}` };
       },
     };
     let dynamicTax: RenewalDynamicTaxPort | undefined = options.dynamicTax;
@@ -304,6 +401,16 @@ export async function runScheduledRenewal(
       const { rows: [accepted] } = await pool.query('SELECT public.commerce_checkout_payment_scope_v1($1::uuid) AS scope', [intent]);
       const scope = acceptsStripe({ paymentChannel: row.channel, paymentScope: accepted?.scope }) ? mixedPaymentScope(config) : undefined;
       return { ...row, scope, reason: scope ? null : 'starter_subscription_settlement_mismatch' };
+    }
+    if (recordPayment) {
+      await recordPayment(providerRail?.recordProviderPayment, async operationId => {
+        const { rows: [found] } = await pool.query<{ subscription_id: string; intent: string | null }>(
+          `SELECT op.subscription_id, i.id AS intent FROM public.subscription_renewal_operations op
+           LEFT JOIN public.commerce_settlement_intents i ON i.renewal_operation_id=op.id WHERE op.id=$1::uuid`, [operationId]);
+        if (found && await other?.(found.subscription_id)) return 'other_store_renewal';
+        return found?.intent && (await mixedOperation(found.intent))?.reason ? 'payment_scope_mismatch' : undefined;
+      });
+      return undefined as never; // The caller took the answer in its callback.
     }
     const paymentRails = {
       resolve(channelKey: string): RenewalPaymentRail | null {
@@ -345,11 +452,13 @@ export async function runScheduledRenewal(
       beforeRun: async () => {
         await sandbox.refresh();
         await refreshProviderMethods();
+        await providerRetry?.refresh();
       },
       // Loaded here, so that a module that cannot load holds no paid sale back.
       afterRun: (await import('../owned/renewal-policy.ts')).renewalPolicy,
       native: {
         executor: pool,
+        ...(other ? { skipSubscription: other } : {}),
         initialPurchaseIssue: subscriptionId => ensureStarterRenewalEvidence(pool, subscriptionId, offlineReady, acceptsStripe),
         withTransaction,
         codec,
@@ -388,11 +497,11 @@ export async function runScheduledRenewal(
     if (!options.diagnostics) return { ...result, paidMail, taxPosting };
     if (result === null) return { paidMail, taxPosting, diagnostics: { state: 'busy' as const } };
     if ('kind' in result) return { ...result, paidMail, taxPosting, diagnostics: { state: 'refused' as const } };
-    const counts = summarizeRenewalRun(result);
+    const held = providerRetry?.held() ?? [];
+    const retries = [...result.retries.filter(retry => !held.some(row => row.operationId === retry.operationId))
+      .map(retry => retry.reason ? { ...retry, nextStep: retryNextStep[retry.reason] } : retry), ...held];
+    const counts = summarizeRenewalRun({ ...result, retries });
     const state = counts.errors > 0 ? 'row_failure' : counts.checked === 0 ? 'idle' : 'completed';
-    const retries = result.retries.map(retry => retry.reason
-      ? { ...retry, nextStep: retryNextStep[retry.reason] }
-      : retry);
     return { ...result, retries, paidMail, taxPosting, diagnostics: { state, ...counts } };
   } catch (error) {
     // No failure of mail or renewals holds a paid sale back. It discards this run's result, so report the sales on their own.
@@ -454,9 +563,9 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
   });
   try {
     await assertStoreDatabase(pool, config);
-    const role = (await pool.query(`SELECT session_user AS login,current_user AS role,rolsuper,rolbypassrls
-      FROM pg_roles WHERE rolname=current_user`)).rows[0];
-    if (role?.login !== 'starter_runtime' || role.role !== 'starter_runtime' || role.rolsuper !== false || role.rolbypassrls !== false) throw new Error('starter_runtime_connection_required');
+    await assertRuntimeRole(pool);
+    const admission = await admitStoreJobs(pool, 'recurring');
+    if (!admission.admitted) return refusedJob(admission);
     // A broken handoff roster must not stop scheduled buyer notices.
     const supportIssue = await reconcileSupportAssignments(pool, config.id, options.now?.())
       .then(() => null, () => 'support_assignment_unavailable');
@@ -476,7 +585,9 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
     const publicOrigin = config.publicOrigin ?? options.publicOrigin ?? 'http://127.0.0.1:4319';
     const local = createLifecycleNoticeHost({ config, publicOrigin, withTransaction, capture, receipts, email });
     const extra = createCareCapture({ config, publicOrigin, capture, receipts, email });
-    const notices = createPostgresLifecycleMessages({ ...local, requireUpcomingCharge: true, bindOperator: extra.bindOperator,
+    // The subscriptions of another demo in this database wait for its own worker.
+    const other = await otherStoreSubscriptions(pool, config), skip = other ? { skipSubscription: other } : {};
+    const notices = createPostgresLifecycleMessages({ ...local, ...skip, requireUpcomingCharge: true, requireEnrollmentTerms: true, spreadRetries: true, bindOperator: extra.bindOperator,
       delivery: {
         send: command => command.recipientReference.startsWith('operator:') ? extra.delivery.send(command) : local.delivery.send(command),
         async readReceipt(key) {
@@ -484,8 +595,8 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
           return record && typeof record === 'object' && !Array.isArray(record) && record.kind === 'operator_escalation'
             ? extra.delivery.readReceipt(key) : local.delivery.readReceipt(key);
         },
-      }, withSession, reconcileChanges: true, reconcileDeliverySchedule: true, dispatch: config.renewal.subscriptionCare.dispatch, recovered: config.renewal.subscriptionCare.recovered, notices: config.renewal.subscriptionCare.notices });
-    const winback = createPostgresSubscriptionWinback({ withSession, bind: extra.bindWinback, delivery: extra.delivery });
+      }, withSession, reconcileChanges: true, reconcileDeliverySchedule: true, reportDeclinedRenewals: true, dispatch: config.renewal.subscriptionCare.dispatch, recovered: config.renewal.subscriptionCare.recovered, notices: config.renewal.subscriptionCare.notices });
+    const winback = createPostgresSubscriptionWinback({ ...skip, withSession, bind: extra.bindWinback, delivery: extra.delivery });
     const outcome = await withSession(async db => {
       const name = `subscription-care:${config.id}`;
       if ((await db.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS acquired', [name])).rows[0]?.acquired !== true) return refused('busy');
@@ -495,7 +606,7 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
         const claim = await ledger.claimJobRun(name, invocation, config.renewal.subscriptionCare.leaseSeconds);
         if (!claim.acquired || !claim.runId) return refused('busy');
         try {
-          const autoResume = await createPostgresSubscriptionAutoResume(pool).run(config.renewal.subscriptionCare.batchLimit, options.now?.());
+          const autoResume = await createPostgresSubscriptionAutoResume(pool, { ...skip, withSession }).run(config.renewal.subscriptionCare.batchLimit, options.now?.());
           const deferred = email.mode === 'disabled' || email.mode === 'unavailable';
           const messages = deferred ? { sent: 0, failed: 0, deferred: true } : await notices.run(config.renewal.subscriptionCare.batchLimit);
           const retention = await winback.run(config.renewal.subscriptionCare.batchLimit);

@@ -3,14 +3,14 @@ import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/contract
 import { createCheckoutReview, taxPendingAddress, type CheckoutReviewState } from '../shared/checkout-review.ts';
 import type { LocaleCopy } from '../shared/locales.ts';
 import { resolveProp65Warning } from '../shared/config.ts';
-import type { OfferQuote } from '../shared/offer.ts';
-import { lineCadence, quoteLineLabel, purchaseLabel, selectionMode } from '../shared/cart-draft.ts';
+import { shortageText, type OfferQuote } from '../shared/offer.ts';
+import { lineCadence, lineProductLabel, quoteLineLabel, purchaseLabel, selectionMode } from '../shared/cart-draft.ts';
 import type { RoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { isPolish, routes } from '../shared/routes.ts';
 import { quoteCopy } from '../owned/quote-copy.ts';
 import type { PageContext } from './context.ts';
 import { actWithNewKey } from './api.ts';
-import { el } from './dom.ts';
+import { el, link } from './dom.ts';
 
 const installedHostRequired = {
   en: 'Checkout requires the installed store host.',
@@ -20,7 +20,7 @@ const installedHostRequired = {
 /** What the review shows: the shared review's render kinds. */
 export type ReviewRenderView =
   | { kind: 'loading' | 'refresh' | 'refresh_notice' }
-  | { kind: 'unavailable'; code?: string }
+  | { kind: 'unavailable'; code?: string; explanation?: string }
   | { kind: 'estimate'; quote: OfferQuote }
   | { kind: 'ready'; revision: number; quote: OfferQuote & Record<string, unknown>; disclosure: RoscaDisclosure | null };
 
@@ -102,11 +102,11 @@ export function createReviewRenderer(context: PageContext, summary: HTMLElement,
           setPreviewOnly(false);
           summary.replaceChildren(el('p', {}, view.code === 'starter_promotion_codes_unsupported'
           ? (isPolish(context.locale) ? 'Kod nie działa w tym koszyku. Zmień go lub usuń.' : 'This code does not apply to your cart. Change or remove it.')
-          : copy.unavailable), ...(view.code === undefined ? [] : [el('code', {}, view.code)]));
+          : view.explanation ?? copy.unavailable), ...(view.code === undefined ? [] : [el('code', {}, view.code)]));
           break;
         case 'estimate':
           setPreviewOnly(true);
-          summary.replaceChildren(context.fragments.checkoutSummary(context, view.quote),
+          summary.replaceChildren(context.fragments.checkoutSummary(context, view.quote), ...shortageNotes(context, view.quote.stock),
             taxPendingNote(context, view.quote) ?? el('p', {}, installedHostRequired[context.locale]));
           break;
         case 'ready': {
@@ -114,7 +114,7 @@ export function createReviewRenderer(context: PageContext, summary: HTMLElement,
           const { quote, disclosure } = view;
           pricing = context.fragments.checkoutSummary(context, quote);
           productWarnings = decorateCheckoutSummary(context, pricing, quote);
-          summary.replaceChildren(pricing);
+          summary.replaceChildren(pricing, ...shortageNotes(context, quote.stock));
           const note = firstOrderNote(context, quote);
           if (note) summary.append(note);
           const schedule = quote.renewalSchedule;
@@ -226,6 +226,14 @@ export function createQuoteAcceptance(
     refused: (code: string) => review.refused(code, selectionMode(context.getCart()), values),
     prepare: (input: Parameters<typeof review.prepare>[0]) => review.prepare(input, selectionMode(context.getCart())),
   };
+}
+
+/** Names each product that is short. The cart holds the quantities, so the checkout links to it. */
+export function shortageNotes(context: PageContext, stock: OfferQuote['stock'], cartLink = true): HTMLElement[] {
+  return (stock ?? []).map(({ sku, available }) => el('p', { class: 'notice', 'data-stock-shortage': sku },
+    `${lineProductLabel(context.catalogueProducts, sku, context.locale)}: ${shortageText(available,
+      context.catalogueProducts.find(item => item.sku === sku)?.minQuantity ?? 1, context.locale)} `,
+    cartLink ? link(context.t('cart'), routes.cart[context.locale]) : null));
 }
 
 /** A quote with separate tax and no tax amount waits for the buyer's address. */

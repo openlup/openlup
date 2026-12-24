@@ -6,8 +6,8 @@ import type { StoreConfig } from './config.ts';
 import { localTime, readDate, type Locale } from './locales.ts';
 import { isRecord } from './offer.ts';
 import type { OperationValue } from './operation-types.ts';
-import { demoRecoveryConfiguration, type RecoveryState } from './recovery-config.ts';
-import { careAvailability, type CareAction, type PortalSubscription } from './renewal-config.ts';
+import { demoRecoveryConfiguration, refusedCardAdvice, type RecoveryState } from './recovery-config.ts';
+import { careAvailability, declinedRenewalAdvice, newOrderAdvice, type CareAction, type PortalSubscription } from './renewal-config.ts';
 import { resolveRoute, routes } from './routes.ts';
 import { cartSessionEvent, act, actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction } from './transport.ts';
 
@@ -201,7 +201,8 @@ export async function submitCareCommand(sub: Pick<PortalSubscription, 'action'>,
 }
 type RecoveryValue = OperationValue<'payment.recover'>;
 type RecoveryRenewal = NonNullable<RecoveryValue['renewal']>;
-export type RecoveryView = { state: RecoveryState; renewal?: RecoveryRenewal };
+/** `replaced`: a newer link for the same payment exists. A second final decline makes one without a new message. */
+export type RecoveryView = { state: RecoveryState; renewal?: RecoveryRenewal; replaced?: true };
 // A review phase may have no authorized retry behind it. Send the buyer to support.
 const recoveryStateFor = (value: RecoveryValue): RecoveryState => value.renewal?.phase === 'review_required' ? 'support' : value.state;
 export async function recoverSubscriptionPayment(action: 'read' | 'authorize', locale: Locale, config: StoreConfig,
@@ -223,6 +224,7 @@ export async function readRecoveryView(action: 'read' | 'authorize', locale: Loc
   if (action === 'authorize' && uncertainAction(result)) {
     result = await actWithNewKey('payment.recover', { ...input, action: 'read' });
   }
+  if (!result.ok && result.code === 'starter_recovery_link_replaced') return { state: 'unavailable', replaced: true };
   if (!result.ok) return { state: result.code === 'customer_session_required' ? 'login_required' : 'unavailable' };
   const value = result.value as RecoveryValue;
   if (!value?.renewal || (reviewedOrder && value.renewal.orderRef !== reviewedOrder)) return { state: 'unavailable' };
@@ -230,6 +232,8 @@ export async function readRecoveryView(action: 'read' | 'authorize', locale: Loc
 }
 export function recoveryDetail(view: RecoveryView, locale: Locale): string {
   const r = view.renewal;
+  if (view.replaced) return pick(['There is a newer link for this payment. Open the latest message, or ask support for a new link.',
+    'Do tej płatności jest nowszy link. Otwórz najnowszą wiadomość albo poproś obsługę o nowy link.'], locale);
   if (!r) return view.state === 'unavailable' ? pick(['Ask support for a fresh link for this renewal.', 'Poproś obsługę o nowy link do tego odnowienia.'], locale) : '';
   const phase = {
     scheduled: ['Retry scheduled.', 'Zaplanowano ponowienie.'],
@@ -249,7 +253,8 @@ export function recoveryDetail(view: RecoveryView, locale: Locale): string {
     view.state === 'awaiting_confirmation' || view.state === 'exhausted' ? pick([
       'Confirming requests one retry now. It can happen before the scheduled date.',
       'Po potwierdzeniu zlecisz jedną próbę teraz. Może nastąpić przed planowanym terminem.',
-    ], locale) : ''].filter(Boolean).join(' ');
+    ], locale) : '',
+    view.state === 'method_unavailable' ? refusedCardAdvice(locale) : ''].filter(Boolean).join(' ');
 }
 const errorPairs: Record<string, readonly [string, string]> = {
   starter_subscription_stale: ['This subscription or address changed. Refresh and review it again.', 'Subskrypcja lub adres uległy zmianie. Odśwież dane i sprawdź je ponownie.'],
@@ -380,7 +385,7 @@ export function orderFacts(order: OperationValue<'account.orderDetail'>['order']
   return rows;
 }
 
-function renewalGuidance(review: NonNullable<PortalSubscription['review']>, locale: Locale) {
+function renewalGuidance(review: NonNullable<PortalSubscription['review']>, locale: Locale, sameCard: boolean) {
   const t = (en: string, pl: string) => pick([en, pl], locale);
   const issue = review.nextRetryAt && ['confirmation', 'method', 'final'].includes(review.issue)
     ? t('Payment update recorded.', 'Zapisano zmianę płatności.')
@@ -397,13 +402,16 @@ function renewalGuidance(review: NonNullable<PortalSubscription['review']>, loca
   }[review.issue];
   const next = review.issue === 'unresolved'
     ? t('Check the original payment with the store.', 'Sprawdź w sklepie pierwotną płatność.')
+    : review.netFixed && ['confirmation', 'method', 'final', 'transient'].includes(review.issue)
+      ? declinedRenewalAdvice(locale, sameCard && review.issue === 'transient').join(' ')
     : review.netFixed ? t('Contact the store for manual review. No automatic retry.', 'Skontaktuj się ze sklepem. Płatność nie zostanie ponowiona automatycznie.')
     : review.nextRetryAt ? t('Next eligible attempt', 'Najbliższa możliwa próba') + ' ' + localTime(review.nextRetryAt, locale)
+    : review.issue === 'final' ? newOrderAdvice(locale)
     : t('Contact the store with this reference.', 'Podaj sklepowi ten numer sprawy.');
   return [issue, next, t('Renewal reference', 'Numer odnowienia') + ' ' + review.operationId];
 }
 
-export function renewalFacts(sub: Pick<PortalSubscription, 'status' | 'editCutoffAt' | 'nextCharge' | 'review'>, locale: Locale) {
+export function renewalFacts(sub: Pick<PortalSubscription, 'status' | 'editCutoffAt' | 'nextCharge' | 'review'> & Partial<Pick<PortalSubscription, 'payment'>>, locale: Locale, pausable = false) {
   const t = (en: string, pl: string) => pick([en, pl], locale);
   const charge = sub.nextCharge;
   const frozen = frozenRenewal(charge);
@@ -431,7 +439,7 @@ export function renewalFacts(sub: Pick<PortalSubscription, 'status' | 'editCutof
       : t('Regular estimate before additional tax', 'Szacunkowa regularna kwota przed dodatkowym podatkiem'),
     price({ currency: charge.currency, amountMinor: charge.regularAmountMinor }, locale),
   ].join(' — '));
-  if (sub.review) return [...rows, ...renewalGuidance(sub.review, locale)];
+  if (sub.review) return [...rows, ...renewalGuidance(sub.review, locale, pausable && sub.payment?.healthState === 'healthy')];
   if (!frozen && sub.editCutoffAt) rows.push(t('Edit deadline', 'Termin zmian') + ' ' + localTime(sub.editCutoffAt, locale));
   if (claimed) return rows;
   rows.push(frozen ? t('Check payment status before changing delivery.', 'Sprawdź płatność przed zmianą dostawy.')
@@ -499,8 +507,8 @@ export function cardReplacement(sub: CardSubscription, locale: Locale,
     if (status !== 'cancelled') reload(status === 'replaced');
   };
   return {
-    hint: label + t('Only future renewals of this subscription will change. No purchase now. Your default and other agreements stay unchanged. Replacement does not revoke the old card.',
-      'Zmiana obejmuje tylko przyszłe odnowienia tej subskrypcji. Teraz nic nie kupujesz. Domyślna metoda i pozostałe umowy nie zmienią się. Wymiana nie unieważnia starej karty.'),
+    hint: label + t('Only this subscription will change. No purchase now. If a renewal is unpaid, its next payment uses the new card and can come before the planned date. Your default and other agreements stay unchanged. Replacement does not revoke the old card.',
+      'Zmiana obejmuje tylko tę subskrypcję. Teraz nic nie kupujesz. Jeśli odnowienie nie jest opłacone, następna płatność obciąży nową kartę i może nastąpić przed planowanym terminem. Domyślna metoda i pozostałe umowy nie zmienią się. Wymiana nie unieważnia starej karty.'),
     message: state?.message, busy: state?.busy, run,
     label: url ? t('Confirm replacement', 'Potwierdź wymianę') : t('Replace card', 'Wymień kartę'),
     link: !state?.uncertain && url && { url, text: t('Set up the card in a new tab, then return here', 'Zapisz kartę w nowej karcie przeglądarki i wróć tutaj') },

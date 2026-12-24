@@ -1,7 +1,7 @@
 import type { DateSuggestion } from '../../shared/support.ts';
 import { shipmentRequestPanel } from './support.ts';
 import { act, actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction } from '../api.ts';
-import { careAvailability, type CareAction, type PortalSubscription } from '../../shared/renewal-config.ts';
+import { careAvailability, pauseOffered, type CareAction, type PortalSubscription } from '../../shared/renewal-config.ts';
 import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
 import { isRecord } from '../../shared/offer.ts';
@@ -195,7 +195,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
     // The charge has its own date. A pending payment keeps it, a claim has no payment yet, and other terms need a scheduled cycle.
     if (row.nextCharge?.chargeAt && (row.nextCharge.source === 'frozen_obligation' || cycle && row.nextCharge.source !== 'frozen_claim')) append(evidence, el('p', { 'data-next-charge': row.nextCharge.chargeAt },
       `${buyerCopy.nextCharge[context.locale]}: ${dateText(context, row.nextCharge.chargeAt)}`));
-    for (const text of renewalFacts(row, context.locale)) append(evidence, el('p', {}, text));
+    for (const text of renewalFacts(row, context.locale, pauseOffered(care))) append(evidence, el('p', {}, text));
     const change = cardReplacement(row, context.locale, card.change, next => {
       card.change = next;
       // The answer stays when the subscription leaves the account or no longer offers the replacement.
@@ -399,7 +399,7 @@ export function subscriptionPortal(context: PageContext, initialAccount: ReturnT
         ? 'Przenieś najbliższe odnowienie. Dotychczasowe zamówienia i częstotliwość pozostają bez zmian.'
         : 'Move the next renewal. Existing orders and the renewal frequency stay the same.'),
         el('p', {}, entityId + ' · ' + requestId), el('p', {}, nextCycleAt + ' → ' + suggestedAt));
-      for (const fact of renewalFacts(row, context.locale)) append(dialog, el('p', {}, fact));
+      for (const fact of renewalFacts(row, context.locale, pauseOffered(care))) append(dialog, el('p', {}, fact));
     } else append(dialog, el('p', {}, careEffect(row, action, context.locale, now)));
     const close = () => { dialog.close(); dialog.remove(); if (document.activeElement === document.body) card.card.focus(); };
     const fields: FieldSpec[] = [];

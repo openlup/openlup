@@ -1,6 +1,6 @@
 # Start a store from a brief
 
-No 1.17 starter has this command. It needs a later minor version; check `.starter-origin.json`.
+This command needs a starter from 1.18.0 or later; check `.starter-origin.json`.
 
 One JSON file can describe a new store: its brand, products, prices, delivery
 intervals and mode. One command checks the file and starts the store on its own
@@ -67,9 +67,9 @@ days, so every two weeks is 14.
 `create` gave the store its own Docker Compose project name in `.env`, so several
 stores on one computer keep separate containers and data. Keep that file. If the
 shell exports `COMPOSE_PROJECT_NAME`, unset it first: that name wins over the file,
-and the command would work on the containers and data of the other project. Stores
-that run at the same time also need different ports. Set the port for each start,
-for example `OPENLUP_STARTER_PORT=4320 ./lifecycle up --brief brief.json`.
+and the first start would use that project or be refused. Stores that run at the
+same time also need different ports. Set the port for each start, for example
+`OPENLUP_STARTER_PORT=4320 ./lifecycle up --brief brief.json`.
 
 The `ready:` line gives the address of the store. The next line names the command
 for the operator panel. Add `--json` for a report on stdout.

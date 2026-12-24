@@ -2414,8 +2414,13 @@ uses that exemption. The managed contract retains its fixed 14-day horizon.
 Native safety and channel exposure are zero in this seam. This is no advance
 future-cycle hold or
 one-time checkout mutation contract. Existing own commitments can remain admitted
-when observed stock drops below them, matching the donor limit. No physical
-coverage guarantee follows. The managed SQL surface has its own proof below.
+when observed stock drops below them. Native sales also respect the per-source,
+per-SKU limit after consumption. Only a trusted owner can
+[confirm a count covering consumed units](../../packages/core/docs/guide/concepts/checkout.md#confirm-a-warehouse-count).
+The provider count, live holds and soft demand retain their original meanings.
+Sync diagnostics compare observations and local holds. Use the installed ATP
+read for admission. Physical coverage still depends on truthful warehouse
+evidence. The managed SQL surface has its own proof below.
 
 [Native witnesses](../../tests/postgres/subscriptionStockWaitCases.ts) and
 [stock-accounting witnesses](../../tests/postgres/subscriptionStockAccountingCases.ts)

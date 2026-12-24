@@ -106,18 +106,22 @@ export async function runWorker(input: {
   }
 }
 
-/** The same jobs as the `renewal`, `care` and `checkout-recovery` commands. */
+/** The same jobs as the `renewal`, `care` and `checkout-recovery` commands. The worker posts pending tax in a job of its own. */
 export function storeWorkerJobs(connectionString: string, config: StoreConfig, publicOrigin: string): WorkerJob[] {
   const jobs: Omit<WorkerJob, 'stuckAfterSeconds'>[] = [
     { name: 'renewal', everySeconds: config.renewal.cadenceSeconds, async run() {
       const { runScheduledRenewal } = await import('./scheduled-renewal.ts');
-      return runScheduledRenewal(connectionString, config, { publicOrigin, email: { env } });
+      return runScheduledRenewal(connectionString, config, { publicOrigin, email: { env }, taxPosting: false });
     }, async unconfirmed() {
       const { countUnconfirmedRenewals } = await import('./support-exceptions.ts');
       const db = new pg.Client({ connectionString, connectionTimeoutMillis: 10_000, query_timeout: 10_000 });
       db.on('error', () => {}); // The query reports a lost connection itself.
       try { await db.connect(); return await countUnconfirmedRenewals(db); } finally { await db.end(); }
     } },
+    ...(config.purchase.taxBasis === 'tax_exclusive' ? [{ name: 'tax', everySeconds: config.renewal.cadenceSeconds, async run() {
+      const { runScheduledTaxPosting } = await import('./scheduled-renewal.ts');
+      return runScheduledTaxPosting(connectionString, config);
+    } }] : []),
     { name: 'care', everySeconds: 300, async run() {
       const { runScheduledCare } = await import('./scheduled-renewal.ts');
       return runScheduledCare(connectionString, config, { publicOrigin, email: { env }, summary: false });
@@ -132,7 +136,7 @@ export function storeWorkerJobs(connectionString: string, config: StoreConfig, p
         const delivery = await composeStoreEmail(connectionString, pool, config, { env });
         const result = await runCheckoutRecovery({ executor: pool, config, publicOrigin, delivery });
         // The command reports this failure in its result.
-        if (!result.enqueued.ok) throw new Error('checkout_recovery_enqueue_failed');
+        if (!('kind' in result) && !result.enqueued.ok) throw new Error('checkout_recovery_enqueue_failed');
         return result;
       } finally { await pool.end(); }
     } },

@@ -24,7 +24,7 @@ import {
   createPostgresCommerceOmsPort,
 } from '@openlup/platform/commerce/server/postgres';
 import type { OperationValue } from '../shared/api.ts';
-import { admitCareCommand } from '../shared/renewal-config.ts';
+import { admitCareCommand, retryMaxAgeHours } from '../shared/renewal-config.ts';
 import { careTransaction } from './account-renewal.ts';
 import * as operatorSchemas from '../shared/operator-operation-schemas.ts';
 import type { ActionBinding, ActionContext, ApplicationBindings } from './bindings.ts';
@@ -504,10 +504,10 @@ export function composeAdminPortalActions(input: {
         ? await readRecoveryPage(input.recoveryReporting, page, pageSize).catch(() => null) : undefined;
       if (recovery === null) return refused('starter_recovery_report_unavailable');
       const result = supportFor
-        ? await readRecoveryCase(pool, actor, supportFor, input.sandboxRetriesOnly)
+        ? await readRecoveryCase(pool, actor, supportFor, input.sandboxRetriesOnly, retryMaxAgeHours(context.config.renewal))
           .then(row => ({ rows: row ? [row] : [] })).catch(() => null)
         : await pool.query(
-        `${renewalReview(input.sandboxRetriesOnly)}
+        `${renewalReview(input.sandboxRetriesOnly, retryMaxAgeHours(context.config.renewal))}
          SELECT page.*, page.state = 'retry_scheduled' AND page.eligible_at <= now() AS retry_eligible, totals.total_count FROM (SELECT count(*)::int AS total_count FROM cases) totals
          LEFT JOIN (SELECT * FROM cases ORDER BY updated_at DESC, id LIMIT $1 OFFSET $2) page ON true
          ORDER BY page.updated_at DESC, page.id`,
@@ -540,7 +540,7 @@ export function composeAdminPortalActions(input: {
       if (!parsed.success) return refused('starter_input_invalid');
       if (!input.retryDunning) return refused('dunning_retry_rail_required');
       const row = (await pool.query(
-        `${renewalReview(input.sandboxRetriesOnly)} SELECT id, obligation_id, retry_attempt, attempt_sequence + 1 AS next_sequence
+        `${renewalReview(input.sandboxRetriesOnly, retryMaxAgeHours(context.config.renewal))} SELECT id, obligation_id, retry_attempt, attempt_sequence + 1 AS next_sequence
            FROM cases WHERE id = $1::uuid AND state = 'retry_scheduled' AND eligible_at <= now()`,
         [parsed.data.operationId],
       )).rows[0];
@@ -791,6 +791,24 @@ export function composeAdminPortalActions(input: {
       return input.orderRefunds.check(parsed.data.orderRef.toLowerCase());
     },
 
+    'operator.returnLinkRefund': async (payload, context) => {
+      const actor = await resolveActor(context);
+      if (!actor?.commerceOperatorId) return refused('operator_required');
+      const parsed = operatorSchemas.returnLinkRefundInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      if (!input.orderRefunds) return refused('return_refund_settlement_rail_required');
+      const [returnRef, refundRef] = [parsed.data.returnRef.toLowerCase(), parsed.data.refundRef.toLowerCase()];
+      const result = await input.orderRefunds.linkReturn({ returnRef, refundRef });
+      if (!result.ok) return refused(result.code);
+      const { value: { amountMinor, approvedMinor }, orderId } = result;
+      const differs = approvedMinor !== null && approvedMinor !== amountMinor;
+      await oms.addNote({ orderId, actorUserId: actor.commerceOperatorId, idempotencyKey: `return-refund-note:${returnRef}:${refundRef}`,
+        note: `Refund ${refundRef} of ${amountMinor} minor units confirmed as the payment for return ${returnRef}`
+          + (differs ? ` · approved ${approvedMinor} minor units` : ''),
+        metadata: { visibility: 'internal', source: 'return_refund_link' } }).catch(() => undefined);
+      return success(result.value, result.replayed);
+    },
+
     'operator.returnIssueRefund': async (payload, context) => {
       if (!(await requireOp(context))) return refused('operator_required');
       const parsed = operatorSchemas.returnIssueRefundInput.safeParse(payload);
@@ -1013,7 +1031,7 @@ export function composeAdminPortalActions(input: {
       if (!actorId) return refused('operator_required');
       if (!operatorSchemas.systemDiagnosticsInput.safeParse(payload).success) return refused('starter_input_invalid');
       const result = await pool.query(
-        `${renewalReview(input.sandboxRetriesOnly)}
+        `${renewalReview(input.sandboxRetriesOnly, retryMaxAgeHours(context.config.renewal))}
          SELECT (SELECT count(*)::int FROM public.outbox_events WHERE status = 'pending') AS "pendingOutboxCount",
                 (SELECT count(*)::int FROM cases) AS "failedRenewalCount",
                 (SELECT count(*)::int FROM public.commerce_order_holds WHERE status = 'active') AS "activeHoldsCount",

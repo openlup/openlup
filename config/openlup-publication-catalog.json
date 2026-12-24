@@ -1622,6 +1622,10 @@
       "class": "public-output"
     },
     {
+      "path": "docs/platform/plans/squash-merge-transition.md",
+      "class": "public-output"
+    },
+    {
       "path": "docs/platform/plans/subscription-reference-w1.md",
       "class": "platform-documentation"
     },
@@ -2290,6 +2294,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/job-admission.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/lifecycle-notices.ts",
       "class": "public-output"
     },
@@ -2366,6 +2374,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/provider-retry.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/provider-transport.ts",
       "class": "public-output"
     },
@@ -2399,6 +2411,10 @@
     },
     {
       "path": "examples/neutral-store/host/renewal-sandbox.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/requester.ts",
       "class": "public-output"
     },
     {
@@ -2486,6 +2502,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/installation/held-jobs.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/installation/install.ts",
       "class": "public-output"
     },
@@ -2503,6 +2523,10 @@
     },
     {
       "path": "examples/neutral-store/lifecycle",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/lifecycle-backup.mjs",
       "class": "public-output"
     },
     {
@@ -3519,6 +3543,10 @@
     },
     {
       "path": "examples/neutral-store/test/renewal.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/requester.test.ts",
       "class": "public-output"
     },
     {
@@ -10998,6 +11026,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/subscriptions/postgresProviderRenewalPayment.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/subscriptions/postgresRenewalSettlement.ts",
       "class": "public-output"
     },
@@ -11103,6 +11135,10 @@
     },
     {
       "path": "packages/platform/src/subscriptions/sizedParcelProjection.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/subscriptions/skippedSubscriptions.ts",
       "class": "public-output"
     },
     {
@@ -12259,6 +12295,10 @@
     },
     {
       "path": "packages/platform/test/communications/resend/protocol.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/communications/resend/readKey.test.ts",
       "class": "public-output"
     },
     {
@@ -14246,6 +14286,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/subscriptions/skippedSubscriptions.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/subscriptions/subscriptionSizing.test.ts",
       "class": "public-output"
     },
@@ -14551,6 +14595,10 @@
     },
     {
       "path": "scripts/agent-review-registry.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-review-replay-stack.mjs",
       "class": "public-output"
     },
     {
@@ -31310,7 +31358,7 @@
       "class": "public-output"
     },
     {
-      "path": "supabase/migrations/20261219231829_managed_retry_authority.sql",
+      "path": "supabase/migrations/20261219231834_managed_retry_authority.sql",
       "class": "public-output"
     },
     {
@@ -32283,6 +32331,10 @@
     },
     {
       "path": "tests/helpers/channelPurchaseFixture.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/helpers/createdStarterStore.ts",
       "class": "public-output"
     },
     {
@@ -33670,6 +33722,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/neutralStoreBuyerEntry.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/neutralStoreCataloguePacks.test.ts",
       "class": "public-output"
     },
@@ -33678,7 +33734,19 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/neutralStoreJobsHold.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreLifecycleMail.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/neutralStoreOwnedAdapters.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreOwnership.test.ts",
       "class": "public-output"
     },
     {
@@ -33687,6 +33755,14 @@
     },
     {
       "path": "tests/postgres/neutralStorePaymentRecipes.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreProviderRetry.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStorePublishedOffers.test.ts",
       "class": "public-output"
     },
     {
@@ -34067,6 +34143,10 @@
     },
     {
       "path": "tests/postgres/shippingNative.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/starterBackup.test.ts",
       "class": "public-output"
     },
     {

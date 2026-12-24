@@ -3,7 +3,7 @@ import { mkdir, open, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { env as processEnvironment } from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { demand, receiptBody, receiptSummary, recordRegroup, recordReport, verdict } from './agent-review-decide.mjs';
+import { demand, explainSession, receiptBody, receiptSummary, recordRegroup, recordReport, verdict } from './agent-review-decide.mjs';
 import {
   assertMergePreflight,
   captureCoverageEdge,
@@ -58,7 +58,7 @@ const SESSION_HELP = `Usage:
   node scripts/agent-review-session.mjs status [--explain]
   node scripts/agent-review-session.mjs record <report.json>
   node scripts/agent-review-session.mjs defer <findingId> --to <target> --decision <ref> --reason <text>
-  node scripts/agent-review-session.mjs regroup --summary <note>
+  node scripts/agent-review-session.mjs regroup --summary <note> [--decision <ref>]
   node scripts/agent-review-session.mjs verify
   node scripts/agent-review-session.mjs receipt <PR>
   node scripts/agent-review-session.mjs verify-command [--resource PROFILE] -- <command> [args...]
@@ -72,7 +72,7 @@ export async function sessionMain(argv = process.argv.slice(2), { cwd = process.
     demand(args.length === 0, 'use --help without extra arguments');
     console.log(SESSION_HELP); return 0;
   }
-  demand(['prepare', 'record', 'defer', 'regroup', 'verify', 'status', 'receipt', 'verify-command'].includes(verb), 'use prepare [--new] [--criteria-from <public-task.md>] [--loc-override <reason>] <intent.json>, record <report.json>, defer <findingId> --to <target> --decision <ref> --reason <text>, regroup --summary <note>, verify, status [--explain], receipt <PR>, verify-command or --help');
+  demand(['prepare', 'record', 'defer', 'regroup', 'verify', 'status', 'receipt', 'verify-command'].includes(verb), 'use prepare [--new] [--criteria-from <public-task.md>] [--loc-override <reason>] <intent.json>, record <report.json>, defer <findingId> --to <target> --decision <ref> --reason <text>, regroup --summary <note> [--decision <ref>], verify, status [--explain], receipt <PR>, verify-command or --help');
   const directory = join(cwd, '.context', 'scratch', 'agent-review'); const path = join(directory, 'session.json');
   let lock;
   if (['prepare', 'record', 'defer', 'regroup'].includes(verb)) {
@@ -85,8 +85,14 @@ export async function sessionMain(argv = process.argv.slice(2), { cwd = process.
     if (verb === 'prepare') return await handlePrepare({ cwd, env, directory, path, session, args });
     demand([2, 3].includes(session?.version), 'prepare a version-2 session before review');
     if (verb === 'regroup') {
-      demand(args.length === 2 && args[0] === '--summary' && Boolean(args[1]?.trim()), 'use regroup --summary <note>');
-      session = recordRegroup(session, args[1], Date.now());
+      demand((args.length === 2 || (args.length === 4 && args[2] === '--decision' && args[3]?.trim())) &&
+        args[0] === '--summary' && args[1]?.trim(), 'use regroup --summary <note> [--decision <ref>]');
+      const options = await sessionLegacyDeferOptions(cwd, session);
+      const { campaignAdvisory: campaign, nextAction } = explainSession(session, session.candidate, Date.now(), options);
+      demand(!campaign?.awaitingReview, nextAction);
+      demand(!campaign?.regroupReady, 'regroup already recorded; prepare the new candidate');
+      demand(!campaign?.materialAfterRegroup || !campaign.stopRepairs || args[3], nextAction);
+      session = recordRegroup(session, args[1], Date.now(), args[3]);
       await saveState(path, session);
       return 0;
     }
@@ -100,11 +106,17 @@ export async function sessionMain(argv = process.argv.slice(2), { cwd = process.
     demand(observed.clean, 'commit source changes before review', 'dirty');
     demand(['base', 'head', 'tree'].every(key => observed[key] === session.candidate[key]), 'candidate changed; prepare again', 'stale');
     const deferOptions = await sessionLegacyDeferOptions(cwd, session);
-    if (verb === 'record') { session = recordReport(session, await boundedJson(args[0]), Date.now(), deferOptions); await saveState(path, session); return 0; }
+    if (verb === 'record') {
+      session = recordReport(session, await boundedJson(args[0]), Date.now(), deferOptions);
+      await saveState(path, session);
+      const { campaignAdvisory, nextAction } = explainSession(session, observed, Date.now(), deferOptions);
+      if (campaignAdvisory?.stopRepairs) console.error(nextAction);
+      return 0;
+    }
     if (verb === 'defer') return await handleDefer({ path, session, args });
     await validateEconomySession(cwd, session);
     const decision = verdict(session, observed, Date.now(), deferOptions); demand(decision.ok, decision.reason, decision.code);
-    if (verb === 'receipt') await assertMergePreflight(cwd, observed, { env });
+    if (verb === 'receipt') await assertMergePreflight(cwd, observed, { env, forReceipt: true });
     if (verb === 'receipt') console.log(receiptBody(receiptSummary(session, Number(args[0]), Date.now(), deferOptions), deferOptions));
     else console.log('reviewed');
     return 0;

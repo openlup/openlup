@@ -467,6 +467,8 @@ describe('conservative tooling scope', () => {
       'tests/postgres/customerSavedAddresses.test.ts',
       ...renewalPgSuites,
     ];
+    expect(excludedToolingTests(['tests/postgres/postgresLockWitness.ts']))
+      .not.toContain('tests/postgres/fulfillmentShipmentCommands.test.ts');
     const renewalCasesExcluded = excludedToolingTests(['tests/postgres/subscriptionPublicRenewalCases.ts']);
     for (const suite of renewalPgSuites) expect(renewalCasesExcluded).not.toContain(suite);
     const scopedPgSuites = all.filter(test => test.startsWith('tests/postgres/'));

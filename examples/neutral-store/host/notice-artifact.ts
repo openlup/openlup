@@ -10,7 +10,7 @@ export const noticeKinds = [
   'subscription.cancelled', 'subscription.paused', 'subscription.resumed',
   'subscription.pause_reminder_due', 'subscription.delivery_rescheduled',
   'subscription.cycle_skipped', 'subscription.address_changed',
-  'subscription.package_changed', 'subscription.renewal_upcoming', 'subscription.renewal_at_risk',
+  'subscription.package_changed', 'subscription.renewal_upcoming', 'subscription.renewal_at_risk', 'subscription.renewal_declined',
   'subscription_stock_wait.started', 'subscription_stock_wait.resumed',
 ] as const;
 
@@ -78,6 +78,11 @@ export function createNoticeArtifacts(capture: PrivateCapture) {
     },
     async writeOnce(key: string, record: NoticeArtifactV1): Promise<void> {
       await capture.writeOnce(key, { ...validate(record, key) });
+    },
+    /** Correct a text that never left the store. Refuses when the stored one is not `previous`. */
+    async replace(key: string, previous: NoticeArtifactV1, record: NoticeArtifactV1): Promise<void> {
+      if (!capture.replace) return fail();
+      await capture.replace(key, { ...validate(previous, key) }, { ...validate(record, key) });
     },
   };
 }

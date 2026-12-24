@@ -1,3 +1,4 @@
+import { smallestCart } from '../shared/offer.ts';
 import { operations } from '../shared/api.ts';
 import { routes } from '../shared/routes.ts';
 import { expect, test, type Browser, type Page, type Request, type Route } from '@playwright/test';
@@ -13,7 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'vite';
 import type { StorefrontProofFile } from '@openlup/platform/lifecycle';
 import { ACQUISITION_TERMS_CAPABILITY, commerceQuoteV2Schema } from '@openlup/platform/pricing';
-import { storefrontAnchor } from '@openlup/platform/storefront';
+import { formatAmount, storefrontAnchor, toDisplayAmount } from '@openlup/platform/storefront';
 import { createPageHandle, runStorefrontScenario, storefrontFixtureStates, storefrontScenarios } from '@openlup/platform/storefront/testing';
 import { purchaseRecordKey } from '../client/purchase.ts';
 import { starterStorefrontCommands, starterStorefrontKeyHeader, storefrontBuildIdentity, storefrontTestTimeoutMs, unsoldModeCart, type StorefrontProof } from './storefront-proof-kit.ts';
@@ -201,7 +202,9 @@ for (const mode of ['one_time', 'subscription'] as const) {
       data: { cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY },
     });
     if (!sells(mode)) {
-      expect(await (await validate(unsoldModeCart(store, mode))).json()).toEqual({ ok: false, code: 'purchase_mode_unavailable' });
+      const cart = unsoldModeCart(store, mode);
+      expect(await (await validate(cart)).json()).toMatchObject({ ok: false, code: 'purchase_mode_unavailable',
+        issues: [{ code: 'product_not_sold', subject: cart.lines[0]!.sku }] });
       return;
     }
     const entry = storeProof.routes?.selectionEntry?.[mode];
@@ -424,11 +427,13 @@ for (const version of [1, 2] as const) test(`an edited version ${version} cart w
     // The answer for four units arrives only after the buyer has asked for five.
     let release = () => {};
     const five = new Promise<void>(resolve => { release = resolve; });
+    let held: Promise<void> | undefined;
     await page.route('**/api/actions/offer.validate', async route => {
       const { cart } = route.request().postDataJSON();
       quoted.push(cart);
       const response = await route.fetch();
       if (cart.lines[0].quantity === 4) await five;
+      await held;
       await route.fulfill({ response }).catch(() => {});
       if (cart.lines[0].quantity === 5) release();
     });
@@ -465,14 +470,24 @@ for (const version of [1, 2] as const) test(`an edited version ${version} cart w
     await page.waitForTimeout(300);
     expect(await total.innerText()).toBe(second);
 
-    if (version === 1) for (const [name, value, expected] of [['mode', 'subscription', { mode: 'subscription' }],
-      ['cadenceDays', '56', { mode: 'subscription', cadenceDays: 56 }]] as const) {
+    // A version 2 cart keeps the mode in its line and the interval in its plan.
+    for (const [field, value, expected] of [
+      version === 1 ? ['select[name="mode"]', 'subscription', { mode: 'subscription' }] as const
+        : ['select[data-line-mode]', 'subscription', { lines: [{ mode: 'subscription' }] }] as const,
+      ['select[name="cadenceDays"]', '56', version === 1 ? { mode: 'subscription', cadenceDays: 56 }
+        : { lines: [{ mode: 'subscription' }], subscription: { cadenceDays: 56 } }] as const,
+    ]) {
       const before = quoted.length;
-      const answered = page.waitForResponse(response => response.url().endsWith('/api/actions/offer.validate'));
-      await page.locator(`select[name="${name}"]`).selectOption(value);
-      await answered;
-      expect(quoted.slice(before)).toMatchObject([expected]);
+      let answer = () => {};
+      held = new Promise<void>(resolve => { answer = resolve; });
+      await page.locator(field).selectOption(value);
+      // The old price and the way to checkout are gone while the new selection has no answer.
+      await expect(proceed, `${field} withdraws the offer`).toHaveCount(0);
+      await expect(total).toHaveCount(0);
+      await expect.poll(() => quoted.slice(before)).toMatchObject([expected]);
+      answer();
       await expect(proceed).toBeVisible();
+      await expect(total).toBeVisible();
     }
     // Checkout by keyboard takes the selection that the page quoted, and back shows it again.
     await proceed.focus();
@@ -1370,6 +1385,146 @@ test.describe(() => {
     });
   });
 
+  test('a product link shows the stock at the click, not when the list was opened', async ({ page }) => {
+    await withOwnedPreview(async base => {
+      const store = structuredClone(config), product = store.offer.products[0]!;
+      delete store.purchase.deliveryAlignment;
+      product.permittedPurchaseModes = ['one_time']; // The offer below is a one-time offer, also in a store that sells only subscriptions.
+      // One order minimum does not reach the store's minimum product amount.
+      store.offer.maxUnits = Math.max(store.offer.maxUnits, store.offer.minUnits * 2);
+      store.quote.acquisition.minimumProductPayableMinor = product.unitPrice.amountMinor * store.offer.minUnits + 1;
+      const smallest = smallestCart(store, product, 'one_time');
+      if (!smallest.ok) throw new Error(smallest.issues[0]!.code);
+      const { cart } = smallest, { quantity } = cart.lines[0]!;
+      let inStock = true;
+      await page.route('**/api/config', route => route.fulfill({ json: { config: store } }));
+      await page.route('**/api/actions/storefront.catalogue', route => route.fulfill({ json: { ok: true, value: { products: [product] } } }));
+      // Supply the same per-document state as the owned SSR host on this static preview.
+      await page.route('**/products**', async route => {
+        const response = await route.fetch();
+        const state = JSON.stringify({ catalogueProducts: [product], catalogueError: null, offersBySku: buildSsrOffersBySku(store, base,
+          new URL(route.request().url()).pathname, [product], new Map([[product.sku, { published: { one_time: { cart, unitMinor: 3900, inStock } } }]])) }).replaceAll('<', '\\u003c');
+        await route.fulfill({ response, body: (await response.text()).replace('</head>',
+          `<script type="application/json" data-openlup-ssr>${state}</script></head>`) });
+      });
+      const detail = page.locator('.product-detail'), soldOut = detail.getByRole('button', { name: 'Out of stock' });
+      await page.goto(base + routes.catalog.en);
+      await expect(page.locator('main .price')).toBeVisible();
+      await page.getByRole('link', { name: 'View product' }).click();
+      await expect(detail).toBeVisible();
+      await expect(detail).toContainText(`One-time purchase from ${quantity} units`);
+      await expect(detail.locator('.price')).toContainText('39.00');
+      await expect(soldOut).toHaveCount(0);
+      await detail.getByRole('link', { name: 'Catalog' }).click();
+      inStock = false;
+      await page.getByRole('link', { name: 'View product' }).click();
+      await expect(soldOut).toBeDisabled();
+    });
+  });
+
+  test('going back to a product page or a list shows the price of now, and a link inside the page keeps the page', async ({ page }) => {
+    await withOwnedPreview(async base => {
+      const store = structuredClone(config), product = store.offer.products[0]!, path = `${routes.catalog.en}/${product.slug}`;
+      delete store.purchase.deliveryAlignment;
+      product.permittedPurchaseModes = ['one_time'];
+      // A published product, whose price in a list comes with the catalogue.
+      let now = { unitMinor: 3900, inStock: true };
+      const current = () => ({ ...product, minQuantity: 1, unitPrice: { ...product.unitPrice, amountMinor: now.unitMinor } });
+      const cart = { schemaVersion: 1 as const, configuration: store.id, mode: 'one_time' as const, cadenceDays: null, lines: [{ sku: product.sku, quantity: 1 }] };
+      await page.route('**/api/config', route => route.fulfill({ json: { config: store } }));
+      await page.route('**/api/actions/storefront.catalogue', route => route.fulfill({ json: { ok: true, value: { products: [current()] } } }));
+      // Supply the same per-document state as the owned SSR host on this static preview.
+      await page.route('**/products**', async route => {
+        const response = await route.fetch();
+        const state = JSON.stringify({ catalogueProducts: [current()], catalogueError: null, offersBySku: buildSsrOffersBySku(store, base, path, [current()],
+          new Map([[product.sku, { published: { one_time: { cart, ...now } } }]])) }).replaceAll('<', '\\u003c');
+        await route.fulfill({ response, body: (await response.text()).replace('</head>', `<script type="application/json" data-openlup-ssr>${state}</script></head>`) });
+      });
+      const detail = page.locator('.product-detail'), price = page.locator('main .price'), quantity = detail.locator('#product-quantity');
+      await page.goto(base + path);
+      await expect(price).toContainText('39.00');
+      // A link to a place on the same page also makes a history entry. It must not lose what the buyer typed.
+      await quantity.fill('2');
+      for (const hash of ['#one', '#two']) await page.evaluate(to => { location.hash = to; }, hash);
+      await page.goBack();
+      await page.waitForLoadState('networkidle');
+      await expect(quantity).toHaveValue('2');
+      for (const [index, link] of ['Cart', 'Catalog'].entries()) {
+        await page.locator('header').getByRole('link', { name: link, exact: true }).click();
+        await expect(detail).toHaveCount(0);
+        now = { unitMinor: 4500 + index * 100, inStock: index === 0 };
+        await page.goBack();
+        await expect(detail).toBeVisible();
+        await expect(price).toContainText(index ? '46.00' : '45.00');
+        await expect(detail.getByRole('button', { name: 'Out of stock' })).toHaveCount(index);
+      }
+      await page.goto(base + routes.catalog.en);
+      await expect(price).toContainText('46.00');
+      await page.getByRole('link', { name: 'View product' }).click();
+      await expect(detail).toBeVisible();
+      now = { unitMinor: 4700, inStock: true };
+      await page.goBack();
+      await expect(detail).toHaveCount(0);
+      await expect(price).toContainText('47.00');
+    });
+  });
+
+  test('the large price is the price of the published offer, and without one the price of the smallest order', async ({ browser }) => {
+    const { currency } = config.market, plan = config.offer.defaultCadenceDays, other = config.offer.cadenceDays.find(days => days !== plan) ?? plan;
+    const text = (minor: number) => formatAmount(toDisplayAmount(minor, currency), { locale: 'en' });
+    await withOwnedPreview(async base => {
+      const show = async (mode: 'one_time' | 'subscription', path: (slug: string) => string, run: (page: Page, asked: Request[]) => Promise<void>,
+        published?: { days: number | null; units?: number }, file: { minimum?: number; discount?: number; most?: number } = {}) => {
+        const store = structuredClone(config), product = store.offer.products[0]!, page = await browser.newPage(), asked: Request[] = [];
+        product.permittedPurchaseModes = [mode];
+        if (published) product.unitPrice.amountMinor = 2900;
+        if (file.minimum) store.quote.acquisition.minimumProductPayableMinor = file.minimum;
+        if (file.discount) store.offer.subscriptionDiscountBps = file.discount;
+        if (file.most) store.offer.maxUnits = file.most;
+        try {
+          await page.route('**/api/config', route => route.fulfill({ json: { config: store } }));
+          await page.route('**/api/actions/storefront.catalogue', route => route.fulfill({ json: { ok: true, value: { products: [product] } } }));
+          // Supply the same per-document state as the owned SSR host on this static preview.
+          await page.route('**/products**', async route => {
+            const cart = published && { schemaVersion: 1 as const, configuration: store.id, mode, cadenceDays: published.days, lines: [{ sku: product.sku, quantity: published.units ?? 1 }] };
+            const response = await route.fetch(), offersBySku = buildSsrOffersBySku(store, base, new URL(route.request().url()).pathname, [product],
+              new Map([[product.sku, { published: cart ? { [mode]: { cart, unitMinor: 2750, inStock: true } } : {} }]]));
+            const state = JSON.stringify({ catalogueProducts: [product], catalogueError: null, offersBySku }).replaceAll('<', '\\u003c');
+            await route.fulfill({ response, body: (await response.text()).replace('</head>', `<script type="application/json" data-openlup-ssr>${state}</script></head>`) });
+          });
+          await page.route('**/api/actions/offer.validate', route => {
+            asked.push(route.request());
+            return published ? route.fulfill({ json: { ok: false, code: 'quantity_invalid' } }) : route.continue();
+          });
+          await page.goto(base + path(product.slug));
+          await run(page, asked);
+        } finally { await page.close(); }
+      };
+      const priced = async (page: Page, asked: Request[]) => {
+        await page.waitForLoadState('networkidle');
+        await expect(page.locator('.product-detail .price')).toHaveText(text(2750));
+        expect(asked).toEqual([]);
+      };
+      const detail = (slug: string) => `${routes.catalog.en}/${slug}`;
+      await show('one_time', detail, priced, { days: null });
+      await show('subscription', detail, priced, { days: plan });
+      // The introductory offer does not continue on this plan. After an operator ended that offer, buyers can take it.
+      await show('subscription', detail, priced, { days: other });
+      // One unit costs less than the minimum, but not by the smaller discount in the store's file.
+      await show('subscription', detail, priced, { days: plan, units: 2 }, { minimum: 2800, discount: 100 });
+      // One unit reaches the minimum, but not by the larger discount in the store's file, and a buyer can take only one.
+      await show('subscription', detail, priced, { days: plan }, { minimum: 2600, discount: 3000, most: 1 });
+      for (const mode of config.offer.products[0]!.permittedPurchaseModes) for (const path of [detail, () => routes.catalog.en]) {
+        await show(mode, path, async (page, asked) => {
+          await expect.poll(() => asked.length).toBe(1);
+          expect(asked[0]!.postDataJSON().cart).toMatchObject({ mode, cadenceDays: mode === 'subscription' ? plan : null, lines: [{ quantity: config.offer.minUnits }] });
+          const answer = await (await asked[0]!.response())!.json();
+          await expect(page.locator('main .price')).toHaveText(answer.ok ? text(answer.value.lines[0].unitMinor) : 'Price unavailable');
+        });
+      }
+    });
+  });
+
   test('a store that sells only subscriptions shows prices and fills the cart from a product page in both clients', async ({ browser }) => {
     const store = structuredClone(config);
     for (const product of store.offer.products) product.permittedPurchaseModes = ['subscription'];
@@ -1572,6 +1727,39 @@ test.describe(() => {
       }
       expect(actions).toContain('account.read');
       expect(actions.filter(action => !['account.read', 'account.orders', 'account.paymentMethods'].includes(action))).toEqual([]);
+    });
+  });
+
+  test('an owned cart says that tax comes later also while its price changed, and one refresh opens the checkout again', async ({ page }) => {
+    await withOwnedPreview(async base => {
+      let extraMinor = 0;
+      await page.route('**/api/actions/offer.validate', async route => {
+        const response = await route.fetch();
+        const { value } = await response.json();
+        for (const name of ['taxMinor', 'expectedTotal', 'quoteAcceptance', 'renewalNotice']) delete value[name];
+        Object.assign(value, { taxIncluded: false, shippingMinor: value.shippingMinor + extraMinor, totalMinor: value.totalMinor + extraMinor });
+        value.quoteView = projectStarterQuoteView({ ...value, notAcceptableReason: 'tax_calculated_at_address' });
+        await route.fulfill({ response, json: { ok: true, value } });
+      });
+      const state = (name: string) => page.locator(`[data-openlup-state="${name}"]`);
+      const action = (name: string) => page.locator(`[data-openlup-action="${name}"]`);
+      const total = page.locator('.payable-total');
+      await page.goto(`${base}/cart?mode=subscription&line=${config.offer.products[0]!.sku}%3A1`);
+      await expect(state('consent_required')).toBeVisible();
+      await expect(total).toContainText('excl. tax');
+      const before = await total.innerText();
+      extraMinor = 137;
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('openlup:quote-sync')));
+      await expect(state('quote_price_changed')).toBeVisible();
+      expect(await total.innerText()).not.toBe(before);
+      await expect(total).toContainText('excl. tax');
+      await expect(page.locator('[data-tax-pending-address]')).toBeVisible();
+      await expect(action('proceed_to_checkout')).toHaveCount(0);
+      await action('refresh_quote').click();
+      await expect(state('consent_required')).toBeVisible();
+      await page.locator('[data-openlup-field="terms_accepted"]').check();
+      await action('proceed_to_checkout').click();
+      await expect(page).toHaveURL(`${base}/checkout`);
     });
   });
 
@@ -2698,6 +2886,23 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   const refundAmount = (await refundForm.getByTestId('refund-amount').locator('strong').innerText()).trim();
   const sendRefund = refundForm.getByRole('button', { name: 'Refund', exact: true });
   await expect(sendRefund).toBeDisabled();
+  // An ordinary order with sales tax is refunded only as a whole. A part names the reviewed procedure before any confirmation.
+  await stubFirst(page, '**/api/actions/operator.refundPreview', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.value.wholeOnly = true;
+    await route.fulfill({ response, json });
+  });
+  const scope = (name: string) => refundForm.getByRole('radio', { name });
+  await scope('Selected items').check();
+  await scope('Everything that is left').check();
+  await expect(refundForm.getByTestId('refund-amount')).toBeVisible();
+  await scope('Selected items').check();
+  await expect(refundForm).toContainText('A part needs the reviewed procedure');
+  await expect(refundForm.getByRole('combobox')).toHaveCount(0);
+  await expect(sendRefund).toBeDisabled();
+  await scope('Everything that is left').check();
+  await expect(refundForm.getByTestId('refund-amount')).toBeVisible();
   await refundForm.getByRole('textbox', { name: 'Reason' }).fill('Damaged in transit');
   await refundForm.getByRole('checkbox', { name: 'I confirm the refund of ' + refundAmount }).check();
   const refundKeys: (string | undefined)[] = [];
@@ -2707,18 +2912,30 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
     const { orderRef, amountMinor } = route.request().postDataJSON() as { orderRef: string; amountMinor: number };
     await route.fulfill({ json: { ok: true, value: { orderId: orderRef, status: 'settled', amountMinor, currency: 'EUR' } } });
   });
-  // After the refund the store reports an order whose tax needs the reviewed procedure.
+  // After the refund the store first reports a waiting tax correction, then an order that needs the reviewed procedure.
   await sendRefund.click();
   await expect(refundForm.getByTestId('refund-status')).toContainText('will not be sent twice');
+  await stubFirst(page, '**/api/actions/operator.refundPreview', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    Object.assign(json.value, { blocked: 'tax_correction', offer: null });
+    await route.fulfill({ response, json });
+  });
+  await refundForm.getByRole('button', { name: 'Repeat the same request' }).click();
+  await expect(refundForm).toHaveAttribute('data-refund-blocked', 'tax_correction');
+  await expect(refundForm.getByTestId('refund-status')).toContainText('Refund completed');
+  await expect(refundForm).toContainText('Do not refund the amount again');
   await stubFirst(page, '**/api/actions/operator.refundPreview', async route => {
     const response = await route.fetch();
     const json = await response.json();
     Object.assign(json.value, { blocked: 'tax_items', offer: null });
     await route.fulfill({ response, json });
   });
-  await refundForm.getByRole('button', { name: 'Repeat the same request' }).click();
+  await stubFirst(page, '**/api/actions/operator.refundCheck', route => route.fulfill({ json: { ok: true,
+    value: { orderId: route.request().postDataJSON().orderRef, status: 'settled', tax: 'pending' } } }));
+  await refundForm.getByRole('button', { name: 'Check the outcome' }).click();
   await expect(refundForm).toHaveAttribute('data-refund-blocked', 'tax_items');
-  await expect(refundForm.getByTestId('refund-status')).toContainText('Refund completed');
+  await expect(refundForm.getByTestId('refund-status')).toContainText('Refund completed. The tax is still waiting. This check sent no money');
   await expect(refundForm).toContainText('reconcileStripeOrderRefund');
   await expect(refundForm.getByRole('button')).toHaveCount(0);
   expect(refundKeys).toHaveLength(2);
@@ -3067,6 +3284,76 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   await row.getByRole('link', { name: returnId }).click();
   await expect(page).toHaveURL(origin + '/admin?return=' + returnId + '#returns');
   await expect(row).toBeInViewport();
+  // Another refund may have paid this return. The operator names it, sees both amounts, and no money is sent.
+  const other = randomUUID(), paidBy = randomUUID(), links: unknown[] = [];
+  let before: Record<string, unknown> | null = null;
+  let answer: 'refused' | 'lost' | 'recorded' = 'refused';
+  const change = (operation: string, value: () => Record<string, unknown>) => page.route('**/api/actions/' + operation, async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    Object.assign(json.value, value());
+    await route.fulfill({ response, json });
+  });
+  const createdAt = new Date().toISOString();
+  await change('operator.returnInspect', () => ({ status: 'approved', receivedAt: createdAt }));
+  await change('operator.refundPreview', () => links.length ? { blocked: 'refunded', offer: null, approvedMinor: 500, paidMinor: 2500, refundedMinor: 1000 }
+    : before ?? { blocked: 'return_refund_found', offer: null, approvedMinor: 500,
+      found: [{ refundId: other, amountMinor: 1500, createdAt }, { refundId: paidBy, amountMinor: 1000, createdAt }] });
+  await page.route('**/api/actions/operator.returnLinkRefund', async route => {
+    if (answer === 'refused') return route.fulfill({ json: { ok: false, code: 'order_refund_return_changed' } });
+    if (answer === 'lost') return route.abort('connectionreset');
+    links.push(route.request().postDataJSON());
+    await route.fulfill({ json: { ok: true, value: { returnRequestId: returnId, refundId: paidBy, amountMinor: 1000, approvedMinor: 500 } } });
+  });
+  await returns.getByRole('button', { name: 'Refresh' }).click();
+  await row.getByRole('button', { name: 'Refund', exact: true }).click();
+  const payout = row.getByTestId('refund-form'), record = payout.getByRole('button', { name: 'Record this refund' });
+  // Without one refund for all units there is nothing to choose, and the form asks for no second payment.
+  for (const [blocked, texts] of [
+    ['return_refund_found', ['none covers all of them', 'only what is still missing, or nothing', 'this one stays in the list']],
+    ['return_amount', ['The store cannot connect such a refund to this return', 'the return stays in the list']],
+    ['pending', ['If the answer stays the same']],
+  ] as const) {
+    before = { blocked, offer: null, found: [], approvedMinor: 500 };
+    await returns.getByRole('button', { name: 'Refresh' }).click();
+    await expect(payout).toHaveAttribute('data-refund-blocked', blocked);
+    for (const text of texts) await expect(payout).toContainText(text);
+    await expect(payout.getByRole('radio')).toHaveCount(0);
+  }
+  before = null;
+  await returns.getByRole('button', { name: 'Refresh' }).click();
+  await expect(payout).toHaveAttribute('data-refund-blocked', 'return_refund_found');
+  await expect(payout).toContainText('Nothing was sent');
+  const choices = payout.getByRole('radio'), agree = payout.getByRole('checkbox');
+  await expect(choices).toHaveCount(2);
+  await expect(agree).toHaveCount(0);
+  await expect(record).toBeDisabled();
+  await choices.last().check();
+  await expect(payout).toContainText(/the refund of .*10[.,]00.* paid for this return, although .*5[.,]00.* was approved. This cannot be undone/u);
+  await agree.check();
+  // Another choice needs its own confirmation.
+  await choices.first().check();
+  await expect(agree).not.toBeChecked();
+  await expect(record).toBeDisabled();
+  // A refusal recorded nothing. A lost reply says only that the state below decides.
+  for (const [reply, message] of [['refused', 'Nothing was recorded'], ['lost', 'The store did not confirm the result']] as const) {
+    answer = reply;
+    await choices.last().check();
+    await agree.check();
+    await record.click();
+    await expect(payout.getByTestId('refund-status')).toContainText(message);
+    await expect(payout).toHaveAttribute('data-refund-blocked', 'return_refund_found');
+    await expect(agree).toHaveCount(0);
+  }
+  answer = 'recorded';
+  await choices.last().check();
+  await agree.check();
+  await record.click();
+  await expect(payout).toHaveAttribute('data-refund-blocked', 'refunded');
+  await expect(payout).toContainText('A recorded refund paid this return');
+  await expect(record).toHaveCount(0);
+  expect(links).toMatchObject([{ returnRef: returnId, refundRef: paidBy, confirmed: true }]);
+  for (const operation of ['returnInspect', 'refundPreview', 'returnLinkRefund']) await page.unroute('**/api/actions/operator.' + operation);
   await stubFirst(page, '**/api/actions/operator.returnInspect', async route => {
     const response = await route.fetch();
     const json = await response.json();

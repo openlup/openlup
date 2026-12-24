@@ -1661,6 +1661,11 @@ export interface PostgresCommerceQuoteCatalogReadOptions {
     /** Technical ceiling for one full scan; defaults to 500. Positive safe integer. */
     maxItems?: number;
     /**
+     * Read and verify only these active SKUs, for a caller that needs no other
+     * item: 1 to 100 unique codes. Every active SKU when absent.
+     */
+    skuCodes?: readonly string[];
+    /**
      * Required host policy: admit the opaque document schema, check its semantic
      * identity against the envelope and verify its canonical digest. Reject with
      * CommerceQuoteCatalogReadError for a named schema or digest refusal.

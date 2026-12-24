@@ -200,7 +200,7 @@ function accountSources(executor: Executor, scope: { principalId: string; client
 }
 
 /** A narrow owned projection, without synthesizing missing rich-account sections. */
-export async function readAccountRenewal(executor: Executor, scope: { principalId: string; clientId: string; sandboxRetriesOnly?: boolean }) {
+export async function readAccountRenewal(executor: Executor, scope: { principalId: string; clientId: string; sandboxRetriesOnly?: boolean; retryMaxAgeHours?: number }) {
   // SQL UUID equality admits equivalent spellings; canonical database identity is
   // passed to the existing source, whose client entrance compares string identity.
   const client = (await executor.query(`SELECT id FROM public.clients
@@ -225,7 +225,7 @@ export async function readAccountRenewal(executor: Executor, scope: { principalI
       JOIN public.clients c ON c.id=s.client_id WHERE s.id=ANY($1::uuid[]) AND c.id=$2::uuid
         AND c.principal_id=$3::uuid AND i.kind='winback' ORDER BY i.subscription_id,i.created_at DESC,i.id DESC`,
     [ids, clientId, scope.principalId]),
-    executor.query(`${renewalReview(scope.sandboxRetriesOnly)}
+    executor.query(`${renewalReview(scope.sandboxRetriesOnly, scope.retryMaxAgeHours)}
       SELECT DISTINCT ON (subscription_id) * FROM cases
        WHERE subscription_id=ANY($1::uuid[]) AND client_id=$2::uuid AND principal_id=$3::uuid
        ORDER BY subscription_id, (cycle_id IS NOT NULL) DESC, updated_at DESC, id`, [ids, clientId, scope.principalId]),

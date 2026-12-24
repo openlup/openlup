@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { readQuoteAcceptanceKeyring } from '../host/quote-secret.ts';
 import { mountedRuntimeLine, runtimeMounted } from '../host/runtime-database.ts';
 import { demonstrationMarker, demonstrationMarkerQuery, isDemonstrationMarker, storeMarker, storeMarkerRefusal } from '../host/demonstration-marker.ts';
+import { otherInstalledStore } from '../host/job-admission.ts';
 import type { buildDemoSeed } from '../owned/demo-seed.ts';
 import { buildRefusal, installationFailure, isInstallationRefusal, packBuildFilename, refusal, rulesRecheck, up } from './refusals.ts';
 
@@ -107,6 +108,7 @@ async function provisionRuntimeVerifier(connection: InstallConnection, password:
 
 export interface DemonstrationInstallation {
   connection: InstallConnection;
+  /** Another writer, on its own connection. Without one the installer writes on `connection`, where it can lock out a stock count. */
   stock?: Pick<FulfillmentStockSyncPort,'recordProviderStockCurrent'>;
   catalogueRules?: Uint8Array;
   catalogueBuildDirectory?: string;
@@ -346,14 +348,15 @@ async function provisionCatalogueWatchdog(connection: InstallConnection, princip
 }
 
 /** Called only by lifecycle up, once per installation invocation, before the HTTP host starts. */
-export async function installDemonstration(config: StoreConfig, bootstrap: InstallationBootstrap, progress?: NodeJS.WritableStream) {
+export async function installDemonstration(config: StoreConfig, bootstrap: InstallationBootstrap, progress?: NodeJS.WritableStream,
+  rulesFor = bootstrap === bootstrapDemonstration ? readRules : undefined) {
   config = structuredClone(config);
   assertConfig(config);
   let installation;
   try { installation = await bootstrap(config, progress); }
   catch (error) { throw readStarterDiagnostic(error) ? error : installationFailure(error); }
   return withInstallationCleanup(
-    () => applyDemoSeed(config, installation, bootstrap === bootstrapDemonstration ? readRules : undefined),
+    () => applyDemoSeed(config, installation, rulesFor),
     () => installation.close());
 }
 
@@ -429,6 +432,17 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
       outcomes.push({ id, version, outcome: retained.rows.length ? 'unchanged' : 'installed',
         types: types.map(({ key, version }) => ({ key, version })), taxClasses: taxClasses.map(({ key }) => key) });
     }
+    // An owner may list a product here after publishing it. The publication keeps its own IDs, facts, price and stock.
+    const { rows: published } = await connection.query(`SELECT s.sku FROM public.catalog_skus s
+      JOIN unnest($1::text[],$2::uuid[]) AS seeded(sku,id) ON seeded.sku=s.sku AND seeded.id<>s.id
+      WHERE s.publication_facts IS NOT NULL`, [seed.skus.map(row => row.sku), seed.skus.map(row => row.id)]);
+    const publishedProducts = new Set(seed.skus.filter(row => published.some(({ sku }) => sku === row.sku)).map(row => row.product_id));
+    const seeds = (row: { product_id: string }) => !publishedProducts.has(row.product_id);
+    const catalogue = editorProducts(config).filter(({ sku }) => !seed.skus.some(row => row.sku === sku && !seeds(row)));
+    seed.skus = seed.skus.filter(seeds);
+    seed.prices = seed.prices.filter(row => seed.skus.some(sku => sku.id === row.variant_id));
+    seed.products = seed.products.filter(row => !publishedProducts.has(row.id));
+    seed.documents = seed.documents.filter(row => !publishedProducts.has(row.productId));
     for (const row of seed.products) await connection.query(`INSERT INTO public.catalog_products
       (id, slug, status, name, description) VALUES ($1,$2,$3,$4,$5)
       ON CONFLICT (id) DO UPDATE SET slug=EXCLUDED.slug, status=EXCLUDED.status,
@@ -462,25 +476,6 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
       { key: 'settlement_currency', value: settlement.currency }];
     for (const row of settings) await connection.query(`INSERT INTO public.commerce_settings(key,value_text)
       VALUES($1,$2) ON CONFLICT(key) DO ${databasePolicyAuthority && row.key === 'subscription_retry_schedule' ? 'NOTHING' : 'UPDATE SET value_text=EXCLUDED.value_text'}`, [row.key,row.value]);
-    const stock = installation.stock ?? (await import('@openlup/platform/fulfillment').catch(error => { throw installationFailure(error); }))
-      .createPostgresFulfillmentStockSyncPort(installation.connection,
-      { sourceKey: `starter-demo:${config.id}`,readLocalInventoryStock: async () => [] });
-    const catalogue = editorProducts(config);
-    for (const product of catalogue) {
-      try {
-        await stock.recordProviderStockCurrent({ requestKey: `starter-stock:${product.sku}`,snapshot: {
-          providerRef: config.purchase.stock.providerRef,collectedAt: config.purchase.stock.collectedAt,sourceRevision: null,revisionSource: 'collection',quantityKind: 'snapshot',
-          skuRef: product.sku,totalQuantity: product.stockQuantity,forSaleQuantity: product.stockQuantity,reservedOrUnavailableQuantity: 0,syncRunId: config.purchase.stock.syncRunId },
-          inventoryClass: 'sellable',lastSyncedAt: config.purchase.stock.collectedAt,staleAfter: config.purchase.stock.staleAfter });
-      } catch (error) {
-        if (error instanceof FulfillmentStockReplayConflictError)
-          throw refusal('fulfillment_stock_current_idempotency_conflict', 'owned/store.config.ts',
-            `The stock inputs for SKU ${product.sku} in owned/store.config.ts conflict with its installed request.`,
-            'An earlier request for this SKU recorded different stock inputs.',
-            'Restore the original stock inputs for this SKU, then rerun the demo installer.');
-        throw error;
-      }
-    }
     const explicit = usesExplicitBundlePrices(config);
     const seedPrices = !explicit || await installExplicitPriceList(connection, settlement);
     if (!explicit) for (const row of seed.priceLists) await connection.query(`INSERT INTO public.price_lists
@@ -615,6 +610,8 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
     }
     if (catalogueReceipt && artifact && legacyPack)
       stagedBuild = stageStarterCatalogueBuild(artifact, catalogueReceipt, installation.catalogueBuildDirectory, legacyPack.types[0]!);
+    // The last step, because a stock count waits from its lock until COMMIT.
+    await installConfiguredStock(config, catalogue, installation, connection);
     await connection.query('COMMIT');
   } catch (error) {
     try {
@@ -641,6 +638,45 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
     try { discardAdopterBuilds(); }
     catch (error) { throw installationFailure(error, '/packs', 'publish'); }
   });
+}
+
+/** Records the configured quantity of every product without a stock row. A row that a count wrote stays as it is. */
+async function installConfiguredStock(config: StoreConfig, catalogue: readonly { sku: string; stockQuantity: number }[],
+  installation: DemonstrationInstallation, connection: InstallConnection) {
+  const sourceKey = `starter-demo:${config.id}`, { stock: policy } = config.purchase;
+  const stock = installation.stock ?? (await import('@openlup/platform/fulfillment').catch(error => { throw installationFailure(error); }))
+    .createPostgresFulfillmentStockSyncPort(installation.connection, { sourceKey, readLocalInventoryStock: async () => [] });
+  const seeds = new Map(catalogue.map(product => [product.sku, product.stockQuantity]));
+  const quantities = new Map([...seeds, ...Object.entries(policy.quantities).filter(([sku]) => !seeds.has(sku))]);
+  // Whether each stock row began with a request of an installer or a checkout, or with a count.
+  const readRows = async () => new Map((await connection.query(`SELECT stock.sku, EXISTS (SELECT 1 FROM public.fulfillment_stock_operations
+    WHERE idempotency_key='starter-stock:'||stock.sku) AS configured FROM public.fulfillment_stock_current stock WHERE stock.source_key=$1`,
+  [sourceKey])).rows.map(row => [row.sku, row.configured]));
+  let rows = await readRows();
+  const missing = [...quantities.keys()].filter(sku => !rows.has(sku));
+  if (missing.length && !installation.stock) {
+    // A first checkout takes the lock of its request before it writes the row. The same order here cannot block it.
+    await connection.query(`SELECT pg_advisory_xact_lock(hashtextextended('starter-stock:'||sku,0)) FROM unnest($1::text[]) AS sku`, [missing]);
+    await connection.query('LOCK TABLE public.fulfillment_stock_current IN SHARE ROW EXCLUSIVE MODE');
+    rows = await readRows();
+  }
+  for (const [sku, quantity] of quantities) {
+    // Only a seeded product repeats its request, which refuses a changed configuration.
+    if (rows.has(sku) && !(seeds.has(sku) && rows.get(sku))) continue;
+    try {
+      await stock.recordProviderStockCurrent({ requestKey: `starter-stock:${sku}`,snapshot: {
+        providerRef: policy.providerRef,collectedAt: policy.collectedAt,sourceRevision: null,revisionSource: 'collection',quantityKind: 'snapshot',
+        skuRef: sku,totalQuantity: quantity,forSaleQuantity: quantity,reservedOrUnavailableQuantity: 0,syncRunId: policy.syncRunId },
+        inventoryClass: 'sellable',lastSyncedAt: policy.collectedAt,staleAfter: policy.staleAfter });
+    } catch (error) {
+      if (error instanceof FulfillmentStockReplayConflictError)
+        throw refusal('fulfillment_stock_current_idempotency_conflict', 'owned/store.config.ts',
+          `The stock inputs for SKU ${sku} in owned/store.config.ts conflict with its installed request.`,
+          'An earlier request for this SKU recorded different stock inputs.',
+          'Restore the original stock inputs for this SKU, then rerun the demo installer.');
+      throw error;
+    }
+  }
 }
 
 /** Lets an operator prepare parcels by hand. A port that an operator changed stays as it is. */
@@ -692,9 +728,31 @@ export async function installDemonstrationAlignment(config: StoreConfig, created
   }, () => client.end());
 }
 
+/** One installer at a time works on the store data. The lock ends with the connection. */
+export async function admitInstallation(connection: InstallConnection, config: StoreConfig) {
+  await connection.query("SELECT pg_advisory_lock(hashtext('neutral-store-seed'))");
+  const installed = await otherInstalledStore(connection, config);
+  if (installed) throw refusal('starter_other_store_installed', '--configuration',
+    `The configuration is \`${config.id}\`. This database already has the store \`${installed}\`. Its data was not changed.`,
+    'One database serves one demo. The jobs of a second one would act on the orders of the first.',
+    `Run \`./lifecycle up --configuration ${installed}\` to continue with the installed store. To add \`${config.id}\`, use a separate application directory with its own COMPOSE_PROJECT_NAME and OPENLUP_STARTER_PORT.`
+      + ' If you did not expect that store, check COMPOSE_PROJECT_NAME: a value exported in the shell wins over `.env`.');
+}
+
 /** Local demo only. Socket access is the install capability; the application never mounts it. */
-export async function bootstrapDemonstration(config: StoreConfig, progress: NodeJS.WritableStream = process.stdout): Promise<DemonstrationInstallation> {
-  const runtimePassword = runtimeMounted() ? mountedRuntimeLine().slice(0, -1) : undefined;
+type CreateRunner = typeof import('@openlup/platform/migrations').createPlatformPostgresMigrationRunner;
+const demonstrationRunner = (createRunner: CreateRunner, database: string) => createRunner({
+  connectionString: `postgresql://starter_install@localhost/${database}?host=/var/run/postgresql`,
+}, { installation: { generation: 'qualified-v2', roleMode: 'installer-managed', migrationLogin: 'starter_install',
+  bootstrapLogin: 'postgres', runtimeLogin: 'starter_runtime', restoreLogin: 'starter_restore' } });
+
+/** Run the installer of `up` on a loaded backup before the store uses it. A refusal there leaves the running store as it is. */
+export const installRestoredStore = (config: StoreConfig, progress: NodeJS.WritableStream) => installDemonstration(config,
+  (own, output) => bootstrapDemonstration(own, output, true), progress, readRules);
+
+/** `restored` works on the loaded backup and its builds. The passwords belong to the running store, so it leaves them alone. */
+export async function bootstrapDemonstration(config: StoreConfig, progress: NodeJS.WritableStream = process.stdout, restored = false): Promise<DemonstrationInstallation> {
+  const runtimePassword = runtimeMounted() && !restored ? mountedRuntimeLine().slice(0, -1) : undefined;
   const migrations = await import('@openlup/platform/migrations');
   if (typeof migrations.createPlatformPostgresMigrationRunner !== 'function')
     throw refusal('starter_installation_binding_required', 'installation/install.ts',
@@ -704,18 +762,29 @@ export async function bootstrapDemonstration(config: StoreConfig, progress: Node
   const createRunner = migrations.createPlatformPostgresMigrationRunner;
   const { default: pg } = await import('pg');
   const socket = '/var/run/postgresql';
-  const database = 'neutral_store';
+  const database = restored ? 'neutral_store_incoming' : 'neutral_store';
   const installRole = 'starter_install';
   const runtimeRole = 'starter_runtime';
+  const starterDir = resolve(fileURLToPath(new URL('..', import.meta.url)));
+  const builds = resolve(basename(starterDir) === '_managed' ? dirname(starterDir) : starterDir, '.context/catalogue-builds');
   const bootstrap = new pg.Client({ host: socket, database: 'postgres', user: 'postgres' });
-  await withInstallationCleanup(async () => {
+  const connection = new pg.Client({ host: socket, database, user: installRole });
+  const prepare = () => withInstallationCleanup(async () => {
     await bootstrap.connect();
     // Serialize database creation and marker admission across concurrent startup invocations.
     await bootstrap.query("SELECT pg_advisory_lock(hashtext('neutral-store-bootstrap'))");
     const existing = await bootstrap.query(`SELECT pg_catalog.shobj_description(oid, 'pg_database') AS marker
       FROM pg_catalog.pg_database WHERE datname = $1`, [database]);
-    if (existing.rows.length) assertInstallTarget(existing.rows[0]?.marker, config);
-    if (!existing.rows.length) {
+    if (existing.rows.length) {
+      assertInstallTarget(existing.rows[0]?.marker, config);
+      // Before the migrations, so a refusal leaves the database as it is.
+      const target = new pg.Client({ host: socket, database, user: installRole });
+      await withInstallationCleanup(async () => {
+        await target.connect();
+        await admitInstallation(target, config);
+      }, () => target.end());
+    }
+    if (!existing.rows.length && !restored) {
       await bootstrap.query(`CREATE ROLE starter_install LOGIN INHERIT SUPERUSER NOCREATEROLE
         NOCREATEDB NOREPLICATION NOBYPASSRLS`);
       await bootstrap.query(`CREATE ROLE starter_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE
@@ -726,30 +795,23 @@ export async function bootstrapDemonstration(config: StoreConfig, progress: Node
       // This branch is reachable only after THIS invocation successfully created the database.
       await bootstrap.query(`COMMENT ON DATABASE neutral_store IS ${pg.escapeLiteral(storeMarker(config))}`);
     }
-    const runner = createRunner({
-      connectionString: 'postgresql://starter_install@localhost/neutral_store?host=/var/run/postgresql',
-    }, { installation: { generation: 'qualified-v2', roleMode: 'installer-managed',
-      migrationLogin: installRole, bootstrapLogin: 'postgres', runtimeLogin: runtimeRole,
-      restoreLogin: 'starter_restore' } });
+    const runner = demonstrationRunner(createRunner, database);
     const applied = await runner.apply();
     const status = await runner.status();
     if (status.pending.length) throw new Error('starter_installation_incomplete');
+    // From here to the end of the seed, so that the next installer finds the products of this one.
+    await connection.connect();
+    await admitInstallation(connection, config);
     await installDemonstrationAlignment(config, existing.rows.length === 0,
       () => new pg.Client({ host: socket, database, user: installRole }), progress);
     await installManualFulfillmentPort(config, () => new pg.Client({ host: socket, database, user: installRole }), progress);
     if (runtimePassword) await provisionRuntimeVerifier(bootstrap, runtimePassword);
-    const starterDir = resolve(fileURLToPath(new URL('..', import.meta.url)));
-    const appDir = basename(starterDir) === '_managed' ? dirname(starterDir) : starterDir;
-    await provisionDemonstrationPublicationPassword(bootstrap,
-      resolve(appDir, '.context/catalogue-builds/.publication-password'));
+    if (!restored) await provisionDemonstrationPublicationPassword(bootstrap, resolve(builds, '.publication-password'));
     progress.write(JSON.stringify({ migrations: status.applied.length, newlyApplied: applied.applied.length }) + '\n');
   }, () => bootstrap.end());
-  const connection = new pg.Client({ host: socket, database, user: installRole });
   try {
-    await connection.connect();
-    const { createPostgresFulfillmentStockSyncPort } = await import('@openlup/platform/fulfillment');
-    const stock = createPostgresFulfillmentStockSyncPort(connection, { sourceKey: `starter-demo:${config.id}`, readLocalInventoryStock: async () => [] });
-    return { connection, stock, installRole, runtimeRole, close: () => connection.end() };
+    await prepare();
+    return { connection, installRole, runtimeRole, ...(restored ? { catalogueBuildDirectory: resolve(builds, '.incoming') } : {}), close: () => connection.end() };
   } catch (error) {
     return withInstallationCleanup(async () => { throw error; }, () => connection.end());
   }

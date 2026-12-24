@@ -1,0 +1,598 @@
+import { execFile } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { env } from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { Pool, type Client } from 'pg';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
+import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
+import { applyDemoSeed, demonstrationMarker, provisionDemonstrationPublicationPassword } from '../../examples/neutral-store/installation/install.ts';
+import { connectInstaller, holdStoreJobs, putBackStoreJobs, readHeldJobs, releaseStoreJobs } from '../../examples/neutral-store/installation/held-jobs.ts';
+import { catalogueWatchdogPrincipalId, startCatalogueReadinessJobs } from '../../examples/neutral-store/host/catalogue-readiness-jobs.ts';
+import { readStarterCatalogueRules } from '../../examples/neutral-store/host/editor-catalogue.ts';
+import { admitStoreJobs } from '../../examples/neutral-store/host/job-admission.ts';
+import { composeNativeBindings } from '../../examples/neutral-store/host/native-composition.ts';
+import { createOriginPolicy } from '../../examples/neutral-store/host/origin-policy.ts';
+import { runCheckoutRecovery } from '../../examples/neutral-store/host/paid-mail.ts';
+import { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
+import { readQuoteAcceptanceKeyring } from '../../examples/neutral-store/host/quote-secret.ts';
+import { recordRenewalPayment, runScheduledRenewal } from '../../examples/neutral-store/host/scheduled-renewal.ts';
+import { createApplication } from '../../examples/neutral-store/host/server.ts';
+import { createStarterStoreJobs } from '../../examples/neutral-store/host/store-jobs.ts';
+import { storeWorkerJobs } from '../../examples/neutral-store/host/worker.ts';
+import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
+import type { StoreConfig } from '../../examples/neutral-store/shared/config.ts';
+import { createCardFormAdapter, createCardFormProvider } from '../helpers/recipeShapedPaymentAdapter.js';
+import { closePostgres, postgresTeardownTimeoutMs, runPostgresContainer, waitForPostgresTcpReady,
+  type PostgresContainer } from '../helpers/postgresContainer.js';
+
+const day = 86_400_000, name = 'neutral_store', forever = '9999-12-30 23:59:58.417233+00', code = 'starter_jobs_held';
+const publicOrigin = 'http://127.0.0.1:4871', cronSecret = 'synthetic-cron-secret';
+const config: StoreConfig = structuredClone(Object.values(configurations)[0]!);
+config.renewal.enabled = true;
+// Every buyer of this file has the same address.
+config.purchase.attemptLimits.maxPerRequester = 500;
+const names = { renewal: `subscription-renewal:${config.renewal.population}`, care: `subscription-care:${config.id}`, checkout: `starter-checkout:${config.id}` };
+const provider = createCardFormProvider(), card = createCardFormAdapter(provider, { currency: config.market.currency });
+// A card that is short of money today can be charged again later.
+const adapter: PaymentAdapter = { ...card, verifyPort: { ...card.verifyPort, async verifyAndNormalize(input) {
+  const evidence = await card.verifyPort.verifyAndNormalize(input);
+  return 'outcome' in evidence && evidence.outcome === 'failed' ? { ...evidence, refusal: { code: 'soft_retryable', hints: [] } } as typeof evidence : evidence;
+} } };
+
+let container: PostgresContainer, owner: Pool, migration: Pool, runtime: Pool, client: Client;
+let directory = '', publicationPassword = '', keyring: Awaited<ReturnType<typeof readQuoteAcceptanceKeyring>>;
+const address = (database: string, user = 'postgres') => Object.assign(new URL(container.connectionString), { username: user, pathname: '/' + database }).href;
+const connect: typeof connectInstaller = database => connectInstaller(database, { connectionString: address(database) });
+
+/** The starter host over HTTP on one database, with the card form or with the sandbox payment. */
+async function host({ database = name, sandbox = false, cron = false } = {}) {
+  const server: Server = createServer().listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address() as { port: number }, base = `http://127.0.0.1:${port}`;
+  const bindings = await composeNativeBindings(address(database, 'starter_runtime'), createOriginPolicy(config, port), config, keyring, publicationPassword,
+    { captureDirectory: join(directory, 'mail'), ...(sandbox ? {} : { paymentAdapter: adapter, paymentRailMode: 'test' as const }) });
+  const ran: string[] = [];
+  const custom = (id: string) => ({ definitionId: id, scope: 'fixture', owner: 'store' as const, editability: 'editable' as const, sourcePointer: 'owned/host-mount.ts',
+    schedule: { kind: 'cadence_seconds' as const, seconds: 300 }, fencing: 'outer_lease' as const, lease: { seconds: 120 },
+    run: async () => { ran.push(id); return { checked: 0, updated: 0, failures: 0, skipped: false }; } });
+  const mount = cron ? { storeOperations: [], storeJobs: { cronSecretEnv: () => ({ CRON_SECRET: cronSecret }),
+    lease: { claimJobRun: async () => ({ acquired: true as const, runId: randomUUID() }), finishJobRun: async () => true },
+    composition: createStarterStoreJobs({ storeId: 'hold-fixture', profile: 'native', buildId: 'hold-fixture-1', customJobs: [...['custom-digest', 'promotion-claim-sweep'].map(custom), { ...custom('custom-mail'), instanceKey: 'platform-watchdog' }] }) } } : undefined;
+  server.on('request', createApplication(bindings, config, port, undefined, mount).listeners('request')[0] as Parameters<Server['on']>[1]);
+  const act = async (operation: string, data: unknown) => await (await fetch(`${base}/api/actions/${operation}`, { method: 'POST', body: JSON.stringify(data),
+    headers: { Origin: base, 'content-type': 'application/json', 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() } })).json() as { ok: boolean; value: Record<string, never> };
+  return { act, ran,
+    async buy(mode: 'one_time' | 'subscription') {
+      const details = { email: `buyer-${randomUUID()}@example.test`, locale: config.market.defaultLocale, configuration: config.id, acquisitionCapability: 'subscription-acquisition.v1',
+        country: config.market.country, termsAccepted: true, termsRevision: config.legal.revision, firstName: 'Example', lastName: 'Buyer', phone: '000000000', line1: '1 Example Lane',
+        city: 'Example City', postalCode: '00-001', cart: { schemaVersion: 1, configuration: config.id, mode, ...(mode === 'subscription' ? { cadenceDays: config.offer.defaultCadenceDays } : {}),
+          lines: [{ sku: config.offer.products[0]!.sku, quantity: Math.max(1, config.offer.minUnits) }] } };
+      const quote = await act('offer.validate', details);
+      const order = await act('checkout.create', { ...details, ...quote.value.renewalNotice as object, quoteAcceptance: quote.value.quoteAcceptance, expectedTotal: quote.value.expectedTotal });
+      if (!order.ok) throw new Error(JSON.stringify([quote, order]));
+      const { orderRef, token, paymentHandoff } = order.value as unknown as { orderRef: string; token: string; paymentHandoff?: { clientSecret: string } };
+      return { orderRef, token, payment: paymentHandoff?.clientSecret.slice('secret_'.length) ?? '' };
+    },
+    event: async (event: { body: string; headers: Record<string, string> }) => (await fetch(`${base}/api/webhooks/card-form`, { method: 'POST', ...event })).status,
+    cron: async (key: string, secret = cronSecret) => { const answer = await fetch(`${base}/api/cron/${key}`, { method: 'POST', headers: { authorization: `Bearer ${secret}` } });
+      return { status: answer.status, body: await answer.json() as unknown }; },
+    async close() { server.closeAllConnections(); await new Promise(done => server.close(done)); await bindings.close(); } };
+}
+type Host = Awaited<ReturnType<typeof host>>;
+const subscriptionOf = async (orderRef: string) => String((await owner.query('SELECT subscription_id AS id FROM public.subscription_activations WHERE order_id=$1', [orderRef])).rows[0].id);
+const capture = () => createPrivateCapture(join(directory, 'mail'));
+const renew = async (now?: string, database = name) => {
+  const before = new Set(provider.payments.keys());
+  const result = await runScheduledRenewal(address(database, 'starter_runtime'), config, { publicOrigin, capture: capture(), paymentAdapter: adapter, paymentRailMode: 'test', ...(now ? { now: () => now } : {}) });
+  return { result, charged: [...provider.payments.values()].filter(payment => !before.has(payment.id)) };
+};
+/** Everything that a job could change, without the ledger of the job runs. */
+const facts = async () => (await owner.query(`SELECT (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.outbox_events e) AS events,
+  (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM public.subscriptions s) AS subscriptions, (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id) FROM public.commerce_orders o) AS orders,
+  (SELECT count(*) FROM public.subscription_renewal_operations) AS renewals, (SELECT count(*) FROM public.transactional_delivery_receipts) AS receipts,
+  (SELECT count(*) FROM public.payment_provider_attempts) AS attempts`)).rows[0];
+const controls = async () => Object.fromEntries<string | null>((await owner.query('SELECT job_name,enabled,paused_until::text AS until FROM public.platform_job_controls ORDER BY job_name')).rows
+  .map(row => [row.job_name, row.enabled ? row.until : `off ${row.until}`]));
+const record = async () => (await owner.query("SELECT value_text FROM public.commerce_settings WHERE key='starter_jobs_hold'")).rows[0]?.value_text as string | undefined;
+const hold = (reason: 'restored' | 'replaced' = 'restored', backupAt = new Date().toISOString()) => holdStoreJobs(client, config, { reason, backupAt });
+const heldAt = async () => JSON.parse((await record())!).heldAt as string;
+const release = async () => releaseStoreJobs(client, await heldAt(), connect);
+const recurring = () => admitStoreJobs(runtime, 'recurring');
+const mails = async (event: string, order: string) => (await owner.query('SELECT status FROM public.outbox_events WHERE event_type=$1 AND aggregate_id=$2', [event, order])).rows.map(row => row.status);
+
+beforeAll(async () => {
+  container = await runPostgresContainer({ name: `starter-jobs-hold-${process.pid}`, database: name, password: 'synthetic-conformance' });
+  if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error('Jobs hold PostgreSQL unavailable');
+  owner = new Pool({ connectionString: container.connectionString });
+  for (const role of ['starter_runtime', 'starter_restore']) await owner.query(`CREATE ROLE ${role} LOGIN NOINHERIT NOSUPERUSER
+    NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance'`);
+  const installation = { generation: 'qualified-v2', roleMode: 'installer-managed', bootstrapLogin: 'postgres',
+    migrationLogin: 'postgres', runtimeLogin: 'starter_runtime', restoreLogin: 'starter_restore' } as const;
+  migration = new Pool({ connectionString: container.connectionString, options: qualifiedPostgresStartupOptions(installation) });
+  await createPlatformPostgresMigrationRunner({ connectionString: container.connectionString }, { installation, poolFactory: () => migration }).apply();
+  await migration.end();
+  await owner.query(`COMMENT ON DATABASE neutral_store IS '${demonstrationMarker}'`);
+  await applyDemoSeed(config, { connection: owner, installRole: 'postgres', runtimeRole: 'starter_runtime', catalogueRules: readStarterCatalogueRules(), close: async () => {} });
+  directory = await mkdtemp(join(tmpdir(), 'starter-jobs-hold-'));
+  await provisionDemonstrationPublicationPassword(owner, join(directory, 'publication'));
+  publicationPassword = (await readFile(join(directory, 'publication'), 'utf8')).trim();
+  await writeFile(join(directory, 'key.json'), JSON.stringify({ current: randomBytes(32).toString('base64url') }), { mode: 0o600 });
+  keyring = await readQuoteAcceptanceKeyring(join(directory, 'key.json'));
+  runtime = new Pool({ connectionString: address(name, 'starter_runtime') });
+  for (const pool of [owner, runtime]) pool.on('error', () => {});
+  client = await connect(name);
+}, 180_000);
+afterAll(async () => {
+  if (directory) await rm(directory, { recursive: true, force: true });
+  await client?.end();
+  await closePostgres(container, [owner, runtime].filter(Boolean));
+}, postgresTeardownTimeoutMs);
+
+describe('the hold and its release', () => {
+  afterEach(async () => { await owner.query("DELETE FROM public.commerce_settings WHERE key='starter_jobs_hold'; UPDATE public.platform_job_controls SET paused_until=NULL"); await owner.query('UPDATE public.platform_job_controls SET enabled=true WHERE job_name=$1', [names.checkout]); });
+
+  it('pauses every job except the upkeep, and the release keeps what an operator had chosen', async () => {
+    await owner.query(`INSERT INTO public.platform_job_controls (job_name,active_driver,enabled,paused_until) VALUES ($1,'scheduler',false,NULL),
+      ('adopter-job','worker',true,'2030-01-01T00:00:00Z'),('adopter-other','worker',true,'2030-01-01T00:00:00Z'),('promotion-claim-sweep','scheduler',true,NULL),('platform-watchdog','scheduler',true,NULL)
+      ON CONFLICT (job_name) DO UPDATE SET (enabled,paused_until)=(EXCLUDED.enabled,EXCLUDED.paused_until)`, [names.checkout]);
+    const before = await controls();
+    const first = await hold('restored', '2026-01-02T00:00:00.000Z'), held = await controls(), firstRecord = await record();
+    expect(held).toEqual({ ...Object.fromEntries(Object.entries(before).map(([job, was]) => [job, was?.startsWith('off') ? `off ${forever}` : forever])), [names.renewal]: forever, [names.care]: forever, [names.checkout]: `off ${forever}`,
+      'promotion-claim-sweep': null, 'platform-watchdog': null });
+    // A second restore of a held store fails, and puts everything back.
+    const second = await hold('replaced', '2026-02-02T00:00:00.000Z');
+    expect(JSON.parse((await record())!)).toMatchObject({ reason: 'replaced', backupAt: '2026-01-02T00:00:00.000Z', paused: JSON.parse(firstRecord!).paused });
+    await putBackStoreJobs(client, JSON.parse(JSON.stringify(second)));
+    expect([await controls(), await record()]).toEqual([held, firstRecord]);
+    await putBackStoreJobs(client, first);
+    expect([await controls(), await record()]).toEqual([{ ...before, [names.renewal]: null, [names.care]: null }, undefined]);
+
+    await hold(); await hold();
+    await owner.query("UPDATE public.platform_job_controls SET paused_until='2031-01-01T00:00:00Z' WHERE job_name='adopter-other'");
+    expect(await releaseStoreJobs(client, '2026-01-01T00:00:00.000Z', connect)).toMatchObject({ released: false, kind: 'refused', code: 'starter_jobs_release_time' });
+    expect(await recurring()).toMatchObject({ admitted: false, code });
+    const { heldAt: at } = JSON.parse((await record())!);
+    expect(await releaseStoreJobs(client, at, connect)).toMatchObject({ released: true, observed: expect.stringContaining('No source for changes after the backup') });
+    expect(await controls()).toEqual({ ...before, [names.renewal]: null, [names.care]: null, 'adopter-other': '2031-01-01 00:00:00+00' });
+    expect(await releaseStoreJobs(client, at, connect)).toEqual({ released: false, observed: 'Nothing is held.' });
+    expect(await readHeldJobs(client, config, connect)).toEqual({ held: false, observed: 'Nothing is held.' });
+    expect(await recurring()).toEqual({ admitted: true });
+  });
+  it('keeps a pause to the last day of all, set before the hold or during it', async () => {
+    const last = '9999-12-31 00:00:00+00';
+    await owner.query('INSERT INTO public.platform_job_controls (job_name,active_driver,paused_until) VALUES ($1,$3,$2) ON CONFLICT (job_name) DO UPDATE SET paused_until=EXCLUDED.paused_until', [names.renewal, last, 'scheduler']);
+    await hold(); await hold('replaced');
+    await owner.query('UPDATE public.platform_job_controls SET paused_until=$2 WHERE job_name=$1', [names.care, last]);
+    expect(await release()).toMatchObject({ released: true });
+    expect(await controls()).toMatchObject({ [names.renewal]: last, [names.care]: last, [names.checkout]: null });
+  });
+  it('a restore that fails keeps a pause that an operator set during it', async () => {
+    const set = (job: string, until: string) => owner.query('UPDATE public.platform_job_controls SET paused_until=$2 WHERE job_name=$1', [job, until]);
+    const first = await hold(); await set(names.renewal, '2030-01-01T00:00:00Z');
+    const second = await hold('replaced'); await set(names.care, '2031-01-01T00:00:00Z');
+    await putBackStoreJobs(client, second);
+    expect(await controls()).toMatchObject({ [names.renewal]: '2030-01-01 00:00:00+00', [names.care]: '2031-01-01 00:00:00+00', [names.checkout]: forever });
+    await putBackStoreJobs(client, first);
+    expect(await controls()).toMatchObject({ [names.renewal]: '2030-01-01 00:00:00+00', [names.care]: '2031-01-01 00:00:00+00', [names.checkout]: null });
+  });
+  it('no operator changes a pause between the reading of the pauses and the hold', async () => {
+    const blocked: string[] = [];
+    const watched = { query: async (text: string, values?: unknown[]) => {
+      if (text.includes('UPDATE public.platform_job_controls')) await owner.query("BEGIN; SET LOCAL lock_timeout='100ms'; UPDATE public.platform_job_controls SET paused_until='2030-01-01T00:00:00Z'; COMMIT")
+        .then(() => blocked.push('changed'), error => blocked.push(error.code));
+      return client.query(text, values);
+    } };
+    await holdStoreJobs(watched as never, config, { reason: 'restored', backupAt: new Date().toISOString() });
+    expect(blocked).toEqual(['55P03']);
+  });
+  it('a failed restore keeps the pause of a job whose first row appears while the hold begins', async () => {
+    await owner.query('DELETE FROM public.platform_job_controls WHERE job_name=$1', [names.renewal]);
+    const watched = { query: async (text: string, values?: unknown[]) => {
+      if (text.includes('INSERT INTO public.platform_job_controls'))
+        await owner.query("INSERT INTO public.platform_job_controls (job_name,active_driver,paused_until) VALUES ($1,'scheduler','2030-01-01T00:00:00Z')", [names.renewal]);
+      return client.query(text, values);
+    } };
+    const state = await holdStoreJobs(watched as never, config, { reason: 'replaced', backupAt: new Date().toISOString() });
+    expect(await controls()).toMatchObject({ [names.renewal]: forever });
+    await putBackStoreJobs(client, state);
+    expect(await controls()).toMatchObject({ [names.renewal]: '2030-01-01 00:00:00+00' });
+  });
+  it('one of two releases at once releases', async () => {
+    await hold();
+    const at = await heldAt(), other = await connect(name);
+    try {
+      const results = await Promise.all([client, other].map(db => releaseStoreJobs(db, at, connect)));
+      expect(results.map(result => result.released).sort()).toEqual([false, true]);
+      expect(results).toContainEqual({ released: false, observed: 'Nothing is held.' });
+    } finally { await other.end(); }
+  });
+  it('a record that cannot be read holds too, and the statement of the guide makes it readable again', async () => {
+    await hold();
+    await owner.query("UPDATE public.commerce_settings SET value_text='{' WHERE key='starter_jobs_hold'");
+    const guide = { code, fix: expect.stringContaining('“Release held recurring jobs”') };
+    expect(await recurring()).toMatchObject({ admitted: false, ...guide });
+    expect(await readHeldJobs(client, config, connect)).toMatchObject({ held: true, ...guide });
+    expect(await releaseStoreJobs(client, 'any', connect)).toMatchObject({ released: false, ...guide });
+    await putBackStoreJobs(client, await hold());
+    expect(await record()).toBe('{');
+    const page = await readFile(new URL('../../packages/core/docs/guide/how-to/operate/background-jobs.md', import.meta.url), 'utf8');
+    const statement = /```sql\n(UPDATE .+?)```/su.exec(page.split('## Release held recurring jobs')[1]!)![1]!;
+    await owner.query(statement);
+    // The store stays held, and the release compares as before.
+    expect(await recurring()).toMatchObject({ admitted: false, code });
+    expect(await readHeldJobs(client, config, connect)).toMatchObject({ held: true, backupAt: '2026-12-24T01:00:00Z', dueRenewals: [], release: { command: `./lifecycle jobs release ${await heldAt()}` } });
+    expect(await release()).toMatchObject({ released: true });
+    expect(await recurring()).toEqual({ admitted: true });
+    expect(Object.values(await controls()).filter(until => until?.includes('9999'))).toEqual([]);
+    // No answer is no permission.
+    const silent = { query: async (text: string, values?: unknown[]) => { if (text.includes('commerce_settings')) throw new Error('no answer'); return runtime.query(text, values); } };
+    expect(await admitStoreJobs(silent as never, 'recurring')).toMatchObject({ admitted: false, ...guide });
+  });
+  it('a second hold over a record that cannot be read changes nothing, so no earlier pause is lost', async () => {
+    await owner.query("INSERT INTO public.platform_job_controls (job_name,active_driver,paused_until) VALUES ($1,'scheduler','2030-01-01T00:00:00Z') ON CONFLICT (job_name) DO UPDATE SET paused_until=EXCLUDED.paused_until", [names.renewal]);
+    await hold();
+    const good = await record(), damaged = good!.slice(0, -1);
+    const write = (text: string) => owner.query("UPDATE public.commerce_settings SET value_text=$1 WHERE key='starter_jobs_hold'", [text]);
+    await write(damaged); await owner.query("UPDATE public.platform_job_controls SET paused_until='2031-01-01T00:00:00Z' WHERE job_name=$1", [names.care]);
+    const before = await controls();
+    await putBackStoreJobs(client, await hold('replaced')); expect([await controls(), await record()]).toEqual([before, damaged]);
+    await hold(); expect([await controls(), await record()]).toEqual([before, damaged]);
+    expect(await recurring()).toMatchObject({ admitted: false, code });
+    // The operator repairs the record, and the release then knows both pauses.
+    await write(good!); expect(await release()).toMatchObject({ released: true });
+    expect(await controls()).toMatchObject({ [names.renewal]: '2030-01-01 00:00:00+00', [names.care]: '2031-01-01 00:00:00+00', [names.checkout]: null });
+  });
+  it('a saved pause that is no time makes the record unreadable, and one without an end stays', async () => {
+    await owner.query('INSERT INTO public.platform_job_controls (job_name,active_driver,paused_until) VALUES ($1,$2,$3) ON CONFLICT (job_name) DO UPDATE SET paused_until=EXCLUDED.paused_until', [names.renewal, 'scheduler', 'infinity']);
+    await hold(); const at = await heldAt(), good = await record();
+    await owner.query("UPDATE public.commerce_settings SET value_text=replace(value_text,'infinity','now') WHERE key='starter_jobs_hold'");
+    expect(await releaseStoreJobs(client, at, connect)).toMatchObject({ released: false, code });
+    await owner.query("UPDATE public.commerce_settings SET value_text=$1 WHERE key='starter_jobs_hold'", [good]);
+    expect(await release()).toMatchObject({ released: true }); expect(await controls()).toMatchObject({ [names.renewal]: 'infinity' });
+  });
+  it('the statement of the guide for an external database holds the store', async () => {
+    await owner.query(`INSERT INTO public.platform_job_controls (job_name,active_driver,enabled,paused_until) VALUES ('adopter-job','worker',true,'2030-01-01T00:00:00Z'),
+      ('platform-watchdog','scheduler',true,NULL) ON CONFLICT (job_name) DO UPDATE SET (enabled,paused_until)=(EXCLUDED.enabled,EXCLUDED.paused_until)`);
+    const before = await controls();
+    const page = await readFile(new URL('../../packages/core/docs/guide/upgrade/database-migrations.md', import.meta.url), 'utf8');
+    const [holds, releases] = [...page.split('### Hold the jobs of your own database')[1]!.matchAll(/```sql\n(.+?)```/gsu)].map(match => match[1]!);
+    await owner.query(holds!);
+    expect(await recurring()).toMatchObject({ admitted: false, code });
+    expect(await readHeldJobs(client, config, connect)).toMatchObject({ held: true, backupAt: '2027-01-10T09:15:00Z', reason: 'restored' });
+    expect(await controls()).toMatchObject({ 'adopter-job': forever, 'platform-watchdog': null });
+    await owner.query(releases!);
+    expect(await recurring()).toEqual({ admitted: true });
+    expect(await controls()).toEqual(before);
+  });
+  it('a failed step of the release leaves the store held', async () => {
+    await hold('replaced');
+    const before = [await controls(), await record()];
+    await owner.query(`CREATE FUNCTION public.fixture_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture_fault'; END $$;
+      CREATE TRIGGER fixture_fault BEFORE DELETE ON public.commerce_settings FOR EACH ROW EXECUTE FUNCTION public.fixture_fault()`);
+    try { await expect(release()).rejects.toThrow('fixture_fault'); }
+    finally { await owner.query('DROP TRIGGER fixture_fault ON public.commerce_settings; DROP FUNCTION public.fixture_fault()'); }
+    expect([await controls(), await record()]).toEqual(before);
+    expect(await recurring()).toMatchObject({ code, observed: expect.stringContaining('If that restore never finished, nothing is missing here: release now.') });
+  });
+});
+
+describe('a held store', () => {
+  let shop: Host, sandbox: Host, paid: string, unattached: string, open: string[];
+  beforeAll(async () => {
+    shop = await host({ cron: true }); sandbox = await host({ sandbox: true });
+    const bought = await shop.buy('one_time'); await shop.event(provider.settle(bought.payment)); paid = bought.orderRef;
+    // A start that stops before the renewal terms exist.
+    await owner.query('ALTER TABLE public.subscription_renewal_terms ADD CONSTRAINT fixture_start_fault CHECK (false) NOT VALID');
+    const start = await sandbox.buy('subscription'); unattached = start.orderRef;
+    await sandbox.act('payment.simulate', { orderRef: start.orderRef, token: start.token, outcome: 'captured' });
+    await owner.query('ALTER TABLE public.subscription_renewal_terms DROP CONSTRAINT fixture_start_fault');
+    // One more than the checkout job takes in one pass.
+    open = [];
+    for (let n = 0; n < 101; n++) open.push((await sandbox.buy('one_time')).orderRef);
+    await hold();
+  }, 180_000);
+  afterAll(async () => { await shop?.close(); await sandbox?.close(); });
+
+  it('runs no recurring job, by worker, second worker, hand or cron call', async () => {
+    const refused = { kind: 'refused', code, observed: expect.stringContaining('Recurring jobs are held since'), fix: 'See `./lifecycle jobs`.' };
+    const later = new Date(Date.now() + 40 * day).toISOString(), before = await facts();
+    const { result, charged } = await renew(later);
+    expect(result).toMatchObject({ ...refused, paidMail: { claimed: 0, skipped: true, reason: code } }); expect(charged).toEqual([]);
+    expect(await runCheckoutRecovery({ executor: runtime, config, publicOrigin, capture: capture(), now: later })).toMatchObject(refused);
+    await Promise.all([1, 2].map(async () => { for (const job of storeWorkerJobs(address(name, 'starter_runtime'), config, publicOrigin)) expect(await job.run()).toMatchObject(refused); }));
+    for (const command of ['renewal', 'care', 'checkout-recovery']) {
+      const said = await new Promise<{ exit: unknown; text: string }>(done => execFile(process.execPath, [fileURLToPath(new URL('../../examples/neutral-store/lifecycle.mjs', import.meta.url)), command,
+        '--configuration', config.id, '--database-url', `postgresql://starter_runtime@${new URL(container.connectionString).host}/${name}`], { cwd: directory, env: { ...env, PGPASSWORD: 'synthetic-conformance' } },
+      (error, stdout, stderr) => done({ exit: error?.code ?? 0, text: stdout + stderr })));
+      expect(said).toEqual({ exit: 1, text: expect.stringContaining(code) });
+    }
+    expect(await shop.cron('custom-digest', 'wrong')).toMatchObject({ status: 401 });
+    expect(await shop.cron('custom-digest')).toEqual({ status: 503, body: { ok: false, code } });
+    // The kind of the job counts, not the address that a store gave it.
+    expect(await shop.cron('platform-watchdog')).toEqual({ status: 503, body: { ok: false, code } });
+    expect(shop.ran).toEqual([]);
+    expect(await facts()).toEqual(before);
+    expect(await mails('commerce.order.paid.email', paid)).toEqual(['pending']);
+  }, 90_000);
+  it('still sells, takes payment events, repairs an activation and does its upkeep', async () => {
+    const bought = await shop.buy('subscription');
+    expect(await shop.event(provider.settle(bought.payment))).toBe(200);
+    expect(await subscriptionOf(bought.orderRef)).toMatch(/^[0-9a-f-]{36}$/u);
+    const { repairPaidActivation } = await import('../../examples/neutral-store/host/acquisition-predecessors.ts');
+    expect(await repairPaidActivation(runtime, config, unattached)).toMatchObject({ renewalAttachment: 'complete' });
+    expect(await shop.cron('promotion-claim-sweep')).toMatchObject({ status: 200 }); expect(shop.ran).toEqual(['promotion-claim-sweep']);
+    const sweeps = async () => Number((await owner.query("SELECT count(*) FROM public.platform_job_runs WHERE job_name='promotion-claim-sweep' AND status='success'")).rows[0].count);
+    const done = await sweeps(), close = startCatalogueReadinessJobs(address(name, 'starter_runtime'), catalogueWatchdogPrincipalId(config));
+    try { await vi.waitFor(async () => expect(await sweeps()).toBeGreaterThan(done), { timeout: 15_000, interval: 100 }); } finally { await close(); }
+  }, 60_000);
+  it('shows the work that waits without changing anything', async () => {
+    const before = await facts(), shown = await readHeldJobs(client, config, connect);
+    expect(shown).toMatchObject({ held: true, reason: 'restored', code, release: { command: `./lifecycle jobs release ${await heldAt()}`, renewalsChargedAtOnce: 0, waitingTaxPostings: 0 },
+      dueRenewals: [], previousDatabases: 'No source for changes after the backup.' });
+    expect('release' in shown && shown.release.waitingMails).toBeGreaterThan(1);
+    expect('openOrdersAtBackup' in shown && shown.openOrdersAtBackup.map(order => order.order).sort()).toEqual([...open].sort());
+    expect(await facts()).toEqual(before);
+  });
+  it('sends no reminder that fell due before the release, and still sends the order mail and later reminders', async () => {
+    const requested = randomUUID(), statuses = async () => (await owner.query(`SELECT status,count(*)::int AS n FROM public.outbox_events
+      WHERE event_type='commerce.checkout_recovery' AND metadata->>'source'='checkout_recovery_waves' GROUP BY status`)).rows;
+    await owner.query(`INSERT INTO public.outbox_events (id,event_type,idempotency_key,aggregate_type,aggregate_id,payload,available_at) VALUES ($1,'commerce.checkout_recovery',$2,'commerce_order',$3,'{}',now()+interval '1 day')`,
+      [requested, `fixture:${requested}`, open[0]]);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 2 * 3_600_000 });
+    const later = new Date().toISOString();
+    try { expect(await release()).toMatchObject({ released: true, discardedReminders: 101 }); } finally { vi.useRealTimers(); }
+    expect(await statuses()).toEqual([{ status: 'discarded', n: 101 }]);
+    expect((await owner.query('SELECT status FROM public.outbox_events WHERE id=$1', [requested])).rows).toEqual([{ status: 'pending' }]);
+    const recovery = (now: string) => runCheckoutRecovery({ executor: runtime, config, publicOrigin, capture: capture(), now });
+    expect(await recovery(later)).toMatchObject({ enqueued: { ok: true } });
+    expect(await statuses()).toEqual([{ status: 'discarded', n: 101 }]);
+    expect((await renew()).charged).toEqual([]);
+    expect(await mails('commerce.order.paid.email', paid)).toEqual(['processed']);
+    const fresh = await sandbox.buy('one_time');
+    await recovery(new Date(Date.now() + 2 * 3_600_000).toISOString());
+    expect(await mails('commerce.checkout_recovery', fresh.orderRef)).toHaveLength(1);
+  }, 60_000);
+});
+
+describe('a renewal payment that an operator records in a held store', () => {
+  let shop: Host;
+  beforeAll(async () => { shop = await host(); });
+  afterAll(async () => { await shop?.close(); });
+
+  it('is recorded at once, and every charge and mail waits for the release', async () => {
+    const buy = async () => { const { orderRef, payment } = await shop.buy('subscription'); expect(await shop.event(provider.settle(payment))).toBe(200); return subscriptionOf(orderRef); };
+    const due = (...ids: string[]) => owner.query("UPDATE public.subscriptions SET next_cycle_at=now() WHERE id=ANY($1::uuid[])", [ids]);
+    const open = await buy(), refused = await buy(), waiting = await buy();
+    await due(open, refused);
+    const { charged, result } = await renew(); expect(charged, JSON.stringify(result)).toHaveLength(2);
+    const paymentOf = (id: string) => charged.find(payment => payment.key.includes(id))!.id;
+    expect(await shop.event(provider.settle(paymentOf(refused), 'failed'))).toBe(200);
+    // The order mail of the purchases is sent, so only what the record adds can wait.
+    await renew(); await due(waiting);
+    const renewals = async () => Object.fromEntries((await owner.query(`SELECT op.subscription_id AS id,op.id AS operation,op.state,i.order_id AS "order",r.state AS retry FROM public.subscription_renewal_operations op
+      JOIN public.commerce_settlement_intents i ON i.renewal_operation_id=op.id LEFT JOIN public.subscription_retry_obligations r ON r.renewal_operation_id=op.id WHERE op.subscription_id=ANY($1::uuid[])`, [[open, refused, waiting]])).rows.map(row => [row.id, row]));
+    const messages = async () => (await readdir(join(directory, 'mail'))).length;
+    const notices = async () => (await owner.query(`SELECT n.notification_kind AS kind,n.status,n.attempt_count::int AS attempts FROM public.subscription_dunning_notifications n
+      JOIN public.subscription_retry_obligations r ON r.case_id=n.case_id WHERE r.subscription_id=$1 AND n.recipient_kind='customer' ORDER BY n.notification_kind`, [refused])).rows;
+    const cases = await renewals(); expect(cases).toMatchObject({ [open]: { state: 'attempt_prepared', retry: null }, [refused]: { retry: 'waiting' } });
+    expect(await messages()).toBeGreaterThan(0);
+    await hold();
+    const before = await messages(), created = () => provider.calls.filter(call => call.op !== 'read').length, calls = created();
+
+    // The provider has both payments after all, and no event arrives.
+    for (const id of [open, refused]) {
+      provider.settle(paymentOf(id));
+      expect(await recordRenewalPayment(address(name, 'starter_runtime'), config, { operationId: cases[id].operation, providerPaymentRef: paymentOf(id), operator: 'Example', reason: 'Case 42' },
+        { paymentAdapter: adapter, paymentRailMode: 'test', capture: capture() })).toEqual({ kind: 'recorded', result: 'succeeded', replayed: false });
+      expect(await mails('commerce.order.paid.email', cases[id].order)).toEqual(['pending']);
+    }
+    expect(await renewals()).toMatchObject({ [open]: { state: 'succeeded' }, [refused]: { retry: 'recovered' } });
+    for (const job of storeWorkerJobs(address(name, 'starter_runtime'), config, publicOrigin)) expect(await job.run()).toMatchObject({ kind: 'refused', code });
+    expect(created()).toBe(calls); expect(await messages()).toBe(before);
+    // The mail about the refusal is dropped, and the one about the recovered payment waits.
+    expect(await notices()).toEqual([{ kind: 'payment_failed', status: 'skipped', attempts: 0 }, { kind: 'payment_recovered', status: 'queued', attempts: 0 }]);
+    for (const id of [open, refused]) expect(await mails('commerce.order.paid.email', cases[id].order)).toEqual(['pending']);
+
+    // After the release the receipts go out, and only the renewal that had no payment is charged.
+    expect(await release()).toMatchObject({ released: true });
+    const after = await renew(); expect(after.charged.map(payment => payment.key.includes(waiting)), JSON.stringify(after.result)).toEqual([true]);
+    for (const id of [open, refused]) expect(await mails('commerce.order.paid.email', cases[id].order)).toEqual(['processed']);
+    expect(await shop.event(provider.settle(after.charged[0]!.id))).toBe(200);
+  }, 90_000);
+});
+
+const terms = JSON.stringify({ pauseDays: 14, pauseMonths: 1, slideMinDays: 3, slideMaxDays: 60, orderNowDelayMinutes: 5, reactivateDelayDays: 2 });
+describe('the release compares with the databases that a restore put aside', () => {
+  // Each subscription has one difference between this store, which is the backup, and the previous databases, where the shop went on.
+  const labels = ['cancelled', 'paused', 'shortPause', 'resumesHere', 'paid', 'paidPaused', 'sent', 'declined', 'declinedMoved', 'declinedReceived', 'declinedLate', 'openReceived', 'orderedNow', 'orderedNowSent', 'moved', 'movedTwice', 'movedAlike', 'movedPaused', 'newer', 'same'] as const;
+  type Label = typeof labels[number];
+  const ids = {} as Record<Label, string>, label = (id: string) => labels.find(key => ids[key] === id)!;
+  const stamp = (at: number) => `neutral_store_before_${new Date(at).toISOString().replace(/[-:]/gu, '').replace('T', '_').slice(0, 15)}`;
+  const first = stamp(Date.now() + day), second = stamp(Date.now() + 2 * day), third = stamp(Date.now() + 3 * day), old = stamp(Date.now() - 30 * day);
+  const events = {} as Record<'paid' | 'sent' | 'declined' | 'declinedMoved' | 'declinedReceived' | 'declinedLate' | 'openReceived', { body: string; headers: Record<string, string> }>;
+  const chargesOf = (key: Label) => [...provider.payments.values()].filter(payment => payment.key.includes(ids[key]));
+  let shop: Host;
+  async function command(key: Label, kind: string, payload: object = {}, database = name, actor = 'operator') {
+    const db = await connect(database);
+    try {
+      const { rows: [{ r }] } = await db.query(`SELECT public.subscription_command_apply(gen_random_uuid(),s.client_id,$2,s.id,$3,$4::jsonb,now(),$5::jsonb) AS r
+        FROM public.subscriptions s WHERE s.id=$1`, [ids[key], `${actor}:${randomUUID()}`, kind, JSON.stringify({ actorKind: actor, ...payload }), terms]);
+      expect(r, `${key} ${kind}`).toMatchObject({ status: 'applied' });
+    } finally { await db.end(); }
+  }
+  const next = async (key: Label, database = name) => { const db = await connect(database);
+    try { return new Date((await db.query('SELECT next_cycle_at AS at FROM public.subscriptions WHERE id=$1', [ids[key]])).rows[0].at as string); } finally { await db.end(); } };
+  const sql = async (database: string, statement: string) => { const db = await connect(database); try { await db.query(`BEGIN; SET LOCAL session_replication_role=replica; ${statement}; COMMIT`); } finally { await db.end(); } };
+  const setNext = (key: Label, at: Date, database = name) => sql(database, `UPDATE public.subscriptions SET next_cycle_at='${at.toISOString()}' WHERE id='${ids[key]}'`);
+  const move = (key: Label, at: Date, database = name) => command(key, 'slide_next_cycle', { newNextCycleAt: at.toISOString() }, database);
+  /** Nothing may be connected to the source while it is copied. */
+  async function copy(target: string, source = name) {
+    await client.end();
+    const admin = await connect('postgres');
+    try { await admin.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=$1', [source]);
+      await admin.query(`CREATE DATABASE ${target} TEMPLATE ${source}`); await admin.query(`COMMENT ON DATABASE ${target} IS '${demonstrationMarker}'`); }
+    finally { await admin.end(); }
+    client = await connect(name);
+  }
+  /** The cases that stop the release, as `<subscription>: <reason>` for each database. */
+  async function cases() {
+    const answer = await release();
+    if (answer.released || !('cases' in answer) || !answer.cases) throw new Error(`released: ${JSON.stringify(answer)}`);
+    expect(answer).toMatchObject({ kind: 'refused', code: 'starter_jobs_release_differences' });
+    const found: Record<string, string[]> = {};
+    for (const row of answer.cases) (found[row.database] ??= []).push(row.unreadable ? 'unreadable' : `${label(row.subscription!)}: ${row.stopsRelease!.map(reason => reason.replace(/\d{4}-[\dT:.-]+Z/gu, '<time>')).join('; ')}`);
+    return Object.fromEntries(Object.entries(found).map(([database, rows]) => [database, rows.sort()]));
+  }
+  beforeAll(async () => {
+    shop = await host();
+    for (const key of labels) {
+      const order = await shop.buy('subscription'); await shop.event(provider.settle(order.payment)); ids[key] = await subscriptionOf(order.orderRef);
+    }
+    // Some renew before the others, but not before their purchase. Three are declined before the backup, two have no result yet, three are due at it.
+    for (const key of ['declined', 'declinedMoved', 'declinedReceived', 'declinedLate', 'openReceived'] as const) await setNext(key, new Date());
+    const run = await renew(), declined = run.charged; expect(declined, JSON.stringify(run.result)).toHaveLength(5);
+    const open = (payment: { key: string }) => payment.key.includes(ids.declinedLate) || payment.key.includes(ids.openReceived);
+    for (const payment of declined) if (!open(payment)) expect(await shop.event(provider.settle(payment.id, 'failed'))).toBe(200);
+    for (const key of ['paid', 'paidPaused', 'sent'] as const) await setNext(key, new Date());
+    await command('resumesHere', 'pause', { pausePreset: '2_weeks' }); await command('shortPause', 'pause', { pausePreset: '2_weeks' });
+    await shop.close(); await copy(first);
+
+    // The shop goes on in the first copy.
+    const there = await host({ database: first });
+    try {
+      await command('cancelled', 'cancel', { reason: 'customer_request' }, first, 'customer'); await command('resumesHere', 'cancel', { reason: 'customer_request' }, first, 'customer');
+      await command('paused', 'pause', { pausePreset: 'indefinite' }, first); await command('newer', 'cancel', { reason: 'customer_request' }, first, 'customer'); await sql(first, `UPDATE public.subscription_pause_windows SET ends_at=ends_at+interval '14 days' WHERE subscription_id='${ids.shortPause}'`);
+      const { result, charged } = await renew(undefined, first); expect(charged, JSON.stringify(result)).toHaveLength(3);
+      for (const payment of charged) if (payment.key.includes(ids.paid)) events.paid = provider.settle(payment.id); else if (payment.key.includes(ids.paidPaused)) { expect(await there.event(provider.settle(payment.id))).toBe(200); await command('paidPaused', 'pause', { pausePreset: '2_weeks' }, first); } else events.sent = { body: `id=${payment.id}`, headers: {} };
+      for (const payment of declined) if (!open(payment)) events[(['declined', 'declinedMoved', 'declinedReceived'] as const).find(key => payment.key.includes(ids[key]))!] = provider.settle(payment.id);
+      for (const key of ['orderedNow', 'orderedNowSent'] as const) await command(key, 'order_now', { confirmedChargeTiming: true }, first, 'customer');
+      const ordered = (await renew(new Date((await next('orderedNowSent', first)).getTime() + 1000).toISOString(), first)).charged.find(payment => payment.key.includes(ids.orderedNow));
+      for (const event of [events.paid, events.declined, events.declinedMoved, provider.settle(ordered!.id)]) expect(await there.event(event)).toBe(200);
+      // The payment arrives, but it is never applied to the renewal.
+      await sql(first, "ALTER TABLE public.commerce_settlement_intents ADD CONSTRAINT fixture_apply_fault CHECK (status<>'settled') NOT VALID");
+      expect(await there.event(events.declinedReceived)).toBeGreaterThanOrEqual(500);
+      events.openReceived = provider.settle(declined.find(payment => payment.key.includes(ids.openReceived))!.id); expect(await there.event(events.openReceived)).toBeGreaterThanOrEqual(500);
+      await sql(first, 'ALTER TABLE public.commerce_settlement_intents DROP CONSTRAINT fixture_apply_fault');
+      // The first attempt fails after all, and the next one is paid. The starter cannot try this card form again yet, so write that result.
+      events.declinedLate = provider.settle(declined.find(payment => payment.key.includes(ids.declinedLate))!.id, 'failed'); expect(await there.event(events.declinedLate)).toBe(200);
+      await sql(first, `UPDATE public.subscription_retry_obligations SET state='recovered',attempt_sequence=1,next_retry_at=NULL WHERE subscription_id='${ids.declinedLate}'`);
+      for (const key of ['moved', 'movedTwice', 'movedAlike', 'movedPaused'] as const) await move(key, new Date((await next(key)).getTime() + 5 * day), first);
+      await command('movedPaused', 'pause', { pausePreset: '2_weeks' }, first);
+    } finally { await there.close(); }
+    // A second restore put another database aside, and an old one is older than the backup.
+    await copy(second, first); await move('movedTwice', new Date((await next('movedTwice')).getTime() + 10 * day), second);
+    const older = await connect('postgres'); try { await older.query(`CREATE DATABASE ${old}`); } finally { await older.end(); }
+    await move('movedAlike', new Date((await next('movedAlike')).getTime() + 5 * day));
+    // The same pauses here, which end a little later than there. The dates below them differ.
+    for (const key of ['paidPaused', 'movedPaused'] as const) await command(key, 'pause', { pausePreset: '2_weeks' });
+    await hold();
+  }, 180_000);
+
+  afterAll(async () => { await shop?.close(); });
+
+  it('refuses while a customer would be charged wrongly, and each remedy removes its case', async () => {
+    const all = ['cancelled: cancelled there', 'declined: the next date there is <time>; the renewal of <time> is paid there', 'declinedMoved: the next date there is <time>; the renewal of <time> is paid there',
+      'declinedLate: the renewal of <time> is paid there', 'declinedReceived: the renewal of <time> is paid there', 'openReceived: the renewal of <time> is paid there',
+      'moved: the next date there is <time>', 'movedTwice: the next date there is <time>', 'newer: cancelled there', 'orderedNow: the next date there is <time>; the renewal of <time> is paid there', 'orderedNowSent: the renewal of <time> was sent to the provider there, without a result', 'paid: the next date there is <time>; the renewal of <time> is paid there', 'movedPaused: paused there until <time>, paused here until <time>', 'paidPaused: paused there until <time>, paused here until <time>; the renewal of <time> is paid there', 'paused: paused there',
+      'resumesHere: cancelled there, paused here until <time>', 'sent: the renewal of <time> was sent to the provider there, without a result', 'shortPause: paused there until <time>, paused here until <time>'].sort();
+    expect(await cases()).toEqual({ [first]: all, [second]: all });
+    // Only the listing knows the amount, and it equals the charge there.
+    const shown = await readHeldJobs(client, config, connect);
+    if (!('release' in shown)) throw new Error('not held');
+    expect(shown.dueRenewals.map(row => [label(String(row.subscription)), row.amountMinor, row.noticeSent]).sort()).toEqual([['paid', chargesOf('paid')[0]!.amountMinor, false], ['sent', chargesOf('sent')[0]!.amountMinor, false]]);
+    expect(shown.release).toMatchObject({ renewalsChargedAtOnce: 2, renewalsWithoutSentNotice: 2, totalMinor: { [config.market.currency]: 2 * chargesOf('paid')[0]!.amountMinor } });
+    expect(Array.isArray(shown.previousDatabases) && shown.previousDatabases.map(row => row.database)).toEqual([first, second]);
+    expect(JSON.stringify(shown)).not.toContain(ids.same);
+    // The time of the last event there tells a change after a restore from one that the older backup already had.
+    const copied = await connect(first); let cancelledAt: string;
+    try { cancelledAt = (await copied.query("SELECT occurred_at FROM public.subscription_events WHERE subscription_id=$1 AND event_type LIKE '%.cancel'", [ids.cancelled])).rows[0].occurred_at; } finally { await copied.end(); }
+    const listed = (shown.previousDatabases as { subscriptions: { subscription: string; there: { lastEvent: string; lastEventAt: string } }[] }[])[0]!.subscriptions.find(row => row.subscription === ids.cancelled)!.there;
+    expect([listed.lastEvent, new Date(listed.lastEventAt)]).toEqual(['subscription.customer_self_service.cancel', new Date(cancelledAt)]);
+
+    const left = async (gone: Label[]) => { for (const key of gone) all.splice(all.findIndex(row => row.startsWith(`${key}:`)), 1); expect(await cases(), gone.join()).toEqual({ [first]: all, [second]: all }); };
+    await command('cancelled', 'cancel', { reason: 'customer_request' }); await command('resumesHere', 'cancel', { reason: 'customer_request' }); await left(['cancelled', 'resumesHere']);
+    await command('paused', 'pause', { pausePreset: 'indefinite' }); await left(['paused']);
+    shop = await host();
+    // A renewal that this store does not know: the pause and the resume after its date move it one interval on, to the same date as there.
+    for (const key of ['paid', 'sent'] as const) { await command(key, 'pause', { pausePreset: 'indefinite' }); await command(key, 'resume', { confirmedChargeTiming: true }); }
+    expect((await next('paid')).getTime()).toBe((await next('paid', first)).getTime());
+    await left(['paid']);
+    // No date answers for a payment without a result. A pause without an end or a cancellation stops the charge.
+    await command('sent', 'pause', { pausePreset: 'indefinite' }); await command('paidPaused', 'cancel', { reason: 'customer_request' }); await left(['sent', 'paidPaused']);
+    // A pause with an end is resumed first. The cancellation there is the older state, so that customer only waits for the release.
+    await command('movedPaused', 'resume', { confirmedChargeTiming: true }); await command('movedPaused', 'pause', { pausePreset: 'indefinite' }); await left(['movedPaused']);
+    const kept = await next('newer'); await command('newer', 'pause', { pausePreset: 'indefinite' }); await left(['newer']);
+    expect(await shop.event(events.declined)).toBe(200); await left(['declined']);
+    expect(await shop.event(events.declinedReceived)).toBe(200); await left(['declinedReceived']);
+    // The same attempt is open here. A late decline could start another one, so its payment has to arrive here first.
+    expect(await shop.event(events.openReceived)).toBe(200); await left(['openReceived']);
+    // Its open payment holds a cancellation back. The late decline arrives here too, and the case stays until the customer is safe.
+    expect(await shop.event(events.declinedLate)).toBe(200); await left([]);
+    await command('declinedLate', 'cancel', { reason: 'customer_request' }); await left(['declinedLate']);
+    await move('orderedNowSent', new Date((await next('orderedNowSent')).getTime() + 5 * day)); await left([]);
+    await command('orderedNowSent', 'cancel', { reason: 'customer_request' }); await left(['orderedNowSent']);
+    // The same date as there is not enough while the declined renewal can still be charged again.
+    await setNext('declinedMoved', await next('declinedMoved', first));
+    all.splice(all.findIndex(row => row.startsWith('declinedMoved')), 1, 'declinedMoved: the renewal of <time> is paid there');
+    await left([]); expect(await shop.event(events.declinedMoved)).toBe(200); await left(['declinedMoved']);
+    await move('moved', await next('moved', first)); await left(['moved']);
+    await command('orderedNow', 'pause', { pausePreset: 'indefinite' }); await command('shortPause', 'cancel', { reason: 'customer_request' }); await left(['orderedNow', 'shortPause']);
+    // The later of the two dates counts, whichever copy has it.
+    await move('movedTwice', await next('movedTwice', first)); expect(await cases()).toEqual({ [second]: ['movedTwice: the next date there is <time>'] });
+    await setNext('movedTwice', new Date((await next('movedTwice', second)).getTime() + day), first);
+    await move('movedTwice', await next('movedTwice', second)); expect(await cases()).toEqual({ [first]: ['movedTwice: the next date there is <time>'] });
+    await move('movedTwice', await next('movedTwice', first));
+
+    expect(await release()).toMatchObject({ released: true, observed: expect.stringContaining(`${first}, ${second}`) });
+    // A resume after the release keeps the date. After a pause with an end, the shown date is the one that the pause would have set there.
+    await command('newer', 'resume', { confirmedChargeTiming: true }); expect(await next('newer')).toEqual(kept);
+    const paused = Array.isArray(shown.previousDatabases) && 'subscriptions' in shown.previousDatabases[0]! ? shown.previousDatabases[0].subscriptions.find(row => row.subscription === ids.movedPaused) : undefined;
+    const after = (paused!.there as { nextDateAfterPause: string }).nextDateAfterPause;
+    await command('movedPaused', 'resume', { confirmedChargeTiming: true }); await move('movedPaused', new Date(after)); expect(await next('movedPaused')).toEqual(new Date(after));
+    const there = await connect(first); try { await there.query("SELECT public.subscription_auto_resume_due(100,now()+interval '15 days')"); } finally { await there.end(); }
+    expect((await next('movedPaused', first)).toISOString()).toBe(new Date(after).toISOString());
+    // Nobody pays twice for the same renewal, now or when the declined ones would be tried again.
+    const before = Object.fromEntries(labels.map(key => [key, chargesOf(key).length]));
+    expect((await renew()).charged).toEqual([]); expect((await renew(new Date(Date.now() + 8 * day).toISOString())).charged).toEqual([]);
+    expect(before).toMatchObject({ paid: 1, paidPaused: 1, sent: 1, declined: 1, declinedMoved: 1, orderedNow: 1, orderedNowSent: 1, declinedReceived: 1, declinedLate: 1, openReceived: 1, cancelled: 0, same: 0 });
+    // The next cases compare again.
+    for (const key of ['newer', 'movedPaused'] as const) await command(key, 'pause', { pausePreset: 'indefinite' });
+  }, 120_000);
+  it('refuses one millisecond too early, and nobody changes a subscription while the release compares', async () => {
+    await hold(); await setNext('moved', new Date((await next('moved', first)).getTime() - 1));
+    expect(await cases()).toEqual({ [first]: ['moved: the next date there is <time>'], [second]: ['moved: the next date there is <time>'] });
+    await setNext('moved', await next('moved', first));
+    const blocked: unknown[] = [];
+    const watched: typeof connect = async database => {
+      await owner.query("BEGIN; SET LOCAL lock_timeout='100ms'; UPDATE public.subscriptions SET status=status; COMMIT").then(() => blocked.push('changed'), error => blocked.push(error.code));
+      return connect(database);
+    };
+    expect(await releaseStoreJobs(client, await heldAt(), watched)).toMatchObject({ released: true });
+    expect(blocked).toEqual(['55P03', '55P03']);
+  });
+  it('refuses until the erasure of a customer is repeated here', async () => {
+    await hold();
+    const customer = String((await owner.query('SELECT client_id AS id FROM public.subscriptions WHERE id=$1', [ids.same])).rows[0].id);
+    const erase = (database: string, id: string) => sql(database, `INSERT INTO public.identity_privacy_erasures (erasure_id,idempotency_key,client_id,actor_principal_id,contract_version,contributor_versions,dispositions,retained_obligations,completed_at)
+      VALUES (gen_random_uuid(),gen_random_uuid(),'${id}',gen_random_uuid(),'identity.erasure.v1','{}','[]','[]',now())`);
+    // This store never knew the other customer, so nobody can erase it here.
+    await erase(first, customer); await erase(first, randomUUID());
+    const found = { customer, stopsRelease: ['this customer was erased there. Repeat the erasure here'] };
+    expect(await release()).toMatchObject({ released: false, code: 'starter_jobs_release_differences', cases: [{ database: first, ...found }] });
+    const shown = await readHeldJobs(client, config, connect);
+    expect('previousDatabases' in shown && shown.previousDatabases).toMatchObject([{ database: first, erasures: [found] }, { database: second, erasures: [] }]);
+    await erase(name, customer); expect(await release()).toMatchObject({ released: true });
+  });
+  it('names a previous database that it cannot read, and compares no more after a rename', async () => {
+    await hold();
+    const say = async (statement: string) => { const admin = await connect('postgres'); try { await admin.query(statement); } finally { await admin.end(); } };
+    await say(`CREATE DATABASE ${third}`); expect(await cases()).toEqual({ [third]: ['unreadable'] });
+    await say(`ALTER DATABASE ${third} RENAME TO ${third}_unread`); expect(await release()).toMatchObject({ released: true });
+  });
+});

@@ -1295,7 +1295,7 @@ it("admits only approved adapter tokens for all three families in assembled rele
   });
 });
 
-const retryForward = "supabase/migrations/20261219231829_managed_retry_authority.sql";
+const retryForward = "supabase/migrations/20261219231834_managed_retry_authority.sql";
 
 it("admits only the reviewed managed retry forward and its exact provider counts", () => {
   const bytes = readFileSync(join(sourceRoot, retryForward));

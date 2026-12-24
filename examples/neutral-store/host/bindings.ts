@@ -8,6 +8,7 @@ import type { StoreConfig } from '../shared/config.ts';
 import { managedOperations, operations } from '../shared/operation-types.ts';
 import { actionAdmissionDocs } from './origin-policy.ts';
 import type { ActionInput, ActionResult, ManagedOperation, Operation } from '../shared/api.ts';
+import { isConfiguredLocale, isPolish, type Locale } from '../shared/locales.ts';
 import { operationLimits } from '../shared/limits.ts';
 import { bindCatalogueOffers, evaluateOffer, isRecord, parseCheckoutCart, selectionPaymentRestriction, unsupportedCartField, validateCheckoutCart } from '../shared/offer.ts';
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
@@ -22,6 +23,7 @@ import type { EmailTransport } from '@openlup/platform/communications';
 import type { InvoiceProviderPort } from '@openlup/platform/invoicing/contracts';
 import { sandboxDisabledRefusal } from './checkout-recovery.ts';
 import type { HostAuthHandlers } from './auth-routes.ts';
+import type { StoreJobAdmission } from './job-admission.ts';
 
 export interface VerifiedActor {
   kind?: 'anonymous' | 'customer' | 'operator' | 'delegate';
@@ -72,6 +74,8 @@ export interface PaymentWebhookBinding {
 export interface ApplicationBindings {
   /** Programmatic owner composition only; never serialized as an HTTP action. */
   personalData?: PersonalDataContributorRegistry<PgQueryExecutor>;
+  /** Asked by an authenticated `/api/cron/<instanceKey>` call before its job runs. */
+  admitJob?(definitionId: string): Promise<StoreJobAdmission>;
   /** Optional provider webhook ingress routed before same-origin browser admission. */
   paymentWebhook?: PaymentWebhookBinding;
   /** Optional Payment Element CSP directive additions when an interactive card rail is mounted. */
@@ -102,9 +106,13 @@ export interface ApplicationBindings {
   scopedMixedQuotes?: boolean;
   /** Optional programmatic auth handlers & capabilities manifest; never serialized directly over HTTP. */
   authHandlers?: HostAuthHandlers;
+  /** The requester key of this host for the sign-in limits; requesterKeyFor when absent. */
+  requesterKey?: ((request: IncomingMessage) => string | undefined) | undefined;
   actions: Partial<Record<ManagedOperation, ActionBinding>>;
   resolveCatalogue?: ReturnType<typeof composeCatalogueStorefront>['resolveCatalogue'];
   resolveSaleCatalogue?: ReturnType<typeof composeCatalogueStorefront>['resolveSaleCatalogue'];
+  resolvePublishedOffers?: (config: StoreConfig, shown: (products: readonly StarterCatalogueItem[]) => StarterCatalogueItem | undefined) =>
+    ReturnType<ReturnType<typeof composeCatalogueStorefront>['resolvePublishedOffers']>;
   resolveBundleCards?(config: StoreConfig, saleProducts?: readonly StarterCatalogueItem[]): Promise<StoreConfig>;
   readAvailability?(config: StoreConfig, sku: string): Promise<number | null>;
   authenticate: ((request: IncomingMessage) => Promise<VerifiedActor>) & {
@@ -117,15 +125,17 @@ export interface ApplicationBindings {
 }
 
 /** The default per-requester quota key: a digest of the socket peer address.
- * This local host trusts its socket peer only, never forwarding headers or a
- * contact supplied by the caller, so requests behind one proxy share its quota.
- * A host behind a trusted proxy replaces this function in one place. A
+ * It trusts the socket peer only, never forwarding headers or a contact supplied
+ * by the caller, so requests behind one proxy share its quota. `--trusted-proxy`
+ * and a store's own `requesterKey` replace it in host/requester.ts. A
  * replacement returns a lowercase 64-hex SHA-256 digest, or `undefined` when it
  * cannot identify the requester; quotas then fail closed. */
 export function requesterKeyFor(request: IncomingMessage): string | undefined {
   const peer = request.socket.remoteAddress;
-  return peer ? createHash('sha256').update(peer.toLowerCase()).digest('hex') : undefined;
+  return peer ? digestAddress(peer.toLowerCase()) : undefined;
 }
+
+export const digestAddress = (address: string) => createHash('sha256').update(address).digest('hex');
 
 export const requesterKeyRefusal = () => new Error('OPENLUP_E_STARTER_REQUESTER_KEY_INVALID\n'
   + 'Observed: The requesterKey option of composeNativeBindings is not a function or returned a value that is not a digest.\n'
@@ -325,6 +335,24 @@ export function unsupportedSelection(input: ActionInput): Refusal | undefined {
     fix: 'Use cart.mode and cart.cadenceDays with SKU and quantity per line. Review separate purchases for different terms.' };
 }
 
+/** The buyer's language for a message on a refusal. */
+export const messageLocale = (payload: Record<string, unknown>, { config }: Pick<ActionContext, 'config'>): Locale =>
+  isConfiguredLocale(payload.locale, config.market) ? payload.locale : config.market.defaultLocale;
+/** Names the product that the store does not sell, or not in the wanted mode. Every other refusal keeps its code alone. */
+export function unsoldRefusal(code: string, { sku, mode }: Record<string, unknown>, payload: Record<string, unknown>, context: ActionContext): Refusal {
+  const gone = code === 'unknown_sku', { cart } = payload;
+  if (typeof sku !== 'string' || !(gone || (code === 'purchase_mode_unavailable' && mode)) || !isRecord(cart) || !Array.isArray(cart.lines)) return { ok: false, code };
+  const product = (context.quoteProducts ?? context.config.offer.products).find(item => item.sku === sku);
+  // One product can be on a line of each mode. A part of a box has no line of its own.
+  const index = cart.lines.findIndex(line => isRecord(line) && line.sku === sku && (gone || (line.mode ?? cart.mode) === mode));
+  const locale = messageLocale(payload, context), pl = isPolish(locale), recurring = mode === 'subscription';
+  const reason = gone ? pl ? 'już nie do kupienia. Usuń produkt.' : 'no longer sold. Remove the product.'
+    : pl ? `sprzedaż ${recurring ? 'w subskrypcji' : 'jednorazowa'} jest teraz wyłączona. Wybierz inny sposób zakupu lub usuń produkt.`
+      : `not sold as a ${recurring ? 'subscription' : 'one-time purchase'} now. Choose another purchase option or remove the product.`;
+  return { ok: false, code, fix: gone ? 'Remove the named product.' : 'Choose another purchase mode for the named product, or remove it.',
+    issues: [{ path: index < 0 ? 'cart.lines' : `cart.lines.${index}`, code: 'product_not_sold', subject: sku, message: `${product?.name[locale] ?? sku}: ${reason}` }] };
+}
+
 export async function dispatchAction(
   bindings: ApplicationBindings,
   operation: ManagedOperation,
@@ -394,7 +422,7 @@ export async function dispatchAction(
     }
     const selected = operation === 'checkout.create' && bindings.actions[operation]
       ? preCheck : validateCheckoutCart(context.config, input.cart, context.quoteProducts);
-    if (!selected.ok) return { ok: false,code: selected.issues[0]!.code };
+    if (!selected.ok) return unsoldRefusal(selected.issues[0]!.code, selected.issues[0]!, input, context);
     if (selected.cart.mode === 'subscription' && (operation === 'offer.validate' || !bindings.actions[operation])
       && input.acquisitionCapability !== 'subscription-acquisition.v1') return { ok: false,code: 'acquisition_terms_capability_required' };
     if (selected.cart.mode === 'subscription' && operation === 'offer.validate' && !bindings.actions[operation]) return { ok: false,code: 'host_binding_required' };

@@ -9,6 +9,7 @@ import type { StoreConfig } from '../shared/config.ts';
 import { createNativeRenewalCodec, createPostgresRetryStore } from '@openlup/platform/subscriptions';
 import type { ApplicationBindings, ActionContext } from './bindings.ts';
 import { isUuid, sameUuid } from './recurring-fence.ts';
+import { refusedCard } from './renewal-review.ts';
 
 const refused = (code = 'starter_recovery_unavailable') => ({ ok: false as const, code });
 export const isRecoveryToken = (value: unknown): value is string => operationTypes['payment.recover'].input.shape.token.safeParse(value, { jitless: true }).success;
@@ -31,11 +32,22 @@ async function readOwned(db: PoolClient, tokenHash: string, context: ActionConte
         ELSE false END AS dispatched,
       orders.status AS order_status, intent.status AS intent_status, obligation.next_retry_at,
       token.revoked_at IS NULL AND token.expires_at>clock_timestamp() AS active_token,
-      method.health_state,method.method_ref,method.evidence_ref,
+      -- A recorded provider method and its confirmation have their own owner. The mirror below serves the simulator.
+      saved.recorded, saved.card,
+      CASE WHEN saved.recorded THEN CASE WHEN saved.card->>'subscription_id'=subscription.id::text
+        AND public.subscription_method_chargeable_unattended(subscription.id,now()) THEN 'healthy' END ELSE method.health_state END AS health_state,
+      -- SQL never charges a card again after a refusal for good. Say so before the customer confirms it.
+      ${refusedCard('subscription.id', 'intent.id', 'public.subscription_retry_decision(obligation.id,now())')} AS card_refused,
+      CASE WHEN saved.recorded THEN saved.card->>'provider_method_ref' ELSE method.method_ref END AS method_ref,
+      CASE WHEN saved.recorded THEN saved.card->>'id' ELSE method.evidence_ref END AS evidence_ref,
+      saved.recorded AND token.revoked_at IS NOT NULL AND EXISTS (SELECT FROM public.commerce_checkout_recovery_tokens newer
+        WHERE newer.order_id=orders.id AND newer.client_id=token.client_id AND newer.id<>token.id
+          AND newer.revoked_at IS NULL AND newer.expires_at>clock_timestamp()) AS replaced,
       terms.settlement_channel_key,terms.authorization_ref,terms.unattended_charge_authorized_at,
-      grant_row.method_ref AS granted_method, grant_row.id AS authorization_id,grant_row.token_id=token.id AS grant_token,
+      coalesce(grant_row.method_ref,confirmed.method_ref) AS granted_method, coalesce(grant_row.id,confirmed.id) AS authorization_id,
+      coalesce(grant_row.token_id,confirmed.token_id)=token.id AS grant_token,
       to_char(grant_row.authorized_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS authorized_at,
-      receipt.id IS NOT NULL AS scheduled,
+      receipt.id IS NOT NULL OR confirmed.scheduled_at IS NOT NULL AS scheduled,
       to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS server_now
     FROM public.commerce_checkout_recovery_tokens token
     JOIN public.commerce_orders orders ON orders.id=token.order_id AND orders.client_id=token.client_id
@@ -59,8 +71,21 @@ async function readOwned(db: PoolClient, tokenHash: string, context: ActionConte
     LEFT JOIN public.subscription_retry_receipts receipt ON receipt.obligation_id=obligation.id
       AND receipt.kind='schedule' AND receipt.receipt_key='starter-recovery:'||grant_row.id::text
       AND receipt.input->>'authorizationId'=grant_row.id::text
+    CROSS JOIN LATERAL (SELECT uses.recorded, CASE WHEN uses.recorded THEN public.payment_method_ref_read(health->>'provider_kind',health->>'provider_method_ref') END AS card
+      FROM public.subscription_method_uses_recorded_refs(subscription.id) uses(recorded), public.subscription_method_health_read(subscription.id) health) saved
+    -- Only a confirmation through this very link counts. A newer link revokes it, and the customer confirms again.
+    LEFT JOIN LATERAL jsonb_to_record(public.payment_method_recovery_authority_read(obligation.method_recovery_authority_id))
+      confirmed(id uuid, token_id uuid, case_id uuid, retry_attempt integer, method_ref text, scheduled_at timestamptz, revoked_at timestamptz)
+      ON saved.recorded AND confirmed.token_id=token.id AND confirmed.case_id=cases.id AND confirmed.retry_attempt=obligation.retry_attempt AND confirmed.revoked_at IS NULL
     WHERE token.token_hash=$1 AND token.client_id=$2::uuid AND client.principal_id=$3::uuid`,
   [tokenHash, context.actor.customerRef, context.actor.principalRef])).rows[0] ?? null;
+}
+
+/** SQL accepts a confirmation only for a card whose recorded consent names this recovery case. Nothing else of the card changes. */
+async function nameCaseInConsent(db: PoolClient, { card, case_id, token_id }: { card: Record<string, unknown>; case_id: string; token_id: string }) {
+  await db.query('SELECT public.payment_method_ref_upsert($1,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,$9,$10::boolean,$11::timestamptz,$12::jsonb,$13::jsonb)', [
+    `starter-recovery-method:${token_id}`, card.client_id, card.subscription_id, card.provider_kind, card.method_kind, card.provider_customer_ref,
+    card.provider_method_ref, card.provider_mandate_ref, card.status, card.active, card.expires_at, { recoveryCaseId: case_id }, card.raw_provider_payload]);
 }
 
 /** This route authorizes/schedules only. The native retry driver owns execution. */
@@ -99,6 +124,7 @@ export function composeAuthenticatedRecovery(pool: Pool, options?: { channelKey?
             failedAttempts: row.retry_attempt, automaticRetryLimit: limit,
             nextRetryAt: eligible() && (state === 'awaiting_confirmation' || phase === 'scheduled') ? row.eligible_at.toISOString() : null,
             total: { amountMinor: Number(row.total_amount_minor), currency: row.currency_code }, ...(phase ? { phase } : {}) } } : {}) } });
+        if (row.replaced && row.state === 'waiting') return refused('starter_recovery_link_replaced');
         // A fresh link sees the same attempt. Only the original grant can reconcile an inactive link.
         if (!row.active_token && !(row.grant_token && row.scheduled)) return refused();
         if (row.authorization_id && !row.scheduled) return refused();
@@ -116,7 +142,7 @@ export function composeAuthenticatedRecovery(pool: Pool, options?: { channelKey?
           || (payload.expectedAttempt !== undefined && payload.expectedAttempt !== row.retry_attempt)
           || row.pricing_mode === 'net_fixed' || row.active_token !== true || row.subscription_status !== 'active' || row.case_status !== 'open'
           || row.state !== 'waiting' || row.order_status !== 'pending_payment' || row.intent_status !== 'failed') return refused();
-        if (row.health_state !== 'healthy' || !row.method_ref || !row.evidence_ref
+        if (row.health_state !== 'healthy' || row.card_refused || !row.method_ref || !row.evidence_ref
           || (channelKey === 'sandbox' && !row.sandbox_ready)
           || row.settlement_channel_key !== channelKey || row.frozen_channel !== channelKey
           || row.frozen_authorization !== row.authorization_ref || !row.authorization_ref || !row.unattended_charge_authorized_at) {
@@ -124,16 +150,16 @@ export function composeAuthenticatedRecovery(pool: Pool, options?: { channelKey?
         }
         if (payload.action === 'read') return success(row.next_retry_at === null ? 'exhausted' : 'awaiting_confirmation');
         const store = createPostgresRetryStore(db);
+        if (row.recorded) await nameCaseInConsent(db, row);
         const authorization = await store.authorizeRecovery(row.operation_id, row.token_id, row.method_ref, row.evidence_ref, row.server_now);
         if (!isUuid(authorization.id) || !sameUuid(authorization.token_id, row.token_id)
-          || !sameUuid(authorization.obligation_id, row.obligation_id)) return refused();
-        const authorized = await readOwned(db, hash, context);
-        if (!authorized?.authorized_at) return refused();
-        const scheduled = await store.scheduleRecovery(row.operation_id, `starter-recovery:${authorization.id}`,
-          authorization.id, authorized.authorized_at);
-        if (scheduled.scheduled !== true || !sameUuid(scheduled.obligationId, row.obligation_id)) return refused();
+          || !(row.recorded ? sameUuid(authorization.case_id, row.case_id) : sameUuid(authorization.obligation_id, row.obligation_id))) return refused();
+        const at = row.recorded ? row.server_now : (await readOwned(db, hash, context))?.authorized_at;
+        if (!at) return refused();
+        const scheduled = await store.scheduleRecovery(row.operation_id, `starter-recovery:${authorization.id}`, authorization.id, at);
+        if (scheduled.scheduled !== true || (!row.recorded && !sameUuid(scheduled.obligationId, row.obligation_id))) return refused();
         row = await readOwned(db, hash, context);
-        if (row?.scheduled !== true || !eligible()) return refused();
+        if (row?.scheduled !== true || !sameUuid(row.authorization_id, authorization.id) || !eligible()) return refused();
         await db.query('COMMIT');
         return success('authorized_retry', 'scheduled');
       } catch { return refused(); }

@@ -1593,6 +1593,12 @@ it('routes post-purchase mail by parcel and paid component and requires independ
       };
       await refuseRefund(await request('approved', 'none'));
       await refuseRefund(await request('approved', 'partial', item.amount + 1));
+      // An equal amount does not name the return. The operator confirms which refund paid it.
+      await refuseRefund(returnRequestId);
+      await expect(enqueuePartialRefund(runtime, returnRequestId)).rejects.toThrow('starter_refund_unconfirmed');
+      const { rows: [{ linked }] } = await runtime.query(`SELECT public.payment_return_refund_link($1,
+        (public.payment_return_refund($2,$1)#>>'{refunds,0,refundId}')::uuid) AS linked`, [returnRequestId, orderId]);
+      expect(linked).toMatchObject({ orderId, amountMinor: item.amount, approvedMinor: item.amount, replayed: false });
       const partialId = await enqueuePartialRefund(runtime, returnRequestId.toUpperCase());
       expect(await enqueuePartialRefund(runtime, returnRequestId)).toBe(partialId);
       const partial = await persisted(refund.event_type, orderId);
@@ -1601,6 +1607,13 @@ it('routes post-purchase mail by parcel and paid component and requires independ
       const refunded = await sendOnce(partial, returnRequestId);
       expect(refunded).toMatch(/refund/i);
       expect(refunded).toContain('XTS');
+      // The store's own event for one part carries that amount, and the signed event that confirmed it.
+      const own = (providerEventId: string) => event('commerce.order.refund_processed', { refundEvidenceVersion: 'provider-refund.v2',
+        refundCents: item.amount, refundedCents: item.amount, providerEventId, currency: 'XTS' });
+      expect(await dispatch(own('evt:' + orderId + ':other'))).toMatchObject({ detail: { skipped: 'refund_unconfirmed' } });
+      const part = await sendOnce(own('evt:' + orderId + ':first'), orderId);
+      expect(part).toContain((item.amount / 100).toFixed(2));
+      expect(part).not.toContain('Total refunded');
       const { composePortalCapabilities } = await import('../../examples/neutral-store/host/e4-composition.ts');
       const { operatorSupport } = await import('../../examples/neutral-store/host/support.ts');
       const ask = composePortalCapabilities(runtime, async () => false)['account.invoiceCorrection']!;
@@ -1613,10 +1626,11 @@ it('routes post-purchase mail by parcel and paid component and requires independ
         { entityId: invoiceId, invoiceOrderRef: orderId, status: 'forwarded' }] } });
       expect((await runtime.query('SELECT id,status FROM public.accounting_documents WHERE order_id=$1', [orderId])).rows)
         .toEqual([{ id: invoiceId, status: 'issued' }]);
-      // A second compatible approval makes the one settlement ambiguous for both requests.
-      await refuseRefund(await request('approved'));
-      await refuseRefund(returnRequestId);
-      await expect(enqueuePartialRefund(runtime, returnRequestId)).rejects.toThrow('starter_refund_unconfirmed');
+      // A second equal approval has no refund of its own, and it cannot take the one of the first.
+      const equal = await request('approved');
+      await refuseRefund(equal);
+      await expect(enqueuePartialRefund(runtime, equal)).rejects.toThrow('starter_refund_unconfirmed');
+      expect(await enqueuePartialRefund(runtime, returnRequestId)).toBe(partialId);
       await payment.refund('refunded', 7799 - item.amount, 'last');
       const [full] = (await owner.query(`SELECT * FROM public.outbox_events
         WHERE aggregate_id=$1 AND event_type='commerce.order.refund_processed' AND NOT payload ? 'returnRequestId'`, [orderId])).rows;
@@ -1655,7 +1669,7 @@ it('routes post-purchase mail by parcel and paid component and requires independ
         FROM channel WHERE commerce_orders.id=$1`, [orderId, randomUUID()]);
       expect(await dispatch(event('commerce.shipment.delivered', { shipmentUuid: replacement, trackingNumber: 'PARCEL-A' })))
         .toEqual({ kind: 'processed', detail: { skipped: 'channel_owns_buyer_comms' } });
-      expect(transport.sent).toHaveLength(13);
+      expect(transport.sent).toHaveLength(14);
       expect(await readdir(directory)).toEqual([]);
     });
   } finally { await receipts.close(); }

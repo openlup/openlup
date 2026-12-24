@@ -12,6 +12,7 @@ import type { ReadinessReport, RequiredSchema } from "@openlup/core/readiness";
 import { withNativeDeliveryAlignmentRenewalAdmission } from "./postgresDeliveryAlignmentStore.js";
 import { createNativeRetryDriver, type NativeRetryDriverOptions } from "./nativeRetryDriver.js";
 import { nativeSubscriptionSchema } from "./nativeSubscriptionSchema.js";
+import { unskippedPage, type SkipSubscription } from "./skippedSubscriptions.js";
 import { createPostgresStockWaitScheduler } from "./postgresStockWaitScheduler.js";
 
 /** Explicit native selection under a host-owned population lease; construction mounts nothing. */
@@ -37,6 +38,9 @@ export function createNativeSubscriptionBinding(input: {
   /** Optional host check for the original purchase before any fresh charge.
    * Return a safe reason code to defer. Prepared attempts still reconcile. */
   initialPurchaseIssue?: (subscriptionId: string) => Promise<string | null>;
+  /** Return true to leave a subscription for another worker. No renewal, stock wait or retry of it is claimed or read back,
+   * and it takes no place in the batch. Expired holds and superseded waits are closed as before. */
+  skipSubscription?: SkipSubscription;
   /** Optional dynamic tax resolver for net_fixed renewals. */
   dynamicTax?: RenewalDynamicTaxPort;
   retry: Pick<NativeRetryDriverOptions, "readFrozenMandate" | "retryInput" | "payments" | "recoveredTemplate" | "retryCadence" | "freshOperationIds">;
@@ -107,6 +111,24 @@ export function createNativeSubscriptionBinding(input: {
       },
     },
   };
+  /** The selection moves every row that it returns to the end of the queue. So undo it, and move only the rows that are kept. */
+  async function selectStockWaits(skip: SkipSubscription, limit: number, now: string) {
+    return input.withTransaction(async db => {
+      const bound = { ...input, executor: db, codec: input.codec, withTransaction: <T>(work: (session: SubscriptionQueryExecutor) => Promise<T>) => work(db) };
+      const scheduler = createPostgresStockWaitScheduler(bound), bounded = await scheduler.supported();
+      await db.query("SAVEPOINT stock_wait_selection");
+      const kept = await unskippedPage(limit, skip, async page => {
+        const rows = await (bounded ? scheduler.listCandidates(page, now) : createPostgresStockWaitStore(bound).listCandidates({ limit: page, asOf: now }));
+        await db.query("ROLLBACK TO SAVEPOINT stock_wait_selection");
+        return rows;
+      }, row => row.subscriptionId);
+      const cases = kept.flatMap(row => row.binding.caseId ?? []);
+      const operations = kept.filter(row => row.binding.caseId === null).map(row => input.codec.identity(row.frozenSnapshot));
+      if (cases.length) await db.query("UPDATE public.subscription_stock_wait_cases SET last_selected_at=$2::timestamptz WHERE id=ANY($1::uuid[])", [cases, now]);
+      if (operations.length) await db.query("UPDATE public.subscription_renewal_operations SET updated_at=$2::timestamptz WHERE identity_key=ANY($1::text[])", [operations, now]);
+      return kept;
+    });
+  }
   function due(snapshot: RenewalFrozenSnapshot): RenewalDue {
     return { ...snapshot, cadenceDays: snapshot.templateSnapshot.cadenceDays, currency: snapshot.pricingSnapshot.currency,
       deliveryAdmission: "allowed", deliveryBlockReason: null };
@@ -119,15 +141,17 @@ export function createNativeSubscriptionBinding(input: {
     async run() {
       return input.withRunLease(input.population, async () => {
         const now = input.now(), limit = input.batchLimit ?? 50;
-        await deps.inventory.expireReservations({ now, limit: Math.max(limit, 100) });
+        await deps.inventory.expireReservations({ now, limit: Math.max(limit, 100) }).catch((error: unknown) => {
+          // The worker of the skipped subscriptions can be expiring the same reservations just now.
+          if (!input.skipSubscription || (error as { code?: unknown } | null)?.code !== "55P03") throw error;
+        });
         const retries = await retry.run(now, limit, { diagnostics: input.retryDiagnostics });
         const renewals: AutomaticRenewalRunResult[] = [];
         const seen = new Set<string>();
         const boundedStockWait = await stockScheduler.supported();
         if (boundedStockWait) await stockScheduler.closeStale(limit, now);
-        const stockCandidates = boundedStockWait
-          ? await stockScheduler.listCandidates(limit, now)
-          : await stock.listCandidates({ limit, asOf: now });
+        const stockCandidates = input.skipSubscription ? await selectStockWaits(input.skipSubscription, limit, now)
+          : boundedStockWait ? await stockScheduler.listCandidates(limit, now) : await stock.listCandidates({ limit, asOf: now });
         for (const candidate of stockCandidates) {
           seen.add(candidate.subscriptionId);
           const snapshot = candidate.frozenSnapshot;
@@ -197,7 +221,8 @@ export function createNativeSubscriptionBinding(input: {
             }, due(snapshot), now);
           }, deps.policy));
         }
-        const normalDue = (await stock.listNormalDue({ limit, asOf: now })).filter(row => !seen.has(row.subscriptionId));
+        const normalDue = (await unskippedPage(limit, input.skipSubscription,
+          page => stock.listNormalDue({ limit: page, asOf: now }), row => row.subscriptionId)).filter(row => !seen.has(row.subscriptionId));
         renewals.push(...await runRenewalBatchRows(normalDue, row => runOneAutomaticSubscriptionRenewal(deps, row, now), deps.policy, { concurrency }));
         return { retries, renewals };
       });

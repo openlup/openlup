@@ -1,7 +1,9 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { once as onceEvent } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { env as hostEnvironment } from 'node:process';
@@ -362,7 +364,12 @@ it('no job works on the database of another store', async () => {
 }, 90_000);
 
 /** Start the real host file and stop it after the check. */
-async function host(port: number, extra: string[], check: () => Promise<void>) {
+async function host(extra: string[], check: (port: number) => Promise<void>) {
+  // Another run on this computer can hold a fixed port.
+  const probe = createServer().listen(0, '127.0.0.1');
+  await onceEvent(probe, 'listening');
+  const { port } = probe.address() as AddressInfo;
+  await new Promise(done => probe.close(done));
   const address = join(directory, 'database-url');
   await writeFile(address, runtimeUrl, { mode: 0o600 });
   const child = spawn(process.execPath, [...process.execArgv, fileURLToPath(new URL('../../examples/neutral-store/host/server.ts', import.meta.url)),
@@ -372,16 +379,16 @@ async function host(port: number, extra: string[], check: () => Promise<void>) {
   const ended = new Promise(done => child.once('exit', done));
   try {
     await waitFor(() => expect(output).toContain(`http://127.0.0.1:${port}`));
-    await check();
+    await check(port);
   } finally { child.kill('SIGTERM'); await ended; }
   return output;
 }
 
 it('a renewal receipt links to the public address of the real host', async () => {
-  for (const [port, storeOrigin] of [[4874, undefined], [4875, 'https://store.example.test']] as const) {
+  for (const storeOrigin of [undefined, 'https://store.example.test']) {
     const { subscriptionId } = await buySubscription();
     childOptions(undefined, storeOrigin);
-    await host(port, ['--worker'], async () => {
+    await host(['--worker'], async port => {
       await waitFor(async () => expect(await charges(subscriptionId)).toEqual(once));
       const { rows: [renewal] } = await owner.query(`SELECT o.id FROM public.commerce_orders o
         JOIN public.subscription_renewal_operations op ON op.id=o.renewal_operation_id WHERE op.subscription_id=$1`, [subscriptionId]);
@@ -397,7 +404,7 @@ it('the real host does the work with --worker, and none without it', async () =>
   const { orderRef } = await buySubscription();
   const bought = await captured();
   childOptions('off');
-  const silent = await host(4872, [], async () => { await settle(); });
+  const silent = await host([], async () => { await settle(); });
   expect(silent).not.toContain('background work');
   expect(await captured()).toEqual(bought);
   expect(await lockSession()).toEqual([]);
@@ -405,7 +412,7 @@ it('the real host does the work with --worker, and none without it', async () =>
   expect(await workerConnected(runtime, base.id, 500)).toBe(false);
   const starting = workerConnected(runtime, base.id, 40_000);
 
-  const working = await host(4873, ['--worker'], async () => {
+  const working = await host(['--worker'], async () => {
     await waitFor(async () => expect(await paidMails()).toContain(`order_${orderRef}`));
     expect(await lockSession()).toHaveLength(1);
     expect(await starting).toBe(true);

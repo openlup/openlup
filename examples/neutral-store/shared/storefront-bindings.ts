@@ -375,6 +375,12 @@ export interface CheckoutBindingOptions {
   onCreated?: (body: ActionInput, answer: ActionResult) => void;
 }
 
+/** An order from this tab exists or may still arrive, so its own reservation can explain a shortage. */
+const pendingRecord = (record: StoredRecord | null) => record?.sentAt !== undefined || record?.ordered === true;
+export function checkoutPending(storage: () => CheckoutStorage, configuration: string): boolean {
+  try { return pendingRecord(parseRecord(storage().getItem(checkoutRecordKey(configuration)))); } catch { return false; }
+}
+
 /**
  * Binds the controller to the starter's checkout. The key of a purchase is its stored continuation value, sent
  * unchanged in `Idempotency-Key`; nothing is cached, so every read reads tab storage. No body, token or key is
@@ -615,7 +621,7 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
   return {
     bindings,
     /** The record shows an order or a create that may still arrive, so the continuation panel shows on load. */
-    pending(): boolean { const record = stored(); return record?.sentAt !== undefined || record?.ordered === true; },
+    pending: (): boolean => pendingRecord(stored()),
     /**
      * Migrates a record written before the bindings: one without a fingerprint takes `reviewed`, keeping its
      * identity and host fields. Call it right before each submit. A throwing write propagates.
