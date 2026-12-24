@@ -508,6 +508,7 @@ duty, retry and delivery evidence, including for guest orders.
 
 | Action | What happens | Refusal code |
 | --- | --- | --- |
+| Leave a one-time order unpaid in a starter with the default settings | The order and its stock hold expire after 30 minutes (`purchase.reservationMinutes`), before the first reminder is due after one hour (`checkoutRecoveryReminders`). A buyer without a payment in progress gets the message about the expired checkout and no reminder. | — |
 | Install a changed reminder schedule during an open reminder episode | The refusal counts pending-payment orders with blocking waves and no pin for that reminder kind. See the [reminder installation guide](../how-to/build/checkout-recovery.md#install-reminder-stages-and-hours) for the checkout and cart conditions and when to retry. | `checkout_recovery_schedule_change_blocked_open_episodes` |
 | Run a cart reminder job under a separate database role without the episode helper grant | The job stops before enqueueing. As the database owner, run the `GRANT EXECUTE` statement in the error hint for that role, then retry. | `checkout_recovery_cart_runtime_grant_required` |
 | Send a later checkout-recovery stage after a wave was compacted | With a schedule installed, the compacted wave consumes both stages and the later stage is skipped. Without a schedule row, historical hours identify the stage. Abandoned-cart stages keep their event types after compaction. | — |
