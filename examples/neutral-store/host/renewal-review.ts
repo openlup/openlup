@@ -26,9 +26,10 @@ export function renewalReview(sandboxOnly = false, maxAgeHours?: number) {
            AND r.order_id=i.order_id AND r.settlement_intent_id=i.id THEN d.id END AS case_id,
          decision->>'route' AS retry_route,
          CASE WHEN decision->>'route' = 'reconcile' AND decision->>'reconcileReason' <> 'prepared' THEN decision->>'reconcileReason'
-              WHEN (decision->>'methodUnavailable' = 'true' AND NOT (${confirmationEnded})) OR (${unavailable}) THEN 'payment_method_unavailable'
+              WHEN decision->>'methodUnavailable' = 'true' OR (${unavailable}) THEN 'payment_method_unavailable'
               WHEN decision->>'route' IN ('retry','authorized') AND ${overdue} THEN 'retry_overdue'
               ELSE COALESCE(decision->>'failureClass', r.failure_class, op.terminal_reason) END AS failure_code,
+         NOT (${unavailable}) AND ${confirmationEnded} AS confirmation_ended,
          (${manual}) AS net_fixed,
          i.order_id, i.amount_minor, i.currency_code,
          GREATEST(op.updated_at, r.updated_at) AS updated_at,
@@ -80,7 +81,7 @@ export async function readRecoveryCase(db: Pool | PoolClient, actor: string, ope
       CASE WHEN (d.status='open' AND s.status='active' AND c.lifecycle_stage IN ('customer','lead')
             AND d.retry_attempt=r.retry_attempt AND o.status='pending_payment' AND i.status='failed'
             AND NOT r.net_fixed AND r.retry_route IN ('retry','customer')
-            AND r.failure_code IS DISTINCT FROM 'payment_method_unavailable'
+            AND (r.failure_code IS DISTINCT FROM 'payment_method_unavailable' OR r.confirmation_ended)
             AND NOT EXISTS (SELECT FROM public.subscription_retry_recovery_authorizations a
               WHERE a.obligation_id=r.obligation_id AND a.retry_attempt=r.retry_attempt)
             AND EXISTS (SELECT FROM public.subscription_dunning_notifications n WHERE n.case_id=d.id

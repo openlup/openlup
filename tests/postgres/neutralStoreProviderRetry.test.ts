@@ -91,7 +91,7 @@ async function host(paymentAdapter?: PaymentAdapter) {
   return {
     act,
     /** An action for a signed-in customer, below the HTTP sign-in. */
-    as: (operation: string, client: { id: string; principal_id: string }, data: object) => bindings.actions[operation]!({ locale: config.market.defaultLocale, ...data },
+    as: (operation: string, client: { id: string; principal_id: string }, data: object) => bindings.actions[operation]!({ ...data },
       { actor: { customerRef: client.id, principalRef: client.principal_id }, config, commandKey: randomUUID() } as never) as Promise<{ ok: boolean; value: Record<string, unknown> }>,
     webhook: async (event: { body: string; headers: Record<string, string> }) =>
       (await fetch(`${base}/api/webhooks/${paymentAdapter!.capabilities.providerKind}`, { method: 'POST', ...event })).status,
@@ -207,11 +207,11 @@ async function renewal(adapter: PaymentAdapter | undefined, at: Date, settings =
     now: () => at.toISOString(), capture: createPrivateCapture(join(directory, 'renewal')) }) as { retries: Retry[] };
 }
 /** Decline by a signed event: the provider accepts the charge, and the issuer refuses it later. */
-async function declineLater(subject: Awaited<ReturnType<typeof subscribed>>, provider: Provider, hours: number) {
+async function declineLater(subject: Awaited<ReturnType<typeof subscribed>>, provider: Provider, hours: number, error: Row["last_payment_error"] = insufficient) {
   provider.state.renewal = 'processing';
   await subject.run(hours);
   const row = subject.mine().at(-1)!;
-  Object.assign(row, { status: 'requires_payment_method', last_payment_error: insufficient });
+  Object.assign(row, { status: 'requires_payment_method', last_payment_error: error });
   expect(await subject.event('payment_intent.payment_failed', row, hours)).toBe(200);
   return row;
 }
@@ -736,7 +736,7 @@ it('lets an operator send a payment link to a buyer who never signed in, for the
     expect(await issue(own.client, randomUUID())).toMatchObject(refusal);
     for (const change of [
       ["UPDATE public.subscriptions SET status='paused' WHERE id=$1", subject.id],
-      ["UPDATE public.subscription_dunning_cases SET status='expired' WHERE id=$1", own.case],
+      ["UPDATE public.subscription_dunning_cases SET status='expired', expired_at=now() WHERE id=$1", own.case],
       ["UPDATE public.commerce_orders SET status='cancelled' WHERE id=$1", own.order],
       ["UPDATE public.clients SET lifecycle_stage='inactive' WHERE id=$1", own.client],
     ] as [string, string][]) expect(await issue(own.client, own.case, change), change[0]).toMatchObject(refusal);
@@ -809,7 +809,7 @@ it('retries after a processing error of the issuer, and leaves a code that it do
   expect(await unknown.facts()).toBeUndefined();
   // The lease of the run ends in the time of this simulation.
   await owner.query(`BEGIN; SET LOCAL session_replication_role=replica;
-    UPDATE public.subscription_renewal_operations SET lease_expires_at=now()-interval '1 minute' WHERE subscription_id='${unknown.id}'; COMMIT`);
+    UPDATE public.subscription_renewal_operations SET claimed_at=now()-interval '10 minutes', lease_expires_at=now()-interval '1 minute' WHERE subscription_id='${unknown.id}'; COMMIT`);
   expect(await exceptions(unknown)).toEqual(['renewal_unconfirmed']);
 }), 180_000);
 
@@ -827,6 +827,16 @@ it('charges no second time when the expired card was collected after all and the
   for (let run = 0; run < 2; run++) expect(await ofSubject(subject, await renewal(adapter, new Date(Date.now() + 1000)))).toEqual([]);
   expect(subject.mine()).toEqual([expect.objectContaining({ status: 'succeeded' })]);
   expect(await subject.facts()).toMatchObject({ state: 'waiting', attempt_sequence: 0 });
+}), 120_000);
+
+it('offers no confirmation of a card that a signed event refused for good', () => withStore(async (provider, store, adapter) => {
+  const subject = await subscribed(store, provider, adapter);
+  await declineLater(subject, provider, 0, { type: 'card_error', code: 'card_declined', decline_code: 'lost_card' });
+  expect(await subject.facts()).toMatchObject({ state: 'waiting', retry_attempt: 1, decision: { route: 'customer', failureClass: 'hard_do_not_retry' } });
+  const link = await customer(subject, subject.at(0));
+  for (const action of ['read', 'authorize'] as const) expect(await link.open(action)).toMatchObject({ ok: true, value: { state: 'method_unavailable' } });
+  await renewal(adapter, new Date(Date.now() + 1000));
+  expect(subject.mine()).toHaveLength(1);
 }), 120_000);
 
 /** The signed-in customer replaces the card in the account. The provider's own page already saved the new one. */

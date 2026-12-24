@@ -13,7 +13,7 @@ To cancel a payment that the card issuer declined in the direct reply, the start
 
 If a reply is lost after a retry was sent, the provider's signed event pays the renewal once. Until then the operator panel shows the renewal under Exceptions, and the background worker counts it. For a retry that is too late, or whose confirmation ended, an operator can send a new payment link.
 
-If the renewal job stops right after it recorded a decline, the next run now opens the missing recovery case, and the customer gets the one message.
+If the renewal job stops right after it recorded a decline, the next run now opens the missing recovery case, and the customer gets the one message. If the job starts again only after the payment link of that message would have ended, no message goes out, and an operator sends a new link.
 
 A renewal with an expired card now counts as declined, so the customer gets the message. Before, the starter knew only two codes of the provider and kept every other refusal as an unknown result. It now accepts each code that its own list of issuer declines names. A code outside that list still stays unknown.
 

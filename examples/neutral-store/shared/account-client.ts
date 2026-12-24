@@ -201,7 +201,7 @@ export async function submitCareCommand(sub: Pick<PortalSubscription, 'action'>,
 }
 type RecoveryValue = OperationValue<'payment.recover'>;
 type RecoveryRenewal = NonNullable<RecoveryValue['renewal']>;
-/** `replaced`: a newer link for the same payment was sent, and only that one works. */
+/** `replaced`: a newer link for the same payment exists. A second final decline makes one without a new message. */
 export type RecoveryView = { state: RecoveryState; renewal?: RecoveryRenewal; replaced?: true };
 // A review phase may have no authorized retry behind it. Send the buyer to support.
 const recoveryStateFor = (value: RecoveryValue): RecoveryState => value.renewal?.phase === 'review_required' ? 'support' : value.state;
@@ -232,7 +232,8 @@ export async function readRecoveryView(action: 'read' | 'authorize', locale: Loc
 }
 export function recoveryDetail(view: RecoveryView, locale: Locale): string {
   const r = view.renewal;
-  if (view.replaced) return pick(['We sent you a newer link for this payment. Open the latest message.', 'Wysłaliśmy nowszy link do tej płatności. Otwórz najnowszą wiadomość.'], locale);
+  if (view.replaced) return pick(['There is a newer link for this payment. Open the latest message, or ask support for a new link.',
+    'Do tej płatności jest nowszy link. Otwórz najnowszą wiadomość albo poproś obsługę o nowy link.'], locale);
   if (!r) return view.state === 'unavailable' ? pick(['Ask support for a fresh link for this renewal.', 'Poproś obsługę o nowy link do tego odnowienia.'], locale) : '';
   const phase = {
     scheduled: ['Retry scheduled.', 'Zaplanowano ponowienie.'],
@@ -506,8 +507,8 @@ export function cardReplacement(sub: CardSubscription, locale: Locale,
     if (status !== 'cancelled') reload(status === 'replaced');
   };
   return {
-    hint: label + t('Only this subscription will change. No purchase now. If a renewal is unpaid, its next payment uses the new card. Your default and other agreements stay unchanged. Replacement does not revoke the old card.',
-      'Zmiana obejmuje tylko tę subskrypcję. Teraz nic nie kupujesz. Jeśli odnowienie nie jest opłacone, następna płatność obciąży nową kartę. Domyślna metoda i pozostałe umowy nie zmienią się. Wymiana nie unieważnia starej karty.'),
+    hint: label + t('Only this subscription will change. No purchase now. If a renewal is unpaid, its next payment uses the new card and can come before the planned date. Your default and other agreements stay unchanged. Replacement does not revoke the old card.',
+      'Zmiana obejmuje tylko tę subskrypcję. Teraz nic nie kupujesz. Jeśli odnowienie nie jest opłacone, następna płatność obciąży nową kartę i może nastąpić przed planowanym terminem. Domyślna metoda i pozostałe umowy nie zmienią się. Wymiana nie unieważnia starej karty.'),
     message: state?.message, busy: state?.busy, run,
     label: url ? t('Confirm replacement', 'Potwierdź wymianę') : t('Replace card', 'Wymień kartę'),
     link: !state?.uncertain && url && { url, text: t('Set up the card in a new tab, then return here', 'Zapisz kartę w nowej karcie przeglądarki i wróć tutaj') },

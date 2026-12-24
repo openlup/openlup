@@ -2671,7 +2671,7 @@ be paid. An order that has neither a draft nor that link is still refused.
 `customer_support_issue_recovery` with the same rights, search path and ACL. The
 function also accepts a client with the stage `lead`, but only for the client's
 own open dunning case, active subscription and unpaid renewal order. A foreign
-case and every other stage are still refused with `lifecycle_not_eligible`.
+case and every other stage are still refused.
 
 ## Native offer-policy inputs
 
