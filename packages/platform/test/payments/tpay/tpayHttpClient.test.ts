@@ -428,6 +428,8 @@ describe("Tpay HTTP client", () => {
   it.each([
     ["non-2xx", () => httpResponse({}, false, 500), "tpay_request_failed"],
     ["invalid JSON", () => httpResponse(new Error("invalid json")), "tpay_invalid_response"],
+    ["rejection with paid evidence", () => httpResponse({ transactionId: "01HX", title: "TR-123", status: "failed",
+      paidAmount: "0.00", payments: { amountPaid: "49.90", errors: [{ errorCode: "104" }] } }), "tpay_invalid_response"],
     ["missing transaction id", () => httpResponse({ title: "TR-123", status: "pending" }), "tpay_invalid_response"],
   ])("keeps a %s response dispatch-unknown", async (_name, response, code) => {
     const fetchImpl = vi.fn(async (url: string) => url.endsWith("/oauth/auth")

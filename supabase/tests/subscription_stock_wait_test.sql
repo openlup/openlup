@@ -222,9 +222,12 @@ SELECT public.subscription_stock_wait_admit(input,due,now()) FROM _sw_input;
 INSERT INTO public.commerce_payment_intents(target_kind,order_id,subscription_id,subscription_cycle_id,payment_id,status,amount_cents,currency)
 SELECT 'subscription_cycle',o.id,o.subscription_id,o.subscription_cycle_id,p.id,'created',o.total_cents,o.currency
  FROM public.commerce_orders o JOIN public.commerce_payments p ON p.order_id=o.id WHERE o.subscription_id='cb000000-0000-4000-8000-000000000004';
-INSERT INTO public.commerce_payment_attempts(payment_intent_id,payment_id,provider,idempotency_key,status,amount_cents,currency,provider_attempt_id)
-SELECT i.id,i.payment_id,'example','sw-durable-attempt','failed',i.amount_cents,i.currency,'sw-provider-ack' FROM public.commerce_payment_intents i WHERE i.subscription_id='cb000000-0000-4000-8000-000000000004';
-UPDATE public.subscription_cycles SET status='retry_scheduled',next_retry_at=now(),retry_attempt=1 WHERE subscription_id='cb000000-0000-4000-8000-000000000004';
+SELECT public.commerce_payment_control_record_attempt('sw-durable-attempt',
+ (SELECT id FROM public.commerce_payment_intents WHERE subscription_id='cb000000-0000-4000-8000-000000000004'),
+ 'example','sw-provider-ack',NULL,'processing',NULL,'{}','{}');
+SELECT public.commerce_payment_control_apply_result('sw-durable-decline',
+ (SELECT id FROM public.commerce_payment_intents WHERE subscription_id='cb000000-0000-4000-8000-000000000004'),
+ NULL,'failed',now()-interval '24 hours','declined','soft_retryable','neutral_hint');
 SELECT is(public.subscription_stock_wait_frozen('cb000000-0000-4000-8000-000000000004','2026-08-01T10:00:00Z'),NULL::jsonb,'provider egress never freezes retry entitlement at attempt zero');
 SELECT is((SELECT count(*)::integer FROM public.subscription_stock_wait_candidates(50,now()) row WHERE row->>'subscriptionId'='cb000000-0000-4000-8000-000000000004'),0,'supply recovery excludes provider-owned obligation');
 SELECT is((SELECT count(*)::integer FROM public.subscription_stock_wait_normal_due(50,now()) row WHERE row->>'subscriptionId'='cb000000-0000-4000-8000-000000000004'),1,'ordinary dunning remains discoverable after recovery decline');

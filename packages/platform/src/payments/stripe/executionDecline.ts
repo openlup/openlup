@@ -1,7 +1,7 @@
 import { stripeFailureEvidence } from "./stripeFailureEvidence.js";
-import { failureEvidencePayload, type PaymentFailureEvidence } from "./paymentFailureEvidence.js";
+import { evidenceRecord, failureEvidencePayload, type PaymentFailureEvidence } from "./paymentFailureEvidence.js";
 import type { PaymentExecutionResult } from "./donorContracts.js";
-import { declineCodeHints } from "./declineFailureHints.js";
+import { stripeRefusalSignals } from "./declineFailureHints.js";
 
 /**
  * Normalization of a refusal the provider throws instead of returning.
@@ -41,23 +41,30 @@ type DeclinedExecutionFacts = Omit<PaymentExecutionResult, "provider" | "request
  * treating one as a decline would apply a terminal `failed` result to a charge
  * that may have gone through.
  */
-export function declineFromError(error: unknown): ExecutionDecline | null {
+export function declineFromError(error: unknown, request?: { paymentMethodRef?: string | null; amountMinor: number; currency: string }): ExecutionDecline | null {
   if (!error || typeof error !== "object") return null;
   const raw = error as Record<string, unknown>;
   if (raw.type !== PROVIDER_DECLINE_ERROR_TYPE) return null;
   const intent = raw.payment_intent && typeof raw.payment_intent === "object"
     ? raw.payment_intent as Record<string, unknown>
     : null;
-  const declineCode = readOptionalString(raw, "decline_code");
-  const adviceCode = readOptionalString(raw, "advice_code");
-  // Translated here, where the code vocabulary is owned, so the control plane
-  // classifies the refusal without ever seeing an acquirer code.
-  const neutralReasonHints = declineCodeHints(declineCode);
   const evidence = stripeFailureEvidence(raw, { source: "execution" });
+  if (!evidence?.refusalVerified || intent?.status === "canceled") return null;
+  if (request) {
+    if ((intent?.amount != null && intent.amount !== request.amountMinor)
+      || (intent?.currency != null && String(intent.currency).toUpperCase() !== request.currency.toUpperCase())) return null;
+    for (const method of [raw.payment_method, intent?.payment_method, evidenceRecord(intent?.last_payment_error).payment_method]) {
+      const id = typeof method === "string" ? method : evidenceRecord(method).id;
+      if (id && request.paymentMethodRef && id !== request.paymentMethodRef) return null;
+    }
+  }
+  const code = evidence.code ?? UNSPECIFIED_DECLINE_CODE;
+  const declineCode = evidence.declineCode;
+  const { neutralReasonHints, adviceCode } = stripeRefusalSignals(code, declineCode, intent?.status, evidence.adviceCode);
   return {
-    ...(evidence ? { diagnosticFailureEvidence: evidence } : {}),
+    diagnosticFailureEvidence: evidence,
     decline: {
-      code: readOptionalString(raw, "code") ?? UNSPECIFIED_DECLINE_CODE,
+      code,
       // Reserved for a payer bank that cannot hold a reusable mandate at all.
       // A refused charge on an already-registered method proves the opposite,
       // so this rail never claims it.

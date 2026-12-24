@@ -30,6 +30,8 @@ BEGIN
   INSERT INTO public.commerce_payment_attempts(payment_intent_id,payment_id,provider,idempotency_key,status,amount_cents,currency)
     SELECT id,payment_id,'example','fixture-failure:'||cycle||':'||rung,'failed',amount_cents,currency
       FROM public.commerce_payment_intents WHERE id=intent RETURNING id INTO attempt;
+  UPDATE public.commerce_payment_attempts SET failure_class='soft_retryable' WHERE id=attempt;
+  UPDATE public.commerce_payment_intents SET active_attempt_id=attempt,status='failed' WHERE id=intent;
   INSERT INTO public.subscription_events(subscription_id,cycle_id,event_type,payload)
     SELECT subscription_id,id,CASE WHEN next_retry_at IS NULL THEN 'subscription.payment_failed' ELSE 'subscription.retry_scheduled' END,
       jsonb_build_object('paymentIntentId',intent,'paymentAttemptId',attempt,'retryAttempt',rung,'source','payment.control.v0')
@@ -190,10 +192,10 @@ SELECT public.subscription_try_schedule_recovery_retry(
 );
 
 SELECT ok(
-  (SELECT next_retry_at <= now()
+  (SELECT next_retry_at = now() + interval '7 days'
      FROM public.subscription_cycles
     WHERE id = 'd1c00000-0000-0000-0000-000000000001'),
-  'webhook-side handshake makes the same failed cycle immediately due'
+  'redeemed consent cannot advance the promised retry'
 );
 
 SELECT is(
@@ -677,22 +679,21 @@ UPDATE public.commerce_payment_method_refs
    SET updated_at = '2026-06-13T00:00:01Z'::timestamptz
  WHERE provider_method_ref = 'pm_upd_ref';
 
--- 18-20: the failed cycle becomes due now, and the subscription's method mirror
--- converges on exactly what the redeem rail leaves behind.
+-- A method observation has no scoped customer authorization.
 SELECT public.subscription_try_schedule_recovery_retry(
   (SELECT case_id FROM _upd_case), 'pm_upd_ref', '2026-06-13T00:00:01Z'::timestamptz, 'method_ref_webhook'
 );
 SELECT ok(
-  (SELECT next_retry_at <= now()
+  (SELECT next_retry_at = now() + interval '7 days'
      FROM public.subscription_cycles
     WHERE id = 'd3c00000-0000-0000-0000-000000000001'),
-  'a webhook-confirmed method update makes the same failed cycle immediately due'
+  'method observation preserves the promised date'
 );
 SELECT is(
   (SELECT (payment_method_ref, payment_method_kind)::text
      FROM public.subscriptions WHERE id = 'd3000000-0000-0000-0000-000000000001'),
-  '(pm_upd_ref,card)',
-  'the account rail now writes the subscription method mirror it used to skip'
+  '(,)',
+  'observation alone does not install a recovery binding'
 );
 SELECT is(
   (SELECT (payment_method_ref, payment_method_kind)::text
@@ -712,15 +713,15 @@ SELECT is(
   (SELECT next_retry_at FROM public.subscription_cycles
     WHERE id = 'd3c00000-0000-0000-0000-000000000001'),
   (SELECT next_retry_at FROM _upd_due),
-  'a redelivered method webhook cannot move an already-due retry'
+  'a redelivered method webhook cannot move a promised retry'
 );
 SELECT is(
   (SELECT count(*)::integer
      FROM public.subscription_events
     WHERE subscription_id = 'd3000000-0000-0000-0000-000000000001'
       AND event_type = 'subscription.retry_scheduled'),
-  1,
-  'the retry event stays emitted exactly once across the redelivery'
+  0,
+  'neither delivery issues a recovery retry'
 );
 
 -- 23: a method the rail retired never schedules, however fresh its row is.

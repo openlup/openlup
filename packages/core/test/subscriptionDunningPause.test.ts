@@ -41,7 +41,7 @@ function plannedCycle(subscription: EngineSubscription = makeSubscription()): En
 }
 
 // Walks recordPaymentFailure `attempts` times, exactly as a host would.
-function refusedCycle(attempts: number, failureClass?: string): EngineCycle {
+function refusedCycle(attempts: number, failureClass = "soft_retryable"): EngineCycle {
   let cycle = plannedCycle();
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     cycle = unwrap(recordPaymentFailure({ cycle, failedAt, reason: "provider_declined", failureClass })).cycle;
@@ -80,10 +80,10 @@ describe("isDunningLadderExhausted", () => {
   it("agrees with recordPaymentFailure when both are given the same custom ladder", () => {
     const shortLadder: CycleRetryCadence = { backoffHours: [24] };
     let cycle = plannedCycle();
-    cycle = unwrap(recordPaymentFailure({ cycle, failedAt, reason: "provider_declined", cadence: shortLadder })).cycle;
+    cycle = unwrap(recordPaymentFailure({ cycle, failedAt, reason: "provider_declined", failureClass: "soft_retryable", cadence: shortLadder })).cycle;
     expect(cycle).toMatchObject({ status: "retry_scheduled", retryAttempt: 1 });
     expect(isDunningLadderExhausted(cycle, shortLadder)).toBe(false);
-    cycle = unwrap(recordPaymentFailure({ cycle, failedAt, reason: "provider_declined", cadence: shortLadder })).cycle;
+    cycle = unwrap(recordPaymentFailure({ cycle, failedAt, reason: "provider_declined", failureClass: "soft_retryable", cadence: shortLadder })).cycle;
     expect(cycle).toMatchObject({ status: "payment_failed", retryAttempt: 2, nextRetryAt: null });
     expect(isDunningLadderExhausted(cycle, shortLadder)).toBe(true);
     expect(unwrap(pauseSubscriptionForExpiredDunning({

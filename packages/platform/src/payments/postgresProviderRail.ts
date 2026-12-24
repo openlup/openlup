@@ -137,7 +137,9 @@ export function createPostgresProviderPaymentRail(input: {
         providerSessionId,
         attemptStatus: execution.outcome.kind === "attempt" ? execution.outcome.status : "processing",
         nextActionKind, requestPayload: mergedRequestPayload,
-        responsePayload: kindUnknown ? { ...responsePayload, nextActionKindReplaced: true } : responsePayload }).catch(async (error: unknown) => {
+        responsePayload: { ...responsePayload,
+          ...(execution.outcome.kind === "decline" ? { refusal: execution.outcome.refusal } : {}),
+          ...(kindUnknown ? { nextActionKindReplaced: true } : {}) } }).catch(async (error: unknown) => {
         // The signed event of a payment can save its reference before the reply arrives.
         const saved = providerAttemptId ? await readRow(request.intentRef, prepared.paymentAttemptId).then(decodeProviderAttempt).catch(() => null) : null;
         if (!saved?.providerAttemptId) throw error;

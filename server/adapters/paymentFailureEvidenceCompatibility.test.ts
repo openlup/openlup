@@ -18,9 +18,9 @@ import { createStripeSandboxPaymentExecutionAdapter } from "@openlup/platform/pa
 import { displayReasonFor } from "./paymentFailureDisplay.js";
 import { classificationOf } from "@openlup/platform/payments";
 
-describe("diagnostic enrichment leaves shared policy unchanged", () => {
+describe("verified refusal evidence constrains shared policy", () => {
   it.each(["insufficient_funds", "expired_card", "restricted_card", "lost_card", "generic_decline", "unpublished_code"])(
-    "preserves real readback classification and recovery display for %s, even with conflicting advice", async (declineCode) => {
+    "honors issuer prohibition on readback for %s", async (declineCode) => {
       retrieve.mockResolvedValueOnce({ id: "pi_current", status: "requires_payment_method", amount: 1000,
         latest_charge: "ch_current", payment_method: "pm_current",
         last_payment_error: { type: "card_error", code: "card_declined", decline_code: declineCode,
@@ -32,8 +32,8 @@ describe("diagnostic enrichment leaves shared policy unchanged", () => {
       const { failureEvidence, ...legacyPayload } = enriched.rawPayload;
       expect(failureEvidence).toMatchObject({ declineCode, adviceCode: "do_not_try_again" });
       expect({ ...enriched, rawPayload: legacyPayload }).toEqual(legacy);
-      expect(classificationOf("failed", enriched)).toEqual({ failureClassification: { failureClass: "indeterminate", decidedBy: "default" } });
-      expect(customerCauseForFailureClass(enriched.rawPayload.failureClass as PaymentFailureClass)).toBe("unknown");
+      expect(classificationOf("failed", enriched)).toEqual({ failureClassification: { failureClass: "hard_do_not_retry", decidedBy: "advice_code" } });
+      expect(customerCauseForFailureClass(enriched.rawPayload.failureClass as PaymentFailureClass)).toBe("method_dead");
       expect(displayReasonFor(enriched.failureReason)).toBeNull();
     },
   );
@@ -55,17 +55,14 @@ describe("diagnostic enrichment leaves shared policy unchanged", () => {
       failureEvidence: { declineCode: code, refusalVerified: true } });
   });
 
-  it.each([
-    ["100", "indeterminate"], ["102", "indeterminate"], ["103", "soft_retryable"],
-    ["105", "indeterminate"], ["106", "soft_retry_delayed"], ["107", "hard_do_not_retry"],
-  ])("keeps existing Tpay classification for %s without promoting inferred advice", async (code, expectedClass) => {
-    const result = await normalizeTpayTransaction({ transactionId: "01HX", status: "pending",
-      payments: { attempts: [{ paymentErrorCode: code }] } });
-    expect(result).toMatchObject({ status: "failed", failureReason: `tpay_decline_${code}`,
-      rawPayload: { declineCode: code, failureClass: expectedClass,
-        failureEvidence: { declineCode: code, operation: null, method: null } } });
-    expect(displayReasonFor(result.failureReason)).toBe("provider_declined");
-  });
-
-
+  it.each(["100", "102", "103", "104", "105", "106", "107"])(
+    "keeps pending attempt %s unverified and unclassified", async code => {
+      const result = await normalizeTpayTransaction({ transactionId: "01HX", status: "pending",
+        payments: { attempts: [{ paymentErrorCode: code }] } });
+      expect(result).toMatchObject({ status: "pending", failureReason: null,
+        rawPayload: { failureEvidence: { declineCode: code, refusalVerified: false, adviceCode: null } } });
+      expect(result.rawPayload).not.toHaveProperty("failureClass");
+      expect(displayReasonFor(result.failureReason)).toBeNull();
+    },
+  );
 });

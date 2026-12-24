@@ -1,3 +1,4 @@
+import { classifyPaymentFailure } from "../payment/paymentFailureTaxonomy.js";
 import { nextRetryAttemptAt, type CycleRetryCadence } from "./cycleHardening.js";
 import type { SubscriptionCycleStatus } from "./types.js";
 import type {
@@ -137,13 +138,19 @@ export function recordPaymentFailure(input: {
   }
 
   const retryAttempt = input.cycle.retryAttempt + 1;
-  // The ladder owns its terminal decision.
-  const nextRetryAt = nextRetryAttemptAt(
+  if (input.reason === "provider_execution_indeterminate") {
+    return failure("invalid_transition", "Reconcile the payment before recording a refusal");
+  }
+  const reasonClass = classifyPaymentFailure({ failureReasonKey: input.reason }).failureClass;
+  const restriction = reasonClass === "indeterminate" ? input.failureClass : reasonClass;
+  const proposed = nextRetryAttemptAt(
     failedAt.toISOString(),
     retryAttempt,
     input.cadence,
-    input.failureClass,
+    restriction,
   );
+  const promised = input.cycle.nextRetryAt;
+  const nextRetryAt = proposed && promised && Date.parse(promised) > Date.parse(proposed) ? promised : proposed;
   const status: SubscriptionCycleStatus = nextRetryAt ? "retry_scheduled" : "payment_failed";
   const cycle: EngineCycle = {
     ...input.cycle,

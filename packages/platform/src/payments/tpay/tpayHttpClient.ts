@@ -2,6 +2,7 @@ import {
   buildTpayTransactionPayload,
   malformedConfiguredTransactionAmount,
   readNullableTransactionAmount,
+  readTransactionAmountEvidence,
   type TpayPaymentError,
   type TpayTransactionCreateInput,
   type TpayTransactionCreated,
@@ -216,6 +217,10 @@ export function createTpayHttpClient({
             timed.release();
           }
           const payments = asRecord(json.payments);
+          const errors = readPaymentErrors(payments.errors);
+          if (errors.length && readTransactionAmountEvidence(json, payments).paid.some(
+            field => "malformed" in field || field.amountMinor !== 0,
+          )) throw new Error("tpay_invalid_response");
           return {
             transactionId: readString(json, "transactionId"),
             title: readString(json, "title"),
@@ -223,7 +228,7 @@ export function createTpayHttpClient({
             transactionPaymentUrl: readNullableString(json, "transactionPaymentUrl"),
             requestId: readNullableString(json, "requestId"),
             payIdEligible: typeof payments.payIdEligible === "boolean" ? payments.payIdEligible : null,
-            errors: readPaymentErrors(payments.errors),
+            errors,
           };
         },
       });

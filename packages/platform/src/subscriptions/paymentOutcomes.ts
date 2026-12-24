@@ -11,7 +11,7 @@ export async function readAndApplyProviderOutcome(deps: AutomaticRenewalRunDeps,
   if (observed.operationId !== operation.operationId || observed.requestFingerprint !== operation.operationFingerprint
     || observed.externalAttemptRef !== externalAttemptRef || !observed.verifiedEvidenceRef || !observed.eventKey
     || !observed.firstRecordedAt || !observed.observedAt) throw new Error("subscription_renewal_verified_evidence_required");
-  if (observed.disposition === "ambiguous") return automaticRenewalResult(operation, "awaiting_provider", "provider_ambiguous");
+  if (observed.disposition === "ambiguous" || (observed.status === "failed" && (observed.disposition !== "observed" || observed.reason === "provider_execution_indeterminate"))) return automaticRenewalResult(operation, "awaiting_provider", "provider_ambiguous");
   const terminalAt = observed.occurredAt ?? occurredAt;
   if (observed.status === "failed") {
     const reason = observed.reason ?? "provider_failed";

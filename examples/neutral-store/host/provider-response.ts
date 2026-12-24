@@ -24,6 +24,7 @@ export const declineCode = literal('authentication_required', 'card_declined', '
 // Only fine codes with a neutral mapping in the payment adapter can cross the execution boundary.
 export const issuerDecline = literal(
   'approve_with_id', 'authentication_required', 'card_not_supported', 'card_velocity_exceeded', 'currency_not_supported',
+  'debit_not_authorized', 'payment_intent_action_required', 'payment_intent_authentication_failure', 'payment_intent_mandate_invalid',
   'expired_card', 'fraudulent', 'highest_risk_level', 'incorrect_address', 'incorrect_cvc', 'incorrect_number',
   'incorrect_zip', 'insufficient_funds', 'invalid_account', 'invalid_amount', 'invalid_cvc', 'invalid_expiry_month',
   'invalid_expiry_year', 'invalid_number', 'issuer_not_available', 'lost_card', 'merchant_blacklist',

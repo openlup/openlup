@@ -131,9 +131,9 @@ it("renewal refused after creation resolves through readback", async () => {
   const fetch = vi.fn(async (url: string, _init?: Parameters<TpayPaymentAdapterConfig["http"]["fetchImpl"]>[1]) => {
     const response = url.endsWith("/oauth/auth") ? { access_token: "fixture", expires_in: 7200 }
       : url.endsWith("/transactions") ? { transactionId: "api-1", title: "TR-1", status: "pending", payments: {} }
-      : url.endsWith("/transactions/api-1") ? { transactionId: "api-1", title: "TR-1", status: "pending",
+      : url.endsWith("/transactions/api-1") ? { transactionId: "api-1", title: "TR-1", status: "failed",
         amount: "25.99", paidAmount: "0.00", currency: "PLN", payer,
-        payments: { attempts: [{ date: "12.08.2026 12:00", paymentErrorCode: "51",
+        payments: { attempts: [{ date: "12.08.2026 12:00", paymentErrorCode: "101",
           paymentErrorMessage: `${payer.email} ${payer.name} ${authorization}` }] } }
       : null;
     if (!response) throw new Error("unexpected dispatch");
@@ -153,6 +153,7 @@ it("renewal refused after creation resolves through readback", async () => {
     intentRef: input.intentRef, attemptRef: input.attemptRef };
   const result = await adapter.readbackPort.readPayment({ identity, expectedMoney: input.money, purpose: "recovery" });
   expect(result).toMatchObject({ kind: "failed", purpose: "recovery", observedMoney: input.money,
+    refusal: { code: "hard_do_not_retry", adviceCode: "do_not_try_again" },
     providerOccurredAt: "2026-08-12T10:00:00.000Z" });
   expect(result.identity).toBe(identity); expect(result.expectedMoney).toBe(input.money);
   expectRedacted(result);
@@ -384,10 +385,38 @@ it("deduplicates receipt-independent fingerprints while separating transaction o
   const first = await verify(adapter);
   expect(first).toMatchObject({ kind: "money", capturedAmountBasis: "provider_capture_v1" });
   expect(await verify(adapter, body(), undefined, "2030-01-01T00:00:00Z")).toEqual(first);
-  const failed = await verify(adapter, body("FALSE"));
+  expect(await verify(adapter, body("FALSE"))).toMatchObject({ kind: "refusal", reason: "malformed" });
+  const failed = await verify(adapter, body("FALSE").replace("tr_paid=25.99", "tr_paid=0.00"));
   expect(failed).toMatchObject({ kind: "money", outcome: "failed", providerEventId: "TR-1:failed" });
   expect(failed).not.toHaveProperty("capturedAmountBasis");
   expect(failed).not.toEqual(first);
+});
+it.each(["legacy", "qualified"] as const)("keeps %s transaction identity available for delayed settlement", async dialect => {
+  const good = config();
+  const verifyPort = createTpayWebhookVerifyPort({ ...good.notification, clock: good.clock, eventIdentityDialect: dialect });
+  const ingestPaymentEvent = vi.fn(), applyPaymentResult = vi.fn();
+  const ingress = createVerifiedPaymentIngress({ provider: "tpay", verifyPort,
+    paymentControlPort: { ingestPaymentEvent, applyPaymentResult } });
+  const signed = (rawBody: string) => ({ rawBody: Buffer.from(rawBody),
+    headers: { "x-jws-signature": fixture.signature(rawBody) }, receivedAt: new Date(instant * 1000).toISOString() });
+  for (const tr_status of ["PENDING", "UNRECOGNIZED", "ERROR", "DECLINED", "ERROR:DECLINED"]) {
+    for (const paymentErrorCode of tr_status === "PENDING" ? ["103", "104", "106"] : ["104"]) {
+      const delivery = signed(JSON.stringify({ tr_id: "TR-1", tr_status, tr_amount: "25.99", tr_paid: "0.00",
+        tr_currency: "PLN", payments: { attempts: [{ paymentErrorCode }] } }));
+      expect(await ingress.receive(delivery)).toMatchObject({ status: 200, data: { skipped: "unsupported_event" } });
+    }
+  }
+  expect(ingestPaymentEvent).not.toHaveBeenCalled();
+  expect(applyPaymentResult).not.toHaveBeenCalled();
+  expect(await verifyPort.verifyAndNormalize(signed(body()))).toMatchObject({
+    kind: "money", outcome: "succeeded", capturedAmountBasis: "provider_capture_v1",
+    providerEventId: dialect === "legacy" ? "TR-1" : "TR-1:succeeded",
+  });
+  expect(await verifyPort.verifyAndNormalize(signed(body("FALSE")))).toMatchObject({ kind: "refusal", reason: "malformed" });
+  expect(await verifyPort.verifyAndNormalize(signed(body("FALSE").replace("tr_paid=25.99", "tr_paid=0.00"))))
+    .toMatchObject({ kind: "money", outcome: "failed", providerEventId: dialect === "legacy" ? "TR-1" : "TR-1:failed" });
+  expect(await verifyPort.verifyAndNormalize(signed(body("CHARGEBACK"))))
+    .toMatchObject({ kind: "money", outcome: "refunded", providerEventId: dialect === "legacy" ? "TR-1:chargeback" : "TR-1:refunded" });
 });
 it("uses a historical fingerprint only to read a completed receipt when collected money is missing", async () => {
   const adapter = createTpayPaymentAdapter(config());
@@ -414,20 +443,20 @@ it("carries only donor-filtered audit facts outside identity and fingerprints", 
     client_secret: "audit-secret-71c3", handoff: "audit-handoff-71c3", certificate: fixture.signingCertificatePem,
     failureReason: "audit-unfiltered-prose-71c3", decline_code: "audit-unfiltered-decline-71c3",
     status_description: "audit-unfiltered-status-71c3", failureEvidence: { source: "unproven-input-71c3" } };
-  const transaction = { tr_id: "TR-1", tr_status: "FALSE", tr_amount: "25.99", tr_paid: "25.99", tr_currency: "PLN" };
+  const transaction = { tr_id: "TR-1", tr_status: "FALSE", tr_amount: "25.99", tr_paid: "0.00", tr_currency: "PLN" };
   const clean = await verify(adapter, JSON.stringify(transaction));
   const observed = await verify(adapter, JSON.stringify({ ...transaction, ...planted }));
   expect(observed).toEqual(clean);
   expect(observed).toMatchObject({ kind: "money", providerAuditPayload: {
     provider: "tpay", eventKind: "transaction", transactionTitle: "TR-1", status: "FALSE",
-    transactionAmount: "25.99", paidAmount: "25.99", currency: "PLN", testMode: null, hiddenDescription: null,
+    transactionAmount: "25.99", paidAmount: "0.00", currency: "PLN", testMode: null, hiddenDescription: null,
   } });
   const alias = await verify(adapter, JSON.stringify({ event: "ALIAS_UPDATE", msg_value: { value: "alias-1", type: "PAYID" }, ...planted }));
   expect(alias).toMatchObject({ kind: "method", providerAuditPayload: {
     provider: "tpay", eventKind: "blik_alias", event: "ALIAS_UPDATE", aliasType: "PAYID",
     paymentIntentId: null, aliasValuePresent: true, aliasExpirationDatePresent: false,
   } });
-  const changed = await verify(adapter, body("false"));
+  const changed = await verify(adapter, body("false").replace("tr_paid=25.99", "tr_paid=0.00"));
   expect(changed).toMatchObject({ kind: "money", providerAuditPayload: { status: "false" } });
   if (clean.kind === "refusal" || changed.kind === "refusal") throw new Error("expected verified money");
   expect(changed.providerEventId).toBe(clean.providerEventId);
@@ -633,7 +662,7 @@ it("never reports underpaid or overpaid succeeded readback with expected money (
 });
 it.each((["active_checkout", "recovery"] as const).flatMap(purpose => [
   { purpose, label: "unpaid pending", status: "pending", paidAmount: "0.00", amount: "25.99", payments: {}, kind: "pending", occurredAt: null },
-  { purpose, label: "dated refusal", status: "pending", paidAmount: "0.00", amount: "25.99",
+  { purpose, label: "dated refusal", status: "failed", paidAmount: "0.00", amount: "25.99",
     payments: { attempts: [{ date: "12.08.2026 12:00", paymentErrorCode: "51" }] }, kind: "failed", occurredAt: "2026-08-12T10:00:00.000Z" },
   { purpose, label: "paid", status: "correct", paidAmount: "25.99", amount: "25.99", payments: {}, kind: "succeeded", occurredAt: null },
   { purpose, label: "conflicting paid fields", status: "correct", paidAmount: "26.99", amount: "25.99",
@@ -657,7 +686,7 @@ it.each((["active_checkout", "recovery"] as const).flatMap(purpose => [
         json: async () => url.endsWith("/oauth/auth") ? { access_token: "fixture", expires_in: 7200 }
           : { transactionId: "api-1", status, paidAmount, amount, currency: "PLN", payments } }));
       const reading = await createTpayPaymentAdapter(good).readbackPort.readPayment({ identity, expectedMoney, purpose });
-      expect(reading).toEqual(paidAmount === "20.00" || paidAmount === "30.00"
+      expect(reading).toEqual(paidAmount !== undefined && paidAmount !== "0.00"
         ? { identity, expectedMoney, purpose, kind: "unknown", reason: "indeterminate" }
         : { identity, expectedMoney, purpose, kind: "failed", observedMoney: expectedMoney, providerOccurredAt: occurredAt });
     }

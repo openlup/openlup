@@ -41,6 +41,9 @@ export async function propagateRenewalFailure(
   ctx: FailurePropagationContext,
   policy: RenewalFailurePolicy,
 ): Promise<FailurePropagationResult> {
+  if (ctx.failureReason === "provider_execution_indeterminate") {
+    throw new Error("subscription_renewal_reconciliation_required");
+  }
   if (ctx.kind === "off_session_requires_action" && ctx.attemptAlreadyPrepared !== true) {
     return { dunningCaseId: null, retryAttempt: null, applyReplayed: false, dunningPropagationFailed: false };
   }
@@ -102,14 +105,10 @@ async function openDunningCase(
     return { dunningCaseId: null, retryAttempt, dunningPropagationFailed: false };
   }
   // A stored null is a deliberate no-retry decision, not a missing row.
-  const nextRetryAt = cycle.rowPresent
-    ? cycle.nextRetryAt
-    : nextRetryAttemptAt(
-      occurredAt,
-      retryAttempt,
-      undefined,
-      failureClass,
-    );
+  const proposed = nextRetryAttemptAt(occurredAt, retryAttempt, undefined, failureClass);
+  const nextRetryAt = !cycle.rowPresent ? proposed
+    : !cycle.nextRetryAt || !proposed ? null
+    : Date.parse(cycle.nextRetryAt) >= Date.parse(proposed) ? cycle.nextRetryAt : proposed;
   const outcome = await port.openDunningCase({
     failedPaymentAttemptId,
     idempotencyKey: policy.dunningKey(ctx.executionIdempotencyKey, retryAttempt),

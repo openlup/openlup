@@ -376,9 +376,6 @@ import { PAYMENT_RETRY_ADVICE_CODES, type PaymentFailureClass, type PaymentFailu
  * depends on arrives in {@link PaymentFailureEvidence}, so the same evidence
  * always produces the same class and a test can enumerate the whole surface.
  *
- * Nothing consumes this yet. It is the contract the adapter mappings and the
- * cadence branching are written against, landed first and on its own so the
- * table can be reviewed as a table rather than as a diff inside a scheduler.
  */
 /** Which rule produced the class. Published so a precedence conflict is assertable, not inferred from the class alone. */
 /** @beta */
@@ -400,21 +397,7 @@ export interface PaymentFailureClassificationOptions {
     declineCodeHints?: Readonly<Record<string, readonly PaymentFailureHint[]>>;
 }
 /**
- * Precedence, strongest first:
- *
- * 1. `adviceCode` — the issuer's or network's own retry verdict. It outranks
- *    every local reading because it is the only evidence produced by the party
- *    that will refuse the next attempt. An unrecognized value decides nothing
- *    and falls through rather than being coerced.
- * 2. neutral hints — what the adapter is willing to assert, whether stated
- *    directly or reached through its own decline-code table. Several hints at
- *    once resolve in {@link PAYMENT_FAILURE_HINTS} order, strictest first, so a
- *    refusal that is both dead and merely slow is never scheduled for a
- *    background retry.
- * 3. `failureReasonKey` — the reason already persisted with the attempt. Weakest
- *    because it is our own summary of a refusal, written before anyone tried to
- *    classify it.
- * 4. `indeterminate` — nothing decided.
+ * A generic suggestion to try later cannot remove a specific restriction.
  */
 /** @beta */
 export declare function classifyPaymentFailure(evidence: PaymentFailureEvidence, options?: PaymentFailureClassificationOptions): PaymentFailureClassification;

@@ -1,3 +1,4 @@
+import { conflictsWithRefusal, strongerAdvice, strongerCode, stripeRefusalSignals } from "./declineFailureHints.js";
 import { isPaymentRetryAdviceCode, type PaymentRecoveryEvidence, type PaymentRecoveryMethod,
   type PaymentRecoveryOperation } from "@openlup/core/payment";
 import { evidenceRecord, evidenceToken, failureEvidencePayload, serializeFailureEvidence,
@@ -21,7 +22,7 @@ export interface StripeIntentLike {
     decline_code?: string | null;
     advice_code?: string | null;
   } | null;
-  /** Kept separate: populating legacy fine fields would change renewal classification. */
+  /** Verified evidence for the same payment and charge. */
   diagnosticFailureEvidence?: PaymentFailureEvidence;
 }
 
@@ -34,18 +35,22 @@ export function stripeFailureEvidence(input: unknown, options: {
   const object = evidenceRecord(input);
   const thrown = object.type === "StripeCardError";
   const intent = thrown ? evidenceRecord(object.payment_intent) : object;
-  const error = thrown ? object : evidenceRecord(intent.last_payment_error);
+  const embedded = evidenceRecord(intent.last_payment_error);
+  const error = thrown ? object : embedded;
   if (!thrown && !options.confirmedFailureEvent && Object.keys(error).length === 0) return null;
   const refusalVerified = thrown || options.confirmedFailureEvent === true
     || (intent.status === "requires_payment_method" && Object.keys(error).length > 0
-      && (error.type === "card_error" || error.code === "card_declined" || Boolean(intent.latest_charge)));
+      && (error.type === "card_error"
+        || (error.type == null && (error.code === "card_declined" || Boolean(intent.latest_charge)))));
   const errorMethod = evidenceRecord(error.payment_method);
   const currentMethod = evidenceRecord(intent.payment_method);
   const errorMethodId = typeof error.payment_method === "string" ? error.payment_method : errorMethod.id;
   const currentMethodId = typeof intent.payment_method === "string" ? intent.payment_method : currentMethod.id;
   const conflictingMethod = Boolean(errorMethodId && currentMethodId && errorMethodId !== currentMethodId)
     || Boolean(errorMethod.type && currentMethod.type && errorMethod.type !== currentMethod.type);
-  const actualMethod = errorMethod.type ?? currentMethod.type;
+  const embeddedMethod = evidenceRecord(embedded.payment_method);
+  const embeddedMethodId = typeof embedded.payment_method === "string" ? embedded.payment_method : embeddedMethod.id;
+  const actualMethod = errorMethod.type ?? currentMethod.type ?? embeddedMethod.type;
   const cardContract = options.knownCardOnlyRequest === true
     || (Array.isArray(intent.payment_method_types) && intent.payment_method_types.length === 1
       && intent.payment_method_types[0] === "card");
@@ -60,15 +65,27 @@ export function stripeFailureEvidence(input: unknown, options: {
   const latestCharge = typeof intent.latest_charge === "string" ? intent.latest_charge : evidenceRecord(intent.latest_charge).id;
   const errorCharge = typeof error.charge === "string" ? error.charge : evidenceRecord(error.charge).id;
   // A last error tied to another charge cannot explain the currently observed charge.
-  const conflictingEvidence = conflictingMethod || Boolean(latestCharge && errorCharge && latestCharge !== errorCharge);
+  const embeddedCharge = typeof embedded.charge === "string" ? embedded.charge : evidenceRecord(embedded.charge).id;
+  const conflictingEvidence = conflictingMethod || Boolean(latestCharge && errorCharge && latestCharge !== errorCharge)
+    || (thrown && error.rawType != null && error.rawType !== "card_error")
+    || (intent.last_payment_error != null
+      && (typeof intent.last_payment_error !== "object" || Array.isArray(intent.last_payment_error)))
+    || ((thrown || options.confirmedFailureEvent) && embedded.type != null && embedded.type !== "card_error")
+    || (thrown && (
+      Boolean(embeddedMethodId && (errorMethodId || currentMethodId) && embeddedMethodId !== (errorMethodId || currentMethodId))
+      || Boolean(embeddedMethod.type && embeddedMethod.type !== actualMethod)
+      || Boolean(embeddedCharge && (latestCharge || errorCharge) && embeddedCharge !== (latestCharge || errorCharge))))
+    || [error, embedded].some(item => [item.code, item.decline_code, item.advice_code]
+      .some(value => value != null && value !== "" && !evidenceToken(value)))
+    || (refusalVerified && conflictsWithRefusal(intent.status, intent.amount_received));
   return serializeFailureEvidence({
     version: 1, source: options.source,
     disposition: conflictingEvidence ? "unreadable" : Object.keys(error).length ? "present" : "absent",
     refusalVerified: refusalVerified && !conflictingEvidence, providerPaymentId: evidenceToken(intent.id),
-    providerChargeId: evidenceToken(errorCharge ?? latestCharge),
-    code: conflictingEvidence ? null : evidenceToken(error.code),
-    declineCode: conflictingEvidence ? null : evidenceToken(error.decline_code),
-    adviceCode: conflictingEvidence ? null : evidenceToken(error.advice_code),
+    providerChargeId: evidenceToken(errorCharge ?? latestCharge ?? embeddedCharge),
+    code: conflictingEvidence ? null : strongerCode(evidenceToken(error.code), evidenceToken(embedded.code)),
+    declineCode: conflictingEvidence ? null : strongerCode(evidenceToken(error.decline_code), evidenceToken(embedded.decline_code)),
+    adviceCode: conflictingEvidence ? null : strongerAdvice(evidenceToken(error.advice_code), evidenceToken(embedded.advice_code)),
     adviceOrigin: "provider", operation: conflictingEvidence ? null : operation, method: conflictingEvidence ? null : method,
     methodSource: actualMethod != null ? "provider" : cardContract ? "execution_contract" : "unknown",
   });
@@ -80,6 +97,7 @@ const SAFE_CAUSES: Readonly<Record<string, PaymentRecoveryEvidence["cause"]>> = 
   incorrect_number: "invalid_payment_data", invalid_number: "invalid_payment_data",
   invalid_expiry_month: "invalid_payment_data", invalid_expiry_year: "invalid_payment_data",
   authentication_required: "authentication_required",
+  payment_intent_action_required: "authentication_required", payment_intent_authentication_failure: "authentication_required",
   card_not_supported: "operation_unsupported", currency_not_supported: "operation_unsupported",
   transaction_not_allowed: "operation_unsupported",
 };
@@ -88,8 +106,14 @@ const RESTRICTED = new Set(["fraudulent", "highest_risk_level", "lost_card", "st
 /** UI evidence only: does not call or alter the shared failure taxonomy. */
 export function normalizeStripeFailureEvidence(input: PaymentFailureEvidence): PaymentRecoveryEvidence {
   const evidence = serializeFailureEvidence(input);
-  const code = evidence.declineCode ?? evidence.code;
-  const restricted = code !== null && RESTRICTED.has(code);
+  // Projected webhooks can carry the neutral class in the code field.
+  const reason = evidence.source === "webhook" && (evidence.code === "soft_retryable" || evidence.code === "soft_retry_delayed")
+    ? null : evidence.code;
+  const code = strongerCode(evidence.declineCode, reason);
+  const restricted = [evidence.code, evidence.declineCode].some(value => value !== null && RESTRICTED.has(value));
+  const signals = stripeRefusalSignals(reason, evidence.declineCode, null, evidence.adviceCode);
+  const advice = signals.adviceCode === "try_again_later"
+    && signals.neutralReasonHints.some(hint => hint !== "transient" && hint !== "limitExceeded") ? undefined : signals.adviceCode;
   const readable = evidence.refusalVerified && evidence.disposition === "present";
   // A refused BLIK registration names its operation, not a setup cause: no code
   // read here distinguishes a refused agreement from a mistyped or expired code.
@@ -99,8 +123,8 @@ export function normalizeStripeFailureEvidence(input: PaymentFailureEvidence): P
     refusalVerified: evidence.refusalVerified, cause,
     certainty: cause === "generic_decline" ? "unknown" : "verified",
     disclosure: restricted ? "restricted" : "safe", method: evidence.method, operation: evidence.operation,
-    advice: readable && evidence.adviceOrigin === "provider" && evidence.adviceCode !== null && isPaymentRetryAdviceCode(evidence.adviceCode)
-      ? { code: evidence.adviceCode, scope: evidence.method?.kind === "card" ? "instrument" : "unknown" } : null,
+    advice: readable && evidence.adviceOrigin === "provider" && advice && isPaymentRetryAdviceCode(advice)
+      ? { code: advice, scope: evidence.method?.kind === "card" ? "instrument" : "unknown" } : null,
   };
 }
 

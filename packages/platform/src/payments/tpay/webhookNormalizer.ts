@@ -1,4 +1,4 @@
-import { paidMajorToMinor } from "./tpayTransactionPayload.js";
+import { paidMajorToMinor, readTransactionAmountEvidence } from "./tpayTransactionPayload.js";
 import type {
   PaymentMethodLifecycleEvent,
   PaymentMethodLifecycleEventKind,
@@ -135,9 +135,22 @@ function normalizeTransactionWebhook(payload: Record<string, string>): Normalize
   // (caught live 2026-07-13 via a production payment-link). Classify
   // case-insensitively; keep the raw value in raw_payload for observability.
   const status = rawStatus.toLowerCase();
+  // Only an explicit FALSE confirms refusal. A pending attempt may settle
+  // under the same transaction title, including on the legacy identity rail.
+  if (status !== "true" && status !== "chargeback" && status !== "false") {
+    throw new Error("tpay_webhook_unsupported_status");
+  }
+  if (status === "false") {
+    const { paid } = readTransactionAmountEvidence(payload, {
+      amountPaid: payload["payments[amountPaid]"], paidAmount: payload["payments[paidAmount]"],
+    });
+    if (paid.some(field => "malformed" in field || field.amountMinor !== 0)) {
+      throw new Error("provider_amount_mismatch");
+    }
+  }
   const amountMinor = status === "true"
     ? paidMajorToMinor(payload.tr_paid) ?? undefined
-    : amountToMinor(payload.tr_paid || payload.tr_amount);
+    : amountToMinor(status === "chargeback" ? payload.tr_paid || payload.tr_amount : payload.tr_amount);
   const paymentIntentId = parseUuid(payload.tr_crc);
   return {
     event: {

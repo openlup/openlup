@@ -92,7 +92,7 @@ export function createPostgresSandboxRenewalRail(executor: SubscriptionQueryExec
 export function createSandboxRenewalPolicy(methodRef: string): AutomaticRenewalPolicy {
   return {
     identityKey: due => `subscription:${due.subscriptionId}:cycle:${nativeInstant(due.scheduledAt).replace(/(?:\.(\d*))?Z$/, (_, fraction = "") => `.${fraction.padEnd(3, "0").slice(0, 3)}Z`)}`,
-    classifyFailure: () => "temporary",
+    classifyFailure: reason => reason === "sandbox_declined" ? "soft_retryable" : "indeterminate",
     validateInput(input) {
       if (!input.paymentMethodRef || input.recurringModel !== "sandbox") throw new Error("subscription_sandbox_method_required");
     },

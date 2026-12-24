@@ -1,3 +1,4 @@
+import { conflictsWithRefusal } from "./declineFailureHints.js";
 import { capturedAmountMinor } from "./intentMapper.js";
 import { failureEvidencePayload } from "./paymentFailureEvidence.js";
 import { declineFromError, declinedExecutionFacts } from "./executionDecline.js";
@@ -96,7 +97,7 @@ export function createStripeSandboxPaymentExecutionAdapter({
             // — network, auth, config, rate limit — keeps throwing, because after
             // those the charge may still have been accepted and only the
             // fail-closed path is safe.
-            const decline = flow === "off_session_payment" ? declineFromError(error) : null;
+            const decline = flow === "off_session_payment" ? declineFromError(error, input) : null;
             if (!decline) throw error;
             return decline;
           });
@@ -139,6 +140,9 @@ export function parseStripePaymentWebhookEvent(rawPayload: Record<string, unknow
   const object = readObject(data, "object");
   const providerPaymentId = readString(object, "id");
   const canonicalEventType = canonicalStripeEventType(eventType, object);
+  if (canonicalEventType === "payment.failed" && conflictsWithRefusal(object.status, object.amount_received)) {
+    throw new Error("Contradictory Stripe payment failure");
+  }
   const amount = canonicalEventType === "payment.succeeded"
     ? capturedAmountMinor(object.amount_received) ?? undefined
     : readOptionalNumber(object, "amount_received") ?? readOptionalNumber(object, "amount");

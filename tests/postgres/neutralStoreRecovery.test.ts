@@ -188,7 +188,7 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
     }
     return administratorId;
   }
-  async function declined(registered = false, email = `recover-${randomUUID()}@example.test`) {
+  async function declined(registered = false, { email = `recover-${randomUUID()}@example.test`, overdue = false } = {}) {
     if (registered) {
       const accounts = createPostgresAccountLinkStore({ connectionString: runtimeUrl });
       try { await accounts.createAccount({ email, principalId: randomUUID(), acquisitionSource: 'local-demonstration', lifecycleStage: 'customer' }); }
@@ -200,6 +200,13 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
     const activation = (await runtime.query('SELECT subscription_id FROM public.subscription_activations WHERE order_id=$1', [initial.orderRef])).rows[0];
     if (!activation?.subscription_id) throw new Error('recovery_activation_required');
     const subscriptionId: string = activation.subscription_id;
+    // Recovery links use the real database clock. Let the promised 24h delay
+    // elapse before issuing a short-lived authorization for the unpaid renewal.
+    if (overdue) await owner.query(`WITH aged AS (
+      UPDATE public.subscriptions SET next_cycle_at=date_trunc('milliseconds',now())-interval '25 hours'
+      WHERE id=$1 RETURNING id,next_cycle_at,cadence_days
+    ) UPDATE public.subscription_cycles c SET scheduled_at=aged.next_cycle_at-aged.cadence_days*interval '1 day'
+      FROM aged WHERE c.subscription_id=aged.id AND c.status='paid'`, [subscriptionId]);
     const dueAt = (await runtime.query('SELECT next_cycle_at FROM public.subscriptions WHERE id=$1', [subscriptionId])).rows[0].next_cycle_at.toISOString();
     const codec = subscriptions.createNativeRenewalCodec();
     const store = subscriptions.createPostgresRenewalStore(runtime, codec, transaction);
@@ -287,7 +294,7 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
   }, postgresTeardownTimeoutMs);
 
   it('lets one operator win a buyer and worker race, then reconciles the original attempt only', async () => {
-    const f = await declined(true), sibling = await declined(false, f.email);
+    const f = await declined(true, { overdue: true }), sibling = await declined(false, { email: f.email });
     const token = await issue(f);
     const email = operatorEmail, actor = await administrator();
     await signIn(email, true);
@@ -316,11 +323,16 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
     const before = await siblingState();
     expect(before).toHaveLength(1);
     expect((await call('payment.recover', { ...details, operationRef: sibling.operationId }, f.email)).ok).toBe(false);
-    expect((await retry()).ok).toBe(false);
+    // Only the first renewal has passed its promised retry date.
+    expect(await call('operator.dunningList', {}, email)).toMatchObject({ value: { items: expect.arrayContaining([
+      expect.objectContaining({ operationId: f.operationId, state: 'retry_scheduled', attemptCount: 1, retryEligible: true }),
+      expect.objectContaining({ operationId: sibling.operationId, state: 'retry_scheduled', attemptCount: 1, retryEligible: false,
+        nextRetryAt: new Date(sibling.row.nextRetryAt!).toISOString() }),
+    ]) } });
+    expect(await retry({ ...command, operationId: sibling.operationId })).toEqual({ ok: false, code: 'starter_dunning_retry_not_due' });
     const writer = subscriptions.createPostgresPurchaseRenewalWriter(runtime);
     await writer.transitionMethod({ subscriptionId: f.subscriptionId, eventKey: randomUUID(), expectedState: 'healthy',
       healthState: 'mandate_not_chargeable_unattended', methodRef: String(f.method.methodRef), evidenceRef: 'revoked' });
-    await owner.query('UPDATE public.subscription_retry_obligations SET next_retry_at=now() WHERE renewal_operation_id=$1', [f.operationId]);
     const sandbox = composeRenewalSandbox({ executor: runtime, withTransaction: transaction, codec: f.codec,
       config: { ...config.renewal, sandbox: { initial: 'declined', retry: 'ambiguous' } }, now: () => new Date().toISOString(),
       failureTemplate: 'failed', recoveredTemplate: 'recovered', recoveryPath: '/recover' });
@@ -491,7 +503,7 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
   // Measured 2.28–2.96 s including the UI build; 15 s exceeds four times the maximum.
   // Local browser evidence is required when Chromium is installed.
   it.runIf(existsSync(chromium.executablePath()))('runs the recurring recovery browser journey against PostgreSQL', async () => {
-    const f = await declined(true), token = await issue(f);
+    const f = await declined(true, { overdue: true }), token = await issue(f);
     const app = resolve('examples/neutral-store');
     const fixture = resolve(state, 'recovery-browser.private.json');
     const configuration = resolve(app, '.context', `recovery-${config.id}.config.mjs`);
@@ -645,7 +657,7 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
 
   // About 4x the slowest hosted run (122,526 ms), rounded up to 5 s.
   it('requires the owned chain and server method facts, survives restart, and schedules the same unpaid obligation', async () => {
-    const f = await declined(), raw = await issue(f), other = await createOrder(`other-${randomUUID()}@example.test`);
+    const f = await declined(false, { overdue: true }), raw = await issue(f), other = await createOrder(`other-${randomUUID()}@example.test`);
     expect(await call('payment.recover', { token: raw, action: 'read' })).toEqual({ ok: false, code: 'customer_session_required' });
     const otherEmail = (await runtime.query('SELECT email FROM public.clients WHERE id=(SELECT client_id FROM public.commerce_orders WHERE id=$1)', [other.orderRef])).rows[0].email;
     await signIn(otherEmail);
@@ -925,7 +937,7 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
   });
 
   it('refuses a second operator link once the buyer schedules the same retry', async () => {
-    const f = await declined(true), actor = await administrator();
+    const f = await declined(true, { overdue: true }), actor = await administrator();
     await signIn(operatorEmail, true);
     await signIn(f.email);
     await owner.query("INSERT INTO public.platform_communication_operators(principal_id,active) VALUES($1,true) ON CONFLICT(principal_id) DO UPDATE SET active=true", [actor]);

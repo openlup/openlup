@@ -5,7 +5,7 @@
 -- provider objects.
 
 BEGIN;
-SELECT plan(68);
+SELECT plan(70);
 
 INSERT INTO public.clients (id, email)
 VALUES ('cfa00000-0000-4000-8000-000000000001', 'provider-attempt@example.invalid');
@@ -917,10 +917,20 @@ SELECT public.commerce_payment_control_prepare_provider_attempt(
   'inline-cas-sub-old-provider', 'inline-cas-sub-old-fingerprint',
   'blik_recurring_activation', NULL, '{}'::jsonb
 ) AS response;
-UPDATE public.commerce_payment_attempts SET status = 'failed'
- WHERE id = (SELECT (response #>> '{paymentAttempt,id}')::uuid FROM _inline_sub_old);
-UPDATE public.commerce_payment_intents SET status = 'failed'
- WHERE id = (SELECT intent_id FROM _inline_sub_intent);
+SELECT public.commerce_payment_control_apply_result(
+  'inline-cas-sub-decline', (SELECT intent_id FROM _inline_sub_intent),
+  NULL, 'failed', now(), 'provider_declined'
+);
+SELECT ok((SELECT retry_attempt = 1 AND next_retry_at IS NULL
+  FROM public.subscription_cycles WHERE id = 'cfa30000-0000-4000-8000-000000000099'),
+  'initial decline records the failed attempt without scheduling a renewal');
+
+SELECT throws_like($$SELECT public.commerce_payment_control_prepare_provider_attempt(
+  'inline-cas-sub-unattended', (SELECT intent_id FROM _inline_sub_intent), (SELECT response #>> '{paymentAttempt,provider}' FROM _inline_sub_old),
+  'inline-cas-sub-auto-provider', 'inline-cas-sub-auto-fingerprint',
+  'blik_recurring_activation', NULL, '{}'::jsonb
+)$$, '%payment_control_recovery_authority_invalid%',
+  'a pending activation without the validated inline retry cannot dispatch again');
 
 CREATE TEMP TABLE _inline_sub_retry AS
 SELECT public.commerce_payment_control_prepare_provider_attempt(

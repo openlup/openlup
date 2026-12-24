@@ -331,7 +331,7 @@ export interface StripeIntentLike {
         decline_code?: string | null;
         advice_code?: string | null;
     } | null;
-    /** Kept separate: populating legacy fine fields would change renewal classification. */
+    /** Verified evidence for the same payment and charge. */
     diagnosticFailureEvidence?: PaymentFailureEvidence;
 }
 /** Reads only one current PaymentIntent/error, never an arbitrary historical Charge. */

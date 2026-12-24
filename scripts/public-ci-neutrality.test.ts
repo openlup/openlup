@@ -1295,10 +1295,30 @@ it("admits only approved adapter tokens for all three families in assembled rele
   });
 });
 
-it("keeps the payment and managed pins closed at exactly 27 paths and 38 tuples", () => {
-  expect(reviewedPinnedIntroductions).toHaveLength(27);
-  expect(new Set(reviewedPinnedIntroductions.map(([path]) => path)).size).toBe(27);
-  expect(reviewedPinnedIntroductions.flatMap(([, , counts]) => counts)).toHaveLength(38);
+const retryForward = "supabase/migrations/20261219231834_managed_retry_authority.sql";
+
+it("admits only the reviewed managed retry forward and its exact provider counts", () => {
+  const bytes = readFileSync(join(sourceRoot, retryForward));
+  expect(hash(bytes)).toBe("6d8a3366441b2d40807e2a409dd8e698c223a9c478228002f00385c2975f07b5");
+  const rows = [
+    { path: hash(retryForward), category: "ui-13", before: 0, after: 8 },
+    { path: hash(retryForward), category: "ui-14", before: 0, after: 3 },
+  ];
+  const exact = new Map([[retryForward, bytes]]);
+  expect(unreviewedPinnedIntroductionIncreases(rows, exact)).toEqual([]);
+  const changed = Buffer.concat([bytes, Buffer.from(" ")]);
+  expect(unreviewedPinnedIntroductionIncreases(rows, new Map([[retryForward, changed]]))).toEqual(rows);
+  const renamed = retryForward.replace("authority", "copy");
+  const copied = rows.map(row => ({ ...row, path: hash(renamed) }));
+  expect(unreviewedPinnedIntroductionIncreases(copied, new Map([[renamed, bytes]]))).toEqual(copied);
+  const extra = rows.map(row => ({ ...row, after: row.after + 1 }));
+  expect(unreviewedPinnedIntroductionIncreases(extra, exact)).toEqual(extra);
+});
+
+it("keeps the payment and managed pins closed at exactly 28 paths and 40 tuples", () => {
+  expect(reviewedPinnedIntroductions).toHaveLength(28);
+  expect(new Set(reviewedPinnedIntroductions.map(([path]) => path)).size).toBe(28);
+  expect(reviewedPinnedIntroductions.flatMap(([, , counts]) => counts)).toHaveLength(40);
   const portablePaymentWitness = "tests/postgres/stripePortableRail.test.ts";
   expect(reviewedPinnedIntroductions.filter(([path]) => path === portablePaymentWitness)).toEqual([
     [portablePaymentWitness, "98f85b2f79092329224af5771f83110884582276eb5679ead1d1cbc4e096e057", [["ui-13", 0, 3]]],
@@ -1310,7 +1330,7 @@ it("keeps the payment and managed pins closed at exactly 27 paths and 38 tuples"
   const methodPaths = methodPins.map(([path]) => path);
   expect(reviewedPinnedIntroductions.filter(([path]) => methodPaths.includes(path))).toEqual(methodPins);
   const reconciliationPaths = reconciliationPins.map(([path]) => path);
-  const c94 = reviewedPinnedIntroductions.filter(([path]) => !providerProfilePaths.includes(path) && path !== operationsSql && !paymentPaths.includes(path) && path !== paymentAttemptFixture && path !== portablePaymentWitness && !reconciliationPaths.includes(path) && !methodPaths.includes(path));
+  const c94 = reviewedPinnedIntroductions.filter(([path]) => path !== retryForward && !providerProfilePaths.includes(path) && path !== operationsSql && !paymentPaths.includes(path) && path !== paymentAttemptFixture && path !== portablePaymentWitness && !reconciliationPaths.includes(path) && !methodPaths.includes(path));
   expect(c94).toHaveLength(13);
   expect(c94.flatMap(([, , counts]) => counts)).toHaveLength(15);
   const paymentPins = reviewedPinnedIntroductions.filter(([path]) => paymentPaths.includes(path));

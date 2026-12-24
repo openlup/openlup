@@ -6,6 +6,7 @@ import { createPostgresPaymentProviderReconciliationPort, createPostgresProvider
   createPostgresPaymentWebhookControlPort, createCheckoutRecoveryPaymentResolver, verifyPaymentAttemptNow } from "@openlup/platform/payments";
 import { createStripePaymentAdapter, type StripePaymentAdapterConfig } from "@openlup/platform/payments/stripe";
 import { createTpayPaymentAdapter } from "@openlup/platform/payments/tpay";
+import type { PaymentVerifyNormalizePort } from "@openlup/platform/payments/contracts";
 import { createScriptedPaymentFake } from "@openlup/platform/payments/testing";
 import { activateNativePurchaseWithRenewal, createNativeRenewalCodec, createNativeSubscriptionBinding,
   createPostgresProviderRenewalBinding, createPostgresProviderRenewalPaymentRecorder, createPostgresRenewalSettlementPort,
@@ -884,9 +885,89 @@ describe("reviewed native execution boundaries", () => {
   }
 
   it.each([
-    ["direct", "unmapped_decline", "indeterminate", "unclassified", true],
-    ["webhook", "unmapped_decline", "indeterminate", "unclassified", true],
-    ["webhook", null, "indeterminate", "unclassified", true],
+    ["payment_intent.succeeded", "before execution"],
+    ["payment_intent.payment_failed", "before execution"],
+    ["payment_intent.payment_failed", "after the outer authority check"],
+    ["method revocation", "after the outer authority check"],
+  ])("stops a prepared dispatch when %s arrives %s", async (eventType, timing) => {
+      const { before, remoteId } = await refuseRenewal("webhook", "insufficient_funds");
+      const store = createPostgresRetryStore(env.runtime);
+      const due = (await store.read(f.operation))!.nextRetryAt!;
+      const retry = { ...input(), executionIdempotencyKey: randomUUID(), externalIdempotencyKey: randomUUID() };
+      await store.prepare(f.operation, retry.executionIdempotencyKey, {
+        paymentIntentId: retry.paymentIntentId, orderRef: retry.orderRef, amountMinor: retry.amountMinor,
+        currency: retry.currency, idempotencyKey: retry.executionIdempotencyKey, providerIdempotencyKey: retry.externalIdempotencyKey,
+        providerRequestFingerprint: retry.requestFingerprint, paymentMethodRef: primary,
+      }, due);
+      const late = signed(eventType, { id: remoteId, amount: 200, currency: "xxx",
+        metadata: { paymentIntentId: prepared.settlementIntentId },
+        ...(eventType === "payment_intent.succeeded" ? { amount_received: 200 }
+          : { last_payment_error: { code: "card_declined", decline_code: "stolen_card" } }) });
+      const deliver = async () => {
+        if (eventType === "method revocation") {
+          const method = await createPostgresPaymentMethodStore(env.runtime).read(rail.provider, primary);
+          await call(env.runtime, "payment_method_ref_deactivate", [`deactivate:${f.subscription}`, method!.id, "revoked", {}]);
+        } else {
+          expect(await local.ingress.receive(late)).toMatchObject({ status: 200 });
+        }
+      };
+      if (timing === "before execution") {
+        await deliver();
+        await expect(selected.retryPayments.execute(retry)).rejects.toThrow(/subscription_retry_recovery_not_authorized|subscription_renewal_provider_result_required/);
+      } else {
+        let entered = false;
+        const competing = compose({ ...local, async execute(request) {
+          entered = true;
+          await deliver();
+          return local.execute(request);
+        } });
+        await expect(competing.retryPayments.execute(retry)).rejects.toThrow("subscription_retry_recovery_not_authorized");
+        expect(entered).toBe(true);
+        expect((await env.owner.query("SELECT id FROM public.payment_provider_attempts WHERE settlement_intent_id=$1",
+          [retry.paymentIntentId])).rows).toHaveLength(1);
+      }
+      expect(requests).toHaveLength(before + 1);
+    },
+  );
+
+  it.each([
+    { declineEvidence: "attempt_code:104" },
+    { providerErrorCodes: ["payment_intent_action_required", "try_again_later"] },
+    { failureEvidence: { refusalVerified: true, code: "payment_intent_mandate_invalid", adviceCode: "try_again_later" } },
+  ])("rechecks historical execution evidence %o on selection and prepared dispatch", async payload => {
+    const { before, decision } = await refuseRenewal("direct", "insufficient_funds");
+    const store = createPostgresRetryStore(env.runtime);
+    const due = (await store.read(f.operation))!.nextRetryAt!;
+    const retry = { ...input(), executionIdempotencyKey: randomUUID(), externalIdempotencyKey: randomUUID() };
+    const original = (await env.owner.query("SELECT response_payload FROM public.payment_provider_attempts WHERE settlement_intent_id=$1",
+      [retry.paymentIntentId])).rows[0].response_payload;
+    const replace = (value: unknown) => env.owner.query(
+      "UPDATE public.payment_provider_attempts SET response_payload=$2 WHERE settlement_intent_id=$1", [retry.paymentIntentId, value]);
+    await replace({ ...original, ...payload });
+    expect(await decision()).toEqual([{ retry_attempt: 1, decision: { route: "reconcile", reconcileReason: "failure_evidence_inconsistent" } }]);
+    expect((await store.candidates(500, due)).some(row => row.operationId === f.operation)).toBe(false);
+    await replace(original);
+    await store.prepare(f.operation, retry.executionIdempotencyKey, {
+      paymentIntentId: retry.paymentIntentId, orderRef: retry.orderRef, amountMinor: retry.amountMinor,
+      currency: retry.currency, idempotencyKey: retry.executionIdempotencyKey, providerIdempotencyKey: retry.externalIdempotencyKey,
+      providerRequestFingerprint: retry.requestFingerprint, paymentMethodRef: primary,
+    }, due);
+    const competing = compose({ ...local, async execute(request) {
+      await replace({ ...original, ...payload });
+      return local.execute(request);
+    } });
+    await expect(competing.retryPayments.execute(retry)).rejects.toThrow("subscription_retry_recovery_not_authorized");
+    expect((await env.owner.query("SELECT id FROM public.payment_provider_attempts WHERE settlement_intent_id=$1",
+      [retry.paymentIntentId])).rows).toHaveLength(1);
+    expect(requests).toHaveLength(before + 1);
+  });
+
+  it.each([
+    ["direct", "unmapped_decline", "indeterminate", "unclassified", false],
+    ["webhook", "unmapped_decline", "indeterminate", "unclassified", false],
+    ["webhook", null, "indeterminate", "unclassified", false],
+    ["direct", "insufficient_funds", "soft_retryable", "transient", true],
+    ["webhook", "insufficient_funds", "soft_retryable", "transient", true],
     ["direct", "authentication_required", "sca_required", "confirmation", false],
     ["webhook", "authentication_required", "sca_required", "confirmation", false],
     ["webhook", "incorrect_cvc", "fix_and_retry_customer_action", "method", false],
@@ -896,8 +977,13 @@ describe("reviewed native execution boundaries", () => {
     expect((await recoveryPage()).obligations.find(item => item.operationId === f.operation)?.cause).toBe(cause);
     const store = createPostgresRetryStore(env.runtime);
     const obligation = await store.read(f.operation);
-    expect(obligation).toMatchObject({ state: "waiting", nextRetryAt: expect.any(String) });
-    const due = Date.parse(obligation!.nextRetryAt!);
+    expect(obligation).toMatchObject({ state: "waiting", nextRetryAt: allowed ? expect.any(String) : null });
+    const due = Date.parse(obligation!.nextRetryAt ?? obligation!.occurredAt);
+    if (!allowed) {
+      // A stale timer from a previous installation cannot authorize a dispatch.
+      await env.owner.query("UPDATE public.subscription_retry_obligations SET next_retry_at=$2 WHERE renewal_operation_id=$1",
+        [f.operation, new Date(due).toISOString()]);
+    }
     const early = new Date(due - 1000).toISOString(), after = new Date(due + 1000).toISOString();
     const listed = async (at: string) => (await store.candidates(500, at)).some(item => item.operationId === f.operation);
     const retry = { ...input(), executionIdempotencyKey: randomUUID(), externalIdempotencyKey: randomUUID() };
@@ -918,7 +1004,7 @@ describe("reviewed native execution boundaries", () => {
       expect(requests).toHaveLength(before + 1);
       return;
     }
-    // The refusal is definite even though its class is indeterminate.
+    // A verified, retryable refusal still permits exactly one preparation.
     const receipts = await Promise.all([prepare(after), prepare(after)]);
     expect(receipts).toEqual(expect.arrayContaining([
       expect.objectContaining({ execute: true, replayed: false, settlementIntentId: prepared.settlementIntentId }),
@@ -1354,10 +1440,22 @@ describe("reviewed native execution boundaries", () => {
       fake.enqueue("create", { kind: "success", value: { ...payment(`pi_${f.operation}`, "processing"), payment_method: primary } });
       await selected.rail.execute(input());
       await local.control.applyPaymentResult({ idempotencyKey: `review-decline:${f.operation}`, paymentIntentId: prepared.settlementIntentId,
-        paymentEventId: null, resultStatus: "failed", occurredAt: time, failureReason: "declined" });
-      await local.control.prepareProviderAttempt({ idempotencyKey: `review-next:${f.operation}`, paymentIntentId: prepared.settlementIntentId,
+        paymentEventId: null, resultStatus: "failed", occurredAt: time, failureReason: "declined", failureClass: "soft_retryable" });
+      const attempt = { idempotencyKey: `review-next:${f.operation}`, paymentIntentId: prepared.settlementIntentId,
         provider: rail.provider, providerIdempotencyKey: `review-next-provider:${f.operation}`, providerRequestFingerprint: f.fingerprint,
-        providerFlow: "off_session_payment", paymentMethodRef: primary, requestPayload: {} });
+        providerFlow: "off_session_payment", paymentMethodRef: primary, requestPayload: {} };
+      await expect(local.control.prepareProviderAttempt(attempt)).rejects.toThrow("subscription_retry_recovery_not_authorized");
+      const store = createPostgresRetryStore(env.runtime);
+      const due = (await store.read(f.operation))!.nextRetryAt!;
+      await store.prepare(f.operation, attempt.idempotencyKey, { ...attempt, orderRef: prepared.orderId,
+        amountMinor: 200, currency: "XXX" }, due);
+      const next = await local.control.prepareProviderAttempt(attempt);
+      // A missing reference can be recovered by signed success. An unrelated one cannot.
+      if (kind === "unresolved") await local.control.finalizeProviderAttempt({
+        ...attempt, idempotencyKey: `review-finalize:${f.operation}`, paymentAttemptId: next.paymentAttemptId,
+        providerAttemptId: `pi_next_${f.operation}`, providerSessionId: null, attemptStatus: "sent_to_provider",
+        nextActionKind: null, responsePayload: { providerStatus: "processing" },
+      });
       event = signed("payment_intent.succeeded", { id: kind === "superseded" ? `pi_${f.operation}` : `pi_unknown_${f.operation}`,
         amount: 200, amount_received: 200, currency: "xxx", metadata: { paymentIntentId: prepared.settlementIntentId } });
     });
@@ -1543,7 +1641,7 @@ describe("reviewed native execution boundaries", () => {
   });
 });
 
-it.each(["succeeded", "failed"] as const)("saves a lost bank reference from a signed success only: %s", async outcome => {
+async function bankAttempt() {
   const remoteRef = randomUUID();
   const adapter = createTpayPaymentAdapter({
     mode: "test", modelOActivationEnabled: true,
@@ -1572,6 +1670,47 @@ it.each(["succeeded", "failed"] as const)("saves a lost bank reference from a si
     withTransaction: transaction, paymentRail, codec: fixtureCodec, truth, now: () => AT,
     settlement: db => createPostgresRenewalSettlementPort(db, fixtureCodec, transaction), search: async () => [] });
 
+  return { remoteRef, settlementIntentId, paymentRail, binding };
+}
+
+it.each(["legacy", "qualified"] as const)("settles a delayed %s bank notification once after nonterminal attempts", async dialect => {
+  const { remoteRef, settlementIntentId, paymentRail, binding } = await bankAttempt();
+  // The selected adapter owns the signed wire format and the certificate chain.
+  const fixtures = import.meta.glob<{
+    signedTransactionFixture(dialect: "legacy" | "qualified", title: string, intent: string, at: string): {
+      verifyPort: PaymentVerifyNormalizePort;
+      notification(status: string, code?: string): Parameters<PaymentVerifyNormalizePort["verifyAndNormalize"]>[0];
+    };
+  }>("../../packages/platform/test/payments/*/webhookJws.testFixtures.ts");
+  const load = fixtures[`../../packages/platform/test/payments/${paymentRail.provider}/webhookJws.testFixtures.ts`];
+  const title = `TR-${remoteRef}`;
+  const { verifyPort, notification } = (await load()).signedTransactionFixture(dialect, title, settlementIntentId, AT);
+  const receiver = createPostgresProviderPaymentRail({ executor: env.runtime, adapter: { ...paymentRail.adapter, verifyPort },
+    mode: "test", truth, resolveMethodOwner: async () => null, resolveSavedMethodOwner: async () => null,
+    composeWebhook: binding.composeWebhook });
+  const deliver = (status: string, code?: string) => receiver.ingress.receive(notification(status, code));
+  const facts = async () => (await env.owner.query(`SELECT i.status, op.state, op.external_attempt_ref AS reference,
+    (SELECT count(*)::int FROM public.payment_provider_attempt_evidence WHERE settlement_intent_id=i.id) AS evidence,
+    (SELECT count(*)::int FROM public.payment_provider_transitions WHERE settlement_intent_id=i.id AND transition_kind='business_result') AS results,
+    (SELECT count(*)::int FROM public.commerce_settlement_transitions WHERE intent_id=i.id AND outcome='succeeded') AS settlements,
+    (SELECT count(*)::int FROM public.subscription_retry_obligations WHERE settlement_intent_id=i.id) AS retries
+    FROM public.commerce_settlement_intents i JOIN public.subscription_renewal_operations op ON op.id=i.renewal_operation_id
+    WHERE i.id=$1`, [settlementIntentId])).rows[0];
+  for (const code of ["103", "104", "106"]) {
+    expect(await deliver("PENDING", code)).toMatchObject({ status: 200, data: { skipped: "unsupported_event" } });
+  }
+  expect(await deliver("UNRECOGNIZED")).toMatchObject({ status: 200, data: { skipped: "unsupported_event" } });
+  expect(await facts()).toEqual({ status: "created", state: "attempt_prepared", reference: null,
+    evidence: 0, results: 0, settlements: 0, retries: 0 });
+  const providerEventId = dialect === "legacy" ? title : `${title}:succeeded`;
+  expect(await deliver("TRUE")).toMatchObject({ status: 200, data: { providerEventId } });
+  expect(await deliver("TRUE")).toMatchObject({ status: 200, data: { providerEventId, replayed: true } });
+  expect(await facts()).toEqual({ status: "settled", state: "succeeded", reference: title,
+    evidence: 1, results: 1, settlements: 1, retries: 0 });
+});
+
+it.each(["succeeded", "failed"] as const)("saves a lost bank reference from a signed success only: %s", async outcome => {
+  const { remoteRef, settlementIntentId, paymentRail, binding } = await bankAttempt();
   // An event without an amount, a time or the captured amount proves too little and saves nothing.
   const deliver = async (id: string, currency: string | null, evidence: { reference?: string; captured?: false; rawPayload?: Record<string, unknown> } = {}) => {
     const event = { provider: paymentRail.provider, providerEventId: id, eventType: `payment.${outcome}` as const, providerPaymentId: evidence.reference ?? `TR-${remoteRef}`,

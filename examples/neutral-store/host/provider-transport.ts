@@ -36,25 +36,55 @@ export class RefundRejection extends Error {
 
 type CardRefusal = ReturnType<typeof declineCode> | ReturnType<typeof issuerDecline>;
 
+// Compare identifiers inside the transport. Only the issuer codes of the
+// correlated error can cross the redaction boundary with the declined ID.
+function executionError(error: ProviderSdk.errors.StripeCardError, request: unknown) {
+  const intent = error.payment_intent;
+  const nested = intent?.last_payment_error;
+  const charges = [error.charge, nested?.charge,
+    typeof intent?.latest_charge === 'string' ? intent.latest_charge : intent?.latest_charge?.id];
+  const methods = [field(request, 'payment_method', reference('pm')), error.payment_method,
+    nested?.payment_method, intent?.payment_method].map(value => typeof value === 'string' ? value : value?.id);
+  if (new Set(charges.filter(Boolean)).size > 1 || new Set(methods.filter(Boolean)).size > 1
+    || (intent?.amount_received != null && intent.amount_received !== 0)
+    || (intent?.status != null && !['requires_payment_method', 'requires_action', 'requires_confirmation'].includes(intent.status))
+    || (intent?.amount != null && intent.amount !== field(request, 'amount', value => value))
+    || (intent?.currency != null && intent.currency !== field(request, 'currency', value => value))) throw new ProviderUnavailable();
+  if (!nested) return undefined;
+  const code = declineCode(nested.code) ?? issuerDecline(nested.code);
+  const decline = issuerDecline(nested.decline_code);
+  const advice = field(nested, 'advice_code', value => typeof value === 'string' && isPaymentRetryAdviceCode(value) ? value : undefined);
+  if (!reference('pi')(intent.id) || nested.type !== 'card_error' || (nested.code && !code)
+    || (nested.decline_code && !decline) || (nested.advice_code && !advice)
+    || (nested.payment_method?.type && nested.payment_method.type !== 'card')) throw new ProviderUnavailable();
+  return { type: 'card_error', ...(code ? { code } : {}), ...(decline ? { decline_code: decline } : {}),
+    ...(advice ? { advice_code: advice } : {}) };
+}
+
 export class CardRejection extends Error {
   readonly code: CardRefusal;
   declare readonly decline_code?: string;
   declare readonly advice_code?: string;
   /** The declined payment, so that a later charge can close it first. */
-  declare readonly payment_intent?: { id: string };
+  declare readonly payment_intent?: { id: string; status?: string; last_payment_error?: ReturnType<typeof executionError> };
   get type() {
     return this.code && this.code !== 'payment_intent_unexpected_state' ? 'StripeCardError' : undefined;
   }
-  constructor(code: CardRefusal, source?: unknown) {
+  constructor(code: CardRefusal, source?: ProviderSdk.errors.StripeCardError, request?: unknown) {
     super('Check the original test intent in the bound account.');
     this.code = code;
     if (this.type) {
-      const decline = field(source, 'decline_code', issuerDecline) ?? issuerDecline(code);
-      const advice = field(source, 'advice_code', value => typeof value === 'string' && isPaymentRetryAdviceCode(value) ? value : undefined);
+      // A redacted unknown must still veto a soft reading of another field.
+      const decline = source?.decline_code ? issuerDecline(source.decline_code) ?? 'unknown_decline' : issuerDecline(code);
+      const advice = source?.advice_code && (isPaymentRetryAdviceCode(source.advice_code) ? source.advice_code : 'unknown_advice');
       if (decline) this.decline_code = decline;
       if (advice) this.advice_code = advice;
       const declined = field(source, 'payment_intent', intent => field(intent, 'id', reference('pi')));
-      if (declined) this.payment_intent = { id: declined };
+      const nested = source && executionError(source, request);
+      const status = source?.payment_intent?.status;
+      if (declined) this.payment_intent = { id: declined,
+        ...(status === 'requires_action' || status === 'requires_confirmation' ? { status } : {}),
+        ...(nested ? { last_payment_error: nested } : {}) };
     }
   }
 }
@@ -296,7 +326,7 @@ export async function openTestProvider(
           // An expired card, for example, has its own code. A code that this store does not know leaves the result unknown.
           const refusal = rejected.code === 'card_declined' ? rejected.code : field(error, 'code', issuerDecline);
           if (error instanceof Sdk.errors.StripeCardError && rejected.httpCode === 402 && rejected.rawKind === 'card_error' && refusal) {
-            throw new CardRejection(refusal, error);
+            throw new CardRejection(refusal, error, request);
           }
           if (rejected.code === 'payment_intent_unexpected_state' && rejected.httpCode === 400) {
             throw new CardRejection(rejected.code);
@@ -378,7 +408,26 @@ function refundFacts({ id, status, amount, currency, metadata }: ProviderSdk.Ref
  * without enabling automatic payment methods or unconfigured wallets.
  */
 export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
-  const readFacts = (intent: Awaited<ReturnType<VerifiedTestProvider['card']['retrieve']>>) => ({
+  type ReadIntent = Awaited<ReturnType<VerifiedTestProvider['card']['retrieve']>>;
+  function readCardError(intent: ReadIntent, error: NonNullable<ReadIntent['last_payment_error']>) {
+    const code = declineCode(error.code);
+    // Keep an untyped observation in its original redacted form. Only a
+    // current, correlated card error can supply additional issuer facts.
+    if (intent.status !== 'requires_payment_method' || error.type === undefined) return { code: code ?? null };
+    const charge = typeof intent.latest_charge === 'string' ? intent.latest_charge : intent.latest_charge?.id;
+    const method = typeof intent.payment_method === 'string' ? intent.payment_method : intent.payment_method?.id;
+    const previous = field(error, 'payment_method', value => typeof value === 'string' ? value : field(value, 'id', reference('pm')));
+    const reason = code ?? issuerDecline(error.code);
+    const decline = issuerDecline(error.decline_code);
+    const advice = field(error, 'advice_code', value => typeof value === 'string' && isPaymentRetryAdviceCode(value) ? value : undefined);
+    if (error.type !== 'card_error' || !reason
+      || (error.charge && charge && error.charge !== charge)
+      || (error.payment_method && (!previous || (method && previous !== method)))
+      || (error.payment_method?.type && error.payment_method.type !== 'card')
+      || (error.decline_code && !decline) || (error.advice_code && !advice)) throw new ProviderUnavailable();
+    return { type: error.type, code: reason, ...(decline ? { decline_code: decline } : {}), ...(advice ? { advice_code: advice } : {}) };
+  }
+  const readFacts = (intent: ReadIntent) => ({
     id: intent.id,
     status: intent.status,
     amount: intent.amount,
@@ -389,7 +438,7 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
     payment_method: typeof intent.payment_method === 'string' ? intent.payment_method : intent.payment_method?.id ?? null,
     latest_charge: typeof intent.latest_charge === 'string' ? intent.latest_charge : intent.latest_charge?.id ?? null,
     next_action: intent.next_action ? { type: intent.next_action.type ?? null } : null,
-    ...(intent.last_payment_error ? { last_payment_error: { code: declineCode(intent.last_payment_error.code) ?? null } } : {}),
+    ...(intent.last_payment_error ? { last_payment_error: readCardError(intent, intent.last_payment_error) } : {}),
   });
   return {
     ownAccountRef: provider.scope.accountRef,

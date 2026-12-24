@@ -182,13 +182,21 @@ async function cardAdapter(provider: Provider) {
 
 interface Retry { operationId: string; status: string; reason?: string; nextStep?: string }
 /** One paid subscription, and runs of the real renewal command at a chosen hour after its renewal date. */
-async function subscribed(store: Store, provider: Provider, adapter: PaymentAdapter, email?: string) {
+async function subscribed(store: Store, provider: Provider, adapter: PaymentAdapter, email?: string, age = false) {
   const order = await buy(store, email);
   const first = provider.intents.at(-1)!;
   Object.assign(first, { status: 'succeeded', amount_received: first.amount, payment_method: `pm_${randomUUID().replaceAll('-', '')}`, latest_charge: 'ch_first' });
   expect(await store.webhook(provider.event('payment_intent.succeeded', first))).toBe(200);
   const { rows: [subscription] } = await owner.query(`SELECT s.id, s.next_cycle_at FROM public.subscriptions s
     JOIN public.subscription_activations a ON a.subscription_id=s.id WHERE a.order_id=$1`, [order.orderRef]);
+  if (age) {
+    const aged = await owner.query(`WITH aged AS (
+      UPDATE public.subscriptions SET next_cycle_at=date_trunc('milliseconds',now())-interval '25 hours'
+      WHERE id=$1 RETURNING id,next_cycle_at,cadence_days
+    ) UPDATE public.subscription_cycles c SET scheduled_at=aged.next_cycle_at-aged.cadence_days*interval '1 day'
+      FROM aged WHERE c.subscription_id=aged.id AND c.status='paid' RETURNING aged.next_cycle_at`, [subscription.id]);
+    subscription.next_cycle_at = aged.rows[0].next_cycle_at;
+  }
   const at = (hours: number) => new Date(subscription.next_cycle_at.getTime() + hours * hour + 1000);
   const mine = () => provider.renewals().filter(row => row.payment_method === first.payment_method);
   return {
@@ -202,6 +210,10 @@ async function subscribed(store: Store, provider: Provider, adapter: PaymentAdap
       FROM public.subscription_retry_obligations o JOIN public.subscription_renewal_operations op ON op.id=o.renewal_operation_id
       JOIN public.subscription_cycles c ON c.id=o.cycle_id JOIN public.subscriptions s ON s.id=o.subscription_id WHERE o.subscription_id=$1`, [subscription.id])).rows[0],
   };
+}
+// Confirmation uses the database clock. Let the promised 24 hours elapse first.
+function overdue(store: Store, provider: Provider, adapter: PaymentAdapter) {
+  return subscribed(store, provider, adapter, undefined, true);
 }
 async function renewal(adapter: PaymentAdapter | undefined, at: Date, settings = config) {
   return await runScheduledRenewal(runtimeUrl, settings, { ...(adapter ? { paymentAdapter: adapter, paymentRailMode: 'test' as const } : {}), diagnostics: true,
@@ -704,7 +716,7 @@ async function opened(subject: Subject, notice: { token: string; expiresAt: stri
 }
 
 it('charges the renewal at once after the customer confirms the mailed link', () => withStore(async (provider, store, adapter) => {
-  const subject = await subscribed(store, provider, adapter);
+  const subject = await overdue(store, provider, adapter);
   await decline(subject, provider, 0);
   const link = await customer(subject, subject.at(0));
   // The link lives as long as the retry that it can start.
@@ -721,7 +733,6 @@ it('charges the renewal at once after the customer confirms the mailed link', ()
     expect(await link.open(action)).toMatchObject({ ok: true, value: { state: 'authorized_retry', renewal: { phase: 'scheduled' } } });
   }
   expect(await authorities()).toEqual(granted);
-  // The confirmation is given today, long before the renewal date of this simulation.
   // Two workers at the same moment, and later the same link and another run.
   const at = () => new Date(Date.now() + 1000);
   await Promise.all([renewal(adapter, at()), renewal(adapter, at())]);
@@ -755,7 +766,7 @@ const signedIn = (subject: Subject) => owner.query(`UPDATE public.clients c SET 
   WHERE s.client_id=c.id AND s.id=$1`, [subject.id]);
 
 it('lets an operator send a payment link to a buyer who never signed in, for their own unpaid renewal only', () => withStore(async (provider, store, adapter) => {
-  const subject = await subscribed(store, provider, adapter), other = await subscribed(store, provider, adapter);
+  const subject = await overdue(store, provider, adapter), other = await subscribed(store, provider, adapter);
   for (const buyer of [subject, other]) await decline(buyer, provider, 0);
   const scope = async (buyer: Subject) => (await owner.query(`SELECT c.client_id AS client, c.id AS case, client.lifecycle_stage AS stage, o.id AS order FROM public.subscription_dunning_cases c
     JOIN public.clients client ON client.id=c.client_id JOIN public.commerce_orders o ON o.subscription_cycle_id=c.cycle_id WHERE c.subscription_id=$1`, [buyer.id])).rows[0];
@@ -795,7 +806,7 @@ for (const [name, reason] of [
   ['the retry is overdue', 'retry_overdue'],
   ['the confirmation ended before the charge', 'customer_confirmation_ended'],
 ] as const) it(`charges the renewal once after a new payment link when ${name}`, () => withStore(async (provider, store, adapter) => {
-  const subject = await subscribed(store, provider, adapter);
+  const subject = await overdue(store, provider, adapter);
   await decline(subject, provider, 0);
   await signedIn(subject);
   if (reason === 'customer_confirmation_ended') {
@@ -906,7 +917,7 @@ async function paidWith(subject: Subject, provider: Provider, adapter: PaymentAd
 }
 
 it('charges a new card once after the expired one was replaced and the customer confirmed the link', () => withStore(async (provider, store, adapter) => {
-  const subject = await subscribed(store, provider, adapter);
+  const subject = await overdue(store, provider, adapter);
   provider.state.decline = { type: 'card_error', code: 'expired_card' };
   const declined = await decline(subject, provider, 0);
   const link = await customer(subject, subject.at(0));
@@ -957,7 +968,7 @@ it('charges a new card on the date of the next retry, and moves no confirmation 
   await subject.run(25);
   await paidWith(subject, provider, adapter, card.reference, declined);
 
-  const confirmed = await subscribed(store, provider, adapter);
+  const confirmed = await overdue(store, provider, adapter);
   const old = await decline(confirmed, provider, 0);
   const link = await customer(confirmed, confirmed.at(0));
   expect(await link.open('authorize')).toMatchObject({ ok: true, value: { state: 'authorized_retry' } });
@@ -980,11 +991,11 @@ async function accountIssue(store: Store, subject: Subject, client: { id: string
 }
 
 it('lets an operator send another link after the first one was used and the payment was declined for good again', () => withStore(async (provider, store, adapter) => {
-  const subject = await subscribed(store, provider, adapter);
+  const subject = await overdue(store, provider, adapter);
   provider.state.decline = { type: 'card_error', code: 'expired_card' };
   const declined = await decline(subject, provider, 0);
   const replace = async () => expect(await (await replaceCard(subject, adapter)).answer).toEqual({ status: 'replaced' });
-  const now = () => new Date(Date.now() + 1000), scheduled = { ok: true, value: { state: 'authorized_retry', renewal: { phase: 'scheduled' } } };
+  const now = () => new Date(), scheduled = { ok: true, value: { state: 'authorized_retry', renewal: { phase: 'scheduled' } } };
   const send = async () => {
     const link = await operatorLink(subject);
     expect(link.answer).toMatchObject({ ok: true });
@@ -1020,7 +1031,7 @@ it('lets an operator send another link after the first one was used and the paym
 
 it('sends no new link while the next run will charge the confirmation, and one again after it was used or ended', () => withStore(async (provider, store, adapter) => {
   const confirmed = async (origin: 'message' | 'operator') => {
-    const subject = await subscribed(store, provider, adapter);
+    const subject = await overdue(store, provider, adapter);
     await decline(subject, provider, 0);
     const sent = origin === 'operator' ? await operatorLink(subject) : undefined;
     const link = sent?.page ?? await customer(subject, subject.at(0));
@@ -1056,12 +1067,27 @@ it('sends no new link while the next run will charge the confirmation, and one a
   expect(await linkOf(replaced)).toBe('existing');
 }), 240_000);
 
-it('lets an operator send a new link when no run charged a confirmation that the bank asked for in time', () => withStore(async (provider, store, adapter) => {
-  const subject = await subscribed(store, provider, adapter);
+it('cannot substitute mailed consent for issuer authentication', () => withStore(async (provider, store, adapter) => {
+  const subject = await overdue(store, provider, adapter);
   provider.state.decline = { type: 'card_error', code: 'authentication_required' };
   await decline(subject, provider, 0);
-  expect(await subject.facts()).toMatchObject({ failure_class: 'sca_required', decision: { route: 'customer' } });
-  expect(await (await customer(subject, subject.at(0))).open('authorize')).toMatchObject({ ok: true, value: { state: 'authorized_retry' } });
+  const link = await customer(subject, subject.at(0));
+  for (let pass = 0; pass < 2; pass++) {
+    expect(await link.open('authorize')).toMatchObject({ ok: false });
+    await subject.run(26 + pass);
+    expect(await subject.facts()).toMatchObject({ failure_class: 'sca_required', decision: { route: 'customer' }, attempt_sequence: 0 });
+    expect(subject.mine()).toHaveLength(1);
+  }
+}), 120_000);
+
+it('lets an operator renew an overdue confirmation for a replacement card', () => withStore(async (provider, store, adapter) => {
+  const subject = await overdue(store, provider, adapter);
+  provider.state.decline = { type: 'card_error', code: 'expired_card' };
+  const declined = await decline(subject, provider, 0);
+  const initial = await customer(subject, subject.at(0));
+  const card = await replaceCard(subject, adapter);
+  expect(await card.answer).toEqual({ status: 'replaced' });
+  expect(await initial.open('authorize')).toMatchObject({ ok: true, value: { state: 'authorized_retry' } });
   expect((await subject.facts()).decision).toMatchObject({ route: 'authorized' });
   expect((await operatorLink(subject)).answer).toMatchObject({ ok: false });
   // The renewal job stood still for more than three days, and the customer's link has not ended yet.
@@ -1074,8 +1100,7 @@ it('lets an operator send a new link when no run charged a confirmation that the
   expect(subject.mine()).toHaveLength(1);
   expect(await link.page!.open('authorize')).toMatchObject({ ok: true, value: { state: 'authorized_retry' } });
   await renewal(adapter, new Date(Date.now() + 1000));
-  await paid(subject, 25);
-  expect(subject.mine()).toHaveLength(2);
+  await paidWith(subject, provider, adapter, card.reference, declined);
 }), 120_000);
 
 it('still sends a stored message about a refused card when the customer replaced the card before the send', () => withStore(async (provider, store, adapter) => {
@@ -1086,7 +1111,7 @@ it('still sends a stored message about a refused card when the customer replaced
   expect(await (await replaceCard(subject, adapter)).answer).toEqual({ status: 'replaced' });
   // The worker stopped after it stored the message and before it recorded the send.
   const { rows: [notice] } = await owner.query(`UPDATE public.subscription_dunning_notifications SET status='sending', attempt_count=1, sent_at=NULL,
-    claim_token=gen_random_uuid(), lease_expires_at=now()-interval '1 second' WHERE subscription_id=$1 AND notification_kind='payment_failed' AND recipient_kind='customer' RETURNING id`, [subject.id]);
+    claim_token=gen_random_uuid(), lease_expires_at=now()-interval '1 second' WHERE subscription_id=$1 AND notification_kind='payment_expired' AND recipient_kind='customer' AND status='sent' RETURNING id`, [subject.id]);
   await owner.query('DELETE FROM public.transactional_delivery_receipts WHERE idempotency_key=$1', [`subscription-notice:dunning:${notice.id}`]);
   const status = async () => (await owner.query('SELECT status FROM public.subscription_dunning_notifications WHERE id=$1', [notice.id])).rows[0].status;
   for (let pass = 0; pass < 5 && await status() === 'sending'; pass++) await customer(subject, subject.at(0), target);
@@ -1153,7 +1178,7 @@ it('keeps the card while a payment of the renewal has no result, and when a run 
 }), 180_000);
 
 it('charges nothing without a retry date, and no confirmation charges beside a collected payment', () => withStore(async (provider, store, adapter) => {
-  const subject = await subscribed(store, provider, adapter);
+  const subject = await overdue(store, provider, adapter);
   const collected = await decline(subject, provider, 0);
   const link = await customer(subject, subject.at(0));
   // The provider collected the first payment, and the store cannot record it. The operator ends the automatic retry.
@@ -1213,7 +1238,7 @@ it('leaves the retries of another demo in the same database to its own worker', 
 }), 120_000);
 
 it('sends no payment when the permission is withdrawn after the customer confirmed the link', () => withStore(async (provider, store, adapter) => {
-  const subject = await subscribed(store, provider, adapter);
+  const subject = await overdue(store, provider, adapter);
   await decline(subject, provider, 0);
   const link = await customer(subject, subject.at(0));
   expect(await link.open('authorize')).toMatchObject({ ok: true, value: { state: 'authorized_retry' } });

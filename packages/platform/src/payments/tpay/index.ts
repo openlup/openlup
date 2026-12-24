@@ -236,7 +236,10 @@ export function createTpayWebhookVerifyPort(config: TpayWebhookVerifyPortConfig)
           if (received - (asserted as number) > maxAge || (asserted as number) - received > maxClockSkew) return refusal("stale");
         }
         return mapVerifiedTpayEvent(rawBody, occurred, config.mode, supportedCurrencies, aliasPrefix, dialect);
-      } catch { return refusal("malformed"); }
+      } catch (error) {
+        return refusal(error instanceof Error && error.message === "tpay_webhook_unsupported_status"
+          ? "unsupported-event" : "malformed");
+      }
     },
   };
 }
@@ -364,11 +367,15 @@ export function createTpayPaymentAdapter(config: TpayPaymentAdapterConfig): Paym
           if (reading.manualReviewRequired) return unknownReadback(base, input.includeDiagnostic && "capture_review");
           if (!Number.isSafeInteger(input.expectedMoney.amountMinor) || input.expectedMoney.amountMinor <= 0
             || observed.status === "unknown") return unknownReadback(base);
-          // Success and nonzero refused money must match; unpaid refusals retain the configured obligation.
-          if ((observed.status === "succeeded" || (observed.status === "failed" && observed.amountMinor !== null && observed.amountMinor !== 0))
+          // The shared reader quarantines paid refusals and reports configured money for unpaid ones.
+          if ((observed.status === "succeeded" || observed.status === "failed")
             && (observed.amountMinor !== input.expectedMoney.amountMinor
             || observed.currency !== input.expectedMoney.currency.toUpperCase())) return unknownReadback(base, input.includeDiagnostic && "money_mismatch");
-          return { ...base, kind: observed.status, observedMoney: { amountMinor: input.expectedMoney.amountMinor,
+          const adviceCode = observed.rawPayload?.adviceCode;
+          return { ...base, kind: observed.status,
+            ...(observed.status === "failed" && typeof adviceCode === "string" && isPaymentRetryAdviceCode(adviceCode)
+              ? { refusal: neutralDecline({ code: "provider_declined", mandateUnsupported: false, adviceCode }) } : {}),
+            observedMoney: { amountMinor: input.expectedMoney.amountMinor,
             currency: input.expectedMoney.currency.toUpperCase() },
             providerOccurredAt: observed.occurredAt,
             ...(observed.capturedAmountBasis ? { capturedAmountBasis: observed.capturedAmountBasis } : {}) };
@@ -379,7 +386,8 @@ export function createTpayPaymentAdapter(config: TpayPaymentAdapterConfig): Paym
 }
 
 function neutralDecline(decline: NonNullable<PaymentExecutionResult["providerDecline"]>): PaymentRefusalEnvelope {
-  const hints = decline.neutralReasonHints ?? [];
+  const hints = [...(decline.neutralReasonHints ?? [])];
+  if (decline.mandateUnsupported && !hints.includes("mandateUnsupported")) hints.push("mandateUnsupported");
   return { code: classifyPaymentFailure({ adviceCode: decline.adviceCode, neutralReasonHints: hints }).failureClass, hints,
     ...(decline.adviceCode && isPaymentRetryAdviceCode(decline.adviceCode) ? { adviceCode: decline.adviceCode } : {}) };
 }
