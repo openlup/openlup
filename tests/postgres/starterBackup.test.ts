@@ -197,8 +197,9 @@ it("backs up and restores the store of the directory, and leaves the other store
   expect(databases(coffee)).toHaveLength(3);
   // After its success it changes nothing, and names the databases that can still be chosen.
   const serving = application(coffee).State.StartedAt, [, oldest, restoredOne] = databases(coffee);
-  expect(refuse(coffee, back!.split(" "), "starter_restore_failed").stderr).toContain(`Choose one of these: ${oldest}, ${restoredOne}.`);
-  refuse(coffee, ["restore", "--back"], "starter_restore_failed");
+  expect(refuse(coffee, back!.split(" "), "starter_restore_failed").stderr).toContain(`No database is named ${/neutral\w+/u.exec(back!)![0]}.`);
+  expect(refuse(coffee, ["restore", "--back"], "starter_restore_failed").stderr)
+    .toMatch(new RegExp(`The database in use is neutral_store\\. You can choose ${oldest}, in use until \\d{4}-\\S+Z; ${restoredOne}, in use until \\S+Z\\.`, "u"));
   expect(application(coffee).State).toMatchObject({ Running: true, StartedAt: serving });
   succeed(coffee, ["restore", "--back", restoredOne!]);
   expect(orders(coffee)).toBe("coffee-1,coffee-3");
@@ -344,13 +345,19 @@ it("finishes a restore after the connection is lost, and uses the port that was 
 
   // The damaged database could not take the hold of its jobs. It never comes back into use without one, because the
   // restored store can have charged the same renewals. That holds after a restart of the computer too.
-  const [, previous] = databases(store), containers = ["application", "database"].map(name => `${store.project}-${name}-1`);
-  expect(refuse(store, ["restore", "--back", previous!], "starter_restore_failed").stderr).toContain(`The recurring jobs of ${previous} are not held.`);
-  expect(application(store).State.Running).toBe(true);
+  const before = databases(store), [, previous] = before, containers = ["database", "application"].map(name => `${store.project}-${name}-1`);
+  const refusedAsUnheld = (running: boolean) => {
+    expect(refuse(store, ["restore", "--back", previous!], "starter_restore_failed").stderr).toContain(`The recurring jobs of ${previous} are not held.`);
+    expect(databases(store)).toEqual(before);
+    expect(orders(store)).toBe("connection-1");
+    expect(held(store)).toBe(`restored ${createdAt(file)}`);
+    expect(application(store).State.Running).toBe(running);
+  };
+  refusedAsUnheld(true);
   execFileSync("docker", ["stop", ...containers], { stdio: "pipe" });
-  refuse(store, ["restore", "--back", previous!], "starter_restore_failed");
-  expect(application(store).State.Running).toBe(false);
-  expect(orders(store)).toBe("connection-1");
+  refusedAsUnheld(false);
+  execFileSync("docker", ["start", ...containers], { stdio: "pipe" });
+  refusedAsUnheld(true);
   psql(store, "starter_install", previous!, "INSERT INTO commerce_settings VALUES ('starter_jobs_hold', 'by hand')");
   succeed(store, ["restore", "--back", previous!]);
   expect(orders(store)).toBe("connection-1,connection-2");

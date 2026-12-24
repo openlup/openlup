@@ -339,7 +339,7 @@ async function goBack({ back, configuration: named }, tools) {
     if (!store.database?.State.Running) await composeStep(tools, store, ['up', '--wait', 'database'], refused('The database did not start.'));
     const silent = refused('The database did not answer.'), kept = await keptDatabases(tools, store, silent);
     if (!kept.includes(back)) throw refused(back ? `No database is named ${back}. It is in use already, or it was removed.` : 'The command needs the name of a kept database.',
-      `${kept.length ? `Choose one of these: ${kept.join(', ')}.` : 'This store keeps no other database.'} If the shop is stopped, start it with \`${upCommand(next, configuration)}\`.`);
+      `The database in use is neutral_store. ${kept.length ? `You can choose ${kept.map(name => `${name}, in use until ${keptTime(name)}`).join('; ')}.` : 'The store keeps no other one.'} If the shop is stopped, start it with \`${upCommand(next, configuration)}\`.`);
     const other = storeMarkerRefusal(await composeStep(tools, store, administer, silent, { input: markerOf(back) }), selected);
     if (other) throw refused(other.observed, 'Name the configuration of that database with `--configuration`.');
     // The database in use can have charged what this one still sees as due. So it never comes back without its hold.
