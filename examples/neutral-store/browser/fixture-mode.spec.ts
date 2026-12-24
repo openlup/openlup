@@ -1,6 +1,6 @@
 import { smallestCart } from '../shared/offer.ts';
 import { operations } from '../shared/api.ts';
-import { productPath, routes } from '../shared/routes.ts';
+import { routes } from '../shared/routes.ts';
 import { expect, test, type Browser, type Page, type Request, type Route } from '@playwright/test';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -1410,7 +1410,7 @@ test.describe(() => {
 
   test('going back to a product page or a list shows the price of now, and a link inside the page keeps the page', async ({ page }) => {
     await withOwnedPreview(async base => {
-      const store = structuredClone(config), product = store.offer.products[0]!, path = productPath(product.slug, 'en');
+      const store = structuredClone(config), product = store.offer.products[0]!, path = `${routes.catalog.en}/${product.slug}`;
       delete store.purchase.deliveryAlignment;
       product.permittedPurchaseModes = ['one_time'];
       // A published product, whose price in a list comes with the catalogue.
@@ -1491,7 +1491,7 @@ test.describe(() => {
         await expect(page.locator('.product-detail .price')).toHaveText(text(2750));
         expect(asked).toEqual([]);
       };
-      const detail = (slug: string) => productPath(slug, 'en');
+      const detail = (slug: string) => `${routes.catalog.en}/${slug}`;
       await show('one_time', detail, priced, { days: null });
       await show('subscription', detail, priced, { days: plan });
       // The introductory offer does not continue on this plan. After an operator ended that offer, buyers can take it.
