@@ -38,6 +38,8 @@ function literal(source: string, id: string, current: number) {
 /** Pure preview for a trusted, explicitly confirmed default composition. No DB or deployment authority. */
 export function previewShippingChange({ config, source, base, target, owner }: Request) {
   if (owner !== 'default') throw new Error('shipping_change_owner_required');
+  // The file below holds only the example stores then, so an edit there would change nothing.
+  if (config.soleStore) throw new Error('shipping_change_brief: write the amount as text, such as "50.00", in shipping.freeFrom of your store brief and run ./lifecycle up --brief <file> again.');
   const current = config.offer.freeShippingFromMinor;
   if (!Number.isSafeInteger(target) || target < 0 || target > 2147483647 || target === current) {
     throw new Error('shipping_change_target');

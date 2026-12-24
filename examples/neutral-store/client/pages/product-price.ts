@@ -69,8 +69,8 @@ function comparison(t: Translate, before: Amounts, after: Amounts, recurringMini
       ...scenario(t('Price only · 28 days', 'Tylko cena · 28 dni'), after, 28),
       ...scenario(t('Cadence only · 56 days', 'Tylko cykl · 56 dni'), before, 56),
       ...scenario(t('Both · 56 days', 'Obie zmiany · 56 dni'), after, 56)),
-    el('p', {}, t('Example with tax included and no promotions. Additional tax and promotional discounts stay at zero. Changing the price does not enable subscriptions or change delivery frequency.',
-      'Podatek jest wliczony w cenę. Dodatkowy podatek i rabaty promocyjne wynoszą zero w każdym przykładzie. Zmiana ceny nie włącza subskrypcji ani nie zmienia częstotliwości dostaw.')));
+    el('p', {}, t('Example with any tax included and no promotions. Additional tax and promotional discounts stay at zero. Changing the price does not enable subscriptions or change delivery frequency.',
+      'Ewentualny podatek jest wliczony w cenę. Dodatkowy podatek i rabaty promocyjne wynoszą zero w każdym przykładzie. Zmiana ceny nie włącza subskrypcji ani nie zmienia częstotliwości dostaw.')));
   return result;
 }
 

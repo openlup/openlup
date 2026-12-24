@@ -149,7 +149,8 @@ if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_ru
         { cwd: directory, env: { PATH: bin, HOME: home, STATUS: status }, encoding: 'utf8' });
       const result = started();
       assert.equal(result.status, 0, result.stderr);
-      assert.equal(result.stdout, lines + `Renewals are off, so no subscription is charged again. To renew subscriptions, set 'enabled: true' in ${file} and run ./lifecycle up again.\n`);
+      assert.equal(result.stdout, lines + (config.renewal.enabled ? ''
+        : `Renewals are off, so no subscription is charged again. To renew subscriptions, set 'enabled: true' in ${file} and run ./lifecycle up again.\n`));
       const structured = started('--json');
       assert.equal(structured.status, 0);
       assert.deepEqual(Object.keys(JSON.parse(structured.stdout)).sort(), ['command', 'configuration', 'exitCode', 'findings', 'formatVersion', 'packs', 'state']);

@@ -29,7 +29,7 @@ function sourceArchive(source: string): Buffer {
   return readFileSync(join(root, "source.tar.gz"));
 }
 
-interface Result { state: string; text?: string; operator?: Record<string, string>; exitCode: number; code?: string; release?: string; start?: string; addresses?: Record<string, string>; findings?: { fix: string; observed: string }[] }
+interface Result { state: string; text?: string; operator?: Record<string, string>; brief?: Record<string, string>; recommendedStart?: string; exitCode: number; code?: string; release?: string; start?: string; composeProject?: string; addresses?: Record<string, string>; findings?: { fix: string; observed: string }[] }
 
 /** `available` releases have both inputs; every other release answers 404 as before qualification. */
 async function create(args: string[], available: string[], published = available, source = extractor) {
@@ -59,7 +59,7 @@ describe("openlup create", () => {
   it("hands the release to its own extractor, installs, and says what runs next", async () => {
     const target = join(root, "my $HOME's store");
     const { result } = await create([target, "--release", "1.16.0"], ["1.16.0"]);
-    expect(result).toMatchObject({ state: "complete", exitCode: 0, start: `cd '${root}/my $HOME'\\''s store' && ./lifecycle up` });
+    expect(result).toMatchObject({ state: "complete", exitCode: 0, start: `cd '${root}/my $HOME'\\''s store' && COMPOSE_PROJECT_NAME=${result.composeProject} ./lifecycle up` });
     expect(new URL(result.addresses!.operator).pathname).toBe("/admin");
     expect(new URL(result.addresses!.customer).pathname).toBe("/account");
     const options = JSON.parse(readFileSync(join(target, "options.json"), "utf8")) as string[];
@@ -71,7 +71,7 @@ describe("openlup create", () => {
     const { version } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
     const target = join(root, "store");
     const { result } = await create([target], [version, "1.0.0"]);
-    expect(result).toMatchObject({ state: "complete", exitCode: 0, release: version, start: `cd ${target} && ./lifecycle up` });
+    expect(result).toMatchObject({ state: "complete", exitCode: 0, release: version, start: `cd ${target} && COMPOSE_PROJECT_NAME=${result.composeProject} ./lifecycle up` });
     const options = JSON.parse(readFileSync(join(target, "options.json"), "utf8")) as string[];
     expect(options[options.indexOf("--set-version") + 1]).toBe(version);
   });
@@ -87,11 +87,46 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/opera
     for (const address of [result.addresses!.operator, result.addresses!.customer]) expect(result.text).toContain(address);
   });
 
+  it.each([[true], [false]])("puts the start from a brief before the example store only when the created store has it (%s)", async has => {
+    const source = has ? `${extractor}
+mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief.ts", "");` : extractor;
+    const { result } = await create([join(root, "store"), "--release", "1.16.0"], ["1.16.0"], undefined, source);
+    const commands = result.text!.split("\n").filter(line => line.includes("./lifecycle up")).map(line => line.trim());
+    expect(result.brief?.start).toBe(has ? `${result.start} --brief brief.json` : undefined);
+    // The report has the recommended command in its own field, so a program does not rely on the order. `start` stays the start of the example store.
+    const report = JSON.parse(JSON.stringify(result)) as Result;
+    expect(report.recommendedStart).toBe(has ? report.brief!.start : report.start);
+    expect(report.start).toMatch(/ \.\/lifecycle up$/u);
+    const fields = Object.keys(report).filter(field => ["recommendedStart", "brief", "start"].includes(field));
+    expect(fields).toEqual(has ? ["recommendedStart", "brief", "start"] : ["recommendedStart", "start"]);
+    expect(commands).toEqual(has ? [result.brief!.start, result.start] : [`Start it (needs Docker): ${result.start}`]);
+    expect(result.text!.includes("go in owned/")).toBe(!has);
+    const guide = "node_modules/@openlup/core/docs/guide/start/store-from-a-brief.md";
+    expect(result.text!.includes(guide)).toBe(has);
+    if (has) expect(existsSync(new URL(guide.replace("node_modules/@openlup", "../../.."), import.meta.url))).toBe(true);
+  });
+
   it("looks for a file of the starter that has these commands", () => {
     const starter = new URL("../../../../examples/neutral-store/", import.meta.url);
     expect(existsSync(new URL("installation/operator-roster.ts", starter))).toBe(true);
+    expect(existsSync(new URL("installation/brief.ts", starter))).toBe(true);
     const usage = readFileSync(new URL("lifecycle.mjs", starter), "utf8");
     expect(usage).toContain("| operator <e-mail> | sign-in-code <e-mail> |");
+  });
+
+  it("gives each store its own Compose project, which its later commands keep", async () => {
+    const parent = join(root, "a"), names: string[] = [];
+    for (const directory of [join(root, "My Store"), join(parent, "My Store"), join(root, "---")]) {
+      const { result } = await create([directory, "--release", "1.16.0"], ["1.16.0"]);
+      expect(result.composeProject).toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u);
+      // A name that the shell exports for another store wins over the file, so the start commands have it too.
+      for (const command of [result.start, result.recommendedStart]) expect(command).toContain(`&& COMPOSE_PROJECT_NAME=${result.composeProject} ./lifecycle up`);
+      expect(result.text).toContain(`Docker Compose project ${result.composeProject}.`);
+      expect(readFileSync(join(directory, ".env"), "utf8")).toBe(`COMPOSE_PROJECT_NAME=${result.composeProject}\n`);
+      names.push(result.composeProject!);
+    }
+    expect(names[0]).toMatch(/^my-store-/u);
+    expect(new Set([...names, "neutral-store"]).size).toBe(4);
   });
 
   it("offers the newest older release that has its inputs, and leaves no directory", async () => {
