@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
 import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
 import { applyDemoSeed, demonstrationMarker, provisionDemonstrationPublicationPassword } from '../../examples/neutral-store/installation/install.ts';
+import { composeCardSetup } from '../../examples/neutral-store/host/account-card.ts';
 import { composeAuthenticatedRecovery } from '../../examples/neutral-store/host/authenticated-recovery.ts';
 import { readStarterCatalogueRules } from '../../examples/neutral-store/host/editor-catalogue.ts';
 import { composeNativeBindings } from '../../examples/neutral-store/host/native-composition.ts';
@@ -760,11 +761,109 @@ it('charges no second time when the expired card was collected after all and the
   // The message was queued with the decline. It goes out only now.
   const link = await customer(subject, subject.at(0));
   // A card that was refused for good cannot be confirmed again.
-  expect(await link.open('authorize')).toMatchObject({ ok: false });
+  expect(await link.open('authorize')).toMatchObject({ ok: true, value: { state: 'method_unavailable' } });
   for (let run = 0; run < 2; run++) expect(await ofSubject(subject, await renewal(adapter, new Date(Date.now() + 1000)))).toEqual([]);
   expect(subject.mine()).toEqual([expect.objectContaining({ status: 'succeeded' })]);
   expect(await subject.facts()).toMatchObject({ state: 'waiting', attempt_sequence: 0 });
 }), 120_000);
+
+/** The signed-in customer replaces the card in the account. The provider's own page already saved the new one. */
+async function replaceCard(subject: Subject, real: PaymentAdapter) {
+  await owner.query(`UPDATE public.clients c SET principal_id=coalesce(c.principal_id, gen_random_uuid()) FROM public.subscriptions s WHERE s.client_id=c.id AND s.id=$1`, [subject.id]);
+  const { rows: [saved] } = await owner.query(`SELECT c.id AS client, c.principal_id AS principal, m.id AS method, m.provider_customer_ref AS customer
+    FROM public.subscriptions s JOIN public.clients c ON c.id=s.client_id JOIN public.payment_method_refs m ON m.id=public.subscription_active_method_id(s.id) WHERE s.id=$1`, [subject.id]);
+  const reference = `pm_${randomUUID().replaceAll('-', '')}`, requestId = randomUUID(), rail = { provider: referenceCardProvider, mode: 'test' as const, adapter: real };
+  const setup = composeCardSetup(runtime, rail as never, { adapter: real, redirectOrigin: 'https://collect.example.test', read: async () => ({
+    status: 'verified', provider: referenceCardProvider, accountRef: account, mode: 'test', clientId: saved.client, subscriptionId: subject.id, methodId: saved.method,
+    requestId, customer: saved.customer, reference, unattended: true, expiresAt: new Date(Date.now() + 8760 * hour).toISOString() }) })!;
+  return { reference, answer: setup.execute({ clientId: saved.client, principalId: saved.principal }, { subscriptionId: subject.id, methodId: saved.method, requestId, phase: 'confirm' }) };
+}
+const cardOf = async (subject: Subject) => (await owner.query(`SELECT public.subscription_method_health_read($1)->>'provider_method_ref' AS card`, [subject.id])).rows[0].card as string;
+/** The new card paid the renewal: once, and no event or run changes it again. */
+async function paidWith(subject: Subject, provider: Provider, adapter: PaymentAdapter, reference: string, declined: Row) {
+  const [row, ...more] = provider.renewals().filter(item => item.payment_method === reference);
+  expect(row).toMatchObject({ status: 'succeeded', customer: declined.customer });
+  expect(more).toEqual([]);
+  expect(declined).toMatchObject({ status: 'canceled', amount_received: 0 });
+  for (let times = 0; times < 2; times++) expect(await subject.event('payment_intent.succeeded', row!, 25)).toBe(200);
+  await renewal(adapter, new Date(Date.now() + 1000));
+  await subject.run(26);
+  expect(await subject.facts()).toMatchObject({ state: 'recovered', cycle: 'paid', failures: 1 });
+  expect(provider.renewals().filter(item => item.customer === declined.customer)).toHaveLength(2);
+}
+
+it('charges a new card once after the expired one was replaced and the customer confirmed the link', () => withStore(async (provider, store, adapter) => {
+  const subject = await subscribed(store, provider, adapter);
+  provider.state.decline = { type: 'card_error', code: 'expired_card' };
+  const declined = await decline(subject, provider, 0);
+  const link = await customer(subject, subject.at(0));
+  // The page does not offer to confirm the card that was refused for good.
+  for (const action of ['read', 'authorize'] as const) expect(await link.open(action)).toMatchObject({ ok: true, value: { state: 'method_unavailable' } });
+  const card = await replaceCard(subject, adapter);
+  expect(await card.answer).toEqual({ status: 'replaced' });
+  expect(await cardOf(subject)).toBe(card.reference);
+  // The new card alone is no permission to charge it for this renewal now.
+  for (const hours of [25, 49]) await subject.run(hours);
+  expect(provider.renewals().filter(row => row.customer === declined.customer)).toHaveLength(1);
+  expect(await link.open('read')).toMatchObject({ ok: true, value: { state: 'exhausted' } });
+  expect(await link.open('authorize')).toMatchObject({ ok: true, value: { state: 'authorized_retry', renewal: { phase: 'scheduled' } } });
+  const at = () => new Date(Date.now() + 1000);
+  await Promise.all([renewal(adapter, at()), renewal(adapter, at())]);
+  await paidWith(subject, provider, adapter, card.reference, declined);
+}), 180_000);
+
+it('charges a new card on the date of the next retry, and moves no confirmation of the old card to it', () => withStore(async (provider, store, adapter) => {
+  const subject = await subscribed(store, provider, adapter);
+  const declined = await decline(subject, provider, 0);
+  const card = await replaceCard(subject, adapter);
+  expect(await card.answer).toEqual({ status: 'replaced' });
+  await subject.run(23);
+  expect(provider.renewals().filter(row => row.customer === declined.customer)).toHaveLength(1);
+  await subject.run(25);
+  await paidWith(subject, provider, adapter, card.reference, declined);
+
+  const confirmed = await subscribed(store, provider, adapter);
+  const old = await decline(confirmed, provider, 0);
+  const link = await customer(confirmed, confirmed.at(0));
+  expect(await link.open('authorize')).toMatchObject({ ok: true, value: { state: 'authorized_retry' } });
+  const next = await replaceCard(confirmed, adapter);
+  expect(await next.answer).toEqual({ status: 'replaced' });
+  expect(await ofSubject(confirmed, await renewal(adapter, new Date(Date.now() + 1000)))).toEqual([expect.objectContaining({ reason: 'customer_confirmation_ended', nextStep: 'send_a_new_payment_link' })]);
+  expect(provider.renewals().filter(row => row.customer === old.customer)).toEqual([old]);
+  await signedIn(confirmed);
+  const fresh = await operatorLink(confirmed);
+  expect(await fresh.page!.open('authorize')).toMatchObject({ ok: true, value: { state: 'authorized_retry', renewal: { phase: 'scheduled' } } });
+  await renewal(adapter, new Date(Date.now() + 1000));
+  await paidWith(confirmed, provider, adapter, next.reference, old);
+}), 240_000);
+
+it('keeps the card while a payment of the renewal has no result, and when a run prepares one at the same moment', () => withStore(async (provider, store, adapter) => {
+  const first = await subscribed(store, provider, adapter);
+  provider.state.renewal = 'lost';
+  await first.run(0);
+  expect(await (await replaceCard(first, adapter)).answer).toEqual({ status: 'unavailable' });
+
+  const retried = await subscribed(store, provider, adapter);
+  await decline(retried, provider, 0);
+  await lost(retried, provider, 25);
+  expect(await (await replaceCard(retried, adapter)).answer).toEqual({ status: 'unavailable' });
+
+  const racing = await subscribed(store, provider, adapter);
+  await decline(racing, provider, 0);
+  const before = await cardOf(racing), run = await owner.connect();
+  try {
+    // A run holds the subscription, and its preparation is committed only after the replacement took its view of the data.
+    await run.query('BEGIN');
+    await run.query('SELECT id FROM public.subscriptions WHERE id=$1 FOR UPDATE', [racing.id]);
+    const { answer } = await replaceCard(racing, adapter);
+    const settled = answer.then(value => value, (error: { code?: string }) => error.code);
+    await expect.poll(async () => (await owner.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'SELECT s.id, public.subscription_method_health_read%'")).rows[0].n).toBe(1);
+    await run.query("UPDATE public.subscription_retry_obligations SET updated_at=now() WHERE subscription_id=$1", [racing.id]);
+    await run.query('COMMIT');
+    expect(await settled).toBe('40001');
+  } finally { run.release(); }
+  expect(await cardOf(racing)).toBe(before);
+}), 180_000);
 
 it('charges nothing without a retry date, and no confirmation charges beside a collected payment', () => withStore(async (provider, store, adapter) => {
   const subject = await subscribed(store, provider, adapter);

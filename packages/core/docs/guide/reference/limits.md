@@ -488,7 +488,9 @@ shows the reason and the next step with `--diagnostics`.
 
 | Situation | What happens |
 | --- | --- |
-| The card is refused for good, or it expired | There is no way yet to pay this renewal with another card. The customer cannot replace the card while a renewal is unpaid. |
+| The card is refused for good, or it expired | The store sends no automatic retry with this card, and the payment link does not accept it again. If the account offers to replace the card, the customer does that and then confirms the link. A store without card replacement has no way yet to pay this renewal with another card. |
+| The customer replaces the card while a renewal is unpaid | The next retry uses the new card. A confirmation of the old card does not move to it, so the customer confirms a new link. While a payment of the renewal has no result yet, the card cannot be replaced. |
+| The recorded expiry date of the saved card has passed | The customer cannot replace this card in the account. |
 | The customer never signed in | An operator cannot send this customer a new payment link yet. |
 | The renewal was declined before the upgrade to this version | Its payment has no saved account, so no retry is sent and nothing is cancelled. |
 | The payment adapter has no `close`, or it names no account in `accountScope` | No automatic retry is sent. |

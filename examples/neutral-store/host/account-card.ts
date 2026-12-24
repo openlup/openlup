@@ -36,7 +36,10 @@ async function ownedCards(db: PaymentProviderExecutor, scope: Scope, ids: string
       (t.settlement_channel_key=$4 AND t.unattended_charge_authorized_at IS NOT NULL
        AND (t.payer_account_ref IS NULL OR t.payer_account_ref=public.subscription_method_health_read(s.id)->>'provider_customer_ref')
        AND public.subscription_method_chargeable_unattended(s.id,now())
-       AND NOT EXISTS(SELECT FROM public.subscription_cycles c WHERE c.subscription_id=s.id AND c.status='payment_pending')) AS eligible
+       -- A declined renewal that waits for its next payment can use the new card. While a payment has no result, the card stays.
+       AND NOT EXISTS(SELECT FROM public.subscription_cycles c WHERE c.subscription_id=s.id AND c.status='payment_pending'
+         AND NOT EXISTS(SELECT FROM public.subscription_retry_obligations o WHERE o.cycle_id=c.id AND o.state='waiting' AND o.retry_attempt>0
+           AND o.cycle_snapshot#>>'{pricingSnapshot,pricingMode}' IS DISTINCT FROM 'net_fixed'))) AS eligible
     FROM public.subscriptions s JOIN public.clients client ON client.id=s.client_id
     LEFT JOIN public.subscription_renewal_terms t ON t.subscription_id=s.id
     WHERE s.id=ANY($1::uuid[]) AND s.status='active' AND client.id=$2 AND client.principal_id=$3
@@ -142,6 +145,8 @@ export function composeCardSetup(pool: pg.Pool, rail?: Pick<PostgresProviderPaym
       const [current] = await ownedCards(db, scope, [subscriptionId], provider, true);
       if (current?.binding.kind !== 'individual' || current.binding.methodId !== methodId
         || current.card.provider_customer_ref !== customer || current.card.provider_method_ref !== original) return unavailable;
+      // A run that prepared the next payment while this waited changed the row, so PostgreSQL ends this replacement.
+      await db.query("SELECT id FROM public.subscription_retry_obligations WHERE subscription_id=$1 AND state='waiting' FOR UPDATE", [subscriptionId]);
       const locked = await db.query(`SELECT public.payment_method_ref_for_subscription_read($1,$2,now())->>'id' AS id`,
         [subscriptionId, current.card.provider_method_ref]);
       if (locked.rows[0]?.id !== methodId) return unavailable;

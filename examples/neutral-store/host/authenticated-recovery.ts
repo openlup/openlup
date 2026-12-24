@@ -35,6 +35,9 @@ async function readOwned(db: PoolClient, tokenHash: string, context: ActionConte
       saved.recorded, saved.card,
       CASE WHEN saved.recorded THEN CASE WHEN saved.card->>'subscription_id'=subscription.id::text
         AND public.subscription_method_chargeable_unattended(subscription.id,now()) THEN 'healthy' END ELSE method.health_state END AS health_state,
+      -- SQL never charges a card again after a refusal for good. Say so before the customer confirms it.
+      saved.recorded AND obligation.failure_class IN ('hard_do_not_retry','mandate_dead') AND saved.card->>'provider_method_ref'
+        =public.payment_provider_attempt_read(intent.id,NULL)#>>'{requestPayload,paymentMethodRef}' AS card_refused,
       CASE WHEN saved.recorded THEN saved.card->>'provider_method_ref' ELSE method.method_ref END AS method_ref,
       CASE WHEN saved.recorded THEN saved.card->>'id' ELSE method.evidence_ref END AS evidence_ref,
       saved.recorded AND token.revoked_at IS NOT NULL AND EXISTS (SELECT FROM public.commerce_checkout_recovery_tokens newer
@@ -139,7 +142,7 @@ export function composeAuthenticatedRecovery(pool: Pool, options?: { channelKey?
           || (payload.expectedAttempt !== undefined && payload.expectedAttempt !== row.retry_attempt)
           || row.pricing_mode === 'net_fixed' || row.active_token !== true || row.subscription_status !== 'active' || row.case_status !== 'open'
           || row.state !== 'waiting' || row.order_status !== 'pending_payment' || row.intent_status !== 'failed') return refused();
-        if (row.health_state !== 'healthy' || !row.method_ref || !row.evidence_ref
+        if (row.health_state !== 'healthy' || row.card_refused || !row.method_ref || !row.evidence_ref
           || (channelKey === 'sandbox' && !row.sandbox_ready)
           || row.settlement_channel_key !== channelKey || row.frozen_channel !== channelKey
           || row.frozen_authorization !== row.authorization_ref || !row.authorization_ref || !row.unattended_charge_authorized_at) {

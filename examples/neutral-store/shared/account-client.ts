@@ -252,6 +252,10 @@ export function recoveryDetail(view: RecoveryView, locale: Locale): string {
     view.state === 'awaiting_confirmation' || view.state === 'exhausted' ? pick([
       'Confirming requests one retry now. It can happen before the scheduled date.',
       'Po potwierdzeniu zlecisz jedną próbę teraz. Może nastąpić przed planowanym terminem.',
+    ], locale) : '',
+    view.state === 'method_unavailable' ? pick([
+      'If your account offers to replace the card of this subscription, replace it and open this link again.',
+      'Jeśli na Twoim koncie można wymienić kartę tej subskrypcji, wymień ją i otwórz ten link ponownie.',
     ], locale) : ''].filter(Boolean).join(' ');
 }
 const errorPairs: Record<string, readonly [string, string]> = {
@@ -502,8 +506,8 @@ export function cardReplacement(sub: CardSubscription, locale: Locale,
     if (status !== 'cancelled') reload(status === 'replaced');
   };
   return {
-    hint: label + t('Only future renewals of this subscription will change. No purchase now. Your default and other agreements stay unchanged. Replacement does not revoke the old card.',
-      'Zmiana obejmuje tylko przyszłe odnowienia tej subskrypcji. Teraz nic nie kupujesz. Domyślna metoda i pozostałe umowy nie zmienią się. Wymiana nie unieważnia starej karty.'),
+    hint: label + t('Only this subscription will change. No purchase now. If a renewal is unpaid, its next payment uses the new card. Your default and other agreements stay unchanged. Replacement does not revoke the old card.',
+      'Zmiana obejmuje tylko tę subskrypcję. Teraz nic nie kupujesz. Jeśli odnowienie nie jest opłacone, następna płatność obciąży nową kartę. Domyślna metoda i pozostałe umowy nie zmienią się. Wymiana nie unieważnia starej karty.'),
     message: state?.message, busy: state?.busy, run,
     label: url ? t('Confirm replacement', 'Potwierdź wymianę') : t('Replace card', 'Wymień kartę'),
     link: !state?.uncertain && url && { url, text: t('Set up the card in a new tab, then return here', 'Zapisz kartę w nowej karcie przeglądarki i wróć tutaj') },
