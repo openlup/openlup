@@ -19,13 +19,15 @@ const referenceCardProvider = stripePaymentCapabilities.providerKind;
 export const referenceSignatureHeader = `${referenceCardProvider}-signature`;
 export { createStripeWebhookVerifyPort, stripePaymentCapabilities };
 
-type Options = { scopedCard?: boolean; paidShipping?: boolean; repeatedSku?: boolean; quantity?: number };
+type Options = { scopedCard?: boolean; paidShipping?: boolean; repeatedSku?: boolean; quantity?: number;
+  /** One-time items without a purchase selection. */ plain?: boolean;
+  /** The seller acknowledged that it is not registered here, so its sale is not reported. */ unregistered?: boolean };
 
 export async function usMixedQuote(env: UsMixedInstallation, options: Options = {}) {
   const { owner, runtime, lane } = env;
   const list = randomUUID(), sku = `US-${randomUUID()}`, quantity = options.quantity ?? 1;
   const lines = [
-    { lineKey: "cycle", mode: "subscription" as const, sku, quantity: 1 },
+    { lineKey: "cycle", mode: options.plain ? "one_time" as const : "subscription" as const, sku, quantity: 1 },
     { lineKey: "today", mode: "one_time" as const, sku: options.repeatedSku ? sku : `US-${randomUUID()}`, quantity },
   ];
   const selection = { schemaVersion: 2, configuration: "demo-us", lines, subscription: { offerVersion: "classic", cadenceDays: 28 } };
@@ -54,7 +56,8 @@ export async function usMixedQuote(env: UsMixedInstallation, options: Options = 
   const rule = { jurisdiction: cell.jurisdiction, taxKind: cell.taxKind, effective };
   const coverage = await applyTaxCoverageRevision(owner, { expectedHead: null, document: {
     installationRef, accountRef, actorRef: "operator-a", coverage: { schemaVersion: 1, accountRef, revision: "revision-a",
-      declarations: [{ ...rule, status: "registered", actorRef: "operator-a", recordedAt: effective.from }] },
+      declarations: [{ ...rule, actorRef: "operator-a", recordedAt: effective.from,
+        ...(options.unregistered ? { status: "not_registered_acknowledged" as const, acknowledgementRef: "ack-a" } : { status: "registered" as const }) }] },
   } });
   if (!("coverageDigest" in coverage)) throw new Error("Missing test tax coverage");
   const providerKey = options.scopedCard ? referenceCardProvider : "card_gateway";
@@ -93,7 +96,7 @@ export async function usMixedQuote(env: UsMixedInstallation, options: Options = 
     exclusive: { scope, recovery: null, isDefinitive: () => true, readCoverage: async () => coverage,
       adapter: localRateTable({ scope, market, currency, rounding: "half_up_largest_remainder",
         calculationLifetimeMs: 300000, validityWindowMs: 2000, now: () => new Date().toISOString(),
-        registrations: [{ ...rule, state: "active", evidenceRef: "registration" }],
+        registrations: [{ ...rule, state: options.unregistered ? "inactive" : "active", evidenceRef: "registration" }],
         rules: [{ ...rule, kind: "rate", taxClass: "standard", ratePercent: "7.25", ruleRef: "CA", legalBasisRef: "fixture" }] }),
       async readTaxFacts() {
         return { market, shipFromRef: "origin-a", policyRevision: "policy-a", required: [
@@ -104,7 +107,7 @@ export async function usMixedQuote(env: UsMixedInstallation, options: Options = 
     },
   });
   const outcome = await port.createQuote({ installationRef, clientId, principalRef, scopeRef }, {
-    key: randomUUID(), purpose: "final", mode: "subscription", cadence: { schemaVersion: 1, kind: "fixed_days", days: 28 },
+    key: randomUUID(), purpose: "final", ...(options.plain ? { mode: "one_time" as const } : { mode: "subscription" as const, cadence: { schemaVersion: 1, kind: "fixed_days" as const, days: 28 } }),
     lines, deliverySelector: service.deliverySelectionRef, paymentSelector: `${providerKey}:card`,
   });
   if (outcome.kind !== "quoted") throw new Error(JSON.stringify(outcome));
@@ -112,9 +115,9 @@ export async function usMixedQuote(env: UsMixedInstallation, options: Options = 
   if (!taxPostingSnapshot) throw new Error("Missing sealed tax posting");
   const base = Object.values(configurations)[0]!;
   const config = { ...base, offer: { ...base.offer, shippingMinor: threshold.flatMinor, freeShippingFromMinor: threshold.freeThresholdMinor } };
-  const snapshot = projectCommerceQuoteV2ToV0({ config, v2: outcome.quote, products: [], mode: "subscription", cadenceDays: 28,
+  const snapshot = projectCommerceQuoteV2ToV0({ config, v2: outcome.quote, products: [], ...(options.plain ? { mode: "one_time" as const, cadenceDays: null } : { mode: "subscription" as const, cadenceDays: 28 }),
     starterRequest: randomUUID(), country: "US", subdivisionCode: "CA", taxPostingSnapshot,
-    offerContext: { purchaseSelection: selection, ...(options.scopedCard ? { paymentChannel: providerKey, paymentScope: rail } : { paymentChannel: "offline_card" }), termsDisclosure: {
+    offerContext: options.plain ? undefined : { purchaseSelection: selection, ...(options.scopedCard ? { paymentChannel: providerKey, paymentScope: rail } : { paymentChannel: "offline_card" }), termsDisclosure: {
       pricingMode: "net_fixed", acceptedAt: new Date().toISOString(), disclosureVersion: "test-v1", renderedDisclosure: "Every 28 days" } } });
   const key = randomUUID();
   const submit = async (quoteSnapshot = snapshot, idempotencyKey = key) => {

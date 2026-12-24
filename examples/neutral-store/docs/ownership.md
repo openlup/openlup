@@ -683,9 +683,15 @@ For partial refunds and documents, connect these server functions from
 no automatic producer for either source.
 
 - After recording a partial settlement, call `enqueuePartialRefund(db, returnRequestId)`.
-  The settled amount, currency and paid quantities must identify exactly one
-  approved partial return and settlement pair. The function queues
-  `commerce.order.refund_processed` for that return.
+  After the goods have arrived, the settled refund must be recorded for this
+  return and equal its approved amount. **Refund** on the return records it. For
+  any other refund, first
+  [match it to the return](customization.md#match-a-refund-to-the-return-that-it-paid).
+  Before the goods arrive nothing can be recorded. Then exactly one settled
+  refund must have the same units and amount, and no other partial approval may
+  match it. The return stays open. The function queues
+  `commerce.order.refund_processed` for that return. The worker checks the rule
+  again before it sends.
 - After confirming a captured document, call
   `enqueueAvailableDocument(db, config, orderId, documentRef)` with its document
   UUID. The account must have download access through the configured sandbox

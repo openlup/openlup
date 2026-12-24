@@ -526,7 +526,8 @@ const refundConfirmation = { target: refundTarget, amountMinor: count, refundedM
 /** Why the store does not send this refund itself. The panel turns each reason into the next step. */
 export const refundBlocks = ['pending', 'unknown', 'refunded', 'recorded', 'unpaid', 'renewal', 'renewal_simulator',
   'tax_simulator', 'tax_items', 'tax_provider', 'observed', 'tax_items_observed', 'tax_provider_observed',
-  'provider', 'group', 'review', 'return_open', 'return_waiting', 'return_items', 'return_amount'] as const;
+  'tax_sale', 'tax_correction', 'tax_part', 'provider', 'group', 'review', 'return_open', 'return_waiting', 'return_items', 'return_amount',
+  'return_refund_found'] as const;
 export const refundPreviewInput = z.strictObject({ orderRef: guid, returnRef: guid.optional(), target: refundTarget.optional(), locale });
 export const refundPreviewResult = z.strictObject({
   orderId: uuid, currency: text, paidMinor: minor, refundedMinor: minor,
@@ -534,13 +535,22 @@ export const refundPreviewResult = z.strictObject({
   blocked: z.enum(refundBlocks).nullable(), offer: z.strictObject(refundConfirmation).nullable(),
   /** The built-in simulator took this payment, so the refund moves no real money. */
   simulated: z.boolean(), subscription: z.boolean(),
+  /** The tax of this order can follow only a refund of the whole order. */
+  wholeOnly: z.boolean(),
+  /** The amount that a partial approval of this return allows. */
+  approvedMinor: minor.nullable(),
+  /** Refunds that may already have paid this return. Only the operator can confirm one. */
+  found: z.array(z.strictObject({ refundId: uuid, amountMinor: count, createdAt: date })),
 });
 export const refundOrderInput = z.strictObject({ orderRef: guid, returnRef: guid.optional(), ...refundConfirmation,
   reason: text.trim().min(1).max(500), confirmed: z.literal(true), locale });
 export const refundOrderResult = z.strictObject({ orderId: uuid, status: z.enum(['pending', 'unknown', 'settled', 'refused']),
   amountMinor: count, currency: text });
 export const refundCheckInput = z.strictObject({ orderRef: guid, locale });
-export const refundCheckResult = z.strictObject({ orderId: uuid, status: refundOrderResult.shape.status.nullable() });
+export const refundCheckResult = z.strictObject({ orderId: uuid, status: refundOrderResult.shape.status.nullable(),
+  tax: z.enum(['pending', 'done']).nullable() });
+export const returnLinkRefundInput = z.strictObject({ returnRef: guid, refundRef: guid, confirmed: z.literal(true), locale });
+export const returnLinkRefundResult = z.strictObject({ returnRequestId: uuid, refundId: uuid, amountMinor: count, approvedMinor: minor.nullable() });
 export const returnIssueRefundInput = z.strictObject({
   returnRef: guid,
   amountMinor: minor.optional(),

@@ -199,13 +199,13 @@ export async function readHeldJobs(db: Db, config: StoreConfig, connect = connec
       OR o.updated_at>$1 AND (o.paid_at IS NULL OR o.paid_at>$1)) ORDER BY o.created_at,o.id`, [hold.backupAt]);
   const mails = await list(`SELECT count(*)::int AS waiting FROM public.outbox_events WHERE status IN ('pending','failed','processing') AND event_type=ANY($1::text[])`,
     [['commerce.order.paid.email', 'commerce.order.cancelled', 'commerce.checkout.expired', 'commerce.payment.failed', ...Object.keys(subjects)]]);
-  const tax = config.purchase.taxBasis === 'tax_exclusive' ? (await postPendingSales(db as unknown as pg.Pool, async () => undefined, otherStores(config))).unposted : [];
+  const tax = config.purchase.taxBasis === 'tax_exclusive' ? await postPendingSales(db as unknown as pg.Pool, async () => undefined, otherStores(config)) : undefined;
   const previous = await compareWithPrevious(db, hold, connect);
   const { backupAt, heldAt, reason } = hold;
   return { held: true as const, backupAt, heldAt, reason, ...jobsHeldGuidance(hold),
     release: { command: `./lifecycle jobs release ${heldAt}`, renewalsChargedAtOnce: dueRenewals.length, ...(ofOtherStore ? { dueRenewalsOfOtherStore: ofOtherStore } : {}), totalMinor: totals,
       ...(config.renewal.enabled ? {} : { renewalsAreOff: true }), renewalsWithoutSentNotice: dueRenewals.filter(row => !row.noticeSent).length,
-      waitingMails: mails[0]!.waiting, waitingTaxPostings: tax.length },
+      waitingMails: mails[0]!.waiting, waitingTaxPostings: tax ? tax.unposted.length + tax.uncorrected.length : 0 },
     dueRenewals, openOrdersAtBackup: openOrders,
     previousDatabases: previous.length ? previous : 'No source for changes after the backup.',
     note: 'These lists show only what the databases know. Compare the payments at the provider since the backup too.' };

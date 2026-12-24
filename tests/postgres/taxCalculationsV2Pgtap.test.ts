@@ -113,7 +113,7 @@ async function assertGrants(runtime: Pool, login: string) {
       AND has_function_privilege(current_user, oid, 'EXECUTE') ORDER BY proname) AS routines`);
   expect(rows).toStrictEqual([{ login, runtime: login, table_access: false, column_access: false,
     routines: ["tax_calculation_begin_v1", "tax_calculation_complete_v1", "tax_calculation_erase_v1", "tax_calculation_export_v1",
-      "tax_calculation_read_adapter_money_v1", "tax_calculation_read_posting_v1"] }]);
+      "tax_calculation_order_exempt", "tax_calculation_read_adapter_money_v1", "tax_calculation_read_posting_v1"] }]);
   const roleAccess = await runtime.query(`SELECT rolname FROM pg_roles WHERE rolname::text=ANY($1)
     AND (has_table_privilege(oid,'public.tax_calculations','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
       OR has_any_column_privilege(oid,'public.tax_calculations','SELECT,INSERT,UPDATE,REFERENCES'))`,
