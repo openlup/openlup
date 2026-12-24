@@ -485,7 +485,7 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
     const extra = createCareCapture({ config, publicOrigin, capture, receipts, email });
     // The cancelled subscriptions of another demo can still have a message. Its own store sends it.
     const other = await otherStoreSubscriptions(pool, config), skip = other ? { skipSubscription: other } : {};
-    const notices = createPostgresLifecycleMessages({ ...local, ...skip, requireUpcomingCharge: true, requireEnrollmentTerms: true, bindOperator: extra.bindOperator,
+    const notices = createPostgresLifecycleMessages({ ...local, ...skip, requireUpcomingCharge: true, requireEnrollmentTerms: true, spreadRetries: true, bindOperator: extra.bindOperator,
       delivery: {
         send: command => command.recipientReference.startsWith('operator:') ? extra.delivery.send(command) : local.delivery.send(command),
         async readReceipt(key) {

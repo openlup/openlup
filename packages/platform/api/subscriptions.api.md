@@ -1653,6 +1653,11 @@ export interface NativeLifecycleMessagesOptions {
      * no attempt and no place in the batch, and run() reports it in `waitingForTerms`. The payload gains `enrollmentCharge`:
      * the next charge from the same estimate as the reminder, or null when there is none. */
     requireEnrollmentTerms?: boolean;
+    /** With reconcileChanges and hasPriorAttempt, a notice that keeps failing makes room and is not dropped early.
+     * After the last attempt of the budget, an event, reminder or stock notice is tried once a day until it is 30 days old
+     * or hasPriorAttempt finds transport evidence. A warning about a missing payment method waits 5 minutes after a
+     * failure, then twice as long each time, at most 6 hours. Dunning and operator messages keep their own rules. */
+    spreadRetries?: boolean;
     /** Native care worker owns stock outbox messages, reactivations and current-state reconciliation. */
     reconcileChanges?: boolean;
     /** Return true to leave the customer messages of a subscription for another worker. No text, receipt or refusal is written.

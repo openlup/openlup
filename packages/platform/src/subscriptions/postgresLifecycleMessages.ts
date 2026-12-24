@@ -1,10 +1,10 @@
 import { correlation, lines } from "./nativeRenewalCodec.js";
 import { nativeRenewalPrice, nativeRetainedTerms, readGraduation } from "./nativeRenewalTerms.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { subscriptionLifecycleTemplate } from "./lifecycleMessages.js";
 import { SNAPSHOT_SQL, subscriptionRecord, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
-import { deliverySchedules, maxNoticeBatch, currentChange, noticeSuppressed, requiresNoticeReconciliation, stockNotices, completeSystemNotice, decisionProbe, paymentNoticeCurrent, reconcileSystemNotices, runAtRiskNotices, runOperatorNotices, systemNoticeIdentity } from "./postgresNoticeExtensions.js";
+import { dailyTry, deliverySchedules, maxNoticeBatch, currentChange, noticeSuppressed, requiresNoticeReconciliation, stockNotices, completeSystemNotice, decisionProbe, paymentNoticeCurrent, reconcileSystemNotices, runAtRiskNotices, runOperatorNotices, systemNoticeIdentity, noticeKey, takeTurns } from "./postgresNoticeExtensions.js";
 
 type Recipient = { email: string; firstName: string | null; country: string | null };
 async function upcomingCharge(db: SubscriptionQueryExecutor, subscriptionId: string, renewalAt: string, clientId: string) {
@@ -118,6 +118,11 @@ export interface NativeLifecycleMessagesOptions {
    * no attempt and no place in the batch, and run() reports it in `waitingForTerms`. The payload gains `enrollmentCharge`:
    * the next charge from the same estimate as the reminder, or null when there is none. */
   requireEnrollmentTerms?: boolean;
+  /** With reconcileChanges and hasPriorAttempt, a notice that keeps failing makes room and is not dropped early.
+   * After the last attempt of the budget, an event, reminder or stock notice is tried once a day until it is 30 days old
+   * or hasPriorAttempt finds transport evidence. A warning about a missing payment method waits 5 minutes after a
+   * failure, then twice as long each time, at most 6 hours. Dunning and operator messages keep their own rules. */
+  spreadRetries?: boolean;
   /** Native care worker owns stock outbox messages, reactivations and current-state reconciliation. */
   reconcileChanges?: boolean;
   /** Return true to leave the customer messages of a subscription for another worker. No text, receipt or refusal is written.
@@ -226,7 +231,8 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
   if (policy.renewalMinSeconds > policy.renewalMaxSeconds || policy.atRiskMinDays > policy.atRiskMaxDays) {
     throw new Error("subscription_notice_options_invalid");
   }
-  if (options.requireEnrollmentTerms && !options.reconcileChanges) throw new Error("subscription_notice_options_invalid");
+  if ((options.requireEnrollmentTerms && !options.reconcileChanges)
+    || (options.spreadRetries && !(options.reconcileChanges && options.hasPriorAttempt))) throw new Error("subscription_notice_options_invalid");
   const readChange = async (db: SubscriptionQueryExecutor, row: Record<string, unknown>, kind: string) => {
     const change = await currentChange(db, row, kind);
     return change && kind === "subscription.created" && options.requireEnrollmentTerms ? { ...change, enrollmentCharge:
@@ -243,6 +249,9 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
         const result: { sent: number; replayed: number; requeued: number; failed: number; skipped: number; busy: number; stale: number;
           waitingForTerms?: { count: number; oldestAt: string | null } }
           = { sent: 0, replayed: 0, requeued: 0, failed: 0, skipped: 0, busy: 0, stale: 0 };
+        // A new order in each run. A fixed one would let a notice that always fails keep its place.
+        const turn = randomUUID();
+        const spread = options.spreadRetries === true;
         const enabledBySlug = new Map<string, unknown>();
         const recipientByClientId = new Map<string, Recipient | null>();
         const consentByKey = new Map<string, unknown>();
@@ -255,28 +264,29 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
         const dunning = (await db.query(`SELECT *,${decisionProbe} FROM public.subscription_dunning_claim_batch($1::integer,$2::integer,$3::integer)`,
           [limit, dispatch.leaseSeconds, dispatch.maxAttempts])).rows;
         const sources = (await db.query(`WITH sources AS (
-          SELECT e.id,'event' AS source,e.subscription_id,s.client_id,e.event_type AS kind,e.payload,false AS outbox
+          SELECT e.id,'event' AS source,e.subscription_id,s.client_id,e.event_type AS kind,e.payload,false AS outbox,e.occurred_at AS noticed_at
           FROM public.subscription_events e JOIN public.subscriptions s ON s.id=e.subscription_id
           WHERE e.event_type=ANY($2::text[])${options.requireEnrollmentTerms ? ` AND NOT (${withoutTerms})` : ""}
-          UNION ALL SELECT e.id,'event',e.aggregate_id,s.client_id,e.event_type,e.payload,true
+          UNION ALL SELECT e.id,'event',e.aggregate_id,s.client_id,e.event_type,e.payload,true,e.created_at
           FROM public.outbox_events e JOIN public.subscriptions s ON s.id=e.aggregate_id
           WHERE e.aggregate_type='subscription_notice' AND e.event_type='subscription.pause_reminder_due'
           ${options.reconcileChanges && options.reconcileDeliverySchedule ? `
-          UNION ALL SELECT id,'event',subscription_id,client_id,'subscription.delivery_rescheduled','{}'::jsonb,false
+          UNION ALL SELECT id,'event',subscription_id,client_id,'subscription.delivery_rescheduled','{}'::jsonb,false,("changedAt"#>>'{}')::timestamptz
           FROM (${deliverySchedules}) schedule` : ""}
           UNION ALL SELECT r.id,'reminder',r.subscription_id,s.client_id,
           CASE r.reminder_kind WHEN 'pause_ending' THEN 'subscription.pause_reminder_due' ELSE 'subscription.renewal_upcoming' END,
           jsonb_build_object('reminderDay',r.reminder_day)||CASE WHEN r.renewal_at IS NOT NULL
             THEN jsonb_build_object('renewalAt',to_char(r.renewal_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))
-            ELSE coalesce(f.payload,'{}'::jsonb) END,false
+            ELSE coalesce(f.payload,'{}'::jsonb) END,false,r.enqueued_at
           FROM public.subscription_reminder_ledger r JOIN public.subscriptions s ON s.id=r.subscription_id
           LEFT JOIN public.subscription_events f ON f.subscription_id=r.subscription_id
             AND f.event_type='subscription.reminder.renewal_facts'
             AND f.idempotency_key='renewal-reminder:'||to_char(r.reminder_day,'YYYY-MM-DD') AND r.reminder_kind='renewal_due_soon'
-        ) SELECT x.* FROM sources x LEFT JOIN public.transactional_delivery_receipts r
+        ) SELECT x.*,COALESCE(r.attempt_count,0)>=$3::integer AS daily FROM sources x LEFT JOIN public.transactional_delivery_receipts r
           ON r.idempotency_key='subscription-notice:'||x.source||':'||x.id::text
-          WHERE COALESCE(r.attempt_count,0)<$3::integer AND ${unsettled}
-          ORDER BY x.id LIMIT $1::integer`, [limit, eventKinds, dispatch.maxAttempts])).rows;
+          WHERE (COALESCE(r.attempt_count,0)<$3::integer${spread ? ` OR ${dailyTry("x.noticed_at")}` : ""}) AND ${unsettled}
+          ORDER BY md5(x.id::text||$4::text) LIMIT $1::integer`,
+        [spread ? limit + maxNoticeBatch : limit, eventKinds, dispatch.maxAttempts, turn])).rows;
         if (options.requireEnrollmentTerms) {
           result.waitingForTerms = (await db.query(`SELECT count(*)::integer AS count,to_jsonb(min(x.occurred_at))#>>'{}' AS "oldestAt"
             FROM (SELECT e.id,'event' AS source,e.subscription_id,e.occurred_at FROM public.subscription_events e
@@ -284,12 +294,16 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
             LEFT JOIN public.transactional_delivery_receipts r ON r.idempotency_key='subscription-notice:event:'||x.id::text
             WHERE ${unsettled}`)).rows[0] as { count: number; oldestAt: string | null };
         }
-        const rows: Record<string, unknown>[] = [...dunning.map(row => ({ ...row, source: "dunning", client_id: row.recipient_ref, kind: row.notification_kind })), ...sources];
-        if (options.reconcileChanges) rows.push(...await stockNotices(db, limit, dispatch.maxAttempts));
+        const rows: Record<string, unknown>[] = [...dunning.map(row => ({ ...row, source: "dunning", client_id: row.recipient_ref, kind: row.notification_kind })),
+          ...await takeTurns(options, limit, sources, result)];
+        if (options.reconcileChanges) {
+          rows.push(...await takeTurns(options, limit, await stockNotices(db, spread ? limit + maxNoticeBatch : limit,
+            dispatch.maxAttempts, turn, spread), result));
+        }
         for (const row of rows) {
           if (await options.skipSubscription?.(String(row.subscription_id))) { result.skipped++; continue; }
           const source = row.source as NativeLifecycleNotice["source"];
-          const key = typeof row.stock_key === "string" ? row.stock_key : `subscription-notice:${source}:${row.id}`;
+          const key = noticeKey(row);
           const locked = (await db.query("SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked", [key])).rows[0]?.locked;
           if (locked !== true) { result.busy++; continue; }
           const settle = async (status: "sent" | "queued" | "failed" | "skipped", reference: string) => {

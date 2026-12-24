@@ -24,6 +24,55 @@ export async function requiresNoticeReconciliation(options: NativeLifecycleMessa
 
 export const maxNoticeBatch = 100;
 
+export const noticeKey = (row: Record<string, unknown>) =>
+  typeof row.stock_key === "string" ? row.stock_key : `subscription-notice:${row.source}:${row.id}`;
+
+/** SQL for a notice whose attempt budget is used up: one try a day, counted from the last failure in its receipt `r`. */
+export const dailyTry = (noticedAt: string) =>
+  `(r.updated_at<=now()-interval '1 day' AND ${noticedAt}>now()-interval '30 days')`;
+
+/** Fill the batch. A daily try is left out when the transport may already have the notice: it could not send it again. */
+export async function takeTurns(options: NativeLifecycleMessagesOptions, limit: number,
+  rows: Record<string, unknown>[], result: Counters) {
+  const taken: Record<string, unknown>[] = [];
+  for (const row of rows) {
+    if (taken.length >= limit) break;
+    try { if (row.daily === true && await options.hasPriorAttempt?.(noticeKey(row))) continue; }
+    catch (error) {
+      result.failed++;
+      try { options.onError?.({ source: row.source as "event" | "reminder", id: String(row.id), subscriptionId: String(row.subscription_id) }, error); }
+      catch { /* An error sink never stops the batch. */ }
+      continue;
+    }
+    taken.push(row);
+  }
+  return taken;
+}
+
+/** Minutes until the next warning after a number of failures: 5, doubled each time, at most 6 hours. */
+const warningDelay = (failures: string) => `make_interval(mins=>least(360,5*power(2,least(${failures},8)-1))::integer)`;
+
+/** The unsettled warning of one cause waits after a failure. An older one without an outbox row uses its receipt. */
+async function warningWaits(db: SubscriptionQueryExecutor, subscriptionId: unknown, cause: string) {
+  return (await db.query(`SELECT EXISTS (SELECT FROM public.outbox_events WHERE aggregate_type='subscription_notice'
+      AND aggregate_id=$1::uuid AND status='pending' AND event_type='subscription.notice.at_risk'
+      AND split_part(idempotency_key,':',3)=$2 AND available_at>now())
+    OR EXISTS (SELECT FROM public.subscription_events e JOIN public.transactional_delivery_receipts r
+      ON r.idempotency_key='subscription-notice:event:'||e.id::text
+      WHERE e.subscription_id=$1::uuid AND e.event_type='subscription.notice.at_risk' AND e.payload->>'cause'=$2
+        AND r.state='failed' AND r.updated_at+${warningDelay("r.attempt_count")}>now()) AS waits`,
+  [subscriptionId, cause])).rows[0]?.waits === true;
+}
+
+/** Leave ten minutes before the warning window ends, so that a last try fits in. */
+async function postponeWarning(db: SubscriptionQueryExecutor, subscriptionId: unknown, cause: string, renewalAt: string, minDays: number) {
+  await db.query(`UPDATE public.outbox_events SET attempts=attempts+1,available_at=greatest(now(),
+      least(now()+${warningDelay("attempts+1")},$3::timestamptz-make_interval(hours=>24*$4::integer,mins=>10)))
+    WHERE aggregate_type='subscription_notice' AND aggregate_id=$1::uuid AND status='pending'
+      AND event_type='subscription.notice.at_risk' AND split_part(idempotency_key,':',3)=$2`,
+  [subscriptionId, cause, renewalAt, minDays]);
+}
+
 /** Outcome history is separate from deliverable aliases and policy refusals. */
 export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, db: SubscriptionQueryExecutor,
   limit: number, policy: Policy, result: Counters): Promise<void> {
@@ -50,7 +99,13 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
         result.busy++; continue;
       }
       let bindingKey: string | undefined;
+      const fail = async () => {
+        result.failed++;
+        // Without the wait the next run tries again. That must not stop the other notices of this run.
+        if (options.spreadRetries) await postponeWarning(db, row.subscription_id, cause, renewalAt, policy.atRiskMinDays).catch(() => undefined);
+      };
       try {
+        if (options.spreadRetries && await warningWaits(db, row.subscription_id, cause)) { result.skipped++; continue; }
         // A transport may have committed acceptance before the native write was lost.
         // Check unresolved keys across days before admitting another day for this cause.
         if (options.reconcileChanges && options.reconcileAtRiskReceipt) {
@@ -159,10 +214,10 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
           if (current.same_recipient !== true || current.same_instant !== true) { result.requeued++; continue; }
         }
         const receipt = await options.delivery.send({ ...command, idempotencyKey: key });
-        if (receipt.state !== "accepted" || !receipt.deliveryReference) { result.failed++; continue; }
+        if (receipt.state !== "accepted" || !receipt.deliveryReference) { await fail(); continue; }
         if (stored.outbox) await completeSystemNotice(db, stored.id);
         result.sent++;
-      } catch { result.failed++; }
+      } catch { await fail(); }
       finally {
         try { if (bindingKey) options.discardBinding?.(bindingKey); }
         finally { await db.query("SELECT pg_advisory_unlock(hashtextextended($1,0))", [lock]); }
@@ -332,16 +387,18 @@ export async function reconcileSystemNotices(db: SubscriptionQueryExecutor): Pro
 }
 
 /** Preserve the key read by native stock-wait history. A receipt can predate outbox completion. */
-export async function stockNotices(db: SubscriptionQueryExecutor, limit: number, maxAttempts: number) {
+export async function stockNotices(db: SubscriptionQueryExecutor, limit: number, maxAttempts: number,
+  turn: string, spread: boolean) {
   return (await db.query(`SELECT e.id,'event' AS source,c.subscription_id,c.client_id,e.event_type AS kind,
-    e.idempotency_key AS stock_key,e.aggregate_id AS stock_case
+    e.idempotency_key AS stock_key,e.aggregate_id AS stock_case,
+    r.state IS DISTINCT FROM 'accepted' AND coalesce(r.attempt_count,0)>=$2::integer AS daily
     FROM public.outbox_events e JOIN public.subscription_stock_wait_cases c ON c.id=e.aggregate_id
     LEFT JOIN public.transactional_delivery_receipts r ON r.idempotency_key=e.idempotency_key
     WHERE e.aggregate_type='subscription_stock_wait' AND e.status='pending'
       AND e.event_type IN ('subscription_stock_wait.started','subscription_stock_wait.resumed')
       AND e.idempotency_key='subscription_stock_wait:'||c.id::text||':'||split_part(e.event_type,'.',2)
-      AND (r.state='accepted' OR coalesce(r.attempt_count,0)<$2::integer)
-    ORDER BY e.created_at,e.id LIMIT $1::integer`, [limit, maxAttempts])).rows;
+      AND (r.state='accepted' OR coalesce(r.attempt_count,0)<$2::integer${spread ? ` OR ${dailyTry("e.created_at")}` : ""})
+    ORDER BY md5(e.id::text||$3::text) LIMIT $1::integer`, [limit, maxAttempts, turn])).rows;
 }
 
 // One receipt per agreement and aligned order, even when several parcels

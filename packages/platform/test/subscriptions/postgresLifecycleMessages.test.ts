@@ -72,6 +72,43 @@ describe("createPostgresLifecycleMessages dispatch policy and error visibility",
     expect(unlocked).toHaveLength(1);
   });
 
+  const failing = (id: string, daily: boolean) => ({ id, source: "event", subscription_id: `sub-${id}`, client_id: "cli-1",
+    kind: "subscription.activated", payload: {}, outbox: false, daily });
+  const spreading = (rows: Record<string, unknown>[], extra: Record<string, unknown>) => {
+    const queries: string[] = [], tried: string[] = [];
+    const options = {
+      withSession: (work: (db: never) => Promise<unknown>) => work({ async query(text: string, values?: unknown[]) {
+        queries.push(text);
+        if (text.includes("pg_try_advisory_lock")) { tried.push(String(values?.[0])); return { rows: [{ locked: false }] }; }
+        return { rows: text.includes("WITH sources AS") ? rows : [] };
+      } } as never),
+      delivery: { readReceipt: vi.fn(), send: vi.fn() }, bind: vi.fn(), ...extra,
+    } as unknown as Parameters<typeof createPostgresLifecycleMessages>[0];
+    return { queries, tried, run: (limit: number) => createPostgresLifecycleMessages(options).run(limit) };
+  };
+
+  it("spreads retries only with current-state reconciliation and transport evidence", () => {
+    for (const extra of [{}, { reconcileChanges: true }, { hasPriorAttempt: vi.fn() }]) {
+      expect(() => spreading([], { spreadRetries: true, ...extra }).run(1)).toThrow("subscription_notice_options_invalid");
+    }
+  });
+
+  it("keeps the attempt limit final without the option", async () => {
+    const host = spreading([], { reconcileChanges: true, hasPriorAttempt: vi.fn() });
+    await host.run(1);
+    expect(host.queries.filter(text => text.includes("interval '1 day'") || text.includes("available_at"))).toEqual([]);
+  });
+
+  it("gives the place of a daily try with unclear transport evidence to the next notice", async () => {
+    const onError = vi.fn(), unavailable = new Error("evidence_unavailable");
+    const hasPriorAttempt = vi.fn(async (key: string) => { if (key.endsWith("broken")) throw unavailable; return key.endsWith(":sent"); });
+    const host = spreading([failing("broken", true), failing("sent", true), failing("unsent", true), failing("quick", false)],
+      { spreadRetries: true, reconcileChanges: true, hasPriorAttempt, onError });
+    expect(await host.run(1)).toMatchObject({ failed: 1, busy: 1 });
+    expect(host.tried).toEqual(["subscription-notice:event:unsent"]);
+    expect(onError).toHaveBeenCalledExactlyOnceWith({ source: "event", id: "broken", subscriptionId: "sub-broken" }, unavailable);
+  });
+
   it("checks communications_notification_control_enabled at most once in runAtRiskNotices regardless of batch size", async () => {
     const policy = {
       renewalMinSeconds: 3600,

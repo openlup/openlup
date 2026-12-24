@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
-import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
 import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
 import { formatCurrencyMinor } from '@openlup/platform/market-packs';
@@ -173,4 +173,101 @@ it('keeps the text that the provider may have received', async () => {
   for (let pass = 0; pass < 3; pass++) await care({ recipient: email });
   expect(provider.requests).toHaveLength(1);
   expect(confirmation(id)).toBe(first);
+});
+
+const eventOf = async (id: string) => String((await owner.query("SELECT id FROM public.subscription_events WHERE subscription_id=$1 AND event_type='subscription.activated'", [id])).rows[0].id);
+/** Change a stored fact of the past, which the store itself never does. */
+const rewrite = async (statement: string) => owner.query(`SET session_replication_role=replica; ${statement}; SET session_replication_role=origin`);
+const attempts = async (key: string) => Number((await owner.query('SELECT attempt_count FROM public.transactional_delivery_receipts WHERE idempotency_key=$1', [key])).rows[0]?.attempt_count ?? 0);
+const lastTry = async (key: string, ago: string) => owner.query(`UPDATE public.transactional_delivery_receipts SET created_at=now()-$2::interval,
+  updated_at=now()-$2::interval,failed_at=now()-$2::interval WHERE idempotency_key=$1`, [key, ago]);
+const sentTo = () => provider.requests.map(request => request.to);
+/** A stored text of something else, so that the mail fails before the sender. */
+const breakText = (key: string) => mail.set(key, { messageKey: 'other' });
+
+it.each(['before the sender', 'at the sender'])('a confirmation that always fails %s does not hold back the neighbouring one', async where => {
+  const blocked = await buy(), approved = await buy(), id = randomUUID().slice(0, -1);
+  for (const [bought, last] of [[blocked, '1'], [approved, '2']] as const) {
+    await rewrite(`UPDATE public.subscription_events SET id='${id}${last}' WHERE id='${await eventOf(bought.id)}'`);
+  }
+  if (where === 'before the sender') breakText(`subscription-notice:event:${id}1`);
+  const keep = config.renewal.subscriptionCare.dispatch.maxAttempts;
+  config.renewal.subscriptionCare.dispatch.maxAttempts = 1000;
+  // Each pass is a new draw between two. Thirty lost draws in a row do not happen.
+  try { for (let pass = 0; pass < 30 && !provider.requests.length; pass++) await care({ batchLimit: 1, recipient: approved.email }); }
+  finally { config.renewal.subscriptionCare.dispatch.maxAttempts = keep; }
+  expect(sentTo()).toEqual([approved.email]);
+});
+
+it('tries a refused confirmation once a day after the last quick try, and sends it once', async () => {
+  const { id, email } = await buy(), key = `subscription-notice:event:${await eventOf(id)}`;
+  for (let pass = 0; pass < 8; pass++) await care({ recipient: 'other@example.test' });
+  expect(await attempts(key)).toBe(6);
+  await care({ recipient: email });
+  expect(sentTo()).toEqual([]);
+  await lastTry(key, '25 hours');
+  for (let pass = 0; pass < 2; pass++) await care({ recipient: 'other@example.test' });
+  expect(await attempts(key)).toBe(7);
+  await lastTry(key, '25 hours');
+  for (let pass = 0; pass < 3; pass++) await care({ recipient: email });
+  expect(sentTo()).toEqual([email]);
+});
+
+it('ends the daily tries after 30 days, and when the provider may have the mail, without using a place', async () => {
+  const lost = await buy(), old = await buy(), keys = [lost, old].map(async ({ id }) => `subscription-notice:event:${await eventOf(id)}`);
+  const [lostKey, oldKey] = await Promise.all(keys) as [string, string];
+  provider.httpStatus = 500;
+  for (let pass = 0; pass < 6; pass++) await care({ recipient: lost.email });
+  provider.httpStatus = 200;
+  expect([await attempts(lostKey), await attempts(oldKey), sentTo()]).toEqual([6, 6, [lost.email]]);
+  await rewrite(`UPDATE public.subscription_events SET occurred_at=now()-interval '31 days' WHERE id='${await eventOf(old.id)}'`);
+  for (const key of [lostKey, oldKey]) await lastTry(key, '25 hours');
+  const ready = await buy();
+  expect(await care({ batchLimit: 1, recipient: ready.email })).toMatchObject({ sent: 1, failed: 0 });
+  await care({ recipient: old.email }); await care({ recipient: lost.email });
+  expect([await attempts(lostKey), await attempts(oldKey), sentTo()]).toEqual([6, 6, [lost.email, ready.email]]);
+});
+
+describe('warnings about a missing payment method', () => {
+  const warning = async (id: string) => (await owner.query(`SELECT id,status,attempts,round(extract(epoch FROM available_at-now())/60)::int AS minutes
+    FROM public.outbox_events WHERE aggregate_id=$1 AND event_type='subscription.notice.at_risk'`, [id])).rows[0];
+  const due = async (id: string) => owner.query("UPDATE public.outbox_events SET available_at=now() WHERE aggregate_id=$1 AND event_type='subscription.notice.at_risk'", [id]);
+  async function atRisk(hours: number) {
+    const bought = await buy();
+    await owner.query("UPDATE public.subscription_method_states SET health_state='method_missing' WHERE subscription_id=$1", [bought.id]);
+    await owner.query("UPDATE public.subscriptions SET next_cycle_at=now()+make_interval(hours=>$2) WHERE id=$1", [bought.id, hours]);
+    await owner.query("INSERT INTO public.subscription_notice_refusals(source,source_id,reason) VALUES('event',$1,'notice_policy_refused')", [await eventOf(bought.id)]);
+    return bought;
+  }
+  afterEach(async () => { await owner.query("UPDATE public.subscriptions SET next_cycle_at=now()+interval '90 days' WHERE next_cycle_at<now()+interval '6 days'"); });
+
+  it.each(['before the sender', 'at the sender'])('that always fail %s do not hold back the next one', async where => {
+    const blocked = await atRisk(60), approved = await atRisk(72);
+    expect(await care({ batchLimit: 1, recipient: 'other@example.test' })).toMatchObject({ sent: 0, failed: 1 });
+    if (where === 'before the sender') { breakText(`subscription-notice:event:${(await warning(blocked.id)).id}`); await due(blocked.id); await care({ batchLimit: 1, recipient: approved.email }); }
+    expect(await care({ batchLimit: 1, recipient: approved.email })).toMatchObject({ sent: 1, failed: 0 });
+    expect(await care({ recipient: approved.email })).toMatchObject({ sent: 0, failed: 0 });
+    expect(sentTo()).toEqual([approved.email]);
+  });
+
+  it('wait longer after each failure, at most six hours, and are sent once', async () => {
+    const { id, email } = await atRisk(100);
+    for (const minutes of [5, 10, 20, 40, 80, 160, 320, 360, 360]) {
+      await care({ recipient: 'other@example.test' }); await care({ recipient: 'other@example.test' });
+      expect(await warning(id)).toMatchObject({ status: 'pending', minutes });
+      await due(id);
+    }
+    for (let pass = 0; pass < 3; pass++) await care({ recipient: email });
+    expect(sentTo()).toEqual([email]);
+    expect((await warning(id)).status).toBe('processed');
+  });
+
+  it('get one more try before their time ends', async () => {
+    const { id } = await atRisk(49);
+    await care({ recipient: 'other@example.test' });
+    await owner.query("UPDATE public.outbox_events SET attempts=8,available_at=now() WHERE aggregate_id=$1 AND event_type='subscription.notice.at_risk'", [id]);
+    await care({ recipient: 'other@example.test' });
+    // Two days before the charge the warning is over. That is in one hour, not in six.
+    expect(await warning(id)).toMatchObject({ attempts: 9, minutes: 50 });
+  });
 });

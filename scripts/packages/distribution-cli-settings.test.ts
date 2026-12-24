@@ -251,7 +251,8 @@ it("preserves and reconciles an existing value-only host after a manifest refusa
   const reconciledCheck = runStarterSettings(app, defaultCheck.args);
   expect({ ...reconciledCheck, stdout: stripAddedInstalledRows(reconciledCheck.stdout, new Set(rows.map(row => row.key))) }).toEqual({
     exit: defaultCheck.exit,
-    stdout: defaultCheck.stdout.replace(subscriptionOffersBeforeEffect, subscriptionOffersEffect),
+    stdout: defaultCheck.stdout.replace(subscriptionOffersBeforeEffect, subscriptionOffersEffect)
+      .replace(noticeBudgetBeforeEffect, noticeBudgetEffect),
     stderr: "",
   });
 });
@@ -744,6 +745,8 @@ const updatedCapReferences: Record<string, { before: string; after: string }> = 
 };
 
 const subscriptionOffersGoal = "Choose allowed subscription delivery intervals, default cadence, unit and line limits, and per-SKU quantity rules for classic and sized offers.";
+const noticeBudgetBeforeEffect = "filters the event and reminder dispatch query. At-risk";
+const noticeBudgetEffect = "filters the event and reminder dispatch query. An event or reminder that never left the store is then tried once a day until it is 30 days old. At-risk";
 const subscriptionOffersBeforeEffect = "A fresh subscription checkout checks the deployed classic offer. Starter terms admission checks cadence against the offer for the edit's mode.";
 const subscriptionOffersEffect = "Fresh subscription checkouts check the deployed classic offer (cadence, unit/line limits and per-SKU rules). Starter terms admission checks edits against the classic or sized offer for the edit's mode.";
 const subscriptionOffersSchema = (() => {
@@ -786,7 +789,8 @@ function expectedStarterDiscovery(captured: CapturedSettings, key: string) {
     : key === "subscriptionOffers.deliveryCycles"
       ? subscriptionOffersGoal
       : before.goal;
-  const appliesTo = key === "subscriptionOffers.deliveryCycles" ? subscriptionOffersEffect : before.effect.appliesTo;
+  const appliesTo = key === "subscriptionOffers.deliveryCycles" ? subscriptionOffersEffect
+    : before.effect.appliesTo.replace(noticeBudgetBeforeEffect, noticeBudgetEffect);
   const displayedSchema = z.toJSONSchema(
     key === "subscriptionOffers.deliveryCycles" ? subscriptionOffersSchema : z.fromJSONSchema(before.schema),
     { target: "draft-07", io: "input", reused: "inline" },
@@ -908,7 +912,8 @@ it.each(baseline.checks)("reports exactly the baseline and new starter check row
       return rowKey === undefined || keys.has(rowKey) ? block : block.replace(/^[\s\S]*?^ {2}Effect: .*\n(?: {2}Store: .*\n)?/mu, "");
     }).join("");
   }
-  const expectedStdout = captured.stdout.replace(subscriptionOffersBeforeEffect, subscriptionOffersEffect);
+  const expectedStdout = captured.stdout.replace(subscriptionOffersBeforeEffect, subscriptionOffersEffect)
+    .replace(noticeBudgetBeforeEffect, noticeBudgetEffect);
   expect({ ...actual, stdout: existing }).toEqual({ exit: captured.exit, stdout: expectedStdout, stderr: "" });
 });
 
