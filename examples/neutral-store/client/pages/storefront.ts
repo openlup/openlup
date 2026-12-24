@@ -1,5 +1,5 @@
 import { accountCartPanel } from '../account-cart.ts';
-import { appendQuoteTax, taxPendingNote } from '../quote-acceptance.ts';
+import { appendQuoteTax, shortageNotes, taxPendingNote } from '../quote-acceptance.ts';
 import { isQuoteRefusalCode, quoteCopy, quoteRefusalCopy } from '../../owned/quote-copy.ts';
 import { quantityChoices } from '../../shared/subscription-offer.ts';
 import type { PageContext } from '../context.ts';
@@ -18,6 +18,7 @@ import {
   createStarterQuoteSession, decideSelectionEntry, defaultSellableCart, deriveQuotePresentation,
   parseSelectionEntry, resolveFixtureQuoteAction, selectionEntryCopy, withoutSelectionEntry,
   type SelectionEntryCatalogue,
+  type CartAnswer,
 } from '../../shared/selection-entry.ts';
 
 function fixtureQuoteSummary(context: PageContext, quote: Parameters<PageContext['fragments']['checkoutSummary']>[1]) {
@@ -392,6 +393,7 @@ export function cartPage(context: PageContext): HTMLElement {
   const quantities = new Map<string, HTMLInputElement>();
   const { action, attribute, value: valueAnchor } = storefrontAnchor;
   const rawQuotes = new Map<string, Parameters<PageContext['fragments']['checkoutSummary']>[1]>();
+  const answers = new Map<string, CartAnswer>();
   const cartKey = (value: CheckoutSelection) => JSON.stringify(value);
   const session = createStarterQuoteSession({
     locale: context.locale,
@@ -399,6 +401,7 @@ export function cartPage(context: PageContext): HTMLElement {
     onQuoteValue: (value, req) => {
       rawQuotes.set(cartKey(req), value as Parameters<PageContext['fragments']['checkoutSummary']>[1]);
     },
+    onAnswer: (req, answer) => { answers.set(cartKey(req), answer); },
   });
   const expiryTimer = setInterval(() => { session.checkExpiry(); }, 1_000);
   const syncHandler = () => {
@@ -522,13 +525,14 @@ export function cartPage(context: PageContext): HTMLElement {
     }
     const rawQuote = rawQuotes.get(cartKey(cart));
     if (presentation.transportError || presentation.anchor === storefrontAnchor.state.quote_unavailable) {
-      result.replaceChildren(el('p', {}, snapshot.errorCode && isQuoteRefusalCode(snapshot.errorCode)
-        ? quoteRefusalCopy[context.locale][snapshot.errorCode]
-        : quoteCopy[context.locale].unavailable));
+      result.replaceChildren(el('p', {}, answers.get(cartKey(cart))?.explanation
+        ?? (snapshot.errorCode && isQuoteRefusalCode(snapshot.errorCode)
+          ? quoteRefusalCopy[context.locale][snapshot.errorCode] : quoteCopy[context.locale].unavailable)));
     } else if (snapshot.status === 'loading' || snapshot.status === 'refreshing') {
       result.replaceChildren(el('p', {}, quoteCopy[context.locale].loading));
     } else if (presentation.showTotals && snapshot.quote) {
-      result.replaceChildren(rawQuote ? fixtureQuoteSummary(context, rawQuote) : renderQuoteView(snapshot.quote));
+      result.replaceChildren(...shortageNotes(context, answers.get(cartKey(cart))?.stock, false),
+        rawQuote ? fixtureQuoteSummary(context, rawQuote) : renderQuoteView(snapshot.quote));
     } else {
       result.replaceChildren();
     }

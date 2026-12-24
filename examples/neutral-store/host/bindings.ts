@@ -8,6 +8,7 @@ import type { StoreConfig } from '../shared/config.ts';
 import { managedOperations, operations } from '../shared/operation-types.ts';
 import { actionAdmissionDocs } from './origin-policy.ts';
 import type { ActionInput, ActionResult, ManagedOperation, Operation } from '../shared/api.ts';
+import { isConfiguredLocale, isPolish, type Locale } from '../shared/locales.ts';
 import { operationLimits } from '../shared/limits.ts';
 import { bindCatalogueOffers, evaluateOffer, isRecord, parseCheckoutCart, selectionPaymentRestriction, unsupportedCartField, validateCheckoutCart } from '../shared/offer.ts';
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
@@ -331,6 +332,24 @@ export function unsupportedSelection(input: ActionInput): Refusal | undefined {
     fix: 'Use cart.mode and cart.cadenceDays with SKU and quantity per line. Review separate purchases for different terms.' };
 }
 
+/** The buyer's language for a message on a refusal. */
+export const messageLocale = (payload: Record<string, unknown>, { config }: Pick<ActionContext, 'config'>): Locale =>
+  isConfiguredLocale(payload.locale, config.market) ? payload.locale : config.market.defaultLocale;
+/** Names the product that the store does not sell, or not in the wanted mode. Every other refusal keeps its code alone. */
+export function unsoldRefusal(code: string, { sku, mode }: Record<string, unknown>, payload: Record<string, unknown>, context: ActionContext): Refusal {
+  const gone = code === 'unknown_sku', { cart } = payload;
+  if (typeof sku !== 'string' || !(gone || (code === 'purchase_mode_unavailable' && mode)) || !isRecord(cart) || !Array.isArray(cart.lines)) return { ok: false, code };
+  const product = (context.quoteProducts ?? context.config.offer.products).find(item => item.sku === sku);
+  // One product can be on a line of each mode. A part of a box has no line of its own.
+  const index = cart.lines.findIndex(line => isRecord(line) && line.sku === sku && (gone || (line.mode ?? cart.mode) === mode));
+  const locale = messageLocale(payload, context), pl = isPolish(locale), recurring = mode === 'subscription';
+  const reason = gone ? pl ? 'już nie do kupienia. Usuń produkt.' : 'no longer sold. Remove the product.'
+    : pl ? `sprzedaż ${recurring ? 'w subskrypcji' : 'jednorazowa'} jest teraz wyłączona. Wybierz inny sposób zakupu lub usuń produkt.`
+      : `not sold as a ${recurring ? 'subscription' : 'one-time purchase'} now. Choose another purchase option or remove the product.`;
+  return { ok: false, code, fix: gone ? 'Remove the named product.' : 'Choose another purchase mode for the named product, or remove it.',
+    issues: [{ path: index < 0 ? 'cart.lines' : `cart.lines.${index}`, code: 'product_not_sold', subject: sku, message: `${product?.name[locale] ?? sku}: ${reason}` }] };
+}
+
 export async function dispatchAction(
   bindings: ApplicationBindings,
   operation: ManagedOperation,
@@ -400,7 +419,7 @@ export async function dispatchAction(
     }
     const selected = operation === 'checkout.create' && bindings.actions[operation]
       ? preCheck : validateCheckoutCart(context.config, input.cart, context.quoteProducts);
-    if (!selected.ok) return { ok: false,code: selected.issues[0]!.code };
+    if (!selected.ok) return unsoldRefusal(selected.issues[0]!.code, selected.issues[0]!, input, context);
     if (selected.cart.mode === 'subscription' && (operation === 'offer.validate' || !bindings.actions[operation])
       && input.acquisitionCapability !== 'subscription-acquisition.v1') return { ok: false,code: 'acquisition_terms_capability_required' };
     if (selected.cart.mode === 'subscription' && operation === 'offer.validate' && !bindings.actions[operation]) return { ok: false,code: 'host_binding_required' };

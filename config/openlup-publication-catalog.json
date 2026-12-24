@@ -32294,6 +32294,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/helpers/createdStarterStore.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/helpers/fulfillmentComposition.ts",
       "class": "public-output"
     },
@@ -33675,6 +33679,10 @@
     },
     {
       "path": "tests/postgres/neutralStarterE4.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreBuyerEntry.test.ts",
       "class": "public-output"
     },
     {

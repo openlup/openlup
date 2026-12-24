@@ -1690,6 +1690,48 @@ it('posts the tax of a paid subscription through the real tax adapter when the a
   expect(observed).toEqual([['behind', 503, { ...posted, tax: 'pending' }], ['behind', 200, posted], ['ahead', 200, posted]]);
 }, 120_000);
 
+it('lets a buyer read many product lists and still buy, while price requests with an address keep their own limit', async () => {
+  const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
+  const { composeNativeBindings } = await installed('host/native-composition.ts');
+  const { dispatchAction } = await installed('host/bindings.ts');
+  const { createUsTaxLifecycleBridge } = await installed('host/us-exclusive-tax.ts');
+  const { ownedPaymentAdapters: [paymentAdapter] } = await installed('owned/payment-rail.ts');
+  const config = buildUsConfiguration();
+  config.purchase.attemptLimits = configurations.supplements.purchase.attemptLimits;
+  const limit = config.purchase.attemptLimits.maxPerRequester * 4;
+  const connection = new URL(runtimeUrl);
+  connection.password = 'synthetic-conformance';
+  const lifecycle = createUsTaxLifecycleBridge({ config });
+  let taxed = 0;
+  const taxLifecycle = { ...lifecycle, taxAdapter: { ...lifecycle.taxAdapter, quote: (request: unknown) => { taxed += 1; return lifecycle.taxAdapter.quote(request); } } };
+  const bindings = await composeNativeBindings(connection.href, { secureCookies: false, originFor: () => null }, config, { current: randomUUID() },
+    undefined, { taxLifecycle, paymentAdapter, paymentRailMode: 'test', captureDirectory: join(scratch, 'list-mail') });
+  const actor = { customerRef: null, operatorRef: null, requesterKey: 'd'.repeat(64), requestOrigin: baseURL };
+  const call = (operation: string, payload: object) => dispatchAction(bindings, operation, payload, { actor, commandKey: randomUUID(), config });
+  try {
+    const products = config.offer.products.filter(product => product.permittedPurchaseModes.includes('one_time'));
+    const list = (index: number) => ({ configuration: config.id, locale: 'en', cart: { schemaVersion: 1, configuration: config.id,
+      mode: 'one_time', cadenceDays: null, lines: [{ sku: products[index % products.length]!.sku, quantity: 1 }] } });
+    // Four visits of a home page with 50 products.
+    for (let index = 0; index < 200; index++) expect(await call('offer.validate', list(index)), `price ${index + 1}`).toMatchObject({ ok: true });
+    expect(taxed).toBe(0);
+    const input = { ...list(0), country: 'US', subdivisionCode: 'CA', email: 'lists@example.test', phone: '4155550123', firstName: 'Example',
+      lastName: 'Buyer', line1: '1 Market Street', city: 'San Francisco', postalCode: '94105', termsAccepted: true, termsRevision: config.legal.revision };
+    const quote = await call('offer.validate', input);
+    expect(quote, quote.code).toMatchObject({ ok: true, value: { taxMinor: expect.any(Number) } });
+    const made = await call('checkout.create', { ...input, expectedTotal: quote.value.expectedTotal });
+    expect(made, made.code).toMatchObject({ ok: true });
+    const perOrder = taxed;
+    expect(perOrder).toBeGreaterThan(0);
+    // Another address each time, so no earlier calculation answers.
+    let admitted = 1, answer;
+    while ((answer = await call('offer.validate', { ...input, line1: `${admitted + 1} Market Street` })).ok) admitted++;
+    expect([admitted, answer.code]).toEqual([limit, 'starter_attempt_limited']);
+    expect(taxed - perOrder).toBe(limit - 1);
+    expect(await call('offer.validate', list(0))).toMatchObject({ ok: true });
+  } finally { await bindings.close(); }
+}, 120_000);
+
 async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
   const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
   const { composeNativeBindings } = await installed('host/native-composition.ts');

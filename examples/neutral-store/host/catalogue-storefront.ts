@@ -7,7 +7,7 @@ import { createPostgresStockAvailability, type NewPurchaseStockRow } from '@open
 import { CommercePriceAuthorityError, createCommercePriceAuthorityPort } from '@openlup/platform/pricing';
 import type { PurchaseMode, StoreConfig } from '../shared/config.ts';
 import { readStarterProducts, type StarterCatalogueItem } from '../shared/catalogue-products.ts';
-import { bindCatalogueOffers, checkoutSubscriptionOfferVersion, starterQuoteCatalogMaxItems, type Cart } from '../shared/offer.ts';
+import { bindCatalogueOffers, checkoutSubscriptionOfferVersion, starterQuoteCatalogMaxItems, type Cart, type StockShortage } from '../shared/offer.ts';
 import { mapStarterPresentation } from '../shared/catalogue-presentation.ts';
 import { recurringTemplateRule, recurringTemplateVersion } from '../shared/subscription-offer.ts';
 import { editorProducts, starterCatalogue } from './editor-catalogue.ts';
@@ -126,6 +126,26 @@ async function databaseTime(db: PgQueryExecutor): Promise<string> {
 export function sellableUnits({ purchase: { stock } }: StoreConfig, sku: string, row: NewPurchaseStockRow | undefined, atTime: string): number {
   if (row && row.source !== 'missing') return row.availableForNewPurchases ?? 0;
   return Date.parse(stock.staleAfter) > Date.parse(atTime) ? stock.quantities[sku] ?? 0 : 0;
+}
+
+/** The products of priced lines that a new buyer cannot reserve in full. A failed or slow read reports none: the price does not
+ * wait for the stock, and the reservation decides. `connect` gives a session without an open transaction. */
+export async function stockShortages(connect: () => Promise<PgQueryExecutor & { release?(): void }>, config: StoreConfig,
+  lines: readonly { readonly sku: string; readonly quantity: number }[]): Promise<StockShortage[]> {
+  const wanted = new Map<string, number>();
+  for (const { sku, quantity } of lines) wanted.set(sku, (wanted.get(sku) ?? 0) + quantity);
+  let db: Awaited<ReturnType<typeof connect>> | undefined;
+  try {
+    db = await connect();
+    await db.query("BEGIN READ ONLY; SET LOCAL statement_timeout = '1s'");
+    const atTime = await databaseTime(db);
+    const rows = await createPostgresStockAvailability(db, { sourceKey: `starter-demo:${config.id}`, now: () => atTime }).readInstalled([...wanted.keys()]);
+    return Array.from(wanted, ([sku, units]) => ({ sku, wanted: units, available: Math.max(0, sellableUnits(config, sku, rows.get(sku), atTime)) }))
+      .filter(item => item.available < item.wanted);
+  } catch { return []; } finally {
+    await db?.query('ROLLBACK').catch(() => undefined);
+    db?.release?.();
+  }
 }
 
 /** The sale catalogue at the prices of a new quote, read through the quote's own price reader. */

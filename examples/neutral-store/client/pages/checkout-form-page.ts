@@ -129,13 +129,17 @@ export function checkoutPage(context: PageContext): HTMLElement {
       ...(controls.has('subdivisionCode') ? { subdivisionCode: value('subdivisionCode') } : {}), postalCode: value('postalCode'), promoCode: value('promoCode') };
   };
   const reviewInput = () => ({ cart: context.getCart(), buyer: buyer() });
+  // Each price call counts, so the first one with the buyer's details waits until they are complete. From then on each
+  // changed field asks, because the shown total and tax can be for another address.
+  let priced = false;
   form.addEventListener('input', () => { if (drawn.output.kind === 'result') output.replaceChildren(); void flow.updateReview(reviewInput(), { refresh: false }); });
   form.addEventListener('change', event => {
     if ((event.target as HTMLInputElement).name === 'termsAccepted') {
       flow.setConsent(flow.getSnapshot().review.revision, consent()?.checked === true);
       return;
     }
-    void flow.updateReview(reviewInput());
+    priced ||= form.checkValidity();
+    void flow.updateReview(reviewInput(), priced ? undefined : { refresh: false });
   });
   form.addEventListener('submit', event => {
     event.preventDefault();
@@ -190,7 +194,8 @@ export function checkoutPage(context: PageContext): HTMLElement {
     switch (shown.kind) {
       case 'none': return [];
       case 'loading': return [el('p', {}, context.t('loading'))];
-      case 'refusal': return [refusal(context, shown.code, shown.text ? text(shown.text) : shown.explanation), ...issues];
+      case 'refusal': return [refusal(context, shown.code, shown.text ? text(shown.text) : issues.length ? undefined : shown.explanation), ...issues,
+        ...('issues' in shown && shown.issues?.some(issue => issue.code === 'insufficient_stock') ? [link(context.t('cart'), routes.cart[context.locale])] : [])];
       case 'answer': return [lines(shown.lines, false), ...issues];
       case 'storage_refused':
         return [el('div', { class: 'refusal' }, el('strong', {}, context.t('refusal')), el('code', {}, shown.code), el('p', {}, text(shown.text)))];
@@ -220,7 +225,8 @@ export function checkoutPage(context: PageContext): HTMLElement {
     switch (value.kind) {
       case 'loading': review.show({ kind: 'loading' }); break;
       case 'refresh_required': review.show({ kind: 'refresh' }); break;
-      case 'unavailable': review.show({ kind: 'unavailable', ...(value.code === undefined ? {} : { code: value.code }) }); break;
+      case 'unavailable': review.show({ kind: 'unavailable', ...(value.code === undefined ? {} : { code: value.code }),
+        ...(value.explanation && { explanation: value.explanation }) }); break;
       case 'estimate': review.show({ kind: 'estimate', quote: value.quote! }); break;
       case 'ready':
         review.show({ kind: 'ready', revision: value.revision, quote: value.quote!, disclosure: value.disclosure });
@@ -302,6 +308,6 @@ export function checkoutPage(context: PageContext): HTMLElement {
     nativeActions(context, ['N1', 'N6']));
   flow.begin();
   render();
-  queueMicrotask(() => { if (form.isConnected) void flow.updateReview(reviewInput()); });
+  queueMicrotask(() => { if (!form.isConnected) return; priced = form.checkValidity(); void flow.updateReview(reviewInput()); });
   return page;
 }

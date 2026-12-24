@@ -56,6 +56,8 @@ class FakeNode {
     if (type === 'input' || type === 'change') this.parent?.fire(type, target);
   }
   reportValidity() { return true; }
+  /** Every required input has a value. */
+  checkValidity() { return this.all().every(node => node.tagName !== 'INPUT' || !node.hasAttribute('required') || node.value !== ''); }
   setCustomValidity() {}
   contains(node: FakeNode | null) { return node !== null && this.all().includes(node); }
   closest(): FakeNode | null { return this.tagName === 'FIELDSET' && this.className === 'lock' ? this : this.parent?.closest() ?? null; }
@@ -1928,6 +1930,25 @@ for (const locale of store.market.locales) test(`${locale}: a review without the
   }
 });
 
+test('the built-in product page asks for the live price of the smallest quantity that the store sells', async t => {
+  const config = structuredClone(store), product = config.offer.products[0]!, asked: number[] = [];
+  product.permittedPurchaseModes = ['one_time'];
+  Object.assign(config.offer, { minUnits: 1, maxUnits: 12 });
+  install(t, { 'offer.validate': async (input: { cart: { lines: { quantity: number }[] } }) => {
+    asked.push(input.cart.lines[0]!.quantity);
+    return Response.json({ ok: false, code: 'starter_quote_unavailable' });
+  } });
+  const { nativeUnitPrice } = await import('../client/live-quote.ts');
+  // The quote refuses a cart whose products cost less than this amount.
+  for (const [minimum, quantity] of [[1, 1], [product.unitPrice.amountMinor * 2 + 1, 3], [product.unitPrice.amountMinor * 100, 1]] as const) {
+    config.quote.acquisition.minimumProductPayableMinor = minimum;
+    show(nativeUnitPrice(pageContext({ config, locale: config.market.defaultLocale, key: 'product' }), product));
+    await settle();
+    assert.equal(asked.at(-1), quantity, `minimum amount ${minimum}`);
+  }
+  assert.equal(asked.length, 3);
+});
+
 for (const locale of store.market.locales) test(`${locale}: checkout shows the host's estimate until the typed address is complete, and the order carries that address`, async t => {
   const { executeUsExclusiveQuote } = await import('../host/us-exclusive-tax.ts');
   const { createNativeQuoteService, projectQuote } = await import('../host/quote-composition.ts');
@@ -1940,6 +1961,7 @@ for (const locale of store.market.locales) test(`${locale}: checkout shows the h
     purchase: { ...store.purchase, taxBasis: 'tax_exclusive', taxExclusive } } as unknown as typeof store;
   const address = { subdivisionCode: 'NY', line1: '1 Example Lane', city: 'Example City', postalCode: '10001' };
   const reviews: Array<Record<string, unknown>> = [], orders: Array<Record<string, unknown>> = [];
+  let held: Promise<void> | undefined;
   const price = { price_entry_id: addressId, price_list_id: profileId, unit_price_minor: 1000 };
   /** The answer of the real host. There is no tax adapter to ask, so the test adds the tax of the complete address. */
   const answer = async (payload: Record<string, unknown>, taxMinor?: number) => {
@@ -1960,7 +1982,10 @@ for (const locale of store.market.locales) test(`${locale}: checkout shows the h
   install(t, {
     'offer.validate': async (input: Record<string, unknown>) => {
       reviews.push(input);
+      await held;
       const { subdivisionCode: _state, ...rest } = input;
+      if (input.postalCode === '1000') return Response.json({ ok: false, code: 'starter_input_invalid',
+        issues: [{ path: 'postalCode', code: 'postal_code_invalid', message: 'The sentence of the host' }] });
       const complete = Object.entries(address).every(([name, value]) => input[name] === value);
       try {
         return Response.json({ ok: true, value: { ...await (complete ? answer(rest, 80) : answer(input)), checkoutScope: 'c'.repeat(64) } });
@@ -1985,16 +2010,55 @@ for (const locale of store.market.locales) test(`${locale}: checkout shows the h
   for (const [name, value] of Object.entries({ firstName: 'Example', lastName: 'Buyer', email: 'buyer@example.test', phone: '2125550101' })) await type(name, value);
   for (const [name, value] of Object.entries(address)) {
     assert.deepEqual([shown('data-tax-pending-address'), shown('data-quote-tax')], [1, 0], `before ${name}`);
+    assert.equal(reviews.length, 1, `no price call before ${name}`);
     await type(name, value);
-    assert.equal(reviews.at(-1)![name], value);
   }
+  assert.equal(reviews.length, 2, 'the complete address asks once');
   assert.partialDeepStrictEqual(reviews.at(-1), address);
   assert.deepEqual([shown('data-tax-pending-address'), shown('data-quote-tax')], [0, 1], 'the complete address has its tax');
+  const shownState = () => [reviews.length, shown('data-tax-pending-address'), shown('data-quote-tax')];
+  await type('email', '');
+  assert.deepEqual(shownState(), [3, 0, 1], 'the tax belongs to the address, so it stays without an email');
+  // Each part of the address decides the tax. The form is not complete, and a changed field still asks once.
+  let calls = 3;
+  for (const [name, other] of [['subdivisionCode', 'CA'], ['postalCode', ''], ['city', 'Other City'], ['line1', '2 Example Lane']] as const) {
+    await type(name, other);
+    assert.deepEqual([reviews.length, shown('data-quote-tax')], [++calls, 0], `the earlier tax is gone after ${name}`);
+    await type(name, address[name]);
+    assert.deepEqual(shownState(), [++calls, 0, 1], `${name} is back`);
+  }
+  const postalCode = page.all().find(node => node.name === 'postalCode')!;
+  for (const typed of ['1', '10', '100', '1000', '10001']) { postalCode.value = typed; postalCode.fire('input'); await settle(); }
+  assert.equal(reviews.length, calls, 'typing asks for no price');
+  postalCode.fire('change');
+  await settle();
+  assert.equal(reviews.length, calls + 1, 'leaving the field asks once');
+  await type('email', 'buyer@example.test');
+  await type('postalCode', '1000');
+  assert.equal(page.all().find(node => node.name === 'postalCode')!.hasAttribute('pattern'), false, 'the browser does not hide the reason');
+  assert.match(page.textContent, /The sentence of the host/u);
+  assert.equal(shown('data-quote-tax'), 0);
+  await type('postalCode', address.postalCode);
+  // The answer for the first state arrives after the buyer changed the state in a form without an email.
+  let release = () => {};
+  held = new Promise(resolve => { release = resolve; });
+  await type('firstName', 'Other');
+  await type('email', '');
+  await type('subdivisionCode', 'CA');
+  release();
+  held = undefined;
+  await settle();
+  assert.equal(shown('data-quote-tax'), 0, 'a late answer brings no tax of another address');
+  await type('subdivisionCode', address.subdivisionCode);
+  await type('email', 'buyer@example.test');
+  assert.deepEqual(shownState().slice(1), [0, 1]);
+  const asked = reviews.length;
   const consent = page.all().find(node => node.name === 'termsAccepted')!;
   consent.checked = true;
   consent.fire('change');
   formOf(page, copy[locale].placeOrder).fire('submit');
   await settle();
+  assert.equal(reviews.length, asked, 'a one-time order asks for no other price');
   assert.equal(orders.length, 1);
   assert.partialDeepStrictEqual(orders[0], address);
 });

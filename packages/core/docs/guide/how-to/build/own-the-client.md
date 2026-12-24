@@ -326,6 +326,12 @@ with an `unknown` success value. A successful offer can be a bare estimate
 without `expectedTotal`. Request a checkout-ready quote and use its
 `expectedTotal` before calling `checkout.create`.
 
+If a successful quote has a `stock` list, show the buyer each `sku` with its
+`available` units. `checkout.create` refuses that cart with `quantity_invalid`.
+Do not show the list while an order from the same browser tab is unpaid, because
+that order can hold the units. Pass `onAnswer` to `createStarterQuoteSession` to
+get a list that already follows this rule.
+
 ### Present a subscription before placing the order
 
 Use the scaffold's checkout flow when possible. A custom UI using the

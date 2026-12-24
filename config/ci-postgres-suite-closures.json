@@ -772,6 +772,10 @@
     "tests/postgres/neutralStarterE4.test.ts": [
       "@starter"
     ],
+    "tests/postgres/neutralStoreBuyerEntry.test.ts": [
+      "@starter",
+      "tests/helpers/createdStarterStore.ts"
+    ],
     "tests/postgres/neutralStoreCataloguePacks.test.ts": [
       "@starter"
     ],
@@ -790,7 +794,8 @@
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
     "tests/postgres/neutralStorePublishedOffers.test.ts": [
-      "@starter"
+      "@starter",
+      "tests/helpers/createdStarterStore.ts"
     ],
     "tests/postgres/neutralStorePurchaseContinuation.test.ts": [
       "@starter",

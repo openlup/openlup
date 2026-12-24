@@ -268,7 +268,7 @@ if (!fixtureProject && !externalTarget) test('storefront proof replays a histori
     cart: selection.candidate, locale: config.market.defaultLocale, configuration: config.id,
     firstName: 'Example', lastName: 'Buyer', email: `legacy-${randomUUID()}@example.test`,
     country: config.market.country, line1: '1 Example Lane',
-    city: 'Example', postalCode: '00-001', phone: '123456789', termsRevision: config.legal.revision,
+    city: 'Example', postalCode: config.market.country === 'US' ? '10001' : '00-001', phone: '123456789', termsRevision: config.legal.revision,
     ...(region === undefined ? {} : { subdivisionCode: region }),
     ...(mode === 'subscription' ? { acquisitionCapability: ACQUISITION_TERMS_CAPABILITY } : {}),
   };

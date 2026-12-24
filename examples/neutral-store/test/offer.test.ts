@@ -2,22 +2,61 @@ import { set, range } from '../shared/subscription-offer.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
-import { createSubscriptionServices, NATIVE_SUBSCRIPTION_CAPABILITIES } from '@openlup/platform/subscriptions';
+import { createSubscriptionServices, GOVERNED_US_CADENCE_DAYS, NATIVE_SUBSCRIPTION_CAPABILITIES } from '@openlup/platform/subscriptions';
 import { offerCapabilities } from '../host/offer-capabilities.ts';
 import { fixtureQuote } from '../host/fixture-quote.ts';
 import { configurations } from './fixtures/demo-mode.ts';
 import { demoConfigurations, selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { assertConfig, parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import { readStarterDiagnostic } from '../shared/refusals.ts';
-import { evaluateOffer, validateCart, type Cart } from '../shared/offer.ts';
+import { evaluateOffer, shortageText, taxExclusiveCadenceDays, usablePostalCode, validateCart, type Cart } from '../shared/offer.ts';
 import { createBrowserCart } from '../client/cart.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
-import { createBrowserCart as createOwnedBrowserCart, withPlan } from '../shared/cart-draft.ts';
+import { createBrowserCart as createOwnedBrowserCart, purchaseHref, withPlan } from '../shared/cart-draft.ts';
 
 function cart(config: StoreConfig): Cart {
   return { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null,
     lines: [{ sku: config.offer.products[0]!.sku, quantity: 2 }] };
 }
+
+test('the main button links a plan that the market permits when tax is added at checkout', () => {
+  const store = structuredClone(selectDemoConfiguration()), product = store.offer.products[0]!, { classic } = store.subscriptionOffers;
+  product.permittedPurchaseModes = ['subscription'];
+  Object.assign(store.offer, { cadenceDays: [30, 45, 60], defaultCadenceDays: 45 });
+  Object.assign(classic, { days: set(30, 45, 60), checkoutDays: undefined, defaultDays: 45,
+    bySku: { ...classic.bySku, [product.sku]: [{ days: set(30, 45, 60), quantities: range(1, 99, 1) }] } });
+  store.quote.acquisition.enabled = false;
+  const plan = () => new URL(purchaseHref(store, product, store.market.defaultLocale), 'http://store.example').searchParams.get('cadence');
+  assert.equal(plan(), '45');
+  store.purchase.taxBasis = 'tax_exclusive';
+  assert.equal(plan(), '30');
+  Object.assign(classic, { days: set(45) });
+  assert.equal(plan(), null, 'without a permitted plan the button opens the plain cart');
+  Object.assign(classic, { days: set(30, 45, 60) });
+  store.quote.acquisition.enabled = true;
+  assert.equal(plan(), null, 'the host refuses every subscription with an introductory offer');
+  assert.deepEqual(taxExclusiveCadenceDays, GOVERNED_US_CADENCE_DAYS);
+});
+
+test('a shortage says what the buyer can do, by the smallest quantity the store sells', () => {
+  assert.equal(shortageText(1, 1, 'en'), 'Only 1 left. Lower the quantity to 1 or remove the product.');
+  assert.equal(shortageText(1, 1, 'pl'), 'Dostępne sztuki: 1. Zmniejsz ilość do 1 lub usuń produkt.');
+  for (const [available, minimum] of [[0, 1], [0, 0], [2, 3]] as const) assert.equal(shortageText(available, minimum, 'en'), 'Out of stock. Remove the product.');
+});
+
+test('only a United States store checks the form of a postal code', () => {
+  const us = structuredClone(selectDemoConfiguration());
+  us.market.country = 'US';
+  for (const [code, usable] of [['10001', true], [' 10001 ', true], ['10001-1234', true], ['100011234', true], ['10001 1234', true],
+    ['1000', false], ['10001-', false], ['10001-123', false], ['00-001', false], ['ABC', false]] as const) {
+    assert.equal(usablePostalCode(us, code), usable, code);
+    assert.equal(usablePostalCode({ ...us, market: { ...us.market, country: 'ZZ' } }, code), true);
+  }
+  // The price call takes this text before any length limit, so a long one must not take long.
+  const started = performance.now();
+  assert.equal(usablePostalCode(us, `10001${' '.repeat(60_000)}x`), false);
+  assert.ok(performance.now() - started < 200);
+});
 
 // Rule tests use the demo store with their own boundaries, so the store's settings can change freely.
 function offerFixture(original: StoreConfig): StoreConfig {

@@ -27,7 +27,7 @@ export interface FieldSpec {
   min?: number | string;
   max?: number | string;
   maxLength?: number;
-  pattern?: string;
+  pattern?: string | undefined;
   options?: Array<{ value: string; text: string }>;
   autocomplete?: string;
   /** Runs on each edit, for a reference that other details on the page belong to. */

@@ -1186,6 +1186,12 @@ export interface UsExclusiveQuoteBindings {
   getPostingSnapshot?: (calculationId: string, evidenceDigest?: string | null) => PersistedTaxPostingSnapshot | undefined;
 }
 
+const addressPart = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+/** Tax is calculated for the buyer's own address only. A part that is missing is never replaced by a default. Without a
+ * complete address a quote is an estimate and never reaches the tax adapter; the limit of price requests relies on that. */
+export const namesTaxAddress = ({ subdivisionCode, line1, city, postalCode }: Record<string, unknown>) =>
+  [subdivisionCode, line1, city, postalCode].every(part => addressPart(part) !== '');
+
 /** Execute a real Quote V2 + Destination V2 + Tax Adapter quote for a US tax-exclusive store configuration. */
 export async function executeUsExclusiveQuote(input: {
   bindings: UsExclusiveQuoteBindings;
@@ -1232,10 +1238,8 @@ export async function executeUsExclusiveQuote(input: {
     const subCheck = validateSubdivisionCode(country, rawSubdivision);
     if (!subCheck.ok || !subCheck.value) throw new Error('starter_input_invalid');
   }
-  // Tax is calculated for the buyer's own address only. A part that is missing is never replaced by a default.
-  const addressPart = (value: unknown) => typeof value === 'string' ? value.trim() : '';
   const line1 = addressPart(payload.line1), city = addressPart(payload.city), postalCode = addressPart(payload.postalCode);
-  const hasDestination = hasSubdivision && line1 !== '' && city !== '' && postalCode !== '';
+  const hasDestination = namesTaxAddress(payload);
   if (requireDestination && !hasDestination) throw new Error('starter_input_invalid');
 
   // Read authoritative net prices from active tax_exclusive price list in PostgreSQL.

@@ -92,6 +92,13 @@ function observe(quote: QuoteView, binding: string) {
   return { ...review, binding, terms };
 }
 
+/** The host's own sentence for a refusal that the buyer can correct, in the language of the request. */
+export function buyerExplanation(answer: ActionResult): string | undefined {
+  if (answer.ok) return;
+  return answer.issues?.flatMap(({ code, message }) => message && ['insufficient_stock', 'postal_code_invalid', 'product_not_sold'].includes(code) ? [message] : []).join(' ')
+    || (answer.code === 'starter_attempt_limited' ? answer.message : undefined);
+}
+
 function normalized(input: ActionInput) {
   return Object.fromEntries(Object.entries(input)
     .filter(([key]) => !['termsAccepted','quoteAcceptance','expectedTotal','disclosureVersion','renderedDisclosure','locale'].includes(key))
@@ -107,7 +114,7 @@ export interface CheckoutReviewState {
 
 type ReviewView =
   | { kind: 'loading' | 'refresh' | 'refresh_notice' }
-  | { kind: 'unavailable'; code?: string }
+  | { kind: 'unavailable'; code?: string; explanation?: string }
   | { kind: 'estimate'; quote: OfferQuote }
   | { kind: 'ready'; revision: number; quote: QuoteView; disclosure: RoscaDisclosure | null };
 
@@ -194,7 +201,7 @@ export function createCheckoutReview(options: ReviewOptions) {
     options.render({ kind: 'loading' });
     const result = await options.validate({ ...review,
       ...(options.bindCheckoutScope ? { checkoutScope: true } : {}),
-      ...(isRecord(review.cart) && (review.cart.mode === 'subscription' || review.cart.subscription !== undefined) ? { locale: options.disclosure.locale } : {}),
+      locale: options.disclosure.locale,
     });
     if (disposed || ownGeneration !== generation) return false;
     pending = false;
@@ -203,7 +210,8 @@ export function createCheckoutReview(options: ReviewOptions) {
     if (!quote || quote.currency !== options.currency || !matchesPurchaseSelection(review.cart, quote)) {
       estimate = false;
       clear();
-      options.render({ kind: 'unavailable', code: result.ok ? 'starter_quote_unavailable' : result.code });
+      const explanation = buyerExplanation(result);
+      options.render({ kind: 'unavailable', code: result.ok ? 'starter_quote_unavailable' : result.code, ...(explanation && { explanation }) });
       return false;
     }
     const next = observe(quote, binding);
