@@ -400,7 +400,7 @@ describe("SDK diagnostic method correlation", () => {
     [{ id: "pm_new", type: "blik" }, { id: "pm_old", type: "card" }],
     ["pm_new", { id: "pm_old", type: "card" }],
     [{ id: "pm_same", type: "blik" }, { id: "pm_same", type: "card" }],
-  ])("quarantines conflicting method evidence while preserving the legacy projection", async (current, previous) => {
+  ])("quarantines conflicting method evidence and requires reconciliation", async (current, previous) => {
     paymentIntentRetrieve.mockResolvedValueOnce({ id: "pi_conflict", status: "requires_payment_method",
       latest_charge: "ch_current", payment_method: current,
       last_payment_error: { type: "card_error", code: "card_declined", decline_code: "insufficient_funds",
@@ -408,9 +408,13 @@ describe("SDK diagnostic method correlation", () => {
     });
     const intent = await createStripeApiClient({ secretKey: "sk_test_dummy" }).retrievePaymentIntent("pi_conflict");
     expect(intent.last_payment_error).toEqual({ type: "card_error", code: "card_declined", message: null });
-    expect(await normalizeStripeIntent(intent)).toMatchObject({ status: "failed", failureReason: "stripe_card_declined",
-      rawPayload: { declineCode: null, adviceCode: null, failureClass: "indeterminate",
+    const result = await normalizeStripeIntent(intent);
+    expect(result).toMatchObject({ status: "unknown", failureReason: null,
+      rawPayload: {
         failureEvidence: { disposition: "unreadable", refusalVerified: false,
           declineCode: null, adviceCode: null, code: null, method: null, operation: null } } });
+    for (const key of ["declineCode", "adviceCode", "failureClass", "failureClassDecidedBy"]) {
+      expect(result.rawPayload).not.toHaveProperty(key);
+    }
   });
 });
