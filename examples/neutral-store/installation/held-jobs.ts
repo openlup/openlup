@@ -50,8 +50,9 @@ export async function holdStoreJobs(db: Db, config: StoreConfig, { reason, backu
   return change(db, async () => {
     const { rows: [record = null] } = await db.query('SELECT value_minor,value_text,updated_at::text FROM public.commerce_settings WHERE key=$1', [jobsHoldKey]);
     const read = await readJobsHold(db), before = read === 'unreadable' ? undefined : read;
+    // The rows stay locked, so that no pause which an operator sets in the meantime is lost.
     const jobs = async () => (await db.query(`SELECT job_name AS name,paused_until::text AS until,paused_until IS NOT DISTINCT FROM $1::timestamptz AS held
-      FROM public.platform_job_controls ORDER BY job_name`, [forever])).rows as { name: string; until: string | null; held: boolean }[];
+      FROM public.platform_job_controls ORDER BY job_name FOR UPDATE`, [forever])).rows as { name: string; until: string | null; held: boolean }[];
     const pauses = Object.fromEntries((await jobs()).map(job => [job.name, job.until]));
     // A job that never ran has no row yet, and its first run would create one without a pause.
     await db.query(`INSERT INTO public.platform_job_controls (job_name,active_driver) SELECT unnest($1::text[]),'scheduler' ON CONFLICT DO NOTHING`,

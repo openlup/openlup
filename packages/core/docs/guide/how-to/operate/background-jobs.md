@@ -145,9 +145,10 @@ A restored database does not know what happened after its backup. A renewal that
 
    - Look the payment up at the provider again. If it was paid after all, start again with the event and `renewal-result`, until the panel accepts the pause or the cancellation.
    - Otherwise cancel the payment at the provider, and check there that it is cancelled. It can then never be paid. If the provider cannot cancel it, do not release yet.
+   - Check at the provider that no event of this payment still waits to be sent to the store. If one waits, do not release until it has arrived here or the provider has given up on it. If it arrived, repeat the pause or the cancellation.
    - Correct every other case. Then rename the previous database, as shown below, and release.
 
-   After the release, look at the subscription every day, and cancel or pause it as soon as the panel allows it. If the store records the decline after all, it tries the payment again after the first retry delay, 24 hours by default.
+   After the release, look at the subscription every day, and cancel or pause it as soon as the panel allows it. Do not send an event of this payment again. If the store records the decline after all, the first retry delay, 24 hours by default, counts from the decline at the provider. For an older decline, the next run therefore tries the payment again at once.
 
    If a next date still has to move after the release, resume the subscription only when it cannot be charged soon:
 

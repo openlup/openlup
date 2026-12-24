@@ -172,6 +172,16 @@ describe('the hold and its release', () => {
     expect(await release()).toMatchObject({ released: true });
     expect(await controls()).toMatchObject({ [names.renewal]: last, [names.care]: last, [names.checkout]: null });
   });
+  it('no operator changes a pause between the reading of the pauses and the hold', async () => {
+    const blocked: string[] = [];
+    const watched = { query: async (text: string, values?: unknown[]) => {
+      if (text.includes('UPDATE public.platform_job_controls')) await owner.query("BEGIN; SET LOCAL lock_timeout='100ms'; UPDATE public.platform_job_controls SET paused_until='2030-01-01T00:00:00Z'; COMMIT")
+        .then(() => blocked.push('changed'), error => blocked.push(error.code));
+      return client.query(text, values);
+    } };
+    await holdStoreJobs(watched as never, config, { reason: 'restored', backupAt: new Date().toISOString() });
+    expect(blocked).toEqual(['55P03']);
+  });
   it('one of two releases at once releases', async () => {
     await hold();
     const at = await heldAt(), other = await connect(name);
