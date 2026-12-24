@@ -80,7 +80,7 @@ describe("createPostgresLifecycleMessages dispatch policy and error visibility",
       withSession: (work: (db: never) => Promise<unknown>) => work({ async query(text: string, values?: unknown[]) {
         queries.push(text);
         if (text.includes("pg_try_advisory_lock")) { tried.push(String(values?.[0])); return { rows: [{ locked: false }] }; }
-        return { rows: text.includes("WITH sources AS") ? rows : [] };
+        return { rows: rows.filter(row => text.includes("AS stock_key") ? row.stock_key : text.includes("WITH sources AS") && !row.stock_key) };
       } } as never),
       delivery: { readReceipt: vi.fn(), send: vi.fn() }, bind: vi.fn(), ...extra,
     } as unknown as Parameters<typeof createPostgresLifecycleMessages>[0];
@@ -119,6 +119,17 @@ describe("createPostgresLifecycleMessages dispatch policy and error visibility",
     expect(await host.run(1)).toMatchObject({ failed: 1, busy: 1 });
     expect(host.tried).toEqual(["subscription-notice:event:unsent"]);
     expect(onError).toHaveBeenCalledExactlyOnceWith({ source: "event", id: "broken", subscriptionId: "sub-broken" }, unavailable);
+  });
+
+  it("gives stock notices the same new order, daily try and evidence check", async () => {
+    const stock = (name: string) => ({ ...failing(name, true), kind: "subscription_stock_wait.started", stock_key: `subscription_stock_wait:${name}:started` });
+    const host = spreading([stock("sent"), stock("unsent")], { spreadRetries: true, reconcileChanges: true,
+      hasPriorAttempt: async (key: string) => key.includes(":sent:") });
+    await host.run(1);
+    expect(host.tried).toEqual(["subscription_stock_wait:unsent:started"]);
+    const query = host.queries.find(text => text.includes("AS stock_key"));
+    expect(query).toContain("ORDER BY md5(e.id::text||now()::text)");
+    expect(query).toContain("e.created_at>now()-interval '30 days'");
   });
 
   it("checks communications_notification_control_enabled at most once in runAtRiskNotices regardless of batch size", async () => {

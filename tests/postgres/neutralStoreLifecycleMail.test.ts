@@ -262,6 +262,19 @@ describe('warnings about a missing payment method', () => {
     expect((await warning(id)).status).toBe('processed');
   });
 
+  it('of an earlier release wait by the receipt of their last failure', async () => {
+    const { id } = await atRisk(72);
+    const event = (await owner.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload)
+      SELECT id,'subscription.notice.at_risk','at-risk:missing:'||day,jsonb_build_object('cause','missing','renewalDay',day)
+      FROM (SELECT id,to_char(next_cycle_at AT TIME ZONE 'UTC','YYYY-MM-DD') AS day FROM public.subscriptions WHERE id=$1) s RETURNING id`, [id])).rows[0].id;
+    const key = `subscription-notice:event:${event}`;
+    for (let pass = 0; pass < 2; pass++) await care({ recipient: 'other@example.test' });
+    expect([await attempts(key), await warning(id)]).toEqual([1, undefined]);
+    await lastTry(key, '6 minutes');
+    for (let pass = 0; pass < 2; pass++) await care({ recipient: 'other@example.test' });
+    expect(await attempts(key)).toBe(2);
+  });
+
   it('get one more try before their time ends', async () => {
     const { id } = await atRisk(49);
     await care({ recipient: 'other@example.test' });
