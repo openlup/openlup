@@ -8,7 +8,7 @@ import { createStripePaymentAdapter, type StripePaymentAdapterConfig } from "@op
 import { createTpayPaymentAdapter } from "@openlup/platform/payments/tpay";
 import { createScriptedPaymentFake } from "@openlup/platform/payments/testing";
 import { activateNativePurchaseWithRenewal, createNativeRenewalCodec, createNativeSubscriptionBinding,
-  createPostgresProviderRenewalBinding, createPostgresProviderRenewalPaymentRecorder, createPostgresRenewalSettlementPort,
+  createPostgresProviderRenewalBinding, createPostgresProviderRenewalPaymentRecorder, createPostgresProviderRenewalSettle, createPostgresRenewalSettlementPort,
   createPostgresLifecycleMessages, createPostgresRetryStore, createPostgresSubscriptionCommandStore, type SubscriptionQueryExecutor, type AutomaticRenewalPolicy } from "@openlup/platform/subscriptions";
 import { createPostgresRenewalReservationPort } from "@openlup/platform/inventory";
 import { createPostgresDestinationPort } from "@openlup/platform/commerce/server/destinations";
@@ -764,12 +764,14 @@ describe("reviewed native execution boundaries", () => {
   let local: ReturnType<typeof createPostgresProviderPaymentRail>, selected: ReturnType<typeof compose>;
   let primary: string;
   const namedRefusals: string[] = [];
+  /** The host's own name for its connection, when it is not the provider's name. */
+  let channel: string | undefined;
   function parts(paymentRail = local, withTransaction = transaction, executor: Pick<typeof env.runtime, "query"> = env.runtime): Parameters<typeof createPostgresProviderRenewalBinding>[0] {
     const dialect = { ...codec, decode: (wire: Record<string, unknown>) => ({ ...wire, cycle: f.snapshot.cycle,
-      pricingSnapshot: { pricingMode: "gross_fixed" }, settlementChannelKey: rail.provider }) as unknown as ReturnType<typeof codec.decode>,
+      pricingSnapshot: { pricingMode: "gross_fixed" }, settlementChannelKey: channel ?? rail.provider }) as unknown as ReturnType<typeof codec.decode>,
       readback: (wire: Record<string, unknown>) => ({ ...wire,
         cycleSnapshot: { pricingSnapshot: { totalAmountMinor: 200, currency: "XXX" } } }) as unknown as ReturnType<typeof codec.readback> };
-    return { enabled: true, channelKey: rail.provider, executor,
+    return { enabled: true, channelKey: channel ?? rail.provider, executor,
       withTransaction, paymentRail, codec: dialect, truth, now: () => time,
       settlement: db => createPostgresRenewalSettlementPort(db, dialect, transaction), search: async () => [] };
   }
@@ -789,7 +791,7 @@ describe("reviewed native execution boundaries", () => {
     [prepared.settlementIntentId, f.operation])).rows[0].value;
   }
   beforeEach(async () => {
-    f = await renewalFixture(env.owner, 10, 1, randomUUID(), true, rail.provider); primary = `pm_review_${f.subscription}`;
+    f = await renewalFixture(env.owner, 10, 1, randomUUID(), true, channel ?? rail.provider); primary = `pm_review_${f.subscription}`;
     await createPostgresPaymentMethodStore(env.runtime).upsert({ key: `review-method:${f.subscription}`, clientId: f.client,
       subscriptionId: f.subscription, provider: rail.provider, methodKind: "card", customer: "cus_primary", reference: primary,
       mandate: null, status: "active", active: true, expiresAt: null, consent: {}, payload: {} });
@@ -1022,6 +1024,39 @@ describe("reviewed native execution boundaries", () => {
       expect(await decision()).toEqual([{ retry_attempt: 2, decision: { route: "reconcile", reconcileReason: "failure_evidence_inconsistent" } }]);
       expect((await original())?.cause).toBe("unclassified");
     }
+  });
+  describe("a channel that is not named after its provider", () => {
+    beforeAll(() => { channel = "online"; });
+    afterAll(() => { channel = undefined; });
+    const reference = () => `pi_${f.operation}`;
+    const booked = async () => {
+      const [intent, operation] = await state();
+      return { intent: intent.status, operation: operation.state, reference: operation.external_attempt_ref };
+    };
+    const settled = () => ({ intent: "settled", operation: "succeeded", reference: reference() });
+
+    it("books the signed success of a payment whose reply was lost", async () => {
+      fake.enqueue("create", { kind: "timeout-after-dispatch" });
+      await expect(selected.rail.execute(input())).rejects.toThrow("timeout-after-dispatch");
+      expect(await local.ingress.receive(signed("payment_intent.succeeded", { id: reference(), amount: 200, amount_received: 200,
+        currency: "xxx", metadata: { paymentIntentId: prepared.settlementIntentId } }))).toMatchObject({ status: 200 });
+      expect(await booked()).toEqual(settled());
+    });
+    it("adds the payment that a stopped process never saved, and the settle job books it", async () => {
+      const read = async () => ({ intent: { ...payment(reference(), "succeeded"), amount_received: 200 },
+        localIntentId: prepared.settlementIntentId, chargedAt: Math.floor(Date.parse(AT) / 1000) });
+      const adapter = createStripePaymentAdapter({ client: { ownAccountRef,
+        createPaymentIntent: async () => { throw new Error("The settle job must not charge"); },
+        retrievePaymentIntent: async () => (await read()).intent, retrievePaymentIntentForRecovery: read },
+      mode: "test", supportedCurrencies: ["XXX"], webhookSigningSecrets: [secret] });
+      const settle = createPostgresProviderRenewalSettle({ ...parts({ ...local, adapter } as typeof local), search: async () => [reference()],
+        now: () => new Date(Date.parse(AT) + 3_600_000).toISOString(),
+        reconciliationFor: db => createPostgresPaymentProviderReconciliationPort(db, truth) });
+      expect(await settle.settlePayments()).toMatchObject({ asked: 1, paid: 1, failures: [] });
+      expect(await booked()).toEqual(settled());
+      // The key that the store records for it is the one of its channel.
+      expect((await state())[2]).toMatchObject([{ request_payload: { providerIdempotencyKey: `${f.identity}:online` } }]);
+    });
   });
   describe("a payment that an operator found at the provider", () => {
     type Found = Awaited<ReturnType<NonNullable<StripePaymentAdapterConfig["client"]["retrievePaymentIntentForRecovery"]>>>;

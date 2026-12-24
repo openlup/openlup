@@ -5,10 +5,10 @@
 -- The payments to ask about now. `open` has no final result, `refused` can still turn out to be paid, `closed` can hold money
 -- that this renewal does not need. The pause between two questions grows with the time since the payment opened.
 -- `p_asked_since` adds every payment that was not asked after that time. Without a channel it reads every provider.
--- `events` holds each payment that a signed event named for this renewal, with the refusal when its last event was one, and
--- whether another signed event says that all its money went back.
+-- `events` holds each payment that a signed event named for this renewal, with the refusal when its last event was one.
+-- `returned` names each payment about which a signed event says that all its money went back.
 CREATE FUNCTION public.subscription_renewal_payments_due(p_now timestamptz,p_channel text,p_limit integer,p_asked_since timestamptz DEFAULT NULL)
-RETURNS TABLE(operation_id uuid,subscription_id uuid,intent_id uuid,phase text,since timestamptz,asked timestamptz,answer text,events jsonb)
+RETURNS TABLE(operation_id uuid,subscription_id uuid,intent_id uuid,phase text,since timestamptz,asked timestamptz,answer text,events jsonb,returned jsonb)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   WITH payments AS (
     SELECT op.id,op.subscription_id AS subscription,i.id AS intent,i.amount_minor AS amount,i.status='settled' AS settled,
@@ -37,13 +37,14 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
       OR (p.phase='closed' AND (p.attempts>1 OR NOT p.settled) AND p.since>p_now-interval '3 days'))
   )
   SELECT id,subscription,intent,known.phase,known.since,last,known.answer,
-    coalesce((SELECT jsonb_agg(jsonb_build_object('reference',reference,'refusal',refusal,'returned',EXISTS (SELECT FROM public.payment_provider_attempt_evidence back
-        WHERE back.settlement_intent_id=intent AND back.signature_verified AND back.provider_payment_id=reference AND back.event_type='payment.refunded'
-          AND coalesce((back.payload#>>'{openlupEvidence,refund,refundedMoney,amountMinor}')::bigint,back.amount_minor)>=amount))) FROM (SELECT DISTINCT ON (e.provider_payment_id) e.provider_payment_id AS reference,
+    coalesce((SELECT jsonb_agg(jsonb_build_object('reference',reference,'refusal',refusal)) FROM (SELECT DISTINCT ON (e.provider_payment_id) e.provider_payment_id AS reference,
         CASE WHEN e.event_type='payment.failed' THEN coalesce(e.payload#>>'{openlupEvidence,refusal,code}','indeterminate') END AS refusal
       FROM public.payment_provider_attempt_evidence e WHERE e.settlement_intent_id=intent AND e.signature_verified AND e.provider_payment_id IS NOT NULL
         AND e.event_type IN ('payment.succeeded','payment.failed','payment.requires_action')
-      ORDER BY e.provider_payment_id,e.source_evidence->>'observedAt' DESC NULLS LAST,e.created_at DESC) latest),'[]') FROM known
+      ORDER BY e.provider_payment_id,e.source_evidence->>'observedAt' DESC NULLS LAST,e.created_at DESC) latest),'[]'),
+    coalesce((SELECT jsonb_agg(DISTINCT back.provider_payment_id) FROM public.payment_provider_attempt_evidence back
+      WHERE back.settlement_intent_id=intent AND back.signature_verified AND back.provider_payment_id IS NOT NULL AND back.event_type='payment.refunded'
+        AND coalesce((back.payload#>>'{openlupEvidence,refund,refundedMoney,amountMinor}')::bigint,back.amount_minor)>=amount),'[]') FROM known
   WHERE (p_asked_since IS NOT NULL AND coalesce(last<p_asked_since,true))
     OR p_now>=coalesce(last,known.since)+least(greatest((coalesce(last,known.since)-known.since)/4,
         CASE WHEN known.phase='open' OR surplus THEN interval '1 minute' ELSE interval '1 hour' END),
@@ -66,8 +67,11 @@ BEGIN
   SELECT * INTO i FROM public.commerce_settlement_intents WHERE renewal_operation_id=p_operation;
   SELECT * INTO o FROM public.commerce_orders WHERE id=i.order_id;
   SELECT * INTO s FROM public.payment_provider_states WHERE id=i.id FOR UPDATE;
-  IF s.id IS NULL OR i.status IN ('settled','cancelled') OR o.status IN ('cancelled','expired') OR i.channel_key IS DISTINCT FROM p_provider
-    OR op.state NOT IN ('attempt_prepared','refused') THEN
+  -- A channel has the host's own name, not the provider's. A renewal of the sandbox, or one with a payment of another
+  -- provider, takes no payment of this one.
+  IF s.id IS NULL OR i.status IN ('settled','cancelled') OR o.status IN ('cancelled','expired') OR i.channel_key='sandbox'
+    OR op.state NOT IN ('attempt_prepared','refused')
+    OR EXISTS (SELECT FROM public.payment_provider_attempts other WHERE other.settlement_intent_id=i.id AND other.provider<>p_provider) THEN
     RAISE EXCEPTION 'subscription_renewal_payment_closed' USING ERRCODE='55000'; END IF;
   SELECT r.input INTO sent FROM public.subscription_retry_receipts r JOIN public.subscription_retry_obligations retry ON retry.id=r.obligation_id
     WHERE retry.renewal_operation_id=op.id AND retry.state='prepared' AND r.kind='prepare' AND r.attempt_sequence=retry.attempt_sequence;
@@ -87,7 +91,7 @@ BEGIN
         WHERE settlement_intent_id=i.id AND idempotency_key=own_key) THEN own_key ELSE op.identity_key||':found:'||p_reference END,
       'created',i.amount_minor,i.currency_code,jsonb_strip_nulls(jsonb_build_object('orderRef',o.id,'purpose','renewal-unattended',
         'paymentScope',public.commerce_checkout_payment_scope_v1(i.id),
-        'providerIdempotencyKey',coalesce(sent->>'providerIdempotencyKey',op.identity_key||':'||p_provider),
+        'providerIdempotencyKey',coalesce(sent->>'providerIdempotencyKey',op.identity_key||':'||i.channel_key),
         'providerRequestFingerprint',coalesce(sent->>'providerRequestFingerprint',op.operation_fingerprint),
         'paymentMethodRef',coalesce(sent->>'paymentMethodRef',earlier->>'paymentMethodRef',method->>'provider_method_ref'),
         'customerRef',coalesce(earlier->>'customerRef',method->>'provider_customer_ref'))),

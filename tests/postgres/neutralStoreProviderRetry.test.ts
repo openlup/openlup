@@ -214,9 +214,11 @@ function cardProvider() {
 }
 type Provider = ReturnType<typeof cardProvider>;
 
-async function cardAdapter(provider: Provider) {
+/** `without`: what a store's own copy of the card client does not implement. */
+async function cardAdapter(provider: Provider, ...without: ('listCustomerPaymentIntents' | 'createRefund')[]) {
   const transport = await openTestProvider({ secretKey: ['sk', 'test', 'Synthetic'].join('_'), accountRef: account }, { http: provider.http as never });
-  return createStripePaymentAdapter({ client: createCardPaymentIntentClient(transport), mode: 'test',
+  const client = Object.fromEntries(Object.entries(createCardPaymentIntentClient(transport)).filter(([name]) => !(without as string[]).includes(name)));
+  return createStripePaymentAdapter({ client, mode: 'test',
     supportedCurrencies: [config.market.currency], webhookSigningSecrets: [secret] });
 }
 
@@ -2075,6 +2077,68 @@ it('ends a renewal at a provider that can neither list, cancel nor return a paym
     expect(await renewed(pays)).toEqual(before);
   } finally { await store.close(); }
 }, 240_000);
+
+/** A person returned this payment in the panel of the provider, in part or in full, and the provider says so in a signed event. */
+async function returnedByHand(store: Store, provider: Provider, row: Row, amount = row.amount) {
+  const own = provider.refunds.find(item => item.payment_intent === row.id);
+  if (own) own.amount = amount;
+  else provider.refunds.push({ id: `re_${row.id}`, payment_intent: row.id, amount, currency: row.currency, status: 'succeeded', metadata: {}, key: 'by hand' });
+  expect(await refundEvent(store, provider, row, amount)).toBe(200);
+}
+
+// The card adapter still reads a returned payment as succeeded, so only the signed event tells that the money went back.
+it('closes the case of a payment that a person returned, on a card connection that cannot list payments', async () => {
+  const provider = cardProvider(), adapter = await cardAdapter(provider, 'listCustomerPaymentIntents'), store = await host(adapter);
+  try {
+    const subject = await subscribed(store, provider, adapter);
+    await lostFirst(subject, provider);
+    for (const hours of [1, 26, 71, 78]) await subject.run(hours);
+    expect(await (await customer(subject, subject.at(78))).open('authorize')).toMatchObject({ ok: true, value: { state: 'authorized_retry' } });
+    provider.state.reply = async row => collect(subject, row, 24 * 13);
+    for (const after of [1000, 2000]) await renewal(adapter, new Date(Date.now() + after));
+    delete provider.state.reply;
+    await subject.run(24 * 13);
+    expect(await renewed(subject)).toEqual([settled]);
+    const first = collect(subject, subject.mine()[0]!, 1);
+    expect(await subject.event('payment_intent.succeeded', first, 1)).toBe(200);
+    await subject.run(24 * 14, everyPayment);
+    expect(await panelReturns(subject, 'payment_check')).toEqual([first.id]);
+    await returnedByHand(store, provider, first, 100);
+    const asked = (await askedOf(subject)).length;
+    await subject.run(24 * 15 + 1, everyPayment);
+    expect((await askedOf(subject)).length).toBeGreaterThan(asked);
+    expect(await panelReturns(subject, 'payment_check')).toEqual([first.id]);
+    await returnedByHand(store, provider, first);
+    await subject.run(24 * 16 + 2, everyPayment);
+    expect(await panelReturns(subject, 'payment_check')).toEqual([]);
+    expect(provider.refunds.map(refund => refund.key)).toEqual(['by hand']);
+    expect(await returnsOf(subject)).toEqual({ reported: 1, returned: 1 });
+  } finally { await store.close(); }
+}, 180_000);
+
+it('closes the case of a proven second payment that a person returned, on a card connection that cannot refund', async () => {
+  const provider = cardProvider(), adapter = await cardAdapter(provider, 'createRefund'), store = await host(adapter);
+  try {
+    const subject = await subscribed(store, provider, adapter);
+    const first = await decline(subject, provider, 0), second = collect(subject, await lost(subject, provider, 25), 25);
+    collect(subject, first, 25);
+    for (const hours of [26, 27]) await subject.run(hours);
+    const [open] = await panelReturns(subject), other = [first, second].find(row => row.id === open)!;
+    expect(other).toBeDefined();
+    await returnedByHand(store, provider, other, 100);
+    let reads = 0;
+    provider.state.before = (call, row) => { if (call === 'read' && row!.id === other.id) reads++; };
+    await subject.run(52);
+    expect(reads).toBeGreaterThan(0);
+    expect(await panelReturns(subject)).toEqual([other.id]);
+    // No success event of this payment ever came, and the provider cannot read it now. Its signed refund event is enough.
+    await returnedByHand(store, provider, other);
+    provider.state.before = (call, row) => { if (call === 'read' && row!.id === other.id) throw new Error('synthetic outage'); };
+    await subject.run(80);
+    expect(await panelReturns(subject)).toEqual([]);
+    expect(provider.refunds.map(refund => refund.key)).toEqual(['by hand']);
+  } finally { await store.close(); }
+}, 180_000);
 
 it('returns no money that the provider does not name as a payment of this renewal', () => withStore(async (provider, store, adapter) => {
   for (const [name, change] of [

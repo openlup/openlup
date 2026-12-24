@@ -36,8 +36,8 @@ export interface ProviderRenewalSettle {
 /** `closed`: ended with nothing collected. `unclear`: the provider's record does not match this renewal. `unnamed`: this connection cannot read the payment at all. */
 type State = "paid" | "processing" | "unfinished" | "refused" | "closed" | "unclear" | "unnamed" | "unreachable";
 interface Payment { reference: string; state: State; named: boolean; names: string[]; read: RenewalPaymentAnswer | null; refusal?: PaymentFailureClass }
-/** A payment that a signed event named for the renewal, the refusal when its last event was one, and whether all its money went back. */
-interface SignedPayment { reference: string; refusal: PaymentFailureClass | null; returned: boolean }
+/** A payment that a signed event named for the renewal, and the refusal when its last event was one. */
+interface SignedPayment { reference: string; refusal: PaymentFailureClass | null }
 
 /** A process that still runs can send a payment or save it. Nothing is missing or unfinished before this time. */
 const QUIET_MS = 10 * 60_000;
@@ -154,7 +154,7 @@ export function createPostgresProviderRenewalSettle(input: ProviderRenewalPaymen
     return "status" in answer ? answer.status === "succeeded" : "alreadyRefunded" in answer && answer.alreadyRefunded === true;
   }
 
-  async function settle(operationId: string, since: number, events: SignedPayment[], held: boolean, count: ProviderRenewalSettleResult): Promise<void> {
+  async function settle(operationId: string, since: number, events: SignedPayment[], returned: string[], held: boolean, count: ProviderRenewalSettleResult): Promise<void> {
     let row = await readRenewalPayment(db, { operationId });
     if (!row) return;
     const open = () => row!.payable && row!.intentStatus !== "settled" && (row!.retry === "prepared" || (row!.state === "attempt_prepared" && !row!.retry));
@@ -189,16 +189,18 @@ export function createPostgresProviderRenewalSettle(input: ProviderRenewalPaymen
     const settleOthers = async () => {
       for (const payment of answers) {
         const { state, read, reference } = payment, kept = found?.reviewed.filter(name => payment.names.includes(name)) ?? [];
-        if (state === "unreachable" || (state !== "paid" && !kept.length)) continue;
+        // A signed event that all its money went back holds for a payment that the store does not send back, whatever the read says.
+        const back = payment.names.some(name => returned.includes(name));
+        if ((state === "unreachable" && !back) || (state !== "paid" && !kept.length)) continue;
         const which = await identifyRenewalPayment(payments, row!, payment.names);
         if (which === "second" || (which === "unknown" && state === "paid")) {
           if (!await unchanged(row!, tx => reportSecondPayment(tx, row!, { provider, reference, at: at() }, which === "second" ? payment.names : undefined))) continue;
           kept.push(reference);
         }
-        // Money that moved after the payment has its own diagnostic. Nobody can read some payments, and a signed event tells it for them.
+        // Money that moved after the payment has its own diagnostic. Not every connection gives it, and the signed event tells it then.
         const moved = read && "diagnostic" in read && read.diagnostic === "capture_review";
         const nothing = which === "booked" || state === "closed" || state === "refused", sends = !nothing && which === "second" && adapter.createRefund && (state === "paid" || moved);
-        if (!(nothing || (sends ? !held && await giveBack(row!, payment, age) : moved || (state === "unnamed" && events.some(event => event.reference === reference && event.returned))))) continue;
+        if (!(nothing || (sends ? !held && await giveBack(row!, payment, age) : moved || back))) continue;
         const ended = [];
         for (const name of new Set(kept)) ended.push(await recordReturnedPayment(db, row!, { provider, reference: name, at: at() }, sends ? row!.amountMinor : 0));
         if (sends && ended.includes(true)) count.returned++;
@@ -240,7 +242,7 @@ export function createPostgresProviderRenewalSettle(input: ProviderRenewalPaymen
   return { async settlePayments(options = {}) {
     const count: ProviderRenewalSettleResult = { asked: 0, paid: 0, refused: 0, returned: 0, open: 0, failures: [] };
     const until = performance.now() + (options.budgetMs ?? 60_000);
-    const due = (await db.query("SELECT operation_id,subscription_id,intent_id,since::text AS since,events FROM public.subscription_renewal_payments_due($1::timestamptz,$2,$3::integer,$4::timestamptz)",
+    const due = (await db.query("SELECT operation_id,subscription_id,intent_id,since::text AS since,events,returned FROM public.subscription_renewal_payments_due($1::timestamptz,$2,$3::integer,$4::timestamptz)",
       [input.now(), input.channelKey, 2147483647, options.heldAt ?? null])).rows;
     let left = options.limit ?? 100;
     for (const renewal of due) {
@@ -248,7 +250,7 @@ export function createPostgresProviderRenewalSettle(input: ProviderRenewalPaymen
       const operationId = String(renewal.operation_id);
       try {
         if (await options.skip?.({ operationId, subscriptionId: String(renewal.subscription_id), intentId: String(renewal.intent_id) })) continue;
-        await settle(operationId, Date.parse(String(renewal.since)), renewal.events as SignedPayment[], options.heldAt !== undefined, count);
+        await settle(operationId, Date.parse(String(renewal.since)), renewal.events as SignedPayment[], renewal.returned as string[], options.heldAt !== undefined, count);
         left--;
       } catch (error) {
         count.failures.push({ operationId, error });
