@@ -34,6 +34,8 @@ export function createProviderRetry(input: {
   simulator: Retry;
   charge(snapshot: RenewalFrozenSnapshot, row: NativeRetryRow, method: { methodRef: string; customerRef: string | null }):
     Omit<RenewalExecutionRequest, 'executionIdempotencyKey' | 'externalIdempotencyKey'>;
+  /** True for a subscription of another store in this database. Its own worker closes its payments. */
+  skipSubscription: ((subscriptionId: string) => Promise<boolean>) | undefined;
   maxAgeHours: number; limit: number; leaseSeconds: number;
   now(): string;
 }) {
@@ -118,6 +120,7 @@ export function createProviderRetry(input: {
       for (const id of input.simulator.freshOperationIds ?? []) fresh.add(id);
       const until = performance.now() + input.leaseSeconds * 1000 / 3;
       for (const due of await read()) {
+        if (await input.skipSubscription?.(due.subscriptionId)) continue;
         // SQL holds the other retries for the customer or for a person.
         if (due.route !== 'retry' && due.route !== 'authorized') {
           if (due.route === 'customer' && due.confirmed) blocked.set(due.operationId, 'customer_confirmation_ended');

@@ -493,7 +493,7 @@ shows the reason and the next step with `--diagnostics`.
 | The renewal was declined before the upgrade to this version | Its payment has no saved account, so no retry is sent and nothing is cancelled. |
 | The payment adapter has no `close` | No automatic retry is sent. |
 | A retry is more than 72 hours late | It is not sent. The customer can still confirm the payment link. Change the limit with the setting `renewal.retryMaxAgeHours`. |
-| The process stops between the preparation of a retry and its payment | The retry stays prepared and is never sent again. A person checks it at the provider. |
+| The process stops, or the customer withdraws the permission, between the preparation of a retry and its payment | The retry stays prepared and is never sent again. A person checks it at the provider. |
 | A newer payment link is sent | It ends the older link and a confirmation through it that was not used yet. The older page says so. |
 | A renewal with separate sales tax is declined | It has no automatic retry. |
 

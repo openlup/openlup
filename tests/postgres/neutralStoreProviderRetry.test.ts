@@ -531,9 +531,51 @@ it('charges the renewal at once after the customer confirms the mailed link', ()
   }
   expect(await authorities()).toEqual(granted);
   // The confirmation is given today, long before the renewal date of this simulation.
-  await renewal(adapter, new Date(Date.now() + 1000));
+  // Two workers at the same moment, and later the same link and another run.
+  const at = () => new Date(Date.now() + 1000);
+  await Promise.all([renewal(adapter, at()), renewal(adapter, at())]);
   expect(subject.mine()).toHaveLength(2);
   await paid(subject, 25);
+  await link.open('authorize');
+  await renewal(adapter, at());
+  await subject.run(26);
+  expect(subject.mine()).toHaveLength(2);
+  expect(await subject.facts()).toMatchObject({ state: 'recovered', cycle: 'paid', failures: 1 });
+}), 120_000);
+
+it('charges nothing without a retry date, and no confirmation charges beside a collected payment', () => withStore(async (provider, store, adapter) => {
+  const subject = await subscribed(store, provider, adapter);
+  const collected = await decline(subject, provider, 0);
+  const link = await customer(subject, subject.at(0));
+  // The provider collected the first payment, and the store cannot record it. The operator ends the automatic retry.
+  Object.assign(collected, { status: 'succeeded', amount_received: collected.amount });
+  await owner.query('UPDATE public.subscription_retry_obligations SET next_retry_at=NULL WHERE subscription_id=$1', [subject.id]);
+  for (const hours of [25, 26]) expect(await ofSubject(subject, await subject.run(hours))).toEqual([]);
+  // The old link still sets a new date. Only the provider's answer stands before a second charge then.
+  expect(await link.open('authorize')).toMatchObject({ ok: true, value: { state: 'authorized_retry' } });
+  expect(await ofSubject(subject, await renewal(adapter, new Date(Date.now() + 1000)))).toEqual([expect.objectContaining({ status: 'deferred', reason: 'earlier_payment_unresolved' })]);
+  expect(subject.mine()).toEqual([expect.objectContaining({ status: 'succeeded' })]);
+  expect(await subject.facts()).toMatchObject({ state: 'waiting', attempt_sequence: 0 });
+}), 120_000);
+
+it('leaves the retries of another demo in the same database to its own worker', () => withStore(async (provider, store, adapter) => {
+  const theirs = await subscribed(store, provider, adapter), subject = await subscribed(store, provider, adapter);
+  // One run charges both, because the second one was sold later.
+  await decline(subject, provider, 0);
+  const [declined] = theirs.mine();
+  const sold = (id: string) => owner.query('UPDATE public.subscription_renewal_terms SET stock_source_key=$2 WHERE subscription_id=$1', [theirs.id, `starter-demo:${id}`]);
+  await sold(Object.keys(configurations).find(id => id !== config.id)!);
+  await owner.query("UPDATE public.subscription_retry_obligations SET next_retry_at=next_retry_at-interval '1 hour' WHERE subscription_id=$1", [theirs.id]);
+  // Their retry is due first. It is neither checked nor closed, and it takes no place of this store.
+  const result = await subject.run(25, { ...config, renewal: { ...config.renewal, batchLimit: 1 } });
+  expect(await ofSubject(theirs, result)).toEqual([]);
+  expect(theirs.mine()).toEqual([declined]);
+  expect(declined).toMatchObject({ status: 'requires_payment_method' });
+  expect(subject.mine()).toHaveLength(2);
+  await sold(config.id);
+  await subject.run(25);
+  expect(theirs.mine()).toHaveLength(2);
+  expect(declined).toMatchObject({ status: 'canceled' });
 }), 120_000);
 
 it('sends no payment when the permission is withdrawn after the customer confirmed the link', () => withStore(async (provider, store, adapter) => {
