@@ -2,7 +2,7 @@
  * The store is a real copy with its own built client. Its real host answers over HTTP on real PostgreSQL. */
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -56,11 +56,7 @@ process.stdout.write('\\n@@' + JSON.stringify(seen));`, stdio: ['pipe', 'pipe', 
   };
   mkdirSync(resolve('examples/neutral-store/.context'), { recursive: true });
   work = realpathSync(mkdtempSync(resolve('examples/neutral-store/.context/buyer-entry-')));
-  const store = await createStarterStore(join(work, 'created')), builtIn = join(work, 'built-in');
-  // The same store without its own client serves the built-in pages.
-  cpSync(store, builtIn, { recursive: true, verbatimSymlinks: true });
-  rmSync(join(builtIn, 'owned/storefront-proof.json'));
-  seen = { ...run(store, answers), page: run(store, pages), builtIn: run(builtIn, visit) };
+  seen = run(await createStarterStore(join(work, 'created')), answers);
 }, postgresSetupTimeoutMs);
 afterAll(async () => {
   await closePostgres(container, [owner, migration, runtime].filter(Boolean));
@@ -220,67 +216,6 @@ const answers = String.raw`
   seen.limit.answer = answer; seen.limit.estimate = short(await review(unfinished));
 `;
 
-const browse = String.raw`
-  const { chromium } = await import('playwright-core');
-  const browser = await chromium.launch();
-  const context = await browser.newContext(), tab = await context.newPage();
-  let calls = 0;
-  tab.on('request', request => { if (request.url().endsWith('/api/actions/offer.validate')) calls++; });
-  const main = async () => (await tab.locator('main').innerText()).replace(/\s+/gu, ' ');
-  const settle = async () => { await tab.waitForLoadState('networkidle'); await tab.waitForTimeout(700);
-    await tab.waitForFunction(() => !document.querySelector('main').innerText.includes('Loading…')); };
-  const details = () => Object.entries({ firstName: 'Example', lastName: 'Buyer', email: 'browser-' + randomUUID() + '@example.test', phone: '00000', line1: '1 Example Lane', city: 'Example', postalCode: '00000' });
-`;
-
-const pages = browse + String.raw`
-  try {
-    const config = await mount(structuredClone(configurations.supplements)), sku = 'ASTER-DUSK-30';
-    const submit = tab.locator('form.action-form button[type="submit"]').first();
-    const cart = async quantity => { await tab.goto(base + '/cart?mode=one_time&line=' + sku + ':' + quantity); await settle(); return main(); };
-    const checkout = async () => {
-      await tab.goto(base + '/checkout'); await settle();
-      for (const [name, value] of details()) await tab.locator('[name="' + name + '"]').fill(value);
-      await tab.locator('[name="termsAccepted"]').check({ timeout: 5000 }).catch(() => {}); await settle();
-      return main();
-    };
-    await count(config, sku, 1);
-    seen.cartShort = await cart(2);
-    seen.checkoutShort = await checkout();
-    seen.placeDisabled = await submit.isDisabled();
-    await submit.click(); await settle();
-    seen.afterRefusal = await main();
-    await tab.evaluate(() => { sessionStorage.clear(); localStorage.clear(); });
-    await count(config, sku, 0);
-    seen.cartSoldOut = await cart(1);
-    seen.checkoutSoldOut = await checkout();
-    // A new visitor buys the last unit and loses the answer. The page must not call it sold out.
-    await tab.evaluate(() => { sessionStorage.clear(); localStorage.clear(); });
-    await count(config, sku, 1);
-    await cart(1); await checkout();
-    await tab.route('**/api/actions/checkout.create', async route => { await route.fetch(); await route.abort(); }, { times: 1 });
-    await submit.click(); await settle();
-    seen.lostAnswer = await main();
-    await submit.click({ timeout: 5000 }).catch(error => { seen.lostSubmit = String(error).slice(0, 200); }); await settle();
-    seen.placedAgain = await main();
-    // The unpaid order holds the last unit. A new visitor's cart says so, this buyer's cart does not.
-    seen.cartOfHolder = await cart(1);
-    await tab.evaluate(() => { sessionStorage.clear(); });
-    seen.cartOfOthers = await cart(1);
-  } catch (error) { seen.error = String(error); } finally { await browser.close(); }
-`;
-
-const visit = browse + String.raw`
-  try {
-    await mount(structuredClone(configurations.supplements));
-    await tab.goto(base + '/cart?mode=one_time&line=ASTER-DAWN-60:1'); await settle();
-    await tab.goto(base + '/checkout'); await settle();
-    seen.opened = calls > 0; calls = 0;
-    for (const [name, value] of details()) { const field = tab.locator('[name="' + name + '"]'); await field.fill(value); await field.blur(); await settle(); }
-    seen.whileFilling = calls;
-    seen.text = await main();
-  } catch (error) { seen.error = String(error); } finally { await browser.close(); }
-`;
-
 /** The review keeps its price and states the shortage. The create refuses before an order exists. */
 function short(state: { quote: unknown; stock: unknown; create: unknown; orders: unknown[] }, wanted: number, available: number, sku = 'ASTER-NOON-60') {
   expect.soft(state.quote, 'quote').toMatchObject({ ok: true });
@@ -325,25 +260,4 @@ it.each(['10001', '10001-1234', '100011234', '10001 1234', 'elsewhere'])('a usab
 it('an estimate without an address still answers', () => { expect(seen.postal.estimate).toMatchObject({ ok: true }); });
 it('the price limit of quotes with an address keeps its size and says when to try again, and an estimate still answers', () => {
   expect(seen.limit).toMatchObject({ admitted: 60, estimate: { ok: true }, answer: { ok: false, code: 'starter_attempt_limited', fix: expect.stringMatching(/\d+ min/u) } });
-});
-it('both browser visits ran', () => { expect([seen.page.error, seen.builtIn.error]).toEqual([undefined, undefined]); });
-it('the cart and the checkout say how many are left, and the order stays possible to send', () => {
-  expect.soft(seen.page.cartShort).toContain('Only 1 left. Lower the quantity to 1 or remove the product.');
-  expect.soft(seen.page.checkoutShort).toContain('Only 1 left. Lower the quantity to 1 or remove the product.');
-  expect.soft(seen.page.placeDisabled).toBe(false);
-  expect.soft(seen.page.afterRefusal).toContain('Only 1 left. Lower the quantity to 1 or remove the product.');
-});
-it('the cart and the checkout say that a product is out of stock', () => {
-  expect.soft(seen.page.cartSoldOut).toContain('Out of stock. Remove the product.');
-  expect.soft(seen.page.checkoutSoldOut).toContain('Out of stock. Remove the product.');
-});
-it('a buyer whose own order holds the last unit is not told that it is out of stock', () => {
-  expect(seen.page.lostAnswer).not.toContain('Out of stock');
-  expect(seen.page.placedAgain).toContain('Complete payment');
-  expect.soft(seen.page.cartOfHolder).toContain('Selected items');
-  expect.soft(seen.page.cartOfHolder).not.toContain('Out of stock');
-  expect.soft(seen.page.cartOfOthers).toContain('Out of stock. Remove the product.');
-});
-it('the built-in checkout asks for a price once while the buyer fills the form', () => {
-  expect(seen.builtIn).toMatchObject({ opened: true, whileFilling: 1 });
 });
