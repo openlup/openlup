@@ -134,16 +134,16 @@ A restored database does not know what happened after its backup. A renewal that
    | Cancelled or paused, but that is the older state, because this backup is newer | Pause without an end. After the release, resume the subscription before its next date, which then stays. After that date, a resume moves it to the next interval. |
    | Active, but paused here with an end | Resume it here, then follow the next row. |
    | A later next date | Move the date to the same day or, if the case stays, to the next one. If the panel refuses because the old date is near or the new one is too far away, pause without an end. After the release, resume the subscription and move its date. |
-   | A renewal with a payment, and its order is here | Send the payment event again. If the order stays unpaid, record the payment with `./lifecycle renewal-result`. The starter's support exceptions guide describes it. If that refuses too, follow the next row. |
+   | A renewal with a payment, and its order is here | Send the payment event again. If the order stays unpaid or the case stays, record the payment with `./lifecycle renewal-result`. The starter's support exceptions guide describes it. If that refuses too, follow the next row. |
    | A paid renewal, and its order is not here | Pause and resume the subscription, so that it is active with the same next date as there. If the case stays, move the date to the next day. Send the paid parcel from the old order, or refund it. |
    | A renewal sent to the provider without a result, and its order is not here | Pause the subscription without an end, or cancel it. After the release, look the payment up at the provider. Resume the subscription only when the provider has a final result. If it was paid, the next date must be at least one interval after the day of the payment, and the parcel follows the row above. |
    | An erased customer | Repeat the erasure. |
 
-   If the panel refuses a pause or a cancellation because a payment is open, first send the event with the result of that payment again, also when it was declined. Then repeat the step.
+   If the panel refuses a pause or a cancellation because a payment is open, first send the event with the result of that payment again, also when it was declined. Then repeat the step. If the panel still refuses, record the payment with `renewal-result`, also when its order is already paid, and repeat the step. That command works while the jobs are held.
 
    If the payment was declined and the panel still refuses, this version cannot record the decline. The open payment keeps the subscription from being charged again, and this version cannot cancel it either. Do this before the release:
 
-   - Look the payment up at the provider again. If it was paid after all, send its event again. If the order stays unpaid, record the payment with `renewal-result`. It works while the jobs are held. When the order is paid, pause or cancel the subscription here.
+   - Look the payment up at the provider again. If it was paid after all, start again with the event and `renewal-result`, until the panel accepts the pause or the cancellation.
    - Otherwise cancel the payment at the provider, and check there that it is cancelled. It can then never be paid. If the provider cannot cancel it, do not release yet.
    - Correct every other case. Then rename the previous database, as shown below, and release.
 
