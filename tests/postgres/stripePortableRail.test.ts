@@ -6,6 +6,7 @@ import { createPostgresPaymentProviderReconciliationPort, createPostgresProvider
   createPostgresPaymentWebhookControlPort, createCheckoutRecoveryPaymentResolver, verifyPaymentAttemptNow } from "@openlup/platform/payments";
 import { createStripePaymentAdapter, type StripePaymentAdapterConfig } from "@openlup/platform/payments/stripe";
 import { createTpayPaymentAdapter } from "@openlup/platform/payments/tpay";
+import type { PaymentVerifyNormalizePort } from "@openlup/platform/payments/contracts";
 import { createScriptedPaymentFake } from "@openlup/platform/payments/testing";
 import { activateNativePurchaseWithRenewal, createNativeRenewalCodec, createNativeSubscriptionBinding,
   createPostgresProviderRenewalBinding, createPostgresProviderRenewalPaymentRecorder, createPostgresRenewalSettlementPort,
@@ -1640,7 +1641,7 @@ describe("reviewed native execution boundaries", () => {
   });
 });
 
-it.each(["succeeded", "failed"] as const)("saves a lost bank reference from a signed success only: %s", async outcome => {
+async function bankAttempt() {
   const remoteRef = randomUUID();
   const adapter = createTpayPaymentAdapter({
     mode: "test", modelOActivationEnabled: true,
@@ -1669,6 +1670,47 @@ it.each(["succeeded", "failed"] as const)("saves a lost bank reference from a si
     withTransaction: transaction, paymentRail, codec: fixtureCodec, truth, now: () => AT,
     settlement: db => createPostgresRenewalSettlementPort(db, fixtureCodec, transaction), search: async () => [] });
 
+  return { remoteRef, settlementIntentId, paymentRail, binding };
+}
+
+it.each(["legacy", "qualified"] as const)("settles a delayed %s bank notification once after nonterminal attempts", async dialect => {
+  const { remoteRef, settlementIntentId, paymentRail, binding } = await bankAttempt();
+  // The selected adapter owns the signed wire format and the certificate chain.
+  const fixtures = import.meta.glob<{
+    signedTransactionFixture(dialect: "legacy" | "qualified", title: string, intent: string, at: string): {
+      verifyPort: PaymentVerifyNormalizePort;
+      notification(status: string, code?: string): Parameters<PaymentVerifyNormalizePort["verifyAndNormalize"]>[0];
+    };
+  }>("../../packages/platform/test/payments/*/webhookJws.testFixtures.ts");
+  const load = fixtures[`../../packages/platform/test/payments/${paymentRail.provider}/webhookJws.testFixtures.ts`];
+  const title = `TR-${remoteRef}`;
+  const { verifyPort, notification } = (await load()).signedTransactionFixture(dialect, title, settlementIntentId, AT);
+  const receiver = createPostgresProviderPaymentRail({ executor: env.runtime, adapter: { ...paymentRail.adapter, verifyPort },
+    mode: "test", truth, resolveMethodOwner: async () => null, resolveSavedMethodOwner: async () => null,
+    composeWebhook: binding.composeWebhook });
+  const deliver = (status: string, code?: string) => receiver.ingress.receive(notification(status, code));
+  const facts = async () => (await env.owner.query(`SELECT i.status, op.state, op.external_attempt_ref AS reference,
+    (SELECT count(*)::int FROM public.payment_provider_attempt_evidence WHERE settlement_intent_id=i.id) AS evidence,
+    (SELECT count(*)::int FROM public.payment_provider_transitions WHERE settlement_intent_id=i.id AND transition_kind='business_result') AS results,
+    (SELECT count(*)::int FROM public.commerce_settlement_transitions WHERE intent_id=i.id AND outcome='succeeded') AS settlements,
+    (SELECT count(*)::int FROM public.subscription_retry_obligations WHERE settlement_intent_id=i.id) AS retries
+    FROM public.commerce_settlement_intents i JOIN public.subscription_renewal_operations op ON op.id=i.renewal_operation_id
+    WHERE i.id=$1`, [settlementIntentId])).rows[0];
+  for (const code of ["103", "104", "106"]) {
+    expect(await deliver("PENDING", code)).toMatchObject({ status: 200, data: { skipped: "unsupported_event" } });
+  }
+  expect(await deliver("UNRECOGNIZED")).toMatchObject({ status: 200, data: { skipped: "unsupported_event" } });
+  expect(await facts()).toEqual({ status: "created", state: "attempt_prepared", reference: null,
+    evidence: 0, results: 0, settlements: 0, retries: 0 });
+  const providerEventId = dialect === "legacy" ? title : `${title}:succeeded`;
+  expect(await deliver("TRUE")).toMatchObject({ status: 200, data: { providerEventId } });
+  expect(await deliver("TRUE")).toMatchObject({ status: 200, data: { providerEventId, replayed: true } });
+  expect(await facts()).toEqual({ status: "settled", state: "succeeded", reference: title,
+    evidence: 1, results: 1, settlements: 1, retries: 0 });
+});
+
+it.each(["succeeded", "failed"] as const)("saves a lost bank reference from a signed success only: %s", async outcome => {
+  const { remoteRef, settlementIntentId, paymentRail, binding } = await bankAttempt();
   // An event without an amount, a time or the captured amount proves too little and saves nothing.
   const deliver = async (id: string, currency: string | null, evidence: { reference?: string; captured?: false; rawPayload?: Record<string, unknown> } = {}) => {
     const event = { provider: paymentRail.provider, providerEventId: id, eventType: `payment.${outcome}` as const, providerPaymentId: evidence.reference ?? `TR-${remoteRef}`,

@@ -104,6 +104,9 @@ DECLARE
   candidate text;
   dispatch_at timestamptz;
   needs_grant boolean;
+  prepared public.subscription_retry_receipts;
+  promised_at timestamptz;
+  due_at timestamptz;
   bound boolean;
   valid boolean;
   recorded public.payment_method_refs;
@@ -130,7 +133,7 @@ BEGIN
   last_failure:=o.attempt_sequence-CASE WHEN o.state='prepared' THEN 1 ELSE 0 END;
   -- Replay immutable failures in sequence, including the original. Only the
   -- last attempt must still be active. A later soft failure cannot erase a stop.
-  FOR rung IN SELECT r.attempt_sequence,r.input,p.input AS preparation
+  FOR rung IN SELECT r.attempt_sequence,r.input,r.result,p.input AS preparation
     FROM public.subscription_retry_receipts r LEFT JOIN public.subscription_retry_receipts p
       ON p.obligation_id=r.obligation_id AND p.kind='prepare' AND p.attempt_sequence=r.attempt_sequence
     WHERE r.obligation_id=o.id AND r.kind='failure' ORDER BY r.attempt_sequence LOOP
@@ -140,6 +143,9 @@ BEGIN
       OR (sequence_no=last_failure AND code IS DISTINCT FROM o.failure_class) THEN
       RETURN jsonb_build_object('route','reconcile','reconcileReason',
         CASE WHEN success_seen THEN 'payment_outcome_unconfirmed' ELSE 'attempt_history_gap' END);
+    END IF;
+    IF sequence_no=last_failure THEN
+      promised_at:=(rung.result->>'next_retry_at')::timestamptz;
     END IF;
     sequence_no:=sequence_no+1;
     IF NOT (failure ? 'paymentAttemptId') THEN
@@ -243,29 +249,53 @@ BEGIN
   END LOOP;
   IF sequence_no<>last_failure+1 THEN RETURN jsonb_build_object('route','reconcile','reconcileReason',
     CASE WHEN success_seen THEN 'payment_outcome_unconfirmed' ELSE 'attempt_history_gap' END); END IF;
+  -- Prepare clears the live timer. Its as-of time must have satisfied the
+  -- original promise, even if an older method observation moved the timer.
+  -- Reuse the waiting checks below, with the frozen grant on this sequence.
+  due_at:=o.next_retry_at;
   IF o.state='prepared' THEN
-    IF (p_method<>ALL(refused)) IS NOT TRUE OR o.renewal_quarantined_until>p_now OR EXISTS (
-      SELECT FROM public.payment_method_recovery_authorities a
-      LEFT JOIN public.commerce_checkout_recovery_tokens t ON t.id=a.token_id
+    SELECT * INTO prepared FROM public.subscription_retry_receipts
+      WHERE obligation_id=o.id AND kind='prepare' AND attempt_sequence=o.attempt_sequence;
+    IF NOT FOUND OR prepared.input->>'paymentMethodRef' IS DISTINCT FROM p_method
+      OR p_now IS NULL OR o.renewal_quarantined_until>p_now
+      OR o.updated_at<promised_at OR o.retry_attempt<>sequence_no
+      OR o.failure_reason IS DISTINCT FROM failure->>'reason'
+      OR EXISTS (SELECT FROM public.subscription_retry_prepared_escalations
+        WHERE obligation_id=o.id AND attempt_sequence=o.attempt_sequence) THEN
+      RETURN '{"route":"reconcile","reconcileReason":"payment_outcome_unconfirmed"}'::jsonb;
+    END IF;
+    -- Hold the authorization and token through the provider attempt write.
+    -- Refuse contention rather than waiting behind a concurrent revocation.
+    PERFORM 1 FROM public.payment_method_recovery_authorities a
+      JOIN public.commerce_checkout_recovery_tokens t ON t.id=a.token_id
       WHERE a.id=o.method_recovery_authority_id AND a.retry_attempt=o.retry_attempt
-        AND (a.revoked_at IS NOT NULL OR a.method_ref IS DISTINCT FROM p_method
-          OR a.dispatch_key IS NULL OR t.id IS NULL OR t.revoked_at IS NOT NULL OR t.expires_at<=p_now)
-    ) THEN RETURN '{"route":"reconcile","reconcileReason":"payment_outcome_unconfirmed"}'::jsonb; END IF;
-    RETURN '{"route":"reconcile","reconcileReason":"prepared"}'::jsonb;
+      FOR SHARE OF a,t NOWAIT;
+    IF FOUND AND NOT public.subscription_method_uses_recorded_refs(o.subscription_id) THEN
+      RETURN '{"route":"reconcile","reconcileReason":"payment_outcome_unconfirmed"}'::jsonb;
+    END IF;
+    PERFORM 1 FROM public.subscription_retry_recovery_authorizations a
+      JOIN public.commerce_checkout_recovery_tokens t ON t.id=a.token_id
+      WHERE a.obligation_id=o.id AND a.retry_attempt=o.retry_attempt
+      FOR SHARE OF a,t NOWAIT;
+    IF FOUND AND public.subscription_method_uses_recorded_refs(o.subscription_id) THEN
+      RETURN '{"route":"reconcile","reconcileReason":"payment_outcome_unconfirmed"}'::jsonb;
+    END IF;
+    due_at:=promised_at;
   END IF;
   IF o.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed' THEN
     RETURN jsonb_build_object('route','manual','failureClass',code);
   END IF;
-  dispatch_at:=greatest(p_now,o.next_retry_at,o.renewal_quarantined_until);
+  dispatch_at:=greatest(p_now,due_at,o.renewal_quarantined_until,
+    CASE WHEN prepared.id IS NOT NULL THEN o.updated_at END);
   IF code IN ('sca_required','fix_and_retry_customer_action') OR o.failure_reason IN
     ('payment_method_revoked','payment_method_requires_action','off_session_sca_required','payment_method_invalid','missing_provider_method_ref') THEN
     RETURN jsonb_build_object('route','customer','failureClass',code);
   END IF;
   IF code='soft_retry_delayed' AND o.retry_attempt BETWEEN 1 AND 3
-    AND o.next_retry_at<o.failed_at+(ARRAY[24,72,168])[o.retry_attempt]*interval '1 hour' THEN
+    AND coalesce(due_at,dispatch_at)<o.failed_at+(ARRAY[24,72,168])[o.retry_attempt]*interval '1 hour' THEN
     RETURN jsonb_build_object('route','manual','failureClass',code);
   END IF;
-  needs_grant:=o.retry_attempt>=4 OR o.next_retry_at IS NULL
+  needs_grant:=o.retry_attempt NOT BETWEEN 1 AND 3 OR due_at IS NULL
     OR (code IN ('soft_retryable','soft_retry_delayed')) IS NOT TRUE;
   -- An earlier rung's pointer is inert. Any grant on this rung must survive
   -- the same checks as freeze, even when the last failure was temporary.
@@ -273,37 +303,45 @@ BEGIN
     SELECT * INTO recorded FROM public.payment_method_refs WHERE id=public.subscription_active_method_id(o.subscription_id);
     candidate:=recorded.provider_method_ref;
     SELECT a.case_id=o.case_id AND a.subscription_id=o.subscription_id AND a.cycle_id=o.cycle_id
-      AND a.order_id=o.order_id AND a.used_at IS NOT NULL AND a.scheduled_at IS NOT NULL
-      AND a.dispatch_key IS NULL AND a.revoked_at IS NULL AND a.method_id=recorded.id AND a.method_ref=candidate
+      AND a.order_id=o.order_id AND a.used_at>=o.failed_at AND a.scheduled_at IS NOT NULL
+      AND a.dispatch_key IS NOT DISTINCT FROM prepared.receipt_key
+      AND a.revoked_at IS NULL AND a.method_id=recorded.id AND a.method_ref=candidate
       AND t.order_id=o.order_id AND t.revoked_at IS NULL AND t.expires_at>dispatch_at INTO valid
     FROM public.payment_method_recovery_authorities a LEFT JOIN public.commerce_checkout_recovery_tokens t ON t.id=a.token_id
     WHERE a.id=o.method_recovery_authority_id AND a.retry_attempt=o.retry_attempt;
     bound:=FOUND;
     IF NOT public.subscription_method_chargeable_unattended(o.subscription_id,dispatch_at) THEN candidate:=NULL; END IF;
   ELSE
-    -- Only fresh prepare supplies a method. Never wait behind a transition
+    -- Only preparation and dispatch supply a method. Never wait behind a transition
     -- holding the mirror while its event needs the subscription lock.
     IF p_method IS NOT NULL THEN
       SELECT * INTO sandbox FROM public.subscription_method_states WHERE subscription_id=o.subscription_id FOR SHARE NOWAIT;
     ELSE
       SELECT * INTO sandbox FROM public.subscription_method_states WHERE subscription_id=o.subscription_id;
     END IF;
-    SELECT a.method_ref,a.consumed_at IS NULL AND a.authorized_at>=o.failed_at
+    -- The fallback redeems its token at authorization, then consumes the
+    -- authorization at prepare. The schedule belongs to the preceding failure.
+    SELECT a.method_ref,(a.consumed_at IS NULL)=(prepared.id IS NULL) AND a.authorized_at>=o.failed_at
+      AND (prepared.id IS NULL OR a.consumed_at BETWEEN a.authorized_at AND o.updated_at)
       AND EXISTS(SELECT FROM public.commerce_checkout_recovery_tokens t WHERE t.id=a.token_id
-        AND t.order_id=o.order_id AND t.expires_at>dispatch_at)
+        AND t.order_id=o.order_id AND t.revoked_at=a.authorized_at AND t.expires_at>dispatch_at)
       AND r.id IS NOT NULL AND sandbox.health_state='healthy'
       AND (sandbox.method_ref IS NULL OR sandbox.method_ref=a.method_ref)
       AND (sandbox.evidence_ref IS NULL OR sandbox.evidence_ref=a.method_evidence_ref) INTO candidate,valid
     FROM public.subscription_retry_recovery_authorizations a
     LEFT JOIN public.subscription_retry_receipts r ON r.obligation_id=a.obligation_id AND r.kind='schedule'
-      AND r.input->>'authorizationId'=a.id::text AND r.attempt_sequence=o.attempt_sequence
+      AND r.input->>'authorizationId'=a.id::text AND r.attempt_sequence=last_failure
     WHERE a.obligation_id=o.id AND a.retry_attempt=o.retry_attempt;
     bound:=FOUND;
+    IF prepared.id IS NOT NULL AND prepared.input ? 'methodEvidenceRef'
+      AND sandbox.evidence_ref IS DISTINCT FROM prepared.input->>'methodEvidenceRef' THEN
+      RETURN '{"route":"reconcile","reconcileReason":"payment_outcome_unconfirmed"}'::jsonb;
+    END IF;
     IF NOT bound THEN
       -- A legacy subscription may have no mirror. Explicitly unhealthy methods cannot dispatch.
       IF sandbox.subscription_id IS NOT NULL AND sandbox.health_state IS DISTINCT FROM 'healthy' THEN
         candidate:=NULL;
-      ELSIF sandbox.method_ref IS NULL AND cardinality(refused)=0 THEN
+      ELSIF prepared.id IS NULL AND sandbox.method_ref IS NULL AND cardinality(refused)=0 THEN
         RETURN jsonb_build_object('route',CASE WHEN needs_grant THEN 'customer' ELSE 'retry' END,'failureClass',code);
       ELSE
         candidate:=coalesce(sandbox.method_ref,p_method);
@@ -314,6 +352,8 @@ BEGIN
     OR ((needs_grant OR bound) AND valid IS NOT TRUE) THEN
     IF NOT needs_grant THEN RETURN jsonb_build_object('route','customer','failureClass',code,'methodUnavailable',true); END IF;
     route:='customer';
+  ELSIF prepared.id IS NOT NULL THEN
+    RETURN '{"route":"reconcile","reconcileReason":"prepared"}'::jsonb;
   ELSE
     route:=CASE WHEN needs_grant THEN 'authorized' ELSE 'retry' END;
   END IF;

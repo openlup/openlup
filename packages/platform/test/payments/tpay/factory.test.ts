@@ -391,6 +391,33 @@ it("deduplicates receipt-independent fingerprints while separating transaction o
   expect(failed).not.toHaveProperty("capturedAmountBasis");
   expect(failed).not.toEqual(first);
 });
+it.each(["legacy", "qualified"] as const)("keeps %s transaction identity available for delayed settlement", async dialect => {
+  const good = config();
+  const verifyPort = createTpayWebhookVerifyPort({ ...good.notification, clock: good.clock, eventIdentityDialect: dialect });
+  const ingestPaymentEvent = vi.fn(), applyPaymentResult = vi.fn();
+  const ingress = createVerifiedPaymentIngress({ provider: "tpay", verifyPort,
+    paymentControlPort: { ingestPaymentEvent, applyPaymentResult } });
+  const signed = (rawBody: string) => ({ rawBody: Buffer.from(rawBody),
+    headers: { "x-jws-signature": fixture.signature(rawBody) }, receivedAt: new Date(instant * 1000).toISOString() });
+  for (const tr_status of ["PENDING", "UNRECOGNIZED", "ERROR", "DECLINED", "ERROR:DECLINED"]) {
+    for (const paymentErrorCode of tr_status === "PENDING" ? ["103", "104", "106"] : ["104"]) {
+      const delivery = signed(JSON.stringify({ tr_id: "TR-1", tr_status, tr_amount: "25.99", tr_paid: "0.00",
+        tr_currency: "PLN", payments: { attempts: [{ paymentErrorCode }] } }));
+      expect(await ingress.receive(delivery)).toMatchObject({ status: 200, data: { skipped: "unsupported_event" } });
+    }
+  }
+  expect(ingestPaymentEvent).not.toHaveBeenCalled();
+  expect(applyPaymentResult).not.toHaveBeenCalled();
+  expect(await verifyPort.verifyAndNormalize(signed(body()))).toMatchObject({
+    kind: "money", outcome: "succeeded", capturedAmountBasis: "provider_capture_v1",
+    providerEventId: dialect === "legacy" ? "TR-1" : "TR-1:succeeded",
+  });
+  expect(await verifyPort.verifyAndNormalize(signed(body("FALSE")))).toMatchObject({ kind: "refusal", reason: "malformed" });
+  expect(await verifyPort.verifyAndNormalize(signed(body("FALSE").replace("tr_paid=25.99", "tr_paid=0.00"))))
+    .toMatchObject({ kind: "money", outcome: "failed", providerEventId: dialect === "legacy" ? "TR-1" : "TR-1:failed" });
+  expect(await verifyPort.verifyAndNormalize(signed(body("CHARGEBACK"))))
+    .toMatchObject({ kind: "money", outcome: "refunded", providerEventId: dialect === "legacy" ? "TR-1:chargeback" : "TR-1:refunded" });
+});
 it("uses a historical fingerprint only to read a completed receipt when collected money is missing", async () => {
   const adapter = createTpayPaymentAdapter(config());
   const prior = await verify(adapter);

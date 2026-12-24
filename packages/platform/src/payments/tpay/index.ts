@@ -236,7 +236,10 @@ export function createTpayWebhookVerifyPort(config: TpayWebhookVerifyPortConfig)
           if (received - (asserted as number) > maxAge || (asserted as number) - received > maxClockSkew) return refusal("stale");
         }
         return mapVerifiedTpayEvent(rawBody, occurred, config.mode, supportedCurrencies, aliasPrefix, dialect);
-      } catch { return refusal("malformed"); }
+      } catch (error) {
+        return refusal(error instanceof Error && error.message === "tpay_webhook_unsupported_status"
+          ? "unsupported-event" : "malformed");
+      }
     },
   };
 }

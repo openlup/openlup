@@ -195,6 +195,12 @@ it('a class stop needs a consumed same-case token and durable healthy method evi
  await expect(call(h.pool,'subscription_retry_prepare',[f.operation,prepareKey,request(f),later(1)])).rejects.toThrow('subscription_retry_recovery_not_authorized');
  await h.pool.query("UPDATE public.subscription_method_states SET evidence_ref='usable-evidence' WHERE subscription_id=$1",[f.subscription]);
  await call(h.pool,'subscription_retry_prepare',[f.operation,prepareKey,request(f),later(1)]);
+ const dispatch = () => call(h.pool,'subscription_retry_decision',[f.row.id,later(1),'method-1']);
+ expect(await dispatch()).toEqual({route:'reconcile',reconcileReason:'prepared'});
+ await h.pool.query("UPDATE public.subscription_method_states SET evidence_ref='rotated' WHERE subscription_id=$1",[f.subscription]);
+ expect((await dispatch()).reconcileReason).not.toBe('prepared');
+ await h.pool.query("UPDATE public.subscription_method_states SET evidence_ref='usable-evidence' WHERE subscription_id=$1",[f.subscription]);
+ expect((await dispatch()).reconcileReason).toBe('prepared');
  await call(h.pool,'subscription_retry_record_recovery',[f.operation,`paid-${f.operation}`,await sandboxPositive(f,prepareKey,later(2))]);
  expect((await h.pool.query('SELECT consumed_at FROM public.subscription_retry_recovery_authorizations WHERE id=$1',[auth.id])).rows[0].consumed_at).not.toBeNull();
  await unchangedIdentity(h.pool,f);

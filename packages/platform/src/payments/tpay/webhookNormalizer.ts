@@ -135,7 +135,12 @@ function normalizeTransactionWebhook(payload: Record<string, string>): Normalize
   // (caught live 2026-07-13 via a production payment-link). Classify
   // case-insensitively; keep the raw value in raw_payload for observability.
   const status = rawStatus.toLowerCase();
-  if (status !== "true" && status !== "chargeback") {
+  // Only an explicit FALSE confirms refusal. A pending attempt may settle
+  // under the same transaction title, including on the legacy identity rail.
+  if (status !== "true" && status !== "chargeback" && status !== "false") {
+    throw new Error("tpay_webhook_unsupported_status");
+  }
+  if (status === "false") {
     const { paid } = readTransactionAmountEvidence(payload, {
       amountPaid: payload["payments[amountPaid]"], paidAmount: payload["payments[paidAmount]"],
     });
