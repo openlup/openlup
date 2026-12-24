@@ -119,6 +119,7 @@ async function refundBalance(env: LifecycleInstallation, orderId: string) {
   return (await env.runtime.query("SELECT public.payment_order_refund_balance($1) AS balance", [orderId])).rows[0].balance;
 }
 
+const truth = { dunningTemplateSlug: "dunning", recoveryUrlPath: "/recover", recoveryTemplateSlug: "recovered" };
 type Compose = NonNullable<Parameters<typeof createPostgresProviderPaymentRail>[0]["composeWebhook"]>;
 async function scopedRefundFixture(env: UsMixedInstallation, { live = false, ...options }: { plain?: boolean; unregistered?: boolean; /** Capture the payment in live mode. */ live?: boolean } = {}, compose?: Compose) {
   const { orderId, clientId, total, paymentScope, taxPostingSnapshot: posted } =
@@ -143,8 +144,7 @@ async function scopedRefundFixture(env: UsMixedInstallation, { live = false, ...
   await call(env.runtime, "payment_provider_attempt_finalize", [
     `finalize:${orderId}`, paymentIntent.id, paymentAttempt.id, key, hash, payment, null, "processing", null, request, {},
   ]);
-  const control = createPostgresPaymentWebhookControlPort(env.runtime,
-    { dunningTemplateSlug: "dunning", recoveryUrlPath: "/recover", recoveryTemplateSlug: "recovered" });
+  const control = createPostgresPaymentWebhookControlPort(env.runtime, truth);
   const ingress = createVerifiedPaymentIngress({ provider,
     verifyPort: createStripeWebhookVerifyPort({ webhookSigningSecrets: ["fixture"], clock: () => created }),
     paymentControlPort: control, ...(compose && { createPorts: event => ({ paymentControlPort: compose(event, control) }) }),
@@ -1223,7 +1223,7 @@ async function taxedPurchase(env: UsMixedInstallation, options: { plain?: boolea
   const wired: { posting?: ReturnType<typeof createTaxPosting> } = {};
   const order = await scopedRefundFixture(env, options, (received, control) => composeWebhookWithTaxLifecycle(env.runtime,
     { refund: input => wired.posting!.refund(input), correct: id => wired.posting!.correct(id) },
-    (inner, port) => settleRefundWebhook(env.runtime, adapter, inner, port))(received, control));
+    (inner, port) => settleRefundWebhook(env.runtime as Pool, adapter, inner, port, db => createPostgresPaymentWebhookControlPort(db, truth)))(received, control));
   const { orderId, clientId, paymentScope, total, posted } = order;
   const deliver = () => order.refund({ providerEventId: event }, refunded);
   const taxLifecycle = {

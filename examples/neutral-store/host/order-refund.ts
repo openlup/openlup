@@ -5,6 +5,8 @@ import { createPostgresOrderRefunds, previewOrderRefund, refundSimulatedOrder,
 import type { Pool } from 'pg';
 import type { OperationValue } from '../shared/api.ts';
 import { isRecord } from '../shared/offer.ts';
+import { careTransaction } from './account-renewal.ts';
+import { enqueueRefund } from './post-purchase-mail.ts';
 import { usesRefundPositions, type createTaxPosting } from './tax-transactions.ts';
 
 type Preview = OperationValue<'operator.refundPreview'>;
@@ -151,7 +153,12 @@ export function composeOrderRefunds(pool: Pool, rail?: RefundRail, taxPosting?: 
       const command = { orderId: order.row.id as string, idempotencyKey, target: input.target, confirmed: input.confirmed,
         ...(input.returnRef ? { returnRequestId: input.returnRef } : {}) };
       try {
-        const send = async (key: string) => order.simulated ? refundSimulatedOrder(pool, { ...command, idempotencyKey: key })
+        const send = async (key: string) => order.simulated ? careTransaction(pool)(async db => {
+          const receipt = await refundSimulatedOrder(db, { ...command, idempotencyKey: key });
+          if (!receipt.replayed) await enqueueRefund(db, command.orderId, { refundCents: receipt.amountMinor,
+            refundedCents: input.confirmed.refundedMinor + receipt.amountMinor });
+          return receipt;
+        })
           : sends && refunds ? refunds.request({ ...command, idempotencyKey: key, taxFollows: order.taxFollows }) : { status: 'unsupported' as const };
         const receipt = await (input.returnRef ? requestNextKey(idempotencyKey, send) : send(idempotencyKey));
         if (receipt.status === 'unsupported') return { ok: false, code: 'order_refund_review_required' } satisfies Refusal;
@@ -189,14 +196,29 @@ export function composeOrderRefunds(pool: Pool, rail?: RefundRail, taxPosting?: 
 }
 export type OrderRefunds = ReturnType<typeof composeOrderRefunds>;
 
-/** Settle the open request once its signed refund event has been applied. A repeated event finds nothing left to do. */
-export function settleRefundWebhook(db: PgQueryExecutor, adapter: RefundAdapter,
-  event: NormalizedProviderPaymentWebhook, control: PaymentWebhookControlPort): PaymentWebhookControlPort {
+/**
+ * Apply a signed refund event and queue the buyer's mail in one transaction. The refund can also come from the provider's
+ * dashboard, so the mail follows what the event added to the confirmed total. A repeated event adds nothing. Then settle the open request.
+ */
+export function settleRefundWebhook(pool: Pool, adapter: RefundAdapter, event: NormalizedProviderPaymentWebhook,
+  control: PaymentWebhookControlPort, controlFor: (db: PgQueryExecutor) => PaymentWebhookControlPort): PaymentWebhookControlPort {
   if (event.eventType !== 'payment.refunded' || !control.applyPaymentResult) return control;
-  const refunds = createPostgresOrderRefunds({ db, adapter });
+  const refunds = createPostgresOrderRefunds({ db: pool, adapter });
   return { ...control, async applyPaymentResult(input) {
-    const applied = await control.applyPaymentResult!(input);
-    const { rows: [row] } = await db.query('SELECT order_id FROM public.commerce_settlement_intents WHERE id=$1::uuid', [input.paymentIntentId]);
+    const applied = await careTransaction(pool)(async db => {
+      // Two events of one payment must not both read the total before either of them.
+      await db.query("SELECT pg_advisory_xact_lock(hashtextextended('starter-refund:'||$1,0))", [input.paymentIntentId]);
+      const read = async () => (await db.query(`SELECT order_id,coalesce((public.payment_refund_readback(id)->>'refundCents')::float8,0) AS refunded
+        FROM public.commerce_settlement_intents WHERE id=$1::uuid`, [input.paymentIntentId])).rows[0];
+      const before = await read();
+      const result = await controlFor(db).applyPaymentResult!(input);
+      const after = await read(), refundedCents = Number(after?.refunded), refundCents = refundedCents - Number(before?.refunded);
+      if (typeof after?.order_id === 'string' && refundCents > 0) {
+        await enqueueRefund(db, after.order_id, { refundCents, refundedCents, providerEventId: event.providerEventId });
+      }
+      return result;
+    });
+    const { rows: [row] } = await pool.query('SELECT order_id FROM public.commerce_settlement_intents WHERE id=$1::uuid', [input.paymentIntentId]);
     if (typeof row?.order_id === 'string') {
       // An event that does not match the request leaves it open for review.
       await refunds.settle({ orderId: row.order_id }).catch(refusal);

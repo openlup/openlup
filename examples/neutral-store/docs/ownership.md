@@ -699,7 +699,12 @@ Keep the private mailbox and delivery receipts when switching modes. Redelivery
 of an accepted or captured event does not send another copy.
 
 The starter consumes shipment dispatch and delivery, return decisions and
-the database's full `commerce.order.refund_processed` event. An internal hold,
+`commerce.order.refund_processed`. The store queues that event itself, in the
+transaction that records the refund, for the simulator and for a signed provider
+event, also when you refund in the provider's dashboard. Each settled refund of
+a part has one mail with its own amount. The refund that completes the order has
+one with the total. A request that the provider has not confirmed has none.
+Refunds from before an upgrade to this version have none either. An internal hold,
 manual refund mark or return approval cannot confirm a payment. For local
 parcel simulations use the `commerce_order` aggregate and include `orderUuid`,
 `shipmentUuid` and `trackingNumber`. A tracked delivery or exception needs a
@@ -710,9 +715,9 @@ set `customerNotification` to `shipment_exception`.
 `commerce.return.received` in one transaction. Repeating the operation,
 even with a new command key, leaves earlier receipts alone.
 
-For partial refunds and documents, connect these server functions from
-`host/post-purchase-mail.ts` in your deployment's adapter. The starter has
-no automatic producer for either source.
+For documents, and for refunds that your own adapter records outside these
+paths, connect these server functions from `host/post-purchase-mail.ts` in your
+deployment's adapter. The starter has no automatic producer for documents.
 
 - After recording a partial settlement, call `enqueuePartialRefund(db, returnRequestId)`.
   After the goods have arrived, the settled refund must be recorded for this
@@ -722,8 +727,9 @@ no automatic producer for either source.
   Before the goods arrive nothing can be recorded. Then exactly one settled
   refund must have the same units and amount, and no other partial approval may
   match it. The return stays open. The function queues
-  `commerce.order.refund_processed` for that return. The worker checks the rule
-  again before it sends.
+  `commerce.order.refund_processed` for that return. When the store has already
+  queued an event for a refund of this amount, the function returns that one and
+  the buyer gets no second mail. The worker checks the rule again before it sends.
 - After confirming a captured document, call
   `enqueueAvailableDocument(db, config, orderId, documentRef)` with its document
   UUID. The account must have download access through the configured sandbox
