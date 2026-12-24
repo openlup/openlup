@@ -2163,7 +2163,7 @@ async function pendingCheckout(page: Page, locale: Locale, mode: 'one_time' | 's
       lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] } };
   const quote = await call(page, 'offer.validate', input); expect(quote.ok).toBe(true);
   const created = await call(page, 'checkout.create', { ...input, ...quote.value.renewalNotice, quoteAcceptance: quote.value?.quoteAcceptance, expectedTotal: quote.value?.expectedTotal });
-  expect(created.ok).toBe(true);
+  expect(created.ok, created.code).toBe(true);
   return { email, orderRef: created.value.orderRef as string, token: created.value.token as string };
 }
 async function attemptRows(orderRef: string): Promise<number> {

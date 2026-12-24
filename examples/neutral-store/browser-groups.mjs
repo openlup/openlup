@@ -41,8 +41,9 @@ const patterns = [
   // Rescheduling buys two agreements per locale. Its four creates bring group 8 to 19 per project
   // and would put either care or shipment operations over the limit of 36.
   // The first-parcel journey buys two agreements per locale. Portal has no room for them, so they bring group 8 to 23.
+  // The stock count journey hands over four parcels per locale. Care has no room for their creates, so they bring group 8 to 31.
   'pending attempt |pending recreated attempt |payment status before a first attempt ',
-  'pending attempt re-read shows the late settlement |pending attempt after 60 readings |pending attempt loop reading without a token |pending attempt shown twice |subscription checkout refuses a total that moved |database subscription care (?:en|pl): reschedule submits the chosen date$|portal operator prepares the first parcel ',
+  'pending attempt re-read shows the late settlement |pending attempt after 60 readings |pending attempt loop reading without a token |pending attempt shown twice |subscription checkout refuses a total that moved |database subscription care (?:en|pl): reschedule submits the chosen date$|portal operator prepares the first parcel |a new count sells units again after a handover',
   catalogueProductsPattern,
 ];
 
