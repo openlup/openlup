@@ -11,8 +11,14 @@ restore access there. Reading a case never claims it.
 
 Inspect the linked order or customer and use the
 source workflow with its own permission checks. Refresh after resolution.
-Stock waits can precede an order. Use the subscription ID on the customer
-record for these. The queue never retries or moves money.
+Stock waits and manual net renewal reviews can precede an order. Use the
+subscription ID on the customer record for these. Review tax and payment
+manually for net renewals. The queue never retries or moves money.
+For a declined net renewal, point the customer to the account: only they can
+pause or cancel the subscription. The store also sends them one notice that
+says so. You cannot charge, pause or cancel it for them, and cancelling the
+unpaid order does not restart it. Leave that order as it is: the pause or the
+cancellation by the customer also closes it.
 
 ## Hand off a case without an external ticket system
 
@@ -61,7 +67,8 @@ any extension, or the source target when the case has no assignment.
 The fixture host has no financial case history.
 
 The starter assigns a one-hour P1 target to open indeterminate payments,
-unconfirmed renewal payments, second renewal payments, paid activation gaps and refund balances marked
+unconfirmed renewal payments, renewal payments to be returned or checked,
+manual net renewal reviews, paid activation gaps and refund balances marked
 for payment review. Shipment exceptions without a successor, active holds,
 waiting stock cases and failed document issuance, submission or delivery
 have a four-hour P2 target. These are illustrative elapsed-time targets in
@@ -132,26 +139,39 @@ the store's volume before adopting the query.
 five minutes ago, and the store has no final result. The payment may already have been
 taken, so the store does not charge this renewal again. It asks the payment provider by
 itself, after one minute at first and at most six hours apart, and then the case closes:
-the renewal is paid, or the customer gets a message with a payment link. You have nothing
-to do. Do not create a new order for the same delivery.
+the renewal is paid, or the customer gets a message. Do not create a new order for the
+same delivery.
 
 The case stays open while the provider still works on the payment, does not answer, or
-reports another amount, currency or account than the renewal has.
+reports another amount, currency or account than the renewal has. A renewal with sales tax
+on top also stays open when nobody can find its payment, because nothing proves that the
+customer was not charged. If a case is still open after three days, look for the payment at
+the provider. If the customer paid, the command below records it.
 
-### A second renewal payment is to be returned
+### Renewal payment to be returned
 
 The provider collected two payments for one renewal, or one for a renewal that ended
 unpaid. The store booked at most one of them. The case names the other payment. With the
 card adapter it goes back to the customer once, in the next runs, and the case closes when
 the provider confirms the refund.
 
-The bank adapter cannot return money. This case then stays open until the provider
-reports that the payment went back.
+### Renewal payment to be checked
+
+The renewal is paid. The provider also reports this payment for it, and the store cannot
+prove that it is a second one. It can be the same payment under another name, so the store
+does not return it. Check in the panel of the provider whether the customer paid twice. If
+so, return this payment there. The case closes when the provider reports that the money went
+back.
+
+The bank adapter cannot list or return payments. So a second payment at the bank always
+appears here, or under **Renewal payment to be returned** when the store saved the names of
+both, and a person returns it at the bank.
 
 ### Record a renewal payment before the store does
 
-You do not need this command. The store records the same result by itself, also for a
-refusal and for a retry, which the command does not record.
+The store records the same result by itself as soon as it can ask the provider or gets the
+event, also for a refusal and for a retry, which the command does not record. Use the command
+when a case stays open although the provider shows the payment.
 
 ```sh
 ./lifecycle renewal-result --configuration <id> --operation <renewal ID> \
@@ -162,7 +182,8 @@ The renewal ID is the part of the case reference after the colon. The command al
 accepts the whole case reference. In a deployed store, select the runtime database as
 for `./lifecycle renewal`. The command reads the payment at the provider once and never
 charges. The provider must name the store's payment ID, and the amount, the currency and
-the account must match. It prints one of these results:
+the account must match. The command does not see a refund and marks the order as paid, so
+check at the provider first that nobody refunded the payment. It prints one of these results:
 
 - `succeeded`: the order is paid and the next delivery date moved once. A repeated
   command changes nothing.

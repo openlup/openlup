@@ -796,10 +796,6 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
       expect.objectContaining({ operationId: f.operationId, state: 'review_required', failureCode: 'attempt_history_gap',
         issue: 'unresolved', retryEligible: false, nextRetryAt: null })]) } });
 
-    expect(await call('operator.dunningRetry', { operationId: f.operationId, expectedAttempt: 1 }, email))
-      .toEqual({ ok: false, code: 'starter_dunning_retry_not_due' });
-    expect(await digest()).toBe(before);
-
     // The store asks the provider about a payment that may be collected, so the customer waits for no person.
     await owner.query(`UPDATE public.subscription_retry_receipts SET attempt_sequence=0,input=input||jsonb_build_object('paymentAttemptId',gen_random_uuid()) WHERE kind='failure'
       AND obligation_id=(SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1)`, [f.operationId]);
@@ -807,6 +803,20 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     for (const action of ['read', 'authorize']) expect(await call('payment.recover', { token, action, includeDetails: true, orderRef: f.row.orderId }, f.email))
       .toMatchObject({ ok: true, value: { state: 'authorized_retry', renewal: { nextRetryAt: null, phase: 'processing' } } });
     expect(await digest()).toBe(asked);
+
+    // Even if only the frozen obligation carries net pricing, both panels must keep it manual.
+    await owner.query(`UPDATE public.subscription_retry_obligations SET cycle_snapshot=jsonb_set(cycle_snapshot,
+      '{pricingSnapshot}',coalesce(cycle_snapshot->'pricingSnapshot','{}')||'{"pricingMode":"net_fixed"}')
+      WHERE renewal_operation_id=$1`, [f.operationId]);
+    const manual = await digest();
+    expect(await call('operator.dunningList', {}, email)).toMatchObject({ value: { items: expect.arrayContaining([
+      expect.objectContaining({ operationId: f.operationId, netFixed: true, retryEligible: false, nextRetryAt: null })]) } });
+    expect(await call('account.read', {}, f.email)).toMatchObject({ value: { renewal: { subscriptions: expect.arrayContaining([
+      expect.objectContaining({ subscriptionId: f.subscriptionId, review: expect.objectContaining({ netFixed: true, nextRetryAt: null }),
+        action: expect.objectContaining({ recoveryEligible: false }) })]) } } });
+    expect(await call('operator.dunningRetry', { operationId: f.operationId, expectedAttempt: 1 }, email))
+      .toEqual({ ok: false, code: 'starter_dunning_retry_not_due' });
+    expect(await digest()).toEqual(manual);
   }, 60_000);
 
   it('refuses unusable credentials without changing the original obligation', async () => {

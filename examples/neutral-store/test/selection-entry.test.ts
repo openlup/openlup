@@ -231,8 +231,8 @@ test('offer capabilities require recurring client support and distinguish disabl
   current.quote.acquisition.enabled = true;
   const net = offerCapabilities(current, proposal);
   assert.equal(net.quote.reason, 'subscription_intro_or_trial_unsupported');
-  assert.deepEqual(net.recovery, offerCapabilities({ ...current, purchase: { ...current.purchase, taxBasis: 'tax_inclusive' } }, proposal).recovery);
-  assert.equal(net.recovery.eligibility, 'eligible');
+  assert.equal(net.recovery.eligibility, 'manual');
+  assert.equal(net.recovery.reason, 'net_fixed_excluded');
   current.quote.acquisition.enabled = false;
   assert.equal(offerCapabilities(current, { ...proposal, benefit: 'intro' }).operatorEdit.reason, 'exclusive_tax');
   assert.equal(offerCapabilities(current, proposal).quote.missingBinding, 'purchase.taxExclusive');

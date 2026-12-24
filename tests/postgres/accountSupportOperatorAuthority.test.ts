@@ -205,7 +205,7 @@ it("admin dunning lists only unresolved renewals, with the recorded retry schedu
   expect(dispatches).toBe(beforeRetry);
 });
 
-it("shows a declined renewal with tax on top like any other one, and prepares its retry on its date", async () => {
+it("shows one manual net renewal in both panels without a case or dispatch, even with a due date", async () => {
   const seed = await seedRenewal(h.pool, 10, 1, randomUUID(), true, "sandbox");
   const snapshot = { ...seed.snapshot, pricingMode: "net_fixed",
     pricingSnapshot: { pricingMode: "net_fixed", totalAmountMinor: 200, currency: "XXX" } };
@@ -223,18 +223,17 @@ it("shows a declined renewal with tax on top like any other one, and prepares it
   let calls = 0;
   const actions = composeAdminPortalActions({ pool: h.pool, sessions: createSessions(false), authorizeOperator: async () => true,
     retryDunning: async () => { calls++; return { ok: true, queued: true, status: "pending" }; } });
-  // The next run opens the case. Until then there is no date.
-  const review = { operationId: f.operation, netFixed: false, issue: "transient", nextRetryAt: null };
-  const shown = async () => { const answer = await actions["operator.dunningList"]!({}, context); if (!answer.ok) throw new Error(answer.code);
-    return dunningListResult.parse(answer.value).items.filter(item => item.operationId === f.operation); };
-  expect(await shown()).toMatchObject([{ ...review, state: "review_required", retryEligible: false, cycleId: original.cycleId }]);
+  const read = await actions["operator.dunningList"]!({}, context);
+  if (!read.ok) throw new Error(read.code);
+  const review = { operationId: f.operation, netFixed: true, issue: "transient", nextRetryAt: null };
+  expect(dunningListResult.parse(read.value).items.filter(item => item.operationId === f.operation))
+    .toMatchObject([{ ...review, state: "review_required", retryEligible: false, cycleId: original.cycleId }]);
+  expect((await readAccountRenewal(h.pool, { clientId: f.client, principalId })).subscriptions[0]?.review).toEqual(review);
   expect(await actions["operator.dunningRetry"]!({ operationId: f.operation }, context)).toMatchObject({ ok: false });
   expect(calls).toBe(0);
-  await call(h.pool, "subscription_retry_open_case", [f.operation, "failed", "/recover"]);
-  const nextRetryAt = new Date(first.next_retry_at).toISOString();
-  expect(await shown()).toMatchObject([{ ...review, state: "retry_scheduled", nextRetryAt }]);
-  expect((await readAccountRenewal(h.pool, { clientId: f.client, principalId })).subscriptions[0]?.review).toEqual({ ...review, nextRetryAt });
-  expect(await call(h.pool, "subscription_retry_prepare", [f.operation, randomUUID(), request({ ...f, original }), later(24)])).toMatchObject({ orderId: original.orderId, execute: true, request: { amountMinor: 200 } });
+  await expect(call(h.pool, "subscription_retry_prepare", [f.operation, randomUUID(), request({ ...f, original }), later(24)]))
+    .rejects.toThrow("subscription_retry_recovery_not_authorized");
+  expect((await h.pool.query("SELECT FROM public.subscription_dunning_cases WHERE subscription_id=$1", [f.subscription])).rows).toEqual([]);
 });
 
 it.each(["2_weeks", "1_month", "indefinite"] as const)("delegates pause %s then resume in one owner/support transaction, replays and conflicts without writes", async preset => {

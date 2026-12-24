@@ -410,7 +410,7 @@ test('undelivered predecessor blocks net_fixed renewal before dynamic tax quote 
   assert.equal(claimCalls, 0);
 });
 
-test('failed net_fixed off-session charge records the refusal and opens its recovery case', async () => {
+test('failed net_fixed off-session charge records terminal refusal with zero dunning handoff', async () => {
   const codec = createNativeRenewalCodec();
   const base = makeBaseNetFixedSnapshot('2099-12-01T12:00:00.000Z');
   const taxed = codec.withTax!(base, {
@@ -483,7 +483,7 @@ test('failed net_fixed off-session charge records the refusal and opens its reco
   assert.equal(result.status, 'refused');
   assert.equal(result.reason, 'card_declined');
   assert.equal(recordedOutcome, 'refused');
-  assert.equal(dunningCalls, 1);
+  assert.equal(dunningCalls, 0);
 });
 
 test('a child address update leaves the original state on its frozen order and sibling', async () => {
@@ -596,7 +596,7 @@ test('codec.withTax rejects taxAmountMinor > 2_147_483_647 and clears prior taxC
   assert.deepEqual(codec.decode(encoded), withoutCalcId);
 });
 
-test('createNativeRetryDriver takes a net_fixed retry row like any other and asks for no new tax', async () => {
+test('createNativeRetryDriver filters out and skips net_fixed retry rows without executing or propagating dunning', async () => {
   const codec = createNativeRenewalCodec();
   const base = makeBaseNetFixedSnapshot('2099-12-01T12:00:00.000Z');
   const taxed = codec.withTax!(base, {
@@ -611,7 +611,8 @@ test('createNativeRetryDriver takes a net_fixed retry row like any other and ask
   config.purchase.taxBasis = 'tax_exclusive';
   config.renewal.enabled = true;
   const { recovery } = offerCapabilities(config);
-  assert.equal(recovery.eligibility, 'eligible');
+  assert.equal(recovery.eligibility, 'manual');
+  assert.equal(recovery.reason, 'net_fixed_excluded');
   let seenSql = '';
   let txCalls = 0;
   let executeCalls = 0;
@@ -621,6 +622,7 @@ test('createNativeRetryDriver takes a net_fixed retry row like any other and ask
     executor: {
       async query(sql) {
         seenSql = sql;
+        // Even if a net_fixed row were returned from storage, the driver's decode guard must skip it.
         return {
           rows: [{
             renewal_operation_id: randomUUID(),
@@ -634,24 +636,24 @@ test('createNativeRetryDriver takes a net_fixed retry row like any other and ask
     },
     withTransaction: async () => {
       txCalls += 1;
-      throw new Error('stops the propagation of the decline');
+      throw new Error('must not propagate failure or open dunning for net_fixed');
     },
     decode: codec.decode,
     readFrozenMandate: async () => {
-      throw new Error('must not read the mandate before the decline is recorded');
+      throw new Error('must not read mandate for net_fixed retry');
     },
     retryInput: () => {
-      throw new Error('must not construct a retry before the decline is recorded');
+      throw new Error('must not construct retry input for net_fixed');
     },
     validateInput: () => {},
     payments: {
       execute: async () => {
         executeCalls += 1;
-        throw new Error('must not charge before the decline is recorded');
+        throw new Error('must not execute retry for net_fixed');
       },
       readOutcome: async () => {
         readOutcomeCalls += 1;
-        throw new Error('must not read an outcome before the decline is recorded');
+        throw new Error('must not read outcome for net_fixed retry');
       },
     },
     failureTemplate: 'dunning-template',
@@ -661,9 +663,9 @@ test('createNativeRetryDriver takes a net_fixed retry row like any other and ask
   });
 
   const results = await driver.run('2099-12-03T12:00:00.000Z', 10);
-  assert.equal(results.length, 1);
-  assert.doesNotMatch(seenSql, /net_fixed/);
-  assert.equal(txCalls, 1);
+  assert.deepEqual(results, []);
+  assert.match(seenSql, /pricingMode','gross_fixed'\)<>'net_fixed'/);
+  assert.equal(txCalls, 0);
   assert.equal(executeCalls, 0);
   assert.equal(readOutcomeCalls, 0);
 });

@@ -152,9 +152,7 @@ it returns the payment, the store's payment ID from its metadata and the time of
 charge. Without it, a renewal run cannot settle a payment whose event never came. In your own
 adapter, return `intentRef` from the readback for the same proof, and only as the
 provider reports it: a copy of the ID that the store asked for proves nothing. A paid
-answer also needs `providerOccurredAt`. Return `eventPaymentRef` when the provider's events
-use another name for the payment than the one that reads it, also beside a `diagnostic`. Without
-it, an event with another name is about another payment, such as a second one of the same renewal.
+answer also needs `providerOccurredAt`.
 
 Implement the optional `listCustomerPaymentIntents` too. It returns every payment of one
 customer with the store's payment ID, and `complete: false` when the provider has more than it
@@ -162,9 +160,10 @@ returned. Use a list that shows a new payment at once, not a search. In your own
 `readbackPort.findPayments`. A renewal whose payment reference was lost then
 [ends by itself](../../reference/limits.md#renewal-payments-without-a-final-result). Run
 `settlePayments` of `createPostgresProviderRenewalSettle` in your renewal job before the retries.
-With `createRefund` and `findRefund` it also returns a second collected payment. Add
-`alreadyRefunded: true` to a refused refund only when the provider says that the whole payment
-already went back.
+With `createRefund` and `findRefund` it also returns a second collected payment, when the replies to
+two charges or the list prove that there are two. Without a proof it only records the payment for a
+person to check. Add `alreadyRefunded: true` to a refused refund only when the provider
+says that the whole payment already went back.
 
 For portable PostgreSQL, the 0.42.0 source example
 `examples/neutral-store/host/provider-portable.ts` (`composeStripePortableRail`)
@@ -187,8 +186,8 @@ attempt-specific recovery bookkeeping. Route by the evidence's committed attempt
 link; a matching handle finalized later cannot resolve an event whose link was
 recorded as null. A renewal run can end after the charge and before it saves the
 provider's reference. The renewal binding then takes the reference from the first
-signed success that names the local intent, if the intent has exactly one
-attempt without a reference and the provider, account, amount and currency match. The
+signed success that names the local intent, if the open charge has no saved
+reference and the provider, account, amount and currency match. The
 account is the one that the purchase fixed, else `accountScope` of your adapter. An event
 that names no account is signed for your endpoint and counts as your own, unless the
 purchase fixed an account: then your adapter must report that account for the event. The
@@ -201,9 +200,8 @@ needs its captured amount and a provider time. An event that was recorded with a
 failure without a saved reference, has no effect of its own. `settlePayments` asks the
 provider about the payment that it names.
 
-For a retry, the binding also takes the reference from such a success, but only while the
-retry is prepared and every earlier attempt has a saved reference that differs from it.
-So the reply and the signed event of one payment must carry the same reference.
+For a retry, the binding also takes the reference from such a success. If the event names an
+earlier payment of the renewal, that one is booked, and the retry ends. So the reply and the signed event of one payment must carry the same reference.
 
 The retry driver of the package does not ask the provider about earlier payments. Before
 your host lets it send a retry, ask the provider for the state of each earlier payment of

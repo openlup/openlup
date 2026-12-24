@@ -278,6 +278,12 @@ produce a new forecast. Check the subscription and
 `subscription-delivery-rescheduled` mail controls before retrying. Never
 confirm a replacement to clear a queue entry before actual arrival.
 
+The worker also enables `reportDeclinedRenewals`. When a renewal with tax on
+top is declined, the customer gets one notice, because no retry follows. A
+decline older than 72 hours stays silent. `declinedRenewalAdvice` in
+`shared/renewal-config.ts` holds the advice for the notice and the account.
+Switch the mail off with the `subscription-renewal-declined` control.
+
 To change reminder timing, run
 `npm run settings -- list --goal 'at-risk notices' --json` and
 `npm run settings -- show renewal.subscriptionCare.notices --json`.
@@ -610,7 +616,8 @@ with the supplied settings, and longer with a larger `renewal.leaseSeconds`:
   not have it, nothing was taken, and the next retry charges.
 
 Until the renewal has a final result, the operator panel shows it under Exceptions as
-**Renewal payment not confirmed**. Nobody has to do anything there.
+**Renewal payment not confirmed**. The [exceptions guide](support-exceptions.md) says what to do
+when it stays there.
 
 To see that the worker runs, read the output of the host. For the supplied
 container, use `docker logs` with the container's name, or
@@ -861,7 +868,8 @@ let the lease expire and run `care` again. A later operator link for the same
 case and buyer lets the worker skip the old reminder even if the link has
 already been sent. Without that evidence the worker refuses to reconstruct
 the missing message. Reconcile any earlier delivery before intervening.
-Renewals that require manual review receive no repair link from the worker.
+Renewals that require manual review, including
+net-priced renewals, receive no repair link from the worker.
 
 After claiming a test send the worker rechecks the recipient, policy,
 renewal and repair link. A payment or a revoked link stops the reminder.

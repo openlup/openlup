@@ -86,7 +86,12 @@ export function profileCapabilities(config: StoreConfig, versions: Versions, tim
       mixed: offer.selectionRestriction(config, true, false) ?? 'requires_quote',
       independent: offer.selectionRestriction(config, false, true) ?? 'requires_quote',
     },
-    renewal: { enabled: config.renewal.enabled, nativeRetry: 'verify_retained_terms' },
+    renewal: { enabled: config.renewal.enabled,
+      ...(taxBasis === 'tax_exclusive' ? {
+        netRecovery: { action: 'merchant_review', automatic: false, reference: 'renewal',
+          next: 'Match the renewal reference and customer email in Dunning & Failed Renewals. Separately reconcile the original payment, any pending attempt and the tax calculation with the providers before acting.' },
+      } : {}),
+      nativeRetry: taxBasis === 'tax_exclusive' ? 'net_fixed_excluded' : 'verify_retained_terms' },
     catalogue: { maximumItems: offer.starterQuoteCatalogMaxItems, activeSellable: 'unknown', includesOffOffer: true },
     runtime: { provider: 'unknown', shippingResolver: 'unknown', jobs: 'unknown', diagnostics: 'unknown' },
   };

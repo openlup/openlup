@@ -68,9 +68,9 @@ amount as a decimal string in minor units of the order’s `currency`.
 A null amount supplies no payment evidence. Never infer a payout from it.
 Check actual receipt, disposition, stock movement, payment and notification
 separately before acting. An approved request records a decision only.
-A linked net-fixed renewal is retried and paid by link like any other one, with
-the amount and the tax of its order. The renewal job asks the provider about an
-attempt without a result. Historical exceptions can already be resolved.
+For linked net-fixed renewals, reconcile a prepared attempt with its original
+provider. Route a refusal to the merchant for review. Native retries exclude
+these renewals. Historical exceptions can already be resolved.
 The report shows the first 100 rows per list. If `truncated` is true, inspect
 the remaining records with the operator. Never charge, refund or restock
 from this report alone.
@@ -183,7 +183,7 @@ even when versions match. An unavailable report, an unknown runtime value or a
 missing required export means you need more evidence before enabling that flow.
 Use the running store to verify the resolver, provider, active catalogue and
 scheduled jobs. A selection marked `requires_quote` still needs a fresh quote
-and buyer acceptance. The native retry schedule covers net-fixed renewals too.
+and buyer acceptance. The native retry schedule skips net-fixed obligations.
 
 Before building a client, append `--proposal` and pipe one JSON object into
 the command. Use the same V1 or V2 `cart` as `offer.validate`. For example,
@@ -209,7 +209,7 @@ The quote check cannot confirm an active code, price or stock. A V2 profile
 can accept a code on an eligible gross one-time cart while `operatorEdit`
 blocks scheduling. Fresh gross V2 checkout requires the sandbox channel.
 Keep provider checkout closed for that cart. Renewal and recovery describe
-scheduled work on retained agreements.
+scheduled work on retained agreements. A net renewal needs manual recovery.
 
 When the report includes `declaredOffer`, check its currency before converting
 the requested threshold to minor units. `shippingMinor` and

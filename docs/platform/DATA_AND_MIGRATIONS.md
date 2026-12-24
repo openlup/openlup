@@ -2701,17 +2701,14 @@ case and every other stage are still refused.
 final result end by itself. `subscription_renewal_payments_due` lists the
 payments that the renewal job asks the provider about, and
 `subscription_renewal_payment_attach` makes the payment that the provider names
-the active attempt of its renewal. Only the service role can execute them. Four
+the active attempt of its renewal. Only the service role can execute them. Two
 functions are replaced with the same rights, search path and ACL:
 
-- `subscription_retry_decision` and `subscription_retry_job_candidates` treat a
-  renewal with tax on top like any other. A payment that nobody could find for
-  72 hours, and a refusal that a held store learned, need the customer's
-  confirmation. Every other refusal keeps its earlier route.
-- `subscription_try_schedule_recovery_retry` accepts that confirmation after a
-  card event already used the key of the case.
-- `payment_provider_attempt_prepare` allows the prepared retry of a purchase
-  whose payment scope is fixed. Any other second payment is still refused.
+- `subscription_retry_decision` asks for the customer's confirmation after a
+  payment that nobody could find for 72 hours, and after a refusal that a held
+  store learned. Every other answer stays.
+- `payment_order_refund_balance` leaves out the refunds and disputes of a proven
+  second payment of a renewal. They say nothing about its order.
 
 ## Native offer-policy inputs
 

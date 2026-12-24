@@ -59,10 +59,9 @@ export async function orderEvidence(db: Pool, config: StoreConfig, orderRef: str
         'decisionAmountMinor',CASE WHEN r.status='approved' AND r.refund_mode='partial' THEN r.refund_amount_minor::text END)
         FROM public.commerce_return_requests r WHERE r.order_id=t.id ORDER BY r.requested_at,r.id LIMIT 101) AS requests,
       ARRAY(SELECT jsonb_build_object('operationRef',op.id,'state',op.state,'nextAction',
-        CASE WHEN op.state='refused' THEN 'open_payment_case' ELSE 'none_store_asks_the_provider' END)
+        CASE WHEN op.state='refused' THEN 'merchant_review' ELSE 'reconcile_original_attempt' END)
         FROM linked JOIN public.subscription_renewal_operations op USING(subscription_id)
         WHERE op.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed' AND op.state IN ('refused','attempt_prepared')
-          AND NOT EXISTS(SELECT FROM public.commerce_settlement_intents i WHERE i.renewal_operation_id=op.id AND i.status='settled')
         ORDER BY op.scheduled_at,op.id LIMIT 101) AS exceptions
     FROM target t`, [orderRef, 'starter-demo:' + config.id]);
   const result = rows[0];

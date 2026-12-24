@@ -141,7 +141,7 @@ A restored database does not know what happened after its backup. A renewal that
 
    An entry with `here: null` is a subscription whose number this store does not know. The same purchase can have a new number here, because the payment event that you sent again in step 3 created the subscription again. The release does not stop for it, so find the customer by e-mail and follow the table. Change only the subscription that began with that payment. If there is none here, change nothing.
 
-   If the panel refuses a pause or a cancellation because a payment is open, wait until `paymentsWithoutResult` no longer lists that subscription. Then repeat the step.
+   If the panel refuses a pause or a cancellation because a payment is open, wait until `paymentsWithoutResult` no longer lists that subscription. Then repeat the step. An entry with the answer `unconfirmed` is a renewal with sales tax on top whose payment nobody could find. It does not stop the release and stays listed. Look for the payment at the provider. If the customer paid, record it with `./lifecycle renewal-result`.
 
    If a next date still has to move after the release, resume the subscription only when it cannot be charged soon:
 

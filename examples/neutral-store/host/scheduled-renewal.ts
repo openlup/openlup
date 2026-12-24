@@ -89,11 +89,11 @@ const checkReference = 'Check the payment reference.';
 const askMaintainer = 'Give the case to the person who maintains the store.';
 const recordFix: Record<Extract<RecordAnswer, { kind: 'refused' }>['reason'] | Extract<RecordResult, { result: 'pending' }>['reason'], string> = {
   operation_unknown: 'Copy the renewal ID from the case reference in the operator panel.',
-  already_settled: 'This renewal is paid with another payment. If the provider collected this one too, the renewal job sends it back.',
+  already_settled: 'This renewal is paid with another payment. If the provider collected this one too, the renewal job sends it back or shows it in the operator panel.',
   payment_not_prepared: 'No payment of this renewal waits for a result. ' + checkReference,
   payment_ambiguous: 'This renewal has more than one payment attempt, and this command cannot record any of them. The renewal job asks the provider about all of them and records the result.',
   provider_mismatch: 'Select the configuration whose payment provider took this payment.',
-  another_reference_saved: 'The store has another payment reference for this renewal. If the provider collected two payments, the renewal job books one and sends the other back.',
+  another_reference_saved: 'The store has another payment reference for this renewal. If the provider collected two payments, the renewal job books one, and sends the other back or shows it in the operator panel.',
   reference_in_use: 'This payment belongs to another order. ' + checkReference,
   input_invalid: 'Give a payment reference, an operator name and a reason.',
   renewal_changed: 'The renewal changed while the provider was asked, so nothing was saved. Repeat the command.',
@@ -106,13 +106,13 @@ const recordFix: Record<Extract<RecordAnswer, { kind: 'refused' }>['reason'] | E
   provider_capture_review: 'The provider did not take the whole amount. ' + askMaintainer,
   provider_result_unknown: 'The provider gave no usable result, for example because it has no such payment. Check the reference, wait and repeat the command.',
   provider_payment_unfinished: 'The provider did not finish this payment, and the store recorded a refusal. The renewal job cancels it before it sends another one.',
-  refusal_not_supported_yet: 'The provider refused this payment. The next renewal run records that and writes to the customer. Do not charge by hand.',
+  refusal_not_supported_yet: 'The provider refused this payment. The renewal job records that when it finds the payment at the provider or gets its event, and writes to the customer. Do not charge by hand.',
   payment_not_recordable: 'The provider has this money, but this command cannot record the payment, and it changed nothing. The next renewal run books it, or sends it back when the renewal ended without it. Do not charge by hand.',
   other_store_renewal: 'Another demo in this database sold this subscription. Select the configuration of that demo.',
   payment_rail_unavailable: 'Select the configuration whose payment provider took this payment.',
   payment_scope_mismatch: 'Use the payment account and mode that the subscription started with.',
   provider_processing: 'Wait. The provider sends the result, or a later renewal run reads it.',
-  provider_unfinished: 'The payment waits for the customer. The next renewal run records that and sends the customer a payment link.',
+  provider_unfinished: 'The payment waits for the customer. The next renewal run records that and writes to the customer.',
   provider_time_missing: 'The provider gave no time for this payment, so the store records no result yet. The renewal job asks again.',
 };
 
@@ -628,7 +628,7 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
           return record && typeof record === 'object' && !Array.isArray(record) && record.kind === 'operator_escalation'
             ? extra.delivery.readReceipt(key) : local.delivery.readReceipt(key);
         },
-      }, withSession, reconcileChanges: true, reconcileDeliverySchedule: true, dispatch: config.renewal.subscriptionCare.dispatch, recovered: config.renewal.subscriptionCare.recovered, notices: config.renewal.subscriptionCare.notices });
+      }, withSession, reconcileChanges: true, reconcileDeliverySchedule: true, reportDeclinedRenewals: true, dispatch: config.renewal.subscriptionCare.dispatch, recovered: config.renewal.subscriptionCare.recovered, notices: config.renewal.subscriptionCare.notices });
     const winback = createPostgresSubscriptionWinback({ ...skip, withSession, bind: extra.bindWinback, delivery: extra.delivery });
     const outcome = await withSession(async db => {
       const name = `subscription-care:${config.id}`;

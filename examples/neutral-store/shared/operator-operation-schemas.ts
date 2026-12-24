@@ -717,12 +717,12 @@ export const exceptionsResult = z.strictObject({
   }).optional(),
   items: z.array(exceptionPosition.extend({
     evidenceAt: date,
-    kind: z.enum(['payment', 'renewal_unconfirmed', 'payment_return', 'activation', 'delivery', 'stock', 'hold', 'refund', 'document']),
+    kind: z.enum(['payment', 'net_review', 'renewal_unconfirmed', 'payment_return', 'payment_check', 'activation', 'delivery', 'stock', 'hold', 'refund', 'document']),
     orderId: guid.nullable(), customerId: guid.nullable(), subscriptionId: guid.nullable(),
     team: z.enum(['payments', 'subscriptions', 'fulfillment', 'accounting']),
     priority: z.enum(['P1', 'P2']),
     action: z.enum(['inspect_order', 'inspect_customer']),
-    /** The provider's reference of a payment that goes back to the customer. */
+    /** The provider's reference of a payment that goes back to the customer, or that a person checks. */
     payment: bounded(240).optional(),
     assignment: assignment.optional(),
   })).max(50),

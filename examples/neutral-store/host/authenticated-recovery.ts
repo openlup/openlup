@@ -134,7 +134,7 @@ export function composeAuthenticatedRecovery(pool: Pool, options?: { channelKey?
           if (row.state === 'recovered' && row.case_status === 'recovered'
             && ['paid', 'fulfillment_pending', 'fulfilled'].includes(row.order_status) && row.intent_status === 'settled') return success('recovered');
           if (row.subscription_status !== 'active' || row.case_status !== 'open' || row.order_status !== 'pending_payment'
-            || row.intent_status === 'settled') return success('authorized_retry', 'review_required');
+            || row.intent_status === 'settled' || row.pricing_mode === 'net_fixed') return success('authorized_retry', 'review_required');
           if (row.state === 'prepared') return success('authorized_retry', row.dispatched ? 'dispatched' : 'processing');
           return success('authorized_retry', eligible() ? 'scheduled' : 'review_required');
         }
@@ -143,7 +143,7 @@ export function composeAuthenticatedRecovery(pool: Pool, options?: { channelKey?
           return success('authorized_retry', row.reconcile_reason === 'payment_outcome_unconfirmed' ? 'processing' : 'review_required');
         if (!['retry', 'customer'].includes(row.route) || row.case_attempt !== row.retry_attempt
           || (payload.expectedAttempt !== undefined && payload.expectedAttempt !== row.retry_attempt)
-          || row.active_token !== true || row.subscription_status !== 'active' || row.case_status !== 'open'
+          || row.pricing_mode === 'net_fixed' || row.active_token !== true || row.subscription_status !== 'active' || row.case_status !== 'open'
           || row.state !== 'waiting' || row.order_status !== 'pending_payment' || row.intent_status !== 'failed') return refused();
         if (row.health_state !== 'healthy' || row.card_refused || !row.method_ref || !row.evidence_ref
           || (channelKey === 'sandbox' && !row.sandbox_ready)

@@ -38,7 +38,8 @@ async function ownedCards(db: PaymentProviderExecutor, scope: Scope, ids: string
        AND public.subscription_method_chargeable_unattended(s.id,now())
        -- A declined renewal that waits for its next payment can use the new card. While a payment has no result, the card stays.
        AND NOT EXISTS(SELECT FROM public.subscription_cycles c WHERE c.subscription_id=s.id AND c.status='payment_pending'
-         AND NOT EXISTS(SELECT FROM public.subscription_retry_obligations o WHERE o.cycle_id=c.id AND o.state='waiting' AND o.retry_attempt>0))) AS eligible
+         AND NOT EXISTS(SELECT FROM public.subscription_retry_obligations o WHERE o.cycle_id=c.id AND o.state='waiting' AND o.retry_attempt>0
+           AND o.cycle_snapshot#>>'{pricingSnapshot,pricingMode}' IS DISTINCT FROM 'net_fixed'))) AS eligible
     FROM public.subscriptions s JOIN public.clients client ON client.id=s.client_id
     LEFT JOIN public.subscription_renewal_terms t ON t.subscription_id=s.id
     WHERE s.id=ANY($1::uuid[]) AND s.status='active' AND client.id=$2 AND client.principal_id=$3

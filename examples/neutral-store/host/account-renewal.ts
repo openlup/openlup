@@ -244,7 +244,7 @@ export async function readAccountRenewal(executor: Executor, scope: { principalI
       chargeAt: charges.get(String(row.id))?.chargeAt ?? null, nextCharge: charges.get(String(row.id)) ?? null,
       promisedArrival: { available: false as const },
       action: action && review ? { ...action, nextRetryAt: review.nextRetryAt,
-        recoveryEligible: action.recoveryEligible && review.issue !== 'unresolved' } : action,
+        recoveryEligible: action.recoveryEligible && !review.netFixed && review.issue !== 'unresolved' } : action,
       payment: payments.get(String(row.id)) ?? null, deliveryAlignment: alignments.get(String(row.id)) ?? null,
       effectiveAddress: addressEvents.rows.find(event => event.subscription_id === row.id)?.payload ?? null,
     };

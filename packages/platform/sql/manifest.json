@@ -1257,10 +1257,10 @@
       },
       {
         "file": "db/platform/migrations/20261219231840_renewal_payment_settles.sql",
-        "sha256": "302bf9a43d1019af600af5022b83b02977d93cf1d73e4e84f74d30ebdfb88599"
+        "sha256": "c591d7000c51eb4a0cae8df8a7beadfc9fc84b7ff2ce17ba8c753bd873c82cb2"
       }
     ],
-    "objectInventorySha256": "4e2e280d746611fc90e02cdd46c59e367c672809575e59f50f6a679f1e84d407",
+    "objectInventorySha256": "c05a171b2f845dbf0ece4cb6ad71aeab738efd2ffb2ac8d5b13a2bcf35ac230c",
     "qualified": {
       "baseline": {
         "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2541,15 +2541,15 @@
         },
         {
           "file": "db/platform/migrations/20261219231840_renewal_payment_settles.sql",
-          "sha256": "302bf9a43d1019af600af5022b83b02977d93cf1d73e4e84f74d30ebdfb88599"
+          "sha256": "c591d7000c51eb4a0cae8df8a7beadfc9fc84b7ff2ce17ba8c753bd873c82cb2"
         }
       ],
       "objectInventorySha256": {
         "bootstrapMigrator": {
-          "withRestore": "b7db205c96a1dd3fac2de8d6257af1756ff4e357165db44d2fa801cc09ce2da0"
+          "withRestore": "f702fdeba13336c791dd24d7d66eaa8af0d0cfd62ceb340890188e2b08f4e6a8"
         },
         "separateMigrator": {
-          "withRestore": "e3ff81163412005ae0b28f50f1f1ea1f1fcb27cd9598e4a4189fdb91f71712d3"
+          "withRestore": "d05cf57828f77743063800aef7767fe7307d1128a86bf10ea32d115b70e54d5d"
         }
       }
     },
@@ -3825,12 +3825,12 @@
         },
         {
           "file": "db/platform/migrations/20261219231840_renewal_payment_settles.sql",
-          "sha256": "302bf9a43d1019af600af5022b83b02977d93cf1d73e4e84f74d30ebdfb88599"
+          "sha256": "c591d7000c51eb4a0cae8df8a7beadfc9fc84b7ff2ce17ba8c753bd873c82cb2"
         }
       ],
       "objectInventorySha256": {
-        "installerManaged": "008a2960c13808f3319ff426d7f4f1acfb46a6cfbd61beee95959799a85dd159",
-        "operatorProvisioned": "0909d8da9bff0bb4524a45b8e25db12ec8b18b97f34c579559c0a5547798f776"
+        "installerManaged": "ed0bd7a07c99703641716cd1f5859a49f558b9e2e78bd740022d60ba3cd7f9bd",
+        "operatorProvisioned": "e6db9e64b16fcce9eb92e0d716a0d4d5da581c80ba09f8c792351aedd88cf835"
       }
     }
   },
@@ -5403,7 +5403,7 @@
     {
       "file": "20261219231840_renewal_payment_settles.sql",
       "source": "db/platform/migrations/20261219231840_renewal_payment_settles.sql",
-      "sha256": "302bf9a43d1019af600af5022b83b02977d93cf1d73e4e84f74d30ebdfb88599"
+      "sha256": "c591d7000c51eb4a0cae8df8a7beadfc9fc84b7ff2ce17ba8c753bd873c82cb2"
     },
     {
       "file": "q2_00000000000000_platform_baseline.sql",

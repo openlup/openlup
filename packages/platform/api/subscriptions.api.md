@@ -1685,6 +1685,10 @@ export interface NativeLifecycleMessagesOptions {
     skipSubscription?: SkipSubscription;
     /** With reconcileChanges, report the current later schedule after all active parcels arrive. */
     reconcileDeliverySchedule?: boolean;
+    /** With reconcileChanges, tell the customer once about a declined renewal that is never tried again, because its tax is
+     * added on top of the price. `bind` gets the kind `subscription.renewal_declined` with `operationId`, `amountMinor`,
+     * `currency` and `temporary`: true only when the same card can be expected to pay the next delivery. */
+    reportDeclinedRenewals?: boolean;
     /** Stop dispatch only for a proven stale capture or changed frozen recipient. Preserve prior attempts for reconciliation. */
     isObsoleteCapture?(error: unknown): boolean;
     /** With reconcileChanges, check separate durable transport evidence before suppression or refusal
@@ -1961,7 +1965,6 @@ export interface ProviderRenewalPaymentPorts {
                 capturedAmountBasis?: "provider_capture_v1";
                 providerAccountRef?: string;
                 intentRef?: string;
-                eventPaymentRef?: string;
                 unfinished?: true;
                 refusal?: {
                     code: PaymentFailureClass;
@@ -1969,7 +1972,6 @@ export interface ProviderRenewalPaymentPorts {
             } | {
                 kind: "unknown" | "unsupported" | "absent";
                 diagnostic?: "identity_mismatch" | "money_mismatch" | "capture_review";
-                eventPaymentRef?: string;
             }>;
             /** The provider's own list of the payments of one renewal. It alone proves that the provider never took a payment. */
             findPayments?(input: {
@@ -2165,14 +2167,12 @@ export interface ProviderRenewalSettle {
         }): Promise<boolean>;
     }): Promise<ProviderRenewalSettleResult>;
 }
-type Options = ProviderRenewalPaymentRecorderOptions;
 /**
  * Ends the renewal payments that have no final result, beside the binding of the same input. A host runs it under the lease
  * of its renewal job, before the retries. The provider's own answers decide everything: paid, refused, still under way, or
  * never received. Only a refusal lets the ordinary retry charge again.
  */
-export declare function createPostgresProviderRenewalSettle(input: Options): ProviderRenewalSettle;
-export {};
+export declare function createPostgresProviderRenewalSettle(input: ProviderRenewalPaymentRecorderOptions): ProviderRenewalSettle;
 ```
 ## dist/subscriptions/postgresRenewalSettlement.d.ts
 

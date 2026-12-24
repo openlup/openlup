@@ -2247,7 +2247,7 @@ After that start, the background worker charges due subscriptions without a furt
 command, in the sandbox or with the connected payment provider. If you start the
 host without `--worker`, only the renewal command above does this. If the process
 ends before the store saved the result of a payment, the next runs ask the provider
-and finish the renewal, [without an operator](../../reference/limits.md#renewal-payments-without-a-final-result).
+and [finish the renewal](../../reference/limits.md#renewal-payments-without-a-final-result).
 A purchase must
 complete payment and reach its scheduled cycle before it is eligible.
 Use an isolated demonstration and a successful sandbox outcome to read back
@@ -2281,7 +2281,7 @@ sent. Each run checks it again:
 | `earlier_payment_unresolved` | None. The store asks the provider again. |
 | `earlier_payment_account_unknown` | The earlier payment has no saved account, or it belongs to another account or mode. Nothing cancels it. Agree another way to pay with the customer. |
 | `provider_close_unsupported` | The payment adapter cannot cancel a payment. Agree another way to pay with the customer. |
-| `retry_overdue` | The retry is older than `renewal.retryMaxAgeHours`, and the link in the customer's message has ended. Send a new payment link. |
+| `retry_overdue` | The retry is older than `renewal.retryMaxAgeHours`, and the link in the customer's message has ended. Send a new payment link. If the page refuses the customer's confirmation, see [failed renewals](../../reference/limits.md#failed-renewals-with-a-payment-provider). |
 | `renewal_consent_withdrawn` | The terms no longer hold the permission that the renewal started with. Ask the customer to allow renewal charges. |
 | `payment_method_unavailable` | Check the saved payment method of this subscription. |
 | `customer_confirmation_ended` | The confirmation of the customer can no longer be used. Send a new payment link. |

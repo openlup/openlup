@@ -18,7 +18,7 @@ if (!forward) throw new Error("Missing the renewal payment forward");
 const routine = async (owner: Pool, name: string) => (await owner.query(`SELECT p.prosecdef AS definer,p.proconfig AS settings,p.provolatile AS volatile,
     has_function_privilege('public',p.oid,'EXECUTE') AS anyone,p.proowner::regrole::text AS owner
   FROM pg_proc p WHERE p.pronamespace='public'::regnamespace AND p.proname=$1`, [name])).rows;
-const edited = ["subscription_retry_decision", "subscription_retry_job_candidates", "subscription_try_schedule_recovery_retry", "payment_provider_attempt_prepare"];
+const edited = ["subscription_retry_decision", "payment_order_refund_balance"];
 
 it.each(["legacy", "bootstrap", "admin-managed"] as const)("upgrades the waiting renewals of an installed %s store without a changed row", async profile => {
   const store = await installAccountMutationsBeforeForward(manifest, forward, profile, "renewal-settles-upgrade");
@@ -50,7 +50,7 @@ it.each(["legacy", "bootstrap", "admin-managed"] as const)("upgrades the waiting
 
     expect(await lifecycleRows(store.owner)).toEqual(rows);
     expect(await attributes()).toEqual(before);
-    expect(await routes()).toEqual(["retry", "retry", "retry"]);
+    expect(await routes()).toEqual(["retry", "manual", "retry"]);
     // Every refusal from before the upgrade can still turn out to be paid, so the store asks about each one.
     expect((await store.runtime.query("SELECT operation_id,phase FROM public.subscription_renewal_payments_due($1,$2,10) ORDER BY 1", [later(2), channel])).rows)
       .toEqual([plain, net, unknown].map(({ operation }) => ({ operation_id: operation, phase: "refused" })).sort((a, b) => a.operation_id < b.operation_id ? -1 : 1));

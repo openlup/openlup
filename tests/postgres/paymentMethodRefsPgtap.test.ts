@@ -379,21 +379,19 @@ it("allows an exhausted rung only through recorded token authority without reple
 });
 
 
-it("schedules a net-priced repair like any other, and prepare accepts exactly what was scheduled", async () => {
+it("refuses to schedule a net-priced repair that prepare would refuse and writes no schedule event", async () => {
   const f = await declined(), m = await method(f, randomUUID(), { recoveryCaseId: f.caseId });
   await db.query(`UPDATE public.subscription_retry_obligations
     SET cycle_snapshot=jsonb_set(cycle_snapshot,'{pricingSnapshot}',coalesce(cycle_snapshot->'pricingSnapshot','{}')||'{"pricingMode":"net_fixed"}') WHERE id=$1`, [f.obligation]);
-  expect(await call(db, "subscription_retry_decision", [f.obligation, AT])).toEqual({ route: "retry", failureClass: "temporary" });
+  expect(await call(db, "subscription_retry_decision", [f.obligation, AT])).toEqual({ route: "manual", failureClass: "temporary" });
   const authority = await authorize(f, m);
-  expect(await call(db, "subscription_retry_schedule_recovery", [f.operation, "net-priced", authority.id, AT])).toMatchObject({ scheduled: true });
-  expect(await call(db, "subscription_retry_schedule_recovery", [f.operation, "net-priced-again", authority.id, AT])).toMatchObject({ scheduled: false });
-  const scheduled = async () => (await db.query("SELECT count(*)::int AS n FROM public.subscription_events WHERE subscription_id=$1 AND event_type='subscription.retry_scheduled'", [f.subscription])).rows[0].n;
-  expect(await scheduled()).toBe(1);
-  const due = await retryDueAt(db, f.operation), input = { ...request(f), paymentMethodRef: m.reference };
-  expect((await db.query("SELECT id FROM public.subscription_retry_job_candidates($1,500,'native')", [due])).rows).toContainEqual({ id: f.obligation });
-  expect(await call(db, "subscription_retry_prepare", [f.operation, "net-priced:prepare", input, due])).toMatchObject({ execute: true, attemptSequence: 1 });
-  expect(await call(db, "subscription_retry_prepare", [f.operation, "net-priced:prepare", input, due])).toMatchObject({ execute: false, replayed: true });
-  expect(await scheduled()).toBe(1);
+  const before = await methodRows();
+  const refused = { scheduled: false, reason: "recovery_manual_review" };
+  expect(await call(db, "subscription_try_schedule_recovery_retry", [f.caseId, m.reference, AT, "recovery_redeem"])).toEqual(refused);
+  expect(await call(db, "subscription_retry_schedule_recovery", [f.operation, "manual-review", authority.id, AT])).toEqual(refused);
+  expect(await call(db, "subscription_try_schedule_recovery_retry", [f.caseId, m.reference, AT, "method_ref_webhook"])).toEqual(refused);
+  expect((await db.query("SELECT count(*)::int AS n FROM public.subscription_events WHERE subscription_id=$1 AND event_type='subscription.retry_scheduled'", [f.subscription])).rows[0].n).toBe(0);
+  expect(await methodRows()).toEqual(before);
 });
 
 it("consumes the provider owner's canonical failure once and replays its original result without another rung or case", async () => {

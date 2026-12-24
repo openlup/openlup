@@ -43,10 +43,7 @@ export function createTpayPaymentReconciliationProvider(
         const url = validatedTpayPaymentUrl(transaction);
         clientAction = url ? { kind: "redirect", url } : null;
       }
-      // The store sends its payment intent as `hiddenDescription` when it creates the transaction. The provider returns it unchanged.
-      const intentRef = readOptionalString(transaction, "hiddenDescription"), eventPaymentRef = readOptionalString(transaction, "title");
-      return { status, identityMatches, configuredMoneyMatches, manualReviewRequired, clientAction, ...(intentRef ? { intentRef } : {}),
-        ...(eventPaymentRef ? { eventPaymentRef } : {}) };
+      return { status, identityMatches, configuredMoneyMatches, manualReviewRequired, clientAction };
     },
     async readPayment(input) {
       const transaction = await client.getTransaction(input.providerPaymentId);

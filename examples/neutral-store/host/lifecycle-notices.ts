@@ -11,7 +11,7 @@ import type { NativeLifecycleNotice, NativeLifecycleMessagesOptions, NativeWinba
 import type { TransactionalDeliveryCommand, TransactionalDeliveryReceiptStore } from '@openlup/platform/communications/contracts';
 import { createPrivateCapture, type PrivateCapture, type CaptureValue } from './private-capture.ts';
 import { createNoticeArtifacts, isNoticeKind, type NoticeArtifactV1 } from './notice-artifact.ts';
-import { assertRenewalConfig, retryMaxAgeHours } from '../shared/renewal-config.ts';
+import { assertRenewalConfig, declinedRenewalAdvice, pauseOffered, retryMaxAgeHours } from '../shared/renewal-config.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { copy as portalCopy } from '../owned/copy.ts';
 import { refusedCardAdvice, unconfirmedPaymentAdvice } from '../shared/recovery-config.ts';
@@ -178,6 +178,7 @@ export function createLifecycleNoticeHost(input: {
     if (notice.kind !== 'payment_recovery' && row.superseded) throw new ObsoleteCapture('starter_notice_capture_obsolete');
     // A reclaimed reminder without a capture can be retired above, never reconstructed.
     if (missingCapture && Number(row.attempt_count) !== 1) return fail();
+    if (row.route === 'manual' || row.pricing_mode === 'net_fixed') throw new ObsoleteCapture('starter_notice_capture_obsolete');
     return row;
   }
   async function readToken(db: Executor, record: NoticeArtifactV1) {
@@ -187,6 +188,7 @@ export function createLifecycleNoticeHost(input: {
       JOIN public.subscription_retry_obligations obligation ON obligation.order_id=o.id
         AND obligation.case_id=$5::uuid AND obligation.renewal_operation_id=$6::uuid AND obligation.state<>'recovered'
       JOIN public.subscription_renewal_operations operation ON operation.id=obligation.renewal_operation_id
+        AND operation.cycle_snapshot#>>'{pricingSnapshot,pricingMode}' IS DISTINCT FROM 'net_fixed'
       JOIN public.subscriptions s ON s.id=obligation.subscription_id AND s.id=$7::uuid
         AND s.client_id=token.client_id AND s.status='active'
       JOIN public.subscription_dunning_cases c ON c.id=obligation.case_id AND c.subscription_id=s.id
@@ -317,8 +319,8 @@ export function createLifecycleNoticeHost(input: {
       // A pending failure can outlive its retry permission. Re-render with
       // the frozen token and compare before reusing the captured command.
       // A confirmation without an earlier attempt never left the store, so its text can still be corrected below.
-      // In capture mode the stored text is the delivery itself.
-      const correctable = existing && reconcile && kind === 'subscription.created' && input.email?.mode === 'test';
+      // The same holds for the only message about a declined renewal. In capture mode the stored text is the delivery itself.
+      const correctable = existing && reconcile && ['subscription.created', 'subscription.renewal_declined'].includes(kind) && input.email?.mode === 'test';
       if (!record || (refreshable && !priorEmail) || kind === 'payment_failed') {
         let token = record?.token ?? null, expiresAt = record?.expiresAt ?? null;
         if (needsToken && !record) {
@@ -365,6 +367,7 @@ export function createLifecycleNoticeHost(input: {
             'subscription.cycle_skipped': change.skip,
             'subscription.delivery_rescheduled': notice.payload.afterDelivery === true
               ? (pl ? 'Harmonogram po doręczeniu' : 'Schedule after delivery') : change.slide,
+            'subscription.renewal_declined': pl ? 'Płatność za odnowienie nie powiodła się' : 'Your renewal payment did not go through',
             'subscription_stock_wait.started': change.waiting,
             'subscription_stock_wait.resumed': change.resumed,
           } : {}),
@@ -438,6 +441,12 @@ export function createLifecycleNoticeHost(input: {
           else if (payload.pauseEndsAt === null) lines.push(change.paused);
         }
         if (reconcile && (notice.kind === 'subscription.resumed' || notice.kind === 'subscription.pause_reminder_due')) lines.push(change.payment);
+        if (reconcile && notice.kind === 'subscription.renewal_declined') {
+          const unpaid = formatCurrencyMinor(Number(payload.amountMinor), { currency: String(payload.currency), locale });
+          lines.push(...declinedRenewalAdvice(locale, payload.temporary === true && pauseOffered(config.renewal.subscriptionCare)),
+            `${pl ? 'Nieopłacona dostawa' : 'Unpaid delivery'}: ${unpaid}`, `${pl ? 'Numer odnowienia' : 'Renewal reference'}: ${payload.operationId}`);
+          if (config.supportEmail) lines.push(`${pl ? 'Pytania' : 'Questions'}: ${config.supportEmail}`);
+        }
         if (notice.kind.startsWith('subscription_stock_wait.')) {
           lines.push(`${change.cycle} #${payload.cycleNumber}`);
           when(change.cycle, payload.scheduledAt);
@@ -455,7 +464,7 @@ export function createLifecycleNoticeHost(input: {
             when(portalCopy[locale].careNext, payload.nextCycleAt);
           }
         }
-        if (['subscription.renewal_upcoming', 'subscription.pause_reminder_due', 'subscription.renewal_at_risk'].includes(notice.kind)) {
+        if (['subscription.renewal_upcoming', 'subscription.pause_reminder_due', 'subscription.renewal_at_risk', 'subscription.renewal_declined'].includes(notice.kind)) {
           const account = new URL(routes.account[locale], input.publicOrigin);
           account.searchParams.set('sub', notice.subscriptionId);
           if (notice.kind === 'subscription.renewal_at_risk') account.searchParams.set('sekcja', 'payments');

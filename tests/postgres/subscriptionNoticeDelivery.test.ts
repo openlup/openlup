@@ -392,18 +392,19 @@ it("withdraws the original exhaustion alert when the replacement fails on the sa
   expect(await notice(first.notificationId)).toMatchObject({ status: "skipped" });
 });
 
-it.each(["replay", "replay expired", "lost reply", "paid", "changed address", "revoked link", "consent", "wrong mailbox", "disconnected", "exhausted", "net price"])(
+it.each(["replay", "replay expired", "lost reply", "paid", "changed address", "revoked link", "consent", "wrong mailbox", "disconnected", "exhausted", "manual", "manual after claim"])(
   "guards renewal mailbox delivery after claiming the send · %s", async scenario => {
     const f = await sandboxRenewal(admin), original = await prepareOriginal(admin, f);
     await call(runtime, "subscription_retry_apply_failure", [f.operation, randomUUID(), decline(0, new Date().toISOString()),
       ...(["exhausted", "replay expired"].includes(scenario) ? [{ backoffHours: [] }] : [])]);
     const opened = await call(runtime, "subscription_retry_open_case", [f.operation, "failed", "/repair"]);
     const key = `subscription-notice:dunning:${opened.notificationId}`;
-    if (scenario === "net price") {
+    const makeManual = async () => {
       await admin.query(`UPDATE public.subscription_retry_obligations SET cycle_snapshot=jsonb_set(cycle_snapshot,
         '{pricingSnapshot}',coalesce(cycle_snapshot->'pricingSnapshot','{}')||'{"pricingMode":"net_fixed"}')
         WHERE renewal_operation_id=$1`, [f.operation]);
-    }
+    };
+    if (scenario === "manual") await makeManual();
     const directory = `.context/scratch/v/mail-${randomUUID()}`;
     const store = createPostgresTransactionalDeliveryStore({ connectionString: runtimeUrl });
     const recipient = `${f.client}@example.invalid`;
@@ -416,6 +417,7 @@ it.each(["replay", "replay expired", "lost reply", "paid", "changed address", "r
       const result = await store.recordFailed(input);
       if (input.errorCode === "email_delivery_unknown" && ++claims === 1) {
         if (scenario === "paid") await settle();
+        if (scenario === "manual after claim") await makeManual();
         if (scenario === "changed address") await admin.query("UPDATE public.clients SET email=$2 WHERE id=$1", [f.client, "changed@example.invalid"]);
         if (scenario === "consent") await admin.query(`INSERT INTO public.communication_recipient_consents
           (recipient_fingerprint,purpose,state) VALUES($1,'subscription_dunning','denied')`, [createHash("sha256").update(recipient).digest("hex")]);
@@ -444,9 +446,18 @@ it.each(["replay", "replay expired", "lost reply", "paid", "changed address", "r
     try {
       const interrupted = scenario.startsWith("replay");
       await run(attempt(interrupted));
-      const expected = interrupted || ["lost reply", "exhausted", "net price"].includes(scenario);
+      const expected = interrupted || scenario === "lost reply" || scenario === "exhausted";
       expect(inbox.sent.length).toBe(expected ? 1 : 0);
-      expect(claims).toBe(["wrong mailbox", "disconnected"].includes(scenario) ? 0 : 1);
+      expect(claims).toBe(["wrong mailbox", "disconnected", "manual"].includes(scenario) ? 0 : 1);
+      if (scenario.startsWith("manual")) {
+        expect((await runtime.query(`SELECT public.subscription_retry_decision(id,now())->>'route' AS route
+          FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1`, [f.operation])).rows[0].route).toBe("manual");
+        expect((await email.read(key))?.state).toBe(scenario === "manual" ? undefined : "refused");
+      }
+      if (scenario === "manual") {
+        expect((await notice(opened.notificationId)).status).toBe("skipped");
+        expect((await runtime.query("SELECT id FROM public.commerce_checkout_recovery_tokens WHERE order_id=$1", [original.orderId])).rows).toHaveLength(0);
+      }
       if (expected) expect(inbox.sent[0]!.text?.includes("token=")).toBe(true);
       if (interrupted) {
         expect(await store.readReceipt(key)).toBeNull();
@@ -468,7 +479,7 @@ it.each(["replay", "replay expired", "lost reply", "paid", "changed address", "r
       }
       expect(inbox.sent.filter(message => message.text?.includes("token=")).length).toBe(expected ? 1 : 0);
       if (scenario === "lost reply") expect((await email.read(key))?.state).toBe("unknown");
-      if (interrupted || ["exhausted", "net price"].includes(scenario)) {
+      if (interrupted || scenario === "exhausted") {
         expect((await notice(opened.notificationId)).status).toBe(scenario === "replay" ? "skipped" : "sent");
         expect((await store.readReceipt(key))?.deliveryReference).toBe((await email.read(key))?.deliveryReference);
       } else expect((await store.readReceipt(key))?.state).not.toBe("accepted");

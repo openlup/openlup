@@ -551,6 +551,8 @@ it("support exception queue reads live owner cases across pages and operators", 
       SELECT id,'issue','failed','2026-08-04 10:00Z' FROM doc)
     INSERT INTO public.accounting_document_deliveries(document_id,channel,recipient_reference,status,updated_at)
     SELECT id,'email','recipient','failed','2026-08-04 09:00Z' FROM doc`, [orderId, randomUUID()]);
+  const net = await preparedRenewal();
+  await owner.query(`UPDATE public.subscription_renewal_operations SET cycle_snapshot='{"pricingSnapshot":{"pricingMode":"net_fixed"}}' WHERE id=$1`, [net]);
   const op = await preparedRenewal();
   const { rows: [stock] } = await owner.query(`INSERT INTO public.subscription_stock_wait_cases(subscription_id,client_id,
     renewal_operation_id,scheduled_at,cycle_number,state,due_snapshot,cycle_snapshot,fingerprint,identity_key,deficits)
@@ -575,6 +577,7 @@ it("support exception queue reads live owner cases across pages and operators", 
   }
   expect(items).toEqual((await read({ limit: 50 })).items);
   expect(new Set(items.map(item => item.reference)).size).toBe(items.length);
+  expect(items).toContainEqual(expect.objectContaining({ reference: "net_review:" + net, team: "payments" }));
   expect(items).toContainEqual(expect.objectContaining({ kind: "payment", orderId: uncertain }));
   expect(items).toContainEqual(expect.objectContaining({ kind: "refund", orderId: refund }));
   for (const [kind,id] of [["subscription",stock.subscription_id],["customer",stock.client_id]]) {

@@ -20,7 +20,7 @@ export function renewalAdapter(adapter: PaymentAdapter, rail: Pick<ReturnType<ty
         const observed = await rail.adapter.readbackPort.readPayment(request);
         if (!('observedMoney' in observed)) return observed;
         const { kind, identity, expectedMoney, purpose, observedMoney, providerOccurredAt } = observed;
-        const optional = ['refusal', 'handoff', 'intentRef', 'eventPaymentRef', 'providerAccountRef', 'unfinished', 'capturedAmountBasis'] as const;
+        const optional = ['refusal', 'handoff', 'intentRef', 'providerAccountRef', 'unfinished', 'capturedAmountBasis'] as const;
         return { kind, identity, expectedMoney, purpose, observedMoney, providerOccurredAt,
           ...Object.fromEntries(optional.flatMap(name => observed[name] === undefined ? [] : [[name, observed[name]]])) };
       },

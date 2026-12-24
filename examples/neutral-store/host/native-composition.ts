@@ -585,7 +585,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
           event: NormalizedProviderPaymentWebhook,
           control: PaymentWebhookControlPort,
         ): PaymentWebhookControlPort => {
-          // The renewal decides first: a refund of its second payment ends there and leaves the order and its mail alone.
+          // The renewal decides first: the refund of a renewal that ended unpaid has no paid order to change.
           const renewalInner = (ev: NormalizedProviderPaymentWebhook, ctrl: PaymentWebhookControlPort): PaymentWebhookControlPort => {
             const refund = settleRefundWebhook(pool, adapter, ev, ctrl, db => createPostgresPaymentWebhookControlPort(db, config.purchase.sandbox));
             return renewalRef.current ? renewalRef.current.composeWebhook(ev, refund) : refund;

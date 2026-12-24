@@ -177,10 +177,11 @@ async function amountOf(db: Db, subscriptionId: string, scheduledAt: string) {
 }
 
 /** The renewal payments without a final result. The running store asks the provider about them, also while it is held.
- * `stopsRelease`: an answer can still come. Not every connection answers, so a payment that nobody could ask about stops for a day. */
+ * `stopsRelease`: an answer can still come. Not every connection answers, so a payment that nobody could ask about stops for a day.
+ * An `unconfirmed` one has tax on top and is never charged again, so it stops nothing. */
 async function openPayments(db: Db, config: StoreConfig, hold: JobsHold) {
   const { rows } = await db.query(`SELECT d.subscription_id AS subscription,c.email AS customer,${iso('d.since')} AS "sentAt",${iso('d.asked')} AS "askedAt",d.answer,
-      CASE WHEN d.asked>=$1::timestamptz THEN d.answer NOT IN ('unreachable','unclear') ELSE $1::timestamptz>now()-interval '1 day' END AS "stopsRelease"
+      CASE WHEN d.asked>=$1::timestamptz AND d.answer<>'not_recorded' THEN d.answer NOT IN ('unreachable','unclear','unconfirmed') ELSE $1::timestamptz>now()-interval '1 day' END AS "stopsRelease"
     FROM public.subscription_renewal_payments_due(now(),NULL,2147483647,'infinity') d JOIN public.subscriptions s ON s.id=d.subscription_id
       JOIN public.clients c ON c.id=s.client_id WHERE d.phase='open' ORDER BY d.since,1`, [hold.heldAt]);
   const other = await otherStoreSubscriptions(db, config), own: Row[] = [];

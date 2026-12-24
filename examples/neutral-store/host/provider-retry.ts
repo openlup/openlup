@@ -60,6 +60,7 @@ export function createProviderRetry(input: {
         coalesce(decision ? 'methodUnavailable',false) AS "methodUnavailable"
       FROM public.subscription_retry_obligations o
       JOIN public.subscription_renewal_operations op ON op.id=o.renewal_operation_id AND op.cycle_snapshot->>'settlementChannelKey'=$2
+        AND op.cycle_snapshot#>>'{pricingSnapshot,pricingMode}' IS DISTINCT FROM 'net_fixed'
       JOIN public.subscriptions s ON s.id=o.subscription_id AND s.status='active'
       JOIN public.subscription_cycles cycle ON cycle.id=o.cycle_id AND cycle.status='payment_pending'
       JOIN public.commerce_settlement_intents i ON i.id=o.settlement_intent_id AND i.status<>'settled'
@@ -79,6 +80,7 @@ export function createProviderRetry(input: {
         i.amount_minor::text AS "amountMinor", i.currency_code AS currency
       FROM public.subscription_retry_obligations o
       JOIN public.subscription_renewal_operations op ON op.id=o.renewal_operation_id AND op.cycle_snapshot->>'settlementChannelKey'=$2
+        AND op.cycle_snapshot#>>'{pricingSnapshot,pricingMode}' IS DISTINCT FROM 'net_fixed'
       JOIN public.subscriptions s ON s.id=o.subscription_id AND s.status='active'
       JOIN public.subscription_cycles cycle ON cycle.id=o.cycle_id AND cycle.status='payment_pending'
       JOIN public.commerce_settlement_intents i ON i.id=o.settlement_intent_id AND i.status<>'settled'
