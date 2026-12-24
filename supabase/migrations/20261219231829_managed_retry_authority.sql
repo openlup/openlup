@@ -1340,7 +1340,11 @@ BEGIN
   IF v_recovery_cycle.paid_at IS NOT NULL OR v_recovery_cycle.status IN ('paid','cancelled','skipped') THEN
     RAISE EXCEPTION 'payment_control_recovery_authority_invalid' USING ERRCODE='55000';
   END IF;
-  IF v_recovery_cycle.retry_attempt>0 AND (v_recovery_cycle.status<>'retry_scheduled'
+  -- Only the validated, customer-initiated activation retry above can
+  -- proceed without a renewal schedule after an initial checkout decline.
+  IF (v_inline_retry AND v_inline_purchase_context = 'subscription_initial'
+      AND v_subscription_status = 'pending_activation') IS NOT TRUE
+    AND v_recovery_cycle.retry_attempt>0 AND (v_recovery_cycle.status<>'retry_scheduled'
       OR v_recovery_cycle.next_retry_at IS NULL
       OR v_recovery_cycle.next_retry_at>now() OR v_recovery_cycle.renewal_quarantined_until>now()
       OR v_intent.status<>'failed' OR NOT EXISTS (
