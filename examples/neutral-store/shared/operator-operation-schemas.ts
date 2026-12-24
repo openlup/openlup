@@ -707,7 +707,7 @@ export const exceptionsResult = z.strictObject({
   }).optional(),
   items: z.array(exceptionPosition.extend({
     evidenceAt: date,
-    kind: z.enum(['payment', 'net_review', 'activation', 'delivery', 'stock', 'hold', 'refund', 'document']),
+    kind: z.enum(['payment', 'net_review', 'renewal_unconfirmed', 'activation', 'delivery', 'stock', 'hold', 'refund', 'document']),
     orderId: guid.nullable(), customerId: guid.nullable(), subscriptionId: guid.nullable(),
     team: z.enum(['payments', 'subscriptions', 'fulfillment', 'accounting']),
     priority: z.enum(['P1', 'P2']),
