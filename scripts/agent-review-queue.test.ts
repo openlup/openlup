@@ -84,21 +84,27 @@ function handoffFixture(candidate = receipt) {
   const pr = { number: candidate.pr, state: 'open', draft: false, merged: false, base: { ref: 'main', repo: repository },
     head: { sha: candidate.head, ref: run.head_branch, repo: structuredClone(repository) } };
   const queuePr = { id: `PR_${candidate.pr}`, number: candidate.pr, state: 'OPEN', isDraft: false, merged: false, baseRefName: 'main', headRefOid: candidate.head,
+    title: 'A change', body: 'Signed-off-by: Example <author@example.com>',
     mergeable: 'MERGEABLE', autoMergeRequest: { enabledAt: '2026-10-24T12:00:00Z', enabledBy: { login: 'merge-owner' } }, mergeQueueEntry: null as null | { id: string },
     timelineItems: { nodes: [] as { createdAt: string }[] } };
   const jobs = [...REQUIRED_CONTEXTS, 'native-review'].map((name, index) => ({ id: index + 1, name, run_id: run.id, run_attempt: 1, head_sha: candidate.head, status: 'completed', conclusion: 'success' }));
-  const f = { event: { action: 'completed', repository, workflow_run: structuredClone(run) },
+  const settings = { mergeQueue: { configuration: { mergeMethod: 'MERGE' } },
+    mergeCommitTitle: 'PR_TITLE', mergeCommitMessage: 'PR_BODY',
+    squashMergeCommitTitle: 'PR_TITLE', squashMergeCommitMessage: 'PR_BODY' };
+  const f = { settings, event: { action: 'completed', repository, workflow_run: structuredClone(run) },
     env: { GITHUB_EVENT_NAME: 'workflow_run', GITHUB_REPOSITORY: 'openlup/openlup', GITHUB_REF: 'refs/heads/main' }, run, pr, queuePr,
     pulls: [pr], listing: { total_count: 1, workflow_runs: [run] }, result: { total_count: jobs.length, jobs }, comments: [comment({ body: body(candidate) })],
-    permission: 'write', clock: time, getHook: (_path: string) => {} };
+    permission: 'write', reviewPermission: 'write', clock: time, getHook: (_path: string) => {} };
   const api = { get: vi.fn(async (path: string) => {
     f.getHook(path);
     if (path.startsWith('/graphql?')) {
-      if (decodeURIComponent(path).includes('mergeQueue(')) {
+      if (decodeURIComponent(path).includes('entries(first:')) {
         return { data: { repository: { mergeQueue: { entries: { pageInfo: { hasNextPage: false }, nodes: [] } } } } };
       }
-      return { data: { repository: { pullRequest: structuredClone(f.queuePr) } } };
+      return { data: { repository: { ...structuredClone(f.settings), pullRequest: structuredClone(f.queuePr) } } };
     }
+    if (path.includes('/issues/comments/')) return structuredClone(f.comments[0]);
+    if (path.includes('/collaborators/review-owner/')) return { permission: f.reviewPermission };
     if (path.includes('/collaborators/')) return { permission: f.permission };
     if (path.includes('/jobs?')) {
       const params = new URL(path, 'https://example.invalid').searchParams;
@@ -122,7 +128,7 @@ function handoffFixture(candidate = receipt) {
   });
   const enqueue = vi.fn(async () => { f.queuePr.mergeQueueEntry = { id: 'QUEUE_1' }; return { id: 'QUEUE_1' }; });
   const pauseMergeability = vi.fn(async (_ms: number) => {});
-  const liveReads = () => api.get.mock.calls.filter(([path]) => path.startsWith('/graphql?') && !decodeURIComponent(path).includes('mergeQueue(')).length;
+  const liveReads = () => api.get.mock.calls.filter(([path]) => path.startsWith('/graphql?') && !decodeURIComponent(path).includes('entries(first:')).length;
   return { ...f, api, runGit, enqueue, pauseMergeability, liveReads, state: f,
     execute: () => enqueueAfterChecks({ event: f.event, env: f.env, api, runGit, enqueue, pauseMergeability, now: () => f.clock }) };
 }
@@ -511,7 +517,7 @@ describe('CI completion queue handoff', () => {
     expect(f.enqueue).toHaveBeenCalledExactlyOnceWith({ pullRequestId: 'PR_12', expectedHeadOid: receipt.head, jump: false });
     expect(f.api.get).toHaveBeenCalledWith(expect.stringContaining(`head=${encodeURIComponent(`${fork ? 'contributor' : 'openlup'}:task/queue`)}`));
     expect(f.runGit).toHaveBeenCalledWith(expect.any(String), 'diff', '--raw', '--no-abbrev', '--no-renames', '-z', receipt.base, receipt.head);
-    expect(f.api.get.mock.calls.filter(([path]) => path.includes('/issues/'))).toHaveLength(1);
+    expect(f.api.get.mock.calls.filter(([path]) => path.includes('/issues/'))).toHaveLength(2);
   });
   it.each([
     ['wrong repository', (f: ReturnType<typeof handoffFixture>) => { f.event.repository.id = 2; }],
@@ -542,6 +548,62 @@ describe('CI completion queue handoff', () => {
     const f = handoffFixture(); change(f);
     await expect(f.execute()).rejects.toThrow(); expect(f.enqueue).not.toHaveBeenCalled();
     expect(f.api.get.mock.calls.filter(([path]) => path.includes('/issues/')).length).toBeLessThanOrEqual(1);
+  });
+  it('checks the squash message settings again at the actual enqueue boundary', async () => {
+    const f = handoffFixture();
+    f.settings.mergeQueue.configuration.mergeMethod = 'SQUASH';
+    f.settings.mergeCommitMessage = 'BLANK';
+    await expect(f.execute()).resolves.toMatchObject({ status: 'enqueued' });
+    await expect(f.execute()).resolves.toMatchObject({ status: 'skipped' });
+    expect(f.enqueue).toHaveBeenCalledOnce();
+  });
+  it.each(['disarmed', 'queued', 'intent', 'permission', 'attempt', 'settings', 'body', 'method', 'history'])(
+    'does not enqueue after %s changes during peer inspection', async change => {
+      const f = handoffFixture();
+      f.settings.mergeQueue.configuration.mergeMethod = 'SQUASH';
+      f.state.getHook = path => {
+        if (!decodeURIComponent(path).includes('entries(first:')) return;
+        if (change === 'disarmed') Object.assign(f.queuePr, { autoMergeRequest: null });
+        if (change === 'queued') f.queuePr.mergeQueueEntry = { id: 'existing' };
+        if (change === 'intent') f.queuePr.autoMergeRequest.enabledAt = '2026-10-24T12:03:00Z';
+        if (change === 'permission') f.state.permission = 'read';
+        if (change === 'attempt') f.run.run_attempt++;
+        if (change === 'settings') f.settings.squashMergeCommitMessage = 'COMMIT_MESSAGES';
+        if (change === 'body') f.queuePr.body = 'missing sign-off';
+        if (change === 'method') f.settings.mergeQueue.configuration.mergeMethod = 'MERGE';
+        if (change === 'history') f.queuePr.timelineItems.nodes.push({ createdAt: f.queuePr.autoMergeRequest.enabledAt });
+      };
+      if (['disarmed', 'queued', 'history'].includes(change)) await expect(f.execute()).resolves.toMatchObject({ status: 'skipped' });
+      else await expect(f.execute()).rejects.toThrow();
+      expect(f.enqueue).not.toHaveBeenCalled();
+    });
+  it.each(['removed', 'reposted', 'edited', 'author', 'revoked'])(
+    'refuses a receipt %s during peer inspection', async change => {
+      const f = handoffFixture();
+      f.state.getHook = path => {
+        if (!decodeURIComponent(path).includes('entries(first:')) return;
+        if (change === 'removed') f.state.comments = [];
+        if (change === 'reposted') f.state.comments = [comment({ id: 2 })];
+        if (change === 'edited') f.state.comments = [comment({ body: body({ ...receipt, reviewers: ['other'] }) })];
+        if (change === 'author') f.state.comments = [comment({ user: { login: 'other', type: 'User' } })];
+        if (change === 'revoked') f.state.reviewPermission = 'read';
+      };
+      await expect(f.execute()).rejects.toThrow('review receipt');
+      expect(f.enqueue).not.toHaveBeenCalled();
+    });
+  it('keeps the recorded receipt expiration informational during revalidation', async () => {
+    const f = handoffFixture();
+    f.state.clock = receipt.expires + 1;
+    await expect(f.execute()).resolves.toMatchObject({ status: 'enqueued' });
+  });
+  it('reports an actual conflict immediately after scanning peers', async () => {
+    const f = handoffFixture();
+    f.state.getHook = path => {
+      if (decodeURIComponent(path).includes('entries(first:')) f.queuePr.mergeable = 'CONFLICTING';
+    };
+    await expect(f.execute()).rejects.toThrow('PR conflicts with main');
+    expect(f.pauseMergeability).not.toHaveBeenCalled();
+    expect(f.enqueue).not.toHaveBeenCalled();
   });
   it('reports unavailable native review without receipt-rerun advice when missing at Queue Handoff', async () => {
     const f = handoffFixture();
@@ -682,14 +744,17 @@ describe('CI completion queue handoff', () => {
     expect(f.api.get.mock.calls.filter(([path]) => path === runPath)).toHaveLength(pause ? 3 : 2);
     expect(f.api.get.mock.calls.filter(([path]) => path === listingPath)).toHaveLength(pause ? 3 : 2);
     const graphQL = expect.stringContaining('/graphql?');
-    expect(f.api.get.mock.calls.slice(-6)).toEqual([
-      [runPath],
-      [listingPath],
-      [graphQL],
-      ['/repos/openlup/openlup/collaborators/merge-owner/permission'],
-      [expect.stringContaining('mergeQueue')],
-      [graphQL],
-    ]);
+    const paths = f.api.get.mock.calls.map(([path]) => path);
+    const scans = paths.filter(path => decodeURIComponent(path).includes('entries(first:'));
+    expect(scans).toHaveLength(pause ? 2 : 1);
+    const afterScan = paths.slice(paths.lastIndexOf(scans.at(-1)!) + 1);
+    expect(afterScan.slice(-2)).toEqual([graphQL, graphQL]);
+    expect(afterScan.slice(0, -2).sort()).toEqual([
+      runPath, listingPath,
+      '/repos/openlup/openlup/collaborators/merge-owner/permission',
+      '/repos/openlup/openlup/collaborators/review-owner/permission',
+      '/repos/openlup/openlup/issues/comments/1',
+    ].sort());
     const reads = f.api.get.mock.invocationCallOrder;
     const [enqueue] = f.enqueue.mock.invocationCallOrder;
     expect(enqueue).toBeGreaterThan(reads.at(-2)!);
@@ -889,9 +954,9 @@ describe('hosted review decisions', () => {
     expect((await readReceipts(api, '/repos/o/r', 12, receipt.head, time)).map(item => item.reviewers)).toEqual([['new'], ['reviewer']]);
     expect(api.get).toHaveBeenCalledTimes(3);
   });
-  it.each(['newer bad base', 'equal-tree group', 'live head changed', 'main moved', 'main moved in group'])('wait checks %s with fake API and Git', async scenario => {
+  it.each(['newer bad base', 'equal-tree group', 'single-parent group', 'different source group', 'different base group', 'live head changed', 'main moved', 'main moved in group'])('wait checks %s with fake API and Git', async scenario => {
     let clock = time; let mainReads = 0;
-    const group = scenario === 'equal-tree group' || scenario === 'main moved in group'; const groupHead = 'f'.repeat(40);
+    const group = scenario.endsWith('group'); const groupHead = 'f'.repeat(40);
     const event = { number: 12, repository: { private: false }, pull_request: { head: { sha: receipt.head } }, action: 'checks_requested', merge_group: { base_ref: 'refs/heads/main', head_ref: `refs/heads/gh-readonly-queue/main/pr-12-${groupHead}`, base_sha: receipt.base, head_sha: groupHead } };
     const api = { get: vi.fn(async path => {
       if (path.includes('/collaborators/')) return { permission: 'admin' };
@@ -901,6 +966,11 @@ describe('hosted review decisions', () => {
       return { object: { sha: mainReads === 2 && (scenario === 'main moved' || scenario === 'main moved in group') ? groupHead : receipt.base } };
     }) };
     const runGit = vi.fn(async (_cwd, ...args) => {
+      if (args.includes('--format=%P%n%T')) {
+        const base = scenario === 'different base group' ? groupHead : receipt.base;
+        const source = scenario === 'different source group' ? groupHead : receipt.head;
+        return `${scenario === 'single-parent group' ? base : base + ' ' + source}\n${receipt.tree}`;
+      }
       if (args.includes('fetch') && args.includes('e'.repeat(40))) throw new Error('unknown base');
       if (args[0] === 'rev-parse') return receipt.tree;
       if (args[0] === 'merge-base' && args[1] === '--all') return receipt.base;
@@ -910,6 +980,7 @@ describe('hosted review decisions', () => {
     try {
       const wait = waitNativeAdmission({ event, env: { GITHUB_REPOSITORY: 'openlup/openlup', GITHUB_EVENT_NAME: group ? 'merge_group' : 'pull_request' }, api, runGit, now: () => clock, sleep: async ms => { clock += ms; }, deadlineMs: 15000 });
       if (scenario === 'live head changed') await expect(wait).rejects.toThrow('PR head changed');
+      else if (scenario.startsWith('different') || scenario === 'single-parent group') await expect(wait).rejects.toThrow('exact base and reviewed source parents');
       else if (scenario === 'main moved') await expect(wait).rejects.toThrow('main moved');
       else {
         await expect(wait).resolves.toEqual(receipt); expect(log).toHaveBeenLastCalledWith(expect.stringContaining(group ? 'unchanged tree' : 'reviewed PR head'));
@@ -1057,7 +1128,7 @@ describe('migration merge-queue serialization', () => {
     });
     const baseGet = f.api.get.getMockImplementation()!;
     f.api.get.mockImplementation(async (path: string) => {
-      if (path.startsWith('/graphql?') && decodeURIComponent(path).includes('mergeQueue(')) {
+      if (path.startsWith('/graphql?') && decodeURIComponent(path).includes('entries(first:')) {
         if (queueErrors) return { errors: queueErrors };
         if (mergeQueueNull) return { data: { repository: { mergeQueue: null } } };
         return { data: { repository: { mergeQueue: { entries: { pageInfo: { hasNextPage }, nodes: structuredClone(queueNodes) } } } } };
@@ -1204,7 +1275,7 @@ describe('migration merge-queue serialization', () => {
   it('takes the empty-queue fast path with 1 GraphQL call and 0 peer file fetches for non-migration PRs', async () => {
     const f = handoffFixture();
     await expect(f.execute()).resolves.toMatchObject({ status: 'enqueued', pr: 12 });
-    expect(f.api.get.mock.calls.filter(([path]) => path.startsWith('/graphql?') && decodeURIComponent(path).includes('mergeQueue('))).toHaveLength(1);
+    expect(f.api.get.mock.calls.filter(([path]) => path.startsWith('/graphql?') && decodeURIComponent(path).includes('entries(first:'))).toHaveLength(1);
     expect(f.api.get.mock.calls.filter(([path]) => path.includes('/files?'))).toHaveLength(0);
   });
 
@@ -1271,8 +1342,38 @@ describe('migration merge-queue serialization', () => {
     expect(f.enqueue).not.toHaveBeenCalled();
   });
 
+  it('scans all twenty entries in bounded parallel batches preserving queue order', async () => {
+    const queueNodes = Array.from({ length: 20 }, (_, i) => ({ state: 'QUEUED', pullRequest: { number: 100 + i } }));
+    const peerFiles = { 100: [{ filename: 'supabase/migrations/a.sql' }], 119: [{ filename: 'supabase/migrations/b.sql' }] };
+    const f = migrationHandoffFixture({ queueNodes, peerFiles });
+    const read = f.api.get.getMockImplementation()!;
+    let active = 0;
+    let peak = 0;
+    f.api.get.mockImplementation(async path => {
+      if (!path.includes('/files?')) return read(path);
+      peak = Math.max(peak, ++active);
+      try { return await read(path); } finally { active--; }
+    });
+    await expect(f.execute()).resolves.toMatchObject({ status: 'deferred', blockingPrs: [100, 119] });
+    expect(f.api.get.mock.calls.filter(([path]) => path.includes('/files?'))).toHaveLength(20);
+    expect(peak).toBe(3);
+    expect(f.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('refreshes peer evidence after a final UNKNOWN before enqueue', async () => {
+    const queueNodes: { state: string; pullRequest: { number: number } }[] = [];
+    const f = migrationHandoffFixture({ queueNodes, peerFiles: { 77: [{ filename: 'supabase/migrations/next.sql' }] } });
+    f.state.getHook = path => {
+      if (path.startsWith('/graphql?')) f.queuePr.mergeable = f.liveReads() === 2 ? 'UNKNOWN' : 'MERGEABLE';
+    };
+    f.pauseMergeability.mockImplementationOnce(async () => { queueNodes.push({ state: 'QUEUED', pullRequest: { number: 77 } }); });
+    await expect(f.execute()).resolves.toMatchObject({ status: 'deferred', blockingPrs: [77] });
+    expect(f.enqueue).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['GraphQL errors', { queueErrors: [{ message: 'boom' }] }, 'merge queue inspection response is invalid'],
+    ['oversized merge queue scan', { queueNodes: Array.from({ length: 21 }, (_, i) => ({ state: 'QUEUED', pullRequest: { number: 100 + i } })) }, 'bounded serialization scan limit'],
     ['truncated merge queue scan', { hasNextPage: true }, 'bounded serialization scan limit'],
     ['unknown queue entry state', { queueNodes: [{ state: 'MYSTERY', pullRequest: { number: 77 } }] }, 'merge queue entry identity or state is invalid'],
     ['invalid peer PR number', { queueNodes: [{ state: 'QUEUED', pullRequest: { number: 0 } }] }, 'merge queue entry identity or state is invalid'],
@@ -1646,7 +1747,8 @@ function armFixture() {
   const removal = { __typename: 'RemovedFromMergeQueueEvent', id: 'R_1', createdAt: '2099-11-20T10:00:00Z',
     reason: 'failed_checks', beforeCommit: { oid: group, signature: { isValid: true, wasSignedByGitHub: true } } };
   const f = {
-    pr, removals: [] as typeof removal[], historyComplete: true, groupParent: head, groupVerified: true, mergeMethod: 'MERGE',
+    pr, removals: [] as typeof removal[], historyComplete: true, groupParent: head, groupVerified: true, mergeMethod: 'MERGE', singleParent: false,
+    squashTitle: 'COMMIT_OR_PR_TITLE', squashMessage: 'COMMIT_MESSAGES', overlap: false,
     run: { id: 1001, run_attempt: 2, event: 'merge_group', path: '.github/workflows/published-tree-ci.yml',
       workflow_id: 361484090, repository, head_sha: group, head_branch: `gh-readonly-queue/main/pr-${number}-${base}`,
       status: 'completed', conclusion: 'success', run_started_at: '2099-11-20T10:10:00Z' },
@@ -1671,14 +1773,15 @@ function armFixture() {
           nodes: f.peer ? [{ state: 'QUEUED', pullRequest: { number: 39 } }] : [] } } };
       } else {
         f.onLive(++liveReads);
-        evidence = { isPrivate: false, mergeCommitTitle: 'PR_TITLE', mergeCommitMessage: 'PR_BODY',
+        evidence = { isPrivate: false, squashMergeCommitTitle: f.squashTitle, squashMergeCommitMessage: f.squashMessage, mergeCommitTitle: 'PR_TITLE', mergeCommitMessage: 'PR_BODY',
           mergeQueue: { configuration: { mergeMethod: f.mergeMethod } }, ref: { target: { oid: f.main } }, pullRequest: f.pr };
       }
       return structuredClone({ data: { repository: { nameWithOwner: 'openlup/openlup', databaseId: repository.id, ...evidence } } });
     }
+    if (path.includes('/39/files?') && f.overlap) return [{ filename: 'new.mjs', previous_filename: 'scripts/ordinary.mjs', status: 'renamed' }];
     if (path.includes('/files?')) return [{ filename: path.includes('/39/') || f.migration
       ? 'db/platform/migrations/new.sql' : 'scripts/ordinary.mjs', status: 'modified' }];
-    if (path.includes('/commits/')) return { sha: path.split('/').at(-1), parents: [{ sha: base }, { sha: f.groupParent }],
+    if (path.includes('/commits/')) return { sha: path.split('/').at(-1), parents: f.singleParent ? [{ sha: base }] : [{ sha: base }, { sha: f.groupParent }],
       commit: { message: `${f.pr.title} (#${number})\n\n${f.pr.body}`, verification: { verified: f.groupVerified } } };
     if (path.includes('/jobs?')) return structuredClone([{ total_count: f.jobs.length, jobs: f.jobs }]);
     if (args.includes('--slurp') && path.includes('/runs?')) {
@@ -1876,6 +1979,46 @@ describe('manual queue arm preflight', () => {
     await expect(check()).resolves.toMatchObject({ status: 'held', reason: 'evidence_unknown' });
   });
 
+  it('validates the selected squash settings independently and still checks DCO and snapshot stability', async () => {
+    const { check, f } = armFixture();
+    f.mergeMethod = 'SQUASH';
+    f.squashTitle = 'PR_TITLE';
+    await expect(check()).resolves.toMatchObject({ status: 'held', reason: 'evidence_unknown' });
+    f.squashMessage = 'PR_BODY';
+    f.squashTitle = 'COMMIT_OR_PR_TITLE';
+    await expect(check()).resolves.toMatchObject({ status: 'held', reason: 'evidence_unknown' });
+    f.squashTitle = 'PR_TITLE';
+    await expect(check()).resolves.toMatchObject({ status: 'ready' });
+    const body = f.pr.body;
+    f.pr.body = 'unsigned';
+    await expect(check()).resolves.toMatchObject({ status: 'held', reason: 'missing_synthetic_dco' });
+    f.pr.body = body;
+    f.mergeMethod = 'REBASE';
+    await expect(check()).resolves.toMatchObject({ status: 'held', reason: 'evidence_unknown' });
+    f.mergeMethod = 'SQUASH';
+    let reads = 0;
+    f.onLive = () => { if (++reads === 2) f.mergeMethod = 'MERGE'; };
+    await expect(check()).resolves.toMatchObject({ status: 'held', reason: 'evidence_unknown' });
+  });
+  it('keeps exact MERGE retests through a method switch and holds unverifiable removals after rollback', async () => {
+    const { check, f, removal } = armFixture();
+    Object.assign(f, { removals: [removal], mergeMethod: 'SQUASH', squashTitle: 'PR_TITLE', squashMessage: 'PR_BODY' });
+    await expect(check()).resolves.toMatchObject({ status: 'ready', retest: { group: removal.beforeCommit.oid } });
+    f.singleParent = true;
+    for (const method of ['SQUASH', 'MERGE']) {
+      f.mergeMethod = method;
+      await expect(check()).resolves.toMatchObject({ status: 'held', detail: expect.stringContaining('exact source head') });
+    }
+  });
+  it('defers ordinary overlapping paths including the old side of a rename and resumes when clear', async () => {
+    const { check, f } = armFixture();
+    f.peer = f.overlap = true;
+    await expect(check()).resolves.toMatchObject({ status: 'deferred', reason: 'overlapping_paths',
+      blockingPrs: [39], overlappingPaths: ['scripts/ordinary.mjs'] });
+    f.peer = false;
+    await expect(check()).resolves.toMatchObject({ status: 'ready' });
+  });
+
   it('defers migration overlap but lets ordinary candidates pass', async () => {
     const { check, f } = armFixture();
     f.peer = true;
@@ -1886,7 +2029,7 @@ describe('manual queue arm preflight', () => {
     await expect(check()).resolves.toMatchObject({ status: 'ready' });
   });
 
-  it('fails closed on incomplete history, an unexpected queue strategy and a changed head', async () => {
+  it('fails closed on incomplete history, default squash metadata and a changed head', async () => {
     const { check, f, olderHead } = armFixture();
     f.historyComplete = false;
     await expect(check()).resolves.toMatchObject({ status: 'held', reason: 'evidence_unknown' });

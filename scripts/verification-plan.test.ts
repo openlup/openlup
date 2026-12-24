@@ -217,7 +217,7 @@ describe('read-only public explain CLI', () => {
     ]);
     const pending = schedule(head);
     expect(pending.status).toBe(0);
-    expect(pending.stdout).toContain('queue still awaits the exact stack predecessor');
+    expect(pending.stdout).toContain('queue still awaits the exact stack predecessor. After squash use node scripts/agent-review-replay-stack.mjs');
     f.git('checkout', '-q', '--detach', base);
     await writeFile(join(f.cwd, 'source'), 'main change\n');
     f.git('add', 'source'); f.git('commit', '-qm', 'main change');

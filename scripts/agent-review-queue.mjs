@@ -4,10 +4,11 @@ import { appendFile, readFile } from 'node:fs/promises';
 import { env as processEnvironment } from 'node:process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import { gunzipSync, inflateRawSync } from 'node:zlib';
 import { admit, demand, RECEIPT_MARKER, ECONOMY_RECEIPT_MARKER, COMPRESSED_RECEIPT_MARKER, RECEIPT_DETAILS_HEADER } from './agent-review-decide.mjs';
 import { captureCommittedReviewCandidate, captureReviewRules, carryOverSourceReview, git, sessionLegacyDeferOptions, validateEconomySession } from './agent-review-session.mjs';
+import { SIGN_OFF } from './dco-signoff-check.ts';
 import { RECEIPT_MARKER_PREFIX } from './ci-receipt-rerun.mjs';
 import { assertCoLocatedForwardApproval, hasExactManagedForward, isNativeStoreMigrationPath, PG_SUITE_CLOSURES_PATH, REVIEWED_FORWARD_PATH } from './reviewed-platform-forward.ts';
 import { isChannelIngestMigrationPath, isQualifiedPlatformMigrationPath } from './platform-migration-manifest.ts';
@@ -64,7 +65,7 @@ export async function findBlockingQueuePrs({ api, root, owner, name, prNumber, c
   const entries = response?.data?.repository?.mergeQueue?.entries;
   demand(!response?.errors && Array.isArray(entries?.nodes) && typeof entries?.pageInfo?.hasNextPage === 'boolean',
     'merge queue inspection response is invalid');
-  demand(!entries.pageInfo.hasNextPage,
+  demand(!entries.pageInfo.hasNextPage && entries.nodes.length <= MERGE_QUEUE_SCAN_LIMIT,
     'merge queue exceeds the bounded serialization scan limit; wait and re-run Queue Handoff');
   const activePeers = [];
   const seen = new Set();
@@ -83,26 +84,35 @@ export async function findBlockingQueuePrs({ api, root, owner, name, prNumber, c
   const migrationBlockers = [];
   const overlapBlockers = [];
   const overlappingPathSet = new Set();
-  for (const peerNumber of activePeers) {
-    const peerPaths = await readPullRequestChangedPaths(api, root, peerNumber);
-    if (candidateIsMigration && peerPaths.some(isMigrationQueueSerializedPath)) migrationBlockers.push(peerNumber);
-    let overlaps = false;
-    for (const path of peerPaths) {
-      if (candidatePaths.has(path)) {
-        overlaps = true;
-        overlappingPathSet.add(path);
-      }
+  // Read only three peers at once and report blockers in queue order.
+  const batchSize = 3;
+  for (let offset = 0; offset < activePeers.length; offset += batchSize) {
+    const peers = activePeers.slice(offset, offset + batchSize);
+    const files = await Promise.all(peers.map(peer => readPullRequestChangedPaths(api, root, peer)));
+    for (const [index, peerNumber] of peers.entries()) {
+      const peerPaths = files[index];
+      if (candidateIsMigration && peerPaths.some(isMigrationQueueSerializedPath)) migrationBlockers.push(peerNumber);
+      const overlaps = peerPaths.filter(path => candidatePaths.has(path));
+      if (overlaps.length) overlapBlockers.push(peerNumber);
+      for (const path of overlaps) overlappingPathSet.add(path);
     }
-    if (overlaps) overlapBlockers.push(peerNumber);
   }
   return { migrationBlockers, overlapBlockers, overlappingPaths: [...overlappingPathSet].sort().slice(0, 10) };
 }
-export async function findBlockingMigrationQueuePrs({ api, root, owner, name, prNumber }) {
-  const { migrationBlockers } = await findBlockingQueuePrs({
-    api, root, owner, name, prNumber, changedPaths: [REVIEWED_FORWARD_PATH],
-  });
-  return migrationBlockers;
+// These are different GitHub settings. In particular, the default squash
+// message can omit the PR description even when the merge defaults are safe.
+export const QUEUE_MESSAGE_FIELDS = `mergeCommitTitle mergeCommitMessage squashMergeCommitTitle squashMergeCommitMessage
+  mergeQueue(branch:"main"){configuration{mergeMethod}}`;
+export function queueMessageMethod(repository) {
+  const method = repository.mergeQueue?.configuration?.mergeMethod;
+  const pr = repository.pullRequest;
+  const supported = (method === 'MERGE' && repository.mergeCommitTitle === 'PR_TITLE' && repository.mergeCommitMessage === 'PR_BODY')
+    || (method === 'SQUASH' && repository.squashMergeCommitTitle === 'PR_TITLE' && repository.squashMergeCommitMessage === 'PR_BODY');
+  demand(supported && typeof pr.title === 'string' && pr.title.length > 0 && typeof pr.body === 'string',
+    'GitHub queue commit message configuration is unknown or unsupported');
+  return SIGN_OFF.test(pr.body) ? method : null;
 }
+
 const isMigrationRailSqlPath = path =>
   (path.startsWith('db/platform/migrations/') || path.startsWith('supabase/migrations/')) && path.endsWith('.sql');
 /**
@@ -248,7 +258,7 @@ export async function probeToolchainNeeded({ event, env = processEnvironment, ap
 }
 
 export async function readReceipts(api, root, pr, head, now, permissions = new Map(), invalidComments, currentHeadComments, {
-  readComments = readReceiptComments, receiptIds, onPermissionError,
+  readComments = readReceiptComments, receiptIds, receiptAuthors, onPermissionError,
 } = {}) {
   const comments = [...await readComments(api, root, pr)];
   const receipts = [];
@@ -277,6 +287,7 @@ export async function readReceipts(api, root, pr, head, now, permissions = new M
     if (permissions.get(key)) {
       receipts.push(receipt);
       receiptIds?.set(receipt, comment.id);
+      receiptAuthors?.set(receipt, login);
     }
   }
   return receipts;
@@ -300,7 +311,8 @@ export async function waitNativeAdmission({ event, env = processEnvironment, api
     const invalidComments = [];
     const currentHeadComments = [];
     const receiptIds = new Map();
-    const receipts = await readReceipts(api, root, prNumber, pr.head.sha, now(), permissions, invalidComments, currentHeadComments, { readComments, receiptIds });
+    const receiptAuthors = new Map();
+    const receipts = await readReceipts(api, root, prNumber, pr.head.sha, now(), permissions, invalidComments, currentHeadComments, { readComments, receiptIds, receiptAuthors });
     for (const receipt of receipts) {
       const main = (await api.get(`${root}/git/ref/heads/main`)).object?.sha; demand(SHA.test(main) && (expectedMain === undefined || expectedMain === main), 'main commit identity is invalid or changed');
       const historical = receipt.version === 3 ? receipt.session.history.flatMap(event => event.type === 'prepare' ? [event.candidate.base, event.candidate.head] : event.type === 'renew' ? [event.proof.main] : []) : [];
@@ -326,7 +338,10 @@ export async function waitNativeAdmission({ event, env = processEnvironment, api
       // The trusted reader checks each change on its own base; moves on main or ahead in the queue do not refuse it.
       if (forwardApproval) assertCoLocatedForwardApproval(cwd, candidate.base, candidate.head);
       if (group) {
-        const tree = (await runGit(cwd, 'rev-parse', '--verify', `${group.head_sha}^{tree}`)).trim();
+        // A matching tree alone cannot attribute a group to a particular review.
+        const [parents, tree] = (await runGit(cwd, 'show', '-s', '--no-show-signature', '--format=%P%n%T', group.head_sha)).trim().split('\n');
+        demand(parents === `${group.base_sha} ${candidate.head}` && SHA.test(tree),
+          'merge group lacks exact base and reviewed source parents; check queue method and group identity', 'stale');
         decision = await carryOverSourceReview(cwd, candidate, { base: group.base_sha, tree, trustedMain: main }, runGit);
         demand(decision.ok, decision.reason, decision.code);
         if (forwardApproval || needsForwardApproval(candidate.changedPaths, path => hasExactManagedForward(cwd, group.base_sha, path))) {
@@ -337,7 +352,7 @@ export async function waitNativeAdmission({ event, env = processEnvironment, api
       demand(live.head?.sha === pr.head.sha && live.state === 'open' && live.draft === false && !live.merged && live.base?.ref === 'main', 'PR changed during admission; rerun CI', 'stale');
       if (!group) demand((await api.get(`${root}/git/ref/heads/main`)).object?.sha === main, 'main moved during admission; rerun CI', 'stale');
       const final = admit({ receipt, observed: { ...candidate, pr: prNumber, baseValid, legacyRules, ...legacyDeferOptions }, now: now() }); demand(final.ok, final.reason, final.code);
-      onCandidate?.(candidate, receiptIds.get(receipt));
+      onCandidate?.(candidate, receiptIds.get(receipt), receiptAuthors.get(receipt));
       if (!committedObjectsOnly) console.log(`Native review admission verified: ${group ? decision.reason : 'reviewed PR head'}.`); return receipt;
     }
     if (shouldFastFail && receipts.length === 0 && invalidComments.length === 0 && currentHeadComments.length === 0) {
@@ -405,11 +420,16 @@ export async function enqueueAfterChecks({ event, env, api, enqueue, cwd = proce
   if (candidates.length === 0) return { status: 'skipped', reason: 'source head is no longer a live main PR' };
   demand(candidates.length === 1 && positive(candidates[0].number), 'source head must identify exactly one live main PR');
   const number = candidates[0].number;
-  const query = `query { repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}) { pullRequest(number:${number}) { id number state isDraft merged baseRefName headRefOid mergeable autoMergeRequest { enabledAt enabledBy { login } } mergeQueueEntry { id } timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT]) { nodes { ... on AddedToMergeQueueEvent { createdAt } } } } } }`;
+  const query = `query { repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}) { ${QUEUE_MESSAGE_FIELDS} pullRequest(number:${number}) { id number title body state isDraft merged baseRefName headRefOid mergeable autoMergeRequest { enabledAt enabledBy { login } } mergeQueueEntry { id } timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT]) { nodes { ... on AddedToMergeQueueEvent { createdAt } } } } } }`;
   const live = async () => {
     const response = await api.get(`/graphql?query=${encodeURIComponent(query)}`);
     demand(!response.errors && response.data?.repository?.pullRequest?.number === number, 'live queue response is invalid');
-    return response.data.repository.pullRequest;
+    const repository = response.data.repository;
+    const pr = repository.pullRequest;
+    if (!pr.autoMergeRequest || pr.mergeQueueEntry || pr.merged) return pr;
+    const method = queueMessageMethod(repository);
+    demand(method, 'queue description must include a DCO sign-off before enqueue');
+    return { ...pr, method };
   };
   const eligible = pr => pr.state === 'OPEN' && pr.isDraft === false && pr.merged === false && pr.baseRefName === 'main' && pr.headRefOid === source.head_sha;
   const readMergeable = async (checkIntent, beforeRead) => {
@@ -437,8 +457,11 @@ export async function enqueueAfterChecks({ event, env, api, enqueue, cwd = proce
   const intent = initialPr.autoMergeRequest; const login = intent.enabledBy?.login;
   demand(typeof login === 'string' && /^[\w[\].-]+$/u.test(login) && Number.isFinite(Date.parse(intent.enabledAt)), 'auto-merge author identity is invalid');
   if (attempted(initialPr)) return { status: 'skipped', reason: 'this merge intent already entered the queue; no automatic requeue' };
-  const access = await api.get(`${root}/collaborators/${encodeURIComponent(login)}/permission`);
-  demand(['write', 'maintain', 'admin'].includes(access?.permission ?? access?.role_name), 'auto-merge author no longer has repository write permission');
+  const canWrite = async user => {
+    const access = await api.get(`${root}/collaborators/${encodeURIComponent(user)}/permission`);
+    return ['write', 'maintain', 'admin'].includes(access?.permission ?? access?.role_name);
+  };
+  demand(await canWrite(login), 'auto-merge author no longer has repository write permission');
   // Partial reruns replace only selected jobs. Read every attempt, then select
   // each required job's latest attempt without recovering an older success.
   const jobs = []; let total;
@@ -454,23 +477,36 @@ export async function enqueueAfterChecks({ event, env, api, enqueue, cwd = proce
   for (const job of readLatestSourceJobs(source, jobs)) {
     demand(job.status === 'completed' && job.conclusion === 'success', `source requires one actual successful latest ${job.name} check`);
   }
-  let admittedCandidate;
-  await waitNativeAdmission({ event: { repository: event.repository, number, pull_request: { head: { sha: source.head_sha } } },
+  let admittedCandidate, receiptId, receiptAuthor;
+  const receipt = await waitNativeAdmission({ event: { repository: event.repository, number, pull_request: { head: { sha: source.head_sha } } },
     env: { GITHUB_REPOSITORY: env.GITHUB_REPOSITORY, GITHUB_EVENT_NAME: 'pull_request' }, api, cwd, now, runGit, fastFail: false,
-    onCandidate: observed => { admittedCandidate = observed; },
+    onCandidate: (observed, id, author) => { admittedCandidate = observed; receiptId = id; receiptAuthor = author; },
     sleep: () => { throw new Error('Current native review is unavailable at CI completion; no enqueue retry'); } });
+  demand(Array.isArray(admittedCandidate?.changedPaths) && positive(receiptId) && receiptAuthor,
+    'native admission did not yield candidate paths and a review receipt');
+  let blockers;
   const pr = await readMergeable(currentIntent => {
     demand(currentIntent.enabledAt === intent.enabledAt && currentIntent.enabledBy?.login === login,
       'mergeability or auto-merge authority changed before enqueue');
-  }, sourceCurrent);
+  }, async () => {
+    // Rebuild this snapshot after every UNKNOWN pause. Fetch only the admitted
+    // comment, even on PRs with many pages of discussion.
+    blockers = await findBlockingQueuePrs({ api, root, owner, name, prNumber: number, changedPaths: admittedCandidate.changedPaths });
+    await sourceCurrent();
+    const mergeAccess = canWrite(login);
+    const [allowed, trusted, comment] = await Promise.all([
+      mergeAccess, receiptAuthor === login ? mergeAccess : canWrite(receiptAuthor),
+      api.get(`${root}/issues/comments/${receiptId}`),
+    ]);
+    demand(allowed, 'auto-merge authority changed before enqueue');
+    demand(trusted && comment?.id === receiptId && comment.user?.type === 'User' && comment.user.login === receiptAuthor
+      && isDeepStrictEqual(parseReceipt(comment.body), receipt), 'native review receipt or authority changed before enqueue; refresh review');
+  });
   if (!pr) return skipped;
   if (attempted(pr)) return { status: 'skipped', reason: 'this merge intent already entered the queue; no automatic requeue' };
-  const finalAccess = await api.get(`${root}/collaborators/${encodeURIComponent(login)}/permission`);
-  demand(['write', 'maintain', 'admin'].includes(finalAccess?.permission ?? finalAccess?.role_name), 'auto-merge authority changed before enqueue');
-  demand(Array.isArray(admittedCandidate?.changedPaths), 'native admission did not yield candidate paths');
-  const { migrationBlockers, overlapBlockers, overlappingPaths } = await findBlockingQueuePrs({
-    api, root, owner, name, prNumber: number, changedPaths: admittedCandidate.changedPaths,
-  });
+  demand(pr.id === initialPr.id && pr.method === initialPr.method && pr.title === initialPr.title && pr.body === initialPr.body,
+    'PR or queue settings changed during peer inspection; re-run Queue Handoff');
+  const { migrationBlockers, overlapBlockers, overlappingPaths } = blockers;
   if (migrationBlockers.length > 0) {
     const blockingList = migrationBlockers.map(id => `#${id}`).join(', ');
     return {

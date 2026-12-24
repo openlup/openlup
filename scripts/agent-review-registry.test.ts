@@ -514,6 +514,15 @@ describe('real Git coverage histories', () => {
     await expect(f.cli('receipt', '12')).rejects.toThrow('2 independent PASS');
     await f.report(); await expect(f.cli('verify')).rejects.toThrow('2 independent PASS');
     await f.report(); await expect(f.cli('verify')).resolves.toBe(0);
+    // Review can finish early. A same-tree squash still leaves this reviewed
+    // stack pin outside main. A normal merge admits the unchanged child.
+    await expect(f.cli('receipt', '12')).rejects.toThrow('receipt requires the exact stack pin');
+    const tree = f.git('rev-parse', `${predecessor}^{tree}`);
+    const squash = f.git('commit-tree', tree, '-p', f.base, '-m', 'squashed predecessor');
+    f.git('update-ref', 'refs/remotes/origin/main', squash);
+    await expect(f.cli('receipt', '12')).rejects.toThrow('receipt requires the exact stack pin');
+    const merged = f.git('commit-tree', tree, '-p', f.base, '-p', predecessor, '-m', 'merged predecessor');
+    f.git('update-ref', 'refs/remotes/origin/main', merged);
     await expect(f.cli('receipt', '12')).resolves.toBe(0);
     await expect(validateEconomySession(f.cwd, await f.state())).resolves.toBeUndefined();
   });

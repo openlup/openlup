@@ -375,6 +375,8 @@ describe('six real Git witnesses', () => {
     await expect(sessionMain(['prepare', request], { cwd: f.cwd, env })).resolves.toBe(0);
     let session = JSON.parse(await readFile(f.statePath, 'utf8'));
     session = recordReport(session, { reviewer: 'stack-reviewer', cold: true, verdict: 'PASS', tree: session.candidate.tree, findings: [], closes: [], documentation: 'Fixture assessment: reviewed canonical guidance and secondary examples; no impact.' }, Date.now());
+    await writeFile(f.statePath, JSON.stringify(session));
+    await expect(sessionMain(['receipt', '12'], { cwd: f.cwd, env })).rejects.toThrow('receipt requires the exact stack pin');
     const run = vi.fn(async () => 0);
     await expect(verifyCandidateCommand({ cwd: f.cwd, session, env, command: 'stack-check', run })).resolves.toBe(0);
     expect(run).toHaveBeenCalledTimes(1);

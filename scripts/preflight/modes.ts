@@ -132,7 +132,7 @@ export async function fastPreflight(now: Date, started: number, timings: CheckTi
       if (stackBase !== undefined && STACK_BASE_SHA.test(stackBase)
         && (await executeAsync("git", ["merge-base", "--is-ancestor", stackBase, "HEAD"])).code === 0
         && (await executeAsync("git", ["merge-base", "--is-ancestor", stackBase, "origin/main"])).code === 1) {
-        return { check: "merge-clean", status: "SKIP", detail: "unlanded OPENLUP_STACK_BASE; merge-tree skipped" };
+        return { check: "merge-clean", status: "SKIP", detail: "OPENLUP_STACK_BASE absent from main; merge-tree skipped. After squash use node scripts/agent-review-replay-stack.mjs" };
       }
       return command("merge-clean", "git", ["merge-tree", "--write-tree", "origin/main", "HEAD"]);
     }],

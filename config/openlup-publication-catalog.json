@@ -1622,6 +1622,10 @@
       "class": "public-output"
     },
     {
+      "path": "docs/platform/plans/squash-merge-transition.md",
+      "class": "public-output"
+    },
+    {
       "path": "docs/platform/plans/subscription-reference-w1.md",
       "class": "platform-documentation"
     },
@@ -14591,6 +14595,10 @@
     },
     {
       "path": "scripts/agent-review-registry.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-review-replay-stack.mjs",
       "class": "public-output"
     },
     {

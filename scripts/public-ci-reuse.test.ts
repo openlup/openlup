@@ -397,6 +397,13 @@ describe("exact-tree merge_group reuse", () => {
     expect(await resolveReuseDecision(f.input)).toBe(true);
   });
 
+  it("refuses all reuse for a single-parent group even when the PR and group trees match", async () => {
+    const f = mergeGroupFixture();
+    f.state.parentsLine = `${f.groupHeadSha} ${f.baseSha}`;
+    expect(await resolveReuseLanes(f.input)).toEqual(NO_REUSE_LANES);
+    expect(f.calls).toEqual([]);
+  });
+
   it("AC-1b: supports stored and deflated zip artifacts and rejects wrong entry names", () => {
     const stored = buildSingleFileZip(PR_TESTED_TREE_FILENAME, '{"ok":true}', { deflate: false });
     expect(extractSingleZipEntry(stored, PR_TESTED_TREE_FILENAME)).toBe('{"ok":true}');
