@@ -6,7 +6,7 @@ import { act, actWithNewKey, createBrowserIdentifier } from '../api.ts';
 import type { PageContext } from '../context.ts';
 import { routes } from '../../shared/routes.ts';
 import { button, el, link } from '../dom.ts';
-import { stockCountForm } from '../forms.ts';
+import { stockCountForm, stockCountOutdated } from '../forms.ts';
 import { orderPriceRemedy, reviewPrice } from './product-price.ts';
 import type { OperationValue } from '../../shared/operation-types.ts';
 
@@ -217,7 +217,10 @@ export function productSale(context: PageContext, saved: NonNullable<ProductForm
     const available = !!row?.updatedAt && !row.stale && (row.availableQuantity ?? 0) > 0;
     steps.append(el('p', {}, t('Warehouse ', 'Magazyn '), row?.source ?? '—', ' · ', row?.availableQuantity ?? '—', ' · ',
       row?.updatedAt ?? '—', available ? '' : t(' · Record how many units you can sell.', ' · Zapisz liczbę sztuk do sprzedaży.')));
-    if (!available) steps.append(stockCountForm(context, sku, () => alone(inspect)));
+    if (!available) steps.append(stockCountForm(context, sku, () => alone(inspect), { row, onOutdated: () => alone(async () => {
+      await inspect();
+      status.textContent = [stockCountOutdated(isPolish(context.locale)), status.textContent].filter(Boolean).join(' · ');
+    }) }));
     next(t('Refresh stock', 'Odśwież stan SKU') + ' · ' + sku, inspect);
     const priceTarget = await actWithNewKey(publication, { action: 'price-target' });
     if (!priceTarget.ok) return stop(priceTarget.code);

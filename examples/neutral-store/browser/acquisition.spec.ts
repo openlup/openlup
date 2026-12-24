@@ -549,7 +549,7 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     expect((await quote()).ok).toBe(true);
     expect((await quote(large)).ok).toBe(false);
     // The operator records the first units of this size on the page, as a store without a warehouse does.
-    await expect(panel).toContainText(/record a new count after each parcel handover|po każdym przekazaniu paczek/u);
+    await expect(panel).toContainText(/each parcel handover and each paid renewal lowers|Każde przekazanie paczki i każde opłacone odnowienie/u);
     await panel.locator('[name=quantity]').fill('7');
     await button(panel, /Record stock|Zapisz stan/u).click();
     await expect(panel.locator('[name=quantity]')).toHaveCount(0);
@@ -2163,7 +2163,7 @@ async function pendingCheckout(page: Page, locale: Locale, mode: 'one_time' | 's
       lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] } };
   const quote = await call(page, 'offer.validate', input); expect(quote.ok).toBe(true);
   const created = await call(page, 'checkout.create', { ...input, ...quote.value.renewalNotice, quoteAcceptance: quote.value?.quoteAcceptance, expectedTotal: quote.value?.expectedTotal });
-  expect(created.ok).toBe(true);
+  expect(created.ok, created.code).toBe(true);
   return { email, orderRef: created.value.orderRef as string, token: created.value.token as string };
 }
 async function attemptRows(orderRef: string): Promise<number> {
@@ -4387,6 +4387,66 @@ for (const locale of market.locales) {
     }
     await page.goto(routes.account[locale]); expect((await page.locator('main').textContent())?.includes(labelUrl)).toBe(false);
     expect((await owner.query("SELECT command FROM public.fulfillment_operator_receipts WHERE kind='label' AND idempotency_key=$1", [key])).rows[0].command).toEqual(receipt);
+  });
+
+  test(`${locale}: a new count sells units again after a handover, and a handover during the count asks for another`, async ({ page }) => {
+    const first = await shipmentSubject(page, locale), second = await shipmentSubject(page, locale);
+    const third = await shipmentSubject(page, locale), fourth = await shipmentSubject(page, locale);
+    const sku = configurations[material.id]!.offer.products[0]!.sku, pl = isPolish(locale);
+    await portalOperator(page, locale);
+    const handOver = async (shipmentRef: string) => {
+      expect((await call(page, 'operator.label', { shipmentRef, providerKind: 'synthetic-carrier', providerTrackingId: `COUNT-${randomUUID()}`, confirmed: true })).ok).toBe(true);
+      expect((await call(page, 'operator.handoff', { shipmentRef, confirmed: true })).ok).toBe(true);
+    };
+    const listed = async () => (await call(page, 'operator.catalogStockList', { includeSku: sku })).value.items.find((row: { sku: string }) => row.sku === sku);
+    await handOver(first.shipmentRef);
+    const { observed, sellable } = (await listed()).allocation;
+    expect(sellable).toBeLessThan(observed);
+    await page.goto(routes.admin[locale]);
+    await page.getByTestId('admin-tab-settings').click();
+    const view = page.getByTestId('admin-settings-view'), form = view.getByTestId('stock-count');
+    await expect(view.locator(`[id="stock-${sku}"]`)).toContainText((pl ? 'Z tego jeszcze do sprzedaży · ' : 'Of these, still sellable · ') + sellable);
+    await form.locator('[name=sku]').fill(sku);
+    await expect(form.getByTestId('stock-count-facts')).toContainText((pl ? 'Z tego do sprzedaży: ' : 'Of these, sellable: ') + sellable);
+    await handOver(second.shipmentRef);
+    await form.locator('[name=quantity]').fill('1000');
+    await form.locator('button[type=submit]').click();
+    await expect(form.getByRole('status')).toContainText(pl ? 'Policz ponownie' : 'Count again');
+    await expect(form.locator('[name=quantity]')).toHaveValue('');
+    expect((await listed()).allocation.observed).toBe(observed);
+    await expect(form.getByTestId('stock-count-facts')).not.toContainText((pl ? 'Z tego do sprzedaży: ' : 'Of these, sellable: ') + sellable);
+    await form.locator('[name=quantity]').fill('1000');
+    await form.locator('button[type=submit]').click();
+    await expect(form.getByRole('status')).toContainText(`${sku}: 1000`);
+    expect((await listed()).allocation).toMatchObject({ observed: 1000, sellable: 1000 });
+
+    // Refresh shows new facts, but the number in the field was counted before them.
+    const facts = form.getByTestId('stock-count-facts'), left = (pl ? 'Z tego do sprzedaży: ' : 'Of these, sellable: ');
+    const refresh = async () => {
+      await view.getByRole('button', { name: pl ? 'Odśwież' : 'Refresh', exact: true }).click();
+      await expect(facts).toContainText(left + (await listed()).allocation.sellable);
+    };
+    await expect(facts).toContainText((pl ? 'Ostatni stan: ' : 'Last count: ') + '1000');
+    await form.locator('[name=quantity]').fill('900');
+    await handOver(third.shipmentRef);
+    await refresh();
+    await form.locator('button[type=submit]').click();
+    await expect(form.getByRole('status')).toContainText(pl ? 'Policz ponownie' : 'Count again');
+    expect((await listed()).allocation.observed).toBe(1000);
+
+    // The answer to a recorded count is lost. A retry after a handover and Refresh repeats it and confirms nothing new.
+    await expect(facts).toContainText(left);
+    await form.locator('[name=quantity]').fill('800');
+    await stubFirst(page, '**/api/actions/operator.stockCount', async route => { await (await route.fetch()).dispose(); await route.abort(); });
+    await form.locator('button[type=submit]').click();
+    await expect(form.getByRole('status')).toContainText('starter_transport_unavailable');
+    expect((await listed()).allocation).toMatchObject({ observed: 800, sellable: 800 });
+    await handOver(fourth.shipmentRef);
+    await refresh();
+    await form.locator('button[type=submit]').click();
+    await expect(form.getByRole('status')).toContainText(`${sku}: 800`);
+    const after = (await listed()).allocation;
+    expect(after.observed).toBe(800); expect(after.sellable).toBeLessThan(800);
   });
 
   test(`${locale}: shipment operations provider correlation and historical handoff refuse unsafe ownership`, async ({ page }) => {
