@@ -1,5 +1,5 @@
 import type { Product } from '../shared/config.ts';
-import type { Cart, OfferQuote } from '../shared/offer.ts';
+import { bindCatalogueOffers, smallestCart, type Cart, type OfferQuote } from '../shared/offer.ts';
 import { requestLiveQuote } from '../shared/transport.ts';
 import { quoteCopy, quoteRefusalCopy, isQuoteRefusalCode } from '../owned/quote-copy.ts';
 import type { PageContext } from './context.ts';
@@ -48,7 +48,9 @@ export function nativeUnitPrice(context: PageContext, product: Product): HTMLEle
     target.textContent = context.money(published.unitPrice.amountMinor);
     return target;
   }
-  const cart: Cart = { schemaVersion: 1,configuration: context.config.id,mode,
+  // The quote refuses a cart below the store's minimum product amount, so ask for the smallest cart that reaches it.
+  const smallest = smallestCart(bindCatalogueOffers(context.config, context.catalogueProducts), published ?? product, mode);
+  const cart: Cart = smallest.ok ? smallest.cart : { schemaVersion: 1,configuration: context.config.id,mode,
     cadenceDays: mode === 'subscription' ? context.config.offer.defaultCadenceDays : null,
     lines: [{ sku: product.sku,quantity: Math.max(published?.minQuantity ?? 1, context.config.offer.minUnits) }] };
   queueMicrotask(() => { if (target.isConnected) void refreshLiveQuote(context,cart,target,quote => {

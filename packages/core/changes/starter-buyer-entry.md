@@ -21,6 +21,8 @@ shortage left a cancelled order behind, and a wrong postal code an unpaid order.
   complete, not after each field. After that, each changed field asks again. The
   limit on price requests stays. A refused request now says in how many minutes to
   try again.
+- The built-in product page asks for the price at the smallest quantity that the
+  store sells. Before, a store with a minimum product amount could show no price.
 - In a store that adds tax at checkout, the main button and the offers in the
   page data use only a plan that the market permits. Before, the button could open a cart
   that the store refused.

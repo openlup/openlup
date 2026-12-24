@@ -1930,6 +1930,24 @@ for (const locale of store.market.locales) test(`${locale}: a review without the
   }
 });
 
+test('the built-in product page asks for the live price of the smallest quantity that the store sells', async t => {
+  const config = structuredClone(store), product = config.offer.products.find(item => item.permittedPurchaseModes.includes('one_time'))!, asked: number[] = [];
+  Object.assign(config.offer, { minUnits: 1, maxUnits: 12 });
+  install(t, { 'offer.validate': async (input: { cart: { lines: { quantity: number }[] } }) => {
+    asked.push(input.cart.lines[0]!.quantity);
+    return Response.json({ ok: false, code: 'starter_quote_unavailable' });
+  } });
+  const { nativeUnitPrice } = await import('../client/live-quote.ts');
+  // The quote refuses a cart whose products cost less than this amount.
+  for (const [minimum, quantity] of [[1, 1], [product.unitPrice.amountMinor * 2 + 1, 3], [product.unitPrice.amountMinor * 100, 1]] as const) {
+    config.quote.acquisition.minimumProductPayableMinor = minimum;
+    show(nativeUnitPrice(pageContext({ config, locale: config.market.defaultLocale, key: 'product' }), product));
+    await settle();
+    assert.equal(asked.at(-1), quantity, `minimum amount ${minimum}`);
+  }
+  assert.equal(asked.length, 3);
+});
+
 for (const locale of store.market.locales) test(`${locale}: checkout shows the host's estimate until the typed address is complete, and the order carries that address`, async t => {
   const { executeUsExclusiveQuote } = await import('../host/us-exclusive-tax.ts');
   const { createNativeQuoteService, projectQuote } = await import('../host/quote-composition.ts');
