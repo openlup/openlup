@@ -896,7 +896,7 @@ docker compose --project-name <store> exec database psql -U starter_install -d n
 4. **Correct the subscriptions.** Follow
    [Release held recurring jobs](../how-to/operate/background-jobs.md#release-held-recurring-jobs)
    up to its last step. It explains `./lifecycle jobs`, which lists the
-   cancellations, pauses, dates and renewals that a previous database knows.
+   cancellations, pauses, dates, renewals and erasures that a previous database knows.
 
    **After several restores, or after you went back to a newer backup, first settle
    which state of a customer is right.** It is the state in the store that you used
@@ -915,7 +915,8 @@ docker compose --project-name <store> exec database psql -U starter_install -d n
 
    If a customer does not fit, pause this customer without an end and decide by hand.
 5. **Repeat what no list shows.** Look in the old store or in your mailbox for new
-   addresses, cards, withdrawn consents and revoked operators. Look also for changed
+   addresses, cards, withdrawn consents and revoked operators, and for erased customers
+   if `./lifecycle jobs` shows no previous database. Look also for changed
    products, quantities and delivery intervals of subscriptions: the next renewal
    would use the old ones. The table `subscription_events` in the old database has
    these changes with their times.
@@ -959,7 +960,7 @@ UPDATE public.platform_job_controls SET paused_until = '9999-12-30T23:59:58.4172
  WHERE job_name NOT IN ('promotion-claim-sweep', 'platform-watchdog');
 ```
 
-Run it as the login that owns the tables. Then follow
+Run it only once, as the login that owns the tables. Then follow
 [After a restore](#after-a-restore). `./lifecycle jobs` works only on the bundled
 database, so compare the subscriptions with your old database yourself. When every
 step is done, release the jobs with this statement. It gives back earlier pauses, but it
