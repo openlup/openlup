@@ -16,7 +16,7 @@ const members = ['database.dump', 'catalogue-builds.tar'];
 const incoming = 'neutral_store_incoming';
 const builds = '/application/.context/catalogue-builds';
 const generalSteps = 'Follow “Back up and restore the database” in node_modules/@openlup/core/docs/guide/upgrade/database-migrations.md.';
-const restoreGuide = '“After a restore” in the same guide file, node_modules/@openlup/core/docs/guide/upgrade/database-migrations.md';
+const restoreGuide = '“After a restore” in node_modules/@openlup/core/docs/guide/upgrade/database-migrations.md';
 const projectName = /^[a-z0-9][a-z0-9_-]*$/u;
 const configurationName = /^[a-z0-9][a-z0-9_-]{0,63}$/iu;
 const versionName = /^(\d+)\.(\d+)\.(\d+)(?:-[a-zA-Z0-9.-]+)?$/u;
@@ -395,7 +395,7 @@ async function loadBackup(argv, tools) {
       // Whoever goes back to the previous database must not charge what the restored one has charged since.
       let before;
       if (existing) try { before = await jobs('restore-hold'); } catch {
-        say(`The recurring jobs of the previous database could not be held. Before you ever use it again, hold them as in ${restoreGuide}.`);
+        say(`The recurring jobs of the previous database could not be held. Before you ever use it again, follow “Hold the jobs of your own database” in the same guide as “After a restore”.`);
       }
       try {
         await run(exchange, 'The databases could not be exchanged. Another program may still use the store database.', { finish: true,

@@ -191,6 +191,18 @@ describe('the hold and its release', () => {
     const silent = { query: async (text: string, values?: unknown[]) => { if (text.includes('commerce_settings')) throw new Error('no answer'); return runtime.query(text, values); } };
     expect(await admitStoreJobs(silent as never, 'recurring')).toMatchObject({ admitted: false, ...guide });
   });
+  it('the statement of the guide for an external database holds the store', async () => {
+    await owner.query(`INSERT INTO public.platform_job_controls (job_name,active_driver,enabled,paused_until) VALUES ('adopter-job','worker',true,'2030-01-01T00:00:00Z'),
+      ('platform-watchdog','scheduler',true,NULL) ON CONFLICT (job_name) DO UPDATE SET (enabled,paused_until)=(EXCLUDED.enabled,EXCLUDED.paused_until)`);
+    const before = await controls();
+    const page = await readFile(new URL('../../packages/core/docs/guide/upgrade/database-migrations.md', import.meta.url), 'utf8');
+    await owner.query(/```sql\n(.+?)```/su.exec(page.split('### Hold the jobs of your own database')[1]!)![1]!);
+    expect(await recurring()).toMatchObject({ admitted: false, code });
+    expect(await readHeldJobs(client, config, connect)).toMatchObject({ held: true, backupAt: '2027-01-10T09:15:00Z', reason: 'restored' });
+    expect(await controls()).toMatchObject({ 'adopter-job': forever, 'platform-watchdog': null });
+    expect(await release()).toMatchObject({ released: true });
+    expect(await controls()).toEqual(before);
+  });
   it('a failed step of the release leaves the store held', async () => {
     await hold('replaced');
     const before = [await controls(), await record()];

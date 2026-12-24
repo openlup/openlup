@@ -677,6 +677,8 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
     site("parsed_runtime_hba", "parsed_runtime_hba", () => assert(!(hbaRules !== [
       "local|{postgres}|{postgres}|||trust||",
       "local|{neutral_store}|{starter_install}|||trust||",
+      "local|{neutral_store_incoming}|{starter_install}|||trust||",
+      "local|{\"/^neutral_store_before_[0-9]{8}_[0-9]{6}$\"}|{starter_install}|||trust||",
       "local|{all}|{all}|||reject||",
       "host|{neutral_store}|{openlup_catalog_publication}|all||scram-sha-256||",
       "host|{neutral_store}|{starter_runtime}|all||scram-sha-256||",
@@ -1112,6 +1114,52 @@ esac
     const recoveredVerifier = verifier("recovered");
     site("crash_restart_changed_verifier", "crash_restart_changed_verifier", () => assert.equal(recoveredVerifier, currentVerifier));
     mark("postgresql_crash_recovery_with_unchanged_occupied_fallback", "PostgreSQL crash recovery with unchanged occupied fallback");
+
+    // The restore with the real installer, host and worker. Its other cases run with a stand-in image in tests/postgres/starterBackup.test.ts.
+    const kept = await createSettledReceipt("before_backup");
+    const backupFile = site("store_backup", "store_backup", () => run(from, "./lifecycle", ["backup"]).stdout.trim(), { exit: true });
+    const later = await createSettledReceipt("after_backup");
+    const logins = (step: string) => [
+      site("restore_logins", "restore_logins", () => rawSql("select jsonb_object_agg(rolname, rolpassword) from pg_authid", "postgres"), { labels: [step], exit: true }),
+      site("restore_publication_file", "restore_publication_file", () => compose("exec", "-T", "application", "cat", "/application/.context/catalogue-builds/.publication-password").stdout, { labels: [step], exit: true })];
+    const loginsBefore = logins("before"), serving = site("restore_serving_application", "restore_serving_application", () => container("application"), { exit: true });
+    const storeConfig = join(from, "owned/store.config.ts"), storeConfigText = site("restore_config_read", "restore_config_read", () => readFileSync(storeConfig, "utf8"));
+    const otherStock = storeConfigText.replace("'PEBBLE-LIGHT-250': 1000", "'PEBBLE-LIGHT-250': 999");
+    site("restore_config_fixture", "restore_config_fixture", () => assert(otherStock !== storeConfigText));
+    try {
+      site("restore_config_write", "restore_config_write", () => writeFileSync(storeConfig, otherStock));
+      const refused = site("refused_restore", "refused_restore", () => run(from, "./lifecycle", ["restore", backupFile], undefined, env, 2), { exit: true });
+      site("refused_restore_reason", "refused_restore_reason", () => assert(refused.stderr.includes("fulfillment_stock_current_idempotency_conflict")
+        && refused.stderr.includes("The shop still serves.")), { exit: refused.status });
+    } catch (error) { failures.keep(error); }
+    finally { failures.attempt(() => site("restore_config_return", "restore_config_return", () => writeFileSync(storeConfig, storeConfigText))); }
+    failures.finish();
+    const stillServing = site("refused_restore_application", "refused_restore_application", () => container("application"), { exit: true });
+    site("refused_restore_unchanged", "refused_restore_unchanged", () => assert.equal(stillServing, serving));
+    const loginsRefused = logins("refused"), laterRefused = settledFacts(["refused_restore"], later.reference.orderRef);
+    site("refused_restore_logins", "refused_restore_logins", () => assert.deepEqual([...loginsRefused, laterRefused], [...loginsBefore, later.facts]));
+
+    site("accepted_restore", "accepted_restore", () => run(from, "./lifecycle", ["restore", backupFile]), { exit: true });
+    const loginsRestored = logins("restored"), keptRestored = settledFacts(["restored_before"], kept.reference.orderRef);
+    site("restored_store", "restored_store", () => assert.deepEqual([...loginsRestored, keptRestored], [...loginsBefore, kept.facts]));
+    const laterRestored = site("restored_later_orders", "restored_later_orders",
+      () => rawSql(`select count(*) from public.commerce_orders where id = '${later.reference.orderRef}'`), { exit: true });
+    site("restored_backup_time", "restored_backup_time", () => assert.equal(laterRestored, "0"), { exit: 0 });
+    const jobRuns = (step: string) => site("held_job_run_count", "held_job_run_count",
+      () => rawSql("select count(*) from public.platform_job_runs where job_name not in ('promotion-claim-sweep', 'platform-watchdog')"), { labels: [step], exit: true });
+    const runsBefore = jobRuns("before");
+    for (const [index, command] of mounted.entries()) {
+      const heldJob = site("held_job_command", "held_job_command", () => exec(currentCompose!, command, configuration, undefined, 1), { labels: [index], exit: true });
+      site("held_job_refusal", "held_job_refusal", () => assert(heldJob.stdout.includes("starter_jobs_held")), { labels: [index], exit: heldJob.status });
+    }
+    const runsAfter = jobRuns("after");
+    site("held_job_runs", "held_job_runs", () => assert.equal(runsAfter, runsBefore));
+    const heldText = site("held_jobs_read", "held_jobs_read", () => run(from, "./lifecycle", ["jobs"]).stdout, { exit: true });
+    const heldJobs = site("held_jobs_format", "held_jobs_format", () => JSON.parse(heldText), { exit: 0 });
+    site("held_jobs_state", "held_jobs_state", () => assert(heldJobs.held === true && heldJobs.reason === "restored" && heldJobs.previousDatabases?.length === 1), { exit: 0 });
+    site("held_jobs_release", "held_jobs_release", () => run(from, "./lifecycle", ["jobs", "release", heldJobs.heldAt]), { exit: true });
+    exerciseJobs("restored_store", 0, currentCompose!);
+    mark("refused_and_accepted_restore_with_held_jobs_and_release", "refused and accepted restore with held jobs and release");
 
     const { browserContainerArguments, resolveBrowserImage } = await site("browser_module_import", "browser_module_import", () => import("../starter-browser-ci.mjs"));
     const localImage = env.OPENLUP_STARTER_LOCAL_IMAGE;

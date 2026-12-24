@@ -729,7 +729,11 @@ superuser then restores everything else with its recorded owner.
    database grants.
 
 5. Run `status()`. It must report no pending paths, or only those of a newer
-   package. Then start the store and check a known order before you accept sales.
+   package.
+6. If the database belongs to a store made from the starter, hold its recurring
+   jobs before you start the store. See
+   [Hold the jobs of your own database](#hold-the-jobs-of-your-own-database).
+7. Start the store and check a known order before you accept sales.
 
 Use this table to choose the logins:
 
@@ -763,17 +767,27 @@ can read it. Copy it to a safe place outside this computer. Nothing is uploaded.
 ./lifecycle restore <file>
 ```
 
-The command loads the backup beside the current database and checks it. Only
-then does it stop the shop, exchange the databases and start the store again
-with the backup's own configuration. If anything fails before the exchange, the
-store keeps its current database. Restore only files that you made yourself.
+The command loads the backup beside the current database and runs the installer
+of `./lifecycle up` on it. Only then does it stop the shop, exchange the
+databases and start the store again with the backup's own configuration. If the
+installer refuses the backup, the command prints the reason, and the shop keeps
+running. If anything else fails before the exchange, the store keeps its current
+database and starts again. Restore only files that you made yourself.
+
+The store starts with its recurring jobs on hold. The shop sells, but it charges
+no renewal and sends no order mail until you
+[release the jobs](#after-a-restore).
 
 A restore takes the store back to the time of the backup. Later orders are no
 longer in the shop. The previous database and its catalogue builds stay under a
 dated name, such as `neutral_store_before_20270110_091500`. They take disk space,
-and that database contains customer data. The starter has no command that puts it
-back or removes it. To be able to return, run `./lifecycle backup` before the restore.
-Compare later payments and messages with your providers before you accept sales.
+and that database contains customer data. The starter has no command that removes it.
+
+To go back to the previous database, run the commands that the restore prints at
+its end. They stop the shop, exchange the databases and the catalogue builds, and
+start the store. The restored database then gets a dated name. The previous
+database is on hold too, because the restored one may have charged customers in
+the meantime.
 
 To move a store to another server:
 
@@ -782,13 +796,86 @@ To move a store to another server:
    backup file too, but keep it outside the store directory.
 3. There, run `npm ci`, then `./lifecycle restore <file>`. If you use another
    `COMPOSE_PROJECT_NAME`, set it and add `--from <store>` with the old name.
-   Set `OPENLUP_STARTER_PORT` for a port other than 4319.
+   Set `OPENLUP_STARTER_PORT` for a port other than 4319. The restore prints the
+   port that it uses.
+4. Never start the old store again. If it stayed stopped since step 1, nothing
+   happened after the backup, so you can release the jobs at once.
 
 The restore refuses a backup of another store unless `--from` names it. Even then,
 a demo cannot replace a [store from a brief](../start/store-from-a-brief.md), or the
 other way round. It also
 refuses a backup from a newer OpenLup version. The commands do not support your
 own external database. Follow the general steps above for that.
+
+### After a restore
+
+A restored store does not know what happened after its backup. Do these steps
+before you release its recurring jobs. The payments come first, because the later
+steps depend on them.
+
+1. **Stop the original store for good**, if it still runs somewhere else.
+   Otherwise both stores charge the same customers.
+2. **Find every payment since the backup.** Open your payment provider's page and
+   list the successful payments since the time of the backup. Look for each order
+   in the panel. With the reference card adapter, the `orderRef` in the payment's
+   metadata names it. With another adapter, use the customer, amount and time.
+
+   | In this store | What to do |
+   | --- | --- |
+   | The order is here and unpaid | Send the provider's payment event again, then look at the order. If it is paid, you are done. If it expired or was cancelled, refund the payment or make a new order for the customer. |
+   | The order is here and paid | Nothing. |
+   | The order is not here, and the payment was a purchase | The store answers its event with `503` and cannot create the order. Ship it from the old order, or refund it. The customer must order a first subscription again. |
+   | The order is not here, and the payment was a renewal | Correct the subscription in step 3. |
+
+3. **Correct the subscriptions.** Follow
+   [Release held recurring jobs](../how-to/operate/background-jobs.md#release-held-recurring-jobs)
+   up to its last step. It explains `./lifecycle jobs`, which lists the
+   cancellations, pauses, dates and renewals that a previous database knows.
+4. **Repeat what no list shows.** Look in the old store or in your mailbox for new
+   addresses, cards and withdrawn consents.
+5. **Correct the stock** for all payments since the backup. An event that you send
+   again takes stock without asking whether it is free.
+6. **Release the jobs** with the last step of the same page.
+
+Some things can still reach a customer twice:
+
+- A customer whose order was open at the backup can place and pay a new one before
+  you send the event again.
+- The panel offers a refund again that you made after the backup. Check the
+  provider first.
+- Order mail, the mail about an expired checkout and one renewal notice can go out
+  a second time.
+- A renewal that was due before the release is charged at the release. If its date
+  has passed, the customer gets no new notice.
+- A tax posting that is repeated can end as `tax_reference_conflict`.
+
+### Hold the jobs of your own database
+
+`./lifecycle restore` sets the hold by itself. If you restored an external
+database with your own tools, set it with this statement before any process of the
+store starts. Replace the first time with the time of your backup, in UTC:
+
+```sql
+WITH paused AS (
+  SELECT coalesce(jsonb_object_agg(job_name, paused_until), '{}') AS jobs
+    FROM public.platform_job_controls
+   WHERE job_name NOT IN ('promotion-claim-sweep', 'platform-watchdog')
+), held AS (
+  INSERT INTO public.commerce_settings (key, value_text)
+  SELECT 'starter_jobs_hold', jsonb_build_object('backupAt', '2027-01-10T09:15:00Z',
+      'heldAt', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+      'reason', 'restored', 'paused', jobs)::text
+    FROM paused
+  ON CONFLICT (key) DO NOTHING
+)
+UPDATE public.platform_job_controls SET paused_until = '9999-12-31T00:00:00Z'
+ WHERE job_name NOT IN ('promotion-claim-sweep', 'platform-watchdog');
+```
+
+Run it as the login that owns the tables. Then follow
+[After a restore](#after-a-restore). `./lifecycle jobs` works only on the bundled
+database. To release the jobs of your own database, use the statement at the end of
+[Release held recurring jobs](../how-to/operate/background-jobs.md#release-held-recurring-jobs).
 
 ### Restore with 1.17.1 or earlier
 
