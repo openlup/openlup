@@ -116,7 +116,7 @@ export async function sessionMain(argv = process.argv.slice(2), { cwd = process.
     if (verb === 'defer') return await handleDefer({ path, session, args });
     await validateEconomySession(cwd, session);
     const decision = verdict(session, observed, Date.now(), deferOptions); demand(decision.ok, decision.reason, decision.code);
-    if (verb === 'receipt') await assertMergePreflight(cwd, observed, { env });
+    if (verb === 'receipt') await assertMergePreflight(cwd, observed, { env, forReceipt: true });
     if (verb === 'receipt') console.log(receiptBody(receiptSummary(session, Number(args[0]), Date.now(), deferOptions), deferOptions));
     else console.log('reviewed');
     return 0;

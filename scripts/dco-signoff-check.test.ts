@@ -156,6 +156,14 @@ describe("the unsigned first push", () => {
   });
 });
 
+it("counts the original bootstrap root even when a local graft adds a parent", () => {
+  const repository = makeRepository();
+  const root = repository.commit("signed root", "-s");
+  const unrelated = repository.git("commit-tree", `${root}^{tree}`, "-m", "unrelated history");
+  repository.git("replace", "--graft", root, unrelated);
+  expect(verdictOf(repository.at, "0".repeat(40), root).code).toBe(0);
+});
+
 describe("what a range may not silently be", () => {
   const merge: Commit = { sha: "a".repeat(40), parents: ["b".repeat(40), "c".repeat(40)], message: "Merge branch 'side'" };
 

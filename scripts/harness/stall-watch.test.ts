@@ -234,7 +234,7 @@ describe('stall-watch classifyPullRequest deterministic order', () => {
     expect(withEmail.code).toBe('ALERT_READY_UNARMED');
     expect(withEmail.isAlert).toBe(true);
     expect(withEmail.suggestedCommand).toBe(
-      `gh pr merge 1291 --auto --match-head-commit ${SHA1} --author-email contributor@example.invalid`,
+      `node scripts/merge-queue-check-arm.mjs 1291 ${SHA1} && gh pr merge 1291 --auto --match-head-commit ${SHA1} --author-email contributor@example.invalid`,
     );
 
     const withoutEmail = classifyPullRequest(
@@ -242,7 +242,7 @@ describe('stall-watch classifyPullRequest deterministic order', () => {
       { now: () => NOW, staleMinutes: 30, authorEmail: null },
     );
     expect(withoutEmail.suggestedCommand).toBe(
-      `gh pr merge 1291 --auto --match-head-commit ${SHA1}`,
+      `node scripts/merge-queue-check-arm.mjs 1291 ${SHA1} && gh pr merge 1291 --auto --match-head-commit ${SHA1}`,
     );
   });
 

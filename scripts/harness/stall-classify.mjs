@@ -273,7 +273,7 @@ export function classifyPullRequest(pr, ctx = {}) {
       typeof authorEmail === 'string' && authorEmail.trim() !== ''
         ? ` --author-email ${authorEmail.trim()}`
         : '';
-    const suggestedCommand = `gh pr merge ${pr.number} --auto --match-head-commit ${pr.headRefOid}${emailArg}`;
+    const suggestedCommand = `node scripts/merge-queue-check-arm.mjs ${pr.number} ${pr.headRefOid} && gh pr merge ${pr.number} --auto --match-head-commit ${pr.headRefOid}${emailArg}`;
     return {
       ...base,
       code: 'ALERT_READY_UNARMED',

@@ -111,6 +111,15 @@ const BEHAVIOUR: Record<string, (gate: Gate) => Promise<void>> = {
     try {
       expect(() => gate.assertOnFreshMain(fixture.clone, fixture.side), "a merged branch's own commit").toThrow(`release gate: ${fixture.side} is not on main, whose tip is ${merged}`);
       for (const commit of [fixture.mainTip, merged]) expect(gate.assertOnFreshMain(fixture.clone, commit), `${commit} on main's first-parent line`).toBe(merged);
+      // A later squash preserves the old merge as a release target. Its own
+      // source has the same tree but never became a first-parent release.
+      const source = git(fixture.origin, ["commit-tree", `${merged}^{tree}`, "-p", merged, "-m", "source"]);
+      const squash = git(fixture.origin, ["commit-tree", `${source}^{tree}`, "-p", merged, "-m", "landed squash"]);
+      git(fixture.origin, ["update-ref", "refs/heads/main", squash]);
+      git(fixture.clone, ["fetch", "--quiet", "origin", source]);
+      expect(gate.assertOnFreshMain(fixture.clone, merged)).toBe(squash);
+      expect(gate.assertOnFreshMain(fixture.clone, squash)).toBe(squash);
+      expect(() => gate.assertOnFreshMain(fixture.clone, source)).toThrow(`release gate: ${source} is not on main, whose tip is ${squash}`);
     } finally { git(fixture.origin, ["update-ref", "refs/heads/main", fixture.mainTip]); git(fixture.clone, ["fetch", "--quiet", "origin", "+refs/heads/main:refs/openlup-release/main"]); }
     for (const ref of ["refs/openlup-release/main", "refs/remotes/origin/main", "refs/heads/main"]) git(fixture.clone, ["update-ref", ref, fixture.mainTip]);
   },

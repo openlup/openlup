@@ -353,8 +353,10 @@ is outside those grants, continue independent checks and raise only the gap.
    dependency when it makes the work faster; otherwise branch from `main`.
    For a stack, export `OPENLUP_STACK_BASE=<full-predecessor-SHA>` before native
    `prepare`/`record`/`verify`. The pin must lie between the fork point and HEAD.
-   Admission waits until that exact predecessor reaches `main`; its landing
-   preserves the unchanged upper candidate's review. An independent PR needs no pin.
+   A receipt requires that exact predecessor on fetched `origin/main`. A regular
+   merge preserves the unchanged upper candidate's review. If the predecessor
+   was squashed, [replay only the child change](docs/platform/contributing/delivery.md#replay-a-stack-after-a-squash)
+   and review the new candidate. An independent PR needs no pin.
 2. **Specify before implementing.** Use [Write a change specification](#write-a-change-specification)
    to record the current contract and its acceptance criteria before writing code.
    For SQL, control-path and money changes, have the specification reviewed before

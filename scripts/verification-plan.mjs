@@ -161,7 +161,7 @@ export async function preflightBeforeReview({ cwd = process.cwd(), env = process
     try { await runGit(cwd, 'merge-base', '--is-ancestor', candidate.base, main); }
     catch (error) {
       if (error.code !== 1) throw error;
-      result = 'local work allowed; queue still awaits the exact stack predecessor';
+      result = 'local work allowed; queue still awaits the exact stack predecessor. After squash use node scripts/agent-review-replay-stack.mjs';
     }
   }
   if ((await runGit(cwd, 'rev-parse', '--verify', 'origin/main^{commit}')).trim() !== main) {

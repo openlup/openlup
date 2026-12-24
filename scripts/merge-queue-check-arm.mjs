@@ -1,9 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { demand } from './agent-review-decide.mjs';
-import { findBlockingMigrationQueuePrs, isMigrationQueueSerializedPath, readLatestSourceJobs,
+import { findBlockingQueuePrs, QUEUE_MESSAGE_FIELDS, queueMessageMethod, readLatestSourceJobs,
   readPullRequestChangedPaths } from './agent-review-queue.mjs';
-import { SIGN_OFF } from './dco-signoff-check.ts';
 import { githubRead, graphRead, observeTimeline, timestamp } from './merge-queue-churn.mjs';
 
 const root = '/repos/openlup/openlup';
@@ -16,7 +15,7 @@ const failedRemoval = new Set(['failed_checks', 'checks_timed_out']);
 const removalEvidenceMs = 30 * 24 * 60 * 60 * 1000;
 
 async function livePull(read, number) {
-  return graphRead(read, `isPrivate mergeCommitTitle mergeCommitMessage mergeQueue(branch:"main"){configuration{mergeMethod}}
+  return graphRead(read, `isPrivate ${QUEUE_MESSAGE_FIELDS}
     ref(qualifiedName:"refs/heads/main"){target{oid}} pullRequest(number:${number}){id number state isDraft merged baseRefName headRefOid mergeable title body
       autoMergeRequest{enabledAt} mergeQueueEntry{id}}`);
 }
@@ -81,7 +80,8 @@ async function removalGroups(read, number, head, now) {
     const group = await read([`${root}/commits/${event.beforeCommit}`]);
     demand(Array.isArray(group?.parents), 'queue removal commit parents are unavailable');
     const [base, source] = group.parents;
-    // OpenLup uses MERGE. A signed GitHub queue merge commit for this PR
+    // Use the historical group, even after a method change. Only a verified
+    // two-parent GitHub queue commit for this PR
     // identifies the source as parent two; the timeline SHA is the group SHA.
     demand(group?.sha === event.beforeCommit && group.parents.length === 2 && sha(base?.sha) && sha(source?.sha)
       && group.commit?.verification?.verified === true
@@ -143,11 +143,7 @@ export async function checkQueueArm({ number, head, read = githubRead, now = Dat
     if (pr.autoMergeRequest !== null) return outcome('held', 'already_armed');
     if (pr.mergeable === 'CONFLICTING') return outcome('held', 'merge_conflict');
     demand(pr.mergeable === 'MERGEABLE', 'mergeability is unknown; refresh and diagnose if it persists');
-    demand(live.mergeQueue?.configuration?.mergeMethod === 'MERGE' &&
-      live.mergeCommitTitle === 'PR_TITLE' && live.mergeCommitMessage === 'PR_BODY' &&
-      typeof pr.title === 'string' && pr.title.length > 0 && typeof pr.body === 'string',
-    'GitHub queue commit message configuration is unknown or unsupported');
-    if (!SIGN_OFF.test(`${pr.title} (#${number})\n\n${pr.body}`)) return outcome('held', 'missing_synthetic_dco');
+    if (!queueMessageMethod(live)) return outcome('held', 'missing_synthetic_dco');
 
     const removals = (await removalGroups(read, number, head, now)).filter(event => event.head === head);
     if (removals.length >= 2) return outcome('held', 'repeated_same_head_removal');
@@ -159,10 +155,11 @@ export async function checkQueueArm({ number, head, read = githubRead, now = Dat
       ? read(['graphql', '-f', `query=${decodeURIComponent(path.slice('/graphql?query='.length))}`])
       : read([path]) };
     const paths = await readPullRequestChangedPaths(api, root, number);
-    if (paths.some(isMigrationQueueSerializedPath)) {
-      const blockingPrs = await findBlockingMigrationQueuePrs({ api, root, owner: 'openlup', name: 'openlup', prNumber: number });
-      if (blockingPrs.length) return outcome('deferred', 'migration_peer_active', { blockingPrs });
-    }
+    const { migrationBlockers, overlapBlockers, overlappingPaths } = await findBlockingQueuePrs({
+      api, root, owner: 'openlup', name: 'openlup', prNumber: number, changedPaths: paths,
+    });
+    if (migrationBlockers.length) return outcome('deferred', 'migration_peer_active', { blockingPrs: migrationBlockers });
+    if (overlapBlockers.length) return outcome('deferred', 'overlapping_paths', { blockingPrs: overlapBlockers, overlappingPaths });
     return { live, paths, removals, retest };
   };
 
