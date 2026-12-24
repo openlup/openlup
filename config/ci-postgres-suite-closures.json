@@ -800,6 +800,9 @@
     "tests/postgres/neutralStoreProviderRetry.test.ts": [
       "@starter"
     ],
+    "tests/postgres/neutralStorePublishedOffers.test.ts": [
+      "@starter"
+    ],
     "tests/postgres/neutralStorePurchaseContinuation.test.ts": [
       "@starter",
       "tests/postgres/neutralStoreCutoverAccount.ts",
