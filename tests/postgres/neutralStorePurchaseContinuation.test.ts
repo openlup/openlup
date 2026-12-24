@@ -496,7 +496,8 @@ describe('purchase continuation over the neutral starter', () => {
     await writeFile(keyFile, JSON.stringify({ current: randomBytes(32).toString('base64url') }), { mode: 0o600 });
     const limit = `import {configurations} from ${JSON.stringify(pathToFileURL(resolve('examples/neutral-store/owned/store.config.ts')).href)};
 configurations[${JSON.stringify(config.id)}].purchase.attemptLimits.maxPerRequester=2;`;
-    const outcomes = async (options: string[], buyers: (string | undefined)[]) => {
+    type Send = (forwarded: string | undefined, operation: string, input: Record<string, unknown>) => Promise<ActionResult>;
+    const outcomes = async (options: string[], buyers: (string | undefined)[], others?: (send: Send) => Promise<void>) => {
       const port = await reservePort();
       const started = spawn(process.execPath, ['--experimental-strip-types', '--import', `data:text/javascript,${encodeURIComponent(limit)}`,
         resolve('examples/neutral-store/host/server.ts'), '--configuration', config.id, '--port', String(port), '--database-url-file', urlFile,
@@ -507,23 +508,42 @@ configurations[${JSON.stringify(config.id)}].purchase.attemptLimits.maxPerReques
       try {
         const origin = await listening(started);
         await owner!.query('DELETE FROM public.commerce_checkout_attempt_ledger');
+        const send: Send = async (forwarded, operation, input) => await (await fetch(`${origin}/api/actions/${operation}`, {
+          method: 'POST', body: JSON.stringify(input), headers: { Origin: origin, 'Content-Type': 'application/json', 'X-Starter-Request': '1',
+            'Idempotency-Key': randomUUID(), ...(forwarded === undefined ? {} : { 'X-Forwarded-For': forwarded }) } })).json() as ActionResult;
         const answers: unknown[] = [];
         for (const forwarded of buyers) {
           const { body } = await reviewed(address('proxy'));
-          const send = async (operation: string, input: Record<string, unknown>) => await (await fetch(`${origin}/api/actions/${operation}`, {
-            method: 'POST', body: JSON.stringify(input), headers: { Origin: origin, 'Content-Type': 'application/json', 'X-Starter-Request': '1',
-              'Idempotency-Key': randomUUID(), ...(forwarded === undefined ? {} : { 'X-Forwarded-For': forwarded }) } })).json() as ActionResult;
-          const quote = valueOf(await send('offer.validate', body));
-          const answer = await send('checkout.create', { ...body, quoteAcceptance: quote.quoteAcceptance, expectedTotal: quote.expectedTotal });
+          const quote = valueOf(await send(forwarded, 'offer.validate', body));
+          const answer = await send(forwarded, 'checkout.create', { ...body, quoteAcceptance: quote.quoteAcceptance, expectedTotal: quote.expectedTotal });
           answers.push(answer.ok ? 'order' : answer.code);
         }
+        await others?.(send);
         return { answers, warnings: log.match(/OPENLUP_W_STARTER_FORWARDED_ADDRESS_MISSING/gu)?.length ?? 0 };
       } finally { await stop(started); }
     };
     const [first, second, limited] = ['203.0.113.1', '203.0.113.2', 'starter_attempt_limited'];
     expect(await outcomes([], [first, first, second])).toEqual({ answers: ['order', 'order', limited], warnings: 0 });
+    // The limits are 1200 prices in the window for this setting, and 5 inquiries an hour in the database.
+    const pricesAndIntake = async (send: Send) => {
+      const [busy, other] = ['203.0.113.11', '203.0.113.12'];
+      const { body } = await reviewed(address('proxy'));
+      const price = async (client: string) => { const answer = await send(client, 'offer.validate', body); return answer.ok ? 'price' : answer.code; };
+      const prices: unknown[] = [];
+      while (prices.length < 1200) prices.push(...await Promise.all(Array.from({ length: 24 }, () => price(busy))));
+      expect(new Set(prices)).toEqual(new Set(['price']));
+      expect([await price(busy), await price(`${other}, ${busy}`), await price(other)]).toEqual([limited, limited, 'price']);
+      const inquire = async (client: string) => {
+        const answer = await send(client, 'partners.submit', { company: 'Fictional Studio', country: 'ZZ', firstName: 'Alex', lastName: 'Example', email: address('partner') });
+        return answer.ok ? 'inquiry' : answer.code;
+      };
+      const inquiries: unknown[] = [];
+      for (const client of [...Array<string>(6).fill(busy), `${other}, ${busy}`, other]) inquiries.push(await inquire(client));
+      const refused = 'partner_acquisition_rate_limited';
+      expect(inquiries).toEqual([...Array<string>(5).fill('inquiry'), refused, refused, 'inquiry']);
+    };
     // A proxy that sends no address stops no purchase: such requests share the one limit that they have without the option.
-    expect(await outcomes(['--trusted-proxy', '127.0.0.1'], [first, first, first, `${second}, ${first}`, second, undefined, undefined, undefined]))
+    expect(await outcomes(['--trusted-proxy', '127.0.0.1'], [first, first, first, `${second}, ${first}`, second, undefined, undefined, undefined], pricesAndIntake))
       .toEqual({ answers: ['order', 'order', limited, limited, 'order', 'order', 'order', limited], warnings: 1 });
   }, 120_000);
 
