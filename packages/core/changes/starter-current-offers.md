@@ -39,10 +39,9 @@ percentage of the configuration, also when no buyer gets that discount any more:
 - In `storefront-views.tsx`, the product page takes the first-order discount from
   `firstOrderPercent` of the subscription offer, and not from `config.quote.acquisition`.
 - In `storefront-views.tsx`, the product page shows `units` of an offer, and `UnitPrice`
-  shows the price of the first cart of `productCarts` in `@starter/shared/offer`
-  that the quote accepts.
-- In `main.tsx`, a product link loads the page from the host, which reads the
-  stock at that moment.
+  takes the price of the page's offer. Without an offer it asks the quote as before.
+- In `main.tsx`, a product link and the browser's Back to a product load the page
+  from the host, which reads the price and the stock at that moment.
 
 Check your own code if it reads `availability` from `offersBySku`. Only a product
 page publishes offers, and only those of the product that it shows. Every other

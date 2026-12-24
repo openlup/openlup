@@ -3,7 +3,7 @@ import { requestLiveQuote } from '@starter/shared/transport';
 import { formatAmount, storefrontAnchor, toDisplayAmount } from '@openlup/platform/storefront';
 import { addBundle, addProduct, saleBundleCards, bundleSlots, purchaseHref, purchaseLabel, createBrowserCart, lineProductLabel, selectCatalogueProduct } from '@starter/shared/cart-draft';
 import type { StoreConfig } from '@starter/shared/config';
-import { productCarts, validateCheckoutCart, type PageOffer } from '@starter/shared/offer';
+import { validateCheckoutCart, type PageOffer } from '@starter/shared/offer';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
 import type { Locale } from '@starter/shared/locales';
 import { isPolish, productPath, routes } from '@starter/shared/routes';
@@ -46,26 +46,27 @@ export function NotFoundView({ locale, alert }: { locale: Locale; alert?: boolea
   );
 }
 
-function UnitPrice({ config, product, locale }: { config: StoreConfig; product: StarterCatalogueItem; locale: Locale }) {
+const offerPrice = (offer: PageOffer, locale: Locale) =>
+  new Intl.NumberFormat(locale, { style: 'currency', currency: offer.priceCurrency }).format(Number(offer.price));
+
+/** With `offer`, the price that the server's quote accepted for this page. */
+function UnitPrice({ config, product, locale, offer }: { config: StoreConfig; product: StarterCatalogueItem; locale: Locale; offer?: PageOffer | undefined }) {
   const [amount, setAmount] = useState<number | null>(product.unitPrice.amountMinor);
   useEffect(() => {
     // Published variants already carry the price from the catalogue reader.
     // Seeded products carry a configured reference price that can be superseded.
-    if (product.minQuantity !== undefined) return;
+    if (offer || product.minQuantity !== undefined) return;
     let active = true;
-    // The first cart that the quote accepts, as for the published offer and its link.
-    const read = async () => {
-      for (const { cart } of productCarts(config, product, product.permittedPurchaseModes.includes('one_time') ? 'one_time' : 'subscription')) {
-        const result = await requestLiveQuote(cart, config.market.currency, locale);
-        if (result.ok || !active) return result.ok ? result.quote.lines[0]!.unitMinor : null;
-      }
-      return null;
-    };
-    void read().then(minor => { if (active) setAmount(minor); });
+    const mode = !product.permittedPurchaseModes.includes('one_time') ? 'subscription' : 'one_time';
+    void requestLiveQuote({ schemaVersion: 1, configuration: config.id, mode,
+      cadenceDays: mode === 'subscription' ? config.offer.defaultCadenceDays : null,
+      lines: [{ sku: product.sku, quantity: config.offer.minUnits }] }, config.market.currency, locale).then(result => {
+      if (active) setAmount(result.ok ? result.quote.lines[0]!.unitMinor : null);
+    });
     return () => { active = false; };
-  }, [config, product, locale]);
+  }, [config, product, locale, offer]);
   return <p className="price" aria-live="polite" {...{ [attribute.value]: 'unit_price' }}>
-    {amount === null ? (isPolish(locale) ? 'Cena niedostępna' : 'Price unavailable')
+    {offer ? offerPrice(offer, locale) : amount === null ? (isPolish(locale) ? 'Cena niedostępna' : 'Price unavailable')
       : formatAmount(toDisplayAmount(amount, product.unitPrice.currency), { locale })}
   </p>;
 }
@@ -186,12 +187,12 @@ export function ProductView({ config, locale, products, slug, selections, catalo
   const minimum = product.minQuantity ?? 1;
   const siblings = products.filter(item => item.slug === slug && item.sku !== product.sku);
   const subOffer = offers?.find(o => o.mode === 'subscription');
-  const oneTimeUnits = offers?.find(o => o.mode === 'one_time')?.units;
+  const oneTimeOffer = offers?.find(o => o.mode === 'one_time');
   const from = (units: number) => isPolish(locale) ? `od ${units} szt.` : `from ${units} units`;
   const soldOut = Boolean(offers?.length) && offers!.every(o => o.availability === 'OutOfStock');
   const recurring = product.recurring?.unitPrice;
   const subscriptionPrice = subOffer
-    ? new Intl.NumberFormat(locale, { style: 'currency', currency: subOffer.priceCurrency }).format(Number(subOffer.recurringPrice ?? subOffer.price))
+    ? offerPrice(subOffer, locale)
     : recurring && formatAmount(toDisplayAmount(recurring.amountMinor, recurring.currency), { locale });
   const add = () => {
     const count = Number(qtyText);
@@ -220,8 +221,8 @@ export function ProductView({ config, locale, products, slug, selections, catalo
         {product.details[locale] ? <p>{product.details[locale]}</p> : null}
         {product.contents ? <p className="small">{t.packContents}: {product.contents}</p> : null}
         <Prop65Warnings products={[product]} locale={locale} />
-        <UnitPrice config={config} product={product} locale={locale} />
-        {oneTimeUnits ? <p className="small">{isPolish(locale) ? 'Zakup jednorazowy' : 'One-time purchase'} {from(oneTimeUnits)}</p> : null}
+        <UnitPrice config={config} product={product} locale={locale} offer={product.permittedPurchaseModes.includes('one_time') ? oneTimeOffer : subOffer} />
+        {oneTimeOffer?.units ? <p className="small">{isPolish(locale) ? 'Zakup jednorazowy' : 'One-time purchase'} {from(oneTimeOffer.units)}</p> : null}
         {product.permittedPurchaseModes.includes('subscription') && subscriptionPrice && (
           <p className="small">
             {t.subscribeOption}: <span {...{ [attribute.value]: 'recurring_total' }}>
