@@ -827,7 +827,9 @@ same server if you like. Keep your backup file:
    Treat the subscriptions as for a previous database that cannot be read, in
    [Release held recurring jobs](../how-to/operate/background-jobs.md#release-held-recurring-jobs).
 
-To move a store to another server:
+To move a store to another server, first look at `./lifecycle jobs`. If the jobs are
+held, finish [After a restore](#after-a-restore) here before you move. The previous
+databases do not move with the file, so the new server cannot compare with them.
 
 1. Run `./lifecycle backup --stop`. The shop stops, so no later order is missed.
 2. Copy the store directory without `.context` to the new server. Copy the
@@ -840,9 +842,14 @@ To move a store to another server:
    early, begin again at step 2 with another directory and another name. Your
    backup file is still complete.
 4. Send your domain and your payment provider's events to the new server.
-5. Never start the old store again. If it stayed stopped since step 1, only a
-   customer who was already on the provider's page can have paid after the backup.
-   Do steps 1 and 3 of [After a restore](#after-a-restore), then release the jobs.
+5. Never start the old store again. Only if you made the file in step 1 just now,
+   the store stayed stopped since then, and its jobs were not held: do steps 1 and 3
+   of [After a restore](#after-a-restore), then release the jobs. Only a customer who
+   was already on the provider's page can have paid after such a backup. Otherwise,
+   for example because the old server is gone, do every step. Count from `backupAt`
+   in `./lifecycle jobs`, and treat the subscriptions as for a previous database that
+   cannot be read, in
+   [Release held recurring jobs](../how-to/operate/background-jobs.md#release-held-recurring-jobs).
 
 The restore refuses a backup of another store unless `--from` names it. Even then,
 a demo cannot replace a [store from a brief](../start/store-from-a-brief.md), or the
