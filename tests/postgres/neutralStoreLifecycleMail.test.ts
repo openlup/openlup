@@ -142,6 +142,7 @@ it.each([
   ['paused', "subscriptions SET status='paused' WHERE id=$1"],
   ['due now', "subscriptions SET next_cycle_at=now()-interval '1 day' WHERE id=$1"],
   ['of a history that the estimate cannot read', 'subscription_renewal_terms SET next_cycle_number=next_cycle_number+5 WHERE subscription_id=$1'],
+  ['with terms that the estimate refuses', `subscription_renewal_terms SET bundle_template='{"lines":[]}' WHERE subscription_id=$1`],
 ])('names no amount for a subscription that is %s', async (_name, change) => {
   const { id } = await buy();
   await owner.query(`UPDATE public.${change}`, [id]);

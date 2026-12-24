@@ -311,9 +311,9 @@ export function createLifecycleNoticeHost(input: {
       if (priorEmail && record?.recipient !== recipient.email) throw new ObsoleteCapture('starter_notice_capture_obsolete');
       // A pending failure can outlive its retry permission. Re-render with
       // the frozen token and compare before reusing the captured command.
-      // A confirmation that the guarded sender has no record of never left the store, so its text can still be corrected.
+      // A confirmation without an earlier attempt never left the store, so its text can still be corrected below.
       // In capture mode the stored text is the delivery itself.
-      const correctable = existing && reconcile && kind === 'subscription.created' && input.email?.mode === 'test' && !priorEmail;
+      const correctable = existing && reconcile && kind === 'subscription.created' && input.email?.mode === 'test';
       if (!record || (refreshable && !priorEmail) || kind === 'payment_failed') {
         let token = record?.token ?? null, expiresAt = record?.expiresAt ?? null;
         if (needsToken && !record) {
@@ -538,7 +538,6 @@ export function createLifecycleNoticeHost(input: {
     if (rendered) {
       pending.delete(command.idempotencyKey);
       if (!rendered.replaces) await capture.writeOnce(command.idempotencyKey, rendered.record);
-      else if (await readEmailAttempt(command.idempotencyKey)) return fail();
       else await capture.replace(command.idempotencyKey, rendered.replaces, rendered.record);
     }
     if (!await capture.read(command.idempotencyKey)) return fail();
