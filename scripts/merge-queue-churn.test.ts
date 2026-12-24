@@ -104,7 +104,7 @@ describe('merge queue churn', () => {
         ...(name === 'managed-services' ? { dependencyGuardFailed: false } : {}) }] });
     const names = ['0', '1', '2', '3,5', '4', '6', '7', '8', '9', '10', '11', '1,2', '1,6', '2,4', '7,8']
       .map(groups => `install-browser (${groups})`);
-    names.push('install-starter', 'install-starter (extract)', 'install-starter (stores)', 'install-starter (application)', 'install-fixture', 'install-fixture (managed)', 'install-fixture (owned)', 'managed-services', 'blob-s3',
+    names.push('install-starter', 'install-starter (extract)', 'install-starter (stores)', 'install-starter (application)', 'install-fixture', 'install-fixture (managed)', 'install-fixture (owned)', 'install-fresh-store', 'managed-services', 'blob-s3',
       'managed-services-leg (fenced-stock)', 'managed-services-leg (restore,fenced-cloudsql)', 'managed-services-leg (replay,fenced-provided)');
     const unknown = 'install-browser (12)';
     const unknownFixturePart = 'install-fixture (unknown)';

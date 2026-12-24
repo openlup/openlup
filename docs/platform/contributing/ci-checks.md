@@ -349,8 +349,8 @@ See [Test scope and diagnostics](testing.md#test-scope-and-diagnostics) for sele
 sharding, discovery and test-author guidance.
 
 The required `install-proof` context checks the cold pack, `install-packages`,
-every `install-starter` part, both `install-fixture` parts and all `install-browser` shards. On an ordinary run it
-requires success from each dependency. All `install-starter` parts may skip when
+every `install-starter` part, both `install-fixture` parts, `install-fresh-store`, and all `install-browser` shards. On an ordinary run it
+requires success from each dependency. All `install-starter` parts and `install-fresh-store` may skip when
 `run_package_gates` is explicitly `false`, and both browser proofs may skip when
 `run_browser` is explicitly `false`. On main pushes and merge groups, `reuse-gate`
 runs `scripts/public-ci-reuse.mjs`; dependent heavy jobs share its decision so a
@@ -407,8 +407,8 @@ verifies all manifest hashes, the package inventory and the exact checkout commi
 before installing, then checks installed-package confinement. The zero-based
 `--groups` selections are `0`, `10`, `1`, `2,4`, `3,5`, `6`, `7,8` and `9`, covering every group once.
 
-The last proof in `install-packages` is
-[`fresh-store-proof.ts`](../../../scripts/packages/fresh-store-proof.ts). It shows that a
+The separate `install-fresh-store` job under `install-proof` runs
+[`fresh-store-proof.ts`](../../../scripts/packages/fresh-store-proof.ts) in parallel after `install-pack`. It shows that a
 fresh store survives a real change. From the packed candidates it creates a store and
 changes the brand, products, prices and market in owned files. It then adds two recipes
 from the public `openlup/recipes` repository. `openlup recipe verify` must accept both.
