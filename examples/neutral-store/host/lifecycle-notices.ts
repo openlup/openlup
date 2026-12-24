@@ -109,7 +109,7 @@ export function describeEnrollment(payload: Record<string, unknown>, locale: Loc
   }
   lines.push(charge.taxPending
     ? (pl ? 'Należny podatek jest obliczany przy każdym odnowieniu.' : 'Applicable sales tax is calculated at each renewal.')
-    : (pl ? 'Ceny zawierają podatek.' : 'Prices include tax.'));
+    : (pl ? 'Ceny zawierają ewentualny podatek.' : 'Prices include any tax.'));
   return lines;
 }
 

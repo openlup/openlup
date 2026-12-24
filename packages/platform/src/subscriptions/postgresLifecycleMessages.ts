@@ -302,11 +302,14 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
           ORDER BY ${spread ? newOrder("x.id") : "x.id"} LIMIT $1::integer`,
         [page, eventKinds, dispatch.maxAttempts])).rows, row => row.subscription_id);
         if (options.requireEnrollmentTerms) {
-          result.waitingForTerms = (await db.query(`SELECT count(*)::integer AS count,to_jsonb(min(x.occurred_at))#>>'{}' AS "oldestAt"
+          const waiting: Record<string, unknown>[] = [];
+          const held = (await db.query(`SELECT x.subscription_id,to_jsonb(x.occurred_at)#>>'{}' AS at
             FROM (SELECT e.id,'event' AS source,e.subscription_id,e.occurred_at FROM public.subscription_events e
               JOIN public.subscriptions s ON s.id=e.subscription_id WHERE ${withoutTerms}) x
             LEFT JOIN public.transactional_delivery_receipts r ON r.idempotency_key='subscription-notice:event:'||x.id::text
-            WHERE ${unsettled}`)).rows[0] as { count: number; oldestAt: string | null };
+            WHERE ${unsettled} ORDER BY x.occurred_at`)).rows;
+          for (const row of held) if (!await options.skipSubscription?.(String(row.subscription_id))) waiting.push(row);
+          result.waitingForTerms = { count: waiting.length, oldestAt: waiting.length ? String(waiting[0].at) : null };
         }
         const rows: Record<string, unknown>[] = [...dunning.map(row => ({ ...row, source: "dunning", client_id: row.recipient_ref, kind: row.notification_kind })),
           ...await takeTurns(options, limit, sources, result)];

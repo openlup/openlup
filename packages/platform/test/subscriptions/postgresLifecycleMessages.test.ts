@@ -74,13 +74,14 @@ describe("createPostgresLifecycleMessages dispatch policy and error visibility",
 
   const failing = (id: string, daily: boolean) => ({ id, source: "event", subscription_id: `sub-${id}`, client_id: "cli-1",
     kind: "subscription.activated", payload: {}, outbox: false, daily });
+  const heldRows = "to_jsonb(x.occurred_at)";
   const spreading = (rows: Record<string, unknown>[], extra: Record<string, unknown>) => {
     const queries: string[] = [], tried: string[] = [];
     const options = {
       withSession: (work: (db: never) => Promise<unknown>) => work({ async query(text: string, values?: unknown[]) {
         queries.push(text);
         if (text.includes("pg_try_advisory_lock")) { tried.push(String(values?.[0])); return { rows: [{ locked: false }] }; }
-        return { rows: rows.filter(row => text.includes("AS stock_key") ? row.stock_key : text.includes("WITH sources AS") && !row.stock_key) };
+        return { rows: rows.filter(row => text.includes(heldRows) ? row.at : text.includes("AS stock_key") ? row.stock_key : text.includes("WITH sources AS") && !row.stock_key && !row.at) };
       } } as never),
       delivery: { readReceipt: vi.fn(), send: vi.fn() }, bind: vi.fn(), ...extra,
     } as unknown as Parameters<typeof createPostgresLifecycleMessages>[0];
@@ -96,10 +97,11 @@ describe("createPostgresLifecycleMessages dispatch policy and error visibility",
   it("holds a confirmation for its renewal terms only with current-state reconciliation, and counts the held ones", async () => {
     expect(() => spreading([], { requireEnrollmentTerms: true }).run(1)).toThrow("subscription_notice_options_invalid");
     const held = "FROM public.subscription_renewal_terms t WHERE t.subscription_id=s.id";
-    const strict = spreading([], { requireEnrollmentTerms: true, reconcileChanges: true });
-    await strict.run(1);
+    const waiting = ["other", "own", "later"].map((name, day) => ({ subscription_id: name, at: `2026-01-0${day + 1}` }));
+    const strict = spreading(waiting, { requireEnrollmentTerms: true, reconcileChanges: true, skipSubscription: async (id: string) => id === "other" });
+    expect(await strict.run(1)).toMatchObject({ waitingForTerms: { count: 2, oldestAt: "2026-01-02" } });
     expect(strict.queries.find(text => text.includes("WITH sources AS"))).toContain(held);
-    expect(strict.queries.filter(text => text.includes('AS "oldestAt"') && text.includes(held))).toHaveLength(1);
+    expect(strict.queries.filter(text => text.includes(heldRows) && text.includes(held))).toHaveLength(1);
     const plain = spreading([], { reconcileChanges: true });
     expect(await plain.run(1)).not.toHaveProperty("waitingForTerms");
     expect(plain.queries.filter(text => text.includes(held))).toEqual([]);

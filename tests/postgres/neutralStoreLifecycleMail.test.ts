@@ -135,7 +135,7 @@ it.each([['between the two totals', 10_500], ['equal to the second total', 10_29
     expect(text).toContain(`Next charge: ${money(orders[0]!.total)}, planned for `);
     expect(text).toContain(`Shipping included: ${money(orders[0]!.shipping)}\n`);
     expect(text).toMatch(new RegExp(`From the third delivery: ${money(orders[1]!.total).replace(/[$.]/g, '\\$&')}(?: every \\d+ days)?\\n`));
-    expect(text).toContain('Prices include tax.');
+    expect(text).toContain('Prices include any tax.');
   }, 60_000);
 
 it.each([
