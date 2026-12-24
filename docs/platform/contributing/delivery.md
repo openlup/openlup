@@ -528,13 +528,33 @@ merge preflight.
 For further edits, apply the [repair rules](../../../CONTRIBUTING.md#deliver-a-change)
 and run `node scripts/agent-review-session.mjs regroup --summary "<cause and new approach>"`
 once. The next distinct prepared head must complete review. More reports on
-the old head do not spend this attempt. If the regrouped approach fails on
-a material finding, stop. Only after a further human ruling, append
-`--decision "<fresh ruling reference>"` to the regroup command. An older
-summary alone cannot clear an outstanding ruling. The lead checks
-the actual ruling and the assigned reviews. Use public-safe summaries and
-references because they travel with the receipt. These local checks leave
-hosted admission unchanged.
+the old head do not spend this attempt. For a material failure on
+that candidate, stop edits and follow the decision below.
+
+### Bounded continuation
+
+Finish every assigned review. Continue permitted read-only diagnosis during
+a repair pause. On a clean matching candidate, `status --explain` may offer
+`--progress` once after the first regroup. This requires full independent
+reviews on both heads, explicit closure of every carried finding, fewer open
+material findings and only new IDs and summaries. Deferrals cannot earn progress.
+
+The lead checks assignments and authority. Confirm independently that the
+remaining gaps predate the repair and have a distinct cause. A lower count
+alone is insufficient. A regression, recurring cause, exhausted budget,
+unresolved financial decision or change of scope, design, risk or contract
+needs the accountable human. Respect host refusals and narrower instructions.
+
+When eligible, use the existing `regroup --summary "<cause and repair>"`
+with `--progress`. Keep the same task, author identity and base. Prepare one
+distinct descendant without `--new`. Require full review, starting with the
+carried findings. Intervening evidence cancels the option. A fresh owner
+ruling can supersede an unused continuation if the base or task must change.
+Another material failure requires a human ruling. For that or any ineligible material failure after regroup,
+present options and use `--decision "<fresh ruling reference>"` only after
+the ruling. An old summary or merge grant cannot substitute. Keep summaries
+and references public-safe. Neither route supplies PASS, waives checks or
+authorizes publication, merge or release.
 
 `verify` confirms local review evidence. Before printing a receipt, `receipt`
 runs the merge preflight against the locally fetched `origin/main`, subject to

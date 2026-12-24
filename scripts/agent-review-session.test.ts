@@ -742,6 +742,63 @@ describe('native review decisions', () => {
       });
     }
   });
+  it('offers progress only on a complete, shrinking, distinct full review', () => {
+    const first = { ...observed, rules: { version: 3 }, intent: { ...intent, risk: 'behavior' }, authorSessionId: 'author' };
+    const fail = (id: string, tree: string, closes: string[] = [], summary = id) => report({
+      reviewer: id, tree, verdict: 'FAIL', findings: [{ id, material: true, summary }], closes,
+    });
+    let session = recordReport(prepare(first), fail('A', first.tree), time);
+    const second = { ...first, head: '2'.repeat(40), tree: '3'.repeat(40) };
+    session = prepareCandidate(session, second, time);
+    for (const id of ['B', 'C']) session = recordReport(session, fail(id, second.tree), time);
+    const grouped = recordRegroup(session, 'Address carried gaps', time);
+    const third = { ...first, head: '4'.repeat(40), tree: '5'.repeat(40) };
+    const start = prepareCandidate(grouped, third, time);
+    const partial = recordReport(start, fail('D', third.tree, ['A', 'B', 'C']), time);
+    const eligible = recordReport(partial, fail('E', third.tree), time);
+    expect(explainSession(eligible, third, time)).toMatchObject({
+      campaignAdvisory: { progressEligible: true, stopRepairs: true }, nextAction: expect.stringContaining('--progress'),
+    });
+    expect(verdict(eligible, third, time).ok).toBe(false);
+    expect(explainSession(eligible, second, time).campaignAdvisory.progressEligible).toBeUndefined();
+    const carried = recordReport(start, fail('D', third.tree, ['A', 'B']), time);
+    const pass = report({ reviewer: 'other', tree: third.tree });
+    for (const refused of [
+      partial, recordReport(carried, pass, time),
+      recordReport(partial, fail('renamed', third.tree, [], '  a '), time),
+      recordReport(eligible, fail('F', third.tree), time),
+      recordReport(partial, { ...pass, ordinary: true }, time),
+    ]) expect(explainSession(refused, third, time).campaignAdvisory.progressEligible).toBeUndefined();
+  });
+
+  it('requires a full PASS even for a progress successor with a zero prose floor', () => {
+    const first = { ...observed, changedPaths: ['README.md'], rules: { version: 3 },
+      intent: { ...intent, risk: 'prose' }, authorSessionId: 'author' };
+    const fail = (id: string, tree: string, closes: string[] = []) => report({
+      reviewer: id, tree, verdict: 'FAIL', findings: [{ id, material: true, summary: id }], closes,
+    });
+    let session = recordReport(prepare(first), fail('A', first.tree), time);
+    const second = { ...first, head: '2'.repeat(40), tree: '3'.repeat(40) };
+    session = recordReport(prepareCandidate(session, second, time), fail('B', second.tree), time);
+    session = recordRegroup(session, 'Address A and B', time);
+    const third = { ...first, head: '4'.repeat(40), tree: '5'.repeat(40) };
+    session = recordReport(prepareCandidate(session, third, time), fail('C', third.tree, ['A', 'B']), time);
+    expect(explainSession(session, third, time).campaignAdvisory.progressEligible).toBe(true);
+    session = recordRegroup(session, 'Independent existing gap', time, undefined, true);
+    const last = { ...first, head: '6'.repeat(40), tree: '7'.repeat(40) };
+    session = prepareCandidate(session, last, time);
+    expect(candidateFloor(last, 'prose')).toBe(0);
+    const invalid = recordReport(session, report({ reviewer: 'bad', tree: last.tree, ordinary: 'true', closes: ['C'] }), time);
+    expect(explainSession(invalid, last, time).status).toBe('invalid');
+    const restarted = prepareCandidate(invalid, last, time, true);
+    expect(verdict(restarted, last, time).ok).toBe(false);
+    expect(explainSession(restarted, last, time).requirements.floor).toBe(1);
+    session = recordReport(session, report({ reviewer: 'delta', tree: last.tree, ordinary: true, closes: ['C'] }), time);
+    expect(verdict(session, last, time).ok).toBe(false);
+    session = recordReport(session, report({ reviewer: 'full', tree: last.tree, closes: ['C'] }), time);
+    expect(verdict(session, last, time).ok).toBe(true);
+  });
+
   it('counts failed heads once, retains superseded failures and escalates after regroup', () => {
     const rules = { version: 3 };
     const first = { ...observed, rules, intent: { ...intent, risk: 'behavior' }, authorSessionId: 'author' };

@@ -491,10 +491,11 @@ is outside those grants, continue independent checks and raise only the gap.
    change in scope, design or contract to the accountable human before
    implementing the regrouped approach once. Carry prior open findings and rulings
    into the next campaign's brief and check them in its first round before
-   reviewing the rest of the change. If the regrouped approach still fails on
-   a material finding, stop and give the accountable human options. Follow the
-   [local review commands](docs/platform/contributing/delivery.md#native-review-and-accountability)
-   to record the decision and continue only within that ruling.
+   reviewing the rest of the change. After a material
+   failure on the regrouped candidate, pause edits and finish all assigned
+   reviews. Diagnose without editing. Only the [bounded continuation](docs/platform/contributing/delivery.md#bounded-continuation)
+   permits one more repair without a new human ruling. Otherwise present the
+   accountable human with options and continue only within their ruling.
 9. **Preserve review coverage after PASS.** A test-only CI fix gets one reviewer
    on the delta only and uses no review round. A delta that removes or weakens
    an assertion, changes an expected value or adds a skip is a repair delta.
