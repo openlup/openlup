@@ -1,7 +1,7 @@
 import { starterDiagnostic, starterDiagnosticCode } from '../shared/refusals.ts';
 import type { PostgresProviderPaymentRail } from '@openlup/platform/payments';
 import type { NativeRetryDriverOptions, NativeRetryRow } from '@openlup/platform/subscriptions';
-import type { RenewalExecutionRequest, RenewalFrozenSnapshot } from '@openlup/platform/subscriptions/contracts';
+import type { RenewalExecutionRequest, RenewalFailureHandoffPort, RenewalFrozenSnapshot } from '@openlup/platform/subscriptions/contracts';
 
 type Retry = Pick<NativeRetryDriverOptions, 'readFrozenMandate' | 'retryInput' | 'payments' | 'freshOperationIds'>;
 interface Due {
@@ -30,6 +30,8 @@ export function createProviderRetry(input: {
   executor: NativeRetryDriverOptions['executor'];
   rail: Pick<PostgresProviderPaymentRail, 'adapter' | 'provider' | 'readAttempt'>;
   payments: Retry['payments'];
+  /** Opens the recovery case of a recorded decline and queues its one message. A repeat changes nothing. */
+  failures: RenewalFailureHandoffPort;
   /** The simulator's retries, for subscriptions of the same store that it charges. */
   simulator: Retry;
   charge(snapshot: RenewalFrozenSnapshot, row: NativeRetryRow, method: { methodRef: string; customerRef: string | null }):
@@ -69,6 +71,34 @@ export function createProviderRetry(input: {
       WHERE CASE WHEN $4::uuid IS NOT NULL THEN s.id=$4::uuid AND o.state<>'recovered'
         ELSE o.state='waiting' AND o.next_retry_at<=$1::timestamptz AND coalesce(o.renewal_quarantined_until<=$1::timestamptz,true) END
       ORDER BY o.next_retry_at,o.id`, [input.now(), provider, input.maxAgeHours, subscriptionId])).rows as unknown as Due[];
+  }
+  /** A run can stop after it recorded a decline and before it opened the case that tells the customer. Open the missing cases. */
+  async function openCases(until: number) {
+    const missing = (await db.query(`SELECT op.id AS "operationId", o.subscription_id AS "subscriptionId", s.client_id AS "clientId", o.cycle_id AS "cycleId",
+        o.order_id AS "orderId", i.id AS "paymentIntentId", o.retry_attempt AS "retryAttempt", o.failure_class AS "failureClass",
+        o.failure_reason AS "failureReason", o.next_retry_at::text AS "nextRetryAt", o.failed_at::text AS "occurredAt",
+        i.amount_minor::text AS "amountMinor", i.currency_code AS currency
+      FROM public.subscription_retry_obligations o
+      JOIN public.subscription_renewal_operations op ON op.id=o.renewal_operation_id AND op.cycle_snapshot->>'settlementChannelKey'=$2
+        AND op.cycle_snapshot#>>'{pricingSnapshot,pricingMode}' IS DISTINCT FROM 'net_fixed'
+      JOIN public.subscriptions s ON s.id=o.subscription_id AND s.status='active'
+      JOIN public.subscription_cycles cycle ON cycle.id=o.cycle_id AND cycle.status='payment_pending'
+      JOIN public.commerce_settlement_intents i ON i.id=o.settlement_intent_id AND i.status<>'settled'
+      LEFT JOIN public.subscription_dunning_cases c ON c.id=o.case_id
+      WHERE o.state='waiting' AND o.retry_attempt>0 AND coalesce(c.retry_attempt<o.retry_attempt,true)
+        AND coalesce(o.renewal_quarantined_until<=$1::timestamptz,true)
+      ORDER BY o.failed_at,o.id`, [input.now(), provider])).rows as unknown as
+      (Omit<Parameters<RenewalFailureHandoffPort['handoffFailure']>[0], 'idempotencyKey' | 'amountMinor'> & { operationId: string; amountMinor: string })[];
+    for (const { operationId, ...failure } of missing) {
+      if (performance.now() > until) break;
+      try {
+        if (await input.skipSubscription?.(failure.subscriptionId)) continue;
+        await input.failures.handoffFailure({ ...failure, idempotencyKey: `${operationId}:failure-handoff`, amountMinor: Number(failure.amountMinor) });
+      } catch (error) {
+        // One unreadable decline must not hold back the others. The next run tries it again.
+        console.error(JSON.stringify({ renewalRetry: { operationId, code: starterDiagnosticCode(error) ?? 'starter_renewal_case_failed' } }));
+      }
+    }
   }
   /** Every payment attempt of the renewal, or none when the history is incomplete or already holds a payment. */
   async function attemptsOf(due: Due): Promise<string[]> {
@@ -121,6 +151,7 @@ export function createProviderRetry(input: {
       cleared.clear(); blocked.clear(); fresh.clear();
       for (const id of input.simulator.freshOperationIds ?? []) fresh.add(id);
       const until = performance.now() + input.leaseSeconds * 1000 / 3;
+      await openCases(until);
       for (const due of await read()) {
         if (await input.skipSubscription?.(due.subscriptionId)) continue;
         // SQL holds the other retries for the customer or for a person.

@@ -244,7 +244,7 @@ export async function runScheduledRenewal(
         && configuredPaymentAdapter.capabilities.unattended === 'supported' && configuredPaymentAdapter.capabilities.readback === 'supported';
       if (mode === 'test' && composed.paymentRail.provider === referenceCardProvider) stripeAdapter = composed.paymentRail.adapter;
       providerRetry = createProviderRetry({ executor: pool, rail: composed.paymentRail, payments: composed.subscriptionPorts.retry.payments,
-        simulator: sandbox.retry, charge: providerCharge, skipSubscription: other, maxAgeHours: retryMaxAgeHours(config.renewal), limit: config.renewal.batchLimit,
+        failures: composed.subscriptionPorts.providerLifecycle.failureHandoff, simulator: sandbox.retry, charge: providerCharge, skipSubscription: other, maxAgeHours: retryMaxAgeHours(config.renewal), limit: config.renewal.batchLimit,
         leaseSeconds: config.renewal.leaseSeconds, now });
       providerRail = {
         subscriptionPorts: {

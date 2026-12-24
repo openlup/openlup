@@ -748,6 +748,31 @@ it('charges nothing without a retry date, and no confirmation charges beside a c
   expect(await subject.facts()).toMatchObject({ state: 'waiting', attempt_sequence: 0 });
 }), 120_000);
 
+it('opens the recovery case in the next runs when the process stopped right after the decline was recorded', () => withStore(async (provider, store, adapter) => {
+  const subject = await subscribed(store, provider, adapter);
+  const cases = async () => (await owner.query(`SELECT c.status, c.retry_attempt, o.case_id=c.id AS linked FROM public.subscription_dunning_cases c
+    JOIN public.subscription_retry_obligations o ON o.subscription_id=c.subscription_id WHERE c.subscription_id=$1`, [subject.id])).rows;
+  await owner.query(`CREATE FUNCTION public.stop_before_case() RETURNS trigger LANGUAGE plpgsql AS $stop$ BEGIN RAISE EXCEPTION 'synthetic stop'; END $stop$`);
+  try {
+    // The first charge, and then the first retry.
+    for (const [attempt, hours] of [[1, 0], [2, 25]] as const) {
+      await owner.query('CREATE TRIGGER stop_before_case BEFORE INSERT OR UPDATE ON public.subscription_dunning_cases FOR EACH ROW EXECUTE FUNCTION public.stop_before_case()');
+      await decline(subject, provider, hours);
+      expect(subject.mine()).toHaveLength(attempt);
+      expect(await subject.facts()).toMatchObject({ state: 'waiting', retry_attempt: attempt, failures: attempt, notices: attempt - 1 });
+      await owner.query('DROP TRIGGER stop_before_case ON public.subscription_dunning_cases');
+      for (const later of [hours + 1, hours + 2]) await subject.run(later);
+      expect(await cases(), `attempt ${attempt}`).toEqual([{ status: 'open', retry_attempt: attempt, linked: true }]);
+      expect(await subject.facts()).toMatchObject({ failures: attempt, notices: attempt });
+      expect(subject.mine()).toHaveLength(attempt);
+    }
+    await subject.run(25 + 49);
+    await paid(subject, 25 + 49);
+  } finally {
+    await owner.query('DROP FUNCTION public.stop_before_case() CASCADE');
+  }
+}), 180_000);
+
 it('leaves the retries of another demo in the same database to its own worker', () => withStore(async (provider, store, adapter) => {
   const theirs = await subscribed(store, provider, adapter), subject = await subscribed(store, provider, adapter);
   // One run charges both, because the second one was sold later.

@@ -13,4 +13,6 @@ To cancel a payment that the card issuer declined in the direct reply, the start
 
 If a reply is lost after a retry was sent, the provider's signed event pays the renewal once. Until then the operator panel shows the renewal under Exceptions, and the background worker counts it. For a retry that is too late, or whose confirmation ended, an operator can send a new payment link.
 
+If the renewal job stops right after it recorded a decline, the next run now opens the missing recovery case, and the customer gets the one message.
+
 Not covered yet: a renewal whose card is refused for good, renewals that were declined before this upgrade, and payment adapters that cannot cancel a payment. See the limits page of the guide. If you changed `runScheduledRenewal` or the recovery handler in your store, compare your copy with the new files.
