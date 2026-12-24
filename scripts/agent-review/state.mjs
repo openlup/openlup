@@ -175,15 +175,16 @@ export async function handlePrepare({ cwd, env, directory, path, session, args }
     return (lastPrepare?.authorSessionId ?? session.authorSessionId) === observed.authorSessionId &&
       digest(lastPrepare?.intent ?? session.intent) === digest(observed.intent);
   };
+  let restartInvalidReview = false;
   if (session?.candidate && observed.clean) {
     const sameHead = session.candidate.head === observed.head;
     const sameBase = session.candidate.base === observed.base;
     if (fresh || !sameHead || !sameBase) {
       const { status, campaignAdvisory: campaign, nextAction } = explainSession(session, observed, Date.now(), deferOptions);
       // Bad coverage cannot be corrected by appending another PASS. Keep the same successor bound.
-      const restart = fresh && status === 'invalid' && campaign?.awaitingReview && !campaign.failedCandidates &&
+      restartInvalidReview = fresh && status === 'invalid' && campaign?.awaitingReview && !campaign.failedCandidates &&
         sameHead && sameBase && session.candidate.tree === observed.tree && sameTask();
-      demand(!campaign?.stopRepairs || restart, nextAction, 'REGROUP_REQUIRED');
+      demand(!campaign?.stopRepairs || restartInvalidReview, nextAction, 'REGROUP_REQUIRED');
       demand(!campaign?.regroupReady || !sameHead, 'prepare the distinct regrouped head, not a reset of the same candidate', 'REGROUP_REQUIRED');
     }
   }
@@ -201,7 +202,8 @@ export async function handlePrepare({ cwd, env, directory, path, session, args }
       }
     }
   }
-  await assertMergePreflight(cwd, observed, { env });
+  // The bound head must finish review before a later main conflict can be resolved.
+  if (!restartInvalidReview) await assertMergePreflight(cwd, observed, { env });
   const now = Date.now();
   const rules = await captureReviewRules(cwd, observed);
   if (rules) observed.rules = rules;

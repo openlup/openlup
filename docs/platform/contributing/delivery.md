@@ -491,13 +491,17 @@ An invalid scope or delta confirmation leaves the pause in force. If that
 error prevents review of the regrouped head and it has no FAIL, use
 `prepare --new` on the same head, tree and base with the same intent and
 author. This keeps the history and requires a fresh full review of that head.
+Only this restart skips merge preflight. If main now conflicts, finish review
+on the bound head before preparing the resolution. Receipts still require
+merge preflight.
 
 For further edits, apply the [repair rules](../../../CONTRIBUTING.md#deliver-a-change)
 and run `node scripts/agent-review-session.mjs regroup --summary "<cause and new approach>"`
 once. The next distinct prepared head must complete review. More reports on
 the old head do not spend this attempt. If the regrouped approach fails on
 a material finding, stop. Only after a further human ruling, append
-`--decision "<fresh ruling reference>"` to the regroup command. The lead checks
+`--decision "<fresh ruling reference>"` to the regroup command. An older
+summary alone cannot clear an outstanding ruling. The lead checks
 the actual ruling and the assigned reviews. Use public-safe summaries and
 references because they travel with the receipt. These local checks leave
 hosted admission unchanged.

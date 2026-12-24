@@ -816,13 +816,18 @@ describe('native review decisions', () => {
       nextAction: expect.stringContaining('accountable human'),
     });
     const later = { ...first, head: '4'.repeat(40), tree: '5'.repeat(40) };
-    const earlyMove = prepareCandidate(session, later, time, true);
-    expect(explainSession(earlyMove, later, time)).toMatchObject({
-      openFindings: [], campaignAdvisory: { materialAfterRegroup: true, awaitingReview: false, stopRepairs: true },
-    });
+    const legacy = recordRegroup(session, 'Old CLI allowed summary alone', time);
+    for (const prior of [session, legacy]) {
+      const earlyMove = prepareCandidate(prior, later, time, true);
+      expect(explainSession(earlyMove, later, time)).toMatchObject({
+        openFindings: [], campaignAdvisory: { materialAfterRegroup: true, awaitingReview: false, stopRepairs: true },
+      });
+    }
     session = recordReport(session, report({ reviewer: 'approval', tree: successor.tree }), time);
     expect(verdict(session, successor, time).ok).toBe(true);
     expect(explainSession(session, successor, time).campaignAdvisory).toMatchObject({ materialAfterRegroup: false, stopRepairs: false });
+    const qualified = recordRegroup(session, 'Regroup after qualification', time);
+    expect(explainSession(qualified, successor, time).campaignAdvisory).toMatchObject({ failedCandidates: 0, stopRepairs: false });
     session = recordReport(prepareCandidate(session, later, time), report({
       tree: later.tree, verdict: 'FAIL', findings: [{ id: 'Z', summary: 'unrelated', material: true }],
     }), time);

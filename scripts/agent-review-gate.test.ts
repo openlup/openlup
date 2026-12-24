@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { admit, COMPRESSED_RECEIPT_MARKER, prepareCandidate, receiptSummary, recordReport, RECEIPT_MARKER } from './agent-review-decide.mjs';
+import { admit, COMPRESSED_RECEIPT_MARKER, prepareCandidate, receiptSummary, recordRegroup, recordReport, RECEIPT_MARKER } from './agent-review-decide.mjs';
 import { assertMergePreflight, captureSessionCandidate, git as reviewGit, sessionMain, verifyCandidateCommand } from './agent-review-session.mjs';
 import { carryOverSourceReview, parseReceipt, waitNativeAdmission } from './agent-review-queue.mjs';
 
@@ -681,22 +681,71 @@ describe('six real Git witnesses', () => {
     await f.cli('regroup', '--summary', 'Approved approach', '--decision', 'PR-12-ruling-1');
   });
 
-  it.each(['invalid closure first', 'legacy replacement'])('requires a ruling for a carried FAIL after regroup (%s)', async scenario => {
-    const { f, request, reportPath, writeReport } = await campaignFixture();
-    for (const stage of ['repair', 'regrouped']) {
-      if (stage === 'regrouped') await f.cli('regroup', '--summary', 'Change the approach');
-      await writeFile(join(f.cwd, 'source.txt'), stage);
-      f.commit();
-      await f.cli('prepare', '--new', request);
-      const tree = f.git('rev-parse', 'HEAD^{tree}');
-      if (stage === 'regrouped' && scenario === 'invalid closure first') {
-        await writeReport({ reviewer: 'bad-scope', tree, ordinary: 'true', closes: ['F1'] });
-        await f.cli('record', reportPath);
-      }
-      await writeReport({ reviewer: stage, tree, verdict: 'FAIL' });
+  async function regroupedFixture() {
+    const campaign = await campaignFixture();
+    const { f, request, reportPath, writeReport } = campaign;
+    await writeFile(join(f.cwd, 'source.txt'), 'repair');
+    f.commit();
+    await f.cli('prepare', '--new', request);
+    await writeReport({ reviewer: 'repair', tree: f.git('rev-parse', 'HEAD^{tree}'), verdict: 'FAIL' });
+    await f.cli('record', reportPath);
+    await f.cli('regroup', '--summary', 'Change the approach');
+    await writeFile(join(f.cwd, 'source.txt'), 'regrouped');
+    f.commit();
+    await f.cli('prepare', '--new', request);
+    return { ...campaign, tree: f.git('rev-parse', 'HEAD^{tree}') };
+  }
+
+  it('restarts only the exact invalid review when main advances into conflict', async () => {
+    const { f, request, reportPath, writeReport, tree, v3Base } = await regroupedFixture();
+    await writeReport({ reviewer: 'bad-scope', tree, ordinary: 'true', closes: ['F1'] });
+    await f.cli('record', reportPath);
+    await writeReport({ reviewer: 'second-vote', tree });
+    await f.cli('record', reportPath);
+    await expect(f.cli('verify')).rejects.toThrow('review scope');
+    const saved = await readFile(f.statePath, 'utf8');
+    const { candidate, history } = JSON.parse(saved);
+    f.git('checkout', '-q', '--detach', v3Base);
+    await writeFile(join(f.cwd, 'source.txt'), 'conflicting main change\n');
+    f.commit();
+    f.git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    f.git('checkout', '-q', '--detach', candidate.head);
+    await expect(f.cli('prepare', request)).rejects.toThrow('merge_preflight');
+    const prepareAs = (env: Record<string, string>) => sessionMain(['prepare', '--new', request], { cwd: f.cwd, env });
+    await expect(prepareAs({ CODEX_THREAD_ID: 'new-author' })).rejects.toThrow('REGROUP_REQUIRED');
+    await expect(prepareAs({ CODEX_THREAD_ID: 'author', OPENLUP_STACK_BASE: f.git('rev-parse', 'HEAD^') })).rejects.toThrow('REGROUP_REQUIRED');
+    f.git('commit', '--allow-empty', '-qm', 'distinct head with identical tree');
+    await expect(f.cli('prepare', '--new', request)).rejects.toThrow('REGROUP_REQUIRED');
+    f.git('checkout', '-q', '--detach', candidate.head);
+    expect(await readFile(f.statePath, 'utf8')).toBe(saved);
+
+    await f.cli('prepare', '--new', request);
+    const restarted = JSON.parse(await readFile(f.statePath, 'utf8'));
+    expect(restarted.candidate).toEqual(candidate);
+    expect(restarted.history.slice(0, -1)).toEqual(history);
+    await expect(f.cli('verify')).rejects.toThrow('independent PASS');
+    await writeReport({ reviewer: 'full-review', tree });
+    await f.cli('record', reportPath);
+    await expect(f.cli('verify')).resolves.toBe(0);
+    await expect(f.cli('receipt', '12')).rejects.toThrow('merge_preflight');
+    await writeFile(join(f.cwd, 'source.txt'), 'still conflicts\n');
+    f.commit();
+    await expect(f.cli('prepare', '--new', request)).rejects.toThrow('merge_preflight');
+  });
+
+  it.each(['invalid closure first', 'legacy replacement', 'legacy summary', 'legacy summary and replacement'])('requires a ruling for a carried FAIL after regroup (%s)', async scenario => {
+    const { f, request, reportPath, writeReport, tree } = await regroupedFixture();
+    if (scenario === 'invalid closure first') {
+      await writeReport({ reviewer: 'bad-scope', tree, ordinary: 'true', closes: ['F1'] });
       await f.cli('record', reportPath);
     }
-    if (scenario === 'legacy replacement') {
+    await writeReport({ reviewer: 'regrouped', tree, verdict: 'FAIL' });
+    await f.cli('record', reportPath);
+    if (scenario.includes('summary')) {
+      const prior = JSON.parse(await readFile(f.statePath, 'utf8'));
+      await writeFile(f.statePath, JSON.stringify(recordRegroup(prior, 'Legacy summary only', Date.now())));
+    }
+    if (scenario.includes('replacement')) {
       // Earlier CLIs allowed prepare --new with F1 still open.
       const prior = JSON.parse(await readFile(f.statePath, 'utf8'));
       await writeFile(join(f.cwd, 'source.txt'), 'replacement');
@@ -708,10 +757,16 @@ describe('six real Git witnesses', () => {
       await writeFile(f.statePath, JSON.stringify(replacement));
     }
     const saved = await readFile(f.statePath, 'utf8');
+    await writeFile(join(f.cwd, 'source.txt'), 'proposed successor');
+    f.commit();
     await expect(f.cli('prepare', '--new', request)).rejects.toThrow('accountable human');
     await expect(f.cli('regroup', '--summary', 'waive decision')).rejects.toThrow('accountable human');
     expect(await readFile(f.statePath, 'utf8')).toBe(saved);
     await expect(f.cli('regroup', '--summary', 'Approved approach', '--decision', 'PR-12-ruling-1')).resolves.toBe(0);
+    await f.cli('prepare', '--new', request);
+    await writeReport({ reviewer: 'full-review', tree: f.git('rev-parse', 'HEAD^{tree}'), closes: scenario === 'invalid closure first' ? [] : ['F1'] });
+    await f.cli('record', reportPath);
+    await expect(f.cli('verify')).resolves.toBe(0);
   });
 
   it('stops automatic repairs after two failed heads and binds each regroup to one successor', async () => {

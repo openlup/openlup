@@ -536,6 +536,10 @@ export function verdict(session, observed, now, options = {}) {
 // describe the old head. Only a successful prepare can spend the continuation.
 function campaignAdvice(session, options, needsReview) {
   const failed = new Set();
+  const qualifiedBefore = index => {
+    const prior = prefixSession(session, session.history[index - 1]?.type === 'rules' ? index - 1 : index);
+    return verdict(prior, prior.candidate, session.history[index].at, options).ok;
+  };
   let head;
   let regroupReady = false;
   let reviewingRegroup = false;
@@ -543,14 +547,15 @@ function campaignAdvice(session, options, needsReview) {
     if (event.type === 'prepare' && event.candidate.head !== head) {
       if (reviewingRegroup && failed.size) {
         // Older sessions could replace a failed successor before it qualified.
-        const prior = prefixSession(session, session.history[index - 1]?.type === 'rules' ? index - 1 : index);
-        reviewingRegroup = !verdict(prior, prior.candidate, event.at, options).ok;
+        reviewingRegroup = !qualifiedBefore(index);
       } else {
         reviewingRegroup = regroupReady;
       }
       head = event.candidate.head;
       regroupReady = false;
     } else if (event.type === 'regroup' && failed.size) {
+      // Older CLIs accepted a summary alone while the failed successor still needed a ruling.
+      if (reviewingRegroup && !identity(event.decision) && !qualifiedBefore(index)) continue;
       regroupReady = true;
       reviewingRegroup = false;
       failed.clear();
