@@ -90,6 +90,9 @@ async function host(paymentAdapter?: PaymentAdapter) {
     headers: { Origin: base, 'content-type': 'application/json', 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() } })).json() as Promise<Answer>;
   return {
     act,
+    /** An action for a signed-in customer, below the HTTP sign-in. */
+    as: (operation: string, client: { id: string; principal_id: string }, data: object) => bindings.actions[operation]!({ locale: config.market.defaultLocale, ...data },
+      { actor: { customerRef: client.id, principalRef: client.principal_id }, config, commandKey: randomUUID() } as never) as Promise<{ ok: boolean; value: Record<string, unknown> }>,
     webhook: async (event: { body: string; headers: Record<string, string> }) =>
       (await fetch(`${base}/api/webhooks/${paymentAdapter!.capabilities.providerKind}`, { method: 'POST', ...event })).status,
     async close() { server.closeAllConnections(); await new Promise(done => server.close(done)); await bindings.close(); },
@@ -359,6 +362,28 @@ it('keeps the recorded decline and its one message when the provider reports the
   Object.assign(second, { status: 'succeeded', amount_received: second.amount, latest_charge: 'ch_renewal' });
   await paid(after, 25);
   expect(await after.facts()).toMatchObject({ failures: 1, notices: 1 });
+}), 120_000);
+
+it('keeps a retry when a cancellation that an older version recorded comes again after the upgrade', () => withStore(async (provider, store, adapter) => {
+  const subject = await subscribed(store, provider, adapter);
+  const cancelled = await declineLater(subject, provider, 0);
+  cancelled.status = 'canceled';
+  const event = provider.event('payment_intent.canceled', cancelled, subject.at(1));
+  expect(await store.webhook(event)).toBe(200);
+  // An older version also recorded the old decline with it, so its fingerprint was another one.
+  const { rowCount } = await owner.query(`UPDATE public.payment_provider_attempt_evidence SET event_fingerprint=repeat('a',64),
+      payload=jsonb_set(jsonb_set(payload,'{openlupEvidence,refusal}','{"code":"soft_retryable","hints":["transient"]}'),'{openlupEvidence,fingerprint}',to_jsonb(repeat('a',64)))
+    WHERE provider_event_id=$1`, [JSON.parse(event.body).id]);
+  expect(rowCount).toBe(1);
+  const before = await subject.facts();
+  // The store refuses the changed event, and nothing else happens.
+  for (let times = 0; times < 2; times++) expect(await store.webhook(event)).toBe(503);
+  expect(await subject.facts()).toEqual(before);
+  expect(before).toMatchObject({ state: 'waiting', retry_attempt: 1, failures: 1, notices: 1, decision: { route: 'retry' } });
+  provider.state.renewal = 'succeeded';
+  await subject.run(25);
+  expect(subject.mine()).toHaveLength(2);
+  await paid(subject, 25);
 }), 120_000);
 
 /** Runs `change` in the transaction that prepares the retry, which is after the check and before the call. */
@@ -637,7 +662,7 @@ async function opened(subject: Subject, notice: { token: string; expiresAt: stri
   const { rows: [client] } = await owner.query(`UPDATE public.clients c SET principal_id=coalesce(c.principal_id, gen_random_uuid())
     FROM public.subscriptions s WHERE s.client_id=c.id AND s.id=$1 RETURNING c.id, c.principal_id`, [subject.id]);
   const recover = composeAuthenticatedRecovery(runtime, { channelKey: referenceCardProvider })['payment.recover']!;
-  return { expiresAt: new Date(notice.expiresAt), open: (action: 'read' | 'authorize') => recover({ token: notice.token, action, includeDetails: true,
+  return { client: client as { id: string; principal_id: string }, expiresAt: new Date(notice.expiresAt), open: (action: 'read' | 'authorize') => recover({ token: notice.token, action, includeDetails: true,
     locale: config.market.defaultLocale }, { actor: { customerRef: client.id, principalRef: client.principal_id }, config } as never) };
 }
 
@@ -810,7 +835,29 @@ it('charges a new card once after the expired one was replaced and the customer 
   const at = () => new Date(Date.now() + 1000);
   await Promise.all([renewal(adapter, at()), renewal(adapter, at())]);
   await paidWith(subject, provider, adapter, card.reference, declined);
+  // The next renewal uses the new card too.
+  await renewal(adapter, new Date((await subject.facts()).next_cycle_at.getTime() + 1000));
+  const all = provider.renewals().filter(row => row.customer === declined.customer);
+  expect(all).toHaveLength(3);
+  expect(all.at(-1)).toMatchObject({ payment_method: card.reference, status: 'succeeded' });
 }), 180_000);
+
+it('offers no card replacement in a store with only the supplied parts, and its link page confirms no refused card', () => withStore(async (provider, store, adapter) => {
+  const subject = await subscribed(store, provider, adapter);
+  provider.state.decline = { type: 'card_error', code: 'expired_card' };
+  await decline(subject, provider, 0);
+  const link = await customer(subject, subject.at(0)), saved = await cardOf(subject);
+  const { value: account } = await store.as('account.read', link.client, {}) as unknown as { value: { renewal: { subscriptions: { subscriptionId: string; cardBinding: { kind: string; methodId: string } }[] } } };
+  const { cardBinding } = account.renewal.subscriptions.find(row => row.subscriptionId === subject.id)!;
+  expect(cardBinding).toMatchObject({ kind: 'unavailable', methodId: expect.any(String) });
+  expect(await store.as('account.paymentMethods', link.client, {})).toMatchObject({ ok: true, value: { setupAvailable: false } });
+  expect(await store.as('account.paymentMethodSetup', link.client, { subscriptionId: subject.id, methodId: cardBinding.methodId, requestId: randomUUID(), phase: 'start' }))
+    .toMatchObject({ ok: true, value: { status: 'unconfigured' } });
+  expect(await cardOf(subject)).toBe(saved);
+  for (const action of ['read', 'authorize'] as const) expect(await link.open(action)).toMatchObject({ ok: true, value: { state: 'method_unavailable' } });
+  await renewal(adapter, new Date(Date.now() + 1000));
+  expect(subject.mine()).toHaveLength(1);
+}), 120_000);
 
 it('charges a new card on the date of the next retry, and moves no confirmation of the old card to it', () => withStore(async (provider, store, adapter) => {
   const subject = await subscribed(store, provider, adapter);

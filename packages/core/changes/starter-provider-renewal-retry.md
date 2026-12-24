@@ -17,6 +17,6 @@ If the renewal job stops right after it recorded a decline, the next run now ope
 
 A renewal with an expired card now counts as declined, so the customer gets the message. Before, the starter knew only two codes of the provider and kept every other refusal as an unknown result. It now accepts each code that its own list of issuer declines names. A code outside that list still stays unknown.
 
-In a store with card replacement, the customer can now replace the card while a declined renewal waits for its next payment. The next payment then uses the new card. The payment link says when the saved card was refused for good, instead of offering to confirm it again.
+The starter still supplies no card replacement. If your store connected its own (`ownedCardSetup`), the customer can now also replace the card while a declined renewal waits for its next payment. That payment and all later renewals then use the new card. The payment link says when the saved card was refused for good, instead of offering to confirm it again.
 
 Not covered yet: a card that is refused for good in a store without card replacement, renewals that were declined before this upgrade, and payment adapters that cannot cancel a payment. See the limits page of the guide. If you changed `runScheduledRenewal` or the recovery handler in your store, compare your copy with the new files.
