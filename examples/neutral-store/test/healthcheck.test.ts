@@ -137,10 +137,12 @@ if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_ru
     const log = 'Read the output of the host: docker compose --project-name healthcheck logs application\n';
     const runs = `A background worker runs for the configuration ${config.id}.\n`;
     for (const [status, lines] of [
-      ['{"worker":true}', runs],
-      ['{"worker":false,"hold":{"observed":"Recurring jobs are held since then.","fix":"See `./lifecycle jobs`."}}', 'Recurring jobs are held since then. See `./lifecycle jobs`.\n'],
-      ['{"worker":false}', `No background worker is connected for the configuration ${config.id}. ${log}`],
-      ...['', 'no json', '{}'].map(status => [status, `The background worker could not be checked. ${log}`]),
+      ['{"worker":true,"unconfirmed":0}', runs],
+      ['{"worker":true,"unconfirmed":1}', `${runs}1 renewal payment has no final result. See Exceptions in the operator panel.\n`],
+      ['{"worker":true,"unconfirmed":2}', `${runs}2 renewal payments have no final result. See Exceptions in the operator panel.\n`],
+      ['{"worker":false,"unconfirmed":0}', `No background worker is connected for the configuration ${config.id}. ${log}`],
+      ...['', 'no json', '{}'].map(status => [status, `The background worker and the renewal payments could not be checked. ${log}`]),
+      ['{"worker":false,"unconfirmed":1,"hold":{"observed":"Recurring jobs are held since then.","fix":"See `./lifecycle jobs`."}}', 'Recurring jobs are held since then. See `./lifecycle jobs`.\n1 renewal payment has no final result. See Exceptions in the operator panel.\n'],
     ] as [string, string][]) for (const file of ['owned/store.config.ts', 'owned/renewal.config.ts']) {
       // Only the full layout has a file of its own for renewals.
       if (file === 'owned/renewal.config.ts') await writeFile(resolve(directory, file), '');
