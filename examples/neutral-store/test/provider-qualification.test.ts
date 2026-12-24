@@ -673,6 +673,42 @@ test('card retrieval preserves the presence of a decline but only exposes an all
   }
 });
 
+test('renewal readback keeps verified issuer errors and refuses conflicting card evidence', async () => {
+  const identity = { provider: referenceCardProvider, providerPaymentRef: 'pi_test', intentRef: 'local', attemptRef: 'attempt' };
+  const expectedMoney = { amountMinor: 4719, currency: 'USD' };
+  const card = { type: 'card_error', code: 'processing_error', message: sentinel };
+  let error: object = card;
+  let latestCharge: string | null = null;
+  const reads: string[] = [];
+  const client = createCardPaymentIntentClient(await open(async (...request) => {
+    if (!request[2].startsWith('/v1/payment_intents/pi_test')) return health(...request);
+    reads.push(request[3]);
+    return reply({ id: 'pi_test', status: 'requires_payment_method', amount: 4719, currency: 'usd', amount_received: 0,
+      payment_method: 'pm_test', latest_charge: latestCharge, metadata: { paymentIntentId: 'local' }, last_payment_error: error });
+  }));
+  const adapter: PaymentAdapter = createStripePaymentAdapter({ client, mode: 'test', supportedCurrencies: ['USD'], webhookSigningSecrets: [] });
+  const read = () => adapter.readbackPort.readPayment({ identity, expectedMoney, purpose: 'recovery' });
+  for (const [source, expected] of [
+    [card, 'soft_retryable'],
+    [{ ...card, code: 'expired_card', payment_method: { id: 'pm_test', type: 'card' } }, 'hard_do_not_retry'],
+    [{ ...card, advice_code: 'do_not_try_again' }, 'hard_do_not_retry'],
+    [{ ...card, decline_code: 'stolen_card' }, 'hard_do_not_retry'],
+  ] as const) {
+    error = source;
+    const result = await read();
+    assert.equal(result.kind, 'failed');
+    assert.equal(result.refusal?.code, expected);
+    assert.doesNotMatch(JSON.stringify(result), /SyntheticDoNotLogFixture/u);
+  }
+  latestCharge = 'ch_current';
+  for (error of [{ ...card, type: 'api_error' }, { ...card, type: sentinel },
+    { ...card, charge: 'ch_other' }, { ...card, code: sentinel }, { ...card, decline_code: sentinel },
+    { ...card, payment_method: { id: 'pm_other' } }, { ...card, payment_method: { id: 'pm_test', type: 'other' } }]) {
+    assert.equal((await read()).kind, 'unknown');
+  }
+  assert.deepEqual(reads, Array(11).fill('GET'));
+});
+
 test('createCardPaymentIntentClient pins card-only payment_method_types and automatic capture_method', async () => {
   const calls: Array<{ params: Record<string, unknown>; options: { idempotencyKey: string } }> = [];
   const fakeProvider = {

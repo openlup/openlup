@@ -378,7 +378,26 @@ function refundFacts({ id, status, amount, currency, metadata }: ProviderSdk.Ref
  * without enabling automatic payment methods or unconfigured wallets.
  */
 export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
-  const readFacts = (intent: Awaited<ReturnType<VerifiedTestProvider['card']['retrieve']>>) => ({
+  type ReadIntent = Awaited<ReturnType<VerifiedTestProvider['card']['retrieve']>>;
+  function readCardError(intent: ReadIntent, error: NonNullable<ReadIntent['last_payment_error']>) {
+    const code = declineCode(error.code);
+    // Keep an untyped observation in its original redacted form. Only a
+    // current, correlated card error can supply additional issuer facts.
+    if (intent.status !== 'requires_payment_method' || error.type === undefined) return { code: code ?? null };
+    const charge = typeof intent.latest_charge === 'string' ? intent.latest_charge : intent.latest_charge?.id;
+    const method = typeof intent.payment_method === 'string' ? intent.payment_method : intent.payment_method?.id;
+    const previous = field(error, 'payment_method', value => typeof value === 'string' ? value : field(value, 'id', reference('pm')));
+    const reason = code ?? issuerDecline(error.code);
+    const decline = issuerDecline(error.decline_code);
+    const advice = field(error, 'advice_code', value => typeof value === 'string' && isPaymentRetryAdviceCode(value) ? value : undefined);
+    if (error.type !== 'card_error' || !reason
+      || (error.charge && charge && error.charge !== charge)
+      || (error.payment_method && (!previous || (method && previous !== method)))
+      || (error.payment_method?.type && error.payment_method.type !== 'card')
+      || (error.decline_code && !decline) || (error.advice_code && !advice)) throw new ProviderUnavailable();
+    return { type: error.type, code: reason, ...(decline ? { decline_code: decline } : {}), ...(advice ? { advice_code: advice } : {}) };
+  }
+  const readFacts = (intent: ReadIntent) => ({
     id: intent.id,
     status: intent.status,
     amount: intent.amount,
@@ -389,7 +408,7 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
     payment_method: typeof intent.payment_method === 'string' ? intent.payment_method : intent.payment_method?.id ?? null,
     latest_charge: typeof intent.latest_charge === 'string' ? intent.latest_charge : intent.latest_charge?.id ?? null,
     next_action: intent.next_action ? { type: intent.next_action.type ?? null } : null,
-    ...(intent.last_payment_error ? { last_payment_error: { code: declineCode(intent.last_payment_error.code) ?? null } } : {}),
+    ...(intent.last_payment_error ? { last_payment_error: readCardError(intent, intent.last_payment_error) } : {}),
   });
   return {
     ownAccountRef: provider.scope.accountRef,
