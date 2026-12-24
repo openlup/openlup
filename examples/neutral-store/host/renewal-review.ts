@@ -23,6 +23,8 @@ export function renewalReview(sandboxOnly = false) {
               WHEN decision->>'methodUnavailable' = 'true' OR (${unavailable}) THEN 'payment_method_unavailable'
               ELSE COALESCE(decision->>'failureClass', r.failure_class, op.terminal_reason) END AS failure_code,
          (${manual}) AS net_fixed,
+         -- The same condition as the notice of a declined renewal with tax on top.
+         coalesce((${manual}) AND r.state='waiting' AND i.status='failed' AND decision->>'route'='manual',false) AS net_declined,
          i.order_id, i.amount_minor, i.currency_code,
          GREATEST(op.updated_at, r.updated_at) AS updated_at,
          -- Only an in-flight attempt is processing. Other reconcile causes need review.
@@ -111,7 +113,8 @@ function renewalIssue(row: Record<string, unknown>): Review['issue'] {
     case 'soft_retryable': case 'soft_retry_delayed': case 'temporary': return 'transient';
     // A decline without a usable reason. With tax on top the customer has to act on it.
     case 'indeterminate': return row.net_fixed === true ? 'final' : 'unclassified';
-    default: return 'unclassified';
+    // The provider can also report a decline without any reason, for example when the payment is canceled there.
+    default: return row.net_declined === true ? 'final' : 'unclassified';
   }
 }
 

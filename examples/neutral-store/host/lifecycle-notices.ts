@@ -329,7 +329,8 @@ export function createLifecycleNoticeHost(input: {
             expiresAt = String(issued.expires_at);
           } else { token = generateCheckoutRecoveryToken(); expiresAt = String(current?.expires_at); }
         }
-        const locale = resolveLocale((recipient.country ? config.renewal.notices.countryLocales?.[recipient.country.toUpperCase()] : undefined)
+        // The delivery receipt of the first try names the language, so a corrected text keeps it.
+        const locale = resolveLocale(correctable ? existing.locale : (recipient.country ? config.renewal.notices.countryLocales?.[recipient.country.toUpperCase()] : undefined)
           ?? config.renewal.notices.locale, config.market), copy = config.renewal.notices.copy[locale];
         const pl = isPolish(locale);
         const selectedCopy = notice.kind in copy ? copy[notice.kind as keyof typeof copy] : null;
@@ -473,7 +474,7 @@ export function createLifecycleNoticeHost(input: {
               || existing.templateReference !== `template:${notice.templateSlug}:${existing.locale}`) return fail();
             if (existing.recipient !== record.recipient || existing.locale !== record.locale
               || existing.subject !== record.subject || existing.body !== record.body) {
-              if (!correctable) throw new ObsoleteCapture('starter_notice_capture_obsolete');
+              if (!correctable || existing.locale !== record.locale) throw new ObsoleteCapture('starter_notice_capture_obsolete');
               pending.set(notice.messageKey, { record, replaces: existing });
             }
           }

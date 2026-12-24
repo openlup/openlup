@@ -32,6 +32,9 @@ test('renewal review gives separate remedies and keeps provider detail out of ac
     assert.deepEqual(reviewFor({ id: 'renewal-1', failure_code: 'indeterminate', state: 'review_required', net_fixed }),
       { operationId: 'renewal-1', netFixed: net_fixed, nextRetryAt: null, issue });
   }
+  for (const [net_declined, issue] of [[true, 'final'], [false, 'unclassified']] as const) {
+    assert.equal(reviewFor({ id: 'renewal-1', failure_code: 'provider_webhook_failed', state: 'review_required', net_fixed: true, net_declined }).issue, issue);
+  }
   for (const failure_code of ['payment_outcome_unconfirmed', 'failure_evidence_inconsistent', 'attempt_history_gap', 'legacy_carrier', 'refused_method_unknown']) {
     assert.deepEqual(reviewFor({ id: 'renewal-1', failure_code, state: 'review_required' }),
       { operationId: 'renewal-1', netFixed: false, nextRetryAt: null, issue: 'unresolved' });

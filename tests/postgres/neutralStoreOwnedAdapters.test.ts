@@ -1763,9 +1763,9 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
   let commandKey = randomUUID();
   const call = (action: string, payload: object) => dispatchAction(bindings, action, payload, { actor, commandKey, config });
   function paymentEvent(attempt: typeof attempts[number], withMethod = false,
-    override: { account?: string; live?: boolean; amount?: number; failed?: boolean; bank?: boolean; refund?: boolean; refundMinor?: number; disputeMinor?: number; providerEventId?: string } = {}) {
+    override: { account?: string; live?: boolean; amount?: number; failed?: boolean; canceled?: boolean; bank?: boolean; refund?: boolean; refundMinor?: number; disputeMinor?: number; providerEventId?: string } = {}) {
     const created = Math.floor(Date.now() / 1000);
-    const rawBody = Buffer.from(JSON.stringify({ id: override.providerEventId ?? 'evt_' + randomUUID(), type: override.disputeMinor ? 'charge.dispute.created' : override.refund ? 'charge.refunded' : override.failed ? 'payment_intent.payment_failed' : 'payment_intent.succeeded',
+    const rawBody = Buffer.from(JSON.stringify({ id: override.providerEventId ?? 'evt_' + randomUUID(), type: override.disputeMinor ? 'charge.dispute.created' : override.refund ? 'charge.refunded' : override.canceled ? 'payment_intent.canceled' : override.failed ? 'payment_intent.payment_failed' : 'payment_intent.succeeded',
       created, livemode: override.live ?? false, account: override.account,
       data: { object: override.disputeMinor ? { id: 'dp_' + attempt.id, payment_intent: attempt.id,
         currency: attempt.currency, amount: override.disputeMinor } : override.refund ? { id: 'ch_' + attempt.id, payment_intent: attempt.id, currency: attempt.currency,
@@ -1773,7 +1773,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         id: attempt.id, latest_charge: 'ch_' + attempt.id, metadata: attempt.metadata, amount: override.amount ?? attempt.amount,
         payment_method_types: ['card'],
         currency: attempt.currency, customer: attempt.customer,
-        ...(override.failed ? { amount_received: 0, last_payment_error: cardFailure, status: 'requires_payment_method' }
+        ...(override.canceled ? { amount_received: 0, status: 'canceled' } : override.failed ? { amount_received: 0, last_payment_error: cardFailure, status: 'requires_payment_method' }
           : { amount_received: override.amount ?? attempt.amount, status: 'succeeded' }),
         ...(withMethod ? { payment_method: override.bank ? { type: 'us_bank_account', id: 'pm_ach' } : 'pm_test_' + cardBuyer,
           setup_future_usage: 'off_session' } : {}) } } }));
@@ -1886,7 +1886,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         { subscriptionRef: sub, locale: 'en', action, ...more }, own())).toMatchObject({ ok: true });
       const reference = async () => (await installer!.query(`SELECT renewal_operation_id AS id FROM public.subscription_retry_obligations
         WHERE subscription_id=$1 AND state='waiting' ORDER BY created_at DESC LIMIT 1`, [sub])).rows[0].id;
-      const again = async (code: string, byEvent = false) => {
+      const again = async (code: string, byEvent?: 'failed' | 'canceled') => {
         await command('pause', { pausePreset: '2_weeks' });
         expect((await account()).offered).toEqual(['resume', 'cancel']);
         await command('resume');
@@ -1899,7 +1899,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         if (!byEvent) return;
         await care();
         expect(mails()).toHaveLength(sent);
-        expect(await paymentEvent(attempts.at(-1)!, false, { failed: true })()).toMatchObject({ status: 200 });
+        expect(await paymentEvent(attempts.at(-1)!, false, { [byEvent]: true })()).toMatchObject({ status: 200 });
       };
 
       // Nothing is sent, and nothing is settled, while the decline is old or no longer stands.
@@ -1930,13 +1930,22 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
 
       // The date after the pause uses the same card. An expired one is declined again, and only a new order helps.
       // The provider first leaves this payment open. Its later event is the only word of the decline.
-      await again('expired_card', true);
+      await again('expired_card', 'failed');
       await care(); await care();
       expect(mails()).toHaveLength(2);
       expect(mails()[1]).toContain('Cancel the subscription in your account and place a new order with another card. The new order has the price of that day.');
       expect(mails()[1]).toContain(`Renewal reference: ${await reference()}`);
       expect(mails()[1]).not.toMatch(/pause/i);
       expect((await account()).advice).toContain('place a new order with another card');
+
+      // A payment that is canceled at the provider gives no reason. The mail and the account still say the same.
+      await again('generic_decline', 'canceled');
+      await care(); await care();
+      expect(mails()).toHaveLength(3);
+      for (const text of [mails()[2], (await account()).advice]) {
+        expect(text).toContain('Cancel the subscription in your account and place a new order with another card.');
+        expect(text).toContain(`Renewal reference${text === mails()[2] ? ':' : ''} ${await reference()}`);
+      }
 
       // The customer acts while the mail is being written.
       await again('generic_decline');
@@ -1945,21 +1954,21 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
       onRead = async () => {};
       await installer!.query("UPDATE public.subscriptions SET status='active' WHERE id=$1", [sub]);
       await care();
-      expect(mails()).toHaveLength(2);
+      expect(mails()).toHaveLength(3);
       expect((await account()).advice).toContain('place a new order with another card');
       // Staff find what became of each notice in the mail history of the subscription.
       const { mailHistory } = await installed('host/mail-history.ts');
       const declined = (await installer!.query('SELECT id FROM public.subscription_retry_obligations WHERE subscription_id=$1', [sub])).rows.map(row => row.id);
       const { items } = await mailHistory(runtime, { capture, delivery: { mode: 'test' } }, config, { scope: 'agreement', reference: sub, locale: 'en' });
       expect(items.filter((item: { messageId: string }) => declined.includes(item.messageId))
-        .map((item: { suppression: string | null; evidence: { state: string } }) => item.suppression ?? item.evidence.state)).toEqual(['change_superseded', 'accepted', 'accepted']);
+        .map((item: { suppression: string | null; evidence: { state: string } }) => item.suppression ?? item.evidence.state)).toEqual(['change_superseded', 'accepted', 'accepted', 'accepted']);
 
       // Cancelling ends the last unpaid delivery as the pauses ended the others. The same buyer can order again and pay.
       await command('cancel');
       expect((await installer!.query(`SELECT o.status,c.status AS cycle,i.status AS settlement FROM public.subscription_retry_obligations d
         JOIN public.commerce_orders o ON o.id=d.order_id JOIN public.subscription_cycles c ON c.id=d.cycle_id
         JOIN public.commerce_settlement_intents i ON i.id=d.settlement_intent_id WHERE d.subscription_id=$1 ORDER BY d.created_at`, [sub])).rows)
-        .toEqual(['skipped', 'skipped', 'cancelled'].map(cycle => ({ status: 'cancelled', cycle, settlement: 'cancelled' })));
+        .toEqual(['skipped', 'skipped', 'skipped', 'cancelled'].map(cycle => ({ status: 'cancelled', cycle, settlement: 'cancelled' })));
       // The restart is offered where the command accepts it.
       expect((await account()).offered).toEqual(['reactivate']);
       await command('reactivate', { confirmedChargeTiming: true });
@@ -1973,7 +1982,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
       expect((await installer!.query('SELECT status,count(*)::int FROM public.subscriptions WHERE client_id=$1 GROUP BY status ORDER BY status', [buyer.id])).rows)
         .toEqual([{ status: 'active', count: 1 }, { status: 'cancelled', count: 1 }]);
       await care();
-      expect(mails()).toHaveLength(2);
+      expect(mails()).toHaveLength(3);
       cardFailure.decline_code = 'insufficient_funds'; delete config.supportEmail;
     }
     if (scenario === 'boxes') {

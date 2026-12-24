@@ -334,8 +334,10 @@ numbers. It sends the buyer to the account.
 
 In test mode a send can be refused before the provider gets it, for example
 because the recipient is not approved. The text of a confirmation is then
-corrected before the next try. After the quick tries, six by default, the store
-tries such a notice once a day until it is 30 days old or no longer true. When the provider may have received a message, its
+corrected before the next try, in the language of the first one. After the quick tries, six by default, the store
+tries such a notice once a day until it is 30 days old or no longer true. A
+failure before the send, for example because the store cannot read a stored
+message, uses no try, so the store repeats it in each run. When the provider may have received a message, its
 text stays as it was. In capture mode the stored text is the delivery and never
 changes.
 

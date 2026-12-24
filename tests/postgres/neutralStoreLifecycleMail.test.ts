@@ -156,8 +156,12 @@ it('corrects a text that never left the store, and sends it once', async () => {
   expect(await care({ recipient: 'other@example.test' })).toMatchObject({ sent: 0, failed: 1 });
   const first = confirmation(id)!;
   await owner.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '3 days' WHERE id=$1", [id]);
-  expect(await care({ recipient: email })).toMatchObject({ sent: 1, failed: 0 });
-  await care({ recipient: email });
+  // The first try fixed the language of this message. A new setting applies to later ones.
+  config.renewal.notices.locale = 'pl';
+  try {
+    expect(await care({ recipient: email })).toMatchObject({ sent: 1, failed: 0 });
+    await care({ recipient: email });
+  } finally { config.renewal.notices.locale = 'en'; }
   expect(provider.requests).toHaveLength(1);
   expect(provider.requests[0]!.text).toContain(`planned for ${day(await nextCycle(id))}`);
   expect(provider.requests[0]!.text).toBe(confirmation(id));
