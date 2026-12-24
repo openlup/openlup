@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { PaymentFailureClass } from "@openlup/core/payment";
 import { nativeInstant } from "./nativeInstant.js";
-import { renewalRefusal } from "./postgresProviderRenewalBinding.js";
+import { renewalRefusal } from "./renewalRefusal.js";
 import type { ProviderRenewalPaymentRecorderOptions } from "./postgresProviderRenewalPayment.js";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 import { askRenewalPayment, attachRenewalPayment, closePaidRenewal, describesRenewal, identifyRenewalPayment, readPaymentReturn, readRenewalPayment, recordReturnedPayment, reportSecondPayment, type RenewalPaymentAnswer, type RenewalPaymentRow } from "./renewalPaymentReference.js";

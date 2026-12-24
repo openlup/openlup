@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { classifyPaymentFailure, PAYMENT_FAILURE_CLASSES, PAYMENT_FAILURE_HINTS, type PaymentFailureClass } from "@openlup/core/payment";
+import type { PaymentFailureClass } from "@openlup/core/payment";
+import { renewalRefusal } from "./renewalRefusal.js";
 import { createPostgresRetryStore, type NativeRetryPreparation } from "./postgresRetryStore.js";
 import { nativeInstant } from "./nativeInstant.js";
 import { subscriptionRecord, type NativeRenewalCodec, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
@@ -9,24 +10,6 @@ import type { NativeRetryDriverOptions } from "./nativeRetryDriver.js";
 import { attachRenewalPayment, closePaidRenewal, describesRenewal, readRenewalPayment, referenceInUse, RENEWAL_REFERENCE_MAX, reportSecondPayment, type RenewalPaymentRow } from "./renewalPaymentReference.js";
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
-
-// Keep the narrow port compatible with older implementations that have no refusal.
-export function renewalRefusal(value: unknown) {
-  if (!value || typeof value !== "object" || !("code" in value)) return undefined;
-  const code = PAYMENT_FAILURE_CLASSES.find(item => item === value.code);
-  if (!code) return undefined;
-  const hints = "hints" in value && Array.isArray(value.hints) ? value.hints : [];
-  const adviceCode = "adviceCode" in value && typeof value.adviceCode === "string" ? value.adviceCode : undefined;
-  const neutralReasonHints = PAYMENT_FAILURE_HINTS.filter(hint => hints.includes(hint));
-  const derived = classifyPaymentFailure({ adviceCode, neutralReasonHints }).failureClass;
-  let failureClass = code;
-  if (code !== "hard_do_not_retry" && derived === "hard_do_not_retry") failureClass = derived;
-  else if (code === "soft_retryable" || code === "soft_retry_delayed") {
-    if (hints.length !== neutralReasonHints.length) failureClass = "indeterminate";
-    else if (derived !== "soft_retryable" && (adviceCode || hints.length)) failureClass = derived;
-  }
-  return { code: failureClass, hints: neutralReasonHints, adviceCode };
-}
 
 /** The subscription owner consumes only these injected payment facts. */
 export interface ProviderRenewalResultInput {
