@@ -855,6 +855,7 @@ if (command === 'refusals') {
       if (release) { await admitProjectState(); unlock = await lockProjectOperation(); }
       const project = await recordedProject();
       if (!project) throw starterDiagnostic('starter_store_not_running');
+      assertProjectFolder(project, project);
       handoff = prepareRuntimeHandoff(project, [root]);
       const { status, error } = spawnSync('docker', ['compose', '--project-name', project, 'run', '--rm', '--no-deps', '-T', 'installation',
         'node', 'lifecycle.mjs', 'jobs', ...args], { cwd: root, env: { ...env, ...handoff.environment }, stdio: ['ignore', 'inherit', 'inherit'] });

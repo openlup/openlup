@@ -1591,7 +1591,7 @@ test('operator and sign-in-code check the address first and add rosters only for
 test('jobs reads and releases in the installation container and passes its exit code on', () => {
   const { app, io } = proofApplication('jobs-command-'), home = realpathSync(mkdtempSync(join(tmpdir(), 'jobs-home-')));
   try {
-    writeFileSync(join(app, 'docker'), '#!/bin/sh\nprintf "%s\\n" "$*" >> io\ncase "$*" in *" run "*) echo answer; exit 1;; esac\n', { mode: 0o755 });
+    writeFileSync(join(app, 'docker'), '#!/bin/sh\nprintf "%s\\n" "$*" >> io\ncase "$*" in "ps "*) [ ! -e owner ] || cat owner;; *" run "*) echo answer; exit 1;; esac\n', { mode: 0o755 });
     const run = (...args: string[]) => spawnSync(process.execPath, ['lifecycle.mjs', 'jobs', ...args], { cwd: app, encoding: 'utf8',
       env: { PATH: [app, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter), HOME: home } });
     for (const [code, ...args] of [['starter_argument_value_required', 'release'], ['starter_argument_value_required', 'release', '--accept-differences'],
@@ -1609,6 +1609,15 @@ test('jobs reads and releases in the installation container and passes its exit 
       assert.deepEqual([passed.status, passed.stdout], [1, 'answer\n'], passed.stderr);
       assert.ok(io().endsWith(['compose --project-name jobs-command run --rm --no-deps -T installation node lifecycle.mjs jobs', ...args].join(' ') + '\n'));
     }
+    // A copied directory carries the record of the original store. It neither reads nor releases the jobs there.
+    const other = join(app, 'other');
+    mkdirSync(other); writeFileSync(join(other, 'compose.yaml'), ''); writeFileSync(join(app, 'owner'), other + '\n'); writeFileSync(join(app, 'io'), '');
+    for (const args of [[], ['release', '2026-01-02T03:04:05.000Z']]) {
+      const refused = run(...args);
+      assert.deepEqual([refused.status, refused.stdout, refused.stderr.split('\n')[0]], [2, '', 'starter_runtime_project_other_store']);
+      assert.ok(refused.stderr.includes(other), refused.stderr);
+    }
+    assert.doesNotMatch(io(), / run /u);
   } finally { for (const path of [app, home]) rmSync(path, { recursive: true, force: true }); }
 });
 
