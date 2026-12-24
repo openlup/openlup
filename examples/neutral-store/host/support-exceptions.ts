@@ -1,5 +1,5 @@
 import { singleActivationPending } from './acquisition-predecessors.ts';
-import { receivedReturns } from './return-inspection.ts';
+import { openReturns } from './return-inspection.ts';
 import { renewalReview } from './renewal-review.ts';
 import type { ClientBase, Pool } from 'pg';
 import type { OperationInput, OperationValue } from '../shared/api.ts';
@@ -64,7 +64,7 @@ ${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id
   FROM public.payment_order_refund_review_orders() r JOIN public.commerce_orders o ON o.id=r.order_id
   UNION ALL
   SELECT 'refund', r.id, r.received, r.order_id, NULL, NULL, r.id::text
-  FROM (${receivedReturns()}) r WHERE NOT r.settled
+  FROM (${openReturns}) r
   UNION ALL
   SELECT 'document', d.id, min(failure.opened), d.order_id, NULL, NULL, d.id::text
   FROM public.accounting_documents d JOIN (

@@ -115,6 +115,8 @@ export interface StoreProviderBindings {
   readonly taxAdapter?: unknown;
   readonly emailTransport?: unknown;
   readonly invoiceProvider?: unknown;
+  /** Names the requester of a limit: a lowercase 64-hex SHA-256 digest, or undefined. Not together with `--trusted-proxy`. */
+  readonly requesterKey?: ApplicationBindings['requesterKey'];
   readonly csp?: PaymentElementCspDirectives;
 }
 

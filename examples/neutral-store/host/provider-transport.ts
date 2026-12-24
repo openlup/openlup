@@ -378,6 +378,19 @@ function refundFacts({ id, status, amount, currency, metadata }: ProviderSdk.Ref
  * without enabling automatic payment methods or unconfigured wallets.
  */
 export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
+  const readFacts = (intent: Awaited<ReturnType<VerifiedTestProvider['card']['retrieve']>>) => ({
+    id: intent.id,
+    status: intent.status,
+    amount: intent.amount,
+    amount_received: intent.amount_received,
+    currency: intent.currency,
+    client_secret: intent.client_secret ?? null,
+    customer: typeof intent.customer === 'string' ? intent.customer : intent.customer?.id ?? null,
+    payment_method: typeof intent.payment_method === 'string' ? intent.payment_method : intent.payment_method?.id ?? null,
+    latest_charge: typeof intent.latest_charge === 'string' ? intent.latest_charge : intent.latest_charge?.id ?? null,
+    next_action: intent.next_action ? { type: intent.next_action.type ?? null } : null,
+    ...(intent.last_payment_error ? { last_payment_error: { code: declineCode(intent.last_payment_error.code) ?? null } } : {}),
+  });
   return {
     ownAccountRef: provider.scope.accountRef,
     async createPaymentIntent(
@@ -421,21 +434,12 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
         next_action: intent.next_action ? { type: intent.next_action.type ?? null } : null,
       };
     },
-    async retrievePaymentIntent(paymentIntentId: string) {
-      const intent = await provider.card.retrieve(paymentIntentId);
-      return {
-        id: intent.id,
-        status: intent.status,
-        amount: intent.amount,
-        amount_received: intent.amount_received,
-        currency: intent.currency,
-        client_secret: intent.client_secret ?? null,
-        customer: typeof intent.customer === 'string' ? intent.customer : intent.customer?.id ?? null,
-        payment_method: typeof intent.payment_method === 'string' ? intent.payment_method : intent.payment_method?.id ?? null,
-        latest_charge: typeof intent.latest_charge === 'string' ? intent.latest_charge : intent.latest_charge?.id ?? null,
-        next_action: intent.next_action ? { type: intent.next_action.type ?? null } : null,
-        ...(intent.last_payment_error ? { last_payment_error: { code: declineCode(intent.last_payment_error.code) ?? null } } : {}),
-      };
+    retrievePaymentIntent: async (paymentIntentId: string) => readFacts(await provider.card.retrieve(paymentIntentId)),
+    /** One read of the payment with the order that it names and the time of its latest charge. */
+    async retrievePaymentIntentForRecovery(paymentIntentId: string) {
+      const payment = await provider.card.retrieve(paymentIntentId);
+      return { intent: readFacts(payment), localIntentId: payment.metadata?.paymentIntentId ?? null,
+        chargedAt: typeof payment.latest_charge === 'object' ? payment.latest_charge?.created ?? null : null };
     },
     async cancelPaymentIntent(paymentIntentId: string) {
       // Cancelling twice is harmless. A key that failed once stays refused for the life of the process.

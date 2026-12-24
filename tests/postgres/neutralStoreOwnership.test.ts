@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,7 +15,7 @@ import { orderOwner, otherInstalledStore, otherStores, otherStoreSubscriptions, 
 import { composeNativeBindings } from '../../examples/neutral-store/host/native-composition.ts';
 import { runCheckoutRecovery } from '../../examples/neutral-store/host/paid-mail.ts';
 import type { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
-import { runScheduledCare, runScheduledRenewal } from '../../examples/neutral-store/host/scheduled-renewal.ts';
+import { recordRenewalPayment, runScheduledCare, runScheduledRenewal } from '../../examples/neutral-store/host/scheduled-renewal.ts';
 import { postPendingSales } from '../../examples/neutral-store/host/tax-transactions.ts';
 import { connectInstaller, holdStoreJobs, putBackStoreJobs, readHeldJobs } from '../../examples/neutral-store/installation/held-jobs.ts';
 import { installationFinding } from '../../examples/neutral-store/installation/refusals.ts';
@@ -54,7 +57,7 @@ const own = Object.fromEntries((['supplements', 'coffee'] as const).map(id => {
 // Both shipped demos accept the database of the other one. The second one was installed after the first one had sold.
 describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('%s sold here, then %s was installed', (seller, other) => {
   let container: PostgresContainer, owner: Pool, migration: Pool, runtime: Pool, runtimeUrl: string;
-  const bindings = {} as Record<Id, ApplicationBindings>;
+  const bindings = {} as Record<Id, ApplicationBindings>, captureDirectory = mkdtempSync(join(tmpdir(), 'ownership-mail-'));
   const mail = new Map<string, Record<string, unknown>>();
   const capture = { async writeOnce(key: string, record: never) { if (!mail.has(key)) mail.set(key, structuredClone(record)); },
     async read(key: string) { return mail.get(key) ?? null; } } as ReturnType<typeof createPrivateCapture>;
@@ -63,7 +66,7 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
   async function install(id: Id) {
     await applyDemoSeed(own[id], { connection: owner, installRole: 'postgres', runtimeRole: 'starter_runtime',
       stock: createPostgresFulfillmentStockSyncPort(runtime, { sourceKey: `starter-demo:${id}`, readLocalInventoryStock: async () => [] }), close: async () => {} });
-    bindings[id] = await composeNativeBindings(runtimeUrl, createOriginPolicy(own[id], 4319), own[id], { current: 'k'.repeat(48) });
+    bindings[id] = await composeNativeBindings(runtimeUrl, createOriginPolicy(own[id], 4319), own[id], { current: 'k'.repeat(48) }, undefined, { captureDirectory });
   }
   async function buy(id: Id, outcome: string | null = 'captured', mode = 'subscription') {
     const config = own[id];
@@ -105,7 +108,7 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
     (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.outbox_events e) AS events, (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM public.subscriptions s) AS subscriptions,
     (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id) FROM public.commerce_orders o) AS orders, (SELECT count(*) FROM public.subscription_renewal_operations) AS renewals,
     (SELECT count(*) FROM public.transactional_delivery_receipts) AS receipts, (SELECT jsonb_agg(to_jsonb(n) ORDER BY n.id) FROM public.subscription_dunning_notifications n) AS notices,
-    (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id) FROM public.subscription_retry_obligations o) AS retries, (SELECT jsonb_agg(to_jsonb(w)-'last_selected_at' ORDER BY w.id) FROM public.subscription_stock_wait_cases w) AS waits, (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM public.commerce_promotion_claims c) AS claims`)).rows[0];
+    (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id) FROM public.subscription_retry_obligations o) AS retries, (SELECT jsonb_agg(to_jsonb(w) ORDER BY w.id) FROM public.subscription_stock_wait_cases w) AS waits, (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM public.commerce_promotion_claims c) AS claims`)).rows[0];
   const cancelled = (work: () => Promise<void>) => async () => {
     const { rows } = await owner.query("UPDATE public.subscriptions SET status='cancelled' WHERE status IN ('active','paused') RETURNING id");
     try { await work(); } finally { await owner.query("UPDATE public.subscriptions SET status='active' WHERE id=ANY($1::uuid[])", [rows.map(row => row.id)]); }
@@ -146,6 +149,7 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
   afterAll(async () => {
     for (const each of Object.values(bindings)) await each.close();
     await closePostgres(container, [owner, migration, runtime].filter(Boolean));
+    rmSync(captureDirectory, { recursive: true, force: true });
   }, postgresTeardownTimeoutMs);
 
   it('`up` refuses the second demo before the migrations and first names the installed one', async () => {
@@ -303,6 +307,10 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
       await empty.query('BEGIN; SET LOCAL session_replication_role=replica');
       await empty.query('DELETE FROM public.fulfillment_stock_current WHERE source_key=$1', [`starter-demo:${other}`]);
       await expect(admitInstallation(empty, own[other])).rejects.toMatchObject({ code: 'starter_other_store_installed' });
+      // The sales of the installed demo still name it when its stock is gone.
+      await empty.query('DELETE FROM public.fulfillment_stock_current');
+      await expect(admitInstallation(empty, own[other])).rejects.toMatchObject({ code: 'starter_other_store_installed' });
+      await admitInstallation(empty, own[seller]);
     } finally {
       await empty.query('ROLLBACK');
       for (const db of [first, second, empty]) { await db.query('SELECT pg_advisory_unlock_all()'); db.release(); }
@@ -377,6 +385,9 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
       expect(mine.release).not.toHaveProperty('dueRenewalsOfOtherStore');
       expect(theirs.dueRenewals).toEqual([]);
       expect(theirs.release).toMatchObject({ renewalsChargedAtOnce: 0, totalMinor: {}, dueRenewalsOfOtherStore: mine.dueRenewals.length });
+      // The switch of one store says nothing about the renewals of the other one.
+      expect(await readHeldJobs(client, configured(other, config => { config.enabled = false; }))).toMatchObject({ dueRenewals: [],
+        release: { renewalsAreOff: true, dueRenewalsOfOtherStore: mine.dueRenewals.length } });
     } finally {
       for (const { id, next } of dates) await owner.query('UPDATE public.subscriptions SET next_cycle_at=$2 WHERE id=$1', [id, next]);
       await putBackStoreJobs(client, state);
@@ -390,6 +401,14 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
     await foreign([first.subscriptionId, second.subscriptionId], () => renewal(configured(seller, config => { config.batchLimit = 1; }), { now }));
     expect(await renewals()).toEqual({ [active.subscriptionId]: 'succeeded' });
   }, 60_000);
+  it('a payment that an operator found is recorded only with the configuration of its own store', async () => {
+    const { rows: [operation] } = await owner.query('SELECT id FROM public.subscription_renewal_operations WHERE subscription_id=$1', [active.subscriptionId]);
+    const payment = { operationId: operation.id, providerPaymentRef: 'fixture-payment', operator: 'Example', reason: 'Case 42' }, before = await facts();
+    expect(await recordRenewalPayment(runtimeUrl, own[other], payment)).toMatchObject({ kind: 'refused', code: 'other_store_renewal' });
+    // The renewal of the own store goes on to the payment rail, which this fixture does not have.
+    expect(await recordRenewalPayment(runtimeUrl, own[seller], payment)).toMatchObject({ kind: 'refused', code: 'payment_rail_unavailable' });
+    expect(await facts()).toEqual(before);
+  }, 60_000);
   it('retry: the other worker neither charges nor reads back, and older foreign ones do not fill a batch of one', async () => {
     await renewal(configured(seller, config => { config.sandbox.initial = 'declined'; }), { now: () => days(40, 1) });
     expect(await renewals()).toMatchObject({ [first.subscriptionId]: 'waiting', [second.subscriptionId]: 'waiting' });
@@ -400,20 +419,32 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
     await owner.query("UPDATE public.subscription_retry_obligations SET next_retry_at=next_retry_at-interval '1 minute' WHERE subscription_id=$1", [first.subscriptionId]);
     await foreign([first.subscriptionId], () => renewal(configured(seller, config => { config.batchLimit = 1; }), { now }));
     expect(await renewals()).toMatchObject({ [first.subscriptionId]: 'waiting', [second.subscriptionId]: 'recovered' });
-    await renewal(own[seller], { now });
+    // The worker of the other store expires old reservations at the same moment.
+    const busy = await owner.connect();
+    try {
+      await busy.query('BEGIN; SELECT pg_advisory_xact_lock(846832106,1)');
+      await renewal(own[seller], { now });
+    } finally { await busy.query('ROLLBACK'); busy.release(); }
     expect(await renewals()).toMatchObject({ [first.subscriptionId]: 'recovered' });
   }, 60_000);
   it('payment notices: the other worker uses no attempt, and an older foreign one does not fill a batch of one', async () => {
     const attempts = async (id: string) => (await owner.query(`SELECT max(attempt_count) AS most FROM public.subscription_dunning_notifications
       WHERE recipient_kind='customer' AND subscription_id=$1`, [id])).rows[0].most;
     await owner.query("UPDATE public.subscription_dunning_notifications SET scheduled_at=now()-CASE WHEN subscription_id=$1 THEN interval '2 minutes' ELSE interval '1 minute' END WHERE status='queued'", [first.subscriptionId]);
-    const before = await facts();
     expect([await attempts(first.subscriptionId), await attempts(second.subscriptionId)]).toEqual([0, 0]);
+    // Another worker is still sending 500 older ones. Those cannot be claimed, so they do not hide the foreign one that can.
+    await owner.query(`INSERT INTO public.subscription_dunning_notifications SELECT (jsonb_populate_record(n,jsonb_build_object('id',gen_random_uuid(),
+        'status','sending','claim_token',gen_random_uuid(),'lease_expires_at',now()+interval '45 seconds','scheduled_at',now()-interval '1 hour','retry_attempt',1000+k,'error','fixture'))).*
+      FROM public.subscription_dunning_notifications n,generate_series(1,500) k WHERE n.id=(SELECT id FROM public.subscription_dunning_notifications
+        WHERE recipient_kind='customer' AND subscription_id=$1 LIMIT 1)`, [first.subscriptionId]);
+    const before = await facts();
     refusedByNobody(await care(own[other]));
     expect(await facts()).toEqual(before);
     await foreign([first.subscriptionId], () => care(configured(seller, config => { config.subscriptionCare.batchLimit = 1; })));
     expect([await attempts(first.subscriptionId), await attempts(second.subscriptionId)]).toEqual([0, 1]);
-    await care(own[seller]);
+    await owner.query("DELETE FROM public.subscription_dunning_notifications WHERE error='fixture'");
+    // Both workers at the same moment: neither finds its rows held by the other one.
+    await Promise.all([care(own[other]), care(own[seller])]);
     expect(await attempts(first.subscriptionId)).toBe(1);
   }, 60_000);
   it('automatic resume: the other worker leaves the pause, and an older foreign one does not fill a batch of one', async () => {
@@ -437,6 +468,15 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
     const waiting = async () => (await owner.query('SELECT state,count(*)::int AS count FROM public.subscription_stock_wait_cases GROUP BY state')).rows;
     expect(await waiting()).toEqual([{ state: 'waiting', count: 3 }]);
     await stock(1000);
+    // The list before a release names them, because the next pass charges them.
+    const client = await connectInstaller('neutral_store', { connectionString: container.connectionString }), state = await holdStoreJobs(client, own[seller], { reason: 'restored', backupAt: new Date().toISOString() });
+    // The renewals ran on a later clock than the database has.
+    const shift = (sign: '+' | '-') => owner.query(`BEGIN; SET LOCAL session_replication_role=replica;
+      UPDATE public.subscriptions SET next_cycle_at=next_cycle_at${sign}interval '4800 hours';
+      UPDATE public.subscription_renewal_operations SET scheduled_at=scheduled_at${sign}interval '4800 hours'; COMMIT`);
+    await shift('-');
+    try { expect((await readHeldJobs(client, own[seller]) as { dueRenewals: object[] }).dueRenewals.filter(row => 'waitsForStock' in row && row.waitsForStock)).toHaveLength(3); }
+    finally { await shift('+'); await putBackStoreJobs(client, state); await client.end(); }
     const before = await facts();
     refusedByNobody(await renewal(own[other], { now: () => days(100, 1) }));
     expect(await facts()).toEqual(before);
@@ -445,6 +485,9 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
   }, 60_000);
   it('checkout recovery: the other worker signs no reminder', async () => {
     await owner.query("UPDATE public.commerce_orders SET created_at=now()-interval '70 minutes' WHERE id=$1", [unpaid.orderRef]);
+    // A reminder also waits until nobody has touched the payment for a quarter of an hour.
+    await owner.query(`BEGIN; SET LOCAL session_replication_role=replica;
+      UPDATE public.commerce_settlement_intents SET updated_at=now()-interval '70 minutes' WHERE order_id='${unpaid.orderRef}'; COMMIT`);
     const reminders = () => [...mail.values()].filter(record => record.kind === 'checkout_recovery');
     refusedByNobody(await recovery(other));
     expect(reminders()).toEqual([]);
@@ -459,9 +502,14 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
     // Only the listing is tested here, so the calculation itself is not needed.
     await owner.query(`BEGIN; SET LOCAL session_replication_role=replica;
       UPDATE public.commerce_orders SET tax_calculation_id=gen_random_uuid() WHERE id IN ('${sales.join("','")}'); COMMIT`);
-    const listed = async (id: Id) => (await postPendingSales(runtime, async () => undefined, otherStores(own[id]))).unposted.map(sale => sale.orderRef).sort();
-    expect(await listed(other)).toEqual([]);
-    expect(await listed(seller)).toEqual([...sales].sort());
+    // The same two orders also wait for the tax of a refund. Only that answer is replaced, the choice of the store is real.
+    const corrections = JSON.stringify(sales.map(orderId => ({ orderId })));
+    const pool = { query: (text: string, values?: unknown[]) => runtime.query(text.replace('public.payment_order_refund_corrections($1::uuid)',
+      `(SELECT '${corrections}'::jsonb WHERE $1::uuid IS NULL)`), values) } as unknown as Pool;
+    const listed = async (id: Id) => { const { unposted, uncorrected } = await postPendingSales(pool, async () => undefined, otherStores(own[id]));
+      return [unposted, uncorrected].map(list => list.map(sale => sale.orderRef).sort()); };
+    expect(await listed(other)).toEqual([[], []]);
+    expect(await listed(seller)).toEqual([[...sales].sort(), [...sales].sort()]);
   }, 60_000);
   it('a configuration that left the registry counts as this store, as before', async () => {
     const kept = configurations[seller];

@@ -114,7 +114,7 @@ In the neutral-store application, export an optional `storeJobs` binding (a `com
 
 This section needs starter 1.18.0 or later.
 
-A restored database does not know what happened after its backup. A renewal that was paid in the meantime is still due there, and a cancelled subscription is still active. The starter can therefore hold its recurring jobs. While they are held, no renewal, automatic resume, reminder, order mail or tax posting runs, also not for new orders. The worker, the commands and `/api/cron/<instanceKey>` answer `starter_jobs_held`. The shop still sells, and it still takes signed payment events, account actions and `repair-activation`.
+A restored database does not know what happened after its backup. A renewal that was paid in the meantime is still due there, and a cancelled subscription is still active. The starter can therefore hold its recurring jobs. While they are held, no renewal, automatic resume, reminder or order mail runs, also not for new orders. The recurring tax posting waits too, but a signed payment event still posts the tax of its own sale. The worker, the commands and `/api/cron/<instanceKey>` answer `starter_jobs_held`. The shop still sells, and it still takes signed payment events, account actions, `repair-activation` and `renewal-result`. A payment that `renewal-result` records settles its renewal at once. Its mail and its tax posting wait for the release.
 
 1. Stop the original store for good. Stop your own processes that charge, mail or post tax, and every older version of the starter. The hold reaches only this version of the starter and the jobs with a row in `platform_job_controls`.
 2. Read the lists. The command changes nothing:
@@ -123,17 +123,32 @@ A restored database does not know what happened after its backup. A renewal that
    ./lifecycle jobs
    ```
 
-   It shows when the jobs were held and which renewals the release charges at once. It also shows the orders that were open at the backup, with the payment references of the provider. If a restore put earlier databases aside, it compares with each one that is newer than the backup. The lists hold only what the databases know, so also compare the payments at the provider since the backup. In an older database with two demos, the hold and the release cover both. The due renewals and the tax postings listed are those of the store of the command. `dueRenewalsOfOtherStore` counts the due renewals of the other demo, which its own worker charges after the release.
+   It shows when the jobs were held and which renewals the release charges at once. It also shows the orders that were open at the backup, with the payment references of the provider. If a restore put earlier databases aside, it compares with each one that is newer than the backup. The lists hold only what the databases know, so also compare the payments at the provider since the backup. In an older database with two demos, the hold and the release cover both. The due renewals and the tax postings listed are those of the store of the command. `dueRenewalsOfOtherStore` counts the due renewals of the other demo, which its own worker charges after the release. A renewal with `waitsForStock` is charged only if its stock is back. One that a worker had started just before follows when that worker's time is over.
 3. For each successful payment since the backup, find its order in the panel. If the order is there and unpaid, send the payment event again, then look at the order. Do this before you pause a subscription, because a pause cancels a declined order.
-4. Correct each case in the lists:
+4. Correct each case in the lists. If a subscription is paused here with an end, resume it before you pause it without an end:
 
    | In the previous database | In this store |
    | --- | --- |
-   | Cancelled or paused | Repeat it. |
-   | A later next date | Move the date to the same day or, if the case stays, to the next one. If the panel refuses because the old date is near, pause without an end and resume after the old date. |
+   | Cancelled | Repeat it. |
+   | Paused, with or without an end | Pause without an end. After the release, resume the subscription when the pause there ends (`resumesAt`), then move its next date to `nextDateAfterPause`. |
+   | Cancelled or paused, but that is the older state, because this backup is newer | Pause without an end. After the release, resume the subscription before its next date, which then stays. After that date, a resume moves it to the next interval. |
+   | Active, but paused here with an end | Resume it here, then follow the next row. |
+   | A later next date | Move the date to the same day or, if the case stays, to the next one. If the panel refuses because the old date is near or the new one is too far away, pause without an end. After the release, resume the subscription and move its date. |
    | A renewal with a payment, and its order is here | Send the payment event again. If the order stays unpaid, follow the next row. |
-   | A renewal with a payment, and its order is not here | Pause and resume the subscription, and check that the next date is one interval after the payment. Send the paid parcel from the old order, or refund it. |
+   | A paid renewal, and its order is not here | Pause and resume the subscription, so that it is active with the same next date as there. If the case stays, move the date to the next day. Send the paid parcel from the old order, or refund it. |
+   | A renewal sent to the provider without a result, and its order is not here | Pause the subscription without an end, or cancel it. After the release, look the payment up at the provider. Resume the subscription only when the provider has a final result. If it was paid, the next date must be at least one interval after the day of the payment, and the parcel follows the row above. |
    | An erased customer | Repeat the erasure. |
+
+   If the panel refuses a pause or a cancellation because a payment is open, first send the event with the result of that payment again, also when it was declined. Then repeat the step.
+
+   If the payment was declined and the panel still refuses, this version cannot record the decline. Correct every other case first. Then rename the previous database, as shown below, and release. While the payment is open, no job charges this subscription again. Look at it every day, and pause or cancel it as soon as the panel allows it. A decline that a later run records is charged again after the first retry delay, 24 hours by default.
+
+   If a next date still has to move after the release, resume the subscription only when it cannot be charged soon:
+
+   - A resume keeps a next date in the future. It moves a past one by whole intervals to the first date in the future.
+   - Resume only when the date after the resume is at least four days away. Otherwise wait until that date has passed. If you made the edit window longer than three days, add a day to your edit window.
+   - Move the date at once after the resume, then compare its day and time again. If it is still earlier, move it to the next day, because a move within one day of the store's time zone changes nothing.
+   - If the panel refuses the move, pause without an end again and repeat these steps later. An earlier date charges the customer too early.
 
 5. Read `./lifecycle jobs` again, then use the command that it shows:
 
@@ -141,17 +156,27 @@ A restored database does not know what happened after its backup. A renewal that
    ./lifecycle jobs release <held-since>
    ```
 
-The release refuses with `starter_jobs_release_differences` while a previous database shows that a customer would be charged wrongly. With several previous databases, the latest date counts. Add `--accept-differences` only for cases that you have checked. Without a previous database there is nothing to compare, and the release says so.
+The release refuses with `starter_jobs_release_differences` while a previous database shows that a customer would be charged wrongly. With several previous databases, the latest date counts. There is no option to release in spite of a case. Where nothing else removes it, pause the subscription without an end, or cancel it. Without a previous database there is nothing to compare, and the release says so.
 
-The release charges due renewals at the next pass and sends the waiting order mail and renewal notices. Automatic checkout reminders that are already due are discarded, because their orders can be paid. If a step fails, the store stays held.
+A previous database that cannot be read stops the release too. Run `./lifecycle up` once and try again. If it still cannot be read, compare the payments at the provider yourself. Then rename the database, so that the release no longer compares with it. This keeps its data:
+
+```sh
+PROJECT=$( (cd .context && cat compose-project) 2>/dev/null) && [ -n "$PROJECT" ] ||
+  { printf '%s\n' 'Run ./lifecycle up first.' >&2; exit 1; }
+docker compose --project-name "$PROJECT" exec database psql -U starter_install -d neutral_store \
+  -c 'ALTER DATABASE <name> RENAME TO <name>_unread'
+```
+
+The release charges due renewals at the next pass and sends the waiting order mail and renewal notices. Automatic checkout reminders that are already planned or due are discarded, because their orders can be paid. Of the reminders that are due but not planned yet, it covers those of the 1,000 oldest open orders of the last day, for each reminder and each mail setup. If a step fails, the store stays held.
 
 Release before you go back to an earlier version of the starter. An earlier version ignores the hold for order mail and tax postings, but its other jobs stay paused.
 
-If the record of the hold is damaged, the commands cannot read it. Check the cases above, then release with one statement. It does not discard reminders, and it does not give back a pause that an operator had set before the hold:
+If the record of the hold is damaged, the commands cannot read it, and the jobs stay held. Write a new record with the time of the backup. If you do not know it exactly, use an earlier time:
 
 ```sql
-WITH released AS (DELETE FROM public.commerce_settings WHERE key = 'starter_jobs_hold')
-UPDATE public.platform_job_controls SET paused_until = NULL WHERE paused_until = '9999-12-31T00:00:00Z';
+UPDATE public.commerce_settings SET value_text = json_build_object('backupAt', '2026-12-24T01:00:00Z',
+  'heldAt', (to_json(now() AT TIME ZONE 'UTC') #>> '{}') || 'Z', 'reason', 'restored', 'paused', '{}'::json)::text
+WHERE key = 'starter_jobs_hold';
 ```
 
-In the application directory, `docker compose exec database psql -U starter_install -d neutral_store` opens the database for it.
+To open the database for it, use the `docker compose` command above without its last line. Then start again at step 2. The release does not give back a pause that an operator had set before the hold.

@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,7 +21,7 @@ import { createOriginPolicy } from '../../examples/neutral-store/host/origin-pol
 import { runCheckoutRecovery } from '../../examples/neutral-store/host/paid-mail.ts';
 import { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
 import { readQuoteAcceptanceKeyring } from '../../examples/neutral-store/host/quote-secret.ts';
-import { runScheduledRenewal } from '../../examples/neutral-store/host/scheduled-renewal.ts';
+import { recordRenewalPayment, runScheduledRenewal } from '../../examples/neutral-store/host/scheduled-renewal.ts';
 import { createApplication } from '../../examples/neutral-store/host/server.ts';
 import { createStarterStoreJobs } from '../../examples/neutral-store/host/store-jobs.ts';
 import { storeWorkerJobs } from '../../examples/neutral-store/host/worker.ts';
@@ -63,7 +63,7 @@ async function host({ database = name, sandbox = false, cron = false } = {}) {
     run: async () => { ran.push(id); return { checked: 0, updated: 0, failures: 0, skipped: false }; } });
   const mount = cron ? { storeOperations: [], storeJobs: { cronSecretEnv: () => ({ CRON_SECRET: cronSecret }),
     lease: { claimJobRun: async () => ({ acquired: true as const, runId: randomUUID() }), finishJobRun: async () => true },
-    composition: createStarterStoreJobs({ storeId: 'hold-fixture', profile: 'native', buildId: 'hold-fixture-1', customJobs: ['custom-digest', 'promotion-claim-sweep'].map(custom) }) } } : undefined;
+    composition: createStarterStoreJobs({ storeId: 'hold-fixture', profile: 'native', buildId: 'hold-fixture-1', customJobs: [...['custom-digest', 'promotion-claim-sweep'].map(custom), { ...custom('custom-mail'), instanceKey: 'platform-watchdog' }] }) } } : undefined;
   server.on('request', createApplication(bindings, config, port, undefined, mount).listeners('request')[0] as Parameters<Server['on']>[1]);
   const act = async (operation: string, data: unknown) => await (await fetch(`${base}/api/actions/${operation}`, { method: 'POST', body: JSON.stringify(data),
     headers: { Origin: base, 'content-type': 'application/json', 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() } })).json() as { ok: boolean; value: Record<string, never> };
@@ -102,7 +102,7 @@ const controls = async () => Object.fromEntries<string | null>((await owner.quer
 const record = async () => (await owner.query("SELECT value_text FROM public.commerce_settings WHERE key='starter_jobs_hold'")).rows[0]?.value_text as string | undefined;
 const hold = (reason: 'restored' | 'replaced' = 'restored', backupAt = new Date().toISOString()) => holdStoreJobs(client, config, { reason, backupAt });
 const heldAt = async () => JSON.parse((await record())!).heldAt as string;
-const release = async (options?: { acceptDifferences?: boolean }) => releaseStoreJobs(client, await heldAt(), options, connect);
+const release = async () => releaseStoreJobs(client, await heldAt(), connect);
 const recurring = () => admitStoreJobs(runtime, 'recurring');
 const mails = async (event: string, order: string) => (await owner.query('SELECT status FROM public.outbox_events WHERE event_type=$1 AND aggregate_id=$2', [event, order])).rows.map(row => row.status);
 
@@ -155,12 +155,12 @@ describe('the hold and its release', () => {
 
     await hold(); await hold();
     await owner.query("UPDATE public.platform_job_controls SET paused_until='2031-01-01T00:00:00Z' WHERE job_name='adopter-other'");
-    expect(await releaseStoreJobs(client, '2026-01-01T00:00:00.000Z', {}, connect)).toMatchObject({ released: false, kind: 'refused', code: 'starter_jobs_release_time' });
+    expect(await releaseStoreJobs(client, '2026-01-01T00:00:00.000Z', connect)).toMatchObject({ released: false, kind: 'refused', code: 'starter_jobs_release_time' });
     expect(await recurring()).toMatchObject({ admitted: false, code });
     const { heldAt: at } = JSON.parse((await record())!);
-    expect(await releaseStoreJobs(client, at, {}, connect)).toMatchObject({ released: true, observed: expect.stringContaining('No source for changes after the backup') });
+    expect(await releaseStoreJobs(client, at, connect)).toMatchObject({ released: true, observed: expect.stringContaining('No source for changes after the backup') });
     expect(await controls()).toEqual({ ...before, [names.renewal]: null, [names.care]: null, 'adopter-other': '2031-01-01 00:00:00+00' });
-    expect(await releaseStoreJobs(client, at, {}, connect)).toEqual({ released: false, observed: 'Nothing is held.' });
+    expect(await releaseStoreJobs(client, at, connect)).toEqual({ released: false, observed: 'Nothing is held.' });
     expect(await readHeldJobs(client, config, connect)).toEqual({ held: false, observed: 'Nothing is held.' });
     expect(await recurring()).toEqual({ admitted: true });
   });
@@ -168,23 +168,27 @@ describe('the hold and its release', () => {
     await hold();
     const at = await heldAt(), other = await connect(name);
     try {
-      const results = await Promise.all([client, other].map(db => releaseStoreJobs(db, at, {}, connect)));
+      const results = await Promise.all([client, other].map(db => releaseStoreJobs(db, at, connect)));
       expect(results.map(result => result.released).sort()).toEqual([false, true]);
       expect(results).toContainEqual({ released: false, observed: 'Nothing is held.' });
     } finally { await other.end(); }
   });
-  it('a record that cannot be read holds too, and the statement of the guide releases it', async () => {
+  it('a record that cannot be read holds too, and the statement of the guide makes it readable again', async () => {
     await hold();
     await owner.query("UPDATE public.commerce_settings SET value_text='{' WHERE key='starter_jobs_hold'");
     const guide = { code, fix: expect.stringContaining('“Release held recurring jobs”') };
     expect(await recurring()).toMatchObject({ admitted: false, ...guide });
     expect(await readHeldJobs(client, config, connect)).toMatchObject({ held: true, ...guide });
-    expect(await releaseStoreJobs(client, 'any', {}, connect)).toMatchObject({ released: false, ...guide });
+    expect(await releaseStoreJobs(client, 'any', connect)).toMatchObject({ released: false, ...guide });
     await putBackStoreJobs(client, await hold());
     expect(await record()).toBe('{');
     const page = await readFile(new URL('../../packages/core/docs/guide/how-to/operate/background-jobs.md', import.meta.url), 'utf8');
     const statement = /```sql\n(.+?)```/su.exec(page.split('## Release held recurring jobs')[1]!)![1]!;
     await owner.query(statement);
+    // The store stays held, and the release compares as before.
+    expect(await recurring()).toMatchObject({ admitted: false, code });
+    expect(await readHeldJobs(client, config, connect)).toMatchObject({ held: true, backupAt: '2026-12-24T01:00:00Z', dueRenewals: [], release: { command: `./lifecycle jobs release ${await heldAt()}` } });
+    expect(await release()).toMatchObject({ released: true });
     expect(await recurring()).toEqual({ admitted: true });
     expect(Object.values(await controls()).filter(until => until?.includes('9999'))).toEqual([]);
     // No answer is no permission.
@@ -235,6 +239,8 @@ describe('a held store', () => {
     }
     expect(await shop.cron('custom-digest', 'wrong')).toMatchObject({ status: 401 });
     expect(await shop.cron('custom-digest')).toEqual({ status: 503, body: { ok: false, code } });
+    // The kind of the job counts, not the address that a store gave it.
+    expect(await shop.cron('platform-watchdog')).toEqual({ status: 503, body: { ok: false, code } });
     expect(shop.ran).toEqual([]);
     expect(await facts()).toEqual(before);
     expect(await mails('commerce.order.paid.email', paid)).toEqual(['pending']);
@@ -279,15 +285,62 @@ describe('a held store', () => {
   }, 60_000);
 });
 
+describe('a renewal payment that an operator records in a held store', () => {
+  let shop: Host;
+  beforeAll(async () => { shop = await host(); });
+  afterAll(async () => { await shop?.close(); });
+
+  it('is recorded at once, and every charge and mail waits for the release', async () => {
+    const buy = async () => { const { orderRef, payment } = await shop.buy('subscription'); expect(await shop.event(provider.settle(payment))).toBe(200); return subscriptionOf(orderRef); };
+    const due = (...ids: string[]) => owner.query("UPDATE public.subscriptions SET next_cycle_at=now() WHERE id=ANY($1::uuid[])", [ids]);
+    const open = await buy(), refused = await buy(), waiting = await buy();
+    await due(open, refused);
+    const { charged, result } = await renew(); expect(charged, JSON.stringify(result)).toHaveLength(2);
+    const paymentOf = (id: string) => charged.find(payment => payment.key.includes(id))!.id;
+    expect(await shop.event(provider.settle(paymentOf(refused), 'failed'))).toBe(200);
+    // The order mail of the purchases is sent, so only what the record adds can wait.
+    await renew(); await due(waiting);
+    const renewals = async () => Object.fromEntries((await owner.query(`SELECT op.subscription_id AS id,op.id AS operation,op.state,i.order_id AS "order",r.state AS retry FROM public.subscription_renewal_operations op
+      JOIN public.commerce_settlement_intents i ON i.renewal_operation_id=op.id LEFT JOIN public.subscription_retry_obligations r ON r.renewal_operation_id=op.id WHERE op.subscription_id=ANY($1::uuid[])`, [[open, refused, waiting]])).rows.map(row => [row.id, row]));
+    const messages = async () => (await readdir(join(directory, 'mail'))).length;
+    const notices = async () => (await owner.query(`SELECT n.notification_kind AS kind,n.status,n.attempt_count::int AS attempts FROM public.subscription_dunning_notifications n
+      JOIN public.subscription_retry_obligations r ON r.case_id=n.case_id WHERE r.subscription_id=$1 AND n.recipient_kind='customer' ORDER BY n.notification_kind`, [refused])).rows;
+    const cases = await renewals(); expect(cases).toMatchObject({ [open]: { state: 'attempt_prepared', retry: null }, [refused]: { retry: 'waiting' } });
+    expect(await messages()).toBeGreaterThan(0);
+    await hold();
+    const before = await messages(), created = () => provider.calls.filter(call => call.op !== 'read').length, calls = created();
+
+    // The provider has both payments after all, and no event arrives.
+    for (const id of [open, refused]) {
+      provider.settle(paymentOf(id));
+      expect(await recordRenewalPayment(address(name, 'starter_runtime'), config, { operationId: cases[id].operation, providerPaymentRef: paymentOf(id), operator: 'Example', reason: 'Case 42' },
+        { paymentAdapter: adapter, paymentRailMode: 'test', capture: capture() })).toEqual({ kind: 'recorded', result: 'succeeded', replayed: false });
+      expect(await mails('commerce.order.paid.email', cases[id].order)).toEqual(['pending']);
+    }
+    expect(await renewals()).toMatchObject({ [open]: { state: 'succeeded' }, [refused]: { retry: 'recovered' } });
+    for (const job of storeWorkerJobs(address(name, 'starter_runtime'), config, publicOrigin)) expect(await job.run()).toMatchObject({ kind: 'refused', code });
+    expect(created()).toBe(calls); expect(await messages()).toBe(before);
+    // The mail about the refusal is dropped, and the one about the recovered payment waits.
+    expect(await notices()).toEqual([{ kind: 'payment_failed', status: 'skipped', attempts: 0 }, { kind: 'payment_recovered', status: 'queued', attempts: 0 }]);
+    for (const id of [open, refused]) expect(await mails('commerce.order.paid.email', cases[id].order)).toEqual(['pending']);
+
+    // After the release the receipts go out, and only the renewal that had no payment is charged.
+    expect(await release()).toMatchObject({ released: true });
+    const after = await renew(); expect(after.charged.map(payment => payment.key.includes(waiting)), JSON.stringify(after.result)).toEqual([true]);
+    for (const id of [open, refused]) expect(await mails('commerce.order.paid.email', cases[id].order)).toEqual(['processed']);
+    expect(await shop.event(provider.settle(after.charged[0]!.id))).toBe(200);
+  }, 90_000);
+});
+
 const terms = JSON.stringify({ pauseDays: 14, pauseMonths: 1, slideMinDays: 3, slideMaxDays: 60, orderNowDelayMinutes: 5, reactivateDelayDays: 2 });
 describe('the release compares with the databases that a restore put aside', () => {
   // Each subscription has one difference between this store, which is the backup, and the previous databases, where the shop went on.
-  const labels = ['cancelled', 'paused', 'shortPause', 'resumesHere', 'paid', 'sent', 'declined', 'declinedMoved', 'orderedNow', 'moved', 'movedTwice', 'movedAlike', 'same'] as const;
+  const labels = ['cancelled', 'paused', 'shortPause', 'resumesHere', 'paid', 'paidPaused', 'sent', 'declined', 'declinedMoved', 'declinedReceived', 'declinedLate', 'orderedNow', 'orderedNowSent', 'moved', 'movedTwice', 'movedAlike', 'movedPaused', 'newer', 'same'] as const;
   type Label = typeof labels[number];
   const ids = {} as Record<Label, string>, label = (id: string) => labels.find(key => ids[key] === id)!;
   const stamp = (at: number) => `neutral_store_before_${new Date(at).toISOString().replace(/[-:]/gu, '').replace('T', '_').slice(0, 15)}`;
   const first = stamp(Date.now() + day), second = stamp(Date.now() + 2 * day), third = stamp(Date.now() + 3 * day), old = stamp(Date.now() - 30 * day);
-  const events = {} as Record<'paid' | 'sent' | 'declined' | 'declinedMoved', { body: string; headers: Record<string, string> }>;
+  const events = {} as Record<'paid' | 'sent' | 'declined' | 'declinedMoved' | 'declinedReceived' | 'declinedLate', { body: string; headers: Record<string, string> }>;
   const chargesOf = (key: Label) => [...provider.payments.values()].filter(payment => payment.key.includes(ids[key]));
   let shop: Host;
   async function command(key: Label, kind: string, payload: object = {}, database = name, actor = 'operator') {
@@ -326,11 +379,11 @@ describe('the release compares with the databases that a restore put aside', () 
     for (const key of labels) {
       const order = await shop.buy('subscription'); await shop.event(provider.settle(order.payment)); ids[key] = await subscriptionOf(order.orderRef);
     }
-    // Four of them renew before the others, but not before their purchase. Two are declined before the backup, two are due at it.
-    for (const key of ['declined', 'declinedMoved'] as const) await setNext(key, new Date());
-    const run = await renew(), declined = run.charged; expect(declined, JSON.stringify(run.result)).toHaveLength(2);
-    for (const payment of declined) expect(await shop.event(provider.settle(payment.id, 'failed'))).toBe(200);
-    for (const key of ['paid', 'sent'] as const) await setNext(key, new Date());
+    // Some renew before the others, but not before their purchase. Three are declined before the backup, one has no result yet, three are due at it.
+    for (const key of ['declined', 'declinedMoved', 'declinedReceived', 'declinedLate'] as const) await setNext(key, new Date());
+    const run = await renew(), declined = run.charged; expect(declined, JSON.stringify(run.result)).toHaveLength(4);
+    for (const payment of declined) if (!payment.key.includes(ids.declinedLate)) expect(await shop.event(provider.settle(payment.id, 'failed'))).toBe(200);
+    for (const key of ['paid', 'paidPaused', 'sent'] as const) await setNext(key, new Date());
     await command('resumesHere', 'pause', { pausePreset: '2_weeks' }); await command('shortPause', 'pause', { pausePreset: '2_weeks' });
     await shop.close(); await copy(first);
 
@@ -338,19 +391,29 @@ describe('the release compares with the databases that a restore put aside', () 
     const there = await host({ database: first });
     try {
       await command('cancelled', 'cancel', { reason: 'customer_request' }, first, 'customer'); await command('resumesHere', 'cancel', { reason: 'customer_request' }, first, 'customer');
-      await command('paused', 'pause', { pausePreset: 'indefinite' }, first); await sql(first, `UPDATE public.subscription_pause_windows SET ends_at=ends_at+interval '14 days' WHERE subscription_id='${ids.shortPause}'`);
-      const { result, charged } = await renew(undefined, first); expect(charged, JSON.stringify(result)).toHaveLength(2);
-      for (const payment of charged) if (payment.key.includes(ids.paid)) events.paid = provider.settle(payment.id); else events.sent = { body: `id=${payment.id}`, headers: {} };
-      for (const payment of declined) events[payment.key.includes(ids.declined) ? 'declined' : 'declinedMoved'] = provider.settle(payment.id);
-      await command('orderedNow', 'order_now', { confirmedChargeTiming: true }, first, 'customer');
-      const [ordered] = (await renew(new Date((await next('orderedNow', first)).getTime() + 1000).toISOString(), first)).charged;
+      await command('paused', 'pause', { pausePreset: 'indefinite' }, first); await command('newer', 'cancel', { reason: 'customer_request' }, first, 'customer'); await sql(first, `UPDATE public.subscription_pause_windows SET ends_at=ends_at+interval '14 days' WHERE subscription_id='${ids.shortPause}'`);
+      const { result, charged } = await renew(undefined, first); expect(charged, JSON.stringify(result)).toHaveLength(3);
+      for (const payment of charged) if (payment.key.includes(ids.paid)) events.paid = provider.settle(payment.id); else if (payment.key.includes(ids.paidPaused)) { expect(await there.event(provider.settle(payment.id))).toBe(200); await command('paidPaused', 'pause', { pausePreset: '2_weeks' }, first); } else events.sent = { body: `id=${payment.id}`, headers: {} };
+      for (const payment of declined) if (!payment.key.includes(ids.declinedLate)) events[(['declined', 'declinedMoved', 'declinedReceived'] as const).find(key => payment.key.includes(ids[key]))!] = provider.settle(payment.id);
+      for (const key of ['orderedNow', 'orderedNowSent'] as const) await command(key, 'order_now', { confirmedChargeTiming: true }, first, 'customer');
+      const ordered = (await renew(new Date((await next('orderedNowSent', first)).getTime() + 1000).toISOString(), first)).charged.find(payment => payment.key.includes(ids.orderedNow));
       for (const event of [events.paid, events.declined, events.declinedMoved, provider.settle(ordered!.id)]) expect(await there.event(event)).toBe(200);
-      for (const key of ['moved', 'movedTwice', 'movedAlike'] as const) await move(key, new Date((await next(key)).getTime() + 5 * day), first);
+      // The payment arrives, but it is never applied to the renewal.
+      await sql(first, "ALTER TABLE public.commerce_settlement_intents ADD CONSTRAINT fixture_apply_fault CHECK (status<>'settled') NOT VALID");
+      expect(await there.event(events.declinedReceived)).toBeGreaterThanOrEqual(500);
+      await sql(first, 'ALTER TABLE public.commerce_settlement_intents DROP CONSTRAINT fixture_apply_fault');
+      // The first attempt fails after all, and the next one is paid. The starter cannot try this card form again yet, so write that result.
+      events.declinedLate = provider.settle(declined.find(payment => payment.key.includes(ids.declinedLate))!.id, 'failed'); expect(await there.event(events.declinedLate)).toBe(200);
+      await sql(first, `UPDATE public.subscription_retry_obligations SET state='recovered',attempt_sequence=1,next_retry_at=NULL WHERE subscription_id='${ids.declinedLate}'`);
+      for (const key of ['moved', 'movedTwice', 'movedAlike', 'movedPaused'] as const) await move(key, new Date((await next(key)).getTime() + 5 * day), first);
+      await command('movedPaused', 'pause', { pausePreset: '2_weeks' }, first);
     } finally { await there.close(); }
     // A second restore put another database aside, and an old one is older than the backup.
     await copy(second, first); await move('movedTwice', new Date((await next('movedTwice')).getTime() + 10 * day), second);
     const older = await connect('postgres'); try { await older.query(`CREATE DATABASE ${old}`); } finally { await older.end(); }
     await move('movedAlike', new Date((await next('movedAlike')).getTime() + 5 * day));
+    // The same pauses here, which end a little later than there. The dates below them differ.
+    for (const key of ['paidPaused', 'movedPaused'] as const) await command(key, 'pause', { pausePreset: '2_weeks' });
     await hold();
   }, 180_000);
 
@@ -358,8 +421,9 @@ describe('the release compares with the databases that a restore put aside', () 
 
   it('refuses while a customer would be charged wrongly, and each remedy removes its case', async () => {
     const all = ['cancelled: cancelled there', 'declined: the next date there is <time>; the renewal of <time> is paid there', 'declinedMoved: the next date there is <time>; the renewal of <time> is paid there',
-      'moved: the next date there is <time>', 'movedTwice: the next date there is <time>', 'orderedNow: the next date there is <time>', 'paid: the next date there is <time>', 'paused: paused there',
-      'resumesHere: cancelled there', 'sent: the renewal of <time> was sent to the provider there, so the next date here must be after <time>', 'shortPause: paused there until <time>'];
+      'declinedLate: the renewal of <time> is paid there', 'declinedReceived: the renewal of <time> is paid there',
+      'moved: the next date there is <time>', 'movedTwice: the next date there is <time>', 'newer: cancelled there', 'orderedNow: the next date there is <time>; the renewal of <time> is paid there', 'orderedNowSent: the renewal of <time> was sent to the provider there, without a result', 'paid: the next date there is <time>; the renewal of <time> is paid there', 'movedPaused: paused there until <time>, paused here until <time>', 'paidPaused: paused there until <time>, paused here until <time>; the renewal of <time> is paid there', 'paused: paused there',
+      'resumesHere: cancelled there, paused here until <time>', 'sent: the renewal of <time> was sent to the provider there, without a result', 'shortPause: paused there until <time>, paused here until <time>'].sort();
     expect(await cases()).toEqual({ [first]: all, [second]: all });
     // Only the listing knows the amount, and it equals the charge there.
     const shown = await readHeldJobs(client, config, connect);
@@ -376,8 +440,19 @@ describe('the release compares with the databases that a restore put aside', () 
     // A renewal that this store does not know: the pause and the resume after its date move it one interval on, to the same date as there.
     for (const key of ['paid', 'sent'] as const) { await command(key, 'pause', { pausePreset: 'indefinite' }); await command(key, 'resume', { confirmedChargeTiming: true }); }
     expect((await next('paid')).getTime()).toBe((await next('paid', first)).getTime());
-    await left(['paid', 'sent']);
+    await left(['paid']);
+    // No date answers for a payment without a result. A pause without an end or a cancellation stops the charge.
+    await command('sent', 'pause', { pausePreset: 'indefinite' }); await command('paidPaused', 'cancel', { reason: 'customer_request' }); await left(['sent', 'paidPaused']);
+    // A pause with an end is resumed first. The cancellation there is the older state, so that customer only waits for the release.
+    await command('movedPaused', 'resume', { confirmedChargeTiming: true }); await command('movedPaused', 'pause', { pausePreset: 'indefinite' }); await left(['movedPaused']);
+    const kept = await next('newer'); await command('newer', 'pause', { pausePreset: 'indefinite' }); await left(['newer']);
     expect(await shop.event(events.declined)).toBe(200); await left(['declined']);
+    expect(await shop.event(events.declinedReceived)).toBe(200); await left(['declinedReceived']);
+    // Its open payment holds a cancellation back. The late decline arrives here too, and the case stays until the customer is safe.
+    expect(await shop.event(events.declinedLate)).toBe(200); await left([]);
+    await command('declinedLate', 'cancel', { reason: 'customer_request' }); await left(['declinedLate']);
+    await move('orderedNowSent', new Date((await next('orderedNowSent')).getTime() + 5 * day)); await left([]);
+    await command('orderedNowSent', 'cancel', { reason: 'customer_request' }); await left(['orderedNowSent']);
     // The same date as there is not enough while the declined renewal can still be charged again.
     await setNext('declinedMoved', await next('declinedMoved', first));
     all.splice(all.findIndex(row => row.startsWith('declinedMoved')), 1, 'declinedMoved: the renewal of <time> is paid there');
@@ -390,20 +465,37 @@ describe('the release compares with the databases that a restore put aside', () 
     await move('movedTwice', await next('movedTwice', second)); expect(await cases()).toEqual({ [first]: ['movedTwice: the next date there is <time>'] });
     await move('movedTwice', await next('movedTwice', first));
 
-    expect(await release()).toMatchObject({ released: true, acceptedDifferences: 0, observed: expect.stringContaining(`${first}, ${second}`) });
+    expect(await release()).toMatchObject({ released: true, observed: expect.stringContaining(`${first}, ${second}`) });
+    // A resume after the release keeps the date. After a pause with an end, the shown date is the one that the pause would have set there.
+    await command('newer', 'resume', { confirmedChargeTiming: true }); expect(await next('newer')).toEqual(kept);
+    const paused = Array.isArray(shown.previousDatabases) && 'subscriptions' in shown.previousDatabases[0]! ? shown.previousDatabases[0].subscriptions.find(row => row.subscription === ids.movedPaused) : undefined;
+    const after = (paused!.there as { nextDateAfterPause: string }).nextDateAfterPause;
+    await command('movedPaused', 'resume', { confirmedChargeTiming: true }); await move('movedPaused', new Date(after)); expect(await next('movedPaused')).toEqual(new Date(after));
+    const there = await connect(first); try { await there.query("SELECT public.subscription_auto_resume_due(100,now()+interval '15 days')"); } finally { await there.end(); }
+    expect((await next('movedPaused', first)).toISOString()).toBe(new Date(after).toISOString());
     // Nobody pays twice for the same renewal, now or when the declined ones would be tried again.
     const before = Object.fromEntries(labels.map(key => [key, chargesOf(key).length]));
     expect((await renew()).charged).toEqual([]); expect((await renew(new Date(Date.now() + 8 * day).toISOString())).charged).toEqual([]);
-    expect(before).toMatchObject({ paid: 1, sent: 1, declined: 1, declinedMoved: 1, orderedNow: 1, cancelled: 0, same: 0 });
+    expect(before).toMatchObject({ paid: 1, paidPaused: 1, sent: 1, declined: 1, declinedMoved: 1, orderedNow: 1, orderedNowSent: 1, declinedReceived: 1, declinedLate: 1, cancelled: 0, same: 0 });
+    // The next cases compare again.
+    for (const key of ['newer', 'movedPaused'] as const) await command(key, 'pause', { pausePreset: 'indefinite' });
   }, 120_000);
-  it('releases in spite of the differences when the operator says so', async () => {
-    await hold(); await setNext('moved', new Date(Date.now() + 20 * day));
+  it('refuses one millisecond too early, and nobody changes a subscription while the release compares', async () => {
+    await hold(); await setNext('moved', new Date((await next('moved', first)).getTime() - 1));
     expect(await cases()).toEqual({ [first]: ['moved: the next date there is <time>'], [second]: ['moved: the next date there is <time>'] });
-    expect(await release({ acceptDifferences: true })).toMatchObject({ released: true, acceptedDifferences: 2 });
+    await setNext('moved', await next('moved', first));
+    const blocked: unknown[] = [];
+    const watched: typeof connect = async database => {
+      await owner.query("BEGIN; SET LOCAL lock_timeout='100ms'; UPDATE public.subscriptions SET status=status; COMMIT").then(() => blocked.push('changed'), error => blocked.push(error.code));
+      return connect(database);
+    };
+    expect(await releaseStoreJobs(client, await heldAt(), watched)).toMatchObject({ released: true });
+    expect(blocked).toEqual(['55P03', '55P03']);
   });
-  it('names a previous database that it cannot read, and does not release without the option', async () => {
-    await setNext('moved', await next('moved', first)); await hold();
-    const admin = await connect('postgres'); try { await admin.query(`CREATE DATABASE ${third}`); } finally { await admin.end(); }
-    expect(await cases()).toEqual({ [third]: ['unreadable'] });
+  it('names a previous database that it cannot read, and compares no more after a rename', async () => {
+    await hold();
+    const say = async (statement: string) => { const admin = await connect('postgres'); try { await admin.query(statement); } finally { await admin.end(); } };
+    await say(`CREATE DATABASE ${third}`); expect(await cases()).toEqual({ [third]: ['unreadable'] });
+    await say(`ALTER DATABASE ${third} RENAME TO ${third}_unread`); expect(await release()).toMatchObject({ released: true });
   });
 });

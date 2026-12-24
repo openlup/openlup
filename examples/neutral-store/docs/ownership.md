@@ -543,19 +543,25 @@ stops with `starter_mail_pool_too_small` otherwise. The starter's pools have mor
 Some work is still shared in such a database:
 
 - The checkout recovery, the host's timer or the panel of either store can close an
-  unpaid order. The recovery plans the reminder with the running store's schedule.
+  unpaid order. The recovery, and the reminders before a renewal and before the end of
+  a pause, are planned with the running store's schedule. Their own store sends them. Use the same
+  mail mode, sender and test recipient in both stores, or a checkout reminder that the other one planned is discarded.
 - Whichever store runs first makes the win-back plan, with the consent known then.
 - Support cases and messages to your staff can come from either store.
-- A job reads at most 500 rows to find its own. When more rows of the other store
-  are due first, its own rows can wait. An automatic resume can then also resume a subscription
-  of the other store, and one of its payment notices can lose an attempt.
+- A job looks only at the first 500 rows that are due, its own included. When rows of
+  the other store fill them, its own can wait. An automatic resume can also resume a
+  subscription of the other store when a pause ends or changes, or its own one is locked by
+  another action, during the pass. Only the warning about a renewal at risk looks further.
+- The renewal job of either store releases expired stock reservations and closes stock
+  waits that no longer apply. The other store takes such a renewal up again by itself.
 
 A store that was restored from a backup can hold its jobs. Then `./lifecycle up`
 says since when, every job answers `starter_jobs_held`, and `./lifecycle jobs`
 shows what waits. Read “Release held recurring jobs” in
 `node_modules/@openlup/core/docs/guide/how-to/operate/background-jobs.md` before
 you release them. An authenticated `/api/cron/<instanceKey>` call answers `503`
-with the same code. The upkeep jobs `promotion-claim-sweep` and
+with the same code. A checkout recovery that
+the configuration switches off says that instead. The upkeep jobs `promotion-claim-sweep` and
 `platform-watchdog` go on.
 
 Each job repeats by itself, so a slow job delays no other job. The time counts
@@ -579,9 +585,10 @@ with the supplied settings, and longer with a larger `renewal.leaseSeconds`:
   result, and asks again later when it has none.
 - If the reference was not saved, the worker cannot know whether the provider took
   the payment. The renewal waits, and the store does not charge it again. The
-  provider's signed event normally finishes it if the payment succeeded. After a
-  refusal, or if no event comes, the case stays open, and nobody can close it from
-  the panel yet. An event that an earlier release accepted has no effect.
+  provider's signed event normally finishes it if the payment succeeded. If no event
+  comes, `./lifecycle renewal-result` records the payment after it reads it at the
+  provider. After a refusal the case stays open, and nobody can close it from the
+  panel yet. An event that an earlier release accepted has no effect.
 
 Until the renewal has a final result, the operator panel shows it under Exceptions as
 **Renewal payment not confirmed**. The [exceptions guide](support-exceptions.md) gives the steps.
@@ -679,9 +686,15 @@ For partial refunds and documents, connect these server functions from
 no automatic producer for either source.
 
 - After recording a partial settlement, call `enqueuePartialRefund(db, returnRequestId)`.
-  The settled amount, currency and paid quantities must identify exactly one
-  approved partial return and settlement pair. The function queues
-  `commerce.order.refund_processed` for that return.
+  After the goods have arrived, the settled refund must be recorded for this
+  return and equal its approved amount. **Refund** on the return records it. For
+  any other refund, first
+  [match it to the return](customization.md#match-a-refund-to-the-return-that-it-paid).
+  Before the goods arrive nothing can be recorded. Then exactly one settled
+  refund must have the same units and amount, and no other partial approval may
+  match it. The return stays open. The function queues
+  `commerce.order.refund_processed` for that return. The worker checks the rule
+  again before it sends.
 - After confirming a captured document, call
   `enqueueAvailableDocument(db, config, orderId, documentRef)` with its document
   UUID. The account must have download access through the configured sandbox

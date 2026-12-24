@@ -791,6 +791,24 @@ export function composeAdminPortalActions(input: {
       return input.orderRefunds.check(parsed.data.orderRef.toLowerCase());
     },
 
+    'operator.returnLinkRefund': async (payload, context) => {
+      const actor = await resolveActor(context);
+      if (!actor?.commerceOperatorId) return refused('operator_required');
+      const parsed = operatorSchemas.returnLinkRefundInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
+      if (!input.orderRefunds) return refused('return_refund_settlement_rail_required');
+      const [returnRef, refundRef] = [parsed.data.returnRef.toLowerCase(), parsed.data.refundRef.toLowerCase()];
+      const result = await input.orderRefunds.linkReturn({ returnRef, refundRef });
+      if (!result.ok) return refused(result.code);
+      const { value: { amountMinor, approvedMinor }, orderId } = result;
+      const differs = approvedMinor !== null && approvedMinor !== amountMinor;
+      await oms.addNote({ orderId, actorUserId: actor.commerceOperatorId, idempotencyKey: `return-refund-note:${returnRef}:${refundRef}`,
+        note: `Refund ${refundRef} of ${amountMinor} minor units confirmed as the payment for return ${returnRef}`
+          + (differs ? ` · approved ${approvedMinor} minor units` : ''),
+        metadata: { visibility: 'internal', source: 'return_refund_link' } }).catch(() => undefined);
+      return success(result.value, result.replayed);
+    },
+
     'operator.returnIssueRefund': async (payload, context) => {
       if (!(await requireOp(context))) return refused('operator_required');
       const parsed = operatorSchemas.returnIssueRefundInput.safeParse(payload);

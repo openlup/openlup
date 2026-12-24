@@ -35,9 +35,14 @@ async function usedBy(db: Reader, others: readonly string[]): Promise<boolean> {
 /** Another demo that was installed in this database, when this one never was. */
 export async function otherInstalledStore(db: Reader, config: StoreConfig): Promise<string | undefined> {
   const others = otherStores(config);
-  if (!others.length || !(await db.query("SELECT to_regclass('public.fulfillment_stock_current') AS found")).rows[0]?.found) return;
-  const { rows } = await db.query('SELECT DISTINCT source_key FROM public.fulfillment_stock_current WHERE source_key=ANY($1::text[]) ORDER BY 1',
-    [[stockSource(config.id), ...others]]);
+  if (!others.length) return;
+  // Its stock can be gone while its sales stay. A table can be missing before the migrations.
+  const traces = Object.entries({ fulfillment_stock_current: 'source_key', subscription_renewal_terms: 'stock_source_key',
+    fulfillment_inventory_reservations: 'source_key', commerce_orders: admittedBy('commerce_orders') });
+  const present = (await db.query('SELECT name FROM unnest($1::text[]) name WHERE to_regclass(\'public.\'||name) IS NOT NULL', [traces.map(([name]) => name)])).rows.map(row => row.name);
+  const read = traces.filter(([name]) => present.includes(name)).map(([name, source]) => `SELECT ${source} AS source_key FROM public.${name} WHERE ${source}=ANY($1::text[])`);
+  if (!read.length) return;
+  const { rows } = await db.query(`${read.join(' UNION ')} ORDER BY 1`, [[stockSource(config.id), ...others]]);
   const found = rows.map(row => String(row.source_key));
   return found.length && !found.includes(stockSource(config.id)) ? found[0]!.slice(stockSource('').length) : undefined;
 }

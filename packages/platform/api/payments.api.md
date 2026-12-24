@@ -925,9 +925,17 @@ type RefundAdapter = Pick<PaymentAdapter, "createRefund" | "findRefund"> & {
 };
 /** @experimental */
 export interface PostgresOrderRefunds {
-    /** With `confirmed`, a different amount or earlier total refuses before the provider is called. */
+    /**
+     * With `confirmed`, a different amount or earlier total refuses before the provider is called.
+     * Set `taxFollows` only when the host reverses separately added tax after the refund settles.
+     * Without it, an order with such tax is refused before the provider is called.
+     * `returnRequestId` names the received return that this refund pays. The database then refuses other items,
+     * another amount than the approved one and a second payout. The key `return:<id>` names the return as well.
+     */
     request(input: OrderRefundCommand & {
         confirmed?: OrderRefundConfirmation;
+        taxFollows?: boolean;
+        returnRequestId?: string;
     }): Promise<OrderRefundReceipt | {
         status: "unsupported";
     }>;
@@ -935,7 +943,7 @@ export interface PostgresOrderRefunds {
     settle(input: {
         orderId: string;
     }): Promise<OrderRefundReceipt | null>;
-    /** Resolve a lost reply by lookup, then settle. Never sends a refund. */
+    /** Resolve a lost reply, or an accepted refund that failed later, by lookup, then settle. Never sends a refund. */
     recheck(input: {
         orderId: string;
     }): Promise<OrderRefundReceipt | null>;
@@ -969,9 +977,11 @@ export declare function previewOrderRefund(db: PaymentProviderExecutor, input: {
  * @experimental
  * Refund a purchase that the built-in simulator captured. No money moves, so
  * the receipt is settled at once in one transaction. A repeated key returns it.
+ * `returnRequestId` works as for `PostgresOrderRefunds.request`.
  */
 export declare function refundSimulatedOrder(db: PaymentProviderExecutor, input: OrderRefundCommand & {
     confirmed: OrderRefundConfirmation;
+    returnRequestId?: string;
 }): Promise<OrderRefundSummary & {
     id: string;
     replayed: boolean;
