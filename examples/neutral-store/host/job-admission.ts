@@ -66,7 +66,8 @@ export const jobsHoldKey = 'starter_jobs_hold';
 /** They act on no buyer, so a hold leaves them out. */
 export const upkeepJobs = ['promotion-claim-sweep', 'platform-watchdog'];
 const holdRecord: z.ZodType<JobsHold> = z.object({ backupAt: z.iso.datetime(), heldAt: z.iso.datetime(), reason: z.enum(['restored', 'replaced']),
-  paused: z.record(z.string(), z.string().nullable()) });
+  // PostgreSQL would read a word such as `now` as a time, and the release would end the pause.
+  paused: z.record(z.string(), z.string().refine(until => until === 'infinity' || Number.isFinite(Date.parse(until))).nullable()) });
 
 export async function readJobsHold(db: Reader): Promise<JobsHold | 'unreadable' | undefined> {
   const { rows: [row] } = await db.query('SELECT value_text FROM public.commerce_settings WHERE key=$1', [jobsHoldKey]);
