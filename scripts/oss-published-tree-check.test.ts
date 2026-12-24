@@ -122,11 +122,20 @@ describe("queue completion trust boundary", () => {
   const source = readFileSync(join(ROOT, ".github/workflows/queue-handoff.yml"), "utf8");
   const admissionLock = "    concurrency:\n      group: openlup-main-queue-admission\n      cancel-in-progress: false\n      queue: max\n";
   const assertControls = (value: string) => {
-    expect(value).toContain("  workflow_run:\n    workflows: [Published Tree CI]\n    types: [completed]");
+    expect(value).toContain("  workflow_run:\n    workflows: [Published Tree CI]\n    types: [requested, completed]");
     expect(value).not.toMatch(/^ {2}(?:schedule|workflow_dispatch|pull_request|pull_request_target|push):/mu);
     expect(value).toContain("permissions: {}\n");
     const job = workflowJob("enqueue", value);
     expect(job).toContain(admissionLock);
+    expect(job).toContain("github.event.action == 'completed'");
+    const observer = workflowJob("source", value);
+    for (const guard of ["github.event.action == 'requested'", "github.event.workflow_run.event == 'merge_group'",
+      "github.event.workflow_run.workflow_id == 361484090", "github.event.workflow_run.run_attempt == 1",
+      "github.run_attempt == 1", "vars.OPENLUP_SQUASH_EVIDENCE == 'enabled'", "ref: ${{ github.sha }}",
+      "persist-credentials: false", "name: queue-source-${{ github.event.workflow_run.head_sha }}",
+      "path: queue-source.json", "if-no-files-found: error"]) expect(observer).toContain(guard);
+    expect(observer).not.toMatch(/: write|secrets\.|environment:|queue-identity|download-artifact/u);
+    expect(workflowCommands(observer)).toEqual(["node scripts/agent-review-queue.mjs capture-source"]);
     for (const guard of ["github.repository == 'openlup/openlup'", "github.ref == 'refs/heads/main'",
       "github.event.workflow_run.event == 'pull_request'", "github.event.workflow_run.conclusion == 'success'",
       "vars.OPENLUP_NATIVE_QUEUE == 'enabled'",
@@ -142,6 +151,10 @@ describe("queue completion trust boundary", () => {
   };
   it("uses trusted main code and an isolated queue identity without another required check", () => assertControls(source));
   it.each([
+    ["github.event.action == 'completed'", "true"],
+    ["github.event.action == 'requested'", "true"],
+    ["github.event.workflow_run.run_attempt == 1", "true"],
+    ["run: node scripts/agent-review-queue.mjs capture-source", "run: npm ci"],
     [admissionLock, ""],
     ["group: openlup-main-queue-admission", "group: openlup-main-queue-admission-${{ github.event.workflow_run.head_sha }}"],
     ["group: openlup-main-queue-admission", "group: openlup-main-queue-admission-${{ github.run_id }}"],
@@ -1174,7 +1187,7 @@ describe("the workflow stays in step with what it claims to run", () => {
     expect(admission).toContain('run: node scripts/agent-review-queue.mjs probe-toolchain || echo "needs_install=true" >> "$GITHUB_OUTPUT"');
     expect(admission).toContain("if: steps.toolchain.outputs.needs_install == 'true'");
     expect(admission).toContain("npm ci --ignore-scripts --prefer-offline --no-audit --no-fund");
-    expect(admission).toContain("issues: read\n      contents: read\n      pull-requests: read");
+    expect(admission).toContain("actions: read\n      issues: read\n      contents: read\n      pull-requests: read");
     expect(admission).not.toMatch(/(?:actions|contents|issues|pull-requests): write/u);
     expect(admission).toContain("ref: main\n          fetch-depth: 0\n          persist-credentials: false");
     expect(admission).toContain("package-manager-cache: false");

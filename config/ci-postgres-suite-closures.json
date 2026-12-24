@@ -581,6 +581,7 @@
     "tests/postgres/inventoryRenewalProtectionPolicy.test.ts": [
       "@starter",
       "tests/postgres/customerAccountMutations.fixture.ts",
+      "tests/postgres/postgresLockWitness.ts",
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
     "tests/postgres/invoicingBuyerCapture.test.ts": [

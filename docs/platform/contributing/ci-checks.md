@@ -758,8 +758,17 @@ those assertions require.
 
 Published Tree CI runs the mechanical checks against the actual queue group.
 The PR run checks DCO on every source commit. The group run checks the event
-range including the synthetic tip. A single-parent group runs normal scoped CI
-without reuse and cannot pass native admission without proof of its exact source. Push reuse requires the exact successful
+range including the synthetic tip. For a single-parent squash, the reuse gate
+checks the signed group and its locked entry before and after reconstructing
+the tree and checking the PR run. A missing source or changed entry runs the
+normal checks. Native admission also requires the trusted original Queue
+Handoff record. It independently reconstructs the tree even when both trees
+match. While waiting for the original record, native admission refreshes the
+receipt and its author's permission. A squash retest after eviction requires
+the exact signed removal, record and unchanged source. The arm preflight
+checks that the successful `native-review` job ran during attempt two of the
+original run, after eviction. A carried result or missing job timestamps
+hold the request. Push reuse requires the exact successful
 group SHA. Pull-request attribution uses `GITHUB_SHA` and
 the exact event-base and head parents; `merge_commit_sha` in a synchronize payload
 may lag. The optional local mirror runs raw diagnostics only on request or when

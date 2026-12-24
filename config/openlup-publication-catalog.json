@@ -14582,6 +14582,10 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/agent-review-queue-source.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/agent-review-queue.mjs",
       "class": "public-output"
     },
@@ -14783,6 +14787,10 @@
     },
     {
       "path": "scripts/checkout-refusal-recovery-evidence.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/ci-artifact-zip.mjs",
       "class": "public-output"
     },
     {

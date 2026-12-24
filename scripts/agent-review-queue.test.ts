@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { captureSquashSource, verifySquashReview } from './agent-review-queue-source.mjs';
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,7 +8,7 @@ import { env as processEnvironment } from 'node:process';
 import { gzipSync } from 'node:zlib';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
-import { admit, carryOver, COMPRESSED_RECEIPT_MARKER, DEFER_HARDENING, deferFinding, digest, ECONOMY_RECEIPT_MARKER, integrationReviewContext, prepareCandidate, receiptBody, RECEIPT_DETAILS_HEADER, RECEIPT_MARKER, receiptSummary, recordReport } from './agent-review-decide.mjs';
+import { admit, candidateFloor, carryOver, COMPRESSED_RECEIPT_MARKER, DEFER_HARDENING, deferFinding, deltaFloor, digest, ECONOMY_RECEIPT_MARKER, integrationReviewContext, prepareCandidate, protectedCoveragePath, receiptBody, RECEIPT_DETAILS_HEADER, RECEIPT_MARKER, receiptSummary, recordReport } from './agent-review-decide.mjs';
 import { carryOverSourceReview, createGitHubReadApi, diagnoseReceipt, enqueueAfterChecks, EXIT_AWAITING_RECEIPT, isMigrationQueueSerializedPath, parseReceipt, probeToolchainNeeded, readReceipts, reportQueueCliError, waitNativeAdmission } from './agent-review-queue.mjs';
 import { captureCommittedReviewCandidate, captureReviewRules, captureCoverageEdge, git as sourceGit } from './agent-review-session.mjs';
 import { createLocalQueueReadAdapter, observeQueueAdmission, parseQueueCommand, verifyQueueReview } from './agent-review-queue-planner.mjs';
@@ -97,6 +99,7 @@ function handoffFixture(candidate = receipt) {
     permission: 'write', reviewPermission: 'write', clock: time, getHook: (_path: string) => {} };
   const api = { get: vi.fn(async (path: string) => {
     f.getHook(path);
+    if (path.endsWith('/rules/branches/main')) return [{ type: 'merge_queue', parameters: { merge_method: f.settings.mergeQueue.configuration.mergeMethod } }];
     if (path.startsWith('/graphql?')) {
       if (decodeURIComponent(path).includes('entries(first:')) {
         return { data: { repository: { mergeQueue: { entries: { pageInfo: { hasNextPage: false }, nodes: [] } } } } };
@@ -772,8 +775,9 @@ describe('CI completion queue handoff', () => {
     const scans = paths.filter(path => decodeURIComponent(path).includes('entries(first:'));
     expect(scans).toHaveLength(pause ? 2 : 1);
     const afterScan = paths.slice(paths.lastIndexOf(scans.at(-1)!) + 1);
-    expect(afterScan.slice(-2)).toEqual([graphQL, graphQL]);
-    expect(afterScan.slice(0, -2).sort()).toEqual([
+    expect(afterScan.slice(-3)).toEqual(['/repos/openlup/openlup/rules/branches/main', graphQL, graphQL]);
+    expect(paths.filter(path => decodeURIComponent(path).includes('configuration{mergeMethod}'))).toEqual([]);
+    expect(afterScan.slice(0, -3).sort()).toEqual([
       runPath, listingPath,
       '/repos/openlup/openlup/collaborators/merge-owner/permission',
       '/repos/openlup/openlup/collaborators/review-owner/permission',
@@ -1766,7 +1770,7 @@ function armFixture() {
   const olderHead = 'd'.repeat(40);
   const repository = { id: 1376035358, private: false };
   const pr = { id: 'PR_38', number, state: 'OPEN', isDraft: false, merged: false, baseRefName: 'main',
-    headRefOid: head, mergeable: 'MERGEABLE', autoMergeRequest: null, mergeQueueEntry: null,
+    headRefOid: head, headRefName: 'work', headRepository: { databaseId: repository.id }, mergeable: 'MERGEABLE', autoMergeRequest: null, mergeQueueEntry: null,
     title: 'Prepare release notes', body: 'Summary\n\nSigned-off-by: Example Maintainer <maintainer@example.com>' };
   const removal = { __typename: 'RemovedFromMergeQueueEvent', id: 'R_1', createdAt: '2099-11-20T10:00:00Z',
     reason: 'failed_checks', beforeCommit: { oid: group, signature: { isValid: true, wasSignedByGitHub: true } } };
@@ -1798,7 +1802,8 @@ function armFixture() {
       } else {
         f.onLive(++liveReads);
         evidence = { isPrivate: false, squashMergeCommitTitle: f.squashTitle, squashMergeCommitMessage: f.squashMessage, mergeCommitTitle: 'PR_TITLE', mergeCommitMessage: 'PR_BODY',
-          mergeQueue: { configuration: { mergeMethod: f.mergeMethod } }, ref: { target: { oid: f.main } }, pullRequest: f.pr };
+          mergeQueue: { configuration: { mergeMethod: f.mergeMethod } }, ref: { target: { oid: f.main } },
+          pullRequest: { ...f.pr, headRefName: path.includes('headRefName') ? f.pr.headRefName : undefined } };
       }
       return structuredClone({ data: { repository: { nameWithOwner: 'openlup/openlup', databaseId: repository.id, ...evidence } } });
     }
@@ -2226,5 +2231,234 @@ describe('queue hygiene helpers (toolchain probe, CLI error reporting, 5xx retry
       err.mockRestore();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// A locked GitHub entry and a trusted original attempt are independent of tree equality.
+function squashProof(number = receipt.pr, head = receipt.head, base = receipt.base, groupHead = 'f'.repeat(40)) {
+  const repository = { id: 1376035358, full_name: 'openlup/openlup', private: false };
+  const branch = `gh-readonly-queue/main/pr-${number}-${base}`;
+  const group = { base_sha: base, base_ref: 'refs/heads/main', head_ref: 'refs/heads/' + branch, head_sha: groupHead };
+  const signature = { isValid: true, wasSignedByGitHub: true };
+  const entry = { id: 'entry', enqueuedAt: '2026-12-24T11:23:00Z', baseCommit: { oid: base },
+    headCommit: { oid: groupHead, tree: { oid: receipt.tree }, messageHeadline: `Change (#${number})`,
+      signature, parents: { totalCount: 1, nodes: [{ oid: base }] } } };
+  const removal = { __typename: 'RemovedFromMergeQueueEvent', id: 'removal', reason: 'failed_checks', beforeCommit: { oid: groupHead, signature } };
+  const pullRequest = { number, state: 'OPEN', isDraft: false, baseRefName: 'main', headRefOid: head, headRefName: 'work',
+    headRepository: { databaseId: repository.id }, mergeQueueEntry: entry as typeof entry | null, timelineItems: { nodes: [removal] } };
+  const gql = { data: { repository: { databaseId: repository.id, nameWithOwner: repository.full_name, isPrivate: false,
+    mergeQueue: { configuration: { mergeMethod: 'SQUASH' } }, pullRequest } } };
+  const run = { id: 1001, workflow_id: 361484090, event: 'merge_group', run_attempt: 1, head_branch: branch,
+    head_sha: groupHead, path: '.github/workflows/published-tree-ci.yml', repository, head_repository: repository };
+  const producer = { ...run, id: 2001, workflow_id: 395252072, event: 'workflow_run', path: '.github/workflows/queue-handoff.yml',
+    head_branch: 'main', head_sha: base, status: 'completed', conclusion: 'success' };
+  const rules = async () => [{ type: 'merge_queue', parameters: { merge_method: 'SQUASH' } }];
+  const observer = { rules, event: { repository, action: 'requested', workflow_run: run }, graphql: vi.fn(async () => structuredClone(gql)),
+    env: { GITHUB_REPOSITORY: repository.full_name, GITHUB_EVENT_NAME: 'workflow_run', GITHUB_REF: 'refs/heads/main',
+      GITHUB_SHA: base, GITHUB_RUN_ATTEMPT: '1', GITHUB_RUN_ID: '2001' } };
+  const env = { ...observer.env, GITHUB_EVENT_NAME: 'merge_group', GITHUB_REF: group.head_ref, GITHUB_SHA: groupHead, GITHUB_RUN_ID: '1001' };
+  const pr = { number, state: 'open', draft: false, merged: false, base: { ref: 'main' }, head: { sha: head, ref: 'work', repo: repository } };
+  const record = { version: 1, producer: producer.id, revision: base, run: run.id,
+    binding: { number, head, ref: 'work', entry: entry.id, enqueuedAt: entry.enqueuedAt, base, group: groupHead, tree: receipt.tree } };
+  const archive = () => {
+    const name = Buffer.from('queue-source.json');
+    const data = Buffer.from(JSON.stringify(record));
+    const local = Buffer.alloc(30); local.writeUInt32LE(0x04034b50); local.writeUInt16LE(name.length, 26);
+    const central = Buffer.alloc(46); central.writeUInt32LE(0x02014b50); central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE(data.length, 20); central.writeUInt32LE(data.length, 24);
+    const footer = Buffer.alloc(22); footer.writeUInt32LE(0x06054b50); footer.writeUInt16LE(1, 8); footer.writeUInt16LE(1, 10);
+    footer.writeUInt32LE(46 + name.length, 12); footer.writeUInt32LE(30 + name.length + data.length, 16);
+    return Buffer.concat([local, name, data, central, name, footer]);
+  };
+  const faults = { duplicate: false, corrupt: false, expired: false };
+  const get = async (path: string) => {
+    if (path.endsWith('/rules/branches/main')) return rules();
+    if (path.includes('/artifacts?')) {
+      const zip = archive();
+      return { total_count: faults.duplicate ? 2 : 1, artifacts: [{ id: 3001, name: 'queue-source-' + groupHead, expired: faults.expired,
+        size_in_bytes: zip.length, digest: 'sha256:' + createHash('sha256').update(zip).digest('hex'),
+        workflow_run: { id: 2001, repository_id: repository.id, head_repository_id: repository.id, head_branch: 'main', head_sha: base } }] };
+    }
+    if (path.endsWith('/artifacts/3001/zip')) return faults.corrupt ? Buffer.alloc(archive().length) : archive();
+    if (path.endsWith('/runs/1001/attempts/1')) return run;
+    if (path.endsWith('/runs/2001')) return producer;
+    if (path.startsWith('/graphql?')) return observer.graphql();
+    if (path.includes('/pulls/')) return pr;
+    if (path.includes('/issues/')) return [comment()];
+    if (path.includes('/collaborators/')) return { permission: 'admin' };
+    if (path.includes('/git/ref/')) return { object: { sha: base } };
+    throw new Error('unexpected API read ' + path);
+  };
+  const reconstruct = vi.fn(async () => receipt.tree);
+  const verify = () => verifySquashReview({ api: { get }, env, group, pr, tree: receipt.tree, reconstruct });
+  return { repository, env, group, entry, removal, observer, run, producer, pullRequest, record, get, verify, faults, reconstruct };
+}
+
+describe('squash review and retry proof', () => {
+  it('requires two reviewers and snapshots the squash source owner even when it changes alone', async () => {
+    const path = 'scripts/agent-review-queue-source.mjs';
+    expect(collectImportClosure(resolve('scripts/agent-review-queue.mjs'))).toContain(resolve(path));
+    expect(protectedCoveragePath(path)).toBe(true);
+    expect(candidateFloor({ changedPaths: [path] }, 'routine')).toBe(2);
+    expect(deltaFloor([path])).toBe(2);
+    const rules = await captureReviewRules('.', receipt, async (_cwd, ...args) => {
+      if (args[0] === 'show') return 'export const REVIEW_RULES_VERSION = 3;';
+      return `100644 blob ${args.at(-1)}\t${path}\0`;
+    });
+    expect(rules!.head).not.toBe(rules!.base);
+  });
+  it.each(['retained', 'revoked'])('refreshes receipt authority during publication with %s access', async access => {
+    const f = squashProof();
+    expect(await captureSquashSource(f.observer)).toEqual(f.record);
+    const runGit = vi.fn(async (_cwd, ...args) => {
+      if (args.includes('--format=%P%n%T')) return receipt.base + '\n' + receipt.tree;
+      if (args[0] === 'rev-parse') return receipt.tree;
+      if (args[0] === 'merge-base' && args[1] === '--all') return receipt.base;
+      if (args[0] === 'merge-tree') return f.reconstruct();
+      return '';
+    });
+    let clock = time;
+    const event = { repository: f.repository, action: 'checks_requested', merge_group: f.group };
+    let lookups = 0;
+    let receipts = 0;
+    let permissions = 0;
+    const get = async (path: string) => {
+      if (path.includes('/issues/')) receipts++;
+      if (path.includes('/collaborators/')) {
+        permissions++;
+        return { permission: access === 'revoked' && clock > time ? 'read' : 'write' };
+      }
+      if (path.includes('/artifacts?') && ++lookups === 1) return { total_count: 0, artifacts: [] };
+      if (path.endsWith('/runs/2001') && lookups === 2) return { ...f.producer, status: 'in_progress', conclusion: null };
+      return f.get(path);
+    };
+    const admission = waitNativeAdmission({ api: { get }, env: f.env, event, runGit, now: () => clock,
+      sleep: async ms => { clock += ms; }, deadlineMs: 45000 });
+    if (access === 'revoked') {
+      await expect(admission).rejects.toThrow('receipt wait expired; post a current receipt');
+      expect(permissions).toBeGreaterThan(1);
+      expect(lookups).toBe(1);
+      expect(f.reconstruct).not.toHaveBeenCalled();
+      return;
+    }
+    await expect(admission).resolves.toEqual(receipt);
+    expect(permissions).toBe(3);
+    expect(receipts).toBe(3);
+    expect(clock).toBe(time + 30000);
+    expect(f.reconstruct).toHaveBeenCalledOnce();
+    expect(f.observer.graphql).toHaveBeenCalledTimes(4);
+  });
+  it('blocks forks before both automatic and manual squash admission', async () => {
+    const f = handoffFixture();
+    f.settings.mergeQueue.configuration.mergeMethod = 'SQUASH';
+    for (const repo of [f.event.workflow_run.head_repository, f.run.head_repository,
+      f.listing.workflow_runs[0]!.head_repository, f.pr.head.repo]) repo.id = 456;
+    await expect(f.execute()).rejects.toThrow('same-repository branch');
+    expect(f.enqueue).not.toHaveBeenCalled();
+    const arm = armFixture();
+    Object.assign(arm.f, { mergeMethod: 'SQUASH', squashTitle: 'PR_TITLE', squashMessage: 'PR_BODY' });
+    arm.f.pr.headRepository.databaseId = 456;
+    await expect(arm.check()).resolves.toMatchObject({ status: 'held', reason: 'same_repository_required' });
+  });
+  it('requires a unique effective squash rule even with valid entry data', async () => {
+    const f = squashProof();
+    const [rule] = await f.observer.rules();
+    for (const changes of [[], [rule, rule], [{ type: 'merge_queue', parameters: { merge_method: 'MERGE' } }]]) {
+      await expect(captureSquashSource({ ...f.observer, rules: async () => changes })).rejects.toThrow('unverified squash source');
+    }
+  });
+  it('forbids minting a record on rerun or after a rebuild', async () => {
+    const f = squashProof();
+    f.observer.env.GITHUB_RUN_ATTEMPT = '2';
+    await expect(captureSquashSource(f.observer)).rejects.toThrow('original group run');
+    f.observer.env.GITHUB_RUN_ATTEMPT = '1';
+    f.observer.graphql.mockImplementationOnce(async () => {
+      const other = squashProof();
+      other.entry.id = 'earlier';
+      return other.observer.graphql();
+    });
+    await expect(captureSquashSource(f.observer)).rejects.toThrow('changed during observation');
+  });
+  it.each([
+    ['same tree different source', f => { f.pullRequest.headRefOid = 'e'.repeat(40); }],
+    ['same entry rebuilt group', f => { f.record.binding.group = 'e'.repeat(40); }],
+    ['wrong tree', f => { f.reconstruct.mockResolvedValue('e'.repeat(40)); }],
+    ['different base', f => { f.entry.baseCommit.oid = 'e'.repeat(40); }],
+    ['different ref', f => { f.pullRequest.headRefName = 'replacement'; }],
+    ['unsigned', f => { f.entry.headCommit.signature.wasSignedByGitHub = false; }],
+    ['fork', f => { f.pullRequest.headRepository.databaseId = 99; }],
+    ['expired', f => { f.faults.expired = true; }],
+    ['ambiguous', f => { f.faults.duplicate = true; }],
+    ['corrupt', f => { f.faults.corrupt = true; }],
+    ['untrusted producer', f => { f.producer.event = 'pull_request'; }],
+    ['wrong revision', f => { f.producer.head_sha = receipt.head; }],
+    ['rerun observer', f => { f.producer.run_attempt = 2; }],
+    ['other original run', f => { f.run.id = 99; }],
+    ['changed entry after reconstruction', f => { f.reconstruct.mockImplementation(async () => { f.entry.id = 'late'; return receipt.tree; }); }],
+    ['evicted initial attempt', f => { f.pullRequest.mergeQueueEntry = null; }],
+  ] as [string, (fixture: ReturnType<typeof squashProof>) => void][])('rejects %s', async (_label, change) => {
+    const f = squashProof(); change(f);
+    await expect(f.verify()).rejects.toThrow('unverified squash source');
+  });
+  it('admits only a retest of the latest signed failed removal, never a new entry or a manual drop', async () => {
+    const f = squashProof(); f.env.GITHUB_RUN_ATTEMPT = '2'; f.pullRequest.mergeQueueEntry = null;
+    await expect(f.verify()).resolves.toBeUndefined();
+    f.env.GITHUB_RUN_ATTEMPT = '3';
+    await expect(f.verify()).rejects.toThrow('only one');
+    f.env.GITHUB_RUN_ATTEMPT = '2';
+    f.removal.reason = 'manual';
+    await expect(f.verify()).rejects.toThrow('failed eviction');
+    f.removal.reason = 'failed_checks'; f.removal.beforeCommit.oid = 'e'.repeat(40);
+    await expect(f.verify()).rejects.toThrow('failed eviction');
+    f.pullRequest.mergeQueueEntry = { ...f.entry, id: 'new' };
+    await expect(f.verify()).rejects.toThrow('entry differs');
+  });
+  function squashRetest() {
+    const { read, head, removal, f } = armFixture();
+    f.removals = [removal];
+    const native = Object.assign(f.jobs.find(job => job.name === 'native-review')!, {
+      started_at: '2099-11-20T10:11:00Z', completed_at: '2099-11-20T10:12:00Z',
+    });
+    const proof = squashProof(f.pr.number, head, f.main, f.run.head_sha);
+    const get = async (args: string[]) => {
+      const path = args.at(-1) ?? '';
+      if (path.includes('/commits/')) return { sha: f.run.head_sha, parents: [{ sha: f.main }],
+        commit: { tree: { sha: receipt.tree }, message: 'Change (#38)', verification: { verified: true } } };
+      if (path.includes('/artifacts') || path.endsWith('/runs/2001') || path.endsWith('/attempts/1')) return proof.get(path);
+      return read(args);
+    };
+    const check = () => checkQueueArm({ number: f.pr.number, head, read: get, now: () => f.now });
+    return { check, f, native, removal };
+  }
+  it('allows a passing exact retest through rollback and blocks a replacement run', async () => {
+    const { check, f, removal } = squashRetest();
+    f.jobs[0]!.run_attempt = 1; // An unrelated successful check can be carried.
+    await expect(check()).resolves.toMatchObject({ status: 'ready', retest: { group: removal.beforeCommit.oid } });
+    f.run.run_attempt = 3;
+    await expect(check()).resolves.toMatchObject({ status: 'held', detail: expect.stringContaining('only one') });
+    f.run.id += 1;
+    await expect(check()).resolves.toMatchObject({ status: 'held', detail: expect.stringContaining('original recorded run') });
+  });
+  it.each([
+    ['previous native attempt', { run_attempt: 1 }],
+    ['carried native job', { started_at: '2099-11-20T09:45:00Z', completed_at: '2099-11-20T09:46:00Z' }],
+    ['start before the rerun', { started_at: '2099-11-20T10:09:59Z' }],
+    ['missing start', { started_at: null }],
+    ['invalid finish', { completed_at: 'unknown' }],
+    ['reversed execution', { completed_at: '2099-11-20T10:10:59Z' }],
+    ['future finish', { completed_at: '2099-11-22T10:10:59Z' }],
+    ['failed review', { conclusion: 'failure' }],
+  ] as const)('holds a removed squash group with %s', async (_label, change) => {
+    const { check, native } = squashRetest();
+    Object.assign(native, change);
+    await expect(check()).resolves.toMatchObject({ status: 'held', reason: 'operator_diagnosis' });
+  });
+  it('requires the original squash source branch and repository even after rollback to MERGE', async () => {
+    const { check, f } = squashRetest();
+    f.pr.headRefName = 'replacement';
+    await expect(check()).resolves.toMatchObject({ status: 'held', reason: 'operator_diagnosis' });
+    f.pr.headRefName = 'work';
+    f.pr.headRepository.databaseId++;
+    await expect(check()).resolves.toMatchObject({ status: 'held', reason: 'operator_diagnosis' });
   });
 });
