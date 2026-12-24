@@ -479,13 +479,33 @@ recorded session with the local checkout (`clean`, `dirty` or `stale`), reports
 the required reviewer floor (`0/1/2`), missing reports, open material findings,
 repair or resolution delta scope and digest, and the next action without writing
 Git objects, running generators or claiming `verify` completion.
-The advisory `campaignAdvisory` counts distinct failed heads since the last
-recorded regroup, even before all votes arrive. Record every report. At two
-failed rounds stop automatic repairs even when `regroupAdvisory` shows progress.
-Check the task record for campaign boundaries, CI-only exceptions and human
-rulings. A new prepare alone proves none of them. A regrouped approach with
-a material failure goes back to the accountable human. These signals do not
-change admission or waive a required regroup.
+
+Keep one delivery task per worktree. A fresh writer continues its existing
+session. `campaignAdvisory` counts distinct failed heads. At the second,
+`record` saves the report and prints the pause on stderr. While review is
+unresolved, `prepare` refuses replacement, including `--new` and base changes,
+even when `regroupAdvisory` shows progress. Preserve any extra work and return
+to the recorded head to finish reporting. A valid same-head closure or
+confirmed deferral with all required approvals can still qualify it.
+An invalid scope or delta confirmation leaves the pause in force. If that
+error prevents review of the regrouped head and it has no FAIL, use
+`prepare --new` on the same head, tree and base with the same intent and
+author. This keeps the history and requires a fresh full review of that head.
+Only this restart skips merge preflight. If main now conflicts, finish review
+on the bound head before preparing the resolution. Receipts still require
+merge preflight.
+
+For further edits, apply the [repair rules](../../../CONTRIBUTING.md#deliver-a-change)
+and run `node scripts/agent-review-session.mjs regroup --summary "<cause and new approach>"`
+once. The next distinct prepared head must complete review. More reports on
+the old head do not spend this attempt. If the regrouped approach fails on
+a material finding, stop. Only after a further human ruling, append
+`--decision "<fresh ruling reference>"` to the regroup command. An older
+summary alone cannot clear an outstanding ruling. The lead checks
+the actual ruling and the assigned reviews. Use public-safe summaries and
+references because they travel with the receipt. These local checks leave
+hosted admission unchanged.
+
 `verify` confirms local review evidence. Before printing a receipt, `receipt`
 runs the merge preflight against the locally fetched `origin/main`, subject to
 the stack rules in [Deliver a change](../../../CONTRIBUTING.md#deliver-a-change).
