@@ -173,7 +173,7 @@ describe('the hold and its release', () => {
       expect(results).toContainEqual({ released: false, observed: 'Nothing is held.' });
     } finally { await other.end(); }
   });
-  it('a record that cannot be read holds too, and the statement of the guide releases it', async () => {
+  it('a record that cannot be read holds too, and the statement of the guide makes it readable again', async () => {
     await hold();
     await owner.query("UPDATE public.commerce_settings SET value_text='{' WHERE key='starter_jobs_hold'");
     const guide = { code, fix: expect.stringContaining('“Release held recurring jobs”') };
@@ -185,6 +185,10 @@ describe('the hold and its release', () => {
     const page = await readFile(new URL('../../packages/core/docs/guide/how-to/operate/background-jobs.md', import.meta.url), 'utf8');
     const statement = /```sql\n(.+?)```/su.exec(page.split('## Release held recurring jobs')[1]!)![1]!;
     await owner.query(statement);
+    // The store stays held, and the release compares as before.
+    expect(await recurring()).toMatchObject({ admitted: false, code });
+    expect(await readHeldJobs(client, config, connect)).toMatchObject({ held: true, backupAt: '2026-12-24T01:00:00Z', dueRenewals: [], release: { command: `./lifecycle jobs release ${await heldAt()}` } });
+    expect(await release()).toMatchObject({ released: true });
     expect(await recurring()).toEqual({ admitted: true });
     expect(Object.values(await controls()).filter(until => until?.includes('9999'))).toEqual([]);
     // No answer is no permission.
