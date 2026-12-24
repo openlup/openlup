@@ -1246,7 +1246,7 @@
       "sha256": "84894e37abe9a7ffa1df9aa8c90713e7f99b10c7fdc2542153a4b0be7901432b"
     }
   ],
-  "objectInventorySha256": "80c2391f512424c715db8aa0790d730d885fb0ae96fd1a09b17fecae1c93bad2",
+  "objectInventorySha256": "688c6df23fa8a5bdeb123058f939566a731b6e63cd98fd6cff3caf8298a1760d",
   "qualified": {
     "baseline": {
       "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2520,10 +2520,10 @@
     ],
     "objectInventorySha256": {
       "bootstrapMigrator": {
-        "withRestore": "8bce2cd46affd7306642b3c7899c4e221c02c915a714bd4ebee415702e31543d"
+        "withRestore": "11c860e0c357e275c977304c7930cfc26e55ad9ac08d5f87c4d6109813138c2d"
       },
       "separateMigrator": {
-        "withRestore": "17f71350b08e0abaeee2b490d351475144e6210fa6f67902710ad90927197fd6"
+        "withRestore": "6f5f65ff694a6582f3801889a80ea2307e7a4b8c9ce71b1c2abbeecd5cb071e4"
       }
     }
   },
@@ -3791,8 +3791,8 @@
       }
     ],
     "objectInventorySha256": {
-      "installerManaged": "bf0a94ec527ee9cdbf633d8ab44f1afa495f84e1385a95c440cb0f9d6bfff295",
-      "operatorProvisioned": "7e9927ecdd507d4dfcdd7111432487eeef8fb08749de5d09056e7c1f784f4fa4"
+      "installerManaged": "627396d1ece77bf75b4c6925acb41598e2dd811ffa5cdc5dc465c997781a5c97",
+      "operatorProvisioned": "9a68002d95ecb0f70189999cc8956314f8d235ce5ff0dbcbcd2fc3f9674111c9"
     }
   }
 }
