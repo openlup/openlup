@@ -117,17 +117,20 @@ async function enqueue(db: PgQueryExecutor, event: EnqueueEvent): Promise<string
 
 /**
  * Queue the confirmation of money that went back. Call it in the transaction that recorded the refund, so that
- * neither exists without the other. A provider refund of the whole order already has its event from the database.
+ * neither exists without the other. The refund that completes the order takes the key that the database uses for a
+ * refunded order. A provider whose events carry single refunds completes the order only when the store settles its
+ * request, after this call. The database then finds the event and adds no second one.
  */
 export async function enqueueRefund(db: PgQueryExecutor, orderUuid: string,
   refund: { refundCents: number; refundedCents: number; providerEventId?: string }) {
-  const [order] = (await db.query('SELECT status,currency_code FROM public.commerce_orders WHERE id=$1', [orderUuid])).rows;
-  const whole = order?.status === 'refunded';
+  const [order] = (await db.query('SELECT status,currency_code,total_amount_minor FROM public.commerce_orders WHERE id=$1', [orderUuid])).rows;
+  const whole = order?.status === 'refunded', completes = whole || refund.refundedCents >= Number(order?.total_amount_minor);
   if (!order || (whole && refund.providerEventId !== undefined)) return;
   await enqueue(db, { eventType: refunded, aggregateType: 'commerce_order', aggregateId: orderUuid,
-    idempotencyKey: whole ? 'order_refund_processed:' + orderUuid : 'order_refund:' + orderUuid + ':' + refund.refundedCents,
+    idempotencyKey: completes ? 'order_refund_processed:' + orderUuid : 'order_refund:' + orderUuid + ':' + refund.refundedCents,
     payload: { orderId: 'order_' + orderUuid, orderUuid, currency: order.currency_code, refundEvidenceVersion: 'provider-refund.v2',
-      ...(whole ? { refundCents: refund.refundedCents } : refund) } });
+      ...(whole ? {} : refund), ...(completes ? { refundCents: refund.refundedCents } : {}),
+      ...(completes && !whole ? { completesOrder: true } : {}) } });
 }
 
 export async function enqueueReturnReceipt(db: SqlExecutor, returnRef: string) {
@@ -153,9 +156,10 @@ export async function enqueuePartialRefund(db: SqlExecutor, returnRef: string) {
     refundCents: Number(row.refund_amount_minor), currency: row.currency_code };
   if (!await confirmedRefund(db, payload.orderUuid, payload)) throw new Error('starter_refund_unconfirmed');
   const [own] = (await db.query(`SELECT e.id FROM public.outbox_events e WHERE e.event_type=$1 AND e.aggregate_type='commerce_order'
-      AND e.aggregate_id=$2 AND e.payload ? 'refundedCents' AND (e.payload->>'refundCents')::bigint=$3
+      AND e.aggregate_id=$2 AND (e.idempotency_key='order_refund_processed:'||$2::text
+        OR (e.payload ? 'refundedCents' AND (e.payload->>'refundCents')::bigint=$3))
       AND NOT EXISTS (SELECT FROM public.outbox_events p WHERE p.event_type=$1 AND p.idempotency_key=$4)
-    ORDER BY e.id LIMIT 1`, [refunded, payload.orderUuid, payload.refundCents, 'partial_return_refund:' + row.id])).rows;
+    ORDER BY (e.payload->>'refundCents')::bigint LIMIT 1`, [refunded, payload.orderUuid, payload.refundCents, 'partial_return_refund:' + row.id])).rows;
   if (own) return String(own.id);
   return enqueue(db, { eventType: refunded, aggregateType: 'commerce_order', aggregateId: payload.orderUuid,
     idempotencyKey: 'partial_return_refund:' + row.id, payload });
@@ -293,7 +297,7 @@ export function postPurchaseHandlers(input: Dependencies): OutboxHandler[] {
       if (eventType === received || eventType === available) return runtime.mapSendOutcome(await send());
       const deps = { runtime, recipientPort: { resolve: async () => recipient },
         emailPort: { ...input.emailPort, findExistingSend: async () => false,
-          sendOrderRefundedNotice: ({ amountLabel }) => send(request || p.refundedCents !== undefined ? amountLabel
+          sendOrderRefundedNotice: ({ amountLabel }) => send(request || (p.refundedCents !== undefined && p.completesOrder !== true) ? amountLabel
             : (pl ? 'Łączna kwota zwrotów ' : 'Total refunded ') + amountLabel),
           sendShipmentDispatchedNotice: () => send(), sendShipmentDeliveredNotice: () => send(),
           sendShipmentExceptionNotice: () => send(), sendReturnApprovedNotice: () => send(), sendReturnRejectedNotice: () => send(),

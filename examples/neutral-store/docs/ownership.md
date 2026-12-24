@@ -704,7 +704,9 @@ transaction that records the refund, for the simulator and for a signed provider
 event, also when you refund in the provider's dashboard. Each settled refund of
 a part has one mail with its own amount. The refund that completes the order has
 one with the total. A request that the provider has not confirmed has none.
-Refunds from before an upgrade to this version have none either. An internal hold,
+Refunds from before an upgrade to this version have none either, and an order
+that an operator had only marked as refunded gets none. A payment rail that your
+own host composes has to queue its event itself. An internal hold,
 manual refund mark or return approval cannot confirm a payment. For local
 parcel simulations use the `commerce_order` aggregate and include `orderUuid`,
 `shipmentUuid` and `trackingNumber`. A tracked delivery or exception needs a
@@ -728,8 +730,10 @@ deployment's adapter. The starter has no automatic producer for documents.
   refund must have the same units and amount, and no other partial approval may
   match it. The return stays open. The function queues
   `commerce.order.refund_processed` for that return. When the store has already
-  queued an event for a refund of this amount, the function returns that one and
-  the buyer gets no second mail. The worker checks the rule again before it sends.
+  queued an event for a refund of this amount, or for the refund that completed
+  the order, the function returns that one and the buyer gets no second mail.
+  It does not recognize several refunds that one provider event confirmed
+  together, and then queues its own. The worker checks the rule again before it sends.
 - After confirming a captured document, call
   `enqueueAvailableDocument(db, config, orderId, documentRef)` with its document
   UUID. The account must have download access through the configured sandbox

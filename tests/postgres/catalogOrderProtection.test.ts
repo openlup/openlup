@@ -402,13 +402,15 @@ async function withRefundPurchase(selection: boolean, work: (fixture: {
   orderId: string;
   intent: string;
   refund: (index: number, amountMinor: number, reversal?: "refund" | "chargeback") => Promise<{ eventId: string; replay: () => Promise<void> }>;
-}) => Promise<void>) {
+}) => Promise<void>, settles = false) {
   const order = await purchaseDraft(f, { reviewedSelection: selection, threshold: 1001, shipping: 50 });
   const { provider, account, intent, attempt, webhook, event } = await qualifiedPurchase(order);
   const refund = async (index: number, amountMinor: number, reversal?: "refund" | "chargeback") => {
     const providerEventId = `evt:${order.id}:${index}`;
     const originalPaymentMoney = money(event.amountMinor);
     const ingress = createVerifiedPaymentIngress({ provider, paymentControlPort: webhook,
+      ...(settles && { createPorts: received => ({ paymentControlPort: settleRefundWebhook(f.runtime, { capabilities: { ...stripePaymentCapabilities, providerKind: provider } },
+        received, webhook, db => createPostgresPaymentWebhookControlPort(db, settings)) }) }),
       verifyPort: { async verifyAndNormalize() {
         return { kind: "money", provider, providerEventId, providerPaymentRef: event.providerPaymentId,
           providerOccurredAt: event.occurredAt, fingerprint: digest(JSON.stringify([providerEventId, amountMinor, reversal])),
@@ -625,7 +627,7 @@ async function cardPurchase(work: (shop: {
   provider: { reply: "ok" | "lost" | "never" | "refused"; complete: boolean; early: boolean; /** The host of an earlier release, which sent no mail. */ earlier?: boolean };
   refunds: ReturnType<typeof composeOrderRefunds>; adapter: PaymentAdapter;
   /** The signed refund event. Its running total covers every refund unless one is given. */
-  deliver: (total?: number) => Promise<{ status: number }>;
+  deliver: (total?: number, payment?: string) => Promise<{ status: number }>;
   /** The refund ledger without the panel in front of it. */
   ledger: ReturnType<typeof createPostgresOrderRefunds>;
   /** The signed payment event. Without an amount the provider names none. */
@@ -678,8 +680,8 @@ async function cardPurchase(work: (shop: {
     const signature = createHmac("sha256", secret).update(`${created}.`).update(rawBody).digest("hex");
     return ingress.receive({ rawBody, headers: { [referenceSignatureHeader]: `t=${created},v1=${signature}` }, receivedAt: new Date(created * 1000).toISOString() });
   };
-  const deliver = (refunded = held.reduce((sum, item) => sum + (item.status === "failed" ? 0 : item.money.amountMinor), 0)) =>
-    receive("charge.refunded", { id: charge, payment_intent: payment, amount_refunded: refunded });
+  const deliver = (refunded = held.reduce((sum, item) => sum + (item.status === "failed" ? 0 : item.money.amountMinor), 0), of = payment) =>
+    receive("charge.refunded", { id: of === payment ? charge : "ch_" + of, payment_intent: of, amount_refunded: refunded });
   const pay = (captured?: number) => receive("payment_intent.succeeded", { id: payment, latest_charge: charge, payment_method_types: ["card"],
     ...(captured === undefined ? {} : { amount_received: captured }) });
   if (paid) expect(await pay(amountMinor)).toMatchObject({ status: 200 });
@@ -1286,6 +1288,44 @@ it.each(["simulator", "card"] as const)("queues one confirmation for each settle
   if (rail === "card") return cardPurchase(work);
   const { id: orderId, clientId } = await startPurchase(f, { threshold: 1001, shipping: 50 });
   await work({ orderId, clientId, refunds: composeOrderRefunds(f.runtime) });
+});
+
+it("queues one confirmation for each refund when the provider's events carry single refunds", async () => {
+  await withRefundPurchase(true, async ({ orderId, refund }) => {
+    const { port, command } = harness(f, orderId);
+    for (const [index, target, amount, mails] of [[1, command(1), 1000, [1000]], [2, command(), 50, [1000, 1050]]] as const) {
+      expect(await port.request(target)).toMatchObject({ status: "pending", amountMinor: amount });
+      await (await refund(index, amount)).replay();
+      expect(await refundMails(orderId)).toEqual(mails);
+    }
+    expect(await val(f.owner, "SELECT status AS value FROM public.commerce_orders WHERE id=$1", [orderId])).toBe("refunded");
+  }, true);
+});
+
+it("returns the event of a completed order to an adapter that confirms the return which completed it", async () => {
+  const { id: orderId, clientId } = await startPurchase(f), refunds = composeOrderRefunds(f.runtime);
+  expect(await refunds.refund({ orderId, target: refundLine, confirmed: { amountMinor: 1000, refundedMinor: 0 }, commandKey: randomUUID() })).toMatchObject({ ok: true });
+  const returnRef = await approvedReturn(orderId, clientId, { 1: 1 }, 1000), preview = await refunds.preview({ orderId, returnRef });
+  expect(await refunds.linkReturn({ returnRef, refundRef: preview.ok ? preview.value.found[0]!.refundId : "" })).toMatchObject({ ok: true });
+  const own = await val(f.owner, "SELECT id AS value FROM public.outbox_events WHERE idempotency_key=$1", ["order_refund_processed:" + orderId]);
+  expect(await enqueuePartialRefund(f.runtime, returnRef)).toBe(own);
+  expect(await refundMails(orderId)).toEqual([1000]);
+});
+
+it("sends no order mail for the refund of another payment", async () => {
+  await cardPurchase(async ({ orderId, deliver, refunds }) => {
+    // A payment that the store never booked.
+    expect((await deliver(1050, "pi_unbooked")).status).toBe(200);
+    // One that it knows, but that did not pay the order.
+    await f.owner.query(`INSERT INTO public.payment_provider_attempts SELECT (jsonb_populate_record(a,jsonb_build_object('id',gen_random_uuid(),
+      'provider_attempt_id','pi_second','idempotency_key',a.idempotency_key||':second',
+      'status','failed'))).* FROM public.payment_provider_attempts a
+      JOIN public.commerce_settlement_intents i ON i.id=a.settlement_intent_id WHERE i.order_id=$1`, [orderId]);
+    expect((await deliver(1050, "pi_second")).status).toBe(200);
+    expect(await refundMails(orderId)).toEqual([]);
+    expect(await refunds.preview({ orderId })).toMatchObject({ value: { refundedMinor: 0 } });
+    expect(await val(f.owner, "SELECT status AS value FROM public.commerce_orders WHERE id=$1", [orderId])).not.toBe("refunded");
+  });
 });
 
 it("queues one confirmation for a whole refund in one step on the simulator", async () => {
