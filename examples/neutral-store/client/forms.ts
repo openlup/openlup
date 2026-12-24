@@ -320,18 +320,19 @@ export const stockCountAdvice = (pl: boolean) => pl
 /** The refusal of a count that another count or a movement overtook. */
 export const stockCountOutdatedCode = 'operator_stock_count_outdated';
 export const stockCountOutdated = (pl: boolean) => pl
-  ? 'Nie zapisano. Od otwarcia formularza sztuki opuściły magazyn albo ktoś zapisał inny stan. Policz ponownie i wpisz nową liczbę.'
-  : 'Not recorded. Since this form was opened, units left the stock or someone recorded another count. Count again and enter the new number.';
+  ? 'Nie zapisano. W międzyczasie sztuki opuściły magazyn, ktoś zapisał inny stan albo formularz nie pokazywał ostatniego stanu. Policz ponownie i wpisz nową liczbę.'
+  : 'Not recorded. Units left the stock or someone recorded another count in the meantime, or the form did not show the last count. Count again and enter the new number.';
 
 type StockRow = OperationValue<'operator.catalogStockList'>['items'][number];
 
 /** The count that a new one replaces, what is left of it to sell, and the last time units left. */
 export function stockCountFacts(row: StockRow | undefined, locale: Locale): string {
   const pl = isPolish(locale), observed = row?.allocation?.observed ?? null, sellable = row?.allocation?.sellable ?? observed;
+  if (row?.updatedAt && !row.allocation) return pl ? 'Szczegóły ostatniego stanu są niedostępne.' : 'The details of the last count are not available.';
   if (!row || observed === null) return pl ? 'Brak zapisanego stanu tego SKU.' : 'No count of this SKU is recorded yet.';
   return [(pl ? 'Ostatni stan: ' : 'Last count: ') + observed + (row.updatedAt ? ` (${row.updatedAt})` : ''),
     sellable !== observed && (pl ? 'Z tego do sprzedaży: ' : 'Of these, sellable: ') + sellable,
-    row.movedAt && (pl ? 'Ostatnie wydanie sztuk: ' : 'Units last left: ') + row.movedAt].filter(Boolean).join(' · ');
+    row.movedAt && (pl ? 'Ostatnie przekazanie paczki lub opłacone odnowienie: ' : 'Last parcel handover or paid renewal: ') + row.movedAt].filter(Boolean).join(' · ');
 }
 
 /** An operator's own count is the stock source of a store that no warehouse reports to. */

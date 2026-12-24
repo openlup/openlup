@@ -1020,7 +1020,7 @@ export function composeAdminPortalActions(input: {
             for_sale_quantity::int AS quantity FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=$2 FOR UPDATE`, [sourceKey, sku])).rows[0];
           let row = await read();
           if (!row) {
-            // No row to lock yet. The installer and a first checkout take this lock before they write one.
+            // No row to lock yet. Under this lock a second first count and the installer find the row that the first one wrote.
             await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`starter-stock:${sku}`]);
             row = await read();
           }

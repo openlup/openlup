@@ -335,11 +335,11 @@ it("operator availability follows installed checkout priority, sync time and act
   } finally { await bindings.close(); }
 });
 
-async function waitForLock(holder: number) {
+async function waitForLock(holder: number, waiting = 1) {
   const observer = await db.connect();
   try {
     await expect.poll(async () => (await observer.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))", [holder])).rows[0].n,
-      { timeout: 10_000 }).toBeGreaterThan(0);
+      { timeout: 10_000 }).toBeGreaterThanOrEqual(waiting);
   } finally { observer.release(); }
 }
 
@@ -444,8 +444,18 @@ it("an operator records a stock count once, repeats it safely and cannot overwri
     // The first count of a SKU without a record: one of two operators writes it.
     await db.query("INSERT INTO public.catalog_skus(product_id,sku,title) SELECT product_id,'OP-FIRST','First' FROM public.catalog_skus WHERE sku=$1", [counted]);
     const none = { countKey: null, movementId: null };
-    const firsts = await Promise.all([4, 9].map(quantity => bindings.actions["operator.stockCount"]!({ sku: "OP-FIRST", quantity, basis: none },
-      { config, commandKey: randomUUID(), actor })));
+    // Both read "no record" and wait for the same lock, so neither sees the other's count early.
+    const gate = await db.connect();
+    let firsts;
+    try {
+      await gate.query("BEGIN");
+      await gate.query("SELECT pg_advisory_xact_lock(hashtextextended('starter-stock:OP-FIRST',0))");
+      const answers = Promise.all([4, 9].map(quantity => bindings.actions["operator.stockCount"]!({ sku: "OP-FIRST", quantity, basis: none },
+        { config, commandKey: randomUUID(), actor })));
+      await waitForLock(await postgresBackendPid(gate), 2);
+      await gate.query("COMMIT");
+      firsts = await answers;
+    } finally { await gate.query("ROLLBACK").catch(() => {}); gate.release(); }
     expect(firsts.filter(answer => answer.ok)).toHaveLength(1);
     expect(firsts).toContainEqual(outdated);
     config.purchase.stock.staleAfter = "2020-01-01T00:00:00.000Z";

@@ -400,18 +400,21 @@ export function PrivacyDsarView({ locale, onUnauthorized, canApprove, canErase }
   );
 }
 
+type Basis = OperationValue<'operator.catalogStockList'>['items'][number]['basis'];
+
 /** One count for one SKU. The key stays with the input, so a retry after a lost answer records nothing twice. */
 function StockCount({ locale, items, onUnauthorized, onRead }: { readonly locale: Locale; readonly items: OperationValue<'operator.catalogStockList'>['items'];
   readonly onUnauthorized: () => void; readonly onRead: (sku: string) => void }) {
   const pl = (locale as string) === 'pl';
-  const [sku, setSku] = useState(''), [quantity, setQuantity] = useState('');
+  const [sku, setSku] = useState('');
+  // A count belongs to the facts that the form showed when it was entered. A reload of the list does not change them.
+  const [{ quantity, basis }, setCount] = useState<{ quantity: string; basis?: Basis }>({ quantity: '' });
   const [status, setStatus] = useState<string | null>(null), [busy, setBusy] = useState(false);
   const attempt = useRef<{ input: string; key: string } | null>(null);
   const row = items.find(item => item.sku === sku.trim());
   async function submit(event: FormEvent) {
     event.preventDefault();
-    // The count belongs to the facts that the operator saw before counting.
-    const input = { sku: sku.trim(), quantity: Number(quantity), ...(row?.basis && { basis: row.basis }), locale }, body = JSON.stringify(input);
+    const input = { sku: sku.trim(), quantity: Number(quantity), ...(basis && { basis }), locale }, body = JSON.stringify(input);
     if (attempt.current?.input !== body) {
       const key = createBrowserIdentifier();
       if (!key) { setStatus('starter_identifier_unavailable'); return; }
@@ -421,20 +424,20 @@ function StockCount({ locale, items, onUnauthorized, onRead }: { readonly locale
     const result = await act('operator.stockCount', input, attempt.current.key);
     setBusy(false);
     if (!uncertainAction(result)) attempt.current = null;
-    if (result.ok) { setQuantity(''); setStatus(pl ? `Zapisano stan ${input.sku}: ${input.quantity}` : `Recorded ${input.sku}: ${input.quantity}`); onRead(input.sku); }
+    if (result.ok) { setCount({ quantity: '' }); setStatus(pl ? `Zapisano stan ${input.sku}: ${input.quantity}` : `Recorded ${input.sku}: ${input.quantity}`); onRead(input.sku); }
     else if (result.code === 'operator_required') onUnauthorized();
-    else if (result.code === stockCountOutdatedCode) { setQuantity(''); setStatus(stockCountOutdated(pl)); onRead(input.sku); }
+    else if (result.code === stockCountOutdatedCode) { setCount({ quantity: '' }); setStatus(stockCountOutdated(pl)); onRead(input.sku); }
     else setStatus(result.code);
   }
   return h('form', { onSubmit: submit, 'data-testid': 'stock-count' },
     h('h3', null, pl ? 'Zapisz policzony stan' : 'Record a stock count'),
     h('p', null, stockCountAdvice(pl)),
     h('label', null, 'SKU', h('input', { name: 'sku', list: 'stock-skus', required: true, maxLength: 160, value: sku,
-      onChange: (event: { target: { value: string } }) => setSku(event.target.value) })),
+      onChange: (event: { target: { value: string } }) => { setSku(event.target.value); setCount({ quantity: '' }); } })),
     h('datalist', { id: 'stock-skus' }, items.map(({ sku: value }) => h('option', { key: value, value }))),
     row ? h('p', { 'data-testid': 'stock-count-facts' }, stockCountFacts(row, locale)) : null,
     h('label', null, pl ? 'Sztuki' : 'Units', h('input', { name: 'quantity', type: 'number', min: 0, max: 1_000_000, step: 1, required: true, value: quantity,
-      onChange: (event: { target: { value: string } }) => setQuantity(event.target.value) })),
+      onChange: (event: { target: { value: string } }) => setCount({ quantity: event.target.value, basis: quantity ? basis : row?.basis }) })),
     h('button', { type: 'submit', disabled: busy }, pl ? 'Zapisz stan' : 'Record stock'),
     status ? h('p', { role: 'status' }, status) : null);
 }

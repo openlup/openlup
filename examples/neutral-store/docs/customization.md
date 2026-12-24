@@ -1293,9 +1293,10 @@ paid renewal lowers what the store sells. **Settings** then shows the last count
 and the sellable part of it separately. Record a new count when goods arrive or
 the shelf differs.
 
-The form shows the count that a new one replaces and when units last left. If
-either changes before you save, the store refuses with
-`operator_stock_count_outdated` and keeps the earlier count: count again.
+The form shows the count that a new one replaces and the last parcel handover or
+paid renewal. If either changes after you enter the number, the store refuses
+with `operator_stock_count_outdated` and keeps the earlier count: count again.
+**Refresh** does not make an entered number newer.
 `operator.stockCount` writes to the same source as the demonstration stock, and
 [confirms the count](https://github.com/openlup/openlup/blob/main/packages/core/docs/guide/concepts/checkout.md#confirm-a-warehouse-count)
 in the same transaction. A direct caller sends the `basis` that
