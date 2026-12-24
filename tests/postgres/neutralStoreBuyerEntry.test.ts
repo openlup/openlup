@@ -124,7 +124,7 @@ async function record(config, code, quantity) {
 async function count(config, code, quantity) {
   await record(config, code, quantity);
   const row = (await createPostgresStockAvailability(owner, { sourceKey: 'starter-demo:' + config.id, now: () => new Date().toISOString() }).readInstalled([code])).get(code);
-  if (row.availableForNewPurchases < quantity) await record(config, code, 2 * quantity - row.availableForNewPurchases);
+  if (row.availableForNewPurchases < quantity) await record(config, code, quantity + row.activeHolds + row.renewalDemand);
 }
 /** The buyer reviews and orders. A buyer who reviewed earlier still sends the create when the review refuses. */
 async function attempt(input, earlier) {
