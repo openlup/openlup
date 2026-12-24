@@ -60,7 +60,7 @@ import { type CustomerOrderHistoryRow, createPostgresCustomerOrderHistoryReadSto
   createPostgresCustomerNewsletterPreferencesPort } from '@openlup/platform/account-support';
 import type { OmsControlPlaneDetailResponse } from '@openlup/platform/commerce';
 import { createPostgresCommerceOmsControlPlane } from '@openlup/platform/commerce/server/postgres';
-import { createPostgresProviderPaymentRail, createPostgresPaymentMethodStore, type NormalizedProviderPaymentWebhook, type PaymentProviderExecutor, type PaymentWebhookControlPort, type PostgresProviderPaymentRail } from '@openlup/platform/payments';
+import { createPostgresPaymentWebhookControlPort, createPostgresProviderPaymentRail, createPostgresPaymentMethodStore, type NormalizedProviderPaymentWebhook, type PaymentProviderExecutor, type PaymentWebhookControlPort, type PostgresProviderPaymentRail } from '@openlup/platform/payments';
 import type { PaymentAdapter, PostgresPaymentTruthOptions } from '@openlup/platform/payments/contracts';
 import type { FulfillmentProviderAdapter, FulfillmentProviderRegistry } from '@openlup/platform/fulfillment/contracts';
 import type { EmailTransport } from '@openlup/platform/communications';
@@ -585,7 +585,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
           control: PaymentWebhookControlPort,
         ): PaymentWebhookControlPort => {
           const renewalInner = (ev: NormalizedProviderPaymentWebhook, ctrl: PaymentWebhookControlPort): PaymentWebhookControlPort =>
-            settleRefundWebhook(pool, adapter, ev, renewalRef.current ? renewalRef.current.composeWebhook(ev, ctrl) : ctrl);
+            settleRefundWebhook(pool, adapter, ev, renewalRef.current ? renewalRef.current.composeWebhook(ev, ctrl) : ctrl,
+              db => createPostgresPaymentWebhookControlPort(db, config.purchase.sandbox));
           return taxPosting
             ? composeWebhookWithTaxLifecycle(pool, taxPosting, renewalInner)(event, control)
             : renewalInner(event, control);

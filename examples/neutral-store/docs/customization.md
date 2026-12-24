@@ -623,9 +623,9 @@ paid by two smaller refunds stays open, and so does one that you paid with a
 different amount in the provider's dashboard. Compare those refunds with the
 approved amount, send only what is missing and add an order note.
 
-One refund can pay for several returns. Record it on each of them. The store
-then sends no return-specific refund notice, because the amount is not the one
-approved for a single return. A return stays closed when its refund fails at
+One refund can pay for several returns. Record it on each of them. The buyer
+has had one mail about the refund itself, and recording it sends no other.
+A return stays closed when its refund fails at
 the provider after the signed event. Look for that in the provider's dashboard.
 
 After the upgrade, refunds made by an earlier version need this step once. The
