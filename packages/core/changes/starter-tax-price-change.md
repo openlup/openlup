@@ -10,8 +10,8 @@ before, the order is refused when its total differs from the reviewed one.
 `./lifecycle proof postgres --checkout` now passes `price_changed` and
 `disclosures_and_consent` in such a store. Before, it asked for a renewal notice in
 the cart, which the store can give only after the address. It still requires the
-notice before the order. If its purchase check stops, the output now names the
-check, or says that it was a check of the page.
+notice before the order. If one of its purchase checks in the cart stops it, the
+output now names the check, or says that it was a check of the page.
 
 Migration: run `./lifecycle upgrade`. No data changes. A store with its own client
 in `owned/client/src` gets the new state too. While it is shown, an earlier

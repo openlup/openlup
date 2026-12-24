@@ -347,6 +347,36 @@ for (const pending of [null, 'tax_calculated_at_address'] as const) test(`a diff
   }
 });
 
+test('tax that arrives with the address, or waits for a new one, is not a changed price', async () => {
+  const originalFetch = globalThis.fetch;
+  const cart: Cart = { schemaVersion: 1, configuration: 'supplements', mode: 'subscription', cadenceDays: 30,
+    lines: [{ sku: 'ASTER-DAWN-60', quantity: 1 }] };
+  let taxMinor: number | undefined;
+  globalThis.fetch = async () => {
+    const totalMinor = 13500 + (taxMinor ?? 0);
+    const value = { mode: 'subscription' as const, currency: 'USD', cadenceDays: 30, totalMinor, secondTotalMinor: totalMinor,
+      subtotalMinor: 12000, discountMinor: 0, modeDiscountMinor: 0, shippingMinor: 1500, taxIncluded: false,
+      ...(taxMinor === undefined ? {} : { taxMinor }),
+      lines: [{ ...cart.lines[0]!, baseUnitMinor: 12000, unitMinor: 12000, lineMinor: 12000 }] };
+    return Response.json({ ok: true, value: { ...value, quoteView: { ...sampleQuoteView(value),
+      notAcceptableReason: taxMinor === undefined ? 'tax_calculated_at_address' : null } } });
+  };
+  const session = createStarterQuoteSession({ clock: { now: () => Date.parse('2030-01-15T10:00:00.000Z') } });
+  try {
+    const totals: unknown[] = [];
+    for (taxMinor of [undefined, 900, undefined]) {
+      const shown = await session.refresh(cart, { force: true });
+      totals.push(shown.quote?.total);
+      assert.partialDeepStrictEqual(deriveQuotePresentation(cart, true, shown), { anchor: 'consent_required', offers: ['proceed_to_checkout'] });
+    }
+    assert.notDeepEqual(totals[0], totals[1]);
+    assert.deepEqual(totals[0], totals[2]);
+  } finally {
+    session.dispose();
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('R-11: tax_calculated_at_address omits $0.00 tax and allows checkout entry while enforcing recurring consent', async () => {
   const view = projectStarterQuoteView({
     mode: 'subscription',
