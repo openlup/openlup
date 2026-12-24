@@ -130,12 +130,12 @@ A restored database does not know what happened after its backup. A renewal that
    | In the previous database | In this store |
    | --- | --- |
    | Cancelled | Repeat it. |
-   | Paused, with or without an end | Pause without an end. After the release, resume the subscription when the pause there ends (`resumesAt`), then move its next date to `nextDateAfterPause`. |
+   | Paused, with or without an end | Pause without an end. If the pause there has an end, resume the subscription after the release and move its next date to `nextDateAfterPause` at once. Do this while a resume still gives an earlier date than that, also before `resumesAt`, because the panel only moves a date later. If the resume already gives a later date, the next delivery comes on that date. |
    | Cancelled or paused, but that is the older state, because this backup is newer | Pause without an end. After the release, resume the subscription before its next date, which then stays. After that date, a resume moves it to the next interval. |
    | Active, but paused here with an end | Resume it here, then follow the next row. |
    | A later next date | Move the date to the same day or, if the case stays, to the next one. If the panel refuses because the old date is near or the new one is too far away, pause without an end. After the release, resume the subscription and move its date. |
    | A renewal with a payment, and its order is here | Send the payment event again. If the order stays unpaid or the case stays, record the payment with `./lifecycle renewal-result`. The starter's support exceptions guide describes it. If that refuses too, follow the next row. |
-   | A paid renewal, and its order is not here | Pause and resume the subscription, so that it is active with the same next date as there. If the case stays, move the date to the next day. Send the paid parcel from the old order, or refund it. |
+   | A paid renewal, and its order is not here | Pause and resume the subscription, so that it is active with the same next date as there. If the case stays, move the date to the next day. If it still stays, the payment was not applied there: pause without an end or cancel, as in the next row. Send the paid parcel from the old order, or refund it. |
    | A renewal sent to the provider without a result, and its order is not here | Pause the subscription without an end, or cancel it. After the release, look the payment up at the provider. Resume the subscription only when the provider has a final result. If it was paid, the next date must be at least one interval after the day of the payment, and the parcel follows the row above. |
    | An erased customer | Repeat the erasure. |
 
