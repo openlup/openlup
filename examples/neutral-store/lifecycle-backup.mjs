@@ -418,7 +418,7 @@ SELECT count(*) FROM pg_database WHERE datname = '${kept}';\n` }).catch(() => ''
       await composeStep(tools, store, container('sh', '-ec', exchangeBuilds('.incoming', at)), refusal('starter_restore_incomplete', '/restore', 'The database was exchanged, but the catalogue builds were not.',
         existing ? `The restored database is in use. The previous one is kept as ${kept}. The shop is stopped.` : 'The restored database is in use. The shop is stopped.', 'Repeat the restore with the same file.', again), { finish: true });
       if (existing) next.back = wayBack({ ...store, port: store.port ?? port, configuration: store.configuration ?? manifest.configuration }, at);
-      else await run(administer, 'The empty database could not be removed.', { finish: true, input: `DROP DATABASE ${kept}` });
+      else await run(administer, '', { finish: true, input: `DROP DATABASE ${kept}` }).catch(() => say(`The empty database ${kept} could not be removed. It holds no orders.`));
     } finally {
       if (!swapped) await composeStep(tools, store, administer, undefined, { finish: true, input: `DROP DATABASE IF EXISTS ${incoming} WITH (FORCE)` }).catch(() => {});
     }

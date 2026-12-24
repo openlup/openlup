@@ -341,6 +341,14 @@ it("moves a store to a new server with the file and the store directory", () => 
   refuse(moved, ["restore", "store-backup.tar", "--from", old.project], "starter_restore_file_invalid", shell);
   rmSync(inside);
   refuse(moved, ["restore", "../store-backup.tar"], "starter_restore_other_store", shell);
+  // The empty database that made the logins cannot be removed. The restored store starts all the same.
+  const unremoved = succeed(moved, ["restore", copy, "--from", old.project], { ...shell, ...dockerThat(`case "$*" in *' psql '*) cat > "$0.in"
+    if grep -q '^DROP DATABASE neutral_store_before_' "$0.in"; then exit 1; fi; exec "$real" "$@" < "$0.in" ;; esac`) });
+  const [, empty] = databases(moved);
+  expect(unremoved.stderr).toContain(`The empty database ${empty} could not be removed.`);
+  psql(moved, "postgres", "postgres", `DROP DATABASE ${empty}`);
+  succeed(moved, ["down"]);
+  execFileSync("docker", ["volume", "rm", `${moved.project}_database`, `${moved.project}_catalogue-builds`], { stdio: "pipe" });
   succeed(moved, ["restore", copy, "--from", old.project], shell);
   expect(orders(moved)).toBe("old-1");
   expect(databases(moved)).toEqual(["neutral_store"]);
