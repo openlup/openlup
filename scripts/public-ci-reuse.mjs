@@ -6,8 +6,11 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { env as processEnvironment } from 'node:process';
-import { inflateRawSync } from 'node:zlib';
+import { readSquashSource } from './agent-review-queue-source.mjs';
+import { extractSingleZipEntry, ReuseEvidenceError, shortStatus } from './ci-artifact-zip.mjs';
+export { extractSingleZipEntry } from './ci-artifact-zip.mjs';
 import { REQUIRED_CONTEXTS } from './packages/release-gate.ts';
 import { workflowScopeFromPaths } from './ci-test-scope.mjs';
 
@@ -26,6 +29,8 @@ const JOBS_PER_PAGE = 50;
 export const SENSITIVE_CI_REUSE_PREFIXES = ['.github/'];
 export const SENSITIVE_CI_REUSE_FILES = new Set([
   'scripts/public-ci-reuse.mjs',
+  'scripts/agent-review-queue-source.mjs',
+  'scripts/ci-artifact-zip.mjs',
   'scripts/ci-test-scope.mjs',
   'scripts/ci-vitest-shard.mjs',
   'scripts/packages/release-gate.ts',
@@ -38,17 +43,8 @@ export const SENSITIVE_CI_REUSE_FILES = new Set([
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const repository = value => value?.id === REPOSITORY_ID && value.full_name === REPOSITORY && value.private === false;
 
-class ReuseEvidenceError extends Error {
-  constructor(message, retryable) {
-    super(message);
-    this.retryable = retryable;
-  }
-}
-
-const shortStatus = value => (typeof value === 'string' && value.length > 0 ? value.slice(0, 32) : 'missing');
-
-const defaultRunGit = (args, cwd = process.cwd()) =>
-  execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
+const defaultRunGit = (args, cwd = process.cwd(), timeout = 30_000) =>
+  execFileSync('git', args, { cwd, encoding: 'utf8', timeout, maxBuffer: 16 * 1024 * 1024 });
 
 export function hasSensitiveCiPath(changedPaths) {
   if (!Array.isArray(changedPaths) || changedPaths.length === 0) return true;
@@ -61,63 +57,6 @@ export function hasSensitiveCiPath(changedPaths) {
     }
   }
   return false;
-}
-
-export function extractSingleZipEntry(zipBuffer, expectedName, maxUncompressedBytes = MAX_ARTIFACT_BYTES) {
-  if (!Buffer.isBuffer(zipBuffer) || zipBuffer.length < 22 || zipBuffer.length > maxUncompressedBytes * 2) {
-    throw new ReuseEvidenceError('invalid artifact zip buffer', false);
-  }
-  // Locate End of Central Directory (EOCD) signature 0x06054b50 from the end.
-  let eocdOffset = -1;
-  const minOffset = Math.max(0, zipBuffer.length - 65557);
-  for (let offset = zipBuffer.length - 22; offset >= minOffset; offset -= 1) {
-    if (zipBuffer.readUInt32LE(offset) === 0x06054b50) {
-      eocdOffset = offset;
-      break;
-    }
-  }
-  if (eocdOffset < 0) throw new ReuseEvidenceError('artifact zip EOCD not found', false);
-  const diskEntries = zipBuffer.readUInt16LE(eocdOffset + 8);
-  const totalEntries = zipBuffer.readUInt16LE(eocdOffset + 10);
-  const cdSize = zipBuffer.readUInt32LE(eocdOffset + 12);
-  const cdOffset = zipBuffer.readUInt32LE(eocdOffset + 16);
-  if (diskEntries !== 1 || totalEntries !== 1) throw new ReuseEvidenceError('artifact zip must contain exactly one entry', false);
-  if (cdOffset + cdSize > eocdOffset || cdSize < 46) throw new ReuseEvidenceError('artifact zip central directory out of bounds', false);
-  if (zipBuffer.readUInt32LE(cdOffset) !== 0x02014b50) throw new ReuseEvidenceError('artifact zip central directory signature invalid', false);
-  const compressionMethod = zipBuffer.readUInt16LE(cdOffset + 10);
-  const compressedSize = zipBuffer.readUInt32LE(cdOffset + 20);
-  const uncompressedSize = zipBuffer.readUInt32LE(cdOffset + 24);
-  const nameLen = zipBuffer.readUInt16LE(cdOffset + 28);
-  const localHeaderOffset = zipBuffer.readUInt32LE(cdOffset + 42);
-  if (cdOffset + 46 + nameLen > eocdOffset) throw new ReuseEvidenceError('artifact zip filename out of bounds', false);
-  const entryName = zipBuffer.subarray(cdOffset + 46, cdOffset + 46 + nameLen).toString('utf8');
-  if (entryName !== expectedName) throw new ReuseEvidenceError(`unexpected artifact entry ${shortStatus(entryName)}`, false);
-  if (compressedSize > maxUncompressedBytes || uncompressedSize > maxUncompressedBytes) {
-    throw new ReuseEvidenceError('artifact entry exceeds size limit', false);
-  }
-  if (localHeaderOffset + 30 > cdOffset || zipBuffer.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
-    throw new ReuseEvidenceError('artifact zip local header invalid', false);
-  }
-  const lfhNameLen = zipBuffer.readUInt16LE(localHeaderOffset + 26);
-  const lfhExtraLen = zipBuffer.readUInt16LE(localHeaderOffset + 28);
-  const dataStart = localHeaderOffset + 30 + lfhNameLen + lfhExtraLen;
-  const dataEnd = dataStart + compressedSize;
-  if (dataEnd > cdOffset) throw new ReuseEvidenceError('artifact zip data out of bounds', false);
-  const compressed = zipBuffer.subarray(dataStart, dataEnd);
-  let output;
-  if (compressionMethod === 0) {
-    output = compressed;
-  } else if (compressionMethod === 8) {
-    try {
-      output = inflateRawSync(compressed, { maxOutputLength: maxUncompressedBytes });
-    } catch {
-      throw new ReuseEvidenceError('artifact zip inflate failed', false);
-    }
-  } else {
-    throw new ReuseEvidenceError(`unsupported artifact zip compression ${compressionMethod}`, false);
-  }
-  if (output.length !== uncompressedSize) throw new ReuseEvidenceError('artifact zip uncompressed size mismatch', false);
-  return output.toString('utf8');
 }
 
 export function writePrTestedTree({
@@ -188,7 +127,7 @@ function createApiGetter(token, fetcher, {
     Authorization: `Bearer ${token}`,
     'X-GitHub-Api-Version': '2022-11-28',
   };
-  const request = async path => {
+  const request = async (path, query) => {
     const remainingMs = deadlineAt - now();
     if (remainingMs <= 0) {
       throw new ReuseEvidenceError('GitHub API overall deadline exceeded', false);
@@ -196,8 +135,10 @@ function createApiGetter(token, fetcher, {
     const perRequestTimeoutMs = Math.max(1, Math.min(requestTimeoutMs, remainingMs));
     let response;
     try {
-      response = await fetcher(`https://api.github.com/repos/${REPOSITORY}${path}`, {
-        headers,
+      const endpoint = path === '/graphql' ? path : `/repos/${REPOSITORY}${path}`;
+      response = await fetcher(`https://api.github.com${endpoint}`, {
+        headers: query ? { ...headers, 'Content-Type': 'application/json' } : headers,
+        ...(query ? { method: 'POST', body: JSON.stringify({ query }) } : {}),
         signal: AbortSignal.timeout(perRequestTimeoutMs),
       });
     } catch (error) {
@@ -208,8 +149,8 @@ function createApiGetter(token, fetcher, {
     return response;
   };
   return {
-    getJson: async path => {
-      const response = await request(path);
+    getJson: async (path, query) => {
+      const response = await request(path, query);
       try {
         return await response.json();
       } catch {
@@ -399,6 +340,20 @@ function laneCompletedInPr(jobs, name, expectedAttempt) {
   return job.status === 'completed' && (job.conclusion === 'success' || job.conclusion === 'skipped');
 }
 
+function verifySquashTree(runGit, base, source, expected) {
+  try {
+    // The source is not an ancestor of a squash and may be absent from a full checkout.
+    try {
+      runGit(['rev-parse', '--verify', '--quiet', `${source}^{commit}`]);
+    } catch {
+      runGit(['-c', 'transfer.fsckObjects=true', 'fetch', '--no-tags', '--no-write-fetch-head',
+        '--no-recurse-submodules', `https://github.com/${REPOSITORY}.git`, source]);
+    }
+    if (runGit(['merge-tree', '--write-tree', '--no-messages', base, source]).trim() === expected) return;
+  } catch { /* Missing objects and conflicts cannot prove the tested tree. */ }
+  throw new ReuseEvidenceError('cannot reconstruct the squash group tree from the verified source', false);
+}
+
 export async function completedPullRequestLanesForMergeGroup({
   eventName,
   ref,
@@ -407,7 +362,7 @@ export async function completedPullRequestLanesForMergeGroup({
   event,
   token,
   cwd = process.cwd(),
-  runGit = args => defaultRunGit(args, cwd),
+  runGit = (args, timeout) => defaultRunGit(args, cwd, timeout),
   fetcher = fetch,
   attempts = 3,
   delaysMs = [2000, 5000],
@@ -450,8 +405,12 @@ export async function completedPullRequestLanesForMergeGroup({
   const changedPaths = diffRaw.slice(0, -1).split('\0');
   if (hasSensitiveCiPath(changedPaths)) return fail('merge_group touches CI or reuse control files');
   const parents = parentsLine.split(/\s+/u);
-  if (parents.length !== 3 || !parents.every(value => SHA.test(value))) {
-    return fail('merge_group HEAD is not a two-parent merge commit');
+  const squash = parents.length === 2;
+  if ((!squash && parents.length !== 3) || !parents.every(value => SHA.test(value))) {
+    return fail('merge_group HEAD has invalid parents');
+  }
+  if (squash && ref !== `refs/heads/gh-readonly-queue/main/pr-${prNumber}-${group.base_sha}`) {
+    return fail('squash group ref does not identify this PR and base');
   }
   const [mergeCommitSha, parent1Sha, parent2Sha] = parents;
   if (mergeCommitSha !== sha || parent1Sha !== group.base_sha) {
@@ -461,6 +420,14 @@ export async function completedPullRequestLanesForMergeGroup({
 
   const deadlineAt = now() + overallDeadlineMs;
   const { getJson: get, getBuffer } = createApiGetter(token, fetcher, { now, requestTimeoutMs, deadlineAt });
+  const graphql = query => get('/graphql', query);
+  const proofGit = squash ? args => {
+    const remaining = deadlineAt - now();
+    if (remaining <= 0) throw new ReuseEvidenceError('GitHub API overall deadline exceeded', false);
+    return runGit(args, Math.min(30_000, remaining));
+  } : runGit;
+  // A transient API retry must not silently switch to a different queue entry.
+  let initialSource;
   const verifyOnce = async () => {
     const pr = await get(`/pulls/${prNumber}`);
     if (pr?.number !== prNumber || pr.state !== 'open' || pr.draft !== false || pr.merged === true
@@ -468,12 +435,31 @@ export async function completedPullRequestLanesForMergeGroup({
       || !positive(pr.head?.repo?.id) || typeof pr.head?.ref !== 'string' || pr.head.ref.length === 0) {
       throw new ReuseEvidenceError('live PR is not an open non-draft main candidate', false);
     }
-    if (parent2Sha !== pr.head.sha) {
+    if (!squash && parent2Sha !== pr.head.sha) {
       throw new ReuseEvidenceError('merge_group second parent does not match live PR head SHA', false);
     }
     const prHeadSha = pr.head.sha;
     const prHeadRepoId = pr.head.repo.id;
     const prHeadBranch = pr.head.ref;
+    const verifySource = async () => {
+      if (prHeadRepoId !== REPOSITORY_ID) throw new ReuseEvidenceError('squash source repository mismatch', false);
+      let observed;
+      try {
+        observed = await readSquashSource({ group, prNumber, sourceHead: prHeadSha, sourceRef: prHeadBranch,
+          checkoutTree, graphql, rules: () => get('/rules/branches/main') });
+      } catch (error) {
+        if (error instanceof ReuseEvidenceError) throw error;
+        throw new ReuseEvidenceError('live squash group source evidence unavailable', false);
+      }
+      initialSource ??= observed;
+      if (!observed || !isDeepStrictEqual(initialSource, observed)) {
+        throw new ReuseEvidenceError('squash group source changed during verification', false);
+      }
+    };
+    if (squash) {
+      await verifySource();
+      verifySquashTree(proofGit, group.base_sha, prHeadSha, checkoutTree);
+    }
 
     const identity = run => positive(run?.id) && positive(run.workflow_id) && positive(run.run_attempt)
       && run.event === 'pull_request' && run.head_sha === prHeadSha && run.path === WORKFLOW
@@ -602,13 +588,13 @@ export async function completedPullRequestLanesForMergeGroup({
       let baseDiffRaw;
       let treeDiffRaw;
       try {
-        runGit(['merge-base', '--is-ancestor', payload.parent1_sha, group.base_sha]);
-        reconstructedTree = runGit(['merge-tree', '--write-tree', '--no-messages', payload.parent1_sha, parent2Sha]).trim();
+        proofGit(['merge-base', '--is-ancestor', payload.parent1_sha, group.base_sha]);
+        reconstructedTree = proofGit(['merge-tree', '--write-tree', '--no-messages', payload.parent1_sha, prHeadSha]).trim();
         if (!SHA.test(reconstructedTree) || reconstructedTree !== payload.tested_tree_sha) {
           throw new Error('reconstructed PR tree mismatch');
         }
-        baseDiffRaw = runGit(['diff', '--no-renames', '--name-status', '-z', payload.parent1_sha, group.base_sha, '--']);
-        treeDiffRaw = runGit(['diff', '--no-renames', '--name-status', '-z', payload.tested_tree_sha, checkoutTree, '--']);
+        baseDiffRaw = proofGit(['diff', '--no-renames', '--name-status', '-z', payload.parent1_sha, group.base_sha, '--']);
+        treeDiffRaw = proofGit(['diff', '--no-renames', '--name-status', '-z', payload.tested_tree_sha, checkoutTree, '--']);
       } catch {
         throw new ReuseEvidenceError('pr-tested-tree does not match merge_group base_sha, PR head or tree', false);
       }
@@ -651,6 +637,7 @@ export async function completedPullRequestLanesForMergeGroup({
     if (!sameSuccess(run, revalidatedRun)) {
       throw new ReuseEvidenceError('pull_request run superseded during verification', false);
     }
+    if (squash) await verifySource();
     if (movedReason) onReason?.(movedReason);
     return decision;
   };

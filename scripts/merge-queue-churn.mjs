@@ -600,6 +600,9 @@ const actorClass = actor => actor?.__typename === 'User' ? 'human'
 
 export async function githubRead(args, signal) {
   try {
+    if (args.length === 1 && /^\/repos\/openlup\/openlup\/actions\/artifacts\/[1-9]\d*\/zip$/u.test(args[0])) {
+      return (await execute('gh', ['api', ...args], { encoding: 'buffer', signal, timeout: 30_000, maxBuffer: 32768 })).stdout;
+    }
     const result = await execute('gh', ['api', ...args], { signal, timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
     return JSON.parse(result.stdout);
   } catch (cause) {

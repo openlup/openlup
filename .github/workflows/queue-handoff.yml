@@ -3,13 +3,13 @@ name: Queue Handoff
 on:
   workflow_run:
     workflows: [Published Tree CI]
-    types: [completed]
+    types: [requested, completed]
 
 permissions: {}
 
 jobs:
   enqueue:
-    if: ${{ github.repository == 'openlup/openlup' && github.ref == 'refs/heads/main' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' && vars.OPENLUP_NATIVE_QUEUE == 'enabled' && vars.OPENLUP_QUEUE_APP_CLIENT_ID != '' }}
+    if: ${{ github.repository == 'openlup/openlup' && github.ref == 'refs/heads/main' && github.event.action == 'completed' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' && vars.OPENLUP_NATIVE_QUEUE == 'enabled' && vars.OPENLUP_QUEUE_APP_CLIENT_ID != '' }}
     concurrency:
       group: openlup-main-queue-admission
       cancel-in-progress: false
@@ -51,3 +51,33 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           OPENLUP_QUEUE_TOKEN: ${{ steps.queue-identity.outputs.token }}
         run: node scripts/agent-review-queue.mjs enqueue
+
+  # A separate, read-only observer records attempt one while the PR is locked.
+  # No queue App, PR checkout or candidate workflow may write this evidence.
+  source:
+    if: ${{ github.repository == 'openlup/openlup' && github.ref == 'refs/heads/main' && github.event.action == 'requested' && github.event.workflow_run.event == 'merge_group' && github.event.workflow_run.workflow_id == 361484090 && github.event.workflow_run.run_attempt == 1 && github.run_attempt == 1 && vars.OPENLUP_SQUASH_EVIDENCE == 'enabled' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: openlup/openlup
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.21.0
+          package-manager-cache: false
+      - name: Bind the original group to its locked source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/agent-review-queue.mjs capture-source
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: queue-source-${{ github.event.workflow_run.head_sha }}
+          path: queue-source.json
+          if-no-files-found: error
+          retention-days: 90
