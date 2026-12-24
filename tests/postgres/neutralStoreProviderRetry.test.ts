@@ -984,7 +984,6 @@ it('lets an operator send another link after the first one was used and the paym
 it('sends no new link while the next run will charge the confirmation, and one again after it was used or ended', () => withStore(async (provider, store, adapter) => {
   const confirmed = async (origin: 'message' | 'operator') => {
     const subject = await subscribed(store, provider, adapter);
-    provider.state.renewal = 'declined';
     await decline(subject, provider, 0);
     const sent = origin === 'operator' ? await operatorLink(subject) : undefined;
     const link = sent?.page ?? await customer(subject, subject.at(0));
@@ -1004,7 +1003,9 @@ it('sends no new link while the next run will charge the confirmation, and one a
     expect(await linkOf(subject)).toBe('confirmed');
     expect((await operatorLink(subject)).answer).toMatchObject({ ok: false });
     // The run uses the confirmation, and the card is declined again.
+    provider.state.renewal = 'declined';
     await renewal(adapter, soon());
+    provider.state.renewal = 'succeeded';
     expect(subject.mine()).toHaveLength(2);
     expect(await subject.facts()).toMatchObject({ state: 'waiting', retry_attempt: 2 });
     expect((await operatorLink(subject)).answer).toMatchObject({ ok: true });
@@ -1017,6 +1018,27 @@ it('sends no new link while the next run will charge the confirmation, and one a
   expect(await ofSubject(replaced, await renewal(adapter, soon()))).toEqual([expect.objectContaining({ reason: 'customer_confirmation_ended' })]);
   expect(await linkOf(replaced)).toBe('existing');
 }), 240_000);
+
+it('lets an operator send a new link when no run charged a confirmation that the bank asked for in time', () => withStore(async (provider, store, adapter) => {
+  const subject = await subscribed(store, provider, adapter);
+  provider.state.decline = { type: 'card_error', code: 'authentication_required' };
+  await decline(subject, provider, 0);
+  expect(await subject.facts()).toMatchObject({ failure_class: 'sca_required', decision: { route: 'customer' } });
+  expect(await (await customer(subject, subject.at(0))).open('authorize')).toMatchObject({ ok: true, value: { state: 'authorized_retry' } });
+  expect((await subject.facts()).decision).toMatchObject({ route: 'authorized' });
+  // The renewal job stood still for more than three days, and the customer's link has not ended yet.
+  await owner.query("UPDATE public.subscription_retry_obligations SET next_retry_at=now()-interval '73 hours' WHERE subscription_id=$1", [subject.id]);
+  expect(await ofSubject(subject, await renewal(adapter, new Date()))).toEqual([expect.objectContaining({ reason: 'retry_overdue', nextStep: 'send_a_new_payment_link' })]);
+  const link = await operatorLink(subject);
+  expect(link.answer).toMatchObject({ ok: true });
+  // The new link ended the old confirmation, so a run charges nothing before the customer confirms again.
+  expect(await ofSubject(subject, await renewal(adapter, new Date()))).toEqual([expect.objectContaining({ reason: 'customer_confirmation_ended' })]);
+  expect(subject.mine()).toHaveLength(1);
+  expect(await link.page!.open('authorize')).toMatchObject({ ok: true, value: { state: 'authorized_retry' } });
+  await renewal(adapter, new Date(Date.now() + 1000));
+  await paid(subject, 25);
+  expect(subject.mine()).toHaveLength(2);
+}), 120_000);
 
 it('still sends a stored message about a refused card when the customer replaced the card before the send', () => withStore(async (provider, store, adapter) => {
   const subject = await subscribed(store, provider, adapter);

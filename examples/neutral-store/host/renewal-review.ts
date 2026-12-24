@@ -88,7 +88,7 @@ export async function readRecoveryCase(db: Pool | PoolClient, actor: string, ope
       CASE WHEN r.confirmed AND r.state='retry_scheduled' THEN 'confirmed'
            WHEN (d.status='open' AND s.status='active' AND c.lifecycle_stage IN ('customer','lead')
             AND d.retry_attempt=r.retry_attempt AND o.status='pending_payment' AND i.status='failed'
-            AND NOT r.net_fixed AND r.retry_route IN ('retry','customer')
+            AND NOT r.net_fixed AND r.retry_route IN ('retry','customer','authorized')
             AND (r.failure_code IS DISTINCT FROM 'payment_method_unavailable' OR r.confirmed)
             AND NOT EXISTS (SELECT FROM public.subscription_retry_recovery_authorizations a
               WHERE a.obligation_id=r.obligation_id AND a.retry_attempt=r.retry_attempt)
