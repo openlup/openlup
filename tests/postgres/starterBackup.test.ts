@@ -72,7 +72,7 @@ install_store() {
   fi
 }
 on() { psql -XAtqw -v ON_ERROR_STOP=1 -h /var/run/postgresql -U starter_install -d "$1" -c "$2"; }
-hold() { on "$1" "DROP TABLE IF EXISTS jobs_hold; CREATE TABLE jobs_hold AS SELECT '$2' AS record"; }
+hold() { on "$1" "CREATE TABLE IF NOT EXISTS commerce_settings (key text PRIMARY KEY, value_text text); INSERT INTO commerce_settings VALUES ('starter_jobs_hold', '$2') ON CONFLICT (key) DO UPDATE SET value_text = excluded.value_text"; }
 case "$*" in
   *'lifecycle.mjs install'*)
     install_store "$*"
@@ -87,7 +87,7 @@ case "$*" in
     [ "$(on neutral_store "SELECT count(*) FROM pg_class WHERE relname = 'damaged'")" = 0 ]
     hold neutral_store "replaced $3"
     echo '{"record":null}' ;;
-  *'lifecycle.mjs restore-put-back'*) [ "$(cat)" = '{"record":null}' ] && on neutral_store 'DROP TABLE jobs_hold' ;;
+  *'lifecycle.mjs restore-put-back'*) [ "$(cat)" = '{"record":null}' ] && on neutral_store 'DELETE FROM commerce_settings' ;;
   *'lifecycle.mjs serve-demo'*) exec sleep 600 ;;
 esac
 `,
@@ -121,20 +121,23 @@ const shop = (store: Store, sql: string) => psql(store, "starter_install", "neut
 const orders = (store: Store) => shop(store, "SELECT string_agg(id, ',' ORDER BY id) FROM paid_order");
 const databases = (store: Store) => psql(store, "postgres", "postgres", "SELECT datname FROM pg_database WHERE datname LIKE 'neutral%' ORDER BY 1").split("\n");
 /** The stand-in image writes down which hold it was asked for. The hold itself has its own test. */
-const held = (store: Store, database = "neutral_store") => psql(store, "starter_install", database, "SELECT CASE WHEN to_regclass('jobs_hold') IS NOT NULL THEN (xpath('//record/text()', query_to_xml('SELECT record FROM jobs_hold', false, false, '')))[1]::text END");
+const held = (store: Store, database = "neutral_store") => psql(store, "starter_install", database, "SELECT value_text FROM commerce_settings WHERE key = 'starter_jobs_hold'");
 const createdAt = (file: string) => JSON.parse(execFileSync("tar", ["-xOf", file, "manifest.json"], { encoding: "utf8" })).createdAt as string;
 /** A Docker command that first follows `script`. There, "$real" is the true Docker. */
-function dockerThat(script: string): NodeJS.ProcessEnv {
-  const directory = mkdtempSync(join(scratch, "bin-")), real = execFileSync("sh", ["-c", "command -v docker"], { encoding: "utf8" }).trim();
-  writeFileSync(join(directory, "docker"), `#!/bin/sh\nreal='${real}'\n${script}\nexec "$real" "$@"\n`, { mode: 0o755 });
+function dockerThat(script: string, name = "docker"): NodeJS.ProcessEnv {
+  const directory = mkdtempSync(join(scratch, "bin-")), real = execFileSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).trim();
+  writeFileSync(join(directory, name), `#!/bin/sh\nreal='${real}'\n${script}\nexec "$real" "$@"\n`, { mode: 0o755 });
   return { PATH: `${directory}:${processEnv.PATH}` };
 }
+/** Run the file that the restore wrote for the way back, in a shell that knows nothing about the store. */
+const goBack = (store: Store, file: string, extra?: NodeJS.ProcessEnv) => spawnSync("sh", [file], { cwd: store.directory, env: environment(extra), encoding: "utf8" });
+const wayBack = (store: Store) => readdirSync(join(store.directory, ".context/backups")).filter(name => name.startsWith("go-back-"));
 const application = (store: Store) => JSON.parse(execFileSync("docker", ["inspect", `${store.project}-application-1`], { encoding: "utf8" }))[0];
 const builds = (store: Store, script: string) => execFileSync("docker", ["run", "--rm", "--volumes-from", `${store.project}-installation-files`, databaseImage, "sh", "-ec", script], { encoding: "utf8" });
 function start(name: string, configuration: string) {
   const store = createStore(name);
   succeed(store, ["up", "--configuration", configuration], { COMPOSE_PROJECT_NAME: store.project, OPENLUP_STARTER_PORT: store.port });
-  shop(store, `CREATE TABLE paid_order (id text); INSERT INTO paid_order VALUES ('${name}-1')`);
+  shop(store, `CREATE TABLE paid_order (id text); INSERT INTO paid_order VALUES ('${name}-1'); CREATE TABLE commerce_settings (key text PRIMARY KEY, value_text text)`);
   // A writable view of the build volume, like the installer has.
   execFileSync("docker", ["create", "--name", `${store.project}-installation-files`, "--label", `com.docker.compose.project=${store.project}`,
     "--volume", `${store.project}_catalogue-builds:/builds`, databaseImage, "true"], { stdio: "pipe" });
@@ -170,26 +173,38 @@ it("backs up and restores the store of the directory, and leaves the other store
   expect(command[command.indexOf("--port") + 1]).toBe(coffee.port);
 
   // A later build replaces the image of the running shop. Docker may remove the old one at any time.
-  writeFileSync(join(coffee.directory, "Dockerfile"), readFileSync(join(coffee.directory, "Dockerfile"), "utf8") + "LABEL later=build\n");
+  writeFileSync(join(coffee.directory, "Dockerfile"), readFileSync(join(coffee.directory, "Dockerfile"), "utf8").replace('"1.2.3"', '"9.9.9"'));
+  execFileSync("docker", ["compose", "--project-name", coffee.project, "build"], { cwd: coffee.directory, env: environment({ OPENLUP_STARTER_PREFLIGHT_HANDOFF: "/dev/null" }), stdio: "pipe" });
   // A second restore uses its own file and keeps both earlier databases.
   shop(coffee, "INSERT INTO paid_order VALUES ('coffee-3')");
   const second = backup(coffee);
+  expect(JSON.parse(execFileSync("tar", ["-xOf", second, "manifest.json"], { encoding: "utf8" })).openlupVersion).toBe("1.2.3");
   shop(coffee, "INSERT INTO paid_order VALUES ('coffee-4')");
   builds(coffee, "echo later > /builds/packs/two.json");
-  const restored = succeed(coffee, ["restore", second]);
+  // The containers are gone, as after `docker compose down`. The data is not.
+  const containers = ["application", "database"].map(name => `${coffee.project}-${name}-1`);
+  for (const action of ["stop", "rm"]) execFileSync("docker", [action, ...containers], { stdio: "pipe" });
+  const restored = succeed(coffee, ["restore", second], { OPENLUP_STARTER_PORT: coffee.port });
   expect(orders(coffee)).toBe("coffee-1,coffee-3");
   expect(databases(coffee)).toHaveLength(3);
   expect(builds(coffee, "ls /builds/packs").trim()).toBe("one.json");
 
-  // The printed commands bring the previous store back as they are, with its builds, and keep the restored one.
-  const back = /run these commands here:\n([\s\S]*?\.\/lifecycle up --configuration coffee)\n/u.exec(restored.stderr)![1]!;
-  const returned = spawnSync("sh", ["-c", back], { cwd: coffee.directory, env: environment(), encoding: "utf8" });
+  // One file brings the previous store back with its builds, and keeps the restored one. It can run again after a failure.
+  const back = /To go back to it, run `sh (\S+)` here\.\n/u.exec(restored.stderr)![1]!;
+  expect(statSync(join(coffee.directory, back)).mode & 0o777).toBe(0o600);
+  const failed = goBack(coffee, back, dockerThat("case \"$1\" in run) exit 1 ;; esac"));
+  expect([failed.status, failed.stderr]).toEqual([1, expect.stringContaining("then run this file again")]);
+  const returned = goBack(coffee, back);
   expect(returned.status, returned.stdout + returned.stderr).toBe(0);
   expect(orders(coffee)).toBe("coffee-1,coffee-3,coffee-4");
   expect(builds(coffee, "ls /builds/packs; cat /builds/.publication-password").trim()).toBe("one.json\ntwo.json\nsecret");
   expect(held(coffee)).toBe(`replaced ${createdAt(second)}`);
   expect(databases(coffee)).toHaveLength(3);
-  expect(application(coffee).State.Running).toBe(true);
+  // After its success it changes nothing.
+  const serving = application(coffee).State;
+  expect(goBack(coffee, back)).toMatchObject({ status: 0, stdout: expect.stringContaining("Nothing was changed.") });
+  expect(databases(coffee)).toHaveLength(3);
+  expect(application(coffee).State).toMatchObject({ Running: true, StartedAt: serving.StartedAt });
 
   expect(refuse(other, ["restore", second], "starter_restore_other_store").stderr).toContain(coffee.project);
   // The other store is not a demo. Its database keeps its own mark, and no demo replaces it.
@@ -215,6 +230,8 @@ it("keeps the running database and the last good file when a step fails", () => 
     expect(application(store).State.Running).toBe(true);
     // Its own jobs run again too, because this store was not replaced.
     expect(held(store)).toBe("");
+    // Nothing was replaced, so there is no way back.
+    expect(wayBack(store)).toEqual([]);
   };
   psql(store, "postgres", "postgres", "ALTER ROLE starter_install NOLOGIN");
   expect(refuse(store, ["backup", "--stop"], "starter_backup_failed").stderr).toContain("The shop is started again.");
@@ -229,6 +246,8 @@ it("keeps the running database and the last good file when a step fails", () => 
   writeFileSync(damaged, flipped);
   refuse(store, ["restore", damaged], "starter_restore_file_invalid");
   refuse(store, ["restore", join(scratch, "none.tar")], "starter_restore_file_invalid");
+  // Ctrl-C while the command reads a good file does not make it a damaged one.
+  refuse(store, ["restore", good], "starter_restore_failed", dockerThat('case "$*" in *" database.dump") kill -INT $PPID; exit 130 ;; esac', "tar"));
   unchanged();
 
   // A backup that needs more space than the volume has. Loading it would stop PostgreSQL, and with it the shop.
@@ -260,6 +279,12 @@ it("keeps the running database and the last good file when a step fails", () => 
   execFileSync("docker", ["exec", "--detach", session, "psql", "-U", "starter_install", "-d", "neutral_store", "-c", "SELECT pg_sleep(600)"]);
   refuse(store, ["restore", good], "starter_restore_failed");
   unchanged();
+  // The hold of its jobs worked too, but the answer is lost. The command asks the database.
+  expect(refuse(store, ["restore", good], "starter_restore_failed", dockerThat(`case "$*" in *' restore-hold '*) "$real" "$@" > /dev/null; exit 1 ;; esac`)).stderr)
+    .toContain("The recurring jobs of this store are held now.");
+  expect(held(store)).toBe(`replaced ${createdAt(good)}`);
+  shop(store, "DELETE FROM commerce_settings");
+  unchanged();
   execFileSync("docker", ["exec", session, "psql", "-U", "postgres", "-c", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query LIKE '%pg_sleep%' AND pid <> pg_backend_pid()"], { stdio: "pipe" });
 
   // Ctrl-C ends the loading, but PostgreSQL still works on it. The unfinished database goes away all the same.
@@ -276,7 +301,19 @@ it("keeps the running database and the last good file when a step fails", () => 
     exec "$real" "$@" < "$0.in" ;; esac`));
   execFileSync("sleep", ["6"]);
   unchanged();
-}, 500_000);
+
+  // The databases are exchanged, but the builds stop halfway. The way back that the text names repairs both.
+  builds(store, "echo later > /builds/packs/two.json");
+  const halfway = refuse(store, ["restore", good], "starter_restore_incomplete", dockerThat(`case "$*" in *'mv .incoming '*) exit 1 ;; esac`));
+  const [, back, at] = /Run `sh (\S+go-back-(\w+)\.sh)` to go back/u.exec(halfway.stderr)!;
+  builds(store, `cd /builds; mv .incoming .incoming-${at}; mkdir .before-${at}.part; mv packs .before-${at}.part/`);
+  shop(store, "INSERT INTO paid_order VALUES ('restored')");
+  const returned = goBack(store, back!);
+  expect(returned.status, returned.stdout + returned.stderr).toBe(0);
+  expect(orders(store)).toBe("fails-1");
+  expect(builds(store, "ls /builds/packs").trim()).toBe("one.json\ntwo.json");
+  expect(application(store).State.Running).toBe(true);
+}, 600_000);
 
 it("finishes a restore after the connection is lost, and uses the port that was asked for", async () => {
   const store = start("connection", "coffee"), file = backup(store);
@@ -296,19 +333,29 @@ it("finishes a restore after the connection is lost, and uses the port that was 
   let output = "";
   run.stderr.on("data", (bytes: Buffer) => {
     output += bytes.toString();
-    // A damaged database cannot take the hold. The restore goes on and says so.
-    if (output.includes("could not be held")) { run.stdout.destroy(); run.stderr.destroy(); }
+    if (output.includes("Interrupted.")) { run.stdout.destroy(); run.stderr.destroy(); }
   });
   const [status, signal] = await new Promise<[number | null, string | null]>(done => run.once("exit", (code, name) => done([code, name])));
   expect([status, signal], output).toEqual([0, null]);
   expect(output).toContain(`Port: ${port}\n`);
-  expect(output).toContain("The recurring jobs of the previous database could not be held.");
+  expect(output).toContain("Interrupted. The change has begun, so the command finishes it.");
   expect(orders(store)).toBe("connection-1");
   expect(held(store)).toBe(`restored ${createdAt(file)}`);
   expect(application(store).State.Running).toBe(true);
   const command: string[] = application(store).Config.Cmd;
   expect(command[command.indexOf("--port") + 1]).toBe(port);
-}, 400_000);
+
+  // The damaged database could not take the hold of its jobs. The way back is on disk and brings its orders back, but
+  // it starts nothing that could charge a second time.
+  const [back] = wayBack(store), unheld = goBack(store, `.context/backups/${back}`);
+  expect([unheld.status, unheld.stdout]).toEqual([1, expect.stringContaining("Its recurring jobs are not held")]);
+  expect(orders(store)).toBe("connection-1,connection-2");
+  expect(application(store).State.Running).toBe(false);
+  shop(store, "INSERT INTO commerce_settings VALUES ('starter_jobs_hold', 'by hand')");
+  expect(goBack(store, `.context/backups/${back}`).status).toBe(0);
+  expect(orders(store)).toBe("connection-1,connection-2");
+  expect(application(store).State.Running).toBe(true);
+}, 500_000);
 
 it("gives an existing store the commands after its usual start", () => {
   const released = JSON.parse(readFileSync(join(starter, "release-inputs/openlup-core-v1.17.1/snapshot.json"), "utf8")).files["compose.yaml"] as string;
@@ -322,7 +369,8 @@ it("gives an existing store the commands after its usual start", () => {
   const [, project, port, args] = /`COMPOSE_PROJECT_NAME=(\S+) OPENLUP_STARTER_PORT=(\d+) \.\/lifecycle (up --configuration \S+)`/u.exec(refused.stderr)!;
   expect([project, port]).toEqual([store.project, store.port]);
   succeed(store, args!.split(" "), { COMPOSE_PROJECT_NAME: project, OPENLUP_STARTER_PORT: port });
-  succeed(store, ["restore", file]);
+  shop(store, "CREATE TABLE commerce_settings (key text PRIMARY KEY, value_text text); CREATE TABLE damaged ()");
+  expect(succeed(store, ["restore", file]).stderr).toContain("Its recurring jobs are not held. That file does not start the store before they are.");
   expect(orders(store)).toBe("existing-1");
 
   writeFileSync(join(store.directory, "package-lock.json"), '{"packages":{"node_modules/@openlup/platform":{"version":"1.2.2"}}}');

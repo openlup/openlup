@@ -132,11 +132,11 @@ function startReleased() {
 it("keeps the volumes, networks and configs of 1.16.0", () => {
   const settings = (compose: string) => compose.slice(compose.indexOf("\nvolumes:\n")).replace(/^ *#.*\n/gmu, "");
   expect(settings(released["compose.yaml"]!)).toContain("\nconfigs:\n");
-  // One added login rule lets `./lifecycle restore` load a backup beside the database in use.
-  const restoreRule = "      local neutral_store_incoming starter_install trust\n";
+  // Two added login rules let `./lifecycle restore` load a backup beside the database in use, and read the previous one.
+  const restoreRules = '      local neutral_store_incoming starter_install trust\n      local "/^neutral_store_before_[0-9]{8}_[0-9]{6}$$" starter_install trust\n';
   const current = settings(readFileSync(join(starter, "compose.yaml"), "utf8"));
-  expect(current.split(restoreRule)).toHaveLength(2);
-  expect(current.replace(restoreRule, "")).toBe(settings(released["compose.yaml"]!));
+  expect(current.split(restoreRules)).toHaveLength(2);
+  expect(current.replace(restoreRules, "")).toBe(settings(released["compose.yaml"]!));
 });
 
 it("upgrades a running store without a question, in a terminal too", () => {

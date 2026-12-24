@@ -783,11 +783,20 @@ longer in the shop. The previous database and its catalogue builds stay under a
 dated name, such as `neutral_store_before_20270110_091500`. They take disk space,
 and that database contains customer data. The starter has no command that removes it.
 
-To go back to the previous database, run the commands that the restore prints at
-its end. They stop the shop, exchange the databases and the catalogue builds, and
-start the store. The restored database then gets a dated name. The previous
-database is on hold too, because the restored one may have charged customers in
-the meantime.
+To go back to the previous database, run the command that the restore prints at
+its end. It runs a file such as `go-back-20270110_091500.sh`, which the restore
+wrote next to your backups. If you lost the output, look for it there.
+
+The file stops the shop, exchanges the databases and the catalogue builds, and
+starts the store. The restored database then gets a dated name. If a step fails,
+run the file again. Each restore writes its own file. After several restores, the
+file of the first one leads to the orders from before it.
+
+The previous database is on hold too, because the restored one may have charged
+customers in the meantime. Before you release its jobs, follow
+[After a restore](#after-a-restore) for the time since the restore. If the hold
+could not be set, the restore says so. The file then does not start the store, and
+names the command that sets the hold.
 
 To move a store to another server:
 
@@ -798,8 +807,10 @@ To move a store to another server:
    `COMPOSE_PROJECT_NAME`, set it and add `--from <store>` with the old name.
    Set `OPENLUP_STARTER_PORT` for a port other than 4319. The restore prints the
    port that it uses.
-4. Never start the old store again. If it stayed stopped since step 1, nothing
-   happened after the backup, so you can release the jobs at once.
+4. Send your domain and your payment provider's events to the new server.
+5. Never start the old store again. If it stayed stopped since step 1, only a
+   customer who was already on the provider's page can have paid after the backup.
+   Do step 2 of [After a restore](#after-a-restore), then release the jobs.
 
 The restore refuses a backup of another store unless `--from` names it. Even then,
 a demo cannot replace a [store from a brief](../start/store-from-a-brief.md), or the
@@ -812,6 +823,14 @@ own external database. Follow the general steps above for that.
 A restored store does not know what happened after its backup. Do these steps
 before you release its recurring jobs. The payments come first, because the later
 steps depend on them.
+
+On the same server, the old store is the previous database. To look something up
+there, open it with your store's name and the dated name from
+`./lifecycle jobs`:
+
+```sh
+docker compose --project-name <store> exec database psql -U starter_install -d neutral_store_before_20270110_091500
+```
 
 1. **Stop the original store for good**, if it still runs somewhere else.
    Otherwise both stores charge the same customers.

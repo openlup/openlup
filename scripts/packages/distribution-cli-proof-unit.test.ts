@@ -166,7 +166,7 @@ const adapterOperations = new Map([
 ]);
 const pure = new Set("Array.isArray AbortSignal.timeout Object.assign Object.fromEntries Object.keys Object.values Buffer.concat Buffer.from Number String Boolean Math.round performance.now tmpdir join dirname resolve Set isIPv4 npmCliPath mountedJobPass".split(" "));
 const methods = new Set("at entries filter find includes indexOf map slice some every sort split startsWith endsWith trim toString test replace match push join equals get has values update digest toISOString".split(" "));
-const roles = new Set("identity retained verifier mark checkoutAction createSettledReceipt settledFacts readSettlementContinuity stoppedApplication upgrade identityOfFiles recover cutover fingerprint guard databaseIp tcpClient exerciseJobs refusal logins jobRuns".split(" "));
+const roles = new Set("identity retained verifier mark checkoutAction createSettledReceipt settledFacts readSettlementContinuity stoppedApplication upgrade identityOfFiles recover cutover fingerprint guard databaseIp tcpClient exerciseJobs refusal".split(" "));
 const delegates = new Set([...roles, ...contractRoots.flat(), "attempt", "keep", "finish"]);
 const asynchronous = new Set("fetch import json resolveBrowserImage proveStarterRuntimeUpgrade runStarterRuntimeUpgrade qualifyCandidateOccupied checkoutAction createSettledReceipt readSettlementContinuity".split(" "));
 
