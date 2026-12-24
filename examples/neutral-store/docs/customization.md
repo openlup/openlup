@@ -1185,6 +1185,11 @@ reservation. Shipping does not lower the count either: record a new one after
 each parcel handover and each renewal, or the store can oversell.
 `operator.stockCount` writes it to the same source as the demonstration stock,
 so a connected warehouse sync should replace this form.
+The quantity in `purchase.stock.quantities` is only the first value of a product
+without a stock record. Later changes to it don't change what the store sells,
+and `./lifecycle up` can refuse them with
+`fulfillment_stock_current_idempotency_conflict`. Keep the old value and use
+**Record stock**.
 For `operator_stock_unavailable`, check runtime database connectivity, grants
 and installed migrations. The fixture shows scripted quantities with no
 observation time.

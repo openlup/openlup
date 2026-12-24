@@ -120,8 +120,8 @@ async function databaseTime(db: PgQueryExecutor): Promise<string> {
   return now.at.toISOString();
 }
 
-/** Units of a product that checkout can reserve at this instant. Its first purchase records a missing stock row from the
- * configured quantity, and the reservation refuses a record past its `staleAfter`. */
+/** Units of a product that checkout can reserve at this instant. A first purchase records a missing stock row from the
+ * configured quantity and never writes over a row. The reservation refuses a record past its `staleAfter`. */
 export function sellableUnits({ purchase: { stock } }: StoreConfig, sku: string, row: NewPurchaseStockRow | undefined, atTime: string): number {
   if (row && row.source !== 'missing') return row.availableForNewPurchases ?? 0;
   return Date.parse(stock.staleAfter) > Date.parse(atTime) ? stock.quantities[sku] ?? 0 : 0;

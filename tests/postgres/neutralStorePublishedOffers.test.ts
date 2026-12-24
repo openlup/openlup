@@ -1,7 +1,9 @@
 /** What a created store publishes about an offer must agree with the price, the stock and the minimum that it sells by.
  * Each store is a real copy with its own built client. Its host answers over HTTP on real PostgreSQL. */
 import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { Pool } from 'pg';
 import { build } from 'vite';
@@ -55,11 +57,14 @@ async function createStore(name: string, change?: (store: string) => void) {
 async function observe<Seen>(store: string, database: string, scenario: string): Promise<Seen> {
   await admin.query(`CREATE DATABASE ${database} TEMPLATE neutral_store`);
   await admin.query(`COMMENT ON DATABASE ${database} IS '${demonstrationMarker}'`);
-  const script = join(store, `${database}.mjs`);
-  writeFileSync(script, `const fixture = ${JSON.stringify({ ownerUrl: url(database), runtimeUrl: url(database, 'starter_runtime'), operator })};\n${host}${scenario}
+  const script = join(store, `${database}.mjs`), probe = createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const { port } = probe.address() as { port: number };
+  await new Promise(done => { probe.close(done); });
+  writeFileSync(script, `const fixture = ${JSON.stringify({ ownerUrl: url(database), runtimeUrl: url(database, 'starter_runtime'), installUrl: url(database, 'starter_install'), operator, port })};\n${host}${scenario}
 } finally { await close(); }
 process.stdout.write('\\n@@' + JSON.stringify(seen));`);
-  const output = execFileSync(process.execPath, [script], { cwd: store, stdio: ['ignore', 'pipe', 'inherit'], timeout: 90_000, encoding: 'utf8', maxBuffer: 1 << 26 });
+  const output = execFileSync(process.execPath, [script, '--port', String(port)], { cwd: store, stdio: ['ignore', 'pipe', 'inherit'], timeout: 90_000, encoding: 'utf8', maxBuffer: 1 << 26 });
   return JSON.parse(output.slice(output.indexOf('\n@@') + 3)) as Seen;
 }
 
@@ -75,6 +80,8 @@ beforeAll(async () => {
     migrationLogin: 'postgres', runtimeLogin: 'starter_runtime', restoreLogin: 'starter_restore' } as const;
   const migration = new Pool({ connectionString: container.connectionString, options: qualifiedPostgresStartupOptions(installation) });
   await createPlatformPostgresMigrationRunner({ connectionString: container.connectionString }, { installation, poolFactory: () => migration }).apply();
+  // The role that `./lifecycle up` installs with. Here another role ran the migration, which admits no other administrator.
+  await template.query(`CREATE ROLE starter_install LOGIN INHERIT SUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
   await template.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES ($1,'operator@example.test')", [operator]);
   await template.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
     VALUES ($1,'admin','active','legacy',now())`, [operator]);
@@ -113,13 +120,12 @@ pg.Client.prototype.query = function (statement, values, ...rest) {
   return send.call(this, statement, values, ...rest);
 };
 const owner = new pg.Pool({ connectionString: fixture.ownerUrl }), runtime = new pg.Pool({ connectionString: fixture.runtimeUrl });
-const server = createServer().listen(0, '127.0.0.1');
+const { port } = fixture, base = 'http://127.0.0.1:' + port, seen = {};
+const server = createServer().listen(port, '127.0.0.1');
 await once(server, 'listening');
 /** What the host writes to its log about offers that it could not read. */
 const unread = [], warn = console.warn;
 console.warn = (...line) => { if (String(line[0]).startsWith('starter_dependency_unavailable: storefront.catalogue')) unread.push(line[0]); warn(...line); };
-const port = server.address().port, base = 'http://127.0.0.1:' + port, seen = {};
-process.argv.push('--port', String(port));
 const { createApplication } = await import('./host/server.ts');
 let bindings, config;
 async function mount(next) {
@@ -143,6 +149,29 @@ async function install(next, records = true) {
     if (next.quote.acquisition.enabled) await db.query('SELECT public.commerce_capture_offer_policy_v2_legacy_baseline()');
   } finally { db.release(); }
   await mount(next);
+}
+/** The installer as the up command runs it: its own role and connection. The caller can hold it before the COMMIT of its seed. */
+async function up(next, beforeCommit = async () => {}) {
+  const db = new pg.Client({ connectionString: fixture.installUrl });
+  await db.connect();
+  try {
+    await applyDemoSeed(next, { installRole: 'starter_install', runtimeRole: 'starter_runtime', close: async () => {}, connection: { async query(text, values) {
+      const hold = beforeCommit;
+      if (text === 'COMMIT') { beforeCommit = async () => {}; await hold(); }
+      return db.query(text, values);
+    } } });
+  } finally { await db.end(); }
+}
+/** The recorded quantity of each product and the request that wrote it. */
+const stockRows = async () => Object.fromEntries((await owner.query('SELECT sku,for_sale_quantity AS units,idempotency_key AS key FROM public.fulfillment_stock_current')).rows
+  .map(row => [row.sku, row.units + ' ' + row.key.split(':')[0]]));
+/** Waits until PostgreSQL reports that another session holds up this many others. */
+async function waiting(count) {
+  for (let turn = 0; turn < 100; turn++) {
+    if ((await owner.query("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'")).rows.length >= count) return true;
+    await new Promise(done => setTimeout(done, 50));
+  }
+  return false;
 }
 async function act(operation, payload) {
   return (await fetch(base + '/api/actions/' + operation, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json',
@@ -452,6 +481,97 @@ describe('every offer that the quote accepts stays published, at its price', () 
     expect([seen.refused.ok, seen.empty.soldOut]).toEqual([false, true]);
     expect([seen.bought.ok, seen.after.soldOut]).toEqual([true, true]);
     expect([seen.late.ok, seen.outdated.soldOut]).toEqual([false, true]);
+  }, 95_000);
+  const dawn = 'ASTER-DAWN-60', noon = 'ASTER-NOON-60', dusk = 'ASTER-DUSK-30', availability = (page: Page) => page.offers.map(offer => offer.availability);
+  it('a stock count before the first order, which the page and checkout both follow', async () => {
+    type Seen = { page: Page; purchase: Purchase };
+    const seen = await observe<{ more: Seen; none: Seen; first: Purchase; edited: Seen; rows: Record<string, string> }>(
+      join(work, 'demo'), 'offers_counted', String.raw`
+  const store = structuredClone(selectConfiguration()), [dawn, noon, dusk] = store.offer.products, { quantities } = store.purchase.stock;
+  quantities[dusk.sku] = 0;
+  await install(store, false);
+  await count(dusk.sku, 50);
+  seen.more = { page: await page(dusk.slug), purchase: await buy(dusk.sku) };
+  await count(noon.sku, 0);
+  seen.none = { page: await page(noon.slug), purchase: await buy(noon.sku) };
+  // An owner edits the configuration after the first order of a product.
+  seen.first = await buy(dawn.sku);
+  const edited = structuredClone(store);
+  edited.purchase.stock.quantities[dawn.sku] = 5;
+  await mount(edited);
+  seen.edited = { page: await page(dawn.slug), purchase: await buy(dawn.sku) };
+  seen.rows = await stockRows();
+`);
+    expect.soft([availability(seen.more.page), seen.more.purchase.ok]).toEqual([['InStock', 'InStock'], true]);
+    expect.soft([availability(seen.none.page), seen.none.page.soldOut, seen.none.purchase.ok]).toEqual([['OutOfStock', 'OutOfStock'], true, false]);
+    expect.soft([seen.first.ok, availability(seen.edited.page), seen.edited.purchase.ok]).toEqual([true, ['InStock', 'InStock'], true]);
+    expect.soft(seen.rows).toEqual({ [dusk]: '50 operator-stock', [noon]: '0 operator-stock', [dawn]: '1000 starter-stock' });
+  }, 95_000);
+  it('two first orders of the last unit at once', async () => {
+    const seen = await observe<{ purchases: Purchase[]; rows: Record<string, string> }>(join(work, 'demo'), 'offers_last', String.raw`
+  const store = structuredClone(selectConfiguration()), [dawn] = store.offer.products;
+  store.purchase.stock.quantities[dawn.sku] = 1;
+  await install(store, false);
+  seen.purchases = await Promise.all([buy(dawn.sku), buy(dawn.sku)]);
+  seen.rows = await stockRows();
+`);
+    expect.soft(seen.purchases.map(purchase => purchase.ok).sort()).toEqual([false, true]);
+    expect.soft(seen.rows).toEqual({ [dawn]: '1 starter-stock' });
+  }, 95_000);
+  it('an installer that runs after a stock count, beside one, and beside a first order', async () => {
+    const seen = await observe<Record<'after' | 'again' | 'beside' | 'during' | 'order', Record<string, string>> & Record<'waited' | 'countWaited' | 'orderWaited', boolean>
+      & { sold: Purchase; open: Page }>(join(work, 'demo'), 'offers_up', String.raw`
+  const store = structuredClone(selectConfiguration()), [dawn, noon, dusk] = store.offer.products, source = 'starter-demo:' + store.id;
+  // A database in which the installer has recorded no stock yet, like a product that was published after the last installation.
+  const forget = async sku => { for (const table of ['current', 'operations']) await owner.query('DELETE FROM public.fulfillment_stock_' + table + ' WHERE sku=$1', [sku]); };
+  const record = (db, key, sku, quantity) => createPostgresFulfillmentStockSyncPort(db, { sourceKey: source, readLocalInventoryStock: async () => [] })
+    .recordProviderStockCurrent({ requestKey: key, inventoryClass: 'sellable', lastSyncedAt: store.purchase.stock.collectedAt, staleAfter: store.purchase.stock.staleAfter,
+      snapshot: { providerRef: store.purchase.stock.providerRef, collectedAt: store.purchase.stock.collectedAt, syncRunId: store.purchase.stock.syncRunId,
+        sourceRevision: null, revisionSource: 'collection', quantityKind: 'snapshot', skuRef: sku,
+        totalQuantity: quantity, forSaleQuantity: quantity, reservedOrUnavailableQuantity: 0 } });
+  await install(store, false);
+  await count(dawn.sku, 7);
+  await up(store); seen.after = await stockRows();
+  await up(store); seen.again = await stockRows();
+  seen.sold = await buy(dawn.sku);
+
+  // A count is written but not committed when the installer arrives.
+  await forget(noon.sku);
+  const other = await runtime.connect();
+  await other.query('BEGIN');
+  await record(other, 'operator-stock:beside', noon.sku, 3);
+  const beside = up(store);
+  seen.waited = await waiting(1);
+  await other.query('COMMIT'); await beside;
+  seen.beside = await stockRows();
+
+  // The installer has recorded the product but not committed when a count arrives. Pages keep answering.
+  await forget(dusk.sku);
+  let counted;
+  await up(store, async () => {
+    counted = count(dusk.sku, 4);
+    seen.countWaited = await waiting(1);
+    seen.open = await page(dawn.slug);
+  });
+  await counted;
+  seen.during = await stockRows();
+
+  // A first order holds the lock of its request, as the stock writer takes it, and has not written the row yet.
+  await forget(noon.sku);
+  await other.query('BEGIN');
+  await other.query("SELECT pg_advisory_xact_lock(hashtextextended('starter-stock:'||$1,0))", [noon.sku]);
+  const installing = up(store);
+  seen.orderWaited = await waiting(1);
+  await record(other, 'starter-stock:' + noon.sku, noon.sku, 1000);
+  await other.query('COMMIT'); other.release(); await installing;
+  seen.order = await stockRows();
+`);
+    expect.soft(seen.after).toMatchObject({ [dawn]: '7 operator-stock', [noon]: '1000 starter-stock', [dusk]: '1000 starter-stock' });
+    expect.soft(seen.again).toEqual(seen.after);
+    expect.soft(seen.sold.ok).toBe(true);
+    expect.soft([seen.waited, seen.beside[noon]]).toEqual([true, '3 operator-stock']);
+    expect.soft([seen.countWaited, availability(seen.open), seen.during[dusk]]).toEqual([true, ['InStock', 'InStock'], '4 operator-stock']);
+    expect.soft([seen.orderWaited, seen.order[noon]]).toEqual([true, '1000 starter-stock']);
   }, 95_000);
   it('a store with explicit box prices', async () => {
     const seen = await observe<{ installed: Row[]; policies: number }>(join(work, 'demo'), 'offers_boxes', String.raw`

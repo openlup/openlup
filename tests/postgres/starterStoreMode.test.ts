@@ -548,9 +548,10 @@ it('catalogue apply publishes a product in a test store', async () => {
   const extended = config('shop-a'), first = extended.offer.products[0]!;
   const listed = { ...structuredClone(first), sku: 'FIELD-NOTEBOOK', slug: 'field-notebook', title: 'Field notebook', unitPrice: { ...first.unitPrice, amountMinor: 1900 },
     physical: { netContent: grams('100') as typeof first.physical.netContent, primaryUnitIdentifier: { scheme: 'gs1:gtin', issuer: 'starter:internal', value: catalogInternalGtin(204) } as typeof first.physical.primaryUnitIdentifier } };
-  extended.offer.products.push(listed);
+  extended.offer = { ...extended.offer, products: [...extended.offer.products, listed] };
   extended.purchase.stock.quantities['FIELD-NOTEBOOK'] = 25;
-  extended.subscriptionOffers.classic.bySku['FIELD-NOTEBOOK'] = extended.subscriptionOffers.classic.bySku[first.sku]!;
+  const { classic } = extended.subscriptionOffers;
+  extended.subscriptionOffers = { ...extended.subscriptionOffers, classic: { ...classic, bySku: { ...classic.bySku, 'FIELD-NOTEBOOK': classic.bySku[first.sku]! } } };
   extended.subscriptionEditing = (await import('../../examples/neutral-store/owned/subscription-editing.ts')).subscriptionEditing(extended.offer.products, extended.subscriptionOffers);
   const published = async () => (await owner.neutral_store!.query(`SELECT to_jsonb(s) AS sku, to_jsonb(p) AS product,
     (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.price_entries e WHERE e.variant_id=s.id) AS prices
@@ -563,15 +564,38 @@ it('catalogue apply publishes a product in a test store', async () => {
   const before = await published(), others = async () => (await owner.neutral_store!.query("SELECT id,sku FROM public.catalog_skus WHERE sku NOT LIKE 'FIELD-NOTEBOOK%' ORDER BY id")).rows;
   const seeded = await others();
   expect(before).toHaveLength(1);
-  for (let run = 0; run < 2; run += 1) {
+  const up = async () => {
     const connection = await owner.neutral_store!.connect();
     try {
       await installer.applyDemoSeed(extended, { connection, installRole: 'starter_install', runtimeRole: 'starter_runtime', close: async () => {} });
     } finally { connection.release(); }
     expect(await published()).toEqual(before);
     expect(await others()).toEqual(seeded);
-  }
-  expect((await owner.neutral_store!.query("SELECT for_sale_quantity::int AS quantity FROM public.fulfillment_stock_current WHERE sku='FIELD-NOTEBOOK'")).rows).toEqual([{ quantity: 3 }]);
+  };
+  await up(); await up();
+  const stock = async () => (await owner.neutral_store!.query("SELECT for_sale_quantity::int AS quantity FROM public.fulfillment_stock_current WHERE sku='FIELD-NOTEBOOK'")).rows;
+  expect(await stock()).toEqual([{ quantity: 3 }]);
+
+  // Its first order sells from the counted stock and leaves the count as it is.
+  const shop = await launchHost('shop-a', 'neutral_store', variant('listed', 'owned/store.config.ts',
+    text => `${text}\nconfigurations['shop-a'] = ${JSON.stringify(extended)};\n`));
+  try {
+    const act = async (action: string, input: object) => (await fetch(`${shop.base}/api/actions/${action}`, { method: 'POST',
+      headers: { Origin: shop.base, 'Content-Type': 'application/json', 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() }, body: JSON.stringify(input) })).json();
+    const order = { configuration: 'shop-a', locale: 'en', country: extended.market.country, termsAccepted: true, termsRevision: extended.legal.revision,
+      email: 'notebook@example.test', firstName: 'Example', lastName: 'Buyer', phone: '00000', line1: '1 Example Lane', city: 'Example', postalCode: '00000',
+      acquisitionCapability: 'subscription-acquisition.v1',
+      cart: { schemaVersion: 1, configuration: 'shop-a', mode: 'one_time', cadenceDays: null, lines: [{ sku: 'FIELD-NOTEBOOK', quantity: 1 }] } };
+    const quote = await act('offer.validate', order);
+    expect(quote).toMatchObject({ ok: true, value: { lines: [{ sku: 'FIELD-NOTEBOOK', unitMinor: 1900 }] } });
+    expect(await act('checkout.create', { ...order, ...quote.value.renewalNotice, quoteAcceptance: quote.value.quoteAcceptance, expectedTotal: quote.value.expectedTotal }), shop.output().stderr)
+      .toMatchObject({ ok: true });
+  } finally { await shop.stop(); }
+  expect(await stock()).toEqual([{ quantity: 3 }]);
+  // Without a stock row the installer records the configured quantity, also for a published product.
+  await owner.neutral_store!.query("DELETE FROM public.fulfillment_stock_current WHERE sku='FIELD-NOTEBOOK'");
+  await up();
+  expect(await stock()).toEqual([{ quantity: 25 }]);
 }, 240_000);
 
 it('an explicit mode refuses every ready-made payment adapter before mail or a provider call', async () => {
