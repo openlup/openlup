@@ -224,6 +224,7 @@ In the tables, “—” means the boundary has no dedicated refusal code.
 | Run a live store | `mode: 'live'` is reserved. | `store_live_not_available` |
 | Mount a payment adapter in a store with `mode` | The host cannot see which key the adapter holds. Use the payment simulator. | `payment_test_key_required` |
 | Keep demonstration sessions across a restart | Sessions live in the current process, have a bounded lifetime and disappear on restart. Issuance stops when the session store is full. | `starter_session_capacity_exceeded` at capacity |
+| Run the application and PostgreSQL with different clocks | Keep both synchronized. PostgreSQL's clock starts the `purchase.reservationMinutes` of an unpaid order, and the application's clock ends them. An application clock that is ahead shortens this time. If it is ahead by the whole time, every purchase is refused. | `starter_purchase_unavailable` |
 | Call an unbound operation | A missing host binding refuses. Customer and operator admission may refuse first. | `host_binding_required`; `customer_session_required` or `operator_required` before admission |
 
 Product type `taxClass` is checked for an active class at publication; the catalogue applies no rate.
@@ -266,6 +267,7 @@ when those recorded facts are needed.
 | Require a publication-version or offer-membership fence for sized edits | Apply checks current active and subscription-sellable state, but does not serialize catalogue publication or enforce those publication fences. The visible fence action refuses. | `starter_sized_publication_fence_unavailable` |
 | Edit a subscription without base lines or a price context | The editor reports a blocked template; it does not invent a fallback. | `starter_subscription_template_unavailable` |
 | Opt in to sized servicing during a fixed introductory phase | The edit is rejected until the introductory restrictions allow it. | `subscription_edit_invalid_intro_fixed` |
+| Edit a subscription with a product that was published before it was added to `offer.products` | The editor does not offer this product. It also refuses a new quantity or plan while the subscription contains it. | `subscription_reprice_terms_not_admitted` |
 
 Captured sized-renewal receipts include a parcel note only when frozen
 quantities, physical sizes and cadence are provable and the subscription is
@@ -424,6 +426,7 @@ nor blocks the paid receipt.
 | --- | --- | --- |
 | Close, from the operator panel, a renewal whose payment has no final result and no provider event | The panel lists it under Exceptions, and the background worker counts it. The provider's signed success normally closes it. Without that event, `./lifecycle renewal-result` reads the payment at the provider and records a success. The panel has no button for it. An event that an earlier release accepted has no effect. The store does not charge it again. | —; no control for it |
 | Retry a refused renewal, or notify its customer, when the store lost the payment's reference | The refusal has no effect. If the renewal still has no final result five minutes after the start of the run that asked for the payment, the operator panel lists it under Exceptions. The store starts no retry and sends no notice by itself. `./lifecycle renewal-result` does not record a refusal yet, also for a renewal with tax on top. | `refusal_not_supported_yet` |
+| Close a renewal without a final result that was paid through the packaged Tpay adapter | Only a signed notification that carries its time closes it. The adapter does not report which order a payment belongs to, so `./lifecycle renewal-result` refuses. | `provider_payment_unproven` |
 | Settle a paid renewal after the store recorded a refusal, when the provider has another payment for it or gives no time for the refused one | `./lifecycle renewal-result` changes nothing. An automatic retry can still charge the customer, and a message can still carry a payment link. First pause the subscription in the operator panel, which ends both. Then settle or refund the payment at the provider. | `payment_not_recordable` |
 
 ## Subscription care
@@ -508,6 +511,7 @@ duty, retry and delivery evidence, including for guest orders.
 | Recreate after commercial changes, unsupported content, unavailable stock or uncertain prior settlement | Recreation must pass frozen re-quote, content, stock and prior non-settlement checks before replacement payment. | `starter_recovery_order_changed` or `starter_recovery_unavailable` |
 | Recreate an order whose original checkout address is unknown or differs from the customer's present one | The starter refuses before a new quote or payment; current profile data cannot replace the original address. The buyer places a new order. | `starter_recovery_order_changed` |
 | Mail a payment link for such an order | A reminder, expiry notice or decline notice is recorded as skipped and is not tried again. A mailed link that a buyer or an operator requests is refused before the earlier links end. An operator can still copy a link while the order is unpaid and not expired. For an older order with a private checkout file, an automatic notice fails with `starter_checkout_mail_identity_changed` instead and is tried again. A requested link is refused at once. | `starter_checkout_mail_contact_missing` or `starter_checkout_mail_contact_changed` |
+| Mail a payment link for an order from before the store moved to another web address | The request is accepted and the earlier links end, but the worker holds the mail and tries again. Copy the link in the operator panel and send it yourself. | `starter_checkout_mail_origin_unavailable` in the background job |
 | Place or release an order hold without human-admin authority and a provisioned commerce operator | Both checks repeat for every command, including replay. | `operator_required` |
 | Select a saved subscription address while the upcoming cycle is locked | A fresh selection refuses; existing order and parcel destinations stay unchanged. | `starter_payment_blocked` |
 
@@ -773,6 +777,10 @@ keeps delivery free. The quote compares both options before tax,
 including each option's delivery fee. A tie keeps the discount. A
 changed promotion, allocation or shipping policy requires another
 review. A free delivery keeps its tax coverage and service identity.
+
+A store from a brief without `shipping.freeFrom` saves the largest possible
+threshold, 21,474,836.47 in its currency. An order whose products cost exactly
+that amount has no delivery fee, nor has a renewal at that amount or more.
 
 Apply `20261207140021_tax_calculation_posting.sql` before updating the
 starter. A restart can then recover posting references from the verified
