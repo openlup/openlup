@@ -690,9 +690,13 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       await createPostgresDestinationPort(session).registerOrder({ idempotencyKey: `${key}:destination`, orderId, address: shipping, now: new Date().toISOString() });
       const stock = createPostgresFulfillmentStockSyncPort(session, { sourceKey: source(context), readLocalInventoryStock: async () => [] });
       writingStock = true;
+      const { rows: stocked } = await session.query('SELECT sku FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=ANY($2::text[])',
+        [source(context), quote.lines.map(line => line.sku)]);
+      const recorded = new Set(stocked.map(row => row.sku));
       for (const line of quote.lines) {
         const configuredQuantity = context.config.purchase.stock.quantities[line.sku];
-        if (configuredQuantity === undefined) continue;
+        // The configured quantity is only a first value. A stock row holds a later count or an earlier first value, and it stays.
+        if (configuredQuantity === undefined || recorded.has(line.sku)) continue;
         await stock.recordProviderStockCurrent({ requestKey: `starter-stock:${line.sku}`, snapshot: {
           providerRef: context.config.purchase.stock.providerRef, collectedAt: context.config.purchase.stock.collectedAt, sourceRevision: null,
           revisionSource: 'collection', quantityKind: 'snapshot', skuRef: line.sku,

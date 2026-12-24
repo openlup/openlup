@@ -719,13 +719,16 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     const listedPrice = listing.locator('xpath=ancestor::article').locator('.price');
     const money = new Intl.NumberFormat(locale, { style: 'currency', currency: config.market.currency });
     await expect(listedPrice).toHaveText(money.format(amount / 100));
-    const documentStart = await page.evaluate(() => performance.timeOrigin);
+    const openedAt = () => page.evaluate(() => performance.timeOrigin), listOpenedAt = await openedAt();
     await listing.click();
     const detail = page.locator('.product-detail');
     const recurringPrice = detail.locator('[data-openlup-value="recurring_total"]');
     const owned = Boolean(readClientUnit());
     await expect(detail).toContainText(large);
     if (owned) await expect(recurringPrice).toHaveText(money.format(6170 / 100));
+    // The owned client loads each product page from the host, with its current offers and stock. Every other link stays in the document.
+    const documentStart = await openedAt();
+    expect(documentStart === listOpenedAt).toBe(!owned);
     // An installed product has no draft, so only the price list reaches its price.
     const listed = second.locator('#prices'), installed = config.offer.products[0]!;
     await button(listed, /Show products|Pokaż produkty/u).click();
@@ -794,11 +797,17 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     } finally { await shiftAgreement(-1); }
     await page.locator(`header a[href="${routes.catalog[locale]}"]`).click();
     await expect(listedPrice).toHaveText(money.format(changed / 100));
+    expect(await openedAt()).toBe(documentStart);
+    await page.goBack();
+    await expect(detail.locator('.price')).toHaveText(money.format(changed / 100));
+    if (owned) await expect(recurringPrice).toHaveText(money.format(6550 / 100));
+    await page.goForward();
+    await expect(listedPrice).toHaveText(money.format(changed / 100));
     await listing.click();
     await expect(detail).toContainText(large);
     await expect(detail.locator('.price')).toHaveText(money.format(changed / 100));
     if (owned) await expect(recurringPrice).toHaveText(money.format(6550 / 100));
-    expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+    expect(await openedAt() === documentStart).toBe(!owned);
     expect(await call(page, 'checkout.create', { ...pending, quoteAcceptance: review.value.quoteAcceptance,
       expectedTotal: review.value.expectedTotal })).toMatchObject({ ok: false, code: 'starter_quote_price_changed' });
     expect(await quote(large)).toMatchObject({ ok: true, value: { subtotalMinor: changed } });

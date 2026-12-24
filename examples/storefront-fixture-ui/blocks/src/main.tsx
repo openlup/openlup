@@ -45,14 +45,14 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
   // A direct cart, builder or checkout visit has no server-rendered catalogue.
   // Only an explicitly unbound store without alignment requirements uses configured products.
   let catalogue = initialSsr;
-  let navigation = 0;
+  let navigation = 0, shown = '';
   const required = config.purchase.deliveryAlignment;
-  // The catalogue action omits offer prices and intervals. Use a fresh SSR
-  // document for product links and history traversal when alignment is required.
+  // The catalogue action omits offer prices, intervals and stock. A product link and going back to a product use a
+  // fresh SSR document. When alignment is required, so does every step away from a product.
   const productDocument = required && resolveRoute(cleanPath(), config.market).key === 'product';
   const knownOwned = (path: string) => {
     const route = resolveRoute(path, config.market);
-    if (productDocument || (required && route.key === 'product')) return false;
+    if (productDocument || route.key === 'product') return false;
     if (['home', 'catalog', 'product', 'account', 'auth', 'callback', 'repair', 'returns', 'terms'].includes(route.key)) return true;
     return config.market.locales.some(item =>
       path === routes.cart[item] || path === routes.builder[item] || path === routes.completion[item]
@@ -70,6 +70,7 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
   };
   const render = async (canHydrate: boolean) => {
     const entry = ++navigation;
+    shown = location.pathname + location.search;
     const path = cleanPath();
     const route = resolveRoute(path, config.market);
     const locale = config.market.locales.find(item =>
@@ -107,15 +108,8 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
       const skuSelection = new URLSearchParams(location.search).getAll('sku');
       const matched = skuSelection.length <= 1 ? selectCatalogueProduct(products, slug, skuSelection[0] ?? null) : undefined;
       pageTitle = `${matched ? matched.name[locale] : (pl ? 'Nie znaleziono produktu' : 'Product not found')} — ${config.brand.name}`;
-      // Configured subscription rules may have no catalogue recurring amount.
-      // Keep their server estimate only while the same variant and price inputs still match.
-      const original = matched && selectCatalogueProduct(initialSsr?.catalogueProducts ?? [], slug, matched.sku);
-      const unchanged = original && matched && !original.recurring && !matched.recurring
-        && original.minQuantity === matched.minQuantity && original.unitPrice.currency === matched.unitPrice.currency
-        && original.unitPrice.amountMinor === matched.unitPrice.amountMinor;
-      const offersBySku = catalogue?.offersBySku ?? (unchanged ? initialSsr?.offersBySku : undefined);
       body = <ProductView key={`${slug}:${location.search}`} config={config} locale={locale} products={products} slug={slug}
-        selections={skuSelection} catalogueError={catalogueError} offers={matched ? offersBySku?.[matched.sku] : undefined} />;
+        selections={skuSelection} catalogueError={catalogueError} offers={matched && catalogue?.offersBySku?.[matched.sku]} />;
     } else if (path === routes.cart[locale]) {
       pageTitle = `${pl ? 'Koszyk' : 'Cart'} — ${config.brand.name}`;
       body = <CartView key={`${path}${location.search}`} config={config} locale={locale} products={products}
@@ -185,7 +179,12 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
   if (productDocument) {
     window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
   } else {
-    window.addEventListener('popstate', () => { captureRecoveryEntry(); void render(false); });
+    window.addEventListener('popstate', () => {
+      captureRecoveryEntry();
+      if (owned(cleanPath())) void render(false);
+      // A link inside the page also comes here. It keeps the page.
+      else if (shown !== location.pathname + location.search) location.reload();
+    });
   }
   return render(true);
 }).catch(() => createRoot(mountNode).render(<main><p role="alert">Store configuration is unavailable. Try reloading this page.</p></main>));

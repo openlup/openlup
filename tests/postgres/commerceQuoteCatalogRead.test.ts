@@ -110,6 +110,26 @@ it("allows exactly a configured maximum, refuses one excess without partial succ
 it.each([0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])("refuses invalid technical maximum %s", maxItems => {
   expect(() => make(fixture.executor, maxItems)).toThrow(RangeError);
 });
+it("reads and verifies only the selected SKUs, also beside another product that would refuse the full read", async () => {
+  const selected = [seed.skus[250]!, seed.skus[3]!], calls: string[] = [];
+  const read = (skuCodes?: string[]) => {
+    const verifyDocument = vi.fn(async (document: unknown, envelope: Parameters<typeof fixture.verifyDocument>[1]) => {
+      if (envelope.sku.id === seed.skus[7]!.id) throw new fixture.pricing.CommerceQuoteCatalogReadError("catalog_document_digest_mismatch");
+      return fixture.verifyDocument(document, envelope);
+    });
+    const db = intercept((rows, sql) => { calls.push(sql); return rows; });
+    return { verifyDocument, port: () => fixture.catalog.createPostgresCommerceQuoteCatalogReadPort(db, { skuCodes, verifyDocument }) };
+  };
+  const full = await make().listQuoteCatalogItems(), some = read(selected.map(sku => sku.sku));
+  expect(await some.port().listQuoteCatalogItems()).toEqual(full.filter(item => selected.some(sku => sku.id === item.skuId)));
+  expect(some.verifyDocument).toHaveBeenCalledTimes(2);
+  expect(calls).toHaveLength(3);
+  await refusal(read().port(), "catalog_document_digest_mismatch");
+  expect(await read(["ABSENT"]).port().listQuoteCatalogItems()).toEqual([]);
+  for (const invalid of [[], [selected[0]!.sku, selected[0]!.sku], seed.skus.slice(0, 101).map(sku => sku.sku)])
+    expect(() => read(invalid).port()).toThrow(new RangeError("catalog_active_sku_selection_invalid"));
+});
+
 it("refuses a missing verifier instead of trusting opaque JSON", () => {
   for (const options of [undefined, {}, { verifyDocument: null }]) {
     expect(() => fixture.catalog.createPostgresCommerceQuoteCatalogReadPort(fixture.executor, options as never)).toThrow(
