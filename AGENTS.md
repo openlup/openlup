@@ -36,18 +36,13 @@ Do not copy a deployment-specific assumption into a platform contract.
 
 ## Choose evidence for the task
 
-- If a path, exported symbol or error is known, open it or run scoped `rg`, then read its implementation and nearest tests. Stop searching when the affected contract and failure boundary are clear.
-- Start with lexical search. If evidence is missing, try [hybrid search](docs/platform/DEVELOPMENT_AND_RELEASE.md#repository-context-search).
-- If the owner is unclear, use the [source map](docs/platform/SOURCE_MAP.md) and `config/doc-routing.json` to find owner pages and code paths. Search repository documentation for the missing concept, then open cited pages. Check each page's stated maturity and limits against its owner code; a hit is a lead, not proof that every constraint was found.
-- For changes across modules, migrations or architecture, trace each owner's code, callers, invariants and tests. Check ordered migrations and replay or compatibility boundaries when relevant.
-- In an adopter application, follow its own instructions and use `openlup-context` from the **installed** `@openlup/*` version. Use its opt-in `--package-code` scan only when installed package source is needed. Do not treat this checkout's documentation as the contract of a different installed version.
-- Search old plans or changelog history explicitly when investigating a past decision. Check any historical claim against current owners and code. Translate a freeform Polish task into concise repository terms if lexical search misses it; an empty result never proves that an API or seam is absent.
-
-### Inspect Git history
-
-- Start with `git log --first-parent origin/main` for changes delivered to `main`, past decisions and release comparisons.
-- Use `git blame --first-parent origin/main -- <path>` to find the integration that introduced a line to `main`. To isolate a regression between two revisions on that line of history, start with `git bisect start --first-parent <bad> <good>`.
-- Follow the full history for implementation details, individual authorship, contribution provenance and commits within a PR. Keep the existing history ranges for DCO, security scans and CI admission checks.
+- For a known path, export or error, open it or use scoped `rg`. Read the implementation and nearest tests until the contract and failure boundary are clear.
+- Start with lexical search, then try [hybrid search](docs/platform/DEVELOPMENT_AND_RELEASE.md#repository-context-search). On a miss, translate Polish requests into repository terms. Empty results cannot rule out an API or seam.
+- Find unclear owners via the [source map](docs/platform/SOURCE_MAP.md) and `config/doc-routing.json`. Search docs, follow citations and verify maturity and limits against owner code. A hit may miss constraints.
+- Across modules, migrations or architecture, trace owner code, callers, invariants and tests. Check migration order, replay and compatibility where relevant.
+- In adopter apps follow local instructions and use the installed `@openlup/*` version's `openlup-context`, with `--package-code` only for source. This checkout cannot define another version's contract.
+- For past decisions search old plans or changelogs. Verify historical claims against current owners and code.
+- On `main`, start with `--first-parent` for `git log` (changes, decisions, releases), `git blame` (line introduction) and `git bisect start` (integration regressions). Use full history for implementation, authorship, provenance and PR commits. Preserve DCO, security scan and CI check ranges.
 
 ## Architecture rules
 
