@@ -11,7 +11,7 @@ import { formatDecimalAmount, toDisplayAmount } from '@openlup/platform/storefro
 import { assertConfig, fixtureRefusal, fixtureStartupError, hostArgumentFlags, parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import { selectCatalogueProduct, type StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import type { CurrentOffers } from './catalogue-storefront.ts';
-import { isRecord, smallestCart, type Cart } from '../shared/offer.ts';
+import { isRecord, smallestCart, type Cart, type PageOffer } from '../shared/offer.ts';
 import { nonSsrOwnedPaths, resolveRoute } from '../shared/routes.ts';
 import { selectionEntryPath } from '../shared/selection-entry.ts';
 import { applicationRoot, clientRefusal, isWithin, matchesClientPrefix, readClientUnit } from '../client-unit.mjs';
@@ -362,29 +362,30 @@ type SsrRenderFn = (input: { url: string; origin: string; config: StoreConfig; c
 export function buildSsrOffersBySku(activeConfig: StoreConfig, origin: string, path: string, products: readonly StarterCatalogueItem[],
   current?: CurrentOffers) {
   const { locale } = resolveRoute(path, activeConfig.market);
-  const offersBySku: Record<string, readonly ProductOfferFacts[]> = {};
+  const offersBySku: Record<string, readonly PageOffer[]> = {};
   const firstProductBySku = new Map<string, StarterCatalogueItem>();
   for (const product of products) {
     if (!firstProductBySku.has(product.sku)) firstProductBySku.set(product.sku, product);
   }
   for (const product of products) {
     const facts = current?.get(product.sku), { currency } = product.unitPrice;
-    const offer = (cart: Cart, unitMinor: number, inStock?: boolean): ProductOfferFacts => {
-      const price = formatDecimalAmount(toDisplayAmount(unitMinor, currency));
+    const offer = (cart: Cart, unitMinor: number, inStock?: boolean, firstOrderPercent?: number): PageOffer => {
+      const price = formatDecimalAmount(toDisplayAmount(unitMinor, currency)), { quantity: units } = cart.lines[0]!;
       return {
         mode: cart.mode, price, priceCurrency: currency,
         url: new URL(selectionEntryPath(locale, cart), origin).href,
         ...(cart.cadenceDays !== null ? { recurringPrice: price, billingDurationDays: cart.cadenceDays } : {}),
         ...(inStock !== undefined ? { availability: inStock ? 'InStock' : 'OutOfStock' } : {}),
-      } as ProductOfferFacts; // Without a stock fact the page does not publish the offer.
+        ...(units > 1 && { units }), ...(firstOrderPercent && { firstOrderPercent }),
+      } as PageOffer; // Without a stock fact the page does not publish the offer.
     };
     offersBySku[product.sku] = product.permittedPurchaseModes.flatMap(mode => {
       if (facts?.published) {
         const published = facts.published[mode];
-        return published ? [offer(published.cart, published.unitMinor, published.inStock)] : [];
+        return published ? [offer(published.cart, published.unitMinor, published.inStock, published.firstOrderPercent)] : [];
       }
       // A single-SKU estimate can only resolve this product by its first catalogue match.
-      const estimate = smallestCart(activeConfig, firstProductBySku.get(product.sku)!, mode);
+      const estimate = smallestCart(activeConfig, firstProductBySku.get(product.sku)!, mode, facts?.unitMinor?.[mode]);
       const unitMinor = facts?.unitMinor ? facts.unitMinor[mode] : estimate.ok ? estimate.quote.lines[0]!.unitMinor : undefined;
       if (!estimate.ok || unitMinor === undefined || current && !facts) return [];
       const units = activeConfig.purchase.stock.quantities[product.sku] ?? Infinity;

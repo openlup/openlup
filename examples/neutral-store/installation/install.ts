@@ -436,7 +436,7 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
       WHERE s.publication_facts IS NOT NULL`, [seed.skus.map(row => row.sku), seed.skus.map(row => row.id)]);
     const publishedProducts = new Set(seed.skus.filter(row => published.some(({ sku }) => sku === row.sku)).map(row => row.product_id));
     const seeds = (row: { product_id: string }) => !publishedProducts.has(row.product_id);
-    const catalogue = editorProducts(config).filter((_, index) => seeds(seed.skus[index]!));
+    const catalogue = editorProducts(config).filter(({ sku }) => !seed.skus.some(row => row.sku === sku && !seeds(row)));
     seed.skus = seed.skus.filter(seeds);
     seed.prices = seed.prices.filter(row => seed.skus.some(sku => sku.id === row.variant_id));
     seed.products = seed.products.filter(row => !publishedProducts.has(row.id));

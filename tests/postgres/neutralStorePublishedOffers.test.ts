@@ -43,6 +43,8 @@ async function observe<Seen>(store: string, database: string, scenario: string):
 } finally { await close(); }
 process.stdout.write('\\n@@' + JSON.stringify(seen));`);
   const output = execFileSync(process.execPath, [script, '--port', String(port)], { cwd: store, stdio: ['ignore', 'pipe', 'inherit'], timeout: 90_000, encoding: 'utf8', maxBuffer: 1 << 26 });
+  // The databases of all cases together do not fit on the container's bounded disk.
+  await admin.query(`DROP DATABASE ${database}`);
   return JSON.parse(output.slice(output.indexOf('\n@@') + 3)) as Seen;
 }
 
@@ -227,7 +229,8 @@ async function smallestQuote(sku, mode) {
     for (let quantity = 1; quantity <= 6; quantity++) {
       answer = await quoted(cartOf(sku, quantity, mode, days));
       if (answer.ok) return { ...answer, line: sku + ':' + quantity };
-      if (!['minimum_units', 'quantity_invalid'].includes(answer.code)) break;
+      // The quote has no code of its own for a cart below the store's minimum product amount.
+      if (!['minimum_units', 'quantity_invalid', 'starter_quote_unavailable'].includes(answer.code)) break;
     }
   }
   return answer;
@@ -580,6 +583,65 @@ describe('every offer that the quote accepts stays published, at its price', () 
     expect(seen.rows.find(row => row.mode === 'subscription')?.offer?.price).toBe('35.67');
     agree(seen.missing, 3);
   }, 95_000);
+  it('a store whose minimum product amount is above the price of one unit', async () => {
+    const seen = await observe<{ rows: Row[]; between: Row[]; page: Page; none: Page; unread: string[] }>(join(work, 'demo'), 'offers_floor', String.raw`
+  const store = structuredClone(selectConfiguration()), [, , dusk] = store.offer.products;
+  store.quote.acquisition.minimumProductPayableMinor = 3000;
+  await install(store);
+  seen.rows = await parity();
+  seen.page = await page(dusk.slug);
+  // The minimum lies between the prices of the two purchase modes. The file has another subscription discount than the database,
+  // and its estimate would put the subscription above the minimum too.
+  const between = structuredClone(store);
+  between.quote.acquisition.minimumProductPayableMinor = 2800;
+  between.offer.subscriptionDiscountBps = 100;
+  await mount(between);
+  seen.between = await parity();
+  // Two units never reach this amount, so nothing is for sale and nothing is broken.
+  const high = structuredClone(store);
+  high.quote.acquisition.minimumProductPayableMinor = 9000;
+  high.offer.maxUnits = 2;
+  await mount(high);
+  seen.none = await page(dusk.slug);
+  seen.unread = unread;
+`);
+    agree(seen.rows, 6);
+    agree(seen.between, 6);
+    const pairs = (rows: Row[]) => rows.filter(row => row.offer?.path.includes('%3A2')).map(row => `${row.sku} ${row.mode}`);
+    expect(pairs(seen.rows)).toEqual(['ASTER-DUSK-30 one_time', 'ASTER-DUSK-30 subscription']);
+    expect(pairs(seen.between)).toEqual(['ASTER-DUSK-30 subscription']);
+    expect(seen.page.visible).toMatch(/One-time purchase from 2 units .*per unit \/ 28 days ?, from 2 units /u);
+    expect([seen.none.status, seen.none.offers, seen.unread]).toEqual([200, [], []]);
+  }, 95_000);
+  it('an introductory discount that the page names only while a new buyer gets it', async () => {
+    const seen = await observe<Record<'offered' | 'edited' | 'clamped' | 'withdrawn', { page: string; cart: string }>>(join(work, 'demo'), 'offers_intro', String.raw`
+  const store = structuredClone(selectConfiguration()), [dawn] = store.offer.products;
+  const discount = async () => {
+    const { visible, offers } = await page(dawn.slug), query = new URL(offers.find(offer => offer.mode === 'subscription').path, base).searchParams;
+    const { value: quote } = await act('offer.validate', buyer(parseSelectionEntry(config, query).candidate));
+    return { page: /\(([^()]*first[- ]order[^()]*)\)/u.exec(visible)?.[1] ?? '', cart: Math.round(100 * quote.discountMinor / quote.subtotalMinor) + '%' };
+  };
+  await install(store);
+  seen.offered = await discount();
+  // The offer in the database decides, not the file.
+  const edited = structuredClone(store);
+  edited.quote.acquisition.initialDiscountBps = 3000;
+  await mount(edited);
+  seen.edited = await discount();
+  // The minimum product amount cuts the discount short.
+  const clamped = structuredClone(store);
+  clamped.quote.acquisition.minimumProductPayableMinor = 3300;
+  await mount(clamped);
+  seen.clamped = await discount();
+  await mount(store);
+  await withdrawIntroduction();
+  seen.withdrawn = await discount();
+`);
+    for (const { page, cart } of [seen.offered, seen.edited, seen.clamped]) expect(page).toBe(`${cart} first-order discount in cart`);
+    expect(seen.edited).toEqual(seen.offered);
+    expect(seen.clamped).not.toEqual(seen.offered);
+    expect(seen.withdrawn).toEqual({ page: '', cart: '0%' });
+  }, 95_000);
   it('a store that changes its introductory offer, its plans and what it sells', async () => {
     const seen = await observe<Record<'introduced' | 'perLine' | 'switched' | 'withdrawn', Row[]> & { unread: string[] }>(join(work, 'demo'), 'offers_changed', String.raw`
   const store = structuredClone(selectConfiguration()), [dawn, noon, dusk] = store.offer.products, { classic } = store.subscriptionOffers;
@@ -660,7 +722,7 @@ describe('every offer that the quote accepts stays published, at its price', () 
   }, 95_000);
   it('a tax-exclusive store', async () => {
     const store = await createStarterStore(join(work, 'harbor'), target => { applyChangedStore(target); });
-    const seen = await observe<{ rows: Row[]; sold: Page; plans: Row[]; introduced: Row[] }>(store, 'offers_harbor', String.raw`
+    const seen = await observe<{ rows: Row[]; sold: Page; plans: Row[]; floor: Row[]; introduced: Row[] }>(store, 'offers_harbor', String.raw`
   const harbor = structuredClone(selectConfiguration()), [, towel] = harbor.offer.products;
   await install(harbor);
   seen.rows = await parity();
@@ -673,6 +735,10 @@ describe('every offer that the quote accepts stays published, at its price', () 
   Object.assign(plans.offer, { cadenceDays: [30, 45, 60], defaultCadenceDays: 45 });
   await mount(plans);
   seen.plans = await parity();
+  const floor = structuredClone(harbor);
+  floor.quote.acquisition.minimumProductPayableMinor = 3000;
+  await mount(floor);
+  seen.floor = await parity();
   const introduced = structuredClone(harbor);
   introduced.quote.acquisition.enabled = true;
   await mount(introduced);
@@ -680,6 +746,7 @@ describe('every offer that the quote accepts stays published, at its price', () 
 `);
     agree(seen.rows, 7);
     agree(seen.plans, 7);
+    agree(seen.floor, 7);
     expect(seen.introduced.filter(row => row.offer).every(row => row.mode === 'one_time')).toBe(true);
     agree(seen.introduced, 4);
     expect(seen.sold.offers.map(offer => offer.availability)).toEqual(['OutOfStock', 'OutOfStock']);

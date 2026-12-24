@@ -101,10 +101,11 @@ export async function automaticAlignmentAvailable(db: { query(sql: string): Prom
 
 type Transactions = Pick<PostgresRoleFreeTransactionLane<PgQueryExecutor>, 'run'>;
 type OfferContext = Pick<ActionContext, 'config' | 'quoteProducts' | 'recurringRevisions'>;
+type QuotedOffer = { cart: Cart; unitMinor: number; firstOrderPercent?: number };
 /** The first cart of a product that a new buyer's quote accepts at this instant, with its unit price. */
-type ReadOffer = (db: PgQueryExecutor, context: OfferContext, product: StarterCatalogueItem, mode: PurchaseMode, atTime: string) =>
-  Promise<{ cart: Cart; unitMinor: number } | undefined>;
-type PublishedOffers = Partial<Record<PurchaseMode, { cart: Cart; unitMinor: number; inStock: boolean }>>;
+type ReadOffer = (db: PgQueryExecutor, context: OfferContext, product: StarterCatalogueItem, mode: PurchaseMode, atTime: string,
+  current?: number) => Promise<QuotedOffer | undefined>;
+type PublishedOffers = Partial<Record<PurchaseMode, QuotedOffer & { inStock: boolean }>>;
 interface CurrentOffer {
   /** Effective prices. A mode without one is absent, and all are in a tax-exclusive store, which cannot change them by command. */
   unitMinor?: Partial<Record<PurchaseMode, number>>;
@@ -267,7 +268,8 @@ export function composeCatalogueStorefront(defaultTransactions: Transactions, re
     catch (cause) { return failure('starter_catalogue_read_unavailable', readFix, cause); }
   }
   const offerReads = new Map<string, Promise<PublishedOffers>>();
-  async function readOffers(context: OfferContext, product: StarterCatalogueItem, atTime: string, quote: ReadOffer): Promise<PublishedOffers> {
+  async function readOffers(context: OfferContext, product: StarterCatalogueItem, atTime: string, quote: ReadOffer,
+    current: CurrentOffer['unitMinor']): Promise<PublishedOffers> {
     const { config } = context, { sku } = product, offers: PublishedOffers = {};
     // The page and its price still stand. Without its facts it makes no offer to search engines.
     const unread = () => { console.warn('starter_dependency_unavailable: storefront.catalogue, offers'); };
@@ -277,7 +279,7 @@ export function composeCatalogueStorefront(defaultTransactions: Transactions, re
     const units = sellableUnits(config, sku, stock.get(sku), atTime);
     for (const mode of product.permittedPurchaseModes) {
       // A refusal can end its transaction, so each mode has its own.
-      const offer = await defaultTransactions.run(db => quote(db, context, product, mode, atTime)).catch(unread);
+      const offer = await defaultTransactions.run(db => quote(db, context, product, mode, atTime, current?.[mode])).catch(unread);
       if (offer) offers[mode] = { ...offer, inStock: units >= offer.cart.lines[0]!.quantity };
     }
     return offers;
@@ -293,7 +295,7 @@ export function composeCatalogueStorefront(defaultTransactions: Transactions, re
       // The buyer's own quote reads a product of the published catalogue with the same facts.
       const context = owned ? { config: base } : { config: bindCatalogueOffers(base, products), quoteProducts: products, recurringRevisions };
       const key = JSON.stringify([base.id, sku]);
-      const read = offerReads.get(key) ?? readOffers(context, product, atTime, quote).finally(() => offerReads.delete(key));
+      const read = offerReads.get(key) ?? readOffers(context, product, atTime, quote, offers.get(sku)!.unitMinor).finally(() => offerReads.delete(key));
       offerReads.set(key, read);
       offers.set(sku, { ...offers.get(sku), published: await read });
     }

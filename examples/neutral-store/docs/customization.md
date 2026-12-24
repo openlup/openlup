@@ -14,7 +14,8 @@ structured data, while keeping interactive cart,
 builder, checkout, account, auth, recovery, and managed `/admin` routes isolated.
 A product page publishes the offers that the quote accepts for a new buyer now:
 the price, the stock that checkout can reserve, and a link to the smallest cart.
-It leaves out an offer that the quote refuses.
+It leaves out an offer that the quote refuses, and names a first-order discount
+only while that quote gives one.
 The command adds `host` to an absent or byte-pristine `owned/storefront-proof.json`.
 If you edited the proof file, merge the printed `host` entries before building or
 running proof. Use `./lifecycle scaffold client --list --json` to inspect the

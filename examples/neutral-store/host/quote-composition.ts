@@ -88,12 +88,13 @@ const otherCart = new Set(['cadence_unavailable', 'quantity_invalid', 'subscript
 /** The first cart of a product that the quote accepts for a new buyer at this instant, with its unit price. Without an address
  * the quote only reads. A refusal means no offer. A failure to read reaches the caller, so that it is not taken for a refusal. */
 export async function quoteProduct({ quote }: Pick<ReturnType<typeof createNativeQuoteService>, 'quote'>,
-  context: Pick<ActionContext, 'config' | 'quoteProducts' | 'recurringRevisions'>, product: StarterCatalogueItem, mode: PurchaseMode, atTime: string) {
-  for (const { cart } of productCarts(context.config, product, mode)) {
+  context: Pick<ActionContext, 'config' | 'quoteProducts' | 'recurringRevisions'>, product: StarterCatalogueItem, mode: PurchaseMode, atTime: string, current?: number) {
+  for (const { cart } of productCarts(context.config, product, mode, current)) {
     try {
-      const { projection } = await quote({ cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY },
+      const { projection: { lines, acquisitionTerms, subtotalMinor, totalMinor, shippingMinor } } = await quote({ cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY },
         { ...context, commandKey: '', actor: { customerRef: null, operatorRef: null } }, undefined, atTime);
-      return { cart, unitMinor: projection.lines[0]!.unitMinor };
+      return { cart, unitMinor: lines[0]!.unitMinor,
+        ...(acquisitionTerms && { firstOrderPercent: Math.round(100 * (subtotalMinor + shippingMinor - totalMinor) / subtotalMinor) }) };
     } catch (error) {
       // The catalogue sells nothing in this mode or has no price: a refusal, also where the starter has no code for it.
       if (error instanceof CommerceQuoteError && ['UNKNOWN_SKU', 'PRICE_NOT_CONFIGURED'].includes(error.code)) return;

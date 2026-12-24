@@ -1,3 +1,4 @@
+import { smallestCart } from '../shared/offer.ts';
 import { operations } from '../shared/api.ts';
 import { routes } from '../shared/routes.ts';
 import { expect, test, type Browser, type Page, type Request, type Route } from '@playwright/test';
@@ -1377,7 +1378,12 @@ test.describe(() => {
       const store = structuredClone(config), product = store.offer.products[0]!;
       delete store.purchase.deliveryAlignment;
       product.permittedPurchaseModes = ['one_time']; // The offer below is a one-time offer, also in a store that sells only subscriptions.
-      const cart = { schemaVersion: 1 as const, configuration: store.id, mode: 'one_time' as const, cadenceDays: null, lines: [{ sku: product.sku, quantity: 1 }] };
+      // One order minimum does not reach the store's minimum product amount.
+      store.offer.maxUnits = Math.max(store.offer.maxUnits, store.offer.minUnits * 2);
+      store.quote.acquisition.minimumProductPayableMinor = product.unitPrice.amountMinor * store.offer.minUnits + 1;
+      const smallest = smallestCart(store, product, 'one_time');
+      if (!smallest.ok) throw new Error(smallest.issues[0]!.code);
+      const { cart } = smallest, { quantity } = cart.lines[0]!;
       let inStock = true;
       await page.route('**/api/config', route => route.fulfill({ json: { config: store } }));
       await page.route('**/api/actions/storefront.catalogue', route => route.fulfill({ json: { ok: true, value: { products: [product] } } }));
@@ -1391,8 +1397,12 @@ test.describe(() => {
       });
       const detail = page.locator('.product-detail'), soldOut = detail.getByRole('button', { name: 'Out of stock' });
       await page.goto(base + routes.catalog.en);
+      await expect(page.locator('main .price')).toBeVisible();
+      const reread = page.waitForRequest(request => request.url().endsWith('/api/actions/offer.validate') && request.frame().url().includes(product.slug));
       await page.getByRole('link', { name: 'View product' }).click();
       await expect(detail).toBeVisible();
+      await expect(detail).toContainText(`One-time purchase from ${quantity} units`);
+      expect((await reread).postDataJSON().cart.lines).toEqual([{ sku: product.sku, quantity }]);
       await expect(soldOut).toHaveCount(0);
       await detail.getByRole('link', { name: 'Catalog' }).click();
       inStock = false;

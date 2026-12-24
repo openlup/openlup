@@ -34,6 +34,10 @@ Ordinary product cards show the one-time amount in either cart mode.
 components or selectable slots. Review the price and purchase mode in the cart.
 The cart and configurator use the server quote for the selected mode.
 The subscription offer must also admit the SKU, quantity and cadence.
+The quote refuses a cart whose products cost less than
+`quote.acquisition.minimumProductPayableMinor`. A product page then offers the
+smallest quantity that reaches this amount, or nothing if the store's limits
+allow none.
 
 The native storefront and strict quote share a ceiling of 500 active sellable
 SKUs. Seeded catalogue and synthetic editor rows consume that capacity.
