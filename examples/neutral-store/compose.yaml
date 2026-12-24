@@ -87,6 +87,8 @@ services:
     env_file: *starter-handoff
     environment:
       OPENLUP_STARTER_RUNTIME_CREDENTIAL: '1'
+      # Behind a reverse proxy: its one IP address, or `gateway` for a proxy on this machine. Keep the port on 127.0.0.1.
+      OPENLUP_STARTER_TRUSTED_PROXY: ${OPENLUP_STARTER_TRUSTED_PROXY:-}
     labels:
       com.openlup.starter.runtime-source: ${OPENLUP_STARTER_RUNTIME_REVISION:-absent}
     volumes:

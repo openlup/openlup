@@ -463,6 +463,26 @@ test('repair-activation requires one order UUID and its configuration before ope
   }
 });
 
+test('renewal-result requires a renewal, a payment, an operator, a reason and a configuration before opening the runtime', () => {
+  const full = ['--configuration', 'supplements', '--operation', randomUUID(), '--reference', 'pi_1', '--operator', 'Example', '--reason', 'Case 42'];
+  const without = (name: string) => full.filter((_, index) => index !== full.indexOf(name) && index !== full.indexOf(name) + 1);
+  const invalid = 'starter_renewal_result_arguments_invalid';
+  for (const [args, code] of [
+    ...['--configuration', '--operation', '--reference', '--operator', '--reason'].map(name => [without(name), invalid] as const),
+    [[...without('--operation'), '--operation', 'not-a-renewal'], invalid],
+    [[...without('--reason'), '--reason', ' '], invalid],
+    [[...full, '--reference', 'pi_2'], invalid],
+    [[...full, '--charge'], 'starter_argument_unknown'],
+    [full, 'starter_renewal_result_failed'],
+  ] as const) {
+    const run = spawnSync(process.execPath, ['lifecycle.mjs', 'renewal-result', ...args], { cwd: root, encoding: 'utf8', env: {} });
+    assert.equal(run.status, 2, run.stderr);
+    assert.equal(run.stdout, '');
+    assert.equal(run.stderr.split('\n')[0], code);
+    assert.match(run.stderr, /\nFix: .+\nRecheck: .+/u);
+  }
+});
+
 test('every_thrown_starter_code_is_in_the_refusal_table and discovery needs no configuration', () => {
   const invoke = (...args: string[]) => spawnSync('./lifecycle', ['refusals', ...args], { cwd: root, encoding: 'utf8', env: { PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) } });
   const json = invoke('--json'), text = invoke();
@@ -1596,7 +1616,7 @@ test('jobs reads and releases in the installation container and passes its exit 
     const run = (...args: string[]) => spawnSync(process.execPath, ['lifecycle.mjs', 'jobs', ...args], { cwd: app, encoding: 'utf8',
       env: { PATH: [app, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter), HOME: home } });
     for (const [code, ...args] of [['starter_argument_value_required', 'release'], ['starter_argument_value_required', 'release', '--accept-differences'],
-      ['starter_argument_unknown', '--accept-differences'], ['starter_argument_unknown', 'release', 'time', '--accept-differences', '--accept-differences']] as [string, ...string[]][]) {
+      ['starter_argument_unknown', '--accept-differences'], ['starter_argument_unknown', 'release', 'time', '--accept-differences']] as [string, ...string[]][]) {
       const refused = run(...args);
       assert.equal(refused.status, 2); assert.equal(refused.stderr.split('\n')[0], code); assert.match(refused.stderr, /Fix: Use `\.\/lifecycle jobs` to read/u);
     }
@@ -1605,7 +1625,7 @@ test('jobs reads and releases in the installation container and passes its exit 
     assert.doesNotMatch(io(), / run /u);
     mkdirSync(join(app, '.context'), { recursive: true });
     writeFileSync(join(app, '.context/compose-project'), 'jobs-command\n');
-    for (const args of [[], ['release', '2026-01-02T03:04:05.000Z', '--accept-differences']]) {
+    for (const args of [[], ['release', '2026-01-02T03:04:05.000Z']]) {
       const passed = run(...args);
       assert.deepEqual([passed.status, passed.stdout], [1, 'answer\n'], passed.stderr);
       assert.ok(io().endsWith(['compose --project-name jobs-command run --rm --no-deps -T installation node lifecycle.mjs jobs', ...args].join(' ') + '\n'));
@@ -1669,6 +1689,12 @@ test('up, down, operator and sign-in-code refuse a Compose project that another 
       assert.ok(answer.includes('a new name in `.env`'), answer);
       assert.equal(answer.includes('.context/compose-project'), recorded);
       assert.equal(existsSync(record), recorded);
+    }
+    // `jobs` works only with that record.
+    writeFileSync(join(app, 'owner'), other + '\n'); writeFileSync(record, 'store-a\n', { mode: 0o600 });
+    for (const command of [['jobs'], ['jobs', 'release', '2026-01-02T03:04:05.000Z']]) {
+      const { result, acted, refused } = run(command);
+      assert.deepEqual([refused, result.status, acted], [true, 2, []], result.stderr);
     }
     // The same directory, a project without containers, and a directory that was moved or deleted stay possible.
     for (const owner of [app + '\n' + other + '\n', join(app, '.') + '\n', '', '\n', join(app, 'gone') + '\n', '/\n']) for (const command of commands) {

@@ -20,7 +20,7 @@ it("asks once for each subscription and stops at 500 rows", async () => {
   const skip = vi.fn(foreign), read = queue(...Array.from({ length: 500 }, () => "x"), "a");
   expect(await page(25, read, skip)).toEqual([]);
   expect(skip).toHaveBeenCalledTimes(1);
-  expect(Math.max(...read.mock.calls.map(([limit]) => limit))).toBe(500);
+  expect(read.mock.calls.map(([limit]) => limit)).toEqual([25, 50, 100, 200, 400, 500]);
 });
 it("reads on after a short page, because a query can leave out locked rows", async () => {
   const read = vi.fn(async (limit: number) => limit === 2 ? ["x1"] : ["x1", "a"]);
@@ -32,6 +32,18 @@ it("holds the skipped rows until the claim ends, also when it fails", async () =
     return { rows: text.startsWith("due") ? [{ id: "1", subscription_id: "x" }, { id: "2", subscription_id: "a" }] : [] };
   } };
   const options = { withSession: <T>(work: (session: typeof db) => Promise<T>) => work(db), skipSubscription: foreign };
-  await expect(holdSkipped(options, "due", "lock", async () => { said.push("claim"); throw new Error("fixture"); })).rejects.toThrow("fixture");
-  expect(said).toEqual(["due LIMIT 500", "BEGIN", 'lock SKIP LOCKED [["1"]]', "claim", "ROLLBACK"]);
+  await expect(holdSkipped(options, "due", "lock", 7, async () => { said.push("claim"); throw new Error("fixture"); })).rejects.toThrow("fixture");
+  const turn = "SELECT pg_advisory_xact_lock(hashtextextended('openlup:skipped-subscriptions',0))";
+  expect(said).toEqual(["due LIMIT 500", "BEGIN", turn, 'lock [["1"]]', "claim", "ROLLBACK"]);
+  // Another claim can hold these rows as its skipped ones, so this one waits for its turn too.
+  said.length = 0;
+  await holdSkipped({ ...options, skipSubscription: async () => false }, "due", "lock", 7, async () => said.push("claim"));
+  expect(said).toEqual(["due LIMIT 500", "BEGIN", turn, "claim", "ROLLBACK"]);
+});
+it("gives a claim behind a full page no more places than the page has others", async () => {
+  const places = async (rows: number, own: number) => {
+    const db = { query: async (text: string) => ({ rows: text.startsWith("due") ? Array.from({ length: rows }, (_, n) => ({ id: n, subscription_id: n < own ? "a" : "x" })) : [] }) };
+    return holdSkipped({ withSession: work => work(db), skipSubscription: foreign }, "due", "lock", 2, async limit => limit);
+  };
+  expect([await places(499, 0), await places(500, 1), await places(500, 9), await places(500, 0)]).toEqual([2, 1, 2, undefined]);
 });

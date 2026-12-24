@@ -739,6 +739,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
           paymentRail: {
             ...rail,
             adapter: {
+              ...(adapter.accountScope ? { accountScope: adapter.accountScope } : {}),
               readbackPort: {
                 async readPayment(request) {
                   const observed = await rail.adapter.readbackPort.readPayment(request);
@@ -805,8 +806,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     mail: { delivery, capture: privateCapture ?? createPrivateCapture() },
     ...(sandboxWrites && config.renewal.enabled ? { sandboxRetriesOnly: true, retryDunning: composeSandboxDunningRetry(pool, config) } : {}),
     ...(options?.staff ? staffBindings(options.staff) : {}),
-    ...composeReturnRefunds(pool, activePaymentRail, options?.returnRefunds),
-    orderRefunds: composeOrderRefunds(pool, activePaymentRail),
+    ...composeReturnRefunds(pool, activePaymentRail, options?.returnRefunds, taxPosting),
+    orderRefunds: composeOrderRefunds(pool, activePaymentRail, taxPosting),
     ...(options?.decideReturnStock ? { decideReturnStock: options.decideReturnStock } : {}),
     ...(options?.recoveryReporting ? { recoveryReporting: options.recoveryReporting } : {}),
     pool,
@@ -1297,7 +1298,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   return {
     personalData,
     authHandlers,
-    admitJob: key => admitStoreJobs(pool, upkeepJobs.includes(key) ? 'upkeep' : 'recurring'),
+    admitJob: definitionId => admitStoreJobs(pool, upkeepJobs.includes(definitionId) ? 'upkeep' : 'recurring'),
     ...(activePaymentRail ? {
       paymentWebhook: {
         path: `/api/webhooks/${activePaymentRail.provider}`,

@@ -966,10 +966,10 @@ test('lifecycle up, serve-demo, checkout-recovery and CLI delegation preserve na
     assert.deepEqual(await invoke(['background-status', '--configuration', 'example'], true), { code: 2, stdout: '', stderr: '' });
     await writeFile(resolve(directory, 'absent-password'), 'a'.repeat(64) + '\n', { mode: 0o444 });
     assert.deepEqual(await invoke(['background-status', '--configuration', 'example'], true),
-      { code: 0, stdout: '{"worker":true}\n', stderr: '' });
+      { code: 0, stdout: '{"worker":true,"unconfirmed":2}\n', stderr: '' });
     const at = '2026-01-02T03:04:05.000Z';
     processEnv.HOLD = JSON.stringify({ backupAt: at, heldAt: at, reason: 'restored', paused: {} });
-    try { assert.match((await invoke(['background-status', '--configuration', 'example'], true)).stdout, /^\{"worker":false,"hold":\{"code":"starter_jobs_held","observed":"Recurring jobs are held since 2026-01-02T03:04:05\.000Z\. /u); }
+    try { assert.match((await invoke(['background-status', '--configuration', 'example'], true)).stdout, /^\{"worker":false,"unconfirmed":2,"hold":\{"code":"starter_jobs_held","observed":"Recurring jobs are held since 2026-01-02T03:04:05\.000Z\. /u); }
     finally { delete processEnv.HOLD; }
     await rm(resolve(directory, 'absent-password'));
 

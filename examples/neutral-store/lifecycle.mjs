@@ -495,7 +495,8 @@ if (command === 'refusals') {
       const appSince = new Date().toISOString();
       composeRun(compose, ['-f', 'compose.yaml', '-f', '-', 'up', '--wait', 'application'], JSON.stringify(override),
         () => serviceFinding(compose, 'application', appSince,
-          [runtimeReadFailed, runtimeAuthFailed, ...Object.keys(storeGuidance), ...Object.values(unusedSeamCodes)]));
+          [runtimeReadFailed, runtimeAuthFailed, 'starter_trusted_proxy_invalid', 'starter_trusted_proxy_conflict',
+            ...Object.keys(storeGuidance), ...Object.values(unusedSeamCodes)]));
       progress('runtime probe');
       composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs', 'runtime-probe'], undefined,
         ({ stdout }) => [runtimeReadFailed, runtimeAuthFailed].includes(stdout?.trim()) ? stdout.trim() : undefined);
@@ -506,13 +507,14 @@ if (command === 'refusals') {
         const say = text => process.stdout.write(text + '\n');
         const log = `Read the output of the host: docker compose --project-name ${project} logs application`;
         try {
-          const { worker, hold } = JSON.parse(composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs',
+          const { worker, unconfirmed, hold } = JSON.parse(composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs',
             'background-status', '--configuration', configuration]).stdout);
-          if (typeof worker !== 'boolean') throw new Error('invalid background status');
+          if (typeof worker !== 'boolean' || !Number.isInteger(unconfirmed)) throw new Error('invalid background status');
           if (hold) say(`${hold.observed} ${hold.fix}`);
           else say(worker ? `A background worker runs for the configuration ${configuration}.`
             : `No background worker is connected for the configuration ${configuration}. ${log}`);
-        } catch { say(`The background worker could not be checked. ${log}`); }
+          if (unconfirmed) say(`${unconfirmed} renewal payment${unconfirmed === 1 ? ' has' : 's have'} no final result. See Exceptions in the operator panel.`);
+        } catch { say(`The background worker and the renewal payments could not be checked. ${log}`); }
         if (!config.renewal.enabled) {
           // The skeleton keeps the renewal settings inside owned/store.config.ts.
           const file = ['owned/renewal.config.ts', 'owned/store.config.ts'].find(name => existsSync(resolve(root, name)));
@@ -556,10 +558,11 @@ if (command === 'refusals') {
   try {
     const { workerConnected } = await import('./host/background-work.ts');
     const configuration = lifecycleOptions(args);
+    const { countUnconfirmedRenewals } = await import('./host/support-exceptions.ts');
     const { readJobsHold } = await import('./host/job-admission.ts');
     const status = await freshRuntimeRead(runtimeConnectionString(), async db => {
-      const hold = await readJobsHold(db);
-      return hold ? { worker: false, hold: jobsHeldGuidance(hold) } : { worker: await workerConnected(db, configuration) };
+      const hold = await readJobsHold(db), unconfirmed = await countUnconfirmedRenewals(db);
+      return hold ? { worker: false, unconfirmed, hold: jobsHeldGuidance(hold) } : { worker: await workerConnected(db, configuration), unconfirmed };
     });
     process.stdout.write(JSON.stringify(status) + '\n');
   } catch { process.exitCode = 2; }
@@ -574,7 +577,10 @@ if (command === 'refusals') {
     const { prepareDemonstrationQuoteKey } = await import('./installation/install.ts');
     const keyFile = await freshRuntimeRead(runtimeConnectionString(options.databaseUrl),
       connection => prepareDemonstrationQuoteKey(connection, resolve(root, '.context'), config));
-    process.argv = [process.execPath, resolve(moduleDir, 'host/server.ts'), ...args,
+    const proxy = env.OPENLUP_STARTER_TRUSTED_PROXY;
+    const proxyArguments = proxy
+      ? ['--trusted-proxy', (await import('./host/requester.ts')).containerTrustedProxy(proxy)] : [];
+    process.argv = [process.execPath, resolve(moduleDir, 'host/server.ts'), ...args, ...proxyArguments,
       '--quote-acceptance-key-file', keyFile, '--worker'];
     await import('./host/server.ts');
   } catch (error) {
@@ -716,10 +722,11 @@ if (command === 'refusals') {
   await markDisposable(args);
 } else if (command === 'settings' && args.slice(0, [...args, '--'].indexOf('--')).includes('--help')) {
   delegate(resolve(root, 'node_modules/.bin/openlup'), ['settings', ...args]);
-} else if (['mail-status', 'mail-reconcile', 'checkout-recovery', 'order-evidence', 'activation-gaps', 'repair-activation', 'care', 'renewal', 'settings'].includes(command)) {
+} else if (['mail-status', 'mail-reconcile', 'checkout-recovery', 'order-evidence', 'activation-gaps', 'repair-activation', 'care', 'renewal', 'renewal-result', 'settings'].includes(command)) {
   const evidence = command === 'order-evidence';
   const repair = command === 'repair-activation';
   const gaps = command === 'activation-gaps';
+  const record = command === 'renewal-result';
   try {
     if (command === 'settings') {
       if (!runtimeMounted() || !['show', 'preview'].includes(args[0])) throw starterDiagnostic('starter_argument_unknown');
@@ -749,6 +756,21 @@ if (command === 'refusals') {
         throw starterDiagnostic('starter_order_evidence_unavailable');
       if (repair && !(await import('./host/recurring-fence.ts')).isUuid(orderRef))
         throw starterDiagnostic('starter_activation_repair_refused');
+      let payment;
+      if (record) {
+        const take = name => {
+          const index = args.indexOf(name), value = args[index + 1]?.trim();
+          if (index < 0 || !value || value.startsWith('--') || index !== args.lastIndexOf(name))
+            throw starterDiagnostic('starter_renewal_result_arguments_invalid');
+          args.splice(index, 2);
+          return value;
+        };
+        // The operator panel shows the case reference, so the command also accepts that form.
+        payment = { operationId: take('--operation').replace(/^renewal_unconfirmed:/u, ''),
+          providerPaymentRef: take('--reference'), operator: take('--operator'), reason: take('--reason') };
+        if (!(await import('./host/recurring-fence.ts')).isUuid(payment.operationId))
+          throw starterDiagnostic('starter_renewal_result_arguments_invalid');
+      }
       const diagnostics = command === 'renewal' && args.includes('--diagnostics');
       if (diagnostics && args.indexOf('--diagnostics') !== args.lastIndexOf('--diagnostics'))
         throw starterDiagnostic('starter_argument_duplicate');
@@ -756,6 +778,7 @@ if (command === 'refusals') {
       const options = parseHostArguments(hostArgs, false);
       if (evidence && !options.configuration) throw starterDiagnostic('starter_order_evidence_unavailable');
       if ((repair || gaps) && !options.configuration) throw starterDiagnostic('starter_activation_repair_refused');
+      if (record && !options.configuration) throw starterDiagnostic('starter_renewal_result_arguments_invalid');
       const config = selectConfiguration(options.configuration);
       assertConfig(config);
       const connectionString = runtimeConnectionString(options.databaseUrl);
@@ -808,6 +831,11 @@ if (command === 'refusals') {
             printJob(await runCheckoutRecovery({ executor: pool, config, publicOrigin, delivery }));
           }
         } finally { await pool.end(); }
+      } else if (record) {
+        const { recordRenewalPayment } = await import('./host/scheduled-renewal.ts');
+        const result = await recordRenewalPayment(connectionString, config, payment);
+        process.stdout.write(JSON.stringify(result) + '\n');
+        if (result.kind === 'refused') process.exitCode = 1;
       } else {
         const { runScheduledCare, runScheduledRenewal } = await import('./host/scheduled-renewal.ts');
         let result;
@@ -821,11 +849,12 @@ if (command === 'refusals') {
     }
   } catch (error) {
     const refused = installationFinding(error);
-    if (!refused && !runtimeMounted() && !repair && !gaps && !evidence) throw error;
-    const fallback = evidence ? 'starter_order_evidence_unavailable' : repair || gaps ? 'starter_activation_repair_failed' : 'starter_installation_failed';
+    if (!refused && !runtimeMounted() && !repair && !gaps && !evidence && !record) throw error;
+    const fallback = evidence ? 'starter_order_evidence_unavailable' : repair || gaps ? 'starter_activation_repair_failed'
+      : record ? 'starter_renewal_result_failed' : 'starter_installation_failed';
     const code = runtimeFinding(error) ?? readStarterDiagnostic(error)?.code
       ?? (repair && starterGuidance(error?.message) ? error.message : fallback);
-    const finding = refused ?? commandRefusal(starterDiagnostic(code), evidence ? '/order' : repair || gaps ? '/activation' : '/installation');
+    const finding = refused ?? commandRefusal(starterDiagnostic(code), evidence ? '/order' : repair || gaps ? '/activation' : record ? '/renewal' : '/installation');
     if (json) await emit({ command, ...installReport('', [], finding) });
     else {
       process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
@@ -837,8 +866,7 @@ if (command === 'refusals') {
   try {
     const release = args[0] === 'release', rest = release ? args.slice(2) : args;
     if (release && (!args[1] || args[1].startsWith('--'))) throw starterDiagnostic('starter_argument_value_required');
-    const accept = release ? rest.indexOf('--accept-differences') : -1;
-    const selected = lifecycleOptions(accept < 0 ? rest : rest.toSpliced(accept, 1));
+    const selected = lifecycleOptions(rest);
     if (runtimeMounted()) {
       // Internal entry inside the installation container. Only its socket reaches the databases as the installer.
       const { selectConfiguration } = await import('./owned/store.config.ts');
@@ -850,7 +878,7 @@ if (command === 'refusals') {
       });
       try {
         await assertStoreDatabase(db, config);
-        const result = release ? await releaseStoreJobs(db, args[1], { acceptDifferences: accept >= 0 }) : await readHeldJobs(db, config);
+        const result = release ? await releaseStoreJobs(db, args[1]) : await readHeldJobs(db, config);
         await new Promise((done, fail) => process.stdout.write(JSON.stringify(result, null, 2) + '\n', error => error ? fail(error) : done()));
         if (result.kind === 'refused') process.exitCode = 1;
       } finally { await db.end(); }
@@ -859,7 +887,7 @@ if (command === 'refusals') {
       if (release) { await admitProjectState(); unlock = await lockProjectOperation(); }
       const project = await recordedProject();
       if (!project) throw starterDiagnostic('starter_store_not_running');
-      assertProjectFolder(project, project);
+      assertProjectFolder(project, true);
       handoff = prepareRuntimeHandoff(project, [root]);
       const { status, error } = spawnSync('docker', ['compose', '--project-name', project, 'run', '--rm', '--no-deps', '-T', 'installation',
         'node', 'lifecycle.mjs', 'jobs', ...args], { cwd: root, env: { ...env, ...handoff.environment }, stdio: ['ignore', 'inherit', 'inherit'] });
@@ -1029,7 +1057,7 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else {
-  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--brief <file> | --configuration <id>] [--json] | operator <e-mail> | sign-in-code <e-mail> | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | jobs [release <held-since> [--accept-differences]] [--configuration <id>] | backup [--stop] | restore <file> [--from <store>] | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
+  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--brief <file> | --configuration <id>] [--json] | operator <e-mail> | sign-in-code <e-mail> | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | renewal-result --configuration <id> --operation <renewal-id> --reference <provider-payment> --operator <name> --reason <text> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | jobs [release <held-since>] [--configuration <id>] | backup [--stop] | restore <file> [--from <store>] | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
   process.exitCode = 2;
 }
 

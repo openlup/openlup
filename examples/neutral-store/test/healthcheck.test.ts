@@ -137,10 +137,12 @@ if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_ru
     const log = 'Read the output of the host: docker compose --project-name healthcheck logs application\n';
     const runs = `A background worker runs for the configuration ${config.id}.\n`;
     for (const [status, lines] of [
-      ['{"worker":true}', runs],
-      ['{"worker":false,"hold":{"observed":"Recurring jobs are held since then.","fix":"See `./lifecycle jobs`."}}', 'Recurring jobs are held since then. See `./lifecycle jobs`.\n'],
-      ['{"worker":false}', `No background worker is connected for the configuration ${config.id}. ${log}`],
-      ...['', 'no json', '{}'].map(status => [status, `The background worker could not be checked. ${log}`]),
+      ['{"worker":true,"unconfirmed":0}', runs],
+      ['{"worker":true,"unconfirmed":1}', `${runs}1 renewal payment has no final result. See Exceptions in the operator panel.\n`],
+      ['{"worker":true,"unconfirmed":2}', `${runs}2 renewal payments have no final result. See Exceptions in the operator panel.\n`],
+      ['{"worker":false,"unconfirmed":0}', `No background worker is connected for the configuration ${config.id}. ${log}`],
+      ...['', 'no json', '{}'].map(status => [status, `The background worker and the renewal payments could not be checked. ${log}`]),
+      ['{"worker":false,"unconfirmed":1,"hold":{"observed":"Recurring jobs are held since then.","fix":"See `./lifecycle jobs`."}}', 'Recurring jobs are held since then. See `./lifecycle jobs`.\n1 renewal payment has no final result. See Exceptions in the operator panel.\n'],
     ] as [string, string][]) for (const file of ['owned/store.config.ts', 'owned/renewal.config.ts']) {
       // Only the full layout has a file of its own for renewals.
       if (file === 'owned/renewal.config.ts') await writeFile(resolve(directory, file), '');
@@ -161,6 +163,13 @@ if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_ru
     const unusedSeam = JSON.parse(failed.stdout).findings[0];
     assert.equal(unusedSeam.code, 'starter_email_provider_unused');
     assert.match(unusedSeam.fix, /providerBindings\.emailTransport.*owned\/email-transport\.ts.*no order or account email would reach the provider/u);
+    for (const code of ['starter_trusted_proxy_invalid', 'starter_trusted_proxy_conflict']) {
+      const refused = spawnSync(process.execPath, ['lifecycle.mjs', 'up', '--json'],
+        { cwd: directory, env: { PATH: bin, HOME: home, FAIL_APP: '1', APP_CODE: code }, encoding: 'utf8' });
+      const finding = JSON.parse(refused.stdout).findings[0];
+      assert.equal(finding.code, code);
+      assert.match(finding.fix, /trusted proxy|OPENLUP_STARTER_TRUSTED_PROXY/u);
+    }
   } finally { await Promise.all([directory, home].map(path => rm(path, { recursive: true, force: true }))); }
 });
 

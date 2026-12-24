@@ -78,7 +78,7 @@ export function createStarterStoreJobs(options: StarterStoreJobsOptions): StoreJ
 /** Bind authenticated `/api/cron/<instanceKey>` routes for every cron entry in `storeJobs`. With `admit`, an
  * authenticated call first asks whether this job may run. */
 export function createStarterCronRoutes(mount: StoreJobsMount,
-  admit?: (instanceKey: string) => Promise<StoreJobAdmission>): readonly StarterCronRoute[] {
+  admit?: (definitionId: string) => Promise<StoreJobAdmission>): readonly StarterCronRoute[] {
   const options = normalizeStoreJobsMount(mount);
   const manifest = projectCronManifest(options.composition);
   const jobByKey = new Map(options.composition.jobs.map(job => [job.id, job]));
@@ -140,7 +140,7 @@ export function createStarterCronRoutes(mount: StoreJobsMount,
           },
         } as unknown as HttpResponse;
         if (admit && !authorizeCron(req, envReader())) {
-          const admission = await admit(cron.instanceKey);
+          const admission = await admit(options.composition.byInstanceKey[cron.instanceKey]?.definitionId ?? cron.instanceKey);
           if (!admission.admitted) { res.status(503).json({ ok: false, code: admission.code }); return; }
         }
         await handler(req, res);

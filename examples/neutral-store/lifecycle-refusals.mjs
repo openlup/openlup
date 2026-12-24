@@ -202,7 +202,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   },
   starter_jobs_release_differences: {
     cause: 'A database that a restore put aside has a later date, a cancellation, a pause or a payment that this one lacks.',
-    fix: 'Correct each case that the command lists, then release again. Use `--accept-differences` only for cases that you have checked.',
+    fix: 'Correct each case that the command lists, then release again. Where nothing else removes a case, pause the subscription without an end, or cancel it.',
     recheck: 'Run `./lifecycle jobs` and check that nothing is held.',
   },
   starter_activation_repair_refused: {
@@ -214,6 +214,16 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     cause: 'The starter could not verify the purchase or finish activation.',
     fix: 'Check database availability and the original order, receipt and payment evidence. Do not retry payment.',
     recheck: 'Repeat the activation command for the same order and check for `renewalAttachment` equal to `complete`.',
+  },
+  starter_renewal_result_arguments_invalid: {
+    cause: 'The command needs one renewal, the payment found at the provider, who looked it up and why.',
+    fix: 'Give `--configuration`, `--operation`, `--reference`, `--operator` and `--reason` once each. Copy the renewal ID from the case reference in the operator panel.',
+    recheck: 'Repeat `./lifecycle renewal-result` with the corrected options.',
+  },
+  starter_renewal_result_failed: {
+    cause: 'The store could not read the payment at the provider or save its reference. The command never charges.',
+    fix: 'Check the database connection, the payment provider settings and the provider status.',
+    recheck: 'Repeat the same `./lifecycle renewal-result` command.',
   },
   starter_argument_duplicate: argumentsForUp,
   starter_argument_unknown: argumentsForUp,
@@ -265,6 +275,8 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   },
   starter_client_static_root_conflict: fixtureStartup('Remove --static-root when using host.client.'),
   starter_dev_origin_invalid: fixtureStartup('Use a canonical HTTP localhost, 127.0.0.1 or [::1] origin on a separate port, with a loopback listener.'),
+  starter_trusted_proxy_invalid: fixtureStartup('Name the one IP address from which the reverse proxy connects, for a host with a database. A Compose store also accepts OPENLUP_STARTER_TRUSTED_PROXY=gateway.'),
+  starter_trusted_proxy_conflict: fixtureStartup('Remove the trusted proxy option, or remove requesterKey from owned/host-mount.ts.'),
   starter_dev_platform_unsupported: fixtureStartup('Run the development command on macOS or Linux.'),
   starter_host_policy_invalid: fixtureStartup('Use canonical HTTPS or loopback HTTP origins in font-src, img-src, style-src, connect-src or media-src in owned/host-policy.json.'),
   starter_proof_database_configuration_count: {
