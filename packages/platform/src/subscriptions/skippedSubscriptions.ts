@@ -41,7 +41,7 @@ export async function holdSkipped<T>(options: { withSession<R>(work: (db: Subscr
     }
     const places = rows.length < longestPage ? limit : Math.min(limit, rows.length - skipped.length);
     if (!places) return undefined;
-    await db.query("BEGIN");
+    await db.query("BEGIN ISOLATION LEVEL READ COMMITTED");
     try {
       await db.query("SELECT pg_advisory_xact_lock(hashtextextended('openlup:skipped-subscriptions',0))");
       if (skipped.length) await db.query(lock, [skipped]);

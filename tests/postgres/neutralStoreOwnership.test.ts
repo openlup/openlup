@@ -251,7 +251,13 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [row.id, row.aggregate_type, row.aggregate_id, row.event_type, row.idempotency_key, row.payload, row.metadata, row.created_at]);
       return store.claimBatch(input);
     };
-    expect(await ownOrderMail(runtime, { ...store, claimBatch: write }, own[other]).claimBatch(paid)).toEqual([]);
+    // A server can have a stricter isolation as its default. The last check then would not see the new row.
+    const strict = new Proxy(runtime, { get: (pool, key) => key === 'connect' ? async () => {
+      const db = await pool.connect();
+      await db.query("SET default_transaction_isolation='repeatable read'");
+      return { query: db.query.bind(db), release: () => db.release(true) };
+    } : Reflect.get(pool, key).bind?.(pool) ?? Reflect.get(pool, key) });
+    expect(await ownOrderMail(strict, { ...store, claimBatch: write }, own[other]).claimBatch(paid)).toEqual([]);
     expect(await event(orderRef)).toEqual({ status: 'pending', attempts: 0 });
   }));
   it('its own mail keeps the attempt when the last owner check fails', cancelled(async () => {
