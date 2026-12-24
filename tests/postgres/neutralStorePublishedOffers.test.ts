@@ -115,6 +115,9 @@ pg.Client.prototype.query = function (statement, values, ...rest) {
 const owner = new pg.Pool({ connectionString: fixture.ownerUrl }), runtime = new pg.Pool({ connectionString: fixture.runtimeUrl });
 const server = createServer().listen(0, '127.0.0.1');
 await once(server, 'listening');
+/** What the host writes to its log about offers that it could not read. */
+const unread = [], warn = console.warn;
+console.warn = (...line) => { if (String(line[0]).startsWith('starter_dependency_unavailable: storefront.catalogue')) unread.push(line[0]); warn(...line); };
 const port = server.address().port, base = 'http://127.0.0.1:' + port, seen = {};
 process.argv.push('--port', String(port));
 const { createApplication } = await import('./host/server.ts');
@@ -480,7 +483,7 @@ describe('every offer that the quote accepts stays published, at its price', () 
     agree(seen.missing, 3);
   }, 95_000);
   it('a store that changes its introductory offer, its plans and what it sells', async () => {
-    const seen = await observe<Record<'introduced' | 'perLine' | 'switched' | 'withdrawn', Row[]>>(join(work, 'demo'), 'offers_changed', String.raw`
+    const seen = await observe<Record<'introduced' | 'perLine' | 'switched' | 'withdrawn', Row[]> & { unread: string[] }>(join(work, 'demo'), 'offers_changed', String.raw`
   const store = structuredClone(selectConfiguration()), [dawn, noon, dusk] = store.offer.products, { classic } = store.subscriptionOffers;
   // The longer plan is the default. The introductory offer continues on 28 days, which one product has only from three units
   // and another not at all.
@@ -505,7 +508,10 @@ describe('every offer that the quote accepts stays published, at its price', () 
   db.release(true);
   await withdrawIntroduction();
   seen.withdrawn = await parity();
+  seen.unread = unread;
 `);
+    // An operator's decision is no fault, so no page view reports one.
+    expect(seen.unread).toEqual([]);
     agree(seen.introduced, 5);
     agree(seen.perLine, 5);
     agree(seen.switched, 2);

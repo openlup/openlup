@@ -21,7 +21,8 @@ current price.
   The host log then says `starter_dependency_unavailable: storefront.catalogue, offers`.
 - The catalogue of a tax-exclusive store keeps its configured prices.
 
-Migration: run `./lifecycle upgrade`. No data changes. Three changes are in the
+Migration: run `./lifecycle upgrade --to <version>`, then `./lifecycle up`. No
+database step is required. Three changes are in the
 store's own `owned/client/src`, so an existing store adds them itself;
 `templates/owned-client/unit/src` shows them:
 

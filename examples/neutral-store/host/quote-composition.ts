@@ -95,6 +95,8 @@ export async function quoteProduct({ quote }: Pick<ReturnType<typeof createNativ
         { ...context, commandKey: '', actor: { customerRef: null, operatorRef: null } }, undefined, atTime);
       return { cart, unitMinor: projection.lines[0]!.unitMinor };
     } catch (error) {
+      // The catalogue sells nothing in this mode or has no price: a refusal, also where the starter has no code for it.
+      if (error instanceof CommerceQuoteError && ['UNKNOWN_SKU', 'PRICE_NOT_CONFIGURED'].includes(error.code)) return;
       const code = quoteFailure(error);
       if (code === 'starter_quote_unavailable') throw error;
       if (!otherCart.has(code)) return;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { projectPublishedCatalogOfferPage, type CatalogStorefrontPageResult } from '@openlup/platform/catalog';
+import { CommerceQuoteError } from '@openlup/platform/pricing';
 import { market } from '../owned/market.config.ts';
 import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { mapStarterPresentation } from '../shared/catalogue-presentation.ts';
@@ -241,12 +242,12 @@ test('a quote refusal means no offer, and a failure to read is named without hid
   const [product] = config.offer.products, atTime = '2026-01-01T00:00:00.000Z', asked: (number | null)[] = [];
   assert.ok(product);
   type Quote = Parameters<typeof quoteProduct>[0]['quote'];
-  const quoting = (code: string, refused = Infinity) => ({ quote: (async ({ cart }: { cart: Cart }) => {
+  const quoting = (code: string | Error, refused = Infinity) => ({ quote: (async ({ cart }: { cart: Cart }) => {
     asked.push(cart.cadenceDays);
-    if (asked.length <= refused) throw new Error(code);
+    if (asked.length <= refused) throw typeof code === 'string' ? new Error(code) : code;
     return { projection: { lines: [{ unitMinor: 3700 }] } };
   }) as unknown as Quote });
-  const offer = (mode: 'one_time' | 'subscription', code: string, refused?: number) => {
+  const offer = (mode: 'one_time' | 'subscription', code: string | Error, refused?: number) => {
     asked.length = 0;
     return quoteProduct(quoting(code, refused), { config }, product, mode, atTime);
   };
@@ -254,6 +255,10 @@ test('a quote refusal means no offer, and a failure to read is named without hid
   assert.equal(asked.length, 1);
   assert.equal(await offer('subscription', 'quantity_invalid'), undefined);
   assert.equal((await offer('subscription', '', 0))?.unitMinor, 3700);
+  // The catalogue's own answer, for example after an operator stopped new subscriptions.
+  assert.equal(await offer('subscription', new CommerceQuoteError('UNKNOWN_SKU', 'Commerce SKU is not sellable in this purchase mode')), undefined);
+  assert.equal(await offer('one_time', new CommerceQuoteError('PRICE_NOT_CONFIGURED', 'Commerce price is not configured')), undefined);
+  await assert.rejects(offer('one_time', new CommerceQuoteError('PRICING_INVARIANT_VIOLATION', 'broken')), /broken/u);
   // An unknown error says nothing about the product, so the caller must not take it for a refusal.
   await assert.rejects(offer('subscription', 'connection lost'), /connection lost/u);
 
