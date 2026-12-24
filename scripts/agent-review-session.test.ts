@@ -799,24 +799,30 @@ describe('native review decisions', () => {
     });
   });
 
-  it('retains the carried failure through partial closure and ends escalation when the successor qualifies', () => {
+  it.each([false, true])('retains a carried failure until qualification (closure first=%s)', closureFirst => {
     const first = { ...observed, rules: { version: 3 }, intent: { ...intent, risk: 'behavior' }, authorSessionId: 'author' };
     let session = recordReport(prepare(first), report({
       verdict: 'FAIL', findings: [{ id: 'F1', summary: 'carried defect', material: true }],
     }), time);
     session = recordRegroup(session, 'Different approach', time);
     const successor = { ...first, head: '2'.repeat(40), tree: '3'.repeat(40) };
-    session = recordReport(prepareCandidate(session, successor, time), report({ tree: successor.tree, verdict: 'FAIL' }), time);
-    session = recordReport(session, report({ reviewer: 'closure', tree: successor.tree, closes: ['F1'] }), time);
+    session = prepareCandidate(session, successor, time);
+    const fail = report({ tree: successor.tree, verdict: 'FAIL' });
+    const closure = report({ reviewer: 'closure', tree: successor.tree, closes: ['F1'] });
+    for (const vote of closureFirst ? [closure, fail] : [fail, closure]) session = recordReport(session, vote, time);
     expect(explainSession(session, successor, time)).toMatchObject({
       requirements: { missingReports: 1 }, openFindings: [],
       campaignAdvisory: { materialAfterRegroup: true, awaitingReview: false, stopRepairs: true },
       nextAction: expect.stringContaining('accountable human'),
     });
+    const later = { ...first, head: '4'.repeat(40), tree: '5'.repeat(40) };
+    const earlyMove = prepareCandidate(session, later, time, true);
+    expect(explainSession(earlyMove, later, time)).toMatchObject({
+      openFindings: [], campaignAdvisory: { materialAfterRegroup: true, awaitingReview: false, stopRepairs: true },
+    });
     session = recordReport(session, report({ reviewer: 'approval', tree: successor.tree }), time);
     expect(verdict(session, successor, time).ok).toBe(true);
     expect(explainSession(session, successor, time).campaignAdvisory).toMatchObject({ materialAfterRegroup: false, stopRepairs: false });
-    const later = { ...first, head: '4'.repeat(40), tree: '5'.repeat(40) };
     session = recordReport(prepareCandidate(session, later, time), report({
       tree: later.tree, verdict: 'FAIL', findings: [{ id: 'Z', summary: 'unrelated', material: true }],
     }), time);
@@ -842,7 +848,7 @@ describe('native review decisions', () => {
     const third = { ...first, head: '4'.repeat(40), tree: '5'.repeat(40) };
     for (const pending of [session, prepareCandidate(session, third, time)]) {
       expect(explainSession(pending, pending.candidate, time)).toMatchObject({
-        campaignAdvisory: { stopRepairs: true }, nextAction: expect.stringMatching(/acceptsDefer.*F1/u),
+        campaignAdvisory: { materialAfterRegroup: regroup, stopRepairs: true }, nextAction: expect.stringMatching(/acceptsDefer.*F1/u),
       });
     }
     const confirmed = recordReport(session, report({ reviewer: 'cold', tree: second.tree, acceptsDefer: ['F1'] }), time);

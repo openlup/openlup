@@ -60,7 +60,7 @@ const structuredDeferTarget = target => typeof target === 'string' &&
 const normalizeSummary = summary => summary.trim().replace(/\s+/gu, ' ').toLowerCase();
 const isLegacyDefer = (base, options = {}) =>
   options.legacyDefer === true || Boolean(base && options.legacyDeferBases?.has(base));
-function findingState(session, options = {}, afterEvent) {
+function findingState(session, options = {}) {
   const open = new Map();
   const pendingDefer = new Map();
   const deferred = new Map();
@@ -108,7 +108,6 @@ function findingState(session, options = {}, afterEvent) {
       if (isLegacyDefer(currentBase, options)) deferred.set(event.findingId, entry);
       else pendingDefer.set(event.findingId, entry);
     }
-    afterEvent?.(event, open.size > 0 || pendingDefer.size > 0);
   }
   return { open, pendingDefer, deferred, openAtPrepare, closedInCurrentRound, confirmedDefersInCurrentRound };
 }
@@ -539,32 +538,34 @@ function campaignAdvice(session, options, needsReview) {
   const failed = new Set();
   let head;
   let regroupReady = false;
-  let successor = false;
-  let failedSuccessor = false;
-  const findings = findingState(session, options, (event, unresolved) => {
+  let reviewingRegroup = false;
+  for (const [index, event] of session.history.entries()) {
     if (event.type === 'prepare' && event.candidate.head !== head) {
+      if (reviewingRegroup && failed.size) {
+        // Older sessions could replace a failed successor before it qualified.
+        const prior = prefixSession(session, session.history[index - 1]?.type === 'rules' ? index - 1 : index);
+        reviewingRegroup = !verdict(prior, prior.candidate, event.at, options).ok;
+      } else {
+        reviewingRegroup = regroupReady;
+      }
       head = event.candidate.head;
-      successor = regroupReady;
       regroupReady = false;
     } else if (event.type === 'regroup' && failed.size) {
       regroupReady = true;
-      successor = false;
-      failedSuccessor = false;
+      reviewingRegroup = false;
       failed.clear();
     } else if (event.type === 'report' && event.report.verdict === 'FAIL' && !regroupReady) {
+      // A carried FAIL counts even when a parallel closure arrived first.
       failed.add(head);
-      // Include carried cards still open at this vote, even if a later PASS closes them.
-      if (successor && unresolved) failedSuccessor = true;
     }
-    // Older histories can move on with unresolved cards. Keep that pause until closure.
-    if (!successor && !unresolved) failedSuccessor = false;
-  });
+  }
+  const findings = findingState(session, options);
   const unresolved = findings.open.size > 0 || findings.pendingDefer.size > 0;
   const pending = unresolved || needsReview;
-  const materialAfterRegroup = successor && pending && failedSuccessor;
-  const awaitingReview = successor && pending && !materialAfterRegroup;
-  const stopRepairs = (successor && pending) ||
-    ((failed.size >= 2 || failedSuccessor) && (unresolved || (failed.has(head) && needsReview)));
+  const materialAfterRegroup = reviewingRegroup && pending && failed.size > 0;
+  const awaitingReview = reviewingRegroup && pending && failed.size === 0;
+  const stopRepairs = materialAfterRegroup || awaitingReview ||
+    (failed.size >= 2 && (unresolved || (failed.has(head) && needsReview)));
   const campaignAdvisory = {
     failedCandidates: failed.size, failedHeads: [...failed].slice(-2), materialAfterRegroup,
     awaitingReview, regroupReady: regroupReady && pending, stopRepairs,

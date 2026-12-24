@@ -681,6 +681,39 @@ describe('six real Git witnesses', () => {
     await f.cli('regroup', '--summary', 'Approved approach', '--decision', 'PR-12-ruling-1');
   });
 
+  it.each(['invalid closure first', 'legacy replacement'])('requires a ruling for a carried FAIL after regroup (%s)', async scenario => {
+    const { f, request, reportPath, writeReport } = await campaignFixture();
+    for (const stage of ['repair', 'regrouped']) {
+      if (stage === 'regrouped') await f.cli('regroup', '--summary', 'Change the approach');
+      await writeFile(join(f.cwd, 'source.txt'), stage);
+      f.commit();
+      await f.cli('prepare', '--new', request);
+      const tree = f.git('rev-parse', 'HEAD^{tree}');
+      if (stage === 'regrouped' && scenario === 'invalid closure first') {
+        await writeReport({ reviewer: 'bad-scope', tree, ordinary: 'true', closes: ['F1'] });
+        await f.cli('record', reportPath);
+      }
+      await writeReport({ reviewer: stage, tree, verdict: 'FAIL' });
+      await f.cli('record', reportPath);
+    }
+    if (scenario === 'legacy replacement') {
+      // Earlier CLIs allowed prepare --new with F1 still open.
+      const prior = JSON.parse(await readFile(f.statePath, 'utf8'));
+      await writeFile(join(f.cwd, 'source.txt'), 'replacement');
+      f.commit();
+      const replacement = prepareCandidate(prior, {
+        ...await captureSessionCandidate(f.cwd, undefined, { env: {} }),
+        rules: prior.candidate.rules, intent: prior.intent, authorSessionId: prior.authorSessionId,
+      }, Date.now(), true);
+      await writeFile(f.statePath, JSON.stringify(replacement));
+    }
+    const saved = await readFile(f.statePath, 'utf8');
+    await expect(f.cli('prepare', '--new', request)).rejects.toThrow('accountable human');
+    await expect(f.cli('regroup', '--summary', 'waive decision')).rejects.toThrow('accountable human');
+    expect(await readFile(f.statePath, 'utf8')).toBe(saved);
+    await expect(f.cli('regroup', '--summary', 'Approved approach', '--decision', 'PR-12-ruling-1')).resolves.toBe(0);
+  });
+
   it('stops automatic repairs after two failed heads and binds each regroup to one successor', async () => {
     const { f, v3Base, request, reportPath, writeReport } = await campaignFixture();
 
