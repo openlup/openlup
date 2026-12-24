@@ -112,7 +112,7 @@ export async function runScheduledRenewal(
       FROM pg_roles WHERE rolname=current_user`)).rows[0];
     if (role?.login !== 'starter_runtime' || role.role !== 'starter_runtime'
       || role.rolsuper !== false || role.rolbypassrls !== false) throw new Error('starter_runtime_connection_required');
-    const admission = await admitStoreJobs(pool, config, 'recurring');
+    const admission = await admitStoreJobs(pool, 'recurring');
     if (!admission.admitted) return { ...refusedJob(admission), paidMail: refusedMail(admission.code), taxPosting: undefined,
       ...(options.diagnostics ? { diagnostics: { state: 'refused' as const } } : {}) };
     const now = options.now ?? (() => new Date().toISOString());
@@ -150,6 +150,7 @@ export async function runScheduledRenewal(
       };
     }
     const { slot, effectiveTaxLifecycle } = await (tax ??= composeTax());
+    const other = await otherStoreSubscriptions(pool, config);
     const withSession = async <T>(work: (db: pg.PoolClient) => Promise<T>): Promise<T> => {
       const db = await pool.connect(); try { return await work(db); } finally { db.release(); }
     };
@@ -366,6 +367,7 @@ export async function runScheduledRenewal(
       afterRun: (await import('../owned/renewal-policy.ts')).renewalPolicy,
       native: {
         executor: pool,
+        ...(other ? { skipSubscription: other } : {}),
         initialPurchaseIssue: subscriptionId => ensureStarterRenewalEvidence(pool, subscriptionId, offlineReady, acceptsStripe),
         withTransaction,
         codec,
@@ -473,7 +475,7 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
     const role = (await pool.query(`SELECT session_user AS login,current_user AS role,rolsuper,rolbypassrls
       FROM pg_roles WHERE rolname=current_user`)).rows[0];
     if (role?.login !== 'starter_runtime' || role.role !== 'starter_runtime' || role.rolsuper !== false || role.rolbypassrls !== false) throw new Error('starter_runtime_connection_required');
-    const admission = await admitStoreJobs(pool, config, 'recurring');
+    const admission = await admitStoreJobs(pool, 'recurring');
     if (!admission.admitted) return refusedJob(admission);
     // A broken handoff roster must not stop scheduled buyer notices.
     const supportIssue = await reconcileSupportAssignments(pool, config.id, options.now?.())
@@ -494,7 +496,7 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
     const publicOrigin = config.publicOrigin ?? options.publicOrigin ?? 'http://127.0.0.1:4319';
     const local = createLifecycleNoticeHost({ config, publicOrigin, withTransaction, capture, receipts, email });
     const extra = createCareCapture({ config, publicOrigin, capture, receipts, email });
-    // The cancelled subscriptions of another demo can still have a message. Its own store sends it.
+    // The subscriptions of another demo in this database wait for its own worker.
     const other = await otherStoreSubscriptions(pool, config), skip = other ? { skipSubscription: other } : {};
     const notices = createPostgresLifecycleMessages({ ...local, ...skip, requireUpcomingCharge: true, bindOperator: extra.bindOperator,
       delivery: {
@@ -515,7 +517,7 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
         const claim = await ledger.claimJobRun(name, invocation, config.renewal.subscriptionCare.leaseSeconds);
         if (!claim.acquired || !claim.runId) return refused('busy');
         try {
-          const autoResume = await createPostgresSubscriptionAutoResume(pool).run(config.renewal.subscriptionCare.batchLimit, options.now?.());
+          const autoResume = await createPostgresSubscriptionAutoResume(pool, { ...skip, withSession }).run(config.renewal.subscriptionCare.batchLimit, options.now?.());
           const deferred = email.mode === 'disabled' || email.mode === 'unavailable';
           const messages = deferred ? { sent: 0, failed: 0, deferred: true } : await notices.run(config.renewal.subscriptionCare.batchLimit);
           const retention = await winback.run(config.renewal.subscriptionCare.batchLimit);

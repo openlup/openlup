@@ -34,7 +34,7 @@ export const fragments: CustomizationFragments = {
     return el('aside', { class: 'summary', 'aria-label': context.t('boxSummary') },
       el('h2', {}, context.t('boxSummary')),
       el('dl', {}, row(context.t('subtotal'), quote.subtotalMinor),
-        row(context.t('discount'), -quote.discountMinor),
+        quote.discountMinor ? row(context.t('discount'), -quote.discountMinor) : null,
         row(context.t('shipping'), quote.shippingMinor),
         row(context.t('total'), quote.totalMinor)),
       quote.modeDiscountMinor ? el('p', {}, `${context.t('modePriceBenefit')}: ${context.money(quote.modeDiscountMinor)}`) : null,

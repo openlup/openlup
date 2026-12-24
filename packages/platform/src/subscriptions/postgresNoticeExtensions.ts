@@ -41,6 +41,7 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
     [policy.atRiskMinDays, policy.atRiskMaxDays, limit, after?.renewalAt ?? null, after?.subscriptionId ?? null])).rows;
     for (const row of candidates) {
       if (progress() - start >= limit) break pages;
+      if (await options.skipSubscription?.(String(row.subscription_id))) { result.skipped++; continue; }
       const cause = row.health_state === "method_missing" ? "missing" : row.health_state === "mandate_not_chargeable_unattended" ? "mandate" : null;
       if (!cause) { result.skipped++; continue; }
       const renewalAt = String(row.renewal_at), day = renewalAt.slice(0, 10);

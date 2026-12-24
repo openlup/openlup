@@ -55,8 +55,8 @@ function subscriptionDisclosures(
         ? 'Dziś płacisz raz za wspólną dostawę i wszystkie produkty z podatkiem. Potem każda subskrypcja odnawia się i jest wysyłana osobno do anulowania.'
         : 'Pay once today including tax for a combined shipment. Each subscription then renews automatically and ships separately until canceled.')
         : locale === 'pl'
-        ? 'Dziś płacisz raz za wszystkie produkty i wspólną dostawę. Potem każda subskrypcja odnawia się automatycznie do anulowania. Płatności i dostawy są osobne. Ceny zawierają podatek.'
-        : 'Pay once today for a combined shipment. Each subscription then renews automatically and ships separately until canceled. Prices include tax.',
+        ? 'Dziś płacisz raz za wszystkie produkty i wspólną dostawę. Potem każda subskrypcja odnawia się automatycznie do anulowania. Płatności i dostawy są osobne. Ceny zawierają ewentualny podatek.'
+        : 'Pay once today for a combined shipment. Each subscription then renews automatically and ships separately until canceled. Prices include any tax.',
     }, ...groups.map(group => {
       const shipping = formatAmount(toDisplayAmount(group.shippingMinor, input.currency), { locale });
       return {

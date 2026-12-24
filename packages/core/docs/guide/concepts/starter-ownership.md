@@ -132,12 +132,16 @@ attempt on a recreated target; explicit token pay or exact-cookie retry can act
 on the same pending replacement. Token hash lookup carries no constant-time
 guarantee.
 
-Re-quoting uses the email in the original immutable private checkout capture,
-selected by the root order. Current account email, profile edits or later notices
-cannot replace it. A missing, erased or malformed capture refuses with
-`starter_recovery_unavailable` before quote, draft or payment work. Deleting the
-capture therefore disables future recreation. The starter supplies no mailbox
-export or erasure workflow; implement your privacy policy around those files.
+Re-quoting uses the address of the original checkout, selected by the root order.
+The root order stores a digest of that address. The customer's present address is
+used only when it matches the digest, so a profile edit cannot replace the original
+one. An order placed before the digest existed uses the email in its private checkout
+capture. An unknown or changed address refuses with `starter_recovery_order_changed`
+before quote, draft or payment work. Deleting a private capture stops recreation only
+for such an older order. The `starter-checkout-contacts` contributor removes the
+digest when a customer is erased, and an erased customer gets no new price. The
+starter supplies no export or erasure workflow for the capture files; implement your
+privacy policy around them.
 
 ## Checkout admission limits
 

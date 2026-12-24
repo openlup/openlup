@@ -2494,6 +2494,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/installation/held-jobs.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/installation/install.ts",
       "class": "public-output"
     },
@@ -11110,6 +11114,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/subscriptions/skippedSubscriptions.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/subscriptions/stockWaitReadQueries.ts",
       "class": "public-output"
     },
@@ -14243,6 +14251,10 @@
     },
     {
       "path": "packages/platform/test/subscriptions/sizedParcelProjection.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/subscriptions/skippedSubscriptions.test.ts",
       "class": "public-output"
     },
     {
@@ -33671,6 +33683,10 @@
     },
     {
       "path": "tests/postgres/neutralStoreCutoverAccount.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreJobsHold.test.ts",
       "class": "public-output"
     },
     {

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { planAppUpgrade, applyAppUpgrade } from '@openlup/platform/lifecycle';
 
 const skeletonModule = await import(new URL('../skeleton-extract.mjs', import.meta.url).href) as {
@@ -697,4 +698,111 @@ test('a skeleton takes a store brief and reads it from its own file', async t =>
   node("const { prepareBrief } = await import('./_managed/installation/brief.ts'); await (await prepareBrief('.', 'brief.json')).apply();");
   assert.deepEqual(JSON.parse(node("const { configurations } = await import('./owned/store.config.ts'); process.stdout.write(JSON.stringify(Object.values(configurations).map(({ id, mode, offer }) => [id, mode, offer.products.map(item => item.sku)])));")),
     [['northleaf', 'test_store', ['SHAKER-1']]]);
+});
+
+// Per setting, an edit that a merchant makes at the place the settings commands name: text in that section, or a field of the brief.
+const settingEdits: Record<string, readonly [from: string, to: string] | ((brief: ReturnType<typeof settingsBrief>) => void)> = {
+  'checkout.initialPaymentWindow': ['initialTimeoutSeconds: 7200', 'initialTimeoutSeconds: 7260'],
+  'checkout.recoveryLinkPolicy': ['operatorLifetimeMs: 86400000', 'operatorLifetimeMs: 86300000'],
+  'checkout.waveWindows': ['checkoutSeconds: 86400', 'checkoutSeconds: 86300'],
+  checkout_recovery_reminders: ["stage: 'gentle', afterHours: 24", "stage: 'gentle', afterHours: 25"],
+  'commerce.returnReasons': ["code: 'damaged'", "code: 'broken'"],
+  inventory_renewal_protection: ['renewalProtectionDays: 14', 'renewalProtectionDays: 15'],
+  'legal.returnsDays': ['returnsDays: 14', 'returnsDays: 21'],
+  market: brief => { brief.market.timezone = 'America/Chicago'; },
+  'offer.bundleSales': ["layout: 'cards',", "layout: 'cards', bundleSales: false,"],
+  'offer.freeShippingFromMinor': brief => { brief.shipping.freeFrom = '60.00'; },
+  'offer.independentRenewals': ["layout: 'cards',", "layout: 'cards', purchaseSelectionVersion: 2, independentRenewals: true,"],
+  'offer.maxUnits': ['maxUnits: 12', 'maxUnits: 11'],
+  'offer.minUnits': ['minUnits: 1', 'minUnits: 2'],
+  'offer.purchaseSelectionVersion': ["layout: 'cards',", "layout: 'cards', purchaseSelectionVersion: 2,"],
+  'offer.savedCartDays': ["layout: 'cards',", "layout: 'cards', savedCartDays: 9,"],
+  'offer.shippingMinor': brief => { brief.shipping.flat = '6.00'; },
+  'offer.subscriptionDiscountBps': brief => { brief.plans.discountPercent = '11'; },
+  'offer.subscriptionRoundingQuantumMinor': ['subscriptionRoundingQuantumMinor: 1', 'subscriptionRoundingQuantumMinor: 5'],
+  'orderControls.holdReasons': [/* one reason less */ "      { code: 'manual_support', label: { en: 'Manual support', pl: 'Obsługa ręczna' } },\n", ''],
+  'pricing.minimumProductPayableMinor': ['minimumProductPayableMinor: 1', 'minimumProductPayableMinor: 2'],
+  'purchase.attemptLimits': ['maxPerRequester: 36', 'maxPerRequester: 37'],
+  'purchase.contact': ["acquisitionSource: 'store'", "acquisitionSource: 'other'"],
+  'purchase.deliveryAlignment': ['reservationMinutes: 30', "deliveryAlignment: 'auto_align', reservationMinutes: 30"],
+  'purchase.reservationMinutes': ['reservationMinutes: 30', 'reservationMinutes: 31'],
+  'purchase.tax.vatRateBps': ['vatRateBps: 0', 'vatRateBps: 800'],
+  'quote.acquisition.graduationCadenceDays': brief => { brief.plans.defaultCadenceDays = 60; },
+  'renewal.enabled': ['demoSubscriptionCare(), enabled: false', 'demoSubscriptionCare(), enabled: true'],
+  'renewal.notices.localePolicy': ['countryLocales: {}', "countryLocales: { US: 'en' }"],
+  'renewal.recovery': ['activeGraceSeconds: 21600', 'activeGraceSeconds: 21601'],
+  'renewal.retryBackoffHours': ['retryBackoffHours: [24, 48, 72]', 'retryBackoffHours: [24, 48, 96]'],
+  'renewal.subscriptionCare.actions': ["'skip', 'slide', 'order_now'", "'skip', 'order_now'"],
+  'renewal.subscriptionCare.notices': ['atRiskMaxDays: 5', 'atRiskMaxDays: 6'],
+  'renewal.subscriptionCare.pausePresets': ["'2_weeks', '1_month', 'indefinite'", "'2_weeks', '1_month'"],
+  'renewal.subscriptionCare.recovered.windowSeconds': ['windowSeconds: 172800', 'windowSeconds: 172801'],
+  'renewal.subscriptionCare.retention': ["defaultOffer: 'pause'", "defaultOffer: 'skip'"],
+  'renewal.subscriptionCare.terms': ['pauseDays: 14', 'pauseDays: 15'],
+  'returns.reasons': ["code: 'damaged'", "code: 'broken'"],
+  'subscriptionCreation.editWindowHours': ['editWindowHours: 72', 'editWindowHours: 48'],
+  'subscriptionEditing.sizedPreferences': ['factor: 0.5', 'factor: 0.6'],
+  'subscriptionOffers.deliveryCycles': brief => { brief.plans.cadencesDays = [30, 60, 90]; },
+  subscription_minimum_base_units: ['minimumBaseUnits: 1', 'minimumBaseUnits: 2'],
+  subscription_sized_intro_phase: ['fixedThroughCycle: 2, graduationCycle: 3', 'fixedThroughCycle: 3, graduationCycle: 4'],
+  'subscriptions.lifecycleNoticeRetryBudget': ['maxAttempts: 6', 'maxAttempts: 7'],
+  'subscriptions.rescheduleTimeZone': brief => { brief.market.timezone = 'America/Chicago'; },
+  'subscriptions.retrySchedule': ['retryBackoffHours: [24, 48, 72]', 'retryBackoffHours: [24, 48, 96]'],
+};
+// The brief accepts only English, so no edit can prove the place of this setting.
+const settingsNotProven = ['market.localePolicy'];
+
+const settingsBrief = () => ({
+  format: 'openlup.brief/v1', store: { id: 'northleaf', mode: 'test_store' },
+  brand: { name: 'Northleaf', strapline: 'Text', description: 'Text', supportEmail: 'help@northleaf.example',
+    colors: { ink: '#14231b', paper: '#fbfaf6', accent: '#1f6b45', accentInk: '#ffffff', border: '#d9ddd3' }, hero: { alt: 'Text', title: 'Text', body: 'Text' } },
+  market: { country: 'US', currency: 'USD', locale: 'en', timezone: 'America/New_York' },
+  products: [{ slug: 'leaf', sku: 'LEAF-1', name: 'Leaf', description: 'Text', details: 'Text', contents: '1 bag', price: '12.00',
+    subscribable: true, stock: 4, netWeightG: 180 }],
+  plans: { cadencesDays: [30, 60], defaultCadenceDays: 30, discountPercent: '10' },
+  shipping: { flat: '5.00', freeFrom: '50.00' }, tax: { mode: 'not_calculated_test_only' },
+  providers: { payments: 'simulator', email: 'capture', tax: 'none', shipping: 'manual' }, target: { kind: 'local' },
+});
+
+test('an edit at the place that the settings commands name changes each setting of a store from a brief, in both layouts', async t => {
+  await mkdir(join(starterRoot, '.context'), { recursive: true });
+  const scratch = await mkdtemp(join(starterRoot, '.context/settings-places-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  await Promise.all(['full', 'skeleton'].map(async layout => {
+    const store = join(scratch, layout), managed = layout === 'skeleton' ? './_managed' : '.';
+    const node = async (source: string) => (await promisify(execFile)(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', source],
+      { cwd: store, encoding: 'utf8' })).stdout;
+    await promisify(execFile)(process.execPath, [resolve(starterRoot, 'extract.mjs'), store, ...(layout === 'skeleton' ? ['--skeleton'] : [])]);
+    const noBrief = await readFile(join(store, 'owned/brief.ts'), 'utf8');
+    const apply = async (brief: ReturnType<typeof settingsBrief>) => {
+      await writeFile(join(store, 'owned/brief.ts'), noBrief);
+      await writeFile(join(store, 'brief.json'), JSON.stringify(brief));
+      await node(`const { prepareBrief } = await import('${managed}/installation/brief.ts'); await (await prepareBrief('.', 'brief.json')).apply();`);
+    };
+    interface Setting { value?: unknown; location?: { file: string; symbol: string } }
+    const settings = async () => JSON.parse(await node(`const { createSettingsBindings } = await import('${managed}/owned/settings-host.ts');
+      process.stdout.write(JSON.stringify(createSettingsBindings({}).file.entries));`)) as Record<string, Setting>;
+    await apply(settingsBrief());
+    const before = Object.entries(await settings()).filter(([, { location }]) => location);
+    assert.deepEqual(before.map(([key]) => key).sort(), [...Object.keys(settingEdits), ...settingsNotProven].sort(), 'each setting with a place has an edit');
+    for (const [key, { value, location }] of before) {
+      const edit = settingEdits[key], { file, symbol } = location!, name = `${layout} ${key}: ${file} ${symbol}`;
+      if (!edit) continue;
+      assert.equal(typeof edit === 'function', file === 'your store brief', name);
+      const path = join(store, file === 'your store brief' ? 'owned/brief.ts' : file), original = await readFile(path, 'utf8');
+      if (typeof edit === 'function') {
+        const brief = settingsBrief();
+        edit(brief);
+        await apply(brief);
+      } else {
+        // Only text of the named section may change. Without a section it is the module of that name, or the whole file.
+        const marker = `// --- ${/\(section (.+)\)$/u.exec(symbol)?.[1] ?? file} ---\n`, start = Math.max(original.indexOf(marker), 0);
+        assert.equal(symbol.includes('(section ') && !original.includes(marker), false, name);
+        const end = original.indexOf('\n// --- owned/', start + marker.length), section = original.slice(start, end < 0 ? undefined : end);
+        assert.ok(section.includes(edit[0]), `${name} has the text to edit`);
+        await writeFile(path, original.slice(0, start) + section.replace(edit[0], edit[1]) + (end < 0 ? '' : original.slice(end)));
+      }
+      assert.notDeepEqual((await settings())[key]!.value, value, `${name} has an effect`);
+      await writeFile(path, original);
+    }
+  }));
 });

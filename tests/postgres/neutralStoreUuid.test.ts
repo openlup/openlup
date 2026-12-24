@@ -1634,6 +1634,20 @@ describe.sequential.each(Object.values(configurations))('$id host UUID identity'
     }
   }, 90_000);
 
+  it('a repeated offer check with the same key is a new reading, never a stored answer', async () => {
+    const input = { ...checkout(`fresh-offer-${config.id}@example.test`), acquisitionCapability: 'subscription-acquisition.v1',
+      cart: { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays,
+        lines: [{ sku: config.offer.products[0]!.sku, quantity: Math.max(config.offer.minUnits, 3) }] } };
+    const key = randomUUID();
+    for (let index = 0; index < 2; index++) {
+      const sentAt = Date.now();
+      const answer = await call('offer.validate', input, false, key);
+      if (!answer.ok || !isRecord(answer.value)) throw new Error('fresh_offer_required');
+      expect(answer.replayed).toBeUndefined();
+      expect(Date.parse(String(answer.value.observedAt))).toBeGreaterThanOrEqual(sentAt);
+    }
+  });
+
   it('an expired guest link answers paid and unpaid orders alike and withholds lineage settled between reads', async () => {
     const session = cookie;
     await control(false, undefined, undefined, repeatLimits);

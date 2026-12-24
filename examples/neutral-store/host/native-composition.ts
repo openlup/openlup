@@ -43,10 +43,11 @@ import { warnLegacyStore } from './demonstration-marker.ts';
 import type { StoreProviderBindings } from './store-operations.ts';
 import type { OwnedPaymentElement } from '../shared/payment-element.ts';
 import { assertReminderSchedule } from './checkout-reminders.ts';
+import { admitStoreJobs, upkeepJobs } from './job-admission.ts';
 import { readCheckoutRecoveryReminderSchedule } from '@openlup/platform/commerce/server';
 import { createPostgresStockAvailability, readRenewalStockProtectionPolicy } from '@openlup/platform/inventory';
 import { createStoreEmailDelivery, testEmailTransport, type OwnedTestEmail, type StoreEmailOptions } from './email-delivery.ts';
-import { identityMail, signedBody } from './order-mail.ts';
+import { createOrderContactPrivacyContributor, identityMail, signedBody } from './order-mail.ts';
 import { resolve } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { resolveCustomerSessionBinding, createCapturedCustomerChallengeDelivery,
@@ -227,6 +228,7 @@ export function createStarterPersonalDataRegistry(additional: readonly PersonalD
     ...additional,
     createIdentityPersonalDataContributor(createPostgresPrivacyStore(), starterIdentityPrivacyPolicy, randomUUID),
     createStarterSubscriptionsPrivacyContributor(),
+    createOrderContactPrivacyContributor(),
     createCustomerBillingPrivacyContributor(),
     createCustomerSavedAddressPrivacyContributor(),
     createCustomerPreferencePrivacyContributor(),
@@ -240,7 +242,7 @@ export function createStarterPersonalDataRegistry(additional: readonly PersonalD
     requiredContributorIds: [
       'identity', 'subscriptions', 'account-support', 'fulfillment-parcel-contacts', 'customer-billing',
       'customer-saved-addresses', 'customer-preferences', 'destination-receipts', 'destination-documents',
-      'tax-calculations', 'communication-events',
+      'tax-calculations', 'communication-events', 'starter-checkout-contacts',
     ],
   });
 }
@@ -529,8 +531,6 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         const messageKey = `checkout-recovery:${message.orderRef.toLowerCase()}`;
         const contact = { kind: message.kind, orderRef: message.orderRef, email: message.email,
           locale: input.locale, origin: admittedOrigin, channelKey };
-        // Re-quote needs the original contact even when no email is sent. Never persist a test bearer.
-        if (delivery.mode !== 'capture') await capture.writeOnce(messageKey, contact);
         const body = signedBody(config, message.body, input.locale);
         const result = await delivery.send({ messageKey, recipient: message.email, subject: message.subject,
           body, templateReference: 'template:checkout-recovery:' + input.locale },
@@ -800,7 +800,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   Object.assign(actions, composePortalCapabilities(pool, async context => {
     const auth = await operatorAuth.authorize(context.actor.sessionToken ?? '', { allowedRoles: ['admin'] });
     return auth.ok && auth.principalId.toLowerCase() === context.actor.operatorRef?.toLowerCase();
-  }, quoteAcceptanceKeyring));
+  }, quoteAcceptanceKeyring, privateCapture));
   Object.assign(actions, composeAdminPortalActions({
     mail: { delivery, capture: privateCapture ?? createPrivateCapture() },
     ...(sandboxWrites && config.renewal.enabled ? { sandboxRetriesOnly: true, retryDunning: composeSandboxDunningRetry(pool, config) } : {}),
@@ -818,7 +818,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     },
   }));
   Object.assign(actions, composeExpiredRecovery(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring, { channelKey, sandboxWrites, ...(privateCapture ? { capture: privateCapture } : {}) }));
-  Object.assign(actions, composeSandboxRecoveryPayments(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring, { sandboxWrites }));
+  Object.assign(actions, composeSandboxRecoveryPayments(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring, { sandboxWrites, ...(privateCapture ? { capture: privateCapture } : {}) }));
   actions['checkout.recoveryStart'] = async (payload, context) => {
     if (!context.actor.principalRef) return refused('customer_session_required');
     if (Object.keys(payload).some(key => !['orderRef', 'subscriptionRef', 'locale'].includes(key))) return refused('starter_input_invalid');
@@ -1201,7 +1201,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     ...(ownedEmailComposition ? { email: ownedEmailComposition } : {}),
     ...(ownedInvoiceComposition ? { invoicing: ownedInvoiceComposition } : {}),
   };
-  const closeReadiness = readinessPrincipal && startCatalogueReadinessJobs(connectionString, readinessPrincipal, config);
+  const closeReadiness = readinessPrincipal && startCatalogueReadinessJobs(connectionString, readinessPrincipal);
   const requestMetadata = (request: IncomingMessage) => {
     // Every quota consumer reads this one value; see requesterKeyFor.
     const key = requesterKey(request);
@@ -1297,6 +1297,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   return {
     personalData,
     authHandlers,
+    admitJob: key => admitStoreJobs(pool, upkeepJobs.includes(key) ? 'upkeep' : 'recurring'),
     ...(activePaymentRail ? {
       paymentWebhook: {
         path: `/api/webhooks/${activePaymentRail.provider}`,

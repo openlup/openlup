@@ -8,7 +8,6 @@ import { configurations } from '../owned/store.config.ts';
 import { isConfigurationId, type StoreConfig } from '../shared/config.ts';
 import { assertRenewalConfig } from '../shared/renewal-config.ts';
 import { demoIdentifier } from './editor-catalogue.ts';
-import { admitStoreJobs } from './job-admission.ts';
 
 const sweep = 'promotion-claim-sweep';
 const watchdog = 'platform-watchdog';
@@ -56,11 +55,10 @@ async function postgresNow(db: pg.PoolClient): Promise<string> {
   return at;
 }
 
-export function startCatalogueReadinessJobs(connectionString: string, principal: string, config?: StoreConfig) {
+export function startCatalogueReadinessJobs(connectionString: string, principal: string) {
   const pool = new pg.Pool({ connectionString, max: 1, connectionTimeoutMillis: 2000, lock_timeout: 2000,
     statement_timeout: 4000, types: createPostgresGatewayTypeOverrides(pg.TypeOverrides) });
   const filterFailedJobs = catalogueFailedJobFilter();
-  let refused = false;
   let stopped = false;
   let client: pg.PoolClient | undefined;
   let inFlight: Promise<void> | undefined;
@@ -80,10 +78,7 @@ export function startCatalogueReadinessJobs(connectionString: string, principal:
     });
     try {
       try {
-        const admission = config ? await admitStoreJobs(db, config, 'recurring') : { admitted: true as const };
-        if (!admission.admitted && !refused) diagnostic('SWEEP_OTHER_STORE', admission.observed, 'Unpaid orders of another store must stay as they are.', admission.fix);
-        refused = !admission.admitted;
-        const result = refused ? undefined : await runScheduledJob({ id: sweep, schedule, lease: { seconds },
+        const result = await runScheduledJob({ id: sweep, schedule, lease: { seconds },
           async run() {
             if (stopped) throw new Error('starter_catalogue_jobs_stopping');
             const counts = await createPostgresPromotionClaimSweepPort(db).sweep({
@@ -92,7 +87,7 @@ export function startCatalogueReadinessJobs(connectionString: string, principal:
             return { ...empty, checked: counts.checked, updated: counts.cancelled };
           },
         }, { invocation, lease: ledger });
-        if (result?.status === 'skipped') skipped('SWEEP', result.reason);
+        if (result.status === 'skipped') skipped('SWEEP', result.reason);
       } catch { if (!stopped) unavailable('SWEEP'); }
       if (stopped) return;
       const { rows: [binding] } = await db.query(`SELECT

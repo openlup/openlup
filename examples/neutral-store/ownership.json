@@ -219,6 +219,7 @@
     "host/staff.ts",
     "index.html",
     "installation/brief.ts",
+    "installation/held-jobs.ts",
     "installation/install.ts",
     "installation/operator-roster.ts",
     "lifecycle",

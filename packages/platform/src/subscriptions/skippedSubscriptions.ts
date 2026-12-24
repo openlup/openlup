@@ -1,0 +1,47 @@
+import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
+
+/** Return true to leave a subscription for another worker, for example of another store in the same database. */
+export type SkipSubscription = (subscriptionId: string) => Promise<boolean>;
+
+/** At most this many rows are read to find those that are not skipped. */
+export const longestPage = 500;
+
+/** Read a page of at most `limit` rows that are not skipped. Skipped rows keep their place in a queue, so each read
+ * asks for as many more. The order and the size of the page stay those of the query. */
+export async function unskippedPage<T>(limit: number, skip: SkipSubscription | undefined,
+  read: (limit: number) => Promise<T[]>, id: (row: T) => unknown): Promise<T[]> {
+  if (!skip) return read(limit);
+  const known = new Map<string, boolean>();
+  for (let page = limit; ;) {
+    const rows = await read(page), kept: T[] = [];
+    for (const row of rows) {
+      const key = String(id(row));
+      if (!known.has(key)) known.set(key, await skip(key));
+      if (!known.get(key)) kept.push(row);
+    }
+    // A short page is no end: a query can leave out rows that are locked just now.
+    const next = Math.min(limit + rows.length - kept.length, longestPage);
+    if (next <= page) return kept;
+    page = next;
+  }
+}
+
+/** Run a claim that passes over locked rows while a second session holds the skipped ones, so they keep their state and
+ * their attempts. `due` lists `id` and `subscription_id`; `lock` takes the skipped ids. */
+export async function holdSkipped<T>(options: { withSession<R>(work: (db: SubscriptionQueryExecutor) => Promise<R>): Promise<R>;
+  skipSubscription?: SkipSubscription }, due: string, lock: string, claim: () => Promise<T>): Promise<T> {
+  const skip = options.skipSubscription;
+  if (!skip) return claim();
+  return options.withSession(async db => {
+    const skipped: string[] = [];
+    for (const row of (await db.query(`${due} LIMIT ${longestPage}`)).rows) {
+      if (await skip(String(row.subscription_id))) skipped.push(String(row.id));
+    }
+    if (!skipped.length) return claim();
+    await db.query("BEGIN");
+    try {
+      await db.query(`${lock} SKIP LOCKED`, [skipped]);
+      return await claim();
+    } finally { await db.query("ROLLBACK"); }
+  });
+}

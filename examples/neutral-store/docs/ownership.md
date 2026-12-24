@@ -530,18 +530,33 @@ Order mail and tax posting do not wait for this setting. After you set it, the
 next start of the store charges due subscriptions without a further command.
 
 `./lifecycle up` refuses to add a second demo to a database. An older database can
-still have both. When it has active or
-paused subscriptions of another demo, no job starts and the result names
-`starter_other_store_active` and that configuration. Run the job with
-`--configuration` set to it, or give each demo its own directory, project name
-and port. If both demos have such subscriptions, no job runs for either. Then cancel
-the subscriptions of one demo, with the host started for it, or leave this database
-and start in a fresh directory. Keep the other configuration in `owned/store.config.ts`. Without it,
-its orders count as those of the running store. A finished history does not stop
-the jobs. Order mail and tax posting of the other demo wait for its own worker.
-Three limits stay: the checkout recovery can close an unpaid order of the other
-demo, a payment notice of its cancelled subscription can use up its attempts, and
-a message to your staff about it can come from the running store.
+still have both. Each job then works only for its own store and leaves the
+subscriptions, order mail and tax posting of the other demo to that demo's worker.
+A host works for one demo, so run the jobs of the other one with
+`--configuration <id>`, or start a host for it. Keep both
+configurations in `owned/store.config.ts`. Without one, its orders count as those
+of the running store.
+
+In such a database the mail claim needs a pool of at least two connections, and
+stops with `starter_mail_pool_too_small` otherwise. The starter's pools have more.
+
+Some work is still shared in such a database:
+
+- The checkout recovery, the host's timer or the panel of either store can close an
+  unpaid order. The recovery plans the reminder with the running store's schedule.
+- Whichever store runs first makes the win-back plan, with the consent known then.
+- Support cases and messages to your staff can come from either store.
+- A job reads at most 500 rows to find its own. When more rows of the other store
+  are due first, its own rows can wait. An automatic resume can then also resume a subscription
+  of the other store, and one of its payment notices can lose an attempt.
+
+A store that was restored from a backup can hold its jobs. Then `./lifecycle up`
+says since when, every job answers `starter_jobs_held`, and `./lifecycle jobs`
+shows what waits. Read “Release held recurring jobs” in
+`node_modules/@openlup/core/docs/guide/how-to/operate/background-jobs.md` before
+you release them. An authenticated `/api/cron/<instanceKey>` call answers `503`
+with the same code. The upkeep jobs `promotion-claim-sweep` and
+`platform-watchdog` go on.
 
 Each job repeats by itself, so a slow job delays no other job. The time counts
 from start to start. A job that takes longer than its interval starts again when
@@ -678,9 +693,11 @@ and historical scans. The worker checks the source again before sending.
 The host reads the email mode at startup. The `renewal`, `care` and
 `checkout-recovery` commands read it on each invocation. Keep them aligned.
 Set `supportEmail` in the selected store profile to include a contact.
-The guest link uses the admitted checkout origin. Keep the private mailbox
-on a shared, persistent volume. In test mode it preserves the checkout
-address, locale, origin and payment channel without storing the link.
+The guest link uses the admitted checkout origin. Each order keeps its original
+contact in the database, under `starterContact` in the order's metadata: the
+language, the origin and a digest of the address. A new container therefore still
+sends reminders and offers a new price. The key holds no address, link or message.
+The `starter-checkout-contacts` contributor removes it when a customer is erased.
 A replacement uses the same customer's original checkout contact and language.
 The worker checks the live token and settlement channel against the order
 named in the link. Use the same public origin for the host and worker.
@@ -688,12 +705,25 @@ Each order message kind declares in `orderMailAccess` whether it carries a
 link or token. After a buyer corrects the address, a message without one goes
 to the new address in the original checkout language. These are the one-time
 receipt, cancellation, shipment, return, refund and document notices.
-Checkout recovery, checkout expiry, payment failure and the renewal receipt
-carry a link and stay held. Every kind stays held for an erased customer.
-If the origin, channel or address changes, inspect the held notice before
-retrying. Test delivery holds links for older contacts missing the original
-origin or channel. Restore the original binding from the private volume if
-available. Otherwise start a fresh checkout.
+Every kind stays held for an erased customer.
+Checkout recovery, checkout expiry and payment failure can carry a payment link.
+That link goes only to the address of the original checkout. If the address is a
+different one now, the message is not sent and its reason is
+`starter_checkout_mail_contact_changed`. If the original contact is unknown, the
+reason is `starter_checkout_mail_contact_missing`. The checkout worker does not
+try such a message again. A link that the buyer or an operator asks to have mailed
+is refused with the same code before it replaces the earlier links. While the order
+is unpaid and not expired, an operator can still copy a link and give it to a buyer
+whose identity is confirmed. An expired order gets no new price in both cases. The
+buyer sees `starter_recovery_order_changed`, a copied link is refused too, and the
+buyer places a new order. If the expired order already has an open replacement order,
+copy the link of the replacement.
+
+An order that was placed before this key existed uses its private checkout record,
+as long as that private folder still exists. Such an order's link stays held after a
+changed address. A changed origin in `test` mode or a changed channel holds the link
+of every order. Links in subscription notices follow the
+customer's present address, because that customer manages the subscription there.
 
 Only the paid event produces a receipt. The checkout worker handles
 `commerce.order.cancelled` from the installed order trigger. Unpaid

@@ -10,9 +10,15 @@ import { configurations } from '../owned/store.config.ts';
 
 const source = "const inputs = { north: { offer: { freeShippingFromMinor: 6000 } }, other: { offer: { freeShippingFromMinor: 6000 } } };";
 const sample = Object.values(configurations)[0]!;
-const config = { ...sample, id: 'north', market: { ...sample.market, currency: 'USD' },
+const config: typeof sample = { ...sample, id: 'north', market: { ...sample.market, currency: 'USD' },
   offer: { ...sample.offer, freeShippingFromMinor: 6000, shippingMinor: 500 } };
 const request = { config, source, base: 'a'.repeat(40), target: 6500, owner: 'default' };
+
+delete config.soleStore;
+
+test('a store from a brief gets the place in the brief instead of an edit of the example stores', () => {
+  assert.throws(() => previewShippingChange({ ...request, config: { ...config, soleStore: 'a'.repeat(16) } }), /shipping_change_brief: .*"50\.00".*shipping\.freeFrom/u);
+});
 
 test('preview identifies the affected profile and reprices after-discount boundaries without mutating contracts', () => {
   const { candidate, report } = previewShippingChange(request);

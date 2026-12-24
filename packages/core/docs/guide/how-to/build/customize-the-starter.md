@@ -29,7 +29,9 @@ and `docker version` from the same shell. Check free disk space for the
 images and a writable npm cache. If the default cache is unavailable, choose
 a private writable directory with `npm_config_cache`.
 
-Open the new application directory. Follow its `AGENTS.md`. Change the
+Open the new application directory. Follow its `AGENTS.md`. To start with your own
+brand, products and prices, [write a brief](../../start/store-from-a-brief.md) and use
+it for the first start. To work from the example store instead, change the
 example products and brand in `owned/`. Check the selected profile before
 the first local purchase. Run `./lifecycle up --configuration supplements`
 for a database-backed store. Use `npm run dev` for layout preview only.
@@ -130,8 +132,8 @@ install and at each later start. One database serves one demo.
 To use another free local port, export `OPENLUP_STARTER_PORT=4320` in the shell
 that runs `./lifecycle up` and `npm run catalogue:apply`. Use a decimal port
 from 1024 to 65535. With the default origin, exclude [ports blocked by Fetch](https://fetch.spec.whatwg.org/#port-blocking).
-An unset or empty value uses 4319. A Compose-only `.env`
-value does not configure either lifecycle command. Use a separate application
+An unset or empty value uses 4319. A port in
+`.env` does not configure either lifecycle command. Use a separate application
 directory, `COMPOSE_PROJECT_NAME`, and port for each demo.
 A configured `publicOrigin` still governs request authority.
 
@@ -175,9 +177,16 @@ owns their defaults. Stop with Ctrl-C before reusing the port. Use the
 
 ### Keep local stores separate
 
-Give each store its own directory, `COMPOSE_PROJECT_NAME` and free port. Two
+Give each store its own directory, `COMPOSE_PROJECT_NAME` and free port.
+`npx @openlup/platform create` writes a separate name to `.env`. In another store,
+add the line yourself before the first start, and keep it. A name that the shell
+exports wins over the file, and the command then works on the containers and data
+of that project. Unset it before you work in another store. Do not add a new name to a store that has data: it
+would start with an empty database. Two
 directories with one project name share containers and volumes, and the starter
-does not refuse this. Before you start a second store, check
+does not refuse this. If you copy a store's directory for a second store, then in the
+copy, before its first start, change the name in `.env` and delete `.context`.
+Otherwise both directories use the same database. Before you start a second store, check
 `docker compose ls --all` for the name.
 
 While a lifecycle command runs, a second one in the same directory is refused.
@@ -2153,7 +2162,7 @@ While the store runs, its background worker repeats these passes for the served
 configuration. It stands by when another worker holds the lock, and it restarts
 after a crash. The output of the host shows one line when the result of a job changes, when the worker stops and when a pass does not end. Give the host
 a direct database connection or a pooler in session mode, because these jobs hold
-session locks. Use a command below for one pass at once, or when the host
+session locks. Use a command below for one pass at once, for another configuration, or when the host
 runs without `--worker`.
 
 From the application directory, load the recorded project name and set

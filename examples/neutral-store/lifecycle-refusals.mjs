@@ -190,10 +190,20 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     fix: 'Run `./lifecycle up --configuration <id>` with the installed store that the message names. For a second demo, use a separate application directory with its own COMPOSE_PROJECT_NAME and OPENLUP_STARTER_PORT. If you did not expect that store, check COMPOSE_PROJECT_NAME: a value exported in the shell wins over `.env`.',
     recheck: 'Run `./lifecycle up` again.',
   },
-  starter_other_store_active: {
-    cause: 'The database has active or paused subscriptions of another demo, and a job of this one would charge them.',
-    fix: 'Run the job with the configuration that the message names. If both demos have such subscriptions, no job runs for either: cancel those of one demo, or start in a fresh directory. To keep both stores, run each one from its own directory with its own COMPOSE_PROJECT_NAME and OPENLUP_STARTER_PORT. Keep the other configuration in owned/store.config.ts.',
-    recheck: 'Run the same job again.',
+  starter_jobs_held: {
+    cause: 'The store was restored from a backup, and its database does not know what happened after that backup.',
+    fix: 'Read `./lifecycle jobs`, check its lists, then release with the command that it shows.',
+    recheck: 'Run `./lifecycle jobs` and check that nothing is held.',
+  },
+  starter_jobs_release_time: {
+    cause: 'The store was held again after you read the lists, or the time was not copied in full.',
+    fix: 'Read `./lifecycle jobs` again, then use the command that it shows.',
+    recheck: 'Run `./lifecycle jobs` and check that nothing is held.',
+  },
+  starter_jobs_release_differences: {
+    cause: 'A database that a restore put aside has a later date, a cancellation, a pause or a payment that this one lacks.',
+    fix: 'Correct each case that the command lists, then release again. Use `--accept-differences` only for cases that you have checked.',
+    recheck: 'Run `./lifecycle jobs` and check that nothing is held.',
   },
   starter_activation_repair_refused: {
     cause: 'Activation requires a paid initial subscription in this store and evidence of the original sandbox payment or offline test card.',
@@ -380,7 +390,8 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_fixture_frame_https_required: fixtureStartup('Configure an HTTPS public origin or pass HTTPS --public-origin values.'),
   starter_fixture_non_loopback_forbidden: fixtureStartup('Use --listen 127.0.0.1, or pass --allow-fixture-non-loopback to expose the preview explicitly.'),
   starter_fixture_option_requires_mode: fixtureStartup('Pass --data-mode fixture or remove the fixture-only options.'),
-  starter_fixture_proof_routes_required: fixtureStartup('List the active configuration, its surface routes and the one-time selection entry in owned/storefront-proof.json.'),
+  starter_fixture_minimum_unreachable: fixtureStartup('Lower offer.minUnits or the subscription minimum, raise offer.maxUnits, or permit more products or quantities in a purchase mode.'),
+  starter_fixture_proof_routes_required: fixtureStartup('List the active configuration, its surface routes and a selection entry for one-time purchases in owned/storefront-proof.json. A store that sells only subscriptions needs the subscription entry instead.'),
   starter_fixture_proof_platform_unsupported: { fix: 'Run the fixture proof on macOS or Linux.', recheck: 'Run `npm run proof:fixture`.' },
   starter_fixture_proof_unreadable: fixtureStartup('Make owned/storefront-proof.json readable.'),
   starter_fixture_proof_width_unknown: { fix: 'Use 320 or a width listed in owned/storefront-proof.json.', recheck: 'Run `npm run proof:fixture` with that width.' },

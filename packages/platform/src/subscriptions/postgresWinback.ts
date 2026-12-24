@@ -1,3 +1,4 @@
+import { longestPage, unskippedPage, type SkipSubscription } from "./skippedSubscriptions.js";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 
 type WinbackCommand = { idempotencyKey: string; recipientReference: string; templateReference: string };
@@ -13,8 +14,8 @@ export interface SubscriberWinbackPolicy {
 }
 
 export interface NativeWinbackOptions {
-  /** Return true to leave the message of a subscription for another worker. */
-  skipSubscription?(subscriptionId: string): Promise<boolean>;
+  /** Return true to leave the message of a subscription for another worker. The planner still records which subscriptions are due. */
+  skipSubscription?: SkipSubscription;
   /** An exclusive autocommit session, never a transaction spanning transport. */
   withSession<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T>;
   /** The existing durable delivery rail owns ambiguous acceptance and retries. */
@@ -32,20 +33,20 @@ export function createPostgresSubscriptionWinback(options: NativeWinbackOptions)
     async run(limit = 25) {
       if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new Error("subscription_winback_limit_invalid");
       return options.withSession(async db => {
-        const plan = (await db.query("SELECT public.subscriber_retention_plan_due('winback',$1::integer) AS plan", [limit])).rows[0]!.plan;
+        const plan = (await db.query("SELECT public.subscriber_retention_plan_due('winback',$1::integer) AS plan",
+          [options.skipSubscription ? longestPage : limit])).rows[0]!.plan;
         const result = { plan, scanned: 0, sent: 0, deduped: 0, refused: 0, failed: 0, busy: 0 };
-        const candidates = (await db.query(`SELECT i.idempotency_key,i.fingerprint,i.subscription_id,
+        const candidates = await unskippedPage(limit, options.skipSubscription, async page => (await db.query(`SELECT i.idempotency_key,i.fingerprint,i.subscription_id,
           i.source_reference,i.status,i.dispatch_claim_reference,i.attempt_count,
           s.client_id,c.email,c.first_name,c.country
           FROM public.subscriber_retention_intents i JOIN public.subscriptions s ON s.id=i.subscription_id
           JOIN public.clients c ON c.id=s.client_id WHERE i.kind='winback'
           AND (i.status IN ('planned','failed') OR i.status='dispatching' AND i.dispatch_claim_expires_at<=now())
-          ORDER BY i.created_at,i.id LIMIT $1`, [limit])).rows;
+          ORDER BY i.created_at,i.id LIMIT $1`, [page])).rows, row => row.subscription_id);
         for (const candidate of candidates) {
           result.scanned++;
           // Database UUID spelling, rather than caller text, owns subscription identity.
           const subscriptionId = String(candidate.subscription_id), key = `winback:${subscriptionId}`;
-          if (await options.skipSubscription?.(subscriptionId)) { result.refused++; continue; }
           const locked = (await db.query("SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked", [key])).rows[0]?.locked;
           if (locked !== true) { result.busy++; continue; }
           try {

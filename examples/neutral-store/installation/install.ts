@@ -693,6 +693,17 @@ export async function installDemonstrationAlignment(config: StoreConfig, created
   }, () => client.end());
 }
 
+/** One installer at a time works on the store data. The lock ends with the connection. */
+export async function admitInstallation(connection: InstallConnection, config: StoreConfig) {
+  await connection.query("SELECT pg_advisory_lock(hashtext('neutral-store-seed'))");
+  const installed = await otherInstalledStore(connection, config);
+  if (installed) throw refusal('starter_other_store_installed', '--configuration',
+    `The configuration is \`${config.id}\`. This database already has the store \`${installed}\`. Its data was not changed.`,
+    'One database serves one demo. The jobs of a second one would act on the orders of the first.',
+    `Run \`./lifecycle up --configuration ${installed}\` to continue with the installed store. To add \`${config.id}\`, use a separate application directory with its own COMPOSE_PROJECT_NAME and OPENLUP_STARTER_PORT.`
+      + ' If you did not expect that store, check COMPOSE_PROJECT_NAME: a value exported in the shell wins over `.env`.');
+}
+
 /** Local demo only. Socket access is the install capability; the application never mounts it. */
 export async function bootstrapDemonstration(config: StoreConfig, progress: NodeJS.WritableStream = process.stdout): Promise<DemonstrationInstallation> {
   const runtimePassword = runtimeMounted() ? mountedRuntimeLine().slice(0, -1) : undefined;
@@ -709,7 +720,8 @@ export async function bootstrapDemonstration(config: StoreConfig, progress: Node
   const installRole = 'starter_install';
   const runtimeRole = 'starter_runtime';
   const bootstrap = new pg.Client({ host: socket, database: 'postgres', user: 'postgres' });
-  await withInstallationCleanup(async () => {
+  const connection = new pg.Client({ host: socket, database, user: installRole });
+  const prepare = () => withInstallationCleanup(async () => {
     await bootstrap.connect();
     // Serialize database creation and marker admission across concurrent startup invocations.
     await bootstrap.query("SELECT pg_advisory_lock(hashtext('neutral-store-bootstrap'))");
@@ -721,12 +733,7 @@ export async function bootstrapDemonstration(config: StoreConfig, progress: Node
       const target = new pg.Client({ host: socket, database, user: installRole });
       await withInstallationCleanup(async () => {
         await target.connect();
-        const installed = await otherInstalledStore(target, config);
-        if (installed) throw refusal('starter_other_store_installed', '--configuration',
-          `The configuration is \`${config.id}\`. This database already has the store \`${installed}\`. Nothing was changed.`,
-          'One database serves one demo. The jobs of a second one would act on the orders of the first.',
-          `Run \`./lifecycle up --configuration ${installed}\` to continue with the installed store. To add \`${config.id}\`, use a separate application directory with its own COMPOSE_PROJECT_NAME and OPENLUP_STARTER_PORT.`
-            + ' If you did not expect that store, check COMPOSE_PROJECT_NAME: a value exported in the shell wins over `.env`.');
+        await admitInstallation(target, config);
       }, () => target.end());
     }
     if (!existing.rows.length) {
@@ -748,6 +755,9 @@ export async function bootstrapDemonstration(config: StoreConfig, progress: Node
     const applied = await runner.apply();
     const status = await runner.status();
     if (status.pending.length) throw new Error('starter_installation_incomplete');
+    // From here to the end of the seed, so that the next installer finds the products of this one.
+    await connection.connect();
+    await admitInstallation(connection, config);
     await installDemonstrationAlignment(config, existing.rows.length === 0,
       () => new pg.Client({ host: socket, database, user: installRole }), progress);
     await installManualFulfillmentPort(config, () => new pg.Client({ host: socket, database, user: installRole }), progress);
@@ -758,9 +768,8 @@ export async function bootstrapDemonstration(config: StoreConfig, progress: Node
       resolve(appDir, '.context/catalogue-builds/.publication-password'));
     progress.write(JSON.stringify({ migrations: status.applied.length, newlyApplied: applied.applied.length }) + '\n');
   }, () => bootstrap.end());
-  const connection = new pg.Client({ host: socket, database, user: installRole });
   try {
-    await connection.connect();
+    await prepare();
     const { createPostgresFulfillmentStockSyncPort } = await import('@openlup/platform/fulfillment');
     const stock = createPostgresFulfillmentStockSyncPort(connection, { sourceKey: `starter-demo:${config.id}`, readLocalInventoryStock: async () => [] });
     return { connection, stock, installRole, runtimeRole, close: () => connection.end() };

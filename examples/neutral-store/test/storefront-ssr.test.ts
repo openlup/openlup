@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, readdirSync, statSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { env } from 'node:process';
@@ -114,6 +114,9 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
   try {
     await copyStore(root, target, ownership);
     await rm(join(target, 'owned/storefront-proof.json'), { force: true });
+    // An aligned store lists recurring offers only while its database confirms the mode. This host has no database.
+    await appendFile(join(target, 'owned/store.config.ts'),
+      '\nfor (const config of Object.values(configurations)) delete (config as StoreConfig).purchase.deliveryAlignment;\n');
     const scaffold = spawnSync(process.execPath, ['lifecycle.mjs', 'scaffold', 'client'], { cwd: target, encoding: 'utf8' });
     assert.equal(scaffold.status, 0, scaffold.stderr);
     const unitDir = join(target, 'owned/client');
@@ -345,7 +348,7 @@ test('SSR JSON-LD reports OutOfStock when product stock quantity is 0 (R-21)', (
 });
 
 test('SSR offer lookup preserves the first matching SKU and falls back when that SKU rejects the requested mode', () => {
-  const config = configurations[defaultConfigurationId]!;
+  const config = selectDemoConfiguration();
   const [product] = config.offer.products;
   assert.ok(product);
   const first: StarterCatalogueItem = { ...product, permittedPurchaseModes: ['one_time'] };

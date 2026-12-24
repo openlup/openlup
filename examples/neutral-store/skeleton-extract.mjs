@@ -432,6 +432,13 @@ function mergeImports(statements) {
   return lines.join('\n');
 }
 
+// The settings commands print file names. An older settings file has no such map and stays as it is.
+function nameMergedFiles(body) {
+  const merged = Object.entries(ownedBundles).flatMap(([bundle, paths]) =>
+    Object.keys(paths).filter(path => path !== bundle).map(path => `  '${path}': '${bundle}',\n`));
+  return body.replace('const mergedFiles: Record<string, string> = {};', `const mergedFiles: Record<string, string> = {\n${merged.join('')}};`);
+}
+
 async function projectOwned(source, ownership) {
   const entries = await readdir(join(source, 'owned'), { withFileTypes: true }).catch(error => {
     if (error.code === 'ENOENT') portRequired('owned/', 'A full starter directory is required.');
@@ -470,7 +477,7 @@ async function projectOwned(source, ownership) {
       const { imports, body } = splitImportsAndBody(ts, ast, bundle, modules, managed);
       for (const node of ast.statements) if (!ts.isImportDeclaration(node)) origins.push(path);
       allImports.push(...imports);
-      if (body) bodies.push(`// --- ${path} ---\n${body}`);
+      if (body) bodies.push(`// --- ${path} ---\n${path === 'owned/settings-host.ts' ? nameMergedFiles(body) : body}`);
     }
     const header = mergeImports(allImports);
     const text = `${header ? `${header}\n\n` : ''}${bodies.join('\n\n')}\n`;

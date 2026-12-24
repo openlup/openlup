@@ -12,6 +12,7 @@ import type { ReadinessReport, RequiredSchema } from "@openlup/core/readiness";
 import { withNativeDeliveryAlignmentRenewalAdmission } from "./postgresDeliveryAlignmentStore.js";
 import { createNativeRetryDriver, type NativeRetryDriverOptions } from "./nativeRetryDriver.js";
 import { nativeSubscriptionSchema } from "./nativeSubscriptionSchema.js";
+import { unskippedPage, type SkipSubscription } from "./skippedSubscriptions.js";
 import { createPostgresStockWaitScheduler } from "./postgresStockWaitScheduler.js";
 
 /** Explicit native selection under a host-owned population lease; construction mounts nothing. */
@@ -37,6 +38,9 @@ export function createNativeSubscriptionBinding(input: {
   /** Optional host check for the original purchase before any fresh charge.
    * Return a safe reason code to defer. Prepared attempts still reconcile. */
   initialPurchaseIssue?: (subscriptionId: string) => Promise<string | null>;
+  /** Return true to leave a subscription for another worker. No renewal, stock wait or retry of it is claimed or read back,
+   * and it takes no place in the batch. Expired holds and superseded waits are closed as before. */
+  skipSubscription?: SkipSubscription;
   /** Optional dynamic tax resolver for net_fixed renewals. */
   dynamicTax?: RenewalDynamicTaxPort;
   retry: Pick<NativeRetryDriverOptions, "readFrozenMandate" | "retryInput" | "payments" | "recoveredTemplate" | "retryCadence" | "freshOperationIds">;
@@ -125,9 +129,9 @@ export function createNativeSubscriptionBinding(input: {
         const seen = new Set<string>();
         const boundedStockWait = await stockScheduler.supported();
         if (boundedStockWait) await stockScheduler.closeStale(limit, now);
-        const stockCandidates = boundedStockWait
-          ? await stockScheduler.listCandidates(limit, now)
-          : await stock.listCandidates({ limit, asOf: now });
+        const stockCandidates = await unskippedPage(limit, input.skipSubscription,
+          async page => boundedStockWait ? stockScheduler.listCandidates(page, now) : stock.listCandidates({ limit: page, asOf: now }),
+          row => row.subscriptionId);
         for (const candidate of stockCandidates) {
           seen.add(candidate.subscriptionId);
           const snapshot = candidate.frozenSnapshot;
@@ -197,7 +201,8 @@ export function createNativeSubscriptionBinding(input: {
             }, due(snapshot), now);
           }, deps.policy));
         }
-        const normalDue = (await stock.listNormalDue({ limit, asOf: now })).filter(row => !seen.has(row.subscriptionId));
+        const normalDue = (await unskippedPage(limit, input.skipSubscription,
+          page => stock.listNormalDue({ limit: page, asOf: now }), row => row.subscriptionId)).filter(row => !seen.has(row.subscriptionId));
         renewals.push(...await runRenewalBatchRows(normalDue, row => runOneAutomaticSubscriptionRenewal(deps, row, now), deps.policy, { concurrency }));
         return { retries, renewals };
       });

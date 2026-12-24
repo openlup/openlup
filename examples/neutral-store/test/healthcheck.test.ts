@@ -138,6 +138,7 @@ if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_ru
     const runs = `A background worker runs for the configuration ${config.id}.\n`;
     for (const [status, lines] of [
       ['{"worker":true}', runs],
+      ['{"worker":false,"hold":{"observed":"Recurring jobs are held since then.","fix":"See `./lifecycle jobs`."}}', 'Recurring jobs are held since then. See `./lifecycle jobs`.\n'],
       ['{"worker":false}', `No background worker is connected for the configuration ${config.id}. ${log}`],
       ...['', 'no json', '{}'].map(status => [status, `The background worker could not be checked. ${log}`]),
     ] as [string, string][]) for (const file of ['owned/store.config.ts', 'owned/renewal.config.ts']) {
@@ -148,7 +149,8 @@ if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_ru
         { cwd: directory, env: { PATH: bin, HOME: home, STATUS: status }, encoding: 'utf8' });
       const result = started();
       assert.equal(result.status, 0, result.stderr);
-      assert.equal(result.stdout, lines + `Renewals are off, so no subscription is charged again. To renew subscriptions, set 'enabled: true' in ${file} and run ./lifecycle up again.\n`);
+      assert.equal(result.stdout, lines + (config.renewal.enabled ? ''
+        : `Renewals are off, so no subscription is charged again. To renew subscriptions, set 'enabled: true' in ${file} and run ./lifecycle up again.\n`));
       const structured = started('--json');
       assert.equal(structured.status, 0);
       assert.deepEqual(Object.keys(JSON.parse(structured.stdout)).sort(), ['command', 'configuration', 'exitCode', 'findings', 'formatVersion', 'packs', 'state']);

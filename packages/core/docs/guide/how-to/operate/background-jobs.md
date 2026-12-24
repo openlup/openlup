@@ -109,3 +109,49 @@ npx openlup settings apply <key> --value '<json>' --expected-digest <sha256|abse
 ## Mount store jobs in the neutral starter
 
 In the neutral-store application, export an optional `storeJobs` binding (a `composeStoreJobs(...)` result or `{ composition, runnerMode, cronSecretEnv, lease }`) from `owned/host-mount.ts`. Omitting `storeJobs` keeps `/api/cron/*` disabled across upgrades; exporting it registers `CRON_SECRET`-authenticated `/api/cron/<instanceKey>` handlers on the starter server and exposes the managed starter jobs entrypoint for `openlup jobs doctor|diff|apply` (see the extracted starter's customization guide for full and thin-skeleton `--app` paths).
+
+## Release held recurring jobs
+
+This section needs starter 1.18.0 or later.
+
+A restored database does not know what happened after its backup. A renewal that was paid in the meantime is still due there, and a cancelled subscription is still active. The starter can therefore hold its recurring jobs. While they are held, no renewal, automatic resume, reminder, order mail or tax posting runs, also not for new orders. The worker, the commands and `/api/cron/<instanceKey>` answer `starter_jobs_held`. The shop still sells, and it still takes signed payment events, account actions and `repair-activation`.
+
+1. Stop the original store for good. Stop your own processes that charge, mail or post tax, and every older version of the starter. The hold reaches only this version of the starter and the jobs with a row in `platform_job_controls`.
+2. Read the lists. The command changes nothing:
+
+   ```sh
+   ./lifecycle jobs
+   ```
+
+   It shows when the jobs were held and which renewals the release charges at once. It also shows the orders that were open at the backup, with the payment references of the provider. If a restore put earlier databases aside, it compares with each one that is newer than the backup. The lists hold only what the databases know, so also compare the payments at the provider since the backup. In an older database with two demos, the hold and the release cover both. The due renewals and the tax postings listed are those of the store of the command. `dueRenewalsOfOtherStore` counts the due renewals of the other demo, which its own worker charges after the release.
+3. For each successful payment since the backup, find its order in the panel. If the order is there and unpaid, send the payment event again, then look at the order. Do this before you pause a subscription, because a pause cancels a declined order.
+4. Correct each case in the lists:
+
+   | In the previous database | In this store |
+   | --- | --- |
+   | Cancelled or paused | Repeat it. |
+   | A later next date | Move the date to the same day or, if the case stays, to the next one. If the panel refuses because the old date is near, pause without an end and resume after the old date. |
+   | A renewal with a payment, and its order is here | Send the payment event again. If the order stays unpaid, follow the next row. |
+   | A renewal with a payment, and its order is not here | Pause and resume the subscription, and check that the next date is one interval after the payment. Send the paid parcel from the old order, or refund it. |
+   | An erased customer | Repeat the erasure. |
+
+5. Read `./lifecycle jobs` again, then use the command that it shows:
+
+   ```sh
+   ./lifecycle jobs release <held-since>
+   ```
+
+The release refuses with `starter_jobs_release_differences` while a previous database shows that a customer would be charged wrongly. With several previous databases, the latest date counts. Add `--accept-differences` only for cases that you have checked. Without a previous database there is nothing to compare, and the release says so.
+
+The release charges due renewals at the next pass and sends the waiting order mail and renewal notices. Automatic checkout reminders that are already due are discarded, because their orders can be paid. If a step fails, the store stays held.
+
+Release before you go back to an earlier version of the starter. An earlier version ignores the hold for order mail and tax postings, but its other jobs stay paused.
+
+If the record of the hold is damaged, the commands cannot read it. Check the cases above, then release with one statement. It does not discard reminders, and it does not give back a pause that an operator had set before the hold:
+
+```sql
+WITH released AS (DELETE FROM public.commerce_settings WHERE key = 'starter_jobs_hold')
+UPDATE public.platform_job_controls SET paused_until = NULL WHERE paused_until = '9999-12-31T00:00:00Z';
+```
+
+In the application directory, `docker compose exec database psql -U starter_install -d neutral_store` opens the database for it.

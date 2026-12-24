@@ -192,7 +192,11 @@ for (const [label, initial, refreshed, taxExclusiveFixture] of [
         ...(initial.mode === 'subscription' ? { quoteAcceptance: initial.quoteAcceptance } : {}),
         expectedTotal: initial.expectedTotal,
       }));
-      assert.equal(JSON.stringify(displayed), JSON.stringify(submitDuringEdit ? [initial, refreshed] : [initial, refreshed, refreshed]));
+      // The end arrives on the clock of this device, counted from the send time, without the host's own reading.
+      const shown = ({ observedAt, ...offer }: { observedAt: string; validUntil: string }) =>
+        ({ ...offer, validUntil: new Date(now + Date.parse(offer.validUntil) - Date.parse(observedAt)).toISOString() });
+      const [first, next] = [shown(initial), shown(refreshed)];
+      assert.equal(JSON.stringify(displayed), JSON.stringify(submitDuringEdit ? [first, next] : [first, next, next]));
       assert.equal(consent.checked, true);
       reply(3, null);
       await setImmediate();

@@ -7,6 +7,9 @@ import { assertConfig, isValidMarketTimeZone } from '../shared/config.ts';
 import { retryMaxAgeHours } from '../shared/renewal-config.ts';
 import { configurations, selectConfiguration } from './store.config.ts';
 
+/** The thin skeleton merges these modules, so its builder fills in the file of each one. */
+const mergedFiles: Record<string, string> = {};
+
 export function createSettingsBindings({ db, configuration }: {
   db?: Pool; configuration?: string;
 }): SettingsAppBindings {
@@ -310,7 +313,7 @@ export function createSettingsBindings({ db, configuration }: {
         goal: 'Require automatic delivery alignment before selling a new subscription or mixed cart.',
         schema: z.literal('auto_align').nullable().describe('Omit for no sale requirement (reported as null), or set auto_align.'),
         effect: {
-          appliesTo: 'The starter checks the database mode at quote and draft creation without changing it.',
+          appliesTo: 'The starter checks the database mode and a routable fulfillment port at quote and draft creation without changing them.',
           frozenOn: ['Existing orders can continue and active subscriptions retain their agreements.'],
           impact: 'customer-promise',
         },
@@ -815,6 +818,43 @@ export function createSettingsBindings({ db, configuration }: {
       symbol: 'returns.reasons',
     },
   }, { file });
+  // A store from a brief takes these values from the brief, in the units of the brief, or from `owned/brief-store.ts`,
+  // which makes the whole offer.
+  // The shown value and its schema stay those of the running store.
+  if (config.soleStore) {
+    const brief = 'your store brief', store = 'owned/brief-store.ts', { currency } = config.market;
+    const again = 'Then run `./lifecycle up --brief <file>` again.', fixed = 'The first start fixes it, and a later change is refused.';
+    for (const { location } of Object.values(entries))
+      if (location?.file === file && location.symbol.startsWith('offer.')) location.file = store;
+    const places: Record<string, readonly [file: string, symbol: string, guidance?: string]> = {
+      'offer.shippingMinor': [brief, 'shipping.flat', `In the brief, write an amount in ${currency} as text: "5.00" is stored as 500, and "500" would charge 500.00. ${again}`],
+      'offer.freeShippingFromMinor': [brief, 'shipping.freeFrom', `In the brief, write an amount in ${currency} as text: "50.00" is stored as 5000. Leave the field out when delivery is never free. ${again}`],
+      'offer.subscriptionDiscountBps': [brief, 'plans.discountPercent', `In the brief, write a percentage as text: "10" is stored as 1000. ${fixed}`],
+      'subscriptionOffers.deliveryCycles': [brief, 'plans', `In the brief, \`cadencesDays\` and \`defaultCadenceDays\` are numbers of days. ${fixed} The unit and line limits are in the function \`storeFromBrief\`.`],
+      'quote.acquisition.graduationCadenceDays': [brief, 'plans.defaultCadenceDays', `In the brief, it is a number of days. ${fixed}`],
+      market: [brief, 'market', fixed],
+      'market.localePolicy': [brief, 'market.locale', 'A store from a brief has English only.'],
+      'subscriptions.rescheduleTimeZone': [brief, 'market.timezone'],
+      'purchase.contact': [store, 'purchase.contact'],
+      'subscriptionEditing.sizedPreferences': [store, 'subscriptionEditing.sized'],
+      subscription_minimum_base_units: [store, 'minimumBaseUnits'],
+      subscription_sized_intro_phase: [store, 'subscriptionEditing.sized'],
+    };
+    for (const [key, [file, symbol, guidance]] of Object.entries(places)) {
+      const entry = entries[key] ?? installed.entries[key];
+      if (!entry) continue;
+      entry.location = { file, symbol };
+      if (!guidance || !entry.descriptor) continue;
+      const { goal, schema } = entry.descriptor;
+      entry.descriptor = { ...entry.descriptor, goal: `${goal} ${guidance}`,
+        ...(schema ? { schema: schema.describe(`The stored value, not the text in the brief. ${schema.description}`) } : {}) };
+    }
+  }
+  // One merged file has several names twice, such as `recovery`, so the place also gives the section.
+  for (const entry of [...Object.values(entries), ...Object.values(installed.entries)]) {
+    const { file: module, symbol } = entry.location ?? {}, merged = module && mergedFiles[module];
+    if (merged) entry.location = { file: merged, symbol: `${symbol} (section ${module})` };
+  }
   return {
     stockSourceKey: `starter-demo:${config.id}`,
     file: {

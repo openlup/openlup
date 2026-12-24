@@ -399,8 +399,8 @@ export function createLifecycleNoticeHost(input: {
               : `Pricing mode: net_fixed (recurring net ${subtotalMinor} + shipping ${shippingMinor} ${currencyCode} (${copy.minorUnits}); applicable sales tax calculated at each renewal)`);
           } else {
             lines.push(pl
-              ? `Tryb cenowy: gross_fixed (kwota cykliczna ${subtotalMinor + shippingMinor} ${currencyCode} (${copy.minorUnits}), z podatkiem)`
-              : `Pricing mode: gross_fixed (recurring total ${subtotalMinor + shippingMinor} ${currencyCode} (${copy.minorUnits}), taxes included)`);
+              ? `Tryb cenowy: gross_fixed (kwota cykliczna ${subtotalMinor + shippingMinor} ${currencyCode} (${copy.minorUnits}), z ewentualnym podatkiem)`
+              : `Pricing mode: gross_fixed (recurring total ${subtotalMinor + shippingMinor} ${currencyCode} (${copy.minorUnits}), including any tax)`);
           }
           if (typeof nextCycleAt === 'string' && nextCycleAt) {
             lines.push(`${copy.charge}: ${nextCycleAt}`);

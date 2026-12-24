@@ -160,10 +160,16 @@ export function selectUniqueEffectivePriceList(
 }
 
 function effective<T>(values: readonly TimedAuthorityValue<T>[], atTime: string): TimedAuthorityValue<T>[] {
-  const atMs = Date.parse(atTime);
+  const at = microseconds(atTime);
   return values.filter(({ validFrom, validTo }) => {
-    const fromMs = Date.parse(validFrom);
-    const toMs = validTo === null ? null : Date.parse(validTo);
-    return Number.isFinite(atMs) && Number.isFinite(fromMs) && fromMs <= atMs && (toMs === null || toMs > atMs);
+    const from = microseconds(validFrom);
+    const to = validTo === null ? null : microseconds(validTo);
+    return Number.isFinite(at) && Number.isFinite(from) && from <= at && (to === null || to > at);
   });
+}
+
+/** PostgreSQL keeps microseconds that a JavaScript date drops, so two instants of one millisecond stay apart. */
+function microseconds(instant: string): number {
+  const rest = /\.\d{3}(\d{1,3})/u.exec(instant)?.[1] ?? "";
+  return Date.parse(instant) * 1000 + Number(rest.padEnd(3, "0"));
 }
