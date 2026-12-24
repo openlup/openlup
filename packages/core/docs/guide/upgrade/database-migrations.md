@@ -863,7 +863,7 @@ WITH paused AS (
 ), held AS (
   INSERT INTO public.commerce_settings (key, value_text)
   SELECT 'starter_jobs_hold', jsonb_build_object('backupAt', '2027-01-10T09:15:00Z',
-      'heldAt', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+      'heldAt', (to_jsonb(date_trunc('second', now() AT TIME ZONE 'UTC')) #>> '{}') || 'Z',
       'reason', 'restored', 'paused', jobs)::text
     FROM paused
   ON CONFLICT (key) DO NOTHING
