@@ -322,7 +322,7 @@ it("finishes a restore after the connection is lost, and uses the port that was 
   shop(store, "INSERT INTO paid_order VALUES ('connection-2'); CREATE TABLE damaged ()");
   const port = String(Number(store.port) + 1);
   const run = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", "lifecycle.mjs", "restore", file], { cwd: store.directory, detached: true,
-    env: environment({ PWD: store.directory, OPENLUP_STARTER_PORT: port, ...dockerThat(`case "$*" in *' stop application') "$real" "$@"; kill -HUP -- "-$PPID"; sleep 1; exit 0 ;; esac`) }) });
+    env: environment({ PWD: store.directory, OPENLUP_STARTER_PORT: port, ...dockerThat(`case "$*" in *' stop application') "$real" "$@"; kill -s HUP -- "-$PPID"; sleep 1; exit 0 ;; esac`) }) });
   let output = "";
   run.stderr.on("data", (bytes: Buffer) => {
     output += bytes.toString();
