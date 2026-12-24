@@ -2140,6 +2140,28 @@ it('closes the case of a proven second payment that a person returned, on a card
   } finally { await store.close(); }
 }, 180_000);
 
+it('keeps the case of a second payment whose refund by the store failed, also when a later read of it fails', () => withStore(async (provider, store, adapter) => {
+  const subject = await subscribed(store, provider, adapter), row = await declineLater(subject, provider, 0);
+  expect(await store.as('subscription.cancelDirect', (await customer(subject, subject.at(0))).client, { subscriptionRef: subject.id })).toMatchObject({ ok: true });
+  collect(subject, row, 1);
+  // The provider makes each refund of the store and ends it as failed. It signs its event for a refund as soon as it exists.
+  provider.state.refunded = refund => { refund.status = 'failed'; };
+  const run = async (hours: number) => await renewal(adapter, new Date(Date.now() + hours * hour));
+  await run(1);
+  expect(await refundEvent(store, provider, row)).toBe(200);
+  for (const hours of [26, 51, 76]) await run(hours);
+  let failed = 0;
+  provider.state.before = (call, paid) => { if (call === 'read' && paid!.id === row.id) { failed++; throw new Error('synthetic outage'); } };
+  await run(101);
+  expect(failed).toBeGreaterThan(0);
+  expect(await panelReturns(subject)).toEqual([row.id]);
+  delete provider.state.before;
+  delete provider.state.refunded;
+  for (const hours of [126, 151]) await run(hours);
+  expect(provider.refunds.filter(refund => refund.status === 'succeeded')).toHaveLength(1);
+  expect(await panelReturns(subject)).toEqual([]);
+}), 180_000);
+
 it('returns no money that the provider does not name as a payment of this renewal', () => withStore(async (provider, store, adapter) => {
   for (const [name, change] of [
     ['another order', (row: Row) => { row.metadata = { paymentIntentId: randomUUID() }; }],
