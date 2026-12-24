@@ -222,6 +222,20 @@ describe('the hold and its release', () => {
     const silent = { query: async (text: string, values?: unknown[]) => { if (text.includes('commerce_settings')) throw new Error('no answer'); return runtime.query(text, values); } };
     expect(await admitStoreJobs(silent as never, 'recurring')).toMatchObject({ admitted: false, ...guide });
   });
+  it('a second hold over a record that cannot be read changes nothing, so no earlier pause is lost', async () => {
+    await owner.query("INSERT INTO public.platform_job_controls (job_name,active_driver,paused_until) VALUES ($1,'scheduler','2030-01-01T00:00:00Z') ON CONFLICT (job_name) DO UPDATE SET paused_until=EXCLUDED.paused_until", [names.renewal]);
+    await hold();
+    const good = await record(), damaged = good!.slice(0, -1);
+    const write = (text: string) => owner.query("UPDATE public.commerce_settings SET value_text=$1 WHERE key='starter_jobs_hold'", [text]);
+    await write(damaged); await owner.query("UPDATE public.platform_job_controls SET paused_until='2031-01-01T00:00:00Z' WHERE job_name=$1", [names.care]);
+    const before = await controls();
+    await putBackStoreJobs(client, await hold('replaced')); expect([await controls(), await record()]).toEqual([before, damaged]);
+    await hold(); expect([await controls(), await record()]).toEqual([before, damaged]);
+    expect(await recurring()).toMatchObject({ admitted: false, code });
+    // The operator repairs the record, and the release then knows both pauses.
+    await write(good!); expect(await release()).toMatchObject({ released: true });
+    expect(await controls()).toMatchObject({ [names.renewal]: '2030-01-01 00:00:00+00', [names.care]: '2031-01-01 00:00:00+00', [names.checkout]: null });
+  });
   it('a failed step of the release leaves the store held', async () => {
     await hold('replaced');
     const before = [await controls(), await record()];
