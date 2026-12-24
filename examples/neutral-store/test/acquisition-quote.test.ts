@@ -425,7 +425,7 @@ test('expired stamped checkout replays the saved pending and completed purchase'
   const resumable = ['commerce_register_order_destination','fulfillment_record_stock_current','fulfillment_reserve_purchase_order_items',
     'subscription_declare_provisional_activation','commerce_open_settlement_intent'];
   const effects: string[] = [], unexpected: string[] = [], receiptCalls: unknown[][] = [];
-  let stockFailure: unknown;
+  let stockFailure: unknown, stockRows: { sku: string }[] = [];
   let receiptMismatch = false;
   let receiptExpired = false;
   let savedQuoteChecks = 0;
@@ -444,6 +444,7 @@ test('expired stamped checkout replays the saved pending and completed purchase'
     if (sql.includes('initial_checkout')) return { rows: [{ initial_checkout: true }] };
     if (sql.includes('FROM public.commerce_orders WHERE id=$1')) return { rows: [stored] };
     if (sql.includes('FROM public.commerce_order_items')) return { rows: [{ id: stored.id, sku_id: stored.id, quantity: 1 }] };
+    if (sql.startsWith('SELECT sku FROM public.fulfillment_stock_current')) return { rows: stockRows };
     const step = resumable.find(name => sql.includes(name));
     if (!step) { unexpected.push(sql); throw new Error('Live quote or unexpected effect'); }
     effects.push(step);
@@ -548,6 +549,12 @@ test('expired stamped checkout replays the saved pending and completed purchase'
     assert.deepEqual(effects, resumable.slice(0, 2));
   }
   assert.deepEqual(outcomes, expected);
+  // A product with a stock row needs no first value, so the changed configuration that failed above is not even compared.
+  stockRows = cart.lines.map(({ sku }) => ({ sku }));
+  effects.length = 0;
+  assert.deepEqual(withToken(await replay(input)), response);
+  assert.deepEqual(effects, resumable.filter(step => step !== 'fulfillment_record_stock_current'));
+  stockRows = [];
   // A pre-existing one-time order can carry a stamp from before totals were required.
   const { quoteAcceptance: _acceptance, ...selection } = withoutTotal;
   const legacy = { ...selection, cart: { ...cart, mode: 'one_time', cadenceDays: null } };
@@ -1152,6 +1159,7 @@ test('fresh checkout compensates a rejected stock write before reading or reserv
       id: orderId, client_id: clientId, status: 'pending_payment', created_at: validFrom,
     }] };
     if (sql.includes('commerce_register_order_destination')) { effects.push('destination'); return { rows: [{ result: {} }] }; }
+    if (sql.startsWith('SELECT sku FROM public.fulfillment_stock_current')) return { rows: [] };
     if (sql.includes('fulfillment_record_stock_current')) { effects.push('stock'); throw driver; }
     if (sql.includes('commerce_cancel_abandoned_purchase_checkout')) {
       effects.push('compensation');

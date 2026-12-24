@@ -108,6 +108,7 @@ async function provisionRuntimeVerifier(connection: InstallConnection, password:
 
 export interface DemonstrationInstallation {
   connection: InstallConnection;
+  /** Another writer, on its own connection. Without one the installer writes on `connection`, where it can lock out a stock count. */
   stock?: Pick<FulfillmentStockSyncPort,'recordProviderStockCurrent'>;
   catalogueRules?: Uint8Array;
   catalogueBuildDirectory?: string;
@@ -430,6 +431,17 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
       outcomes.push({ id, version, outcome: retained.rows.length ? 'unchanged' : 'installed',
         types: types.map(({ key, version }) => ({ key, version })), taxClasses: taxClasses.map(({ key }) => key) });
     }
+    // An owner may list a product here after publishing it. The publication keeps its own IDs, facts, price and stock.
+    const { rows: published } = await connection.query(`SELECT s.sku FROM public.catalog_skus s
+      JOIN unnest($1::text[],$2::uuid[]) AS seeded(sku,id) ON seeded.sku=s.sku AND seeded.id<>s.id
+      WHERE s.publication_facts IS NOT NULL`, [seed.skus.map(row => row.sku), seed.skus.map(row => row.id)]);
+    const publishedProducts = new Set(seed.skus.filter(row => published.some(({ sku }) => sku === row.sku)).map(row => row.product_id));
+    const seeds = (row: { product_id: string }) => !publishedProducts.has(row.product_id);
+    const catalogue = editorProducts(config).filter(({ sku }) => !seed.skus.some(row => row.sku === sku && !seeds(row)));
+    seed.skus = seed.skus.filter(seeds);
+    seed.prices = seed.prices.filter(row => seed.skus.some(sku => sku.id === row.variant_id));
+    seed.products = seed.products.filter(row => !publishedProducts.has(row.id));
+    seed.documents = seed.documents.filter(row => !publishedProducts.has(row.productId));
     for (const row of seed.products) await connection.query(`INSERT INTO public.catalog_products
       (id, slug, status, name, description) VALUES ($1,$2,$3,$4,$5)
       ON CONFLICT (id) DO UPDATE SET slug=EXCLUDED.slug, status=EXCLUDED.status,
@@ -463,25 +475,6 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
       { key: 'settlement_currency', value: settlement.currency }];
     for (const row of settings) await connection.query(`INSERT INTO public.commerce_settings(key,value_text)
       VALUES($1,$2) ON CONFLICT(key) DO ${databasePolicyAuthority && row.key === 'subscription_retry_schedule' ? 'NOTHING' : 'UPDATE SET value_text=EXCLUDED.value_text'}`, [row.key,row.value]);
-    const stock = installation.stock ?? (await import('@openlup/platform/fulfillment').catch(error => { throw installationFailure(error); }))
-      .createPostgresFulfillmentStockSyncPort(installation.connection,
-      { sourceKey: `starter-demo:${config.id}`,readLocalInventoryStock: async () => [] });
-    const catalogue = editorProducts(config);
-    for (const product of catalogue) {
-      try {
-        await stock.recordProviderStockCurrent({ requestKey: `starter-stock:${product.sku}`,snapshot: {
-          providerRef: config.purchase.stock.providerRef,collectedAt: config.purchase.stock.collectedAt,sourceRevision: null,revisionSource: 'collection',quantityKind: 'snapshot',
-          skuRef: product.sku,totalQuantity: product.stockQuantity,forSaleQuantity: product.stockQuantity,reservedOrUnavailableQuantity: 0,syncRunId: config.purchase.stock.syncRunId },
-          inventoryClass: 'sellable',lastSyncedAt: config.purchase.stock.collectedAt,staleAfter: config.purchase.stock.staleAfter });
-      } catch (error) {
-        if (error instanceof FulfillmentStockReplayConflictError)
-          throw refusal('fulfillment_stock_current_idempotency_conflict', 'owned/store.config.ts',
-            `The stock inputs for SKU ${product.sku} in owned/store.config.ts conflict with its installed request.`,
-            'An earlier request for this SKU recorded different stock inputs.',
-            'Restore the original stock inputs for this SKU, then rerun the demo installer.');
-        throw error;
-      }
-    }
     const explicit = usesExplicitBundlePrices(config);
     const seedPrices = !explicit || await installExplicitPriceList(connection, settlement);
     if (!explicit) for (const row of seed.priceLists) await connection.query(`INSERT INTO public.price_lists
@@ -616,6 +609,8 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
     }
     if (catalogueReceipt && artifact && legacyPack)
       stagedBuild = stageStarterCatalogueBuild(artifact, catalogueReceipt, installation.catalogueBuildDirectory, legacyPack.types[0]!);
+    // The last step, because a stock count waits from its lock until COMMIT.
+    await installConfiguredStock(config, catalogue, installation, connection);
     await connection.query('COMMIT');
   } catch (error) {
     try {
@@ -642,6 +637,45 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
     try { discardAdopterBuilds(); }
     catch (error) { throw installationFailure(error, '/packs', 'publish'); }
   });
+}
+
+/** Records the configured quantity of every product without a stock row. A row that a count wrote stays as it is. */
+async function installConfiguredStock(config: StoreConfig, catalogue: readonly { sku: string; stockQuantity: number }[],
+  installation: DemonstrationInstallation, connection: InstallConnection) {
+  const sourceKey = `starter-demo:${config.id}`, { stock: policy } = config.purchase;
+  const stock = installation.stock ?? (await import('@openlup/platform/fulfillment').catch(error => { throw installationFailure(error); }))
+    .createPostgresFulfillmentStockSyncPort(installation.connection, { sourceKey, readLocalInventoryStock: async () => [] });
+  const seeds = new Map(catalogue.map(product => [product.sku, product.stockQuantity]));
+  const quantities = new Map([...seeds, ...Object.entries(policy.quantities).filter(([sku]) => !seeds.has(sku))]);
+  // Whether each stock row began with a request of an installer or a checkout, or with a count.
+  const readRows = async () => new Map((await connection.query(`SELECT stock.sku, EXISTS (SELECT 1 FROM public.fulfillment_stock_operations
+    WHERE idempotency_key='starter-stock:'||stock.sku) AS configured FROM public.fulfillment_stock_current stock WHERE stock.source_key=$1`,
+  [sourceKey])).rows.map(row => [row.sku, row.configured]));
+  let rows = await readRows();
+  const missing = [...quantities.keys()].filter(sku => !rows.has(sku));
+  if (missing.length && !installation.stock) {
+    // A first checkout takes the lock of its request before it writes the row. The same order here cannot block it.
+    await connection.query(`SELECT pg_advisory_xact_lock(hashtextextended('starter-stock:'||sku,0)) FROM unnest($1::text[]) AS sku`, [missing]);
+    await connection.query('LOCK TABLE public.fulfillment_stock_current IN SHARE ROW EXCLUSIVE MODE');
+    rows = await readRows();
+  }
+  for (const [sku, quantity] of quantities) {
+    // Only a seeded product repeats its request, which refuses a changed configuration.
+    if (rows.has(sku) && !(seeds.has(sku) && rows.get(sku))) continue;
+    try {
+      await stock.recordProviderStockCurrent({ requestKey: `starter-stock:${sku}`,snapshot: {
+        providerRef: policy.providerRef,collectedAt: policy.collectedAt,sourceRevision: null,revisionSource: 'collection',quantityKind: 'snapshot',
+        skuRef: sku,totalQuantity: quantity,forSaleQuantity: quantity,reservedOrUnavailableQuantity: 0,syncRunId: policy.syncRunId },
+        inventoryClass: 'sellable',lastSyncedAt: policy.collectedAt,staleAfter: policy.staleAfter });
+    } catch (error) {
+      if (error instanceof FulfillmentStockReplayConflictError)
+        throw refusal('fulfillment_stock_current_idempotency_conflict', 'owned/store.config.ts',
+          `The stock inputs for SKU ${sku} in owned/store.config.ts conflict with its installed request.`,
+          'An earlier request for this SKU recorded different stock inputs.',
+          'Restore the original stock inputs for this SKU, then rerun the demo installer.');
+      throw error;
+    }
+  }
 }
 
 /** Lets an operator prepare parcels by hand. A port that an operator changed stays as it is. */
@@ -770,9 +804,7 @@ export async function bootstrapDemonstration(config: StoreConfig, progress: Node
   }, () => bootstrap.end());
   try {
     await prepare();
-    const { createPostgresFulfillmentStockSyncPort } = await import('@openlup/platform/fulfillment');
-    const stock = createPostgresFulfillmentStockSyncPort(connection, { sourceKey: `starter-demo:${config.id}`, readLocalInventoryStock: async () => [] });
-    return { connection, stock, installRole, runtimeRole, close: () => connection.end() };
+    return { connection, installRole, runtimeRole, close: () => connection.end() };
   } catch (error) {
     return withInstallationCleanup(async () => { throw error; }, () => connection.end());
   }

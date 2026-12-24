@@ -1,5 +1,6 @@
+import { smallestCart } from '../shared/offer.ts';
 import { operations } from '../shared/api.ts';
-import { routes } from '../shared/routes.ts';
+import { productPath, routes } from '../shared/routes.ts';
 import { expect, test, type Browser, type Page, type Request, type Route } from '@playwright/test';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -13,7 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'vite';
 import type { StorefrontProofFile } from '@openlup/platform/lifecycle';
 import { ACQUISITION_TERMS_CAPABILITY, commerceQuoteV2Schema } from '@openlup/platform/pricing';
-import { storefrontAnchor } from '@openlup/platform/storefront';
+import { formatAmount, storefrontAnchor, toDisplayAmount } from '@openlup/platform/storefront';
 import { createPageHandle, runStorefrontScenario, storefrontFixtureStates, storefrontScenarios } from '@openlup/platform/storefront/testing';
 import { purchaseRecordKey } from '../client/purchase.ts';
 import { starterStorefrontCommands, starterStorefrontKeyHeader, storefrontBuildIdentity, storefrontTestTimeoutMs, unsoldModeCart, type StorefrontProof } from './storefront-proof-kit.ts';
@@ -1367,6 +1368,146 @@ test.describe(() => {
       await restored;
       await expect(page.locator('.product-detail')).toBeVisible();
       await expect(offer).toHaveCount(0);
+    });
+  });
+
+  test('a product link shows the stock at the click, not when the list was opened', async ({ page }) => {
+    await withOwnedPreview(async base => {
+      const store = structuredClone(config), product = store.offer.products[0]!;
+      delete store.purchase.deliveryAlignment;
+      product.permittedPurchaseModes = ['one_time']; // The offer below is a one-time offer, also in a store that sells only subscriptions.
+      // One order minimum does not reach the store's minimum product amount.
+      store.offer.maxUnits = Math.max(store.offer.maxUnits, store.offer.minUnits * 2);
+      store.quote.acquisition.minimumProductPayableMinor = product.unitPrice.amountMinor * store.offer.minUnits + 1;
+      const smallest = smallestCart(store, product, 'one_time');
+      if (!smallest.ok) throw new Error(smallest.issues[0]!.code);
+      const { cart } = smallest, { quantity } = cart.lines[0]!;
+      let inStock = true;
+      await page.route('**/api/config', route => route.fulfill({ json: { config: store } }));
+      await page.route('**/api/actions/storefront.catalogue', route => route.fulfill({ json: { ok: true, value: { products: [product] } } }));
+      // Supply the same per-document state as the owned SSR host on this static preview.
+      await page.route('**/products**', async route => {
+        const response = await route.fetch();
+        const state = JSON.stringify({ catalogueProducts: [product], catalogueError: null, offersBySku: buildSsrOffersBySku(store, base,
+          new URL(route.request().url()).pathname, [product], new Map([[product.sku, { published: { one_time: { cart, unitMinor: 3900, inStock } } }]])) }).replaceAll('<', '\\u003c');
+        await route.fulfill({ response, body: (await response.text()).replace('</head>',
+          `<script type="application/json" data-openlup-ssr>${state}</script></head>`) });
+      });
+      const detail = page.locator('.product-detail'), soldOut = detail.getByRole('button', { name: 'Out of stock' });
+      await page.goto(base + routes.catalog.en);
+      await expect(page.locator('main .price')).toBeVisible();
+      await page.getByRole('link', { name: 'View product' }).click();
+      await expect(detail).toBeVisible();
+      await expect(detail).toContainText(`One-time purchase from ${quantity} units`);
+      await expect(detail.locator('.price')).toContainText('39.00');
+      await expect(soldOut).toHaveCount(0);
+      await detail.getByRole('link', { name: 'Catalog' }).click();
+      inStock = false;
+      await page.getByRole('link', { name: 'View product' }).click();
+      await expect(soldOut).toBeDisabled();
+    });
+  });
+
+  test('going back to a product page or a list shows the price of now, and a link inside the page keeps the page', async ({ page }) => {
+    await withOwnedPreview(async base => {
+      const store = structuredClone(config), product = store.offer.products[0]!, path = productPath(product.slug, 'en');
+      delete store.purchase.deliveryAlignment;
+      product.permittedPurchaseModes = ['one_time'];
+      // A published product, whose price in a list comes with the catalogue.
+      let now = { unitMinor: 3900, inStock: true };
+      const current = () => ({ ...product, minQuantity: 1, unitPrice: { ...product.unitPrice, amountMinor: now.unitMinor } });
+      const cart = { schemaVersion: 1 as const, configuration: store.id, mode: 'one_time' as const, cadenceDays: null, lines: [{ sku: product.sku, quantity: 1 }] };
+      await page.route('**/api/config', route => route.fulfill({ json: { config: store } }));
+      await page.route('**/api/actions/storefront.catalogue', route => route.fulfill({ json: { ok: true, value: { products: [current()] } } }));
+      // Supply the same per-document state as the owned SSR host on this static preview.
+      await page.route('**/products**', async route => {
+        const response = await route.fetch();
+        const state = JSON.stringify({ catalogueProducts: [current()], catalogueError: null, offersBySku: buildSsrOffersBySku(store, base, path, [current()],
+          new Map([[product.sku, { published: { one_time: { cart, ...now } } }]])) }).replaceAll('<', '\\u003c');
+        await route.fulfill({ response, body: (await response.text()).replace('</head>', `<script type="application/json" data-openlup-ssr>${state}</script></head>`) });
+      });
+      const detail = page.locator('.product-detail'), price = page.locator('main .price'), quantity = detail.locator('#product-quantity');
+      await page.goto(base + path);
+      await expect(price).toContainText('39.00');
+      // A link to a place on the same page also makes a history entry. It must not lose what the buyer typed.
+      await quantity.fill('2');
+      for (const hash of ['#one', '#two']) await page.evaluate(to => { location.hash = to; }, hash);
+      await page.goBack();
+      await page.waitForLoadState('networkidle');
+      await expect(quantity).toHaveValue('2');
+      for (const [index, link] of ['Cart', 'Catalog'].entries()) {
+        await page.locator('header').getByRole('link', { name: link, exact: true }).click();
+        await expect(detail).toHaveCount(0);
+        now = { unitMinor: 4500 + index * 100, inStock: index === 0 };
+        await page.goBack();
+        await expect(detail).toBeVisible();
+        await expect(price).toContainText(index ? '46.00' : '45.00');
+        await expect(detail.getByRole('button', { name: 'Out of stock' })).toHaveCount(index);
+      }
+      await page.goto(base + routes.catalog.en);
+      await expect(price).toContainText('46.00');
+      await page.getByRole('link', { name: 'View product' }).click();
+      await expect(detail).toBeVisible();
+      now = { unitMinor: 4700, inStock: true };
+      await page.goBack();
+      await expect(detail).toHaveCount(0);
+      await expect(price).toContainText('47.00');
+    });
+  });
+
+  test('the large price is the price of the published offer, and without one the price of the smallest order', async ({ browser }) => {
+    const { currency } = config.market, plan = config.offer.defaultCadenceDays, other = config.offer.cadenceDays.find(days => days !== plan) ?? plan;
+    const text = (minor: number) => formatAmount(toDisplayAmount(minor, currency), { locale: 'en' });
+    await withOwnedPreview(async base => {
+      const show = async (mode: 'one_time' | 'subscription', path: (slug: string) => string, run: (page: Page, asked: Request[]) => Promise<void>,
+        published?: { days: number | null; units?: number }, file: { minimum?: number; discount?: number; most?: number } = {}) => {
+        const store = structuredClone(config), product = store.offer.products[0]!, page = await browser.newPage(), asked: Request[] = [];
+        product.permittedPurchaseModes = [mode];
+        if (published) product.unitPrice.amountMinor = 2900;
+        if (file.minimum) store.quote.acquisition.minimumProductPayableMinor = file.minimum;
+        if (file.discount) store.offer.subscriptionDiscountBps = file.discount;
+        if (file.most) store.offer.maxUnits = file.most;
+        try {
+          await page.route('**/api/config', route => route.fulfill({ json: { config: store } }));
+          await page.route('**/api/actions/storefront.catalogue', route => route.fulfill({ json: { ok: true, value: { products: [product] } } }));
+          // Supply the same per-document state as the owned SSR host on this static preview.
+          await page.route('**/products**', async route => {
+            const cart = published && { schemaVersion: 1 as const, configuration: store.id, mode, cadenceDays: published.days, lines: [{ sku: product.sku, quantity: published.units ?? 1 }] };
+            const response = await route.fetch(), offersBySku = buildSsrOffersBySku(store, base, new URL(route.request().url()).pathname, [product],
+              new Map([[product.sku, { published: cart ? { [mode]: { cart, unitMinor: 2750, inStock: true } } : {} }]]));
+            const state = JSON.stringify({ catalogueProducts: [product], catalogueError: null, offersBySku }).replaceAll('<', '\\u003c');
+            await route.fulfill({ response, body: (await response.text()).replace('</head>', `<script type="application/json" data-openlup-ssr>${state}</script></head>`) });
+          });
+          await page.route('**/api/actions/offer.validate', route => {
+            asked.push(route.request());
+            return published ? route.fulfill({ json: { ok: false, code: 'quantity_invalid' } }) : route.continue();
+          });
+          await page.goto(base + path(product.slug));
+          await run(page, asked);
+        } finally { await page.close(); }
+      };
+      const priced = async (page: Page, asked: Request[]) => {
+        await page.waitForLoadState('networkidle');
+        await expect(page.locator('.product-detail .price')).toHaveText(text(2750));
+        expect(asked).toEqual([]);
+      };
+      const detail = (slug: string) => productPath(slug, 'en');
+      await show('one_time', detail, priced, { days: null });
+      await show('subscription', detail, priced, { days: plan });
+      // The introductory offer does not continue on this plan. After an operator ended that offer, buyers can take it.
+      await show('subscription', detail, priced, { days: other });
+      // One unit costs less than the minimum, but not by the smaller discount in the store's file.
+      await show('subscription', detail, priced, { days: plan, units: 2 }, { minimum: 2800, discount: 100 });
+      // One unit reaches the minimum, but not by the larger discount in the store's file, and a buyer can take only one.
+      await show('subscription', detail, priced, { days: plan }, { minimum: 2600, discount: 3000, most: 1 });
+      for (const mode of config.offer.products[0]!.permittedPurchaseModes) for (const path of [detail, () => routes.catalog.en]) {
+        await show(mode, path, async (page, asked) => {
+          await expect.poll(() => asked.length).toBe(1);
+          expect(asked[0]!.postDataJSON().cart).toMatchObject({ mode, cadenceDays: mode === 'subscription' ? plan : null, lines: [{ quantity: config.offer.minUnits }] });
+          const answer = await (await asked[0]!.response())!.json();
+          await expect(page.locator('main .price')).toHaveText(answer.ok ? text(answer.value.lines[0].unitMinor) : 'Price unavailable');
+        });
+      }
     });
   });
 
