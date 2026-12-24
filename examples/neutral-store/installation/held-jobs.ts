@@ -18,7 +18,7 @@ export async function connectInstaller(database: string, address: pg.ClientConfi
   return client;
 }
 
-/** The pause of a held job. No operator chooses this time, so the release knows its own pauses by it. */
+/** The pause of a held job. The release knows its own pauses by it. An operator can have chosen it too, before the first hold. */
 const forever = '9999-12-31T00:00:00Z';
 type Db = pg.ClientBase;
 type Row = Record<string, unknown>;
@@ -56,7 +56,7 @@ export async function holdStoreJobs(db: Db, config: StoreConfig, { reason, backu
     await db.query(`INSERT INTO public.platform_job_controls (job_name,active_driver) SELECT unnest($1::text[]),'scheduler' ON CONFLICT DO NOTHING`,
       [[`subscription-renewal:${config.renewal.population}`, `subscription-care:${config.id}`, `starter-checkout:${config.id}`]]);
     const paused = Object.fromEntries((await jobs()).filter(job => !upkeepJobs.includes(job.name))
-      .map(job => [job.name, job.held ? before?.paused[job.name] ?? null : job.until]));
+      .map(job => [job.name, job.held && record ? before?.paused[job.name] ?? null : job.until]));
     await db.query('UPDATE public.platform_job_controls SET paused_until=$1 WHERE job_name=ANY($2::text[])', [forever, Object.keys(paused)]);
     const hold: JobsHold = { backupAt: before && Date.parse(before.backupAt) < Date.parse(since) ? before.backupAt : since,
       heldAt: new Date().toISOString(), reason, paused };
@@ -101,7 +101,8 @@ async function readStore(db: Db) {
       FROM public.commerce_settlement_intents i WHERE i.renewal_operation_id=op.id) m ON true ORDER BY op.scheduled_at,op.id`)).rows as Renewal[];
   const erased = (await db.query(`SELECT e.client_id AS customer,${iso('e.completed_at')} AS at FROM public.identity_privacy_erasures e
     WHERE e.client_id IS NOT NULL ORDER BY e.completed_at`)).rows as { customer: string; at: string }[];
-  return { subscriptions: new Map(subscriptions.map(row => [row.id, row])), renewals: new Map(renewals.map(row => [row.renewal, row])), erased };
+  const customers = new Set((await db.query('SELECT id FROM public.clients')).rows.map(row => String(row.id)));
+  return { subscriptions: new Map(subscriptions.map(row => [row.id, row])), renewals: new Map(renewals.map(row => [row.renewal, row])), customers, erased };
 }
 type Store = Awaited<ReturnType<typeof readStore>>;
 
@@ -125,12 +126,12 @@ function compareStores(here: Store, there: Store) {
     if (charges && !right) stopsRelease.push(active ? `the next date there is ${theirs.next}`
       : `${theirs.status} there${theirs.resumes ? ` until ${theirs.resumes}` : ''}${ours.resumes ? `, paused here until ${ours.resumes}` : ''}`);
     const payments = unknown.get(theirs.id) ?? [];
-    for (const { renewal, date, paid, pending, attempts } of payments) {
+    for (const { renewal, date, paid, pending } of payments) {
       const known = here.renewals.get(renewal);
       // A renewal that this store does not know: a settled payment has moved the date there, so the dates tell. One without a
       // result has moved nothing, so it always stops. A renewal that it knows: an attempt that waits for its result here can
-      // still be declined and tried again, after a later attempt was paid there.
-      if (charges && (known ? known.retried || !known.attempts || known.pending && attempts > known.attempts : pending || !right))
+      // still be declined and tried again, although this or a later attempt was paid there.
+      if (charges && (known ? known.retried || !known.attempts || known.pending : pending || !right))
         stopsRelease.push(`the renewal of ${date} ${paid ? 'is paid' : 'was sent to the provider'} there${pending && !paid ? ', without a result' : ''}`);
     }
     if (same && !payments.length) return [];
@@ -138,7 +139,9 @@ function compareStores(here: Store, there: Store) {
       ...(payments.length ? { renewalsWithPaymentThere: payments.map(({ date, paid }) => ({ date, state: paid ? 'paid' : 'sent to the provider' })) } : {}), stopsRelease }];
   });
   const erased = new Set(here.erased.map(row => row.customer));
-  return { subscriptions, erasures: there.erased.filter(row => !erased.has(row.customer)) };
+  // Nobody can erase a customer here whom this store never knew.
+  return { subscriptions, erasures: there.erased.filter(row => here.customers.has(row.customer) && !erased.has(row.customer))
+    .map(row => ({ ...row, stopsRelease: ['this customer was erased there. Repeat the erasure here'] })) };
 }
 
 /** Compare with every database that a restore put aside since the backup. */
@@ -223,8 +226,8 @@ export async function releaseStoreJobs(db: Db, heldAt: string, connect = connect
     // Nobody resumes or moves a subscription between the comparison and the release.
     await db.query('LOCK TABLE public.subscriptions IN SHARE ROW EXCLUSIVE MODE');
     const previous = await compareWithPrevious(db, hold, connect);
-    const cases = previous.flatMap((other): { database: string; subscription?: string; stopsRelease?: string[]; unreadable?: string }[] => 'unreadable' in other ? [other]
-      : other.subscriptions.filter(row => row.stopsRelease.length).map(row => ({ database: other.database, ...row })));
+    const cases = previous.flatMap((other): { database: string; subscription?: string; customer?: string; stopsRelease?: string[]; unreadable?: string }[] => 'unreadable' in other ? [other]
+      : [...other.subscriptions, ...other.erasures].filter(row => row.stopsRelease.length).map(row => ({ database: other.database, ...row })));
     if (cases.length)
       return { released: false as const, kind: 'refused' as const, ...jobsReleaseGuidance.differences(cases.length), cases };
     // An order that is open here can be paid already, so no reminder that is due now goes out. An order never gets the same

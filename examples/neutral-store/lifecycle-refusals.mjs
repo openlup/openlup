@@ -201,7 +201,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     recheck: 'Run `./lifecycle jobs` and check that nothing is held.',
   },
   starter_jobs_release_differences: {
-    cause: 'A database that a restore put aside has a later date, a cancellation, a pause or a payment that this one lacks.',
+    cause: 'A database that a restore put aside has a later date, a cancellation, a pause, a payment or an erasure that this one lacks.',
     fix: 'Correct each case that the command lists, then release again. Where nothing else removes a case, pause the subscription without an end, or cancel it.',
     recheck: 'Run `./lifecycle jobs` and check that nothing is held.',
   },
