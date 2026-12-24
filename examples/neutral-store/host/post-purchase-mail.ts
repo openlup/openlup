@@ -60,6 +60,7 @@ const returnQuantities = `(
 const settledRefunds = `SELECT f FROM jsonb_array_elements(coalesce(public.payment_order_refunds(o.id),'[]'::jsonb)) f WHERE f->>'status'='settled'`;
 
 // Without `refundedCents` the event confirms the whole order. With it, one part: its own amount and the total after it.
+// The part that completes the order carries the total as its amount.
 // The simulator has no provider event, so its settled refunds are the evidence.
 // Name a received return only when its own refund is stored with it, settled and
 // equal to the approved amount. One refund that paid two returns names neither.
@@ -124,7 +125,7 @@ async function enqueue(db: PgQueryExecutor, event: EnqueueEvent): Promise<string
 export async function enqueueRefund(db: PgQueryExecutor, orderUuid: string,
   refund: { refundCents: number; refundedCents: number; providerEventId?: string }) {
   const [order] = (await db.query('SELECT status,currency_code,total_amount_minor FROM public.commerce_orders WHERE id=$1', [orderUuid])).rows;
-  const whole = order?.status === 'refunded', completes = whole || refund.refundedCents >= Number(order?.total_amount_minor);
+  const whole = order?.status === 'refunded', completes = whole || refund.refundedCents === Number(order?.total_amount_minor);
   if (!order || (whole && refund.providerEventId !== undefined)) return;
   await enqueue(db, { eventType: refunded, aggregateType: 'commerce_order', aggregateId: orderUuid,
     idempotencyKey: completes ? 'order_refund_processed:' + orderUuid : 'order_refund:' + orderUuid + ':' + refund.refundedCents,

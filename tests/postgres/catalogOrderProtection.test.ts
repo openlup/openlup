@@ -1258,7 +1258,7 @@ async function refundMails(orderId: string) {
     AND event_type='commerce.order.refund_processed' ORDER BY (payload->>'refundCents')::int`, [orderId]);
   for (const { payload } of rows) {
     expect(await confirmedRefund(f.runtime, orderId, payload)).toBe(true);
-    expect(await confirmedRefund(f.runtime, orderId, { ...payload, ...(payload.refundedCents ? { refundedCents: 1051 } : { refundCents: 1049 }) })).toBe(false);
+    expect(await confirmedRefund(f.runtime, orderId, { ...payload, ...(payload.refundedCents ? { refundedCents: 9999 } : { refundCents: 1049 }) })).toBe(false);
     expect(await confirmedRefund(f.runtime, orderId, { ...payload, currency: "XTS" })).toBe(false);
   }
   return rows.map(({ payload }) => payload.refundCents);
@@ -1299,6 +1299,16 @@ it("queues one confirmation for each refund when the provider's events carry sin
       expect(await refundMails(orderId)).toEqual(mails);
     }
     expect(await val(f.owner, "SELECT status AS value FROM public.commerce_orders WHERE id=$1", [orderId])).toBe("refunded");
+  }, true);
+});
+
+it("records every single refund that the provider reports, also above the order total", async () => {
+  await withRefundPurchase(true, async ({ orderId, refund }) => {
+    // From the dashboard, so no request of the store completes the order. The bank returned the 50 and the merchant sends them again.
+    for (const [index, amount, mails] of [[1, 1000, [1000]], [2, 50, [1000, 1050]], [3, 50, [50, 1000, 1050]], [4, 30, [30, 50, 1000, 1050]]] as const) {
+      await (await refund(index, amount)).replay();
+      expect(await refundMails(orderId)).toEqual(mails);
+    }
   }, true);
 });
 
