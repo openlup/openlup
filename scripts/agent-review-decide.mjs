@@ -293,6 +293,13 @@ export function coverageRequirement(session, options = {}) {
   let reports = fullReports;
   const edge = candidate.coverage; let inherited; let floor = candidateFloor(candidate, event.intent.risk);
   let scope = 'full'; let deltaPaths; let deltaDigest; let modeChanged = Boolean(candidate.modeChanged);
+  // Restarting an invalid review on this head must not drop its full-review floor.
+  const previousHead = session.history.findLastIndex(item => item.type === 'prepare' && item.candidate.head !== candidate.head);
+  const firstOnHead = session.history.findIndex((item, index) => index > previousHead && item.type === 'prepare');
+  if (session.history[firstOnHead - 1]?.progress === true) {
+    demand(!edge, 'progress requires a full review');
+    floor = Math.max(1, floor);
+  }
   if (edge) {
     demand(start > 0 && candidate.rules?.version === 3, 'missing enabled coverage policy');
     const prior = prefixSession(session, session.history[start - 1]?.type === 'rules' ? start - 1 : start);
@@ -428,7 +435,7 @@ export function deferFinding(session, { findingId, target, decision, reason }, n
   next.history.push({ type: 'defer', at: now, findingId, target, decision, reason });
   return next;
 }
-export function recordRegroup(session, summary, now, decision) {
+export function recordRegroup(session, summary, now, decision, progress = false) {
   stateValid(session);
   if (typeof summary === 'string' && summary.length > IDENTITY_LIMIT && summary.trim()) {
     demand(false, `regroup summary is ${summary.length} characters (limit ${IDENTITY_LIMIT.toLocaleString('en-US')}); shorten it`);
@@ -440,7 +447,7 @@ export function recordRegroup(session, summary, now, decision) {
     demand(identity(decision) && !session.history.some(event => event.type === 'regroup' && event.decision === decision.trim()),
       'use a fresh decision reference for this regroup');
   }
-  next.history.push({ type: 'regroup', at: now, summary, ...(decision === undefined ? {} : { decision: decision.trim() }) });
+  next.history.push({ type: 'regroup', at: now, summary, ...(progress ? { progress: true } : {}), ...(decision === undefined ? {} : { decision: decision.trim() }) });
   return next;
 }
 function validateHistory(session, options = {}) {
@@ -532,6 +539,41 @@ export function verdict(session, observed, now, options = {}) {
     return result(true, 'reviewed', 'reviewed');
   } catch (error) { return result(false, error.message.startsWith('needs_agent_review:') ? 'needs_agent_review' : 'invalid', error.message); }
 }
+// Evidence for a single additional repair, never proof of authority or a PASS.
+function progressEvidence(session, options) {
+  const { history } = session;
+  const first = history.findIndex(event => event.type === 'regroup');
+  if (session.version !== 3 || first < 1 || history[first].decision ||
+    history.some((event, index) => event.type === 'defer' || (event.type === 'regroup' && index !== first))) return false;
+  const prior = prefixSession(session, first);
+  const old = latestPrepare(prior);
+  const next = history[first + 1];
+  if (next?.type !== 'prepare' || history.slice(first + 2).some(event => event.type !== 'report') ||
+    old.authorSessionId !== next.authorSessionId || digest(old.intent) !== digest(next.intent) ||
+    classifyRisk(old.candidate, old.intent.risk) !== classifyRisk(next.candidate, next.intent.risk) ||
+    old.candidate.head === next.candidate.head || old.candidate.tree === next.candidate.tree) return false;
+  const complete = round => {
+    const reports = fullReviewReports(round);
+    return round.version === 3 && reports && reports.length === currentReports(round).length &&
+      reports.every(report => report.ordinary === undefined || report.ordinary === false) &&
+      reports.some(report => report.verdict === 'FAIL');
+  };
+  if (!complete(prior) || !complete(session)) return false;
+  try {
+    // Validate edges, but scope describes available PASS credit, not the FAIL panel.
+    coverageRequirement(prior, options);
+    coverageRequirement(session, options);
+  } catch { return false; }
+  const previous = findingState(prior, options).open;
+  const remaining = findingState(session, options).open;
+  if (!remaining.size || remaining.size >= previous.size) return false;
+  const closed = new Set(currentReports(session).flatMap(report => report.closes));
+  if (![...previous.keys()].every(id => closed.has(id))) return false;
+  const known = prior.history.flatMap(event => event.report?.findings ?? []);
+  return currentReports(session).every(report => report.findings.every(item => !item.material ||
+    !known.some(oldItem => oldItem.id === item.id || normalizeSummary(oldItem.summary) === normalizeSummary(item.summary))));
+}
+
 // A regroup is about the next distinct candidate. Remaining votes still
 // describe the old head. Only a successful prepare can spend the continuation.
 function campaignAdvice(session, options, needsReview) {
@@ -555,7 +597,17 @@ function campaignAdvice(session, options, needsReview) {
       regroupReady = false;
     } else if (event.type === 'regroup' && failed.size) {
       // Older CLIs accepted a summary alone while the failed successor still needed a ruling.
-      if (reviewingRegroup && !identity(event.decision) && !qualifiedBefore(index)) continue;
+      if (event.progress === true) {
+        const successor = session.history[index + 1];
+        const prior = session.history[index - 1];
+        const bound = latestPrepare(prefixSession(session, index));
+        if (!reviewingRegroup || prior.type !== 'report' || (successor && (successor.type !== 'prepare' ||
+          successor.candidate.base !== bound.candidate.base || successor.candidate.head === bound.candidate.head ||
+          classifyRisk(successor.candidate, successor.intent.risk) !== classifyRisk(bound.candidate, bound.intent.risk) ||
+          successor.candidate.tree === bound.candidate.tree || successor.authorSessionId !== bound.authorSessionId ||
+          digest(successor.intent) !== digest(bound.intent))) ||
+          !progressEvidence(prefixSession(session, index), options)) continue;
+      } else if (reviewingRegroup && !identity(event.decision) && !qualifiedBefore(index)) continue;
       regroupReady = true;
       reviewingRegroup = false;
       failed.clear();
@@ -640,6 +692,8 @@ export function explainSession(session, observed = session?.candidate, now = Dat
     : candidateStatus === 'dirty' ? 'dirty'
       : candidateStatus === 'stale' ? 'stale'
         : missingReports > 0 || openMaterial?.length || unconfirmedDefers?.length ? 'needs_agent_review' : 'verify_required';
+  if (campaignAdvisory?.materialAfterRegroup && status === 'needs_agent_review' &&
+    progressEvidence(session, options)) campaignAdvisory.progressEligible = true;
   const deferAction = unconfirmedDefers?.length
     ? `confirm deferred material finding(s) via acceptsDefer in a cold PASS report: ${unconfirmedDefers.map(item => item.id).join(', ')}` : null;
   const ordinaryAction = candidateStatus === 'unreadable'
@@ -670,6 +724,12 @@ export function explainSession(session, observed = session?.candidate, now = Dat
     nextAction = 'Finish assigned reviews, then prepare one distinct regrouped candidate.';
   }
   if (campaignAdvisory?.stopRepairs && candidateStatus !== 'unreadable') {
+    let escalation = 'Take the material failure to the accountable human. Further work needs regroup --summary "<new approach>" --decision <fresh ruling reference>.';
+    if (campaignAdvisory.progressEligible) {
+      escalation = 'Check authority and independent diagnosis under Bounded continuation. Only for distinct pre-existing gaps within unchanged scope use regroup --summary "<cause and repair>" --progress once. Otherwise seek a fresh human ruling.';
+    } else if (status === 'needs_agent_review' && currentReports(session).length < floor) {
+      escalation = 'Finish assigned reviews first and recheck status before taking an unresolved failure to the accountable human.';
+    }
     nextAction = [
       'Stop automatic repairs.',
       campaignAdvisory.failedHeads.length ? 'Failed heads: ' + campaignAdvisory.failedHeads.map(sha => sha.slice(0, 8)).join(', ') + '.' : '',
@@ -681,7 +741,7 @@ export function explainSession(session, observed = session?.candidate, now = Dat
           ? 'Restart invalid review with prepare --new on this exact candidate with the same intent and author. Obtain a full review.'
           : 'Complete review of the regrouped candidate before replacing it.'
         : campaignAdvisory.materialAfterRegroup
-          ? 'Take the material failure to the accountable human. Further work needs regroup --summary "<new approach>" --decision <fresh ruling reference>.'
+          ? escalation
           : 'Check campaign boundaries and rulings. Before further repairs, challenge the design and run regroup --summary "<root cause and new approach>".',
     ].filter(Boolean).join(' ');
   }
