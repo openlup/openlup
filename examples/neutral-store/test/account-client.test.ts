@@ -27,9 +27,11 @@ test('renewal review gives separate remedies and keeps provider detail out of ac
     assert.deepEqual(reviewFor({ ...row, state: 'retry_processing' }), { ...base, issue: 'unresolved' });
     assert.deepEqual(reviewFor({ ...row, state: 'delivery_hold' }), { ...base, issue: 'delivery' });
   }
-  // The customer confirms a decline without a usable reason. When staff cancelled its order, nothing is left to confirm.
-  for (const [dropped, issue] of [[true, 'final'], [false, 'confirmation']] as const) {
-    assert.deepEqual(reviewFor({ id: 'renewal-1', failure_code: 'indeterminate', state: 'review_required', dropped }),
+  // The store retries a decline without a usable reason. The customer confirms only a payment that nobody could find.
+  // When staff cancelled the order, nothing is left to confirm.
+  for (const [retry_route, dropped, issue] of [['retry', false, 'unclassified'], ['customer', false, 'confirmation'],
+    ['authorized', false, 'confirmation'], ['reconcile', true, 'final']] as const) {
+    assert.deepEqual(reviewFor({ id: 'renewal-1', failure_code: 'indeterminate', state: 'review_required', retry_route, dropped }),
       { operationId: 'renewal-1', netFixed: false, nextRetryAt: null, issue });
   }
   for (const [dropped, issue] of [[true, 'final'], [false, 'unclassified']] as const) {

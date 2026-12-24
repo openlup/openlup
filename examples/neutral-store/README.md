@@ -943,9 +943,9 @@ amount as a decimal string in minor units of the order’s `currency`.
 A null amount supplies no payment evidence. Never infer a payout from it.
 Check actual receipt, disposition, stock movement, payment and notification
 separately before acting. An approved request records a decision only.
-For linked net-fixed renewals, reconcile a prepared attempt with its original
-provider. Route a refusal to the merchant for review. Native retries exclude
-these renewals. Historical exceptions can already be resolved.
+A linked net-fixed renewal is retried and paid by link like any other one, with
+the amount and the tax of its order. The renewal job asks the provider about an
+attempt without a result. Historical exceptions can already be resolved.
 The report shows the first 100 rows per list. If `truncated` is true, inspect
 the remaining records with the operator. Never charge, refund or restock
 from this report alone.
@@ -990,30 +990,22 @@ sections keep their existing refusal.
 For a failed renewal, ask for the **Renewal reference** shown on the customer's
 subscription. Open **Dunning & Failed Renewals** in the operator panel and match
 that reference and the customer's email. The list includes unpaid renewals
-without a dunning case. Use the page controls for older entries. For a US
-net-fixed renewal, review the original order, tax and payment manually. There
-is no automatic retry or operator retry button for it. If an attempt is pending
-or its outcome is uncertain, reconcile that exact attempt with the provider
-before taking any further action. Never initiate a second payment to test it.
+without a dunning case. Use the page controls for older entries. A US net-fixed
+renewal gets the same retries and the same payment link as any other one. If an
+attempt is pending or its outcome is uncertain, the renewal job asks the provider
+about that exact attempt and records the answer. Never initiate a second payment
+to test it.
 The list shows **Payment under review** while a prepared attempt awaits its
 outcome. It shows **Review required** with the decision's reconcile cause, such
 as `failure_evidence_inconsistent` or `attempt_history_gap`, when the recorded
 evidence about an earlier attempt is late, contradictory or incomplete. The
 buyer's recovery link then sends the buyer to support and starts no payment.
 
-The US test profile cannot reuse its tax calculation for a retry. The
-calculation expires after one hour. Even the shortest retry delay starts
-one hour after refusal. The pending tax transaction belongs to the original
-calculation. A replacement quote cannot be substituted in place. The scheduled
-provider path also lacks an authorized retry binding for this card.
-Changing the retry schedule cannot unlock collection.
-
-Use the original renewal reference to reconcile the provider account, attempt,
-currency, authorized amount, destination and tax calculation. Verify the actual
-capture time with the provider. A timestamp adjusted for tax posting cannot
-prove timely capture. Escalate a late success or missing evidence for payment
-and tax review. A changed amount or authorization requires applicable new
-confirmation before any charge. The starter has no automatic path for that case.
+A retry of a net-fixed renewal charges the amount and the tax that its order
+already fixed. It asks for no new tax calculation, also when the first one
+expired. The tax is posted once, after the payment. A payment that the provider
+reports as paid after a recorded refusal makes the renewal paid. No retry changes
+an amount or an authorization that the customer accepted.
 
 For a stock, delivery or tax block, check availability, the prior delivery or
 the calculation respectively. A deferral before an operation exists appears
@@ -1344,7 +1336,7 @@ even when versions match. An unavailable report, an unknown runtime value or a
 missing required export means you need more evidence before enabling that flow.
 Use the running store to verify the resolver, provider, active catalogue and
 scheduled jobs. A selection marked `requires_quote` still needs a fresh quote
-and buyer acceptance. The native retry schedule skips net-fixed obligations.
+and buyer acceptance. The native retry schedule covers net-fixed renewals too.
 
 Before building a client, append `--proposal` and pipe one JSON object into
 the command. Use the same V1 or V2 `cart` as `offer.validate`. For example,

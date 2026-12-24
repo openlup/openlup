@@ -6,7 +6,7 @@ import { subscriptionRecord, type NativeRenewalCodec, type SubscriptionQueryExec
 import type { RenewalExecutionRequest, RenewalPaymentEvidence, RenewalPaymentRail, RenewalSettlementPort } from "./contracts/renewal.js";
 import type { RenewalFailureHandoffPort } from "./contracts/dunning.js";
 import type { NativeRetryDriverOptions } from "./nativeRetryDriver.js";
-import { attachRenewalPayment, closePaidRenewal, isSecondPayment, readRenewalPayment, recordReturnedPayment, referenceInUse, RENEWAL_REFERENCE_MAX, reportSecondPayment, type RenewalPaymentRow } from "./renewalPaymentReference.js";
+import { attachRenewalPayment, closePaidRenewal, keepSecondPaymentEvent, readPaymentReturn, readRenewalPayment, recordReturnedPayment, referenceInUse, RENEWAL_REFERENCE_MAX, reportSecondPayment, type RenewalPaymentRow } from "./renewalPaymentReference.js";
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 
@@ -57,11 +57,11 @@ export interface ProviderRenewalPaymentPorts {
     readbackPort: { readPayment(input: { identity: { provider: string; intentRef: string; attemptRef: string; providerPaymentRef: string };
     expectedMoney: { amountMinor: number; currency: string }; purpose: "recovery"; includeDiagnostic?: true }): Promise<
       { kind: "succeeded" | "failed" | "pending"; observedMoney: { amountMinor: number; currency: string }; providerOccurredAt: string | null; capturedAmountBasis?: "provider_capture_v1"; providerAccountRef?: string; intentRef?: string; eventPaymentRef?: string; unfinished?: true; refusal?: { code: PaymentFailureClass } }
-      | { kind: "unknown" | "unsupported" | "absent"; diagnostic?: "identity_mismatch" | "money_mismatch" | "capture_review" }>;
+      | { kind: "unknown" | "unsupported" | "absent"; diagnostic?: "identity_mismatch" | "money_mismatch" | "capture_review"; eventPaymentRef?: string }>;
       /** The provider's own list of the payments of one renewal. It alone proves that the provider never took a payment. */
       findPayments?(input: { intentRef: string; customerRef: string }): Promise<{ complete: boolean; providerPaymentRefs: readonly string[] }> };
     /** With both, a second collected payment of a renewal goes back to the customer without a person. */
-    createRefund?(request: { providerPaymentRef: string; providerIdempotencyKey: string; money: { amountMinor: number; currency: string }; reason?: string }): Promise<{ kind: "accepted"; status: "pending" | "succeeded" } | { kind: "refused" | "unsupported" }>;
+    createRefund?(request: { providerPaymentRef: string; providerIdempotencyKey: string; money: { amountMinor: number; currency: string }; reason?: string }): Promise<{ kind: "accepted"; status: "pending" | "succeeded" } | { kind: "refused" | "unsupported"; alreadyRefunded?: true }>;
     findRefund?(request: { providerPaymentRef: string; providerIdempotencyKey: string }): Promise<{ kind: "found"; status: "pending" | "succeeded" | "failed" } | { kind: "absent" | "unknown" }> };
   reconciliation: {
     recordEvidence(input: { idempotencyKey: string; provider: string; providerPaymentId: string | null; paymentIntentId: string;
@@ -425,16 +425,17 @@ export function createPostgresProviderRenewalBinding(input: {
     await closePaidRenewal(tx, request.paymentIntentId, reference, outcome => input.settlement(tx).recordTerminalOutcome(outcome));
     return { replayed: applied.replayed };
   }
-  /** An event can name a payment differently from its saved reference, so the provider tells the event name of the saved one.
-   * Without an answer the payment counts as another one. The settle call then ends that case when the names match after all. */
-  async function another(row: RenewalPaymentRow, reference: string): Promise<boolean> {
-    const { readbackPort } = payments.adapter, [saved] = row.names;
+  /** Whether an event names another payment than the saved one. An event can use another name than the reference that reads the
+   * payment. The provider's answer about the saved payment then gives that name, and an answer without it says that both are the
+   * same. Null: the provider does not answer now. */
+  async function another(row: RenewalPaymentRow, reference: string): Promise<boolean | null> {
+    const [saved] = row.names;
     if (saved === undefined || row.names.includes(reference)) return false;
-    if (readbackPort.findPayments || row.names.length > 1) return true;
-    const read = await readbackPort.readPayment({ identity: { provider: payments.provider, intentRef: row.intentId, attemptRef: row.attemptId ?? row.intentId, providerPaymentRef: saved },
-      expectedMoney: { amountMinor: row.amountMinor, currency: row.currency }, purpose: "recovery", includeDiagnostic: true });
-    if ("observedMoney" in read) return read.eventPaymentRef !== undefined && read.eventPaymentRef !== reference;
-    return read.kind === "unknown" && !read.diagnostic;
+    if (row.names.length > 1) return true;
+    const read = await payments.adapter.readbackPort.readPayment({ identity: { provider: payments.provider, intentRef: row.intentId, attemptRef: row.attemptId ?? row.intentId, providerPaymentRef: saved },
+      expectedMoney: { amountMinor: row.amountMinor, currency: row.currency }, purpose: "recovery", includeDiagnostic: true }).catch(() => null);
+    if (!read || (read.kind === "unknown" && !read.diagnostic)) return null;
+    return !("eventPaymentRef" in read) || read.eventPaymentRef !== reference;
   }
   /**
    * The signed success of a payment that is not the saved payment of this renewal: a run ended before it saved the provider's
@@ -463,7 +464,8 @@ export function createPostgresProviderRenewalBinding(input: {
     const found = late(await readRenewalPayment(db, { intentId: intent }));
     if (!found) return null;
     if (found.intentStatus === "settled" || !found.payable) {
-      if (!found.payable && found.intentStatus !== "settled" || await another(found, reference)) await reportSecondPayment(db, { subscriptionId: found.subscriptionId, operationId: found.operationId,
+      // Without an answer it is reported too. The next question to the provider ends the case when both names are one payment.
+      if (found.intentStatus !== "settled" || await another(found, reference) !== false) await reportSecondPayment(db, { subscriptionId: found.subscriptionId, operationId: found.operationId,
         provider: payments.provider, reference, at: nativeInstant(input.now()) });
       return null;
     }
@@ -491,27 +493,62 @@ export function createPostgresProviderRenewalBinding(input: {
       throw error;
     }
   }
+  /**
+   * The signed refund or dispute of a payment that this renewal did not book. It says nothing about the order, so the store keeps
+   * it beside the review of that payment, before it could become evidence of the order's own payment. `delivery` is the event of
+   * any other payment, and the booked payment then has its saved name, so that its refund counts for the order. A throw makes the
+   * provider send the event again, until the renewal has its result and the provider answers.
+   */
+  async function ingestReturnEvent(event: Parameters<ProviderRenewalWebhookIngest>[0]) {
+    const reference = event.providerPaymentId;
+    if ((event.eventType !== "payment.refunded" && event.eventType !== "payment.disputed") || event.provider !== payments.provider
+      || !reference?.trim() || !payments.controlFor(db).ingestPaymentEvent) return { delivery: event };
+    let intent = event.paymentIntentId ?? null;
+    if (!intent) {
+      // A dispute names only the payment. The payment owner finds its order, and this question leaves nothing behind.
+      const asked = new Error("Only a question: roll back");
+      await input.withTransaction(async tx => {
+        intent = (await payments.controlFor(tx).ingestPaymentEvent!(event)).paymentIntentId;
+        throw asked;
+      }).catch(error => { if (error !== asked) throw error; });
+    }
+    const row = intent && UUID.test(intent) ? await readRenewalPayment(db, { intentId: intent }) : null;
+    if (row?.provider !== payments.provider) return { delivery: event };
+    if (row.intentStatus !== "settled" && row.payable) throw new Error("payment_control_result_refund_or_dispute_requires_success");
+    const second = row.intentStatus !== "settled" || await another(row, reference);
+    if (second === null) throw new Error("subscription_renewal_provider_result_required");
+    if (!second) {
+      const [saved] = row.names, raw = "rawPayload" in event && event.rawPayload && typeof event.rawPayload === "object" ? event.rawPayload : {};
+      return { delivery: !saved || row.names.includes(reference) ? event
+        : { ...event, providerPaymentId: saved, rawPayload: { ...raw, providerPaymentId: saved, eventPaymentRef: reference } } };
+    }
+    const payment = { subscriptionId: row.subscriptionId, operationId: row.operationId, provider: payments.provider, reference, at: nativeInstant(input.now()) };
+    const { id, replayed } = await input.withTransaction(tx => keepSecondPaymentEvent(tx, payment, event));
+    return { delivery: event, event: { paymentEventId: id, paymentIntentId: row.intentId, paymentAttemptId: null, replayed, occurredAt: event.occurredAt },
+      /** Ends the case, unless a refund of the store itself is under way or failed. The settle run ends that one with the provider's answer. */
+      async end() {
+        if (payments.adapter.findRefund) {
+          const { sent, last } = await readPaymentReturn(payments.adapter, row.operationId, reference, 30);
+          if (sent.kind === "unknown") throw new Error("subscription_renewal_provider_result_required");
+          if (last && last !== "succeeded") return;
+        }
+        await recordReturnedPayment(db, { ...payment, amountMinor: row.amountMinor, currency: row.currency });
+      } };
+  }
   function composeWebhook<C extends ProviderRenewalWebhookControl>(event: ProviderRenewalWebhook, control: C): Omit<C, "applyPaymentResult"> & { applyPaymentResult: NonNullable<ProviderRenewalWebhookControl["applyPaymentResult"]> } {
-    let ingested: Awaited<ReturnType<ProviderRenewalWebhookIngest>> | undefined;
-    return { ...control, ...(control.ingestPaymentEvent ? { async ingestPaymentEvent(delivery: Parameters<ProviderRenewalWebhookIngest>[0]) {
-      ingested = await ingestLateEvent(delivery) ?? await control.ingestPaymentEvent!(delivery);
+    let ingested: Awaited<ReturnType<ProviderRenewalWebhookIngest>> | undefined, returned: Awaited<ReturnType<typeof ingestReturnEvent>> | undefined;
+    return { ...control, ...(control.ingestPaymentEvent ? { async ingestPaymentEvent(received: Parameters<ProviderRenewalWebhookIngest>[0]) {
+      returned = await ingestReturnEvent(received);
+      ingested = returned.event ?? await ingestLateEvent(received) ?? await control.ingestPaymentEvent!(returned.delivery);
       return ingested;
     } } : {}), async applyPaymentResult(request) {
+      if (returned?.event) {
+        if (request.resultStatus === "refunded") await returned.end();
+        // The ingress acknowledges this kind. The order, its refunded total and its mail stay as they are.
+        return { replayed: returned.event.replayed, kind: "ignored_failure_protected_state" };
+      }
       const op = (await db.query(`SELECT op.*,i.order_id FROM public.commerce_settlement_intents i
         JOIN public.subscription_renewal_operations op ON op.id=i.renewal_operation_id WHERE i.id=$1::uuid`, [request.paymentIntentId])).rows[0];
-      if (op && ["refunded", "partially_refunded", "disputed"].includes(request.resultStatus)) {
-        const row = (await readRenewalPayment(db, { intentId: request.paymentIntentId }))!, reference = event.providerPaymentId;
-        const active = ingested?.paymentAttemptId === row.attemptId || row.names.includes(reference);
-        // Only a known name, or a report, tells two payments apart. The active payment is the order's own, unless the order ended without it.
-        if (active ? !row.payable && row.intentStatus !== "settled"
-          : payments.adapter.readbackPort.findPayments !== undefined || row.names.length > 1 || await isSecondPayment(db, row.operationId, reference)) {
-          const returned = { subscriptionId: row.subscriptionId, operationId: row.operationId, provider: payments.provider, reference, at: nativeInstant(input.now()) };
-          await reportSecondPayment(db, returned);
-          if (request.resultStatus === "refunded") await recordReturnedPayment(db, { ...returned, amountMinor: row.amountMinor, currency: row.currency });
-          // The ingress acknowledges this kind. The order, its refunded total and its mail stay as they are.
-          return { replayed: false, kind: "ignored_failure_protected_state" };
-        }
-      }
       if (request.resultStatus !== "succeeded" || !op) return control.applyPaymentResult!(request);
       if (!ingested || ingested.paymentEventId !== request.paymentEventId || ingested.paymentIntentId !== request.paymentIntentId) {
         throw new Error("payment_event_receipt_unavailable");

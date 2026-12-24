@@ -222,10 +222,11 @@ BEGIN
   IF sequence_no<>o.attempt_sequence+1 THEN RETURN jsonb_build_object('route','reconcile','reconcileReason',
     CASE WHEN success_seen THEN 'payment_outcome_unconfirmed' ELSE 'attempt_history_gap' END); END IF;
   dispatch_at:=greatest(p_now,o.next_retry_at,o.renewal_quarantined_until);
-  -- Only the customer allows the next charge after a refusal of unknown cause, and after a restored store learned a
-  -- refusal that its backup did not have.
-  needs_grant:=o.retry_attempt>=4 OR coalesce(code='indeterminate',false) OR EXISTS (SELECT FROM public.subscription_events held
-    WHERE held.subscription_id=o.subscription_id AND held.idempotency_key='renewal-payment-held:'||o.renewal_operation_id) OR coalesce(code IN ('hard_do_not_retry','mandate_dead','fix_and_retry_customer_action','sca_required'),false);
+  -- A refusal that the provider states keeps the ordinary schedule, also without a cause. Only the customer allows the next
+  -- charge after a payment that nobody could find, and after a restored store learned a refusal that its backup did not have.
+  needs_grant:=o.retry_attempt>=4 OR coalesce(failure->>'reason'='provider_payment_unconfirmed',false) OR EXISTS (SELECT FROM public.subscription_events held
+    WHERE held.subscription_id=o.subscription_id AND held.idempotency_key='renewal-payment-held:'||o.renewal_operation_id||':'||o.attempt_sequence)
+    OR coalesce(code IN ('hard_do_not_retry','mandate_dead','fix_and_retry_customer_action','sca_required'),false);
   -- An earlier rung's pointer is inert. Any grant on this rung must survive
   -- the same checks as freeze, even when the last failure was temporary.
   IF public.subscription_method_uses_recorded_refs(o.subscription_id) THEN
@@ -357,7 +358,7 @@ BEGIN
  admission:=public.subscription_retry_decision(obligation.id,p_requested_at)->>'route';
  IF admission='reconcile' THEN
   RETURN jsonb_build_object('scheduled',false,'reason','recovery_reconciliation_required'); END IF;
- -- Net-priced renewals stay with an operator; prepare refuses them.
+ -- An earlier version of the decision left renewals with tax on top to an operator.
  IF admission='manual' THEN
   RETURN jsonb_build_object('scheduled',false,'reason','recovery_manual_review'); END IF;
  IF authority.id IS NULL THEN

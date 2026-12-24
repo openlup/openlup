@@ -164,6 +164,8 @@ export type PaymentRefundCreateResult = {
 } | {
     kind: "refused";
     refusal: PaymentRefusalEnvelope;
+    /** The provider says that the whole payment already went back to the customer. */
+    alreadyRefunded?: true;
     diagnostics?: Readonly<Record<string, string | number | boolean | null>>;
 } | {
     kind: "unsupported";
@@ -538,7 +540,8 @@ export type PaymentReadbackEnvelope = {
     /** The local payment intent that the provider's own record names. Never copy it from the request: without it, a payment
      * that a person looked up is not proved to belong to this order. */
     intentRef?: string;
-    /** The name of this payment in the provider's events, when it differs from the reference that reads it. */
+    /** The name of this payment in the provider's events, when it differs from the reference that reads it. An answer
+     * without it says that both names are the same, so an event with another name is another payment. */
     eventPaymentRef?: string;
     /** The provider did not end this payment. It can still succeed, also when `kind` is `failed`. */
     unfinished?: true;
@@ -548,6 +551,8 @@ export type PaymentReadbackEnvelope = {
     kind: "unknown";
     reason: "timeout" | "truncated" | "indeterminate";
     diagnostic?: PaymentReadbackDiagnostic;
+    /** Beside `diagnostic`, as in a known answer. */
+    eventPaymentRef?: string;
 } | {
     kind: "absent";
     evidence: Extract<PaymentAbsenceEnvelope, {

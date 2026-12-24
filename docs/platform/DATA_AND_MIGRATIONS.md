@@ -2705,8 +2705,9 @@ the active attempt of its renewal. Only the service role can execute them. Four
 functions are replaced with the same rights, search path and ACL:
 
 - `subscription_retry_decision` and `subscription_retry_job_candidates` treat a
-  renewal with tax on top like any other. A refusal of unknown cause, and a
-  refusal that a held store learned, need the customer's confirmation.
+  renewal with tax on top like any other. A payment that nobody could find for
+  72 hours, and a refusal that a held store learned, need the customer's
+  confirmation. Every other refusal keeps its earlier route.
 - `subscription_try_schedule_recovery_retry` accepts that confirmation after a
   card event already used the key of the case.
 - `payment_provider_attempt_prepare` allows the prepared retry of a purchase

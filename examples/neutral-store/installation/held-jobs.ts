@@ -250,9 +250,9 @@ export async function releaseStoreJobs(db: Db, config: StoreConfig, heldAt: stri
     const payments = (await openPayments(db, config, hold)).filter(payment => payment.stopsRelease);
     if (payments.length) return { released: false as const, kind: 'refused' as const, ...jobsReleaseGuidance.payments(payments.length), payments };
     // The backup does not know why a payment was declined after it, nor whether the customer left since. Only the customer
-    // allows the next charge of such a renewal, with the link in the mail.
+    // allows the next charge of such a renewal, with the link in the mail. The mark is for this one charge.
     await db.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload,occurred_at)
-      SELECT d.subscription_id,'subscription.renewal_payment_held','renewal-payment-held:'||d.operation_id,jsonb_build_object('renewalOperationId',d.operation_id,'backupAt',$1::text),now()
+      SELECT d.subscription_id,'subscription.renewal_payment_held','renewal-payment-held:'||d.operation_id||':'||coalesce((SELECT attempt_sequence FROM public.subscription_retry_obligations WHERE renewal_operation_id=d.operation_id),0),jsonb_build_object('renewalOperationId',d.operation_id,'backupAt',$1::text),now()
       FROM public.subscription_renewal_payments_due(now(),NULL,2147483647,'infinity') d WHERE d.phase='open' OR d.phase='refused' AND EXISTS (SELECT FROM public.subscription_retry_receipts f
         JOIN public.subscription_retry_obligations r ON r.id=f.obligation_id WHERE r.renewal_operation_id=d.operation_id AND f.kind='failure' AND f.created_at>$1::timestamptz)
       ON CONFLICT DO NOTHING`, [hold.backupAt]);

@@ -123,10 +123,31 @@ export async function reportSecondPayment(db: SubscriptionQueryExecutor, input: 
       providerPaymentRef: input.reference, paymentAttemptId: null }), input.at]);
 }
 
-/** True for a payment that was reported as a second one and did not prove to be the booked one. */
-export async function isSecondPayment(db: SubscriptionQueryExecutor, operationId: string, reference: string): Promise<boolean> {
-  return (await db.query(`SELECT FROM public.subscription_events reported WHERE reported.idempotency_key='renewal-payment-review:'||$1
-    AND NOT EXISTS(SELECT FROM public.subscription_events ended WHERE ended.idempotency_key='renewal-payment-returned:'||$1 AND ended.payload->>'booked'='true')`, [`${operationId}:${reference}`])).rows.length > 0;
+/** Keeps the signed refund or dispute of a second payment beside its review, once. It is no evidence about the renewal's order. */
+export async function keepSecondPaymentEvent(tx: SubscriptionQueryExecutor, input: Parameters<typeof reportSecondPayment>[1],
+  event: { providerEventId: string; eventType: string; amountMinor?: number | null; currency?: string | null; occurredAt: string }): Promise<{ id: string; replayed: boolean }> {
+  const key = `renewal-payment-event:${input.provider}:${event.providerEventId}`;
+  await reportSecondPayment(tx, input);
+  const kept = (await tx.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload,occurred_at)
+    VALUES($1::uuid,'subscription.renewal_payment_event',$2,$3::jsonb,$4::timestamptz) ON CONFLICT DO NOTHING RETURNING id`, [input.subscriptionId, key,
+    JSON.stringify({ renewalOperationId: input.operationId, provider: input.provider, providerPaymentRef: input.reference, providerEventId: event.providerEventId,
+      eventType: event.eventType, amountMinor: event.amountMinor ?? null, currency: event.currency ?? null, providerOccurredAt: event.occurredAt }), input.at])).rows[0]
+    ?? (await tx.query("SELECT id,true AS replayed FROM public.subscription_events WHERE subscription_id=$1::uuid AND idempotency_key=$2", [input.subscriptionId, key])).rows[0];
+  if (!kept) throw new Error("payment_event_receipt_unavailable");
+  return { id: String(kept.id), replayed: kept.replayed === true };
+}
+
+type FindRefund = (request: { providerPaymentRef: string; providerIdempotencyKey: string }) => Promise<{ kind: "found"; status: "pending" | "succeeded" | "failed" } | { kind: "absent" | "unknown" }>;
+/** What the provider holds of the store's own refund of a second payment. A refund that ended as failed sent no money, so a new one
+ * follows under its own number, up to `followers` of them. `sent` answers for the last number, and `last` is the last refund that exists. */
+export async function readPaymentReturn(adapter: { findRefund?: FindRefund }, operationId: string, reference: string, followers: number) {
+  let last: "pending" | "succeeded" | "failed" | null = null;
+  for (let number = 0; ; number++) {
+    const request = { providerPaymentRef: reference, providerIdempotencyKey: `renewal-payment-return:${operationId}:${reference}${number ? `:${number}` : ""}` };
+    const sent = await adapter.findRefund!(request);
+    if (sent.kind === "found") last = sent.status;
+    if (sent.kind !== "found" || sent.status !== "failed" || number + 1 > followers) return { request, sent, last };
+  }
 }
 
 /** Ends the case of a second payment, once. The amount is zero when the customer is owed nothing for it. `booked`: it is the renewal's own payment under another name. */

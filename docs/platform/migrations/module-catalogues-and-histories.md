@@ -378,7 +378,7 @@ composition; the existing sandbox case handoff remains selected separately.
 | Existing checkout token without recorded recovery context | `recovery_not_ready`; record a new authorized recovery token instead of inferring purpose or redemption from revocation. |
 | No matching case or retry obligation | `case_not_found` or `recovery_not_ready`; a method update never reconstructs failed work. |
 | Recorded method with a waiting retry whose decision is `reconcile` | After `20261219231804_retry_reconcile_reason.sql`, both scheduling entries return `scheduled=false` and `recovery_reconciliation_required` (`recovery_not_ready` from `20261219231802_recovery_reconciliation_guard.sql` until then). The decision's `reconcileReason` names the cause. Reconcile the original attempt before retrying. The existing method binding and due date remain intact. |
-| Recorded method with a waiting net-priced retry (decision `manual`) | After `20261219231804_retry_reconcile_reason.sql`, both scheduling entries return `scheduled=false` and `recovery_manual_review` and write no `subscription.retry_scheduled` event. Review the order, tax and payment manually. |
+| Recorded method with a waiting net-priced retry (decision `manual`) | After `20261219231804_retry_reconcile_reason.sql`, both scheduling entries return `scheduled=false` and `recovery_manual_review` and write no `subscription.retry_scheduled` event. `20261219231840_renewal_payment_settles.sql` removes this decision: the retry is then scheduled like any other, with the amount and the tax of the order. |
 | Previously dispatched authority | Preserve the recorded method and dispatch fence. Reconcile that attempt before a later rung can use another method. |
 
 ### Upgrade native method authority

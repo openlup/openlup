@@ -884,11 +884,9 @@ describe("reviewed native execution boundaries", () => {
   }
 
   it.each([
-    ["direct", "insufficient_funds", "soft_retryable", "transient", true],
-    // Nobody knows why these were refused, so only the customer's confirmation charges again.
-    ["direct", "unmapped_decline", "indeterminate", "confirmation", false],
-    ["webhook", "unmapped_decline", "indeterminate", "confirmation", false],
-    ["webhook", null, "indeterminate", "confirmation", false],
+    ["direct", "unmapped_decline", "indeterminate", "unclassified", true],
+    ["webhook", "unmapped_decline", "indeterminate", "unclassified", true],
+    ["webhook", null, "indeterminate", "unclassified", true],
     ["direct", "authentication_required", "sca_required", "confirmation", false],
     ["webhook", "authentication_required", "sca_required", "confirmation", false],
     ["webhook", "incorrect_cvc", "fix_and_retry_customer_action", "method", false],
@@ -920,6 +918,7 @@ describe("reviewed native execution boundaries", () => {
       expect(requests).toHaveLength(before + 1);
       return;
     }
+    // The refusal is definite even though its class is indeterminate.
     const receipts = await Promise.all([prepare(after), prepare(after)]);
     expect(receipts).toEqual(expect.arrayContaining([
       expect.objectContaining({ execute: true, replayed: false, settlementIntentId: prepared.settlementIntentId }),

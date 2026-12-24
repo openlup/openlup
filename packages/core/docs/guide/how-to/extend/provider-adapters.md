@@ -153,7 +153,8 @@ charge. Without it, a renewal run cannot settle a payment whose event never came
 adapter, return `intentRef` from the readback for the same proof, and only as the
 provider reports it: a copy of the ID that the store asked for proves nothing. A paid
 answer also needs `providerOccurredAt`. Return `eventPaymentRef` when the provider's events
-use another name for the payment than the one that reads it.
+use another name for the payment than the one that reads it, also beside a `diagnostic`. Without
+it, an event with another name is about another payment, such as a second one of the same renewal.
 
 Implement the optional `listCustomerPaymentIntents` too. It returns every payment of one
 customer with the store's payment ID, and `complete: false` when the provider has more than it
@@ -161,7 +162,9 @@ returned. Use a list that shows a new payment at once, not a search. In your own
 `readbackPort.findPayments`. A renewal whose payment reference was lost then
 [ends by itself](../../reference/limits.md#renewal-payments-without-a-final-result). Run
 `settlePayments` of `createPostgresProviderRenewalSettle` in your renewal job before the retries.
-With `createRefund` and `findRefund` it also returns a second collected payment.
+With `createRefund` and `findRefund` it also returns a second collected payment. Add
+`alreadyRefunded: true` to a refused refund only when the provider says that the whole payment
+already went back.
 
 For portable PostgreSQL, the 0.42.0 source example
 `examples/neutral-store/host/provider-portable.ts` (`composeStripePortableRail`)

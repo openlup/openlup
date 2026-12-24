@@ -360,18 +360,19 @@ export function createTpayPaymentAdapter(config: TpayPaymentAdapterConfig): Paym
           });
           const observed = reading.status;
           if (!reading.identityMatches || (reading.intentRef && reading.intentRef !== input.identity.intentRef)) return unknownReadback(base, input.includeDiagnostic && "identity_mismatch");
-          if (!reading.configuredMoneyMatches) return unknownReadback(base, input.includeDiagnostic && "money_mismatch");
-          if (reading.manualReviewRequired) return unknownReadback(base, input.includeDiagnostic && "capture_review");
+          const { eventPaymentRef } = reading;
+          if (!reading.configuredMoneyMatches) return unknownReadback(base, input.includeDiagnostic && "money_mismatch", eventPaymentRef);
+          if (reading.manualReviewRequired) return unknownReadback(base, input.includeDiagnostic && "capture_review", eventPaymentRef);
           if (!Number.isSafeInteger(input.expectedMoney.amountMinor) || input.expectedMoney.amountMinor <= 0
             || observed.status === "unknown") return unknownReadback(base);
           // Success and nonzero refused money must match; unpaid refusals retain the configured obligation.
           if ((observed.status === "succeeded" || (observed.status === "failed" && observed.amountMinor !== null && observed.amountMinor !== 0))
             && (observed.amountMinor !== input.expectedMoney.amountMinor
-            || observed.currency !== input.expectedMoney.currency.toUpperCase())) return unknownReadback(base, input.includeDiagnostic && "money_mismatch");
+            || observed.currency !== input.expectedMoney.currency.toUpperCase())) return unknownReadback(base, input.includeDiagnostic && "money_mismatch", eventPaymentRef);
           return { ...base, kind: observed.status, observedMoney: { amountMinor: input.expectedMoney.amountMinor,
             currency: input.expectedMoney.currency.toUpperCase() },
             providerOccurredAt: observed.occurredAt,
-            ...(reading.intentRef ? { intentRef: reading.intentRef } : {}), ...(reading.eventPaymentRef ? { eventPaymentRef: reading.eventPaymentRef } : {}),
+            ...(reading.intentRef ? { intentRef: reading.intentRef } : {}), ...(eventPaymentRef ? { eventPaymentRef } : {}),
             ...(observed.capturedAmountBasis ? { capturedAmountBasis: observed.capturedAmountBasis } : {}) };
         } catch { return unknownReadback(base); }
       },
@@ -390,8 +391,8 @@ function validAt(certificate: X509Certificate, instant: number): boolean {
 }
 
 function unknownReadback(base: Pick<PaymentReadbackEnvelope, "identity" | "expectedMoney" | "purpose">,
-  diagnostic?: PaymentReadbackDiagnostic): PaymentReadbackEnvelope {
-  return { ...base, kind: "unknown", reason: "indeterminate", ...(diagnostic ? { diagnostic } : {}) };
+  diagnostic?: PaymentReadbackDiagnostic, eventPaymentRef?: string): PaymentReadbackEnvelope {
+  return { ...base, kind: "unknown", reason: "indeterminate", ...(diagnostic ? { diagnostic, ...(eventPaymentRef ? { eventPaymentRef } : {}) } : {}) };
 }
 
 /** All donor outcomes outside the current neutral union are refused here. */

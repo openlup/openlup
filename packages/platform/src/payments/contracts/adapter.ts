@@ -134,6 +134,8 @@ export type PaymentRefundCreateResult =
   | {
       kind: "refused";
       refusal: PaymentRefusalEnvelope;
+      /** The provider says that the whole payment already went back to the customer. */
+      alreadyRefunded?: true;
       diagnostics?: Readonly<Record<string, string | number | boolean | null>>;
     }
   | {

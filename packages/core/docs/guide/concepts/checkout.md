@@ -303,8 +303,9 @@ off new purchases. Older sandbox and offline receipts keep their own channels.
 
 Resume an interrupted card confirmation with the original checkout key.
 If the provider result is unknown, reconcile the prepared attempt. An empty
-lookup cannot authorize another charge. A declined renewal needs merchant
-review. The automatic retry driver skips these net-price agreements.
+lookup cannot authorize another charge. A declined renewal of these net-price
+agreements gets the ordinary retries and payment link, with the amount and tax
+of its order.
 
 Escalate refunds of renewals for manual reconciliation. For the initial
 order refunded by the provider, reconcile the verified event with the exact paid

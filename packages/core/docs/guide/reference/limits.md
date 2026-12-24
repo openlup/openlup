@@ -433,9 +433,9 @@ the renewal under **Exceptions**. An operator has nothing to do.
 
 | Situation | What happens |
 | --- | --- |
-| No event came, the run stopped, or the store lost the payment's reference | The store finds the payment in the provider's list of the customer's payments by its own payment ID, and records it as paid or refused. A refusal has the effects of a refusal by event: one message, and the retry date. If the complete list has no such payment, nothing was taken, and the next retry charges. |
+| No event came, the run stopped, or the store lost the payment's reference | The store finds the payment in the provider's list of the customer's payments by its own payment ID, and records it as paid or refused. A refusal has the effects of a refusal by event, also without a stated cause: one message, and the retry date. If the complete list has no such payment, nothing was taken, and the next retry charges. |
 | The provider reports a payment as paid up to 30 days after the store recorded a refusal | The renewal is paid. The waiting retry and the open payment links end. |
-| The provider collected two payments for one renewal, or one for a renewal that ended unpaid | One payment is booked. The other goes back to the customer once. If that refund fails, the store sends it again, once a day for 30 days. The panel shows it as **Second renewal payment to be returned** until the money is back. |
+| The provider collected two payments for one renewal, or one for a renewal that ended unpaid | At most one payment is booked. The other goes back to the customer once. If that refund fails, the store sends it again, once a day for 30 days. The panel shows it as **Renewal payment to be returned** until the money is back. A refund or dispute of this payment changes nothing about the paid order. |
 | The provider's record has another amount, currency or account than the renewal, or no time | The store books nothing, charges nothing and asks again. |
 | The payment adapter cannot list payments, such as the bank adapter, the reference was lost and no event came for 72 hours | The customer gets a message with a payment link. It says that an earlier payment could not be confirmed, and not to pay again if the bank shows it. If both payments arrive later, the store books one. The panel shows the other one as to be returned, but the store does not return it itself with this adapter. |
 
@@ -524,7 +524,6 @@ shows the reason and the next step with `--diagnostics`.
 | The payment adapter has no `close`, or it names no account in `accountScope` | No automatic retry is sent. |
 | A retry is more than 72 hours late | It is not sent. The payment link in the customer's message has ended too, or it cannot start the retry any more. An operator sends a new payment link. The customer's confirmation starts the retry again. Change the limit with the setting `renewal.retryMaxAgeHours`. |
 | A newer payment link is sent | It ends the older link and a confirmation through it that was not used yet. The older page says so. |
-| The provider refuses the payment of a renewal with a code that the starter does not know | The store sends no automatic retry. The customer gets the message with the payment link. |
 
 ## Account and operator bindings
 

@@ -3,7 +3,7 @@ import type { PaymentFailureClass } from "@openlup/core/payment";
 import { nativeInstant } from "./nativeInstant.js";
 import type { ProviderRenewalPaymentRecorderOptions } from "./postgresProviderRenewalPayment.js";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
-import { attachRenewalPayment, closePaidRenewal, readRenewalPayment, recordReturnedPayment, renewalPaymentNames, reportSecondPayment, type RenewalPaymentRow } from "./renewalPaymentReference.js";
+import { attachRenewalPayment, closePaidRenewal, readPaymentReturn, readRenewalPayment, recordReturnedPayment, renewalPaymentNames, reportSecondPayment, type RenewalPaymentRow } from "./renewalPaymentReference.js";
 
 export interface ProviderRenewalSettleResult {
   /** Renewals that the provider was asked about in this call. */
@@ -24,7 +24,7 @@ export interface ProviderRenewalSettle {
   settlePayments(input?: {
     /** A held store: ask again every payment that was not asked since this time, record the answers and return no money. */
     heldAt?: string;
-    /** At most this many renewals. The default is 100. */
+    /** At most this many renewals. The default is 100. A skipped or failed one takes no place from the others. */
     limit?: number;
     /** Begin no further renewal after this many milliseconds. The default is one minute. */
     budgetMs?: number;
@@ -86,7 +86,9 @@ export function createPostgresProviderRenewalSettle(input: Options): ProviderRen
       WHERE subscription_id=$1::uuid AND event_type='subscription.renewal_payment_review' AND payload->>'renewalOperationId'=$2 AND payload->>'providerPaymentRef' IS NOT NULL`,
     [row.subscriptionId, row.operationId])).rows.map(event => String(event.reference));
     for (const reference of reviewed) references.add(reference);
-    let complete = saved.complete && attempts.length > 0 && attempts.every(attempt => attempt.customerRef);
+    // The list of another account proves nothing about this renewal.
+    let complete = saved.complete && attempts.length > 0 && attempts.every(attempt => attempt.customerRef)
+      && (!row.accountRef || row.accountRef === adapter.accountScope?.accountRef);
     const customers = new Set(attempts.flatMap(attempt => attempt.customerRef ?? []));
     if (adapter.readbackPort.findPayments) for (const customerRef of customers) {
       const listed = await adapter.readbackPort.findPayments({ intentRef: row.intentId, customerRef });
@@ -167,17 +169,13 @@ export function createPostgresProviderRenewalSettle(input: Options): ProviderRen
     const reported = { subscriptionId: row.subscriptionId, operationId: row.operationId, provider, reference, at: at() };
     if (!await unchanged(row, tx => reportSecondPayment(tx, reported))) return false;
     if (held || !payment.named || !adapter.createRefund || !adapter.findRefund) return false;
-    let refund = { providerPaymentRef: reference, providerIdempotencyKey: `renewal-payment-return:${row.operationId}:${reference}` };
     // The provider can forget a key, and a run can end after the refund. So its own list of refunds is read before each call.
-    let sent = await adapter.findRefund(refund);
-    // A refund that ended as failed sent no money. A new one follows under its own number, at most one a day for 30 days.
-    for (let again = 1; again <= Math.min(30, age / DAY_MS) && sent.kind === "found" && sent.status === "failed"; again++) {
-      refund = { ...refund, providerIdempotencyKey: `renewal-payment-return:${row.operationId}:${reference}:${again}` };
-      sent = await adapter.findRefund(refund);
-    }
-    // A refund that the provider refuses or still works on ends nothing. Its signed event or the next answer does.
-    const answer = sent.kind === "absent" ? await adapter.createRefund({ ...refund, money: { amountMinor: row.amountMinor, currency: row.currency }, reason: "duplicate" }) : sent;
-    return "status" in answer && answer.status === "succeeded" && endReturn(row, reference, row.amountMinor);
+    // After a failed refund at most one new one a day follows, for 30 days.
+    const { request, sent } = await readPaymentReturn(adapter, row.operationId, reference, Math.min(30, age / DAY_MS));
+    const answer = sent.kind === "absent" ? await adapter.createRefund({ ...request, money: { amountMinor: row.amountMinor, currency: row.currency }, reason: "duplicate" }) : sent;
+    // A refund that the provider still works on, or refuses for another reason than money that is back already, ends nothing.
+    const back = "status" in answer ? answer.status === "succeeded" : "alreadyRefunded" in answer && answer.alreadyRefunded === true;
+    return back && endReturn(row, reference, row.amountMinor);
   }
 
   async function settle(operationId: string, since: number, events: SignedPayment[], held: boolean, count: ProviderRenewalSettleResult): Promise<void> {
@@ -263,13 +261,15 @@ export function createPostgresProviderRenewalSettle(input: Options): ProviderRen
     const count: ProviderRenewalSettleResult = { asked: 0, paid: 0, refused: 0, returned: 0, open: 0, failures: [] };
     const until = performance.now() + (options.budgetMs ?? 60_000);
     const due = (await db.query("SELECT operation_id,subscription_id,intent_id,since::text AS since,events FROM public.subscription_renewal_payments_due($1::timestamptz,$2,$3::integer,$4::timestamptz)",
-      [input.now(), input.channelKey, options.limit ?? 100, options.heldAt ?? null])).rows;
+      [input.now(), input.channelKey, 2147483647, options.heldAt ?? null])).rows;
+    let left = options.limit ?? 100;
     for (const renewal of due) {
-      if (performance.now() > until) break;
+      if (left <= 0 || performance.now() > until) break;
       const operationId = String(renewal.operation_id);
       try {
         if (await options.skip?.({ operationId, subscriptionId: String(renewal.subscription_id), intentId: String(renewal.intent_id) })) continue;
         await settle(operationId, Date.parse(String(renewal.since)), renewal.events as SignedPayment[], options.heldAt !== undefined, count);
+        left--;
       } catch (error) {
         count.failures.push({ operationId, error });
       }

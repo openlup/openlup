@@ -1969,6 +1969,7 @@ export interface ProviderRenewalPaymentPorts {
             } | {
                 kind: "unknown" | "unsupported" | "absent";
                 diagnostic?: "identity_mismatch" | "money_mismatch" | "capture_review";
+                eventPaymentRef?: string;
             }>;
             /** The provider's own list of the payments of one renewal. It alone proves that the provider never took a payment. */
             findPayments?(input: {
@@ -1993,6 +1994,7 @@ export interface ProviderRenewalPaymentPorts {
             status: "pending" | "succeeded";
         } | {
             kind: "refused" | "unsupported";
+            alreadyRefunded?: true;
         }>;
         findRefund?(request: {
             providerPaymentRef: string;
@@ -2151,7 +2153,7 @@ export interface ProviderRenewalSettle {
     settlePayments(input?: {
         /** A held store: ask again every payment that was not asked since this time, record the answers and return no money. */
         heldAt?: string;
-        /** At most this many renewals. The default is 100. */
+        /** At most this many renewals. The default is 100. A skipped or failed one takes no place from the others. */
         limit?: number;
         /** Begin no further renewal after this many milliseconds. The default is one minute. */
         budgetMs?: number;

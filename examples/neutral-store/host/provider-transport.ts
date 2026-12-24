@@ -197,6 +197,8 @@ const inputShapes = {
   transactionLines: fields(paging),
 };
 type Operation = keyof typeof inputShapes;
+/** These can take money. Without a known success such a call is never sent again: only a read of the payment says what it did. */
+const charges: ReadonlySet<Operation> = new Set(['intent', 'confirm', 'capture']);
 const targetOperations: ReadonlySet<Operation> = new Set(['confirm', 'retrieve', 'capture', 'cancel', 'charges', 'refunds',
   'calculationRead', 'calculationLines', 'transactionRead', 'transactionLines']);
 
@@ -273,8 +275,11 @@ export async function openTestProvider(
       if (before !== undefined && !Number.isFinite(before)) throw new Error(integrityRefusal);
       const cutoff = before ?? Infinity;
       if (binding) {
-        if (!isDeepStrictEqual(binding.request, fingerprint) || binding.succeeded !== true || cutoff > binding.before
-          || time >= Math.min(cutoff, binding.before, binding.sentAt + replayLimit)) throw new Error(integrityRefusal);
+        // The worker and the host keep this connection for their whole life. So every other call that failed can be repeated with
+        // its key and its first request, or a refund that timed out once would wait for a restart.
+        const failed = !binding.succeeded && !charges.has(operation);
+        if (!isDeepStrictEqual(binding.request, fingerprint) || cutoff > binding.before || time >= Math.min(cutoff, binding.before)
+          || (!failed && (!binding.succeeded || time >= binding.sentAt + replayLimit))) throw new Error(integrityRefusal);
         record({ operation, key: hash(key), reference: hash(reference), replayAgeMs: time - binding.sentAt });
       } else {
         if (time >= cutoff) throw new Error(integrityRefusal);
@@ -465,7 +470,7 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
       return { payments, complete: false };
     },
     async cancelPaymentIntent(paymentIntentId: string) {
-      // Cancelling twice is harmless. A key that failed once stays refused for the life of the process.
+      // Cancelling twice is harmless. The provider repeats its first answer to a key, also an error, so each call has its own key.
       const intent = await provider.card.cancel(paymentIntentId, { idempotencyKey: `cancel:${paymentIntentId}:${randomUUID()}` });
       return {
         id: intent.id,

@@ -19191,12 +19191,12 @@
     },
     {
       "path": "db/platform/migrations/20261219231840_renewal_payment_settles.sql",
-      "sha256": "8767b7fd825622c7f5e7b4c14891d50e184afef143a02389f77b2d319cee6b57",
+      "sha256": "302bf9a43d1019af600af5022b83b02977d93cf1d73e4e84f74d30ebdfb88599",
       "functions": [
         {
           "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
           "beforeSha256": "010e1f8c7b426e4cb34d7984ce733ac88d18532f11bdbb4f5f0bcafb2a397af5",
-          "afterSha256": "95a8d78c48f196d63bb34b7597c2e67b944ed03c5508e81b9a84f23a314998ae"
+          "afterSha256": "7084612c277aafc06ea0816d4beeeda69ee42bcfcd6922cf219f9a856ad340ef"
         },
         {
           "signature": "public.subscription_retry_job_candidates(timestamptz,integer,text)",
@@ -19206,7 +19206,7 @@
         {
           "signature": "public.subscription_try_schedule_recovery_retry(uuid,text,timestamptz,text)",
           "beforeSha256": "fd65c8b5e86013589a743b69550ea3461d3aae10340cb03ad95becda0542b045",
-          "afterSha256": "8ee63d20b25d9e8b880b2807a492d3fc70d2b2893ea829b52e5eff874ccfa33f"
+          "afterSha256": "3f64a317e970bd7826d9211d0d61996662f5a9c8aab92c6b21dde5bd7d8954d9"
         },
         {
           "signature": "public.payment_provider_attempt_prepare(text,uuid,text,text,text,text,text,jsonb)",

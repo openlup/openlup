@@ -112,10 +112,17 @@ function terminalAmountMismatch(
 
 it("tells which order a payment belongs to and how its notifications name it, and refuses the payment of another order", async () => {
   const transaction = { transactionId: identity.providerPaymentRef, title: "TR-1", status: "correct", amount: "25.99", paidAmount: "25.99", currency: "PLN", payments: {} };
-  const read = async (body: object) => adapterWith(async url => ({ ok: true, status: 200, text: async () => "",
-    json: async () => url.endsWith("/oauth/auth") ? { access_token: "fixture", expires_in: 7200 } : body })).readbackPort.readPayment({ identity, expectedMoney, purpose: "recovery", includeDiagnostic: true });
+  const read = async (body: object, includeDiagnostic = true) => adapterWith(async url => ({ ok: true, status: 200, text: async () => "",
+    json: async () => url.endsWith("/oauth/auth") ? { access_token: "fixture", expires_in: 7200 } : body })).readbackPort.readPayment({ identity, expectedMoney, purpose: "recovery",
+    ...(includeDiagnostic ? { includeDiagnostic } : {}) });
   expect(await read({ ...transaction, hiddenDescription: identity.intentRef })).toMatchObject({ kind: "succeeded", intentRef: identity.intentRef, eventPaymentRef: "TR-1" });
-  expect(await read({ ...transaction, hiddenDescription: "intent-2" })).toMatchObject({ kind: "unknown", diagnostic: "identity_mismatch" });
+  // The name stays known for money that went back or does not match. It is never the name of another order's payment.
+  expect(await read({ ...transaction, status: "refunded" })).toMatchObject({ kind: "unknown", diagnostic: "capture_review", eventPaymentRef: "TR-1" });
+  expect(await read({ ...transaction, amount: "1.00", paidAmount: "1.00" })).toMatchObject({ kind: "unknown", diagnostic: "money_mismatch", eventPaymentRef: "TR-1" });
+  expect(await read({ ...transaction, status: "refunded" }, false)).not.toHaveProperty("eventPaymentRef");
+  const other = await read({ ...transaction, hiddenDescription: "intent-2" });
+  expect(other).toMatchObject({ kind: "unknown", diagnostic: "identity_mismatch" });
+  expect(other).not.toHaveProperty("eventPaymentRef");
   // An answer without the field proves nothing, so the store does not claim it.
   expect(await read(transaction)).not.toHaveProperty("intentRef");
 });

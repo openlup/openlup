@@ -319,7 +319,9 @@ function createStripeRefunds(client: Partial<StripeRefundClient>): Required<Pick
         refund = await createRefund({ paymentIntent: providerPaymentRef, amount: money.amountMinor,
           metadata: { [refundRequestKey]: providerIdempotencyKey } }, { idempotencyKey: providerIdempotencyKey });
       } catch (error) {
-        if (error instanceof Error && "code" in error && refundRefusals.has(error.code)) return refused;
+        if (error instanceof Error && "code" in error && refundRefusals.has(error.code)) {
+          return error.code === "charge_already_refunded" ? { ...refused, alreadyRefunded: true } : refused;
+        }
         throw error;
       }
       if (refund.status === "failed" || refund.status === "canceled") return refused;

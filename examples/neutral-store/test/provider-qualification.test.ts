@@ -204,6 +204,67 @@ test('known replay retains the exact request and respects both deadlines', async
   assert.equal(sent.length, 3);
 });
 
+test('a call that failed can be repeated on the same connection, and a charge never is', async () => {
+  const day = 24 * 60 * 60 * 1_000;
+  let now = 1_000, down = true;
+  const sent: unknown[][] = [];
+  const provider = await open(async (...request) => {
+    if (request[3] === 'GET') return health(...request);
+    sent.push(request.slice(2, 6));
+    if (down) throw Object.assign(new Error(sentinel), { code: sdk.HttpClient.TIMEOUT_ERROR_CODE });
+    return reply({ id: 're_Sample', status: 'succeeded', amount: 1000, currency: 'usd' });
+  }, { now: () => now });
+  type Send = (options: { idempotencyKey: string }, changed?: boolean) => Promise<unknown>;
+  const { card, tax } = provider, sale = { calculation: 'taxcalc_sample', reference: 'sale' };
+  const repeated: Record<string, Send> = {
+    refund: (options, changed) => card.refund({ payment_intent: 'pi_Sample', amount: changed ? 999 : 1000 }, options),
+    cancel: (options, changed) => card.cancel(changed ? 'pi_Other' : 'pi_Sample', options),
+    customer: (options, changed) => card.customer({ metadata: { clientId: changed ? 'other' : 'client' } }, options),
+    calculation: (options, changed) => tax.calculations.create({ currency: 'usd', line_items: [{ amount: changed ? 999 : 1000, reference: 'item' }] }, options),
+    commit: (options, changed) => tax.transactions.createFromCalculation(changed ? { ...sale, posted_at: 1 } : sale, options),
+    reverse: (options, changed) => tax.transactions.createReversal({ original_transaction: changed ? 'tax_other' : 'tax_sample', reference: 'reverse', mode: 'full' }, options),
+  };
+  const once: Record<string, Send> = {
+    intent: options => card.create({ amount: 1000, currency: 'usd' }, options),
+    confirm: options => card.confirm('pi_Sample', { payment_method: 'pm_Sample' }, options),
+    capture: options => card.capture('pi_Sample', options, 40 * day),
+  };
+  const refused = new Error(integrityRefusal);
+  for (const [name, send] of Object.entries({ ...repeated, ...once })) await assert.rejects(send({ idempotencyKey: name }), ProviderUnavailable, name);
+  // The worker keeps this connection. An hour later the provider still does not answer, and two days later it does.
+  now += day / 24;
+  for (const [name, send] of Object.entries(repeated)) await assert.rejects(send({ idempotencyKey: name }), ProviderUnavailable, name);
+  down = false;
+  now += 2 * day;
+  for (const [name, send] of Object.entries(once)) await assert.rejects(send({ idempotencyKey: name }), refused, name);
+  assert.equal(sent.length, 15);
+  for (const [name, send] of Object.entries(repeated)) {
+    // The key stays bound to its first request.
+    await assert.rejects(send({ idempotencyKey: name }, true), refused, name);
+    await send({ idempotencyKey: name });
+    assert.equal(sent.length, 16 + Object.keys(repeated).indexOf(name));
+    assert.ok(isDeepStrictEqual(sent.at(-1), sent[Object.keys(repeated).indexOf(name)]), name);
+    // Once it succeeded, the key ends before the provider forgets it.
+    now += day;
+    await assert.rejects(send({ idempotencyKey: name }), refused, name);
+  }
+});
+
+test('a write with a deadline is not repeated after it', async () => {
+  let now = 1_000;
+  const provider = await open(async (...request) => {
+    if (request[3] === 'GET') return health(...request);
+    throw Object.assign(new Error(sentinel), { code: sdk.HttpClient.TIMEOUT_ERROR_CODE });
+  }, { now: () => now });
+  const commit = (before: number) => provider.tax.transactions.createFromCalculation({ calculation: 'taxcalc_sample', reference: 'sale' }, { idempotencyKey: 'sale' }, before);
+  await assert.rejects(commit(3_000), ProviderUnavailable);
+  now = 2_000;
+  await assert.rejects(commit(4_000), new Error(integrityRefusal));
+  await assert.rejects(commit(3_000), ProviderUnavailable);
+  now = 3_000;
+  await assert.rejects(commit(3_000), new Error(integrityRefusal));
+});
+
 test('tax errors expose structural fixed fields and remedies', async () => {
   const cases = [
     ['customer_tax_location_invalid', '', 400, 'invalid_request_error', 'tax_invalid_input', '/input/destination/address', 'Supply a supported address.'],
@@ -742,16 +803,19 @@ test('a store refund is sent once with its request key and only a definite refus
     money: { amountMinor: 1000, currency: 'USD' } });
   assert.match(writes[0]!, /payment_intent=pi_test/u);
   answer = [{ error: { type: 'invalid_request_error', code: 'charge_already_refunded', message: sentinel } }, 400];
-  assert.deepEqual(await send('request-2'), { kind: 'refused', refusal: { code: 'hard_do_not_retry', hints: [] } });
+  assert.deepEqual(await send('request-2'), { kind: 'refused', refusal: { code: 'hard_do_not_retry', hints: [] }, alreadyRefunded: true });
+  // Only the whole payment is back. A refund that is too large, for example after a partial one, says nothing like it.
+  answer = [{ error: { type: 'invalid_request_error', code: 'amount_too_large', message: sentinel } }, 400];
+  assert.deepEqual(await send('request-4'), { kind: 'refused', refusal: { code: 'hard_do_not_retry', hints: [] } });
   answer = [{ error: { type: 'api_error', code: 'charge_already_refunded', message: sentinel } }, 503];
   await assert.rejects(send('request-3'), ProviderUnavailable);
-  assert.equal(writes.length, 3);
+  assert.equal(writes.length, 4);
   const find = (providerIdempotencyKey: string) => adapter.findRefund!({ providerPaymentRef: 'pi_test', providerIdempotencyKey });
   assert.deepEqual(await find('request-1'), { kind: 'found', providerRefundRef: 're_test', status: 'succeeded',
     money: { amountMinor: 1000, currency: 'USD' } });
   // The provider has older refunds that this page does not show.
   assert.deepEqual(await find('request-3'), { kind: 'unknown' });
-  assert.equal(writes.length, 3);
+  assert.equal(writes.length, 4);
 });
 
 test('a cancellation that failed once can be sent again by the same process', async () => {

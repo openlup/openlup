@@ -197,6 +197,9 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
   const pool = new pg.Pool({ connectionString, max: 4 });
   const receipts = createPostgresTransactionalDeliveryStore({ connectionString });
   let postTaxAfterFailure: (() => Promise<unknown>) | undefined;
+  /** What a held or switched-off store answers while its payment connection is composed. */
+  let idle: { kind: 'refused'; code: string; paidMail: ReturnType<typeof refusedMail>;
+    taxPosting: Awaited<ReturnType<typeof postPendingSales>> | undefined; diagnostics?: { state: 'refused' | 'disabled' } } | undefined;
   try {
     await assertStoreDatabase(pool, config);
     // An adapter that the caller passes replaces every adapter that this function would load.
@@ -238,6 +241,7 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
       ...(options.diagnostics ? { diagnostics: { state: 'disabled' as const } } : {}),
     } : undefined;
     if (disabled && !await paymentsToAsk()) return disabled;
+    idle = held ?? disabled;
     const { slot, effectiveTaxLifecycle } = await (tax ??= composeTax());
     const other = await otherStoreSubscriptions(pool, config);
     const withSession = async <T>(work: (db: pg.PoolClient) => Promise<T>): Promise<T> => {
@@ -431,6 +435,7 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
         console.error(JSON.stringify({ renewalPayment: { operationId, code: starterDiagnosticCode(error) ?? 'starter_renewal_payment_not_settled' } }));
     };
     if (held || disabled) {
+      idle = undefined;
       await settle();
       return (held ?? disabled)!;
     }
@@ -527,6 +532,11 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
     const state = counts.errors > 0 ? 'row_failure' : counts.checked === 0 ? 'idle' : 'completed';
     return { ...result, retries, paidMail, taxPosting, diagnostics: { state, ...counts } };
   } catch (error) {
+    // A connection that cannot be composed must not hide that the store is held or switched off. The next run asks again.
+    if (idle) {
+      console.error(JSON.stringify({ renewalPayments: { code: starterDiagnosticCode(error) ?? 'starter_renewal_payments_not_asked' } }));
+      return idle;
+    }
     // No failure of mail or renewals holds a paid sale back. It discards this run's result, so report the sales on their own.
     const taxPosting = await postTaxAfterFailure?.().catch(() => undefined);
     if (taxPosting) console.error(JSON.stringify({ taxPosting }));
